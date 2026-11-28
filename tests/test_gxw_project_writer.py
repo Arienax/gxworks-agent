@@ -99,14 +99,18 @@ def cfb_fixture(streams):
         entries.append((name, start, len(payload)))
     root_start = allocate(mini)
     minifat_start = allocate(struct.pack("<128I", *minifat)) if mini else ENDOFCHAIN
+    directory = bytearray(_directory_entry(
+        "Root Entry", 5, child=1 if entries else FREESECT, start_sector=root_start, stream_size=len(mini)))
+    for index, (name, start, size) in enumerate(entries, 1):
+        directory.extend(_directory_entry(
+            name, 2, right=index + 1 if index < len(entries) else FREESECT,
+            start_sector=start, stream_size=size))
+    sectors[0][:] = directory[:512].ljust(512, b"\0")
+    if len(directory) > 512:
+        fat[0] = allocate(directory[512:])
     fat_sector = len(sectors)
     fat[fat_sector] = FATSECT
     sectors.append(bytearray(struct.pack("<128I", *fat)))
-    sectors[0][:128] = _directory_entry("Root Entry", 5, child=1, start_sector=root_start, stream_size=len(mini))
-    for index, (name, start, size) in enumerate(entries, 1):
-        sectors[0][index * 128:(index + 1) * 128] = _directory_entry(
-            name, 2, right=index + 1 if index < len(entries) else FREESECT,
-            start_sector=start, stream_size=size)
     # Enough length for this CFB to be used as a regular outer _hdb stream.
     while len(sectors) < 7:
         sectors.append(bytearray(512))
@@ -121,12 +125,39 @@ def history_xml(logical, stream, payload, *, size=None, digest=None, prefix="", 
             '<Unknown attribute="保留&gt;值">untouched</Unknown></D_History></DSHISTORY>').encode()
 
 
+EMPTY_BLOCK_PASSWORD = struct.pack("<III", 0xFFFFFFFF, 1, 0)
+ALLOW_ALL_PERMISSIONS = (
+    b"<DSPROJECTDATAPROTECTION><L_ProjectdataProtection>"
+    b"<bDataView>true</bDataView><bDataEdit>true</bDataEdit><bDataSave>true</bDataSave>"
+    b"<bListViewPermission>true</bListViewPermission><bReadPermission>true</bReadPermission>"
+    b"<bWritePermission>true</bWritePermission>"
+    b"</L_ProjectdataProtection></DSPROJECTDATAPROTECTION>"
+)
+
+
+def ordinary_project_streams(nested, *, history, mapping=None):
+    streams = {
+        "_hdb": cfb_fixture({**nested, "BlockPassword.bpw": EMPTY_BLOCK_PASSWORD}),
+        "history.xml": history,
+        "projectlist.xml": b"<DSPROJECT><D_Project><bUserManage>false</bUserManage></D_Project></DSPROJECT>",
+        "dataprotection.xml": ALLOW_ALL_PERMISSIONS,
+    }
+    if mapping is not None:
+        streams["projectdatalist.xml"] = mapping.replace(
+            b"</DSPROJECTDATA>",
+            b"<D_Projectdata><iID>BlockPassword.bpw</iID><szName>BlockPassword.bpw</szName>"
+            b"</D_Projectdata></DSPROJECTDATA>",
+            1,
+        )
+    return streams
+
+
 def project_fixture():
     program, _ = _simple_x1_y1_baseline_from_sample_51()
-    nested = cfb_fixture({"83": program.raw, "opaque": b"KEEP THIS UNKNOWN PAYLOAD"})
+    nested = {"83": program.raw, "opaque": b"KEEP THIS UNKNOWN PAYLOAD"}
     mapping = b'<DSPROJECTDATA><D_Projectdata><iID>83</iID><szName>1.Program.pou</szName><bScrapFlag>false</bScrapFlag></D_Projectdata></DSPROJECTDATA>'
-    return cfb_fixture({"_hdb": nested, "projectdatalist.xml": mapping,
-                        "history.xml": history_xml("1.Program.pou", "83", program.raw)}), program
+    history = history_xml("1.Program.pou", "83", program.raw)
+    return cfb_fixture(ordinary_project_streams(nested, mapping=mapping, history=history)), program
 
 
 @pytest.mark.parametrize("change", [{}, {"initial_value": "124"}, {"comment": "Q" * 3000}])
@@ -213,15 +244,18 @@ def test_edit_native_renamed_program_preserves_history_alias_and_other_streams(e
         history = b"\xff\xfe" + history
     elif encoding == "utf-16be":
         history = b"\xfe\xff" + history
-    nested = cfb_fixture({"83": model.raw, "opaque": b"KEEP THIS UNKNOWN PAYLOAD"})
-    source = cfb_fixture({"_hdb": nested, "projectdatalist.xml": mapping, "history.xml": history})
+    nested = {"83": model.raw, "opaque": b"KEEP THIS UNKNOWN PAYLOAD"}
+    streams = ordinary_project_streams(nested, mapping=mapping, history=history)
+    source = cfb_fixture(streams)
     assert build_gxw_project(source, model).data == source
     edited = replace_node_symbol(model, "X1", "X123")
     result = build_gxw_project(source, edited)
     outer = validate_cfb_streams(result.data)
     body = serialize_structured_pou(edited)
-    assert validate_cfb_streams(outer["_hdb"]) == {"83": body, "opaque": b"KEEP THIS UNKNOWN PAYLOAD"}
-    assert outer["projectdatalist.xml"] == mapping
+    assert validate_cfb_streams(outer["_hdb"]) == {
+        **nested, "83": body, "BlockPassword.bpw": EMPTY_BLOCK_PASSWORD,
+    }
+    assert outer["projectdatalist.xml"] == streams["projectdatalist.xml"]
     expected_history = history.replace(f" {len(model.raw)} ".encode(encoding), f" {len(body)} ".encode(encoding))
     expected_history = expected_history.replace(md5_base64(model.raw).encode(encoding), md5_base64(body).encode(encoding))
     assert outer["history.xml"] == expected_history
@@ -376,14 +410,14 @@ def test_cfb_preflight_rejects_aliased_ministreams():
 
 def test_multiple_programs_use_distinct_mapping_and_history_ids():
     _, model = project_fixture()
-    nested = cfb_fixture({"83": model.raw, "917": model.raw, "opaque": b"preserve"})
+    nested = {"83": model.raw, "917": model.raw, "opaque": b"preserve"}
     mapping = b'<DSPROJECTDATA>' + b''.join(
         f'<D_Projectdata><iID>{sid}</iID><szName>{name}.Program.pou</szName></D_Projectdata>'.encode()
         for sid, name in [("83", "a"), ("917", "b")]) + b'</DSPROJECTDATA>'
     h = b'<DSHISTORY>' + b''.join(history_xml(f'{name}.Program.pou', sid, model.raw)
         .split(b'>', 1)[1].rsplit(b'</DSHISTORY>', 1)[0]
         for sid, name in [("83", "a"), ("917", "b")]) + b'</DSHISTORY>'
-    raw = cfb_fixture({"_hdb": nested, "projectdatalist.xml": mapping, "history.xml": h})
+    raw = cfb_fixture(ordinary_project_streams(nested, mapping=mapping, history=h))
     a = replace(build_series_program(model, ["X0", "X1"], "Y0"), logical_name="a.Program.pou")
     b = replace(replace_node_symbol(model, "X1", "M100"), logical_name="b.Program.pou")
     result = build_gxw_project(raw, {a.logical_name: a, b.logical_name: b})
@@ -405,16 +439,17 @@ def test_compacted_project_uses_current_history_storage_id_without_rebinding_dir
     metadata = (f'<DSPROJECTDATA><D_Projectdata><iID>53</iID><szName>{name}</szName>'
                 '</D_Projectdata></DSPROJECTDATA>').encode()
     history = history_xml(name, '53', model.raw, storage=storage)
-    raw = cfb_fixture({'_hdb': cfb_fixture({storage: model.raw, 'opaque': b'KEEP'}),
-                       'projectdatalist.xml': metadata, 'history.xml': history})
+    streams = ordinary_project_streams({storage: model.raw, 'opaque': b'KEEP'}, mapping=metadata, history=history)
+    raw = cfb_fixture(streams)
     assert logical_mapping(metadata) == {name: '53'}
-    assert project_stream_mapping(CompoundFile(raw)) == {name: storage}
+    assert project_stream_mapping(CompoundFile(raw)) == {name: storage, 'BlockPassword.bpw': 'BlockPassword.bpw'}
     edited = replace(replace_node_symbol(model, 'X1', 'X123'), logical_name=name)
     result = build_gxw_project(raw, edited)
     outer = validate_cfb_streams(result.data)
     payloads = validate_cfb_streams(outer['_hdb'])
-    assert payloads == {storage: serialize_structured_pou(edited), 'opaque': b'KEEP'}
-    assert outer['projectdatalist.xml'] == metadata
+    assert payloads == {storage: serialize_structured_pou(edited), 'opaque': b'KEEP',
+                        'BlockPassword.bpw': EMPTY_BLOCK_PASSWORD}
+    assert outer['projectdatalist.xml'] == streams['projectdatalist.xml']
     row = current_rows(outer['history.xml'], 'DSHISTORY', 'D_History')[0][0].fields()
     assert row['iID'].text == storage and row['iProjectdataID'].text == '53'
     assert int(row['iFileSize'].text) == len(payloads[storage])

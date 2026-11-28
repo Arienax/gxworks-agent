@@ -18,7 +18,7 @@ import tempfile
 
 from gxw.models import GXWFormatError
 from gxw.sfc_pou import read_sfc_project_context
-from .fbd import decode_upload, json_bytes, _native_workspace
+from .fbd import decode_candidate_upload, json_bytes, _native_workspace
 from .workspace import ConflictError, atomic_json, canonical_hash, read_json, record_id
 
 
@@ -200,7 +200,7 @@ class SFCService:
                 if (command.get('child_edits') is not None or command.get('graph_edits') is not None
                         or command.get('declaration_edits') is not None):
                     raise ValueError('SFC 导入不接受子程序编辑。')
-                arguments = {'imported': decode_upload(command.get('data_base64', '')),
+                arguments = {'imported': decode_candidate_upload(command.get('data_base64', '')),
                              'program_name': command.get('program'), 'summary': '导入已有 SFC 工程'}
             elif command['operation'] == 'edit':
                 if base_id is None or command.get('data_base64') is not None:

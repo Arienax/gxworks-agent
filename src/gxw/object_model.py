@@ -16,8 +16,7 @@ import json
 import re
 import struct
 
-from .container_writer import validate_cfb_streams
-from .integrity import read_project_hdb
+from .integrity import read_outer_streams, read_project_hdb
 from .callable_sources import ProjectCallableSources, read_project_declarations
 from .declarations import DeclarationDocument, parse_declarations, edit_declarations, CLASS_CODES
 from .models import (
@@ -380,9 +379,9 @@ def source_node_template(key, sources, *, symbol=None, fbd_contract=None):
 
 
 def read_project(raw, logical_name=None):
-    outer = validate_cfb_streams(raw)
-    mapping = project_stream_mapping(outer)
+    outer = read_outer_streams(raw)
     payloads = read_project_hdb(outer).payloads
+    mapping = project_stream_mapping(outer)
     from .project_metadata import existing_source_groups
     streams = {name: payloads[key] for name, key in mapping.items() if key in payloads}
     groups, _ = existing_source_groups(outer['projectdatalist.xml'], streams)
@@ -417,7 +416,7 @@ class ProjectSourceContext:
     @cached_property
     def fbd_programs(self):
         """Actual FBD sources for the language-specific editor selector."""
-        outer=validate_cfb_streams(self.raw)
+        outer=read_outer_streams(self.raw)
         mapping=project_stream_mapping(outer)
         payloads=read_project_hdb(outer).payloads
         names=[]

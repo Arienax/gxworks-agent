@@ -21,6 +21,7 @@ from .project_metadata import (current_rows, logical_mapping, project_resource_g
                                read_project_text_context, read_resource_source, read_task_source, verify_task_source_append)
 from .project_writer import PreparedProjectWrite, ProjectWriteResult, binary_diff
 from .container_writer import validate_cfb_streams
+from .integrity import read_physical_hdb
 from .source_header import source_payload_offset
 
 
@@ -201,8 +202,8 @@ def native_source_creation_plan(raw: bytes, name: str, *, pou_kind='function_blo
 def _native_scope_inventory(raw: bytes) -> tuple[dict, list[dict]]:
     from .integrity import read_project_hdb
     outer = validate_cfb_streams(raw)
-    mapping = project_stream_mapping(outer)
     nested = read_project_hdb(outer).payloads
+    mapping = project_stream_mapping(outer)
     resources, issues = project_resource_groups(outer['projectdatalist.xml'])
     if issues:
         raise GXWFormatError('native scope operation requires current unambiguous resource/task ownership')
@@ -292,8 +293,8 @@ def native_program_task_plan(raw: bytes, program: str, *, resource: str, task: s
     """
     project, programs = _native_project_source_inventory(raw)
     outer = validate_cfb_streams(raw)
+    nested = read_physical_hdb(outer)
     mapping = project_stream_mapping(outer)
-    nested = validate_cfb_streams(outer['_hdb'])
     sources, _ = project_source_groups(outer['projectdatalist.xml'])
     resources, tasks = _native_scope_inventory(raw)
     if (not isinstance(program, str) or program not in sources
@@ -441,8 +442,9 @@ def verify_native_scope_creation(baseline: bytes, name: str, raw: bytes, observa
     from .compiler_debug import compiler_debug_search_map_permutation
     plan = native_scope_creation_plan(baseline, name, scope_kind=scope_kind, resource=resource)
     containers = [validate_cfb_streams(value) for value in (baseline, raw)]
+    payloads = [read_physical_hdb(container) for container in containers]
     before, after = [{logical: nested[stream] for logical, stream in project_stream_mapping(container).items()
-                      if stream in nested} for container in containers for nested in [validate_cfb_streams(container['_hdb'])]]
+                      if stream in nested} for container, nested in zip(containers, payloads)]
     groups, issues = _native_local_source_groups(containers[1]['projectdatalist.xml'])
     saved_resources, saved_tasks = _native_scope_inventory(raw)
     old_resources, _ = _native_scope_inventory(baseline)
@@ -572,7 +574,7 @@ def verify_native_program_task_binding(baseline: bytes, program: str, raw: bytes
     plan = native_program_task_plan(baseline, program, resource=resource, task=task)
     containers = [validate_cfb_streams(value) for value in (baseline, raw)]
     mappings = [project_stream_mapping(value) for value in containers]
-    payloads = [validate_cfb_streams(value['_hdb']) for value in containers]
+    payloads = [read_physical_hdb(value) for value in containers]
     before, after = [{name: nested[stream] for name, stream in mapping.items() if stream in nested}
                      for mapping, nested in zip(mappings, payloads)]
     resources, resource_issues = project_resource_groups(containers[1]['projectdatalist.xml'])
@@ -740,8 +742,8 @@ def verify_native_source_creation(baseline: bytes, name: str, raw: bytes, observ
     except (KeyError, TypeError, ValueError) as error:
         raise GXWFormatError('native creation result is not bound to the selected new POU') from error
     outer = validate_cfb_streams(raw)
+    nested = read_physical_hdb(outer)
     mapping = project_stream_mapping(outer)
-    nested = validate_cfb_streams(outer['_hdb'])
     groups, issues = project_source_groups(outer['projectdatalist.xml'])
     if issues:
         raise GXWFormatError('saved native creation has missing or ambiguous source roles')
@@ -764,7 +766,7 @@ def verify_native_source_creation(baseline: bytes, name: str, raw: bytes, observ
         raise GXWFormatError('saved native constructor is not an empty current FBD source')
     previous = validate_cfb_streams(baseline)
     previous_mapping = project_stream_mapping(previous)
-    previous_nested = validate_cfb_streams(previous['_hdb'])
+    previous_nested = read_physical_hdb(previous)
     previous_groups, _ = project_source_groups(previous['projectdatalist.xml'])
     native_existing = {}
     expected_programs = {row['name']: row for row in plan['programs']}
@@ -1325,8 +1327,8 @@ def verify_native_save(prepared: PreparedProjectWrite, raw: bytes, observation: 
     """Verify the requested edit and report other changes made by native save."""
     plan = native_source_plan(prepared, graph_edits=graph_edits)
     outer = validate_cfb_streams(raw)
+    nested = read_physical_hdb(outer)
     mapping = project_stream_mapping(outer)
-    nested = validate_cfb_streams(outer['_hdb'])
     logical = next(iter(prepared.programs))
     sfc = plan.get('program_kind') == 240
     groups, _ = project_source_groups(prepared.outer['projectdatalist.xml'], folder_type=8 if sfc else 7)

@@ -12,15 +12,15 @@ from .project_metadata import project_stream_mapping
 from copy import deepcopy
 
 from .callable_sources import ProjectCallableSources, _user_library_owners
-from .container_writer import validate_cfb_streams
+from .integrity import read_outer_streams, read_physical_hdb
 from .declarations import parse_declarations
 from .models import GXWFormatError
 from .project_metadata import logical_mapping, read_project_text_context
 
 
 def _project(raw):
-    outer = validate_cfb_streams(raw)
-    payloads = validate_cfb_streams(outer['_hdb'])
+    outer = read_outer_streams(raw)
+    payloads = read_physical_hdb(outer)
     streams = {name: payloads[key] for name, key in project_stream_mapping(outer).items()
                if key in payloads}
     configs = [read_project_text_context(value) for name, value in streams.items() if name.endswith('.prj')]

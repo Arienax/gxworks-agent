@@ -320,10 +320,13 @@ def native_import_selection(raw, imported_hdb):
     that compilation or checking used current code.
     """
     from .container_writer import validate_cfb_streams
-    from .project_metadata import logical_mapping
+    from .integrity import read_physical_hdb
+    from .protection import assert_gxw_unprotected
     outer = validate_cfb_streams(raw)
+    before = read_physical_hdb(outer)
+    actual = validate_cfb_streams(imported_hdb)
+    assert_gxw_unprotected(outer, actual)
     mapping = project_stream_mapping(outer)
-    before, actual = validate_cfb_streams(outer['_hdb']), validate_cfb_streams(imported_hdb)
     sources, outer_only = [], []
     for name, key in mapping.items():
         if key not in before and name in outer:

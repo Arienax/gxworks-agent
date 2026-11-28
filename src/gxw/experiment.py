@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from .connectivity import build_connectivity_graph
+from .protection import open_unprotected_hdb
 from .container import CompoundFile
 from .decoder import read_structured_program
 from .models import NodeKind, StructuredProgram, UnknownRecord
@@ -109,9 +110,9 @@ def field_diff(left, right, path="") -> list:
 
 def compare_projects(before: bytes, after: bytes) -> dict:
     a, b = CompoundFile(before), CompoundFile(after)
+    ha, hb = open_unprotected_hdb(a), open_unprotected_hdb(b)
     ma = project_stream_mapping(a)
     mb = project_stream_mapping(b)
-    ha, hb = CompoundFile(a.read_stream("_hdb")), CompoundFile(b.read_stream("_hdb"))
     logical_diffs, programs = {}, {}
     for name in sorted(ma.keys() | mb.keys()):
         # Mapping may include folders (non-stream entries).

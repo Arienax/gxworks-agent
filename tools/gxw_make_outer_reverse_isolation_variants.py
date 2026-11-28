@@ -17,6 +17,7 @@ from gxw.container import CompoundFile
 from gxw.container_writer import replace_stream_within_allocation
 from gxw.models import GXWFormatError
 from gxw.project_resolver import GXWProjectResolver
+from gxw.protection import open_unprotected_hdb
 from gxw.structured_pou import parse_structured_pou
 
 
@@ -121,7 +122,8 @@ def main() -> None:
     base_outer = CompoundFile.from_file(args.base_payload_gxw)
     host_bytes = args.native_host_gxw.read_bytes()
     host_outer = CompoundFile(host_bytes, source=args.native_host_gxw)
-    native_hdb = host_outer.read_stream("_hdb")
+    open_unprotected_hdb(base_outer)
+    native_hdb = open_unprotected_hdb(host_outer)._data
 
     variants = (
         ("O1_PROJECT_OUTER", PROJECT_OUTER_STREAMS),

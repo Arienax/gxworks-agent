@@ -17,6 +17,7 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.runtime import ToolRuntime, public_tool_result_data
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema
+from gxw.protection import GXWProtectionError
 
 from .context_provider import ToolContextProvider
 from agent_runtime.inspection_tools import output_schema
@@ -212,6 +213,8 @@ class MCPToolAdapter:
                            if definition.context_requirement == 'model' else self.context_provider.get_context)
             context = build_tool_context({}) if independent else get_context()
             context = replace(context, inspection=self.inspection)
+        except GXWProtectionError as error:
+            return _error(call, error.code, str(error))
         except Exception:
             logger.exception("Unable to load context for call_id=%s tool=%s", call_id, name)
             return _error(

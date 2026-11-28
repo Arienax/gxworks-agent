@@ -10,8 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Mapping
 
-from .container_writer import validate_cfb_streams
-from .integrity import read_project_hdb, inspect_project_integrity
+from .integrity import GXWIntegrityError, inspect_project_integrity, read_outer_streams, read_physical_hdb, read_project_hdb
 from .models import GXWFormatError
 from .project_metadata import logical_mapping, read_project_text_context
 from .source_header import source_payload_offset
@@ -151,14 +150,14 @@ class OfflineProject:
 
 def read_offline_project(raw, *, allow_unverified=False):
     raw = bytes(raw)
-    outer = validate_cfb_streams(raw)
-    mapping = project_stream_mapping(outer)
+    outer = read_outer_streams(raw)
     try:
         nested = read_project_hdb(outer).payloads
-    except GXWFormatError:
+    except GXWIntegrityError:
         if not allow_unverified:
             raise
-        nested = validate_cfb_streams(outer['_hdb'])
+        nested = read_physical_hdb(outer)
+    mapping = project_stream_mapping(outer)
     streams = {name: nested[key] for name, key in mapping.items() if key in nested}
     metadata = [read_project_text_context(value) for name, value in streams.items() if name.endswith('.prj')]
     if len(metadata) != 1:

@@ -24,6 +24,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from gxw.container import CompoundFile
+from gxw.protection import open_unprotected_hdb
 from gxw.models import GXWFormatError
 
 
@@ -78,8 +79,8 @@ def parse_directory_entry(raw: bytes, index: int, major_version: int) -> dict:
 
 def snapshot(path: Path) -> dict:
     gxw = path.read_bytes()
-    data = CompoundFile(gxw).read_stream("_hdb")
-    cfb = CompoundFile(data)
+    cfb = open_unprotected_hdb(CompoundFile(gxw))
+    data = cfb._data
     header = {
         "raw_hex": data[:512].hex(),
         "signature_hex": data[:8].hex(),

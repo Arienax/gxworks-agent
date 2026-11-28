@@ -205,7 +205,7 @@ def _create_fbd_candidate(context: ToolContext, arguments: Mapping[str, Any], *,
         _require_generation_plan(context, arguments, generation_handoff=generation_handoff)
     from pathlib import Path
     import tempfile
-    from application.fbd import (AUTHORING_OPERATIONS, authoring_command, decode_upload, pack_candidate,
+    from application.fbd import (AUTHORING_OPERATIONS, authoring_command, decode_candidate_upload, pack_candidate,
                                  prepare_candidate)
 
     from gxw.offline_authoring import EXISTING_DEFINITION_OPERATIONS
@@ -268,7 +268,7 @@ def _create_fbd_candidate(context: ToolContext, arguments: Mapping[str, Any], *,
             raise ValueError('库导入需要绑定已保存的 FBD 基础版本。')
         if not isinstance(arguments.get('library_name'), str) or any(key in arguments for key in ('model', 'program', 'source_name')):
             raise ValueError('库导入只接受来源 GXW 的 data_base64、library_name 和 summary。')
-        kwargs = {'baseline': context.fbd_baseline, 'library_source': decode_upload(arguments.get('data_base64')),
+        kwargs = {'baseline': context.fbd_baseline, 'library_source': decode_candidate_upload(arguments.get('data_base64')),
                   'library_name': arguments['library_name'], 'program_name': context.version.get('program_name')}
     elif operation in ('create_fb', 'create_program'):
         if not context.version_id or context.fbd_baseline is None:
@@ -283,7 +283,7 @@ def _create_fbd_candidate(context: ToolContext, arguments: Mapping[str, Any], *,
     elif operation == 'import':
         if 'model' in arguments:
             raise ValueError('import 使用原始 GXW，不接受 model。')
-        kwargs = {'imported': decode_upload(arguments.get('data_base64')),
+        kwargs = {'imported': decode_candidate_upload(arguments.get('data_base64')),
                   'program_name': arguments.get('program'), 'native_save': arguments.get('native_save') is True}
     else:
         raise ValueError('Unsupported FBD operation')
@@ -353,7 +353,7 @@ def _read_sfc_project(context: ToolContext, arguments: Mapping[str, Any]) -> Dic
 def _create_sfc_candidate(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     from pathlib import Path
     import tempfile
-    from application.fbd import decode_upload, pack_candidate
+    from application.fbd import decode_candidate_upload, pack_candidate
     from application.sfc import prepare_candidate
 
     operation = arguments['operation']
@@ -365,7 +365,7 @@ def _create_sfc_candidate(context: ToolContext, arguments: Mapping[str, Any]) ->
     if operation == 'import':
         if {'child_edits', 'graph_edits', 'declaration_edits', 'device_comments', 'comment_table'} & arguments.keys():
             raise ValueError('SFC 导入不接受子程序编辑。')
-        keywords = {'imported': decode_upload(arguments.get('data_base64', ''))}
+        keywords = {'imported': decode_candidate_upload(arguments.get('data_base64', ''))}
     elif operation == 'edit':
         if not context.version_id or context.native_snapshot is None or 'data_base64' in arguments:
             raise ValueError('SFC 编辑需要当前版本的 GXW 快照，不接受导入字节。')
@@ -421,7 +421,7 @@ def _read_st_project(context: ToolContext, arguments: Mapping[str, Any]) -> Dict
 
 def _create_st_candidate(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     import tempfile
-    from application.fbd import _native_candidate, decode_upload, pack_candidate
+    from application.fbd import _native_candidate, decode_candidate_upload, pack_candidate
     from application.native_st import prepare_candidate
     operation = arguments['operation']
     if operation == 'generate':
@@ -442,7 +442,7 @@ def _create_st_candidate(context: ToolContext, arguments: Mapping[str, Any]) -> 
         return result
     authored = None
     if operation == 'import':
-        raw, selected = decode_upload(arguments['data_base64']), arguments['program']
+        raw, selected = decode_candidate_upload(arguments['data_base64']), arguments['program']
     else:
         from gxw.st_program import background_st_program_plan
         baseline = context.native_snapshot or context.fbd_baseline

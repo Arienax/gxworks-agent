@@ -9,7 +9,6 @@ from dataclasses import replace
 import re
 
 from .callable_sources import ProjectCallableSources
-from .container_writer import validate_cfb_streams
 from .declarations import (BASIC_TYPES, CLASS_CODES, _type_parts, edit_declarations,
                            parse_declarations)
 from .models import GXWFormatError
@@ -349,8 +348,8 @@ def _configuration_plan(config,streams,command,caller):
 
 
 def _context(raw, *, require_fbd=False, allow_source_gaps=False):
-    from .integrity import read_project_hdb
-    outer = validate_cfb_streams(raw)
+    from .integrity import read_outer_streams, read_project_hdb
+    outer = read_outer_streams(raw)
     nested = read_project_hdb(outer).payloads
     mapping = project_stream_mapping(outer)
     streams = {name: nested[key] for name, key in mapping.items() if key in nested}

@@ -357,15 +357,14 @@ def _native_connections(cells, *, cpu):
 
 def read_sfc_project_context(raw: bytes, program_name: str | None = None) -> SfcProjectContext:
     """Bind selected SFC source, labels and CPU to the same current GXW bytes."""
-    from .container_writer import validate_cfb_streams
-    from .integrity import read_project_hdb
+    from .integrity import read_outer_streams, read_project_hdb
     from .declarations import parse_declarations
     from .project_metadata import logical_mapping, project_source_groups, read_project_text_context
 
     raw = bytes(raw)
-    outer = validate_cfb_streams(raw)
-    mapping = project_stream_mapping(outer)
+    outer = read_outer_streams(raw)
     nested = read_project_hdb(outer).payloads
+    mapping = project_stream_mapping(outer)
     projects = [read_project_text_context(nested[key]) for name, key in mapping.items()
                 if name.endswith('.prj') and key in nested]
     if len(projects) != 1:

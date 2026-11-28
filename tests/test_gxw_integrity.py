@@ -10,7 +10,7 @@ from gxw.container_writer import validate_cfb_streams
 from gxw.integrity import (GXWIntegrityError, inspect_project_integrity, read_project_hdb,
                            rebuild_project_integrity, replace_hdb_streams)
 from gxw.models import GXWFormatError
-from gxw.project_metadata import logical_mapping
+from gxw.project_metadata import logical_mapping, xml_elements
 from tools.offline_inputs import private_path
 
 
@@ -49,10 +49,13 @@ def test_native_integrity_controls_and_noop_are_exact(saved, suffix_bytes):
 @pytest.mark.parametrize('member', ['history.xml', 'Project.gd2', '_hdb'])
 def test_corrupt_native_records_are_distinguished_from_unknown_layout(member):
     outer = dict(_native_outer())
-    changed = bytearray(outer[member])
-    offset = -1 if member != 'history.xml' else 0
-    changed[offset] = ord('1') if changed[offset] != ord('1') else ord('2')
-    outer[member] = bytes(changed)
+    if member == 'history.xml':
+        _, encoding = xml_elements(outer[member])
+        outer[member] += '\n'.encode(encoding)
+    else:
+        changed = bytearray(outer[member])
+        changed[-1] = ord('1') if changed[-1] != ord('1') else ord('2')
+        outer[member] = bytes(changed)
     assert inspect_project_integrity(outer)['status'] == 'corrupt'
     with pytest.raises(GXWIntegrityError, match='integrity records differ'):
         read_project_hdb(outer)
@@ -70,8 +73,8 @@ def test_unknown_nonempty_native_envelope_is_not_discarded(entry):
 
 @pytest.mark.parametrize('empty_entry', [None, b''])
 def test_ordinary_projects_never_acquire_a_native_table(empty_entry):
-    from tests.test_gxw_project_writer import cfb_fixture
-    outer = {'_hdb': cfb_fixture({'1': b'unchanged', '2': b'other'}), 'history.xml': b'history'}
+    from tests.test_gxw_project_writer import EMPTY_BLOCK_PASSWORD, ordinary_project_streams
+    outer = ordinary_project_streams({'1': b'unchanged', '2': b'other'}, history=b'history')
     if empty_entry is not None:
         outer['Project.gd2'] = empty_entry
     envelope = read_project_hdb(outer)
@@ -79,7 +82,8 @@ def test_ordinary_projects_never_acquire_a_native_table(empty_entry):
     body, _ = replace_hdb_streams(envelope, {'1': b'longer source'})
     result = rebuild_project_integrity(envelope, outer, body)
     assert result.get('Project.gd2') == empty_entry
-    assert read_project_hdb(result).payloads == {'1': b'longer source', '2': b'other'}
+    assert read_project_hdb(result).payloads == {'1': b'longer source', '2': b'other',
+                                                 'BlockPassword.bpw': EMPTY_BLOCK_PASSWORD}
     assert result['history.xml'] == b'history'
 
 

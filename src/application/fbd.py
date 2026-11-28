@@ -18,6 +18,7 @@ import time
 from gxw.object_model import (export_object_model,
                               prepare_object_project, read_project_context, source_checks)
 from gxw.project_writer import write_prepared_project
+from gxw.protection import GXWProtectionError, open_unprotected_hdb
 from gxw.render import render_structured_svg
 from .workspace import ConflictError, atomic_json, canonical_hash, contained, read_json, record_id
 
@@ -171,13 +172,21 @@ def decode_upload(value):
 
 
 def inspect_upload(data_base64):
-    from gxw.container_writer import validate_cfb_streams
-    from gxw.integrity import read_project_hdb
+    from gxw.integrity import read_outer_streams, read_project_hdb
     from gxw.project_metadata import project_stream_mapping
-    streams = validate_cfb_streams(decode_upload(data_base64))
-    mapping = project_stream_mapping(streams)
+    streams = read_outer_streams(decode_upload(data_base64))
     payloads = read_project_hdb(streams).payloads
+    mapping = project_stream_mapping(streams)
     return {"programs": sorted(k for k, v in mapping.items() if k.endswith(".pou") and v in payloads)}
+
+
+def decode_candidate_upload(value):
+    """Reject protected uploads before creating candidate directories."""
+    from gxw.container import CompoundFile
+
+    raw = decode_upload(value)
+    open_unprotected_hdb(CompoundFile(raw))
+    return raw
 
 
 def read_snapshot(raw, program_name=None):
@@ -328,8 +337,7 @@ def _write_candidate(model, baseline=None, *, native_save=False, device_comments
 
 def _target_baseline(baseline, plc_model):
     """Check CPU identity without choosing a POU or invoking native writes."""
-    from gxw.container_writer import validate_cfb_streams
-    from gxw.integrity import read_project_hdb
+    from gxw.integrity import read_outer_streams, read_project_hdb
     from gxw.project_metadata import project_stream_mapping, read_project_text_context
     from gxworks2.project_profiles import native_project_profile
     from gxw.models import GXWFormatError
@@ -341,9 +349,9 @@ def _target_baseline(baseline, plc_model):
             baseline = blank_fbd_baseline(plc_model)
         except GXWFormatError as error:
             raise FBDValidationError(str(error)) from error
-    outer = validate_cfb_streams(baseline)
-    mapping = project_stream_mapping(outer)
+    outer = read_outer_streams(baseline)
     payloads = read_project_hdb(outer).payloads
+    mapping = project_stream_mapping(outer)
     contexts = [read_project_text_context(payloads[key]) for name, key in mapping.items() if name.endswith('.prj')]
     if len(contexts) != 1:
         raise FBDValidationError('FBD project requires one CPU configuration')
@@ -749,6 +757,8 @@ class FBDService:
                 result['task_scopes'] = context.task_scopes()
                 result['source_svg'] = context.svg()
                 return result
+            except GXWProtectionError:
+                raise
             except (GXWFormatError, KeyError, TypeError) as error:
                 raise FBDValidationError(str(error)) from error
 
@@ -768,6 +778,9 @@ class FBDService:
                         "svg": context.svg(), "model": context.object_model(),
                         "gx_compile": "not_run", 'save_policy': save_policy,
                         'source_checks': source_checks(context)}
+            except GXWProtectionError:
+                self._prepared_preview = None
+                raise
             except GXWFormatError as error:
                 self._prepared_preview = None
                 raise FBDValidationError(str(error)) from error
@@ -779,6 +792,8 @@ class FBDService:
         from gxw.models import GXWFormatError
         try:
             return self._propose(command)
+        except GXWProtectionError:
+            raise
         except GXWFormatError as error:
             raise FBDValidationError(str(error)) from error
 
@@ -841,7 +856,7 @@ class FBDService:
                     raise ValueError('编译保存需要当前 FBD 基础版本，不接受源码修改。')
                 args.update(baseline=baseline,compile_save=True,program_name=version.get('program_name'),summary='原生编译保存 FBD 工程')
             elif operation == "import":
-                args.update(imported=decode_upload(command.get("data_base64", "")),
+                args.update(imported=decode_candidate_upload(command.get("data_base64", "")),
                             program_name=command.get("program"), summary="导入 GXW 工程中的结构化梯形图/FBD",
                             native_save=command.get('native_save') is True)
             elif operation == 'import_library':
@@ -849,7 +864,7 @@ class FBDService:
                     raise ValueError('库导入需要已保存的 FBD 基础版本和 library_name。')
                 if any(command.get(key) is not None for key in ('model', 'program', 'source_name')):
                     raise ValueError('库导入只接受来源 GXW、库名和基础版本。')
-                args.update(baseline=baseline, library_source=decode_upload(command.get('data_base64')),
+                args.update(baseline=baseline, library_source=decode_candidate_upload(command.get('data_base64')),
                             library_name=command['library_name'], program_name=version.get('program_name'),
                             summary='导入用户库：' + command['library_name'])
             elif operation == "convert":

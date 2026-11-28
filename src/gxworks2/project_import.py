@@ -10,6 +10,16 @@ import re
 import time
 
 
+_AUTH_DIALOG_TITLE = r"(?:用户认证|用戶認證|使用者認證|使用者驗證|User\s+Authentication)"
+_AUTH_DIALOG = re.compile(_AUTH_DIALOG_TITLE, re.I)
+_OPEN_DIALOG = re.compile(rf"^(?:打开工程|Open Project|{_AUTH_DIALOG_TITLE})$", re.I)
+
+
+def _auth_required():
+    return {"success": False, "error_code": "gx_auth_required",
+            "message": "GX Works2 要求进行用户认证。请在 GX Works2 中处理该窗口。"}
+
+
 class GXWProjectAutomation:
     def __init__(self, timeout=30):
         from .ui_automation import PywinautoGXWorks2UIAutomation
@@ -18,21 +28,28 @@ class GXWProjectAutomation:
 
     def open_project(self, session, path):
         ui = self.ui
-        if ui._native_dialog_handles(session):
+        dialogs = ui._native_dialog_handles(session)
+        if dialogs:
+            if any(_AUTH_DIALOG.fullmatch(ui._native_window_title(handle)) for handle in dialogs):
+                return _auth_required()
             return {"success": False, "error_code": "gx_modal_open",
                     "message": "请先处理 GX Works2 中已有的对话框，再重新提出导入。"}
         main = ui._main_window(session)
         main.set_focus()
         main.type_keys("^o")
-        dialog = ui._wait_legacy_dialog(session, re.compile(r"^(打开工程|Open Project)$", re.I))
-        ui._set_legacy_file_name(dialog, path)
+        dialog = ui._wait_legacy_dialog(session, _OPEN_DIALOG)
+        if _AUTH_DIALOG.fullmatch(dialog.window_text().strip()):
+            return _auth_required()
+        ui._set_legacy_file_name(dialog, path, post_submit=True)
         # GX itself truncates the directory in its actual window title. The
         # coordinator creates a fresh UUID filename, also visible in that title.
         expected = Path(path).name.casefold()
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
-            title = main.window_text().replace("/", "\\").casefold()
             dialogs = ui._native_dialog_handles(session)
+            if any(_AUTH_DIALOG.fullmatch(ui._native_window_title(handle)) for handle in dialogs):
+                return _auth_required()
+            title = main.window_text().replace("/", "\\").casefold()
             if expected in title and main.is_enabled() and not dialogs:
                 return {"success": True, "error_code": None,
                         "message": "GX Works2 已打开此版本的工程副本；请在 GX 中编译并检查结果。"}

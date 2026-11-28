@@ -14,9 +14,11 @@ from dataclasses import dataclass
 import hashlib
 import struct
 
-from .container import CompoundFile
+from .container import CFB_SIGNATURE, CompoundFile
 from .container_writer import replace_stream_within_allocation, replace_project_stream, validate_cfb_streams
 from .models import GXWFormatError, NodeKind, StructuredNode, StructuredWire
+from .protection import GXWProtectionError, open_unprotected_hdb
+from .integrity import read_physical_hdb
 from .project_metadata import logical_mapping, synchronize_history
 from .project_writer import ProjectWriteResult, binary_diff
 from .structured_pou import parse_structured_pou
@@ -279,8 +281,10 @@ def inspect_project(raw: bytes) -> ProjectImage:
     streams, diagnostics, unbacked = [], [], []
     try:
         outer = CompoundFile(raw)
-    except (ValueError, KeyError, IndexError) as exc:
-        return ProjectImage(bytes(raw), (), ("outer: " + str(exc),), ())
+    except (ValueError, LookupError, struct.error) as exc:
+        if raw.startswith(CFB_SIGNATURE):
+            raise GXWProtectionError('GXW_PROTECTION_UNKNOWN', reason='unreadable_outer') from None
+        return ProjectImage(raw, (), ('outer: ' + str(exc),), ())
 
     def inventory(cfb, layer, mapping=None):
         names = {v: k for k, v in (mapping or {}).items()}
@@ -296,6 +300,7 @@ def inspect_project(raw: bytes) -> ProjectImage:
             except (ValueError, KeyError, IndexError) as exc:
                 streams.append(StreamImage(layer, entry.index, entry.name, names.get(entry.name), None, (), str(exc)))
 
+    nested = open_unprotected_hdb(outer)
     inventory(outer, "outer")
     mapping = {}
     try:
@@ -303,7 +308,6 @@ def inspect_project(raw: bytes) -> ProjectImage:
     except (ValueError, KeyError, IndexError) as exc:
         diagnostics.append("mapping: " + str(exc))
     try:
-        nested = CompoundFile(outer.read_stream("_hdb"))
         inventory(nested, "nested", mapping)
         for logical, name in mapping.items():
             if not nested.find_streams(name):
@@ -333,12 +337,11 @@ def patch_structured_symbol_equal_size(source: bytes, *, expected_sha256: str,
     if len(old_text) != len(new_text):
         raise GXWFormatError("lossless patch requires equal UTF-16 byte length")
     outer_payloads = validate_cfb_streams(source)
+    nested_payloads = read_physical_hdb(outer_payloads)
     mapping = project_stream_mapping(outer_payloads)
     if logical_name not in mapping:
         raise GXWFormatError("unresolved patch program")
     stream = mapping[logical_name]
-    hdb = outer_payloads["_hdb"]
-    nested_payloads = validate_cfb_streams(hdb)
     raw = nested_payloads[stream]
     program = parse_structured_pou(raw, logical_name=logical_name, preserve_unsupported_records=True)
     targets = [n for n in program.nodes if n.offset == node_offset and n.symbol == old_symbol]
@@ -377,10 +380,11 @@ def patch_token_constant(source: bytes, *, expected_sha256: str,
     if type(old_value) is not int or type(new_value) is not int:
         raise GXWFormatError("constant values must be integers")
     outer = CompoundFile(source)
+    nested = open_unprotected_hdb(outer)
     mapping = project_stream_mapping(outer)
     if logical_name not in mapping or not logical_name.endswith(".Program.pou"):
         raise GXWFormatError("unresolved token program")
-    raw = CompoundFile(outer.read_stream("_hdb")).read_stream(mapping[logical_name])
+    raw = nested.read_stream(mapping[logical_name])
     listing = decode_token_listing(raw)
     targets = [t for instruction in listing.instructions for t in instruction.tokens[1:]
                if t.offset == token_offset]
@@ -454,10 +458,9 @@ def _patch_program_range_equal_size(source: bytes, logical_name: str, start: int
                                   old_text: bytes, new_text: bytes) -> ProjectWriteResult:
     """Shared physical patch engine; callers establish the semantic target."""
     outer_payloads = validate_cfb_streams(source)
+    nested_payloads = read_physical_hdb(outer_payloads)
     mapping = project_stream_mapping(outer_payloads)
     stream = mapping[logical_name]
-    hdb = outer_payloads["_hdb"]
-    nested_payloads = validate_cfb_streams(hdb)
     raw = nested_payloads[stream]
     if start < 0 or len(old_text) != len(new_text) or raw[start:start + len(old_text)] != old_text:
         raise GXWFormatError("program patch range is not source-bound/equal-size")
@@ -466,6 +469,7 @@ def _patch_program_range_equal_size(source: bytes, logical_name: str, start: int
                                                        {logical_name: (stream, raw, new)}, current_mapping=mapping)
     if len(history) != len(outer_payloads["history.xml"]):
         raise GXWFormatError("metadata resize is outside the bounded patch contract")
+    hdb = outer_payloads["_hdb"]
     hdb_new = replace_stream_within_allocation(hdb, stream, new)
     result = replace_stream_within_allocation(source, "_hdb", hdb_new)
     result = replace_stream_within_allocation(result, "history.xml", history)
