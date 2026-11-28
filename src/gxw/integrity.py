@@ -21,6 +21,7 @@ from .container import CompoundFile, FREESECT
 from .container_writer import (replace_project_stream, replace_stream_within_allocation,
                                validate_cfb_streams)
 from .models import GXWFormatError
+from .protection import GXWProtectionError, assert_gxw_unprotected, open_unprotected_hdb
 
 
 INTEGRITY_MEMBERS = ('dataprotection.xml', 'history.xml', 'label.xml', 'labellink.xml',
@@ -114,7 +115,43 @@ def _read_hdb_body(body: bytes, *, native_table: bool = False) -> tuple[dict[str
     return validate_cfb_streams(body[:end]), suffix
 
 
+def read_outer_streams(raw: bytes) -> dict[str, bytes]:
+    """Validate the outer CFB without masking a protection denial as ordinary damage."""
+    try:
+        return validate_cfb_streams(raw)
+    except GXWFormatError:
+        # For an identifiable GXW, an ambiguous/truncated security stream or
+        # damage to another allocation must not hide the protection decision.
+        outer = CompoundFile(raw)
+        if outer.find_streams('_hdb'):
+            open_unprotected_hdb(outer)
+        raise
+
+
+def read_physical_hdb(outer: Mapping[str, bytes]) -> dict[str, bytes]:
+    """Read the physical streams for callers independent of the native save envelope."""
+    try:
+        nested = validate_cfb_streams(outer['_hdb'])
+    except (KeyError, GXWFormatError):
+        open_unprotected_hdb(outer)
+        raise
+    assert_gxw_unprotected(outer, nested)
+    return nested
+
+
 def read_project_hdb(outer: Mapping[str, bytes]) -> HdbEnvelope:
+    """Return a validated envelope only after confirming the entire project is unprotected."""
+    try:
+        envelope = _read_project_envelope(outer)
+    except GXWFormatError:
+        # Protection still takes precedence when integrity verification fails.
+        open_unprotected_hdb(outer)
+        raise
+    assert_gxw_unprotected(outer, envelope.payloads)
+    return envelope
+
+
+def _read_project_envelope(outer: Mapping[str, bytes]) -> HdbEnvelope:
     """Read nested streams without treating a native integrity table as CFB.
 
     Missing/empty Project.gd2 uses the ordinary CFB format. A nonempty native
@@ -152,6 +189,8 @@ def inspect_project_integrity(outer: Mapping[str, bytes]) -> dict:
     """Return capability diagnostics for absent, verified, unsupported or corrupt."""
     try:
         envelope = read_project_hdb(outer)
+    except GXWProtectionError:
+        raise
     except GXWIntegrityError as error:
         return {'status': error.status, 'supported': False, 'message': str(error)}
     except GXWFormatError as error:

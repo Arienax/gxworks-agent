@@ -10,6 +10,7 @@ from typing import Protocol
 
 from agent_runtime.plc_tools import ToolContext, build_tool_context
 from application.projects import ProjectService
+from gxw.protection import GXWProtectionError
 from shared.records import record_id
 
 
@@ -70,11 +71,15 @@ class SessionToolContextProvider:
     def get_context(self) -> ToolContext:
         try:
             return self.projects.tool_context(self.project_id, self.version_id)
+        except GXWProtectionError:
+            raise
         except (KeyError, ValueError, OSError) as error:
             raise ContextUnavailableError(str(error)) from error
 
     def get_model_context(self) -> ToolContext:
         try:
             return self.projects.tool_context(self.project_id, self.version_id, requirement='model')
+        except GXWProtectionError:
+            raise
         except (KeyError, ValueError, OSError) as error:
             raise ContextUnavailableError(str(error)) from error

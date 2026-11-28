@@ -437,6 +437,8 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 | `tests/test_gxw_project_import.py` | focused coverage for gxw project import |
 | `tests/test_gxw_project_roundtrip.py` | focused coverage for gxw project roundtrip |
 | `tests/test_gxw_project_writer.py` | focused coverage for gxw project writer |
+| `tests/test_gxw_protection.py` | project permissions, block-password framing and fail-closed offline reads |
+| `tests/test_gxw_protection_services.py` | protected uploads through inspection, import, Web and MCP, including workspace side effects |
 | `tests/test_gxw_integrity.py` | observed GXW save-integrity envelope, opaque suffixes and nested stream allocation |
 | `tests/test_gxw_token_encoder.py` | CPU-bound offline instruction encoding against independent frozen native records |
 | `tests/test_gxw_device_comments.py` | lossless QCD address identity, row edits, Unicode and independent native table controls |

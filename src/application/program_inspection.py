@@ -322,6 +322,7 @@ class ProgramInspectionService:
     def inspect_gxw_project(self, *, data_base64=None, path=None, program=None):
         from application.gxw_files import read_file_input
         from gxw.models import GXWFormatError
+        from gxw.protection import GXWProtectionError
         from gxw.offline_project import read_offline_project, inspect_offline_project, read_ordered_program
         raw = read_file_input(data_base64=data_base64, path=path)
         project = read_offline_project(raw, allow_unverified=True)
@@ -345,6 +346,8 @@ class ProgramInspectionService:
             elif selected['language'] == 'fbd':
                 from gxw.object_model import read_project_context
                 parsed['source_model'] = read_project_context(raw, selected['source_name']).object_model()
+        except GXWProtectionError:
+            raise
         except GXWFormatError as error:
             selected.update(readable=False, offline_editable=False, reason=str(error))
             public['programs'] = [selected if row['source_name'] == selected['source_name'] else row

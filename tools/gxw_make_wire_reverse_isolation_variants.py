@@ -16,6 +16,7 @@ from gxw.container import CompoundFile
 from gxw.container_writer import replace_stream_within_allocation
 from gxw.models import GXWFormatError
 from gxw.project_resolver import GXWProjectResolver
+from gxw.protection import open_unprotected_hdb
 from gxw.structured_pou import parse_structured_pou
 
 
@@ -126,7 +127,7 @@ def main() -> None:
     donor_bytes = args.donor_gxw.read_bytes()
     base_outer = CompoundFile(base_bytes, source=args.base_gxw)
     donor_outer = CompoundFile(donor_bytes, source=args.donor_gxw)
-    base_hdb = CompoundFile(base_outer.read_stream("_hdb"))
+    base_hdb = open_unprotected_hdb(base_outer)
 
     donor_resolver = GXWProjectResolver(donor_outer)
     donor_program_name = donor_resolver.choose_program_pou()

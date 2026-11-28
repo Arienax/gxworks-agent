@@ -7,6 +7,7 @@ import copy
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from gxw.protection import GXWProtectionError
 from application.instruction_research import CANDIDATE_TOOLS, REVIEW_SCHEMA, new_candidate, research_plan
 from agent_runtime.tool_schema import validate_schema
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS, SOURCE_ACTIONS
@@ -223,6 +224,9 @@ class ToolRegistry:
                     data.update(valid=False, status="unverified", reason="source_coverage_incomplete")
         except ToolPreconditionError as error:
             return {"ok": False, "tool": definition.name, "error": error.payload()}
+        except GXWProtectionError as error:
+            return {"ok": False, "tool": definition.name, "error": {
+                "code": error.code, "message": str(error), "next_actions": []}}
         except PermissionError as error:
             return {"ok": False, "tool": definition.name, "error": {
                 "code": "PERMISSION_DENIED", "message": str(error), "next_actions": []}}

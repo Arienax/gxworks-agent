@@ -966,7 +966,7 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         raise RuntimeError("未检测到GX Works2文件选择对话框")
 
     @staticmethod
-    def _set_legacy_file_name(dialog, path):
+    def _set_legacy_file_name(dialog, path, *, post_submit=False):
         edits = [control for control in dialog.children(class_name="Edit") if control.is_enabled()]
         if not edits:
             edits = [control for control in dialog.descendants(class_name="Edit") if control.is_enabled()]
@@ -974,6 +974,15 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
             raise RuntimeError("文件选择对话框中没有文件名输入框")
         target = edits[0]
         target.set_edit_text(str(Path(path).resolve()))
+
+        def submit_native(handle, message, wparam):
+            user32 = ctypes.windll.user32
+            if post_submit:
+                # A modal opened by IDOK can keep the native handler blocked.
+                if not user32.PostMessageW(handle, message, wparam, 0):
+                    raise ctypes.WinError()
+            else:
+                user32.SendMessageW(handle, message, wparam, 0)
 
         # GX Works2 uses a legacy MFC common dialog. Depending on Windows/GX
         # build, the default Save/Open button may be a direct child or exposed
@@ -1010,7 +1019,7 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
                 continue
             handle = int(getattr(button, "handle", 0) or 0)
             if os.name == "nt" and handle:
-                ctypes.windll.user32.SendMessageW(handle, 0x00F5, 0, 0)  # BM_CLICK
+                submit_native(handle, 0x00F5, 0)  # BM_CLICK
             else:
                 click = getattr(button, "click", None)
                 if callable(click):
@@ -1021,7 +1030,7 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
 
         dialog_handle = int(getattr(dialog, "handle", 0) or 0)
         if os.name == "nt" and dialog_handle:
-            ctypes.windll.user32.SendMessageW(dialog_handle, 0x0111, 1, 0)  # WM_COMMAND/IDOK
+            submit_native(dialog_handle, 0x0111, 1)  # WM_COMMAND/IDOK
             return
         target.type_keys("{ENTER}")
 

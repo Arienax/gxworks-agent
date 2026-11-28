@@ -23,6 +23,7 @@ from typing import Any
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, NATIVE_INSPECTION_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.runtime import public_tool_result_data
+from gxw.protection import GXWProtectionError, GXW_PROTECTION_CODES
 
 
 class ServiceConnectionError(RuntimeError):
@@ -92,6 +93,17 @@ class ApplicationServiceClient:
             with self._opener.open(request, timeout=None if native_validation else self.timeout) as response:
                 raw = response.read(self.MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as error:
+            if error.code == 403 and path == '/api/agent/tools/call':
+                try:
+                    with error:
+                        raw = error.read(self.MAX_RESPONSE_BYTES + 1)
+                    failure = json.loads(raw) if len(raw) <= self.MAX_RESPONSE_BYTES else None
+                except (OSError, ValueError):
+                    failure = None
+                detail = failure.get('error') if isinstance(failure, dict) else None
+                code = detail.get('code') if isinstance(detail, dict) else None
+                if isinstance(code, str) and code in GXW_PROTECTION_CODES:
+                    raise GXWProtectionError(code) from None
             raise ServiceConnectionError("Local agent service rejected the request (HTTP %d)." % error.code) from None
         except (urllib.error.URLError, OSError, TimeoutError) as error:
             raise ServiceConnectionError("Local agent service is unavailable; check its address and agent token.") from None
@@ -131,10 +143,15 @@ class ApplicationServiceClient:
         payload = {"project_id": project_id, "name": name, "arguments": arguments, "call_id": call_id}
         if version_id is not None:
             payload["version_id"] = version_id
-        response = self._request("/api/agent/tools/call", payload,
-            native_validation=name in NATIVE_INSPECTION_TOOL_NAMES or (
-                name == 'validate_project' and isinstance(arguments, dict) and arguments.get('native') is True),
-            defer_read=defer_read)
+        try:
+            response = self._request("/api/agent/tools/call", payload,
+                native_validation=name in NATIVE_INSPECTION_TOOL_NAMES or (
+                    name == 'validate_project' and isinstance(arguments, dict) and arguments.get('native') is True),
+                defer_read=defer_read)
+        except GXWProtectionError as error:
+            data = {"ok": False, "tool": name, "error": {
+                "code": error.code, "message": str(error), "next_actions": []}}
+            return ToolResult(call_id, name, json.dumps(data, ensure_ascii=False), data, is_error=True)
         data = response.get("data")
         if not isinstance(data, dict):
             raise ServiceConnectionError("Local agent service returned an invalid tool result.")

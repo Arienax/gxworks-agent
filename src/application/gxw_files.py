@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from gxw.models import GXWFormatError
+from gxw.protection import GXWProtectionError as GXWProtectionError, GXW_PROTECTION_CODES as GXW_PROTECTION_CODES
 from gxw.offline_project import read_offline_project, inspect_offline_project, read_ordered_program
 from .fbd import decode_upload, json_bytes, pack_candidate
 

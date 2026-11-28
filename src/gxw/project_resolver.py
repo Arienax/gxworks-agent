@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 from .container import CompoundFile
 from .models import GXWFormatError
+from .protection import open_unprotected_hdb
 
 
 @dataclass(frozen=True)
@@ -23,11 +24,7 @@ class GXWProjectResolver:
 
     def __init__(self, outer: CompoundFile) -> None:
         self.outer = outer
-        try:
-            nested_data = outer.read_stream("_hdb")
-        except KeyError as exc:
-            raise GXWFormatError("GXW project does not contain the _hdb stream") from exc
-        self.hdb = CompoundFile(nested_data, source=outer.source)
+        self.hdb = open_unprotected_hdb(outer)
         self._logical_to_stream = self._load_project_data_map()
 
     @classmethod

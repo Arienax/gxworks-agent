@@ -23,6 +23,7 @@ from application.project_commands import SpecConfirmationError
 from application.projects import media_type, public
 from application.workbench import WorkbenchService, sfc_requirement, ChangeScopeError
 from application.fbd import FBDValidationError
+from application.gxw_files import GXWProtectionError, GXW_PROTECTION_CODES
 from application.execution import ExecutionUnavailableError
 from application.workspace import ConflictError, default_state_dir
 from shared.paths import local_data_dir
@@ -175,6 +176,10 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
     @app.exception_handler(KeyError)
     async def missing(_request, _error):
         return JSONResponse({"error": {"code": "not_found", "message": "工程资源不存在或尚未生成。"}}, status_code=404)
+
+    @app.exception_handler(GXWProtectionError)
+    async def protected_gxw(_request, error):
+        return JSONResponse({"error": {"code": error.code, "message": public(str(error))}}, status_code=403)
 
     @app.exception_handler(ValueError)
     async def invalid(_request, _error):
@@ -625,7 +630,12 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
         options = command.model_dump()
         if request.headers.get('x-gxworks-deferred-read') == '1':
             options['defer_read'] = True
-        return service.agent_call(options)
+        result = service.agent_call(options)
+        if result.get('is_error'):
+            code = result['data'].get('error', {}).get('code')
+            if code in GXW_PROTECTION_CODES:
+                raise GXWProtectionError(code)
+        return result
 
     @app.post("/api/agent/read-delivery", include_in_schema=False)
     def finish_agent_read(command: AgentReadDelivery):
