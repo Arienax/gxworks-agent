@@ -1,0 +1,119 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+"""Parameter-only FBD generation; gxw owns interface expansion and geometry."""
+
+
+# The preserve-only explanation is additive read-only metadata. The legacy
+# ``preserve_blocks`` offset list stays the authoritative control input.
+_PRESERVED_BLOCK_DETAIL_SCHEMA = {
+    'type': 'object', 'properties': {
+        'source_block': {'type': 'integer'}, 'source_offset': {'type': 'integer'},
+        'index': {'type': 'integer'}, 'title': {'type': 'string'},
+        'comment': {'type': 'string'}, 'label': {'type': 'string'},
+        'parameterizable': {'type': 'boolean', 'const': False},
+        'reasons': {'type': 'array', 'items': {
+            'type': 'object', 'properties': {
+                'code': {'type': 'string'}, 'message': {'type': 'string'}},
+            'required': ['code', 'message'], 'additionalProperties': False}},
+        'readable': {'type': 'array', 'items': {'type': 'string'}},
+        'editable': {'type': 'array', 'items': {'type': 'string'}},
+        'preserve_scope': {'type': 'array', 'items': {'type': 'string'}},
+        'dependencies': {'type': 'array', 'items': {
+            'type': 'object', 'additionalProperties': True}},
+        'counts': {'type': 'object', 'additionalProperties': {'type': 'integer'}}},
+    'required': ['source_block', 'reasons', 'readable', 'editable'],
+    'additionalProperties': False}
+
+
+FBD_PARAMETER_MODEL_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'schema_version': {'const': 2}, 'program': {'type': 'string'},
+        'declaration_edits': {'type': 'object'},
+        'preserve_blocks': {'type': 'array', 'items': {'type': 'integer'}},
+        'preserve_block_details': {'type': 'array', 'items': _PRESERVED_BLOCK_DETAIL_SCHEMA},
+        'networks': {'type': 'array', 'items': {
+            'type': 'object', 'properties': {
+                'name': {'type': 'string'}, 'comment': {'type': 'string'},
+                'title': {'type': 'string'}, 'block_comment': {'type': 'string'},
+                'source_block': {'type': 'integer'},
+                'execution_order': {'type': 'array', 'items': {'type': 'string'}, 'uniqueItems': True},
+                'calls': {'type': 'array', 'items': {
+                    'type': 'object', 'properties': {
+                        'id': {'type': 'string'}, 'type': {'type': 'string'}, 'instance': {'type': 'string'},
+                        'arguments': {'type': 'object', 'additionalProperties': {'type': 'string'}}},
+                    'required': ['id', 'type', 'instance'], 'additionalProperties': False}},
+                'nodes': {'type': 'array', 'items': {
+                    'type': 'object', 'properties': {
+                        'id': {'type': 'string'}, 'template': {'type': 'string'}, 'symbol': {'type': 'string'},
+                        'arguments': {'type': 'object', 'additionalProperties': {'type': 'string'}},
+                        'port_edits': {'type': 'object'}},
+                    'required': ['id', 'template'], 'additionalProperties': False}},
+                'wires': {'type': 'array', 'items': {
+                    'type': 'object', 'properties': {'from': {'type': 'string'}, 'to': {'type': 'string'}},
+                    'required': ['from', 'to'], 'additionalProperties': False}}},
+            'additionalProperties': False}}},
+    'required': ['networks'], 'additionalProperties': False}
+
+
+FBD_GENERATION_PROMPT = """Generate GX Works2 FBD/structured ladder parameters. Return JSON only:
+{"summary":"human-readable summary","model":{"schema_version":2,"program":"supplied program","networks":[...]}}.
+Use the supplied parameter_schema. This is a candidate, not a compiled or executed program.
+Honor the confirmed specification and explicit I/O. Never invent stop/emergency addresses.
+For a complex machine, use FBD to assemble cohesive ST function blocks through named interfaces.
+Encapsulate sequence/state, timing/counting, alarms and output interlocks in appropriate reusable
+FB types, with separate instances for independent state. Keep the main diagram in small, readable
+functional networks, using named intermediate signals and short connections. Do not flatten a
+state machine into a large collection of Boolean gates, or hide the whole machine in one opaque FB.
+Required ST implementations must be created through the project-definition workflow before graph
+assembly; do not invent missing interfaces or substitute a gate expansion for missing FB definitions.
+Core creates blocks, current interfaces, dimensions, IN_OUT positions and orthogonal wires.
+Do not return coordinates, dimensions, ports, canvas_height, source_offset or wire bend points.
+Each network accepts calls, nodes, wires and its saved block text. Networks execute in supplied order;
+Core separates disconnected diagrams into native blocks while retaining that order.
+A network's title is the native network title, which is also the label a Jump addresses; it MUST be empty
+"" unless this network is a Jump target formatted as "<identifier>:" (with trailing colon, otherwise native
+compile rejects with 0x500c2032). Put human-readable network headings in block_comment. Keep both unchanged
+unless the request edits that text. comment stays the text of the graphical comment records drawn inside
+the block; it is not the network comment.
+Keep source_block on every existing network you did not delete, and keep the supplied network order, so
+each block keeps its own title, label and comment instead of being recreated without them.
+Structured FBD parameter networks have NO implicit left power rail: an unconnected contact IN port triggers
+native compile errors 0x500c2010/0x500c2020. Prefer input/output variable or device terminals driving FBs/functions
+(or Boolean operators @AND-2/@OR-2/NOT); if using relay contact/coil nodes in a parameter network, feed the
+first contact IN port from an input terminal with symbol "TRUE".
+Never assign explicit M/D/T/C/S/R/W/B devices inside project_options.reserved_auto_allocation_ranges
+(system_variable_ranges, e.g. FX3U M3840..M7679 and D512..D999), which are reserved for compiler auto-allocation
+(native error 0x500f1028). Omit device on internal labels or choose addresses outside those reserved pools.
+In global declarations, omit iec_address for X/Y/M/D so Core derives the CPU-radix IEC address automatically
+(X/Y use flat decimal index %IX<n>/%QX<n> without .bit, e.g. FX3U octal X10 -> %IX8, Q hex X10 -> %IX16).
+For a normal FB call use {"id":"power","type":"SourceFb","instance":"Power1",
+"arguments":{"Enable":"Enable1","Axis":"Axis1","Status":"Status1"}} inside calls.
+Argument keys are current source formal names; values are variable/device/GX Works2 FBD constant strings.
+Use supplied FBD literal rules (e.g. K0 or 0, T#1s); IEC typed prefixes such as INT#0 are not admitted here.
+A single IN_OUT argument binds its input and output to that same actual variable. Explicit
+in.NAME/out.NAME endpoint bindings remain available when separate actuals are intentional.
+An IN_OUT constant binds only the input half, and needs a current callee language/output-use rule.
+Within each network, execution_order may name every call once. Without it, listed call order
+is retained for shared storage and repeated FB instances. Data/EN dependencies also constrain layout.
+Reusing an FB instance shares its state. EN disabled, IN false and reset are different operations.
+Existing feedback blocks may be preserved; a stateful block alone does not establish valid feedback timing.
+Source definitions and actual symbols must exist or be explicitly declared. Do not invent
+FB interfaces, copy a name into an empty implementation, or approximate unsupported behavior.
+For contacts, coils, input/output terminals and functions use nodes=[{id,template,symbol}].
+Optional arguments on callable nodes use the same source formal mapping as calls.
+Connect nodes with wires=[{"from":"node_id.port","to":"node_id.port"}]. Use exact supplied
+endpoint names, including in.STATE/out.STATE for IN_OUT. Only output-to-input connections are valid.
+Use the current CPU's supplied templates. Unsupported ABI or absent implementation must be
+reported as {"unsupported":"specific missing capability"}, not guessed geometry or placeholder code.
+FB instance declarations are synchronized by Core. Other variables require explicit
+declaration_edits={table:{upserts:[{name,data_type,kind,class_name,initial_value,device,iec_address,comment}],
+renames:{old:new},remove:[name]}}. Use current declaration-table identities and valid CPU addresses.
+For edits keep unrelated networks and source_block identities in the supplied parameter_model.
+Keep preserve_blocks unchanged: these source blocks cannot be safely regenerated from parameters.
+preserve_block_details explains each of them read-only (reasons, what stays readable and editable);
+it is not an input and never authorizes rewriting those blocks.
+Changing declarations or callee implementations requires a fresh source context.
+Compilation, complete checking, GUI opening, cold read and execution are distinct results.
+"""
