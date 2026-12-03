@@ -153,8 +153,6 @@ When reporting native verification, explicitly specify the **exact product name 
 
 ## Pull Request Process
 
-When submitting a pull request, follow the CLA bot's prompt to read and sign the [Contributor License Agreement](CLA.md).
-
 1. **Explain context:** Outline the problem being addressed, the proposed approach, and link any related issues.
 2. **Summarize diff:** Provide a clear summary of changes, highlighting any breaking changes, schema modifications, or behavioral shifts.
 3. **Complete PR template:** Fill out all applicable fields in [.github/pull_request_template.md](.github/pull_request_template.md), including executed verification and known limits.
