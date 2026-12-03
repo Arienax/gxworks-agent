@@ -18,6 +18,7 @@ PRIVATE_PREFIXES = (
     'docs/reports/', 'docs/process/', 'docs/internal/', 'docs/research/',
     'resources/knowledge/', 'resources/gxw/', 'tests/fixtures/',
     'publication/public/',
+    'src/pro/', 'web/src/pro/',
     'web/dist/', 'tests/tmp/', 'checks/tmp/',
     'resources/instructions/mitsubishi/instruction_definitions',
 )
@@ -29,6 +30,7 @@ PRIVATE_FILES = frozenset({
     'examples/plc_import_program.csv', 'examples/real_import_program.csv',
     'tools/private_materials.py', 'tools/download_mitsubishi_manuals.py',
     'resources/instructions/mitsubishi/instruction_behavior_facts.json',
+    'comment.csv', 'scripts/sync_to_public.ps1',
 })
 MATERIAL_SUFFIXES = frozenset({
     '.pdf', '.chm', '.djvu', '.gxw', '.gx3', '.gxp', '.gpj', '.gpp',
@@ -78,7 +80,8 @@ def source_files(root: Path):
     for directory, folders, names in os.walk(root):
         base = Path(directory)
         folders[:] = sorted(folder for folder in folders
-            if exclusion_reason((base / folder).relative_to(root).as_posix() + '/_') is None)
+            if exclusion_reason((base / folder).relative_to(root).as_posix() + '/_') is None
+            and not (base / folder).is_junction())
         for name in sorted(names):
             path = base / name
             if exclusion_reason(path.relative_to(root).as_posix()) is None:

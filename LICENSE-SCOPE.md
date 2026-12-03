@@ -4,7 +4,8 @@ The project-authored source, documentation, configuration and examples in this
 repository are offered under [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE), except where a file
 states another license. Copyright 2026 Arienax; the original project and author
 attribution are recorded in [NOTICE](NOTICE). Contributors retain their own
-copyright. This release does not relicense earlier copies distributed under
+copyright. All contributions are subject to the [Contributor License Agreement](CLA.md).
+This release does not relicense earlier copies distributed under
 different terms.
 
 The included `src/gxw/templates/` files are blank project files saved with GX
