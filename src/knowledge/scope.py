@@ -87,6 +87,8 @@ def source_kind(record):
         return "debug"
     if manual == "curated_design" or chunk == "design_pattern" or record.get("manual_id") == "curated_control_design":
         return "design"
+    if chunk in {"example", "original_case", "example_st", "example_csv"} or record.get("content_origin") == "original_case":
+        return "example"
     if manual == "third_party_skill":
         return "support"
     if record.get("content_origin") == "authored_fact":
