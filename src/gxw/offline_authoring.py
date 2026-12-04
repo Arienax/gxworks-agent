@@ -1001,6 +1001,9 @@ def prepare_existing_definition_write(baseline: bytes, command: Mapping, *, expe
         required = {'edit_st_program': 0x1000000, 'edit_st_fb': 0x1000002, 'edit_st_function': 0x1000003}
         if operation in ST_SOURCE_OPERATIONS and (kind != 193 or required.get(operation, document.owner_pou_type) != document.owner_pou_type):
             raise GXWFormatError('ST edit operation differs from the current source language or POU kind')
+        if operation in ST_SOURCE_OPERATIONS and document.owner_pou_type == 0x1000000:
+            from .native_write import require_st_program_task_binding
+            require_st_program_task_binding(baseline, document.owner_name)
     before = _definition_snapshot(document, sources, selected=selected, text=original_text)
     patch = {key: command[key] for key in ('renames', 'order', 'return_type') if key in command}
     values = command.get('declarations')

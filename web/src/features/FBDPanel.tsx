@@ -2,9 +2,8 @@
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, FileUp, Download } from "lucide-react";
+import { GitBranch, Download } from "lucide-react";
 import { api, artifactUrl, key } from "../api/client";
-import type { Proposal } from "../api/client";
 import { Button } from "../components/ui";
 import "./fbd.css";
 
@@ -587,128 +586,16 @@ export function NativeValidationPanel({
   );
 }
 
-export function FBDImport({
-  pid,
-  vid,
-  disabled,
-  onProposal,
-  t,
-}: {
-  pid: string;
-  vid: string;
-  disabled: boolean;
-  onProposal: (proposal: Proposal) => Promise<void>;
-  t: (s: string) => string;
-}) {
-  const [upload, setUpload] = useState<{ filename: string; data_base64: string } | null>(null);
-  const [programs, setPrograms] = useState<string[]>([]),
-    [program, setProgram] = useState("");
-  const [nativeSave, setNativeSave] = useState(false);
-  const [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
-  async function read(file?: File) {
-    if (!file) return;
-    setError("");
-    setUpload(null);
-    setPrograms([]);
-    setBusy(true);
-    try {
-      if (file.size > 30 * 1024 * 1024) throw new Error(t("GXW 文件不能超过 30 MiB。"));
-      const encoded = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      const value = { filename: file.name, data_base64: encoded };
-      const info = await api<ApiSchema["FBDInspection"]>("/fbd/inspect", "POST", value);
-      if (!info.programs.length) throw new Error(t("工程中没有可读取的 Program.pou。"));
-      setUpload(value);
-      setPrograms(info.programs);
-      setProgram(info.programs[0]);
-    } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function propose() {
-    if (!upload) return;
-    setBusy(true);
-    setError("");
-    try {
-      const proposal = await api<Proposal>("/fbd/proposals", "POST", {
-        operation: "import",
-        project_id: pid,
-        version_id: vid || null,
-        request_id: key(),
-        data_base64: upload.data_base64,
-        program,
-        native_save: nativeSave,
-      });
-      await onProposal(proposal);
-    } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="form fbd-import">
-      <label>
-        {t("选择 GXW 工程")}
-        <input
-          type="file"
-          accept=".gxw"
-          disabled={disabled || busy}
-          onChange={(e) => void read(e.target.files?.[0])}
-        />
-      </label>
-      {upload && (
-        <label>
-          {t("程序")}
-          <select value={program} onChange={(e) => setProgram(e.target.value)}>
-            {programs.map((p) => (
-              <option key={p}>{p}</option>
-            ))}
-          </select>
-        </label>
-      )}
-      <label>
-        <input
-          type="checkbox"
-          checked={nativeSave}
-          disabled={disabled || busy}
-          onChange={(e) => setNativeSave(e.target.checked)}
-        />
-        {t("后续修改由 GX Works2 保存")}
-      </label>
-      {error && (
-        <p role="alert" className="fbd-error">
-          {error}
-        </p>
-      )}
-      <Button
-        disabled={disabled || busy || !upload}
-        variant="primary"
-        onClick={() => void propose()}
-      >
-        <FileUp size={15} />
-        {t(busy ? "正在读取…" : "校验导入并保存")}
-      </Button>
-    </div>
-  );
-}
-
 export type EditorView = ApiSchema["FBDEditorView"];
 
 export function FBDPanel({
-  value, svg, pid, vid, readOnly, preview, previewEditor, t,
+  value, svg, pid, vid, program, readOnly, preview, previewEditor, t,
 }: {
   value: FBDModel | null;
   svg: string;
   pid: string;
   vid: string;
+  program?: string;
   readOnly: boolean;
   preview: boolean;
   previewEditor?: EditorView;
@@ -716,19 +603,17 @@ export function FBDPanel({
 }) {
   const [loaded, setLoaded] = useState<{ identity: string; view: EditorView } | null>(null);
   const [section, setSection] = useState("diagram");
-  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [error, setError] = useState("");
   const [table, setTable] = useState(""), [page, setPage] = useState(0);
   const [zoom, setZoom] = useState(1), [search, setSearch] = useState("");
-  const generation = useRef(0), pending = useRef(false);
+  const generation = useRef(0);
   const inputKey = useMemo(() => JSON.stringify(value), [value]);
-  const identity = `${pid}/${vid}/${inputKey}`;
+  const identity = `${pid}/${vid}/${program || inputKey}`;
   const editor = preview ? previewEditor : loaded?.identity === identity ? loaded.view : null;
 
   useEffect(() => {
     const current = ++generation.current;
-    pending.current = false;
     setLoaded(null);
-    setBusy(false);
     setError("");
     setPage(0);
     setSearch("");
@@ -738,7 +623,8 @@ export function FBDPanel({
       return () => { generation.current++; };
     }
     api<EditorView>("/fbd/editor", "POST", {
-      project_id: pid, version_id: vid || null, model: JSON.parse(inputKey),
+      project_id: pid, version_id: vid || null,
+      ...(program ? { program } : { model: JSON.parse(inputKey) }),
     }).then((view) => {
       if (generation.current === current) {
         setLoaded({ identity, view });
@@ -748,34 +634,7 @@ export function FBDPanel({
       if (generation.current === current) setError(error.message);
     });
     return () => { generation.current++; };
-  }, [identity, inputKey, pid, vid, preview, previewEditor]);
-
-  async function selectProgram(program: string) {
-    if (pending.current || preview) return;
-    const current = generation.current;
-    pending.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      const view = await api<EditorView>("/fbd/editor", "POST", {
-        project_id: pid, version_id: vid, program,
-      });
-      if (generation.current === current) {
-        setLoaded({ identity, view });
-        setTable(view.presentation.tables[0] || "");
-        setPage(0);
-        setSearch("");
-        setZoom(1);
-      }
-    } catch (error) {
-      if (generation.current === current) setError(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (generation.current === current) {
-        pending.current = false;
-        setBusy(false);
-      }
-    }
-  }
+  }, [identity, inputKey, pid, vid, program, preview, previewEditor]);
 
   if (!editor) return (
     <div className="fbd-panel">
@@ -802,14 +661,7 @@ export function FBDPanel({
   return (
     <div className="fbd-panel">
       <div className="fbd-toolbar">
-        {vid && !preview && editor.programs.length > 1 ? (
-          <select aria-label={t("所选 POU")} value={model.program} disabled={busy}
-            onChange={(event) => void selectProgram(event.target.value)}>
-            {editor.programs.map((name) => (
-              <option key={name} value={name}>{name.replace(".Program.pou", "")}</option>
-            ))}
-          </select>
-        ) : <strong>{model.program.replace(".Program.pou", "")} · FBD</strong>}
+        <strong>{model.program} · FBD</strong>
         <span className="muted">{model.cpu}{model.cpu && " · "}{blocks.length || 1} {t("网络")}</span>
         {vid && !preview && <div className="fbd-toolbar-actions">
           <a className="button" href={artifactUrl(pid, vid, "gxw", true)} download>
@@ -887,7 +739,7 @@ export function FBDPanel({
         </div>
       ) : visibleSection === "native" && vid && !preview ? (
         <NativeValidationPanel key={`${pid}/${vid}/${model.program}`} pid={pid} vid={vid}
-          program={model.program} disabled={readOnly || busy} t={t} />
+          program={model.program} disabled={readOnly} t={t} />
       ) : (
         <div className="fbd-sheet">
           <div className="fbd-inline">

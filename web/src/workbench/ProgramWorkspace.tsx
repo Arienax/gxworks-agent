@@ -46,6 +46,8 @@ export function ProgramWorkspace(props: Props) {
     displayedVersionStatus,
     editorProps,
     guarded,
+    gxwImport,
+    gxwSource,
     jobs,
     loading,
     locale,
@@ -63,7 +65,6 @@ export function ProgramWorkspace(props: Props) {
     selectedProposal,
     connection,
     setCanvasOpen,
-    setModal,
     setPanel,
     setTab,
     showFBDProposal,
@@ -149,6 +150,27 @@ export function ProgramWorkspace(props: Props) {
               <span>{t("暂无版本")}</span>
             )}
             {version && status(displayedVersionStatus)}
+            {!preview && gxwSource.programs.length > 0 && (
+              <label className="gxw-source-picker">
+                {t("所选 POU")}
+                <select aria-label={t("所选 POU")} value={gxwSource.selected}
+                  disabled={gxwSource.loading} onChange={(event) => {
+                    gxwSource.select(event.target.value);
+                    setPanel("agent");
+                    setTab(programView);
+                  }}>
+                  {gxwSource.programs.map((source) => (
+                    <option key={source.source_name} value={source.source_name} disabled={!source.readable}
+                      title={source.reason || undefined}>
+                      {source.source_name} · {source.language?.toUpperCase() || t("未知语言")} · {t(
+                        source.unit_kind === "function_block" ? "功能块" :
+                          source.unit_kind === "function" ? "函数" : "程序",
+                      )}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
           <button className="icon-button" aria-label={t("收起画布")} title={t("收起画布")} onClick={() => {
             setCanvasOpen(false);
@@ -175,7 +197,7 @@ export function ProgramWorkspace(props: Props) {
           t={t}
           more={
             <>
-              <Button disabled={!canWrite || !pid} onClick={() => setModal("fbd-import")}>
+              <Button disabled={!canWrite} onClick={gxwImport.show}>
                 <FolderOpen size={15} />
                 {t("导入 GXW")}
               </Button>

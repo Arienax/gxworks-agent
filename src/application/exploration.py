@@ -14,7 +14,12 @@ def public_exploration(program, *, theme="dark"):
     return {**public(result), "svg": svg}
 
 
-def exploration(projects, project_id, version_id, *, theme="dark"):
+def exploration(projects, project_id, version_id, *, theme="dark", program=None):
+    if program is not None:
+        from gxw.offline_project import read_offline_project, read_ordered_program
+        raw = projects.artifact(project_id, version_id, 'gxw').read_bytes()
+        ordered = read_ordered_program(read_offline_project(raw), program)
+        return public_exploration(ordered['program_ir'], theme=theme)
     version = projects.raw_version(project_id, version_id)
     if version.get("target_mode") != "ladder":
         raise ValueError("Interactive ladder navigation requires a ladder version")

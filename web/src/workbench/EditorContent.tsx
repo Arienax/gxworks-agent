@@ -22,6 +22,8 @@ import { FirstProjectGuide } from "../features/FirstProjectGuide";
 import { useGenerationResult } from "../features/GenerationResult";
 import type { IssueContext } from "../features/ProgramExplorer";
 import type { CreationWorkflow, TaskPurpose } from "../features/conversationRouting";
+import type { GXWSourceView } from "../api/gxw";
+import type { useGXWSource } from "./useGXWSource";
 import type { CreationCapabilities } from "./useCapabilities";
 import { DataView } from "./ResultViews";
 
@@ -62,6 +64,8 @@ export type EditorContentProps = {
   selectedProposal: Proposal | null;
   preview: PreviewDocument | null;
   version: NonNullable<Project["versions"]>[number] | undefined;
+  gxwSource: ReturnType<typeof useGXWSource>;
+  onImport: () => void;
   visibleProgram: ProgramDocument | null | undefined;
   showFBDProposal: (value: Proposal) => Promise<void>;
   svg: string;
@@ -84,7 +88,7 @@ export type EditorContentProps = {
   jumpVersion: string;
   jumpAddress: string;
   selectNetwork: (id: string) => void;
-  st: string;
+  st: string | null;
   operations: { [key: string]: boolean };
   setNetwork: Dispatch<SetStateAction<Record<string, Json> | null>>;
   networks: Record<string, Json>[];
@@ -111,6 +115,8 @@ export function EditorContent({
   selectedProposal,
   preview,
   version,
+  gxwSource,
+  onImport,
   visibleProgram,
   showFBDProposal,
   svg,
@@ -147,6 +153,7 @@ export function EditorContent({
   issueContext,
   proposeExecution,
 }: EditorContentProps) {
+  const source = !preview ? gxwSource?.view : null;
   return loading && project?.id !== pid ? (
     <div className="empty-state">
       <LoaderCircle size={28} className="spin" />
@@ -161,11 +168,14 @@ export function EditorContent({
         {t("新建工程")}
       </Button>
     </div>
+  ) : !preview && ["ladder", "st", "fbd", "sfc"].includes(visibleTab) &&
+    gxwSource?.programs.length && !source ? (
+    <p className="panel-empty">{t(gxwSource.loading ? "正在读取…" : "程序详情暂不可用。")}</p>
   ) : (visibleTab === 'fbd' || visibleTab === 'sfc') && visibleProgram && 'kind' in visibleProgram && visibleProgram.kind === 'source_candidate' ? (
     <div className="canvas-document"><DataView value={visibleProgram.source} /></div>
   ) : visibleTab === "sfc" ? (
     <SFCPanel
-      key={`${pid}:${vid}:${selectedProposal?.id || "version"}`}
+      key={`${pid}:${vid}:${selectedProposal?.id || source?.source_name || "version"}`}
       value={
         preview?.target_mode === "sfc" || (!preview && version?.target_mode === "sfc")
           ? (isSFCModel(visibleProgram) ? visibleProgram : null)
@@ -177,13 +187,15 @@ export function EditorContent({
       preview={!!preview}
       t={t}
       onProposal={showFBDProposal}
+      onImport={onImport}
     />
   ) : visibleTab === "fbd" &&
     (preview?.target_mode === "fbd" ||
       (!preview &&
         (version?.target_mode === "fbd" || (!version && project.target_mode === "fbd")))) ? (
     <FBDPanel
-      key={`${pid}:${vid}:${selectedProposal?.id || "version"}`}
+      key={`${pid}:${vid}:${selectedProposal?.id || source?.source_name || "version"}`}
+      program={source?.source_name}
       value={isFBDModel(visibleProgram) ? visibleProgram : null}
       svg={svg}
       pid={pid}
@@ -256,6 +268,7 @@ export function EditorContent({
       key={`${pid}:${vid}:${selectedProposal?.id || diagnosticJobId || "version"}`}
       pid={pid}
       vid={vid}
+      program={source?.language === "ladder" ? source.source_name : undefined}
       proposalId={preview ? selectedProposal?.id : undefined}
       jobId={preview && diagnosticJobId ? diagnosticJobId : undefined}
       refreshKey={`${refresh}:${versionDrawing?.key || ""}`}
@@ -276,7 +289,7 @@ export function EditorContent({
       onNetwork={selectNetwork}
     />
   ) : visibleTab === "st" ? (
-    <div className="code-view">
+    source?.language === "st" ? <STSource source={source} t={t} /> : <div className="code-view">
       <header>
         <FileCode2 size={15} />
         {preview
@@ -293,7 +306,7 @@ export function EditorContent({
               </a>
             ))}
       </header>
-      <pre>{String((preview ? preview.st : st) || t("此版本没有该产物"))}</pre>
+      <pre>{preview ? preview.st ?? t("此版本没有该产物") : st ?? t("此版本没有该产物")}</pre>
     </div>
   ) : visibleTab === "diagnostics" ? (
     <div className="document-view">
@@ -396,4 +409,30 @@ export function EditorContent({
       )}
     </div>
   );
+}
+
+
+function STSource({ source, t }: { source: GXWSourceView; t: (message: string) => string }) {
+  const fields = [
+    ["name", "名称"], ["data_type", "数据类型"], ["class_name", "类别"],
+    ["initial_value", "初始值"], ["device", "软元件"], ["iec_address", "IEC 地址"], ["comment", "注释"],
+  ];
+  const kind = source.unit_kind === "function_block" ? "功能块" :
+    source.unit_kind === "function" ? "函数" : "程序";
+  return <div className="code-view">
+    <header><FileCode2 size={15} />{source.source_name} · {t(kind)}</header>
+    <pre>{String(source.model.st_text ?? "")}</pre>
+    {source.declaration_tables.map((table) => (
+      <details className="gxw-declaration-table" key={String(table.source_name)} open={table.scope !== "global"}>
+        <summary>{String(table.source_name)}</summary>
+        {Array.isArray(table.rows) && table.rows.length > 0 ? <table className="gxw-declarations">
+          <thead><tr>{fields.map(([field, label]) => <th key={field}>{t(label)}</th>)}</tr></thead>
+          <tbody>{table.rows.map((entry, index) => {
+            const row = entry as Record<string, Json>;
+            return <tr key={index}>{fields.map(([field]) => <td key={field}>{String(row[field] ?? "")}</td>)}</tr>;
+          })}</tbody>
+        </table> : <p>{String(table.reason ?? t("无声明"))}</p>}
+      </details>
+    ))}
+  </div>;
 }

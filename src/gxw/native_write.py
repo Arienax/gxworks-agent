@@ -199,7 +199,7 @@ def native_source_creation_plan(raw: bytes, name: str, *, pou_kind='function_blo
             'program_kind': 208, 'programs': programs}
 
 
-def _native_scope_inventory(raw: bytes) -> tuple[dict, list[dict]]:
+def _native_scope_inventory(raw: bytes, *, allow_duplicate_lines=False) -> tuple[dict, list[dict]]:
     from .integrity import read_project_hdb
     outer = validate_cfb_streams(raw)
     nested = read_project_hdb(outer).payloads
@@ -216,12 +216,48 @@ def _native_scope_inventory(raw: bytes) -> tuple[dict, list[dict]]:
             parsed = read_task_source(nested[mapping[task]])
             rows = parsed['rows']
             if (any(row['line'] < 1 or not row['name'] for row in rows)
-                    or len({row['line'] for row in rows}) != len(rows)):
+                    or (not allow_duplicate_lines and len({row['line'] for row in rows}) != len(rows))):
                 raise GXWFormatError('native task has ambiguous Program ordering')
             tasks.append({'resource': logical[:-4], 'task': task[:-4],
                 **{field: parsed[field] for field in ('event_name', 'interval', 'priority')},
                 'programs': [{'name': row['name'], 'line': row['line']} for row in rows]})
     return resources, tasks
+
+
+def project_program_task_binding(owner, tasks):
+    """Classify exact Program task membership from the current registered rows."""
+    bindings = []
+    ambiguous = False
+    unresolved = not tasks
+    for task in tasks:
+        rows = task['programs']
+        lines = {row['line'] for row in rows}
+        unresolved |= len(lines) != len(rows)
+        for row in rows:
+            if row['name'].casefold() != owner.casefold():
+                continue
+            bindings.append(dict(resource=task['resource'], task=task['task'], line=row['line']))
+            ambiguous |= sum(other['line'] == row['line'] for other in rows) != 1
+            unresolved |= row['name'] != owner
+    if ambiguous or len(bindings) > 1:
+        return 'ambiguous', bindings
+    if unresolved:
+        return 'unverified', bindings
+    return ('source_bound' if bindings else 'unassigned'), bindings
+
+
+def require_st_program_task_binding(raw, owner):
+    """Strict editing needs a readable task table and unambiguous binding."""
+    from .protection import GXWProtectionError
+    try:
+        _, tasks = _native_scope_inventory(raw, allow_duplicate_lines=True)
+    except GXWProtectionError:
+        raise
+    except GXWFormatError as error:
+        raise GXWFormatError('ST Program task membership is unverified') from error
+    status, _ = project_program_task_binding(owner, tasks)
+    if status in ('ambiguous', 'unverified'):
+        raise GXWFormatError('ST Program task membership is ' + status)
 
 
 def native_scope_creation_plan(raw: bytes, name: str, *, scope_kind: str, resource: str | None = None) -> dict:

@@ -61,6 +61,7 @@ test("canvas shows only the current program language, including imported program
       pid: "project", project: { id: "project", target_mode: target },
       editorProps: { version: document ? { target_mode: document } : undefined },
       preview: candidate ? { target_mode: candidate } : null,
+      gxwImport: { show() {} }, gxwSource: { programs: [] },
       jobs: [], operations: {}, panel: "agent", tab, t: value => value,
     }));
     const nav = markup.match(/<nav\b[^>]*>(.*?)<\/nav>/s)?.[1];

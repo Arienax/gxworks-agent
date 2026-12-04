@@ -17,8 +17,9 @@ def register(app, service):
         return public_exploration(preview["program"], theme=theme)
 
     @app.get("/api/projects/{project_id}/versions/{version_id}/explorer", response_model=Exploration, response_model_exclude_unset=True)
-    def explorer(project_id: str, version_id: str, theme: Literal["light", "dark"] = "dark"):
-        return exploration(service.projects, project_id, version_id, theme=theme)
+    def explorer(project_id: str, version_id: str, theme: Literal["light", "dark"] = "dark",
+                 program: str | None = None):
+        return exploration(service.projects, project_id, version_id, theme=theme, program=program)
 
     @app.get("/api/projects/{project_id}/versions/{version_id}/issues", response_model=IssueList, response_model_exclude_unset=True)
     def cards(project_id: str, version_id: str, report_id: str | None = None):

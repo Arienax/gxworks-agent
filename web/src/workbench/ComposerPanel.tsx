@@ -13,7 +13,6 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { activeJob } from "../api/client";
 import { Popover } from "../components/Popover";
-import { SelectMenu } from "../components/SelectMenu";
 import { Button } from "../components/ui";
 import { approvalLabels } from "../features/ApprovalSettings";
 import { ConversationControls } from "../features/ConversationControls";
@@ -33,7 +32,6 @@ export const composerPanelFields = [
   "editAction",
   "guarded",
   "gxwImport",
-  "gxwSource",
   "hasSavedVersions",
   "intent",
   "jobs",
@@ -64,7 +62,7 @@ export const composerPanelFields = [
   "task",
   "text",
   "upload",
-  "version",
+  "canScopeLadderEdit",
   "workflow",
 ] as const;
 type Props = Pick<WorkbenchModel, typeof composerPanelFields[number]>;
@@ -84,7 +82,6 @@ export function ComposerPanel(props: Props) {
     editAction,
     guarded,
     gxwImport,
-    gxwSource,
     hasSavedVersions,
     intent,
     jobs,
@@ -115,7 +112,7 @@ export function ComposerPanel(props: Props) {
     task,
     text,
     upload,
-    version,
+    canScopeLadderEdit,
     workflow,
   } = props;
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -124,7 +121,7 @@ export function ComposerPanel(props: Props) {
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(scopeEnabled);
-  const scoped = !answeringDirect && version?.target_mode === "ladder" && task === "edit" && editAction === "edit";
+  const scoped = !answeringDirect && canScopeLadderEdit && task === "edit" && editAction === "edit";
   useEffect(() => {
     const area = textArea.current;
     if (!area) return;
@@ -168,36 +165,16 @@ export function ComposerPanel(props: Props) {
           }
         }}
       >
-        {!answeringDirect && (gxwSource.available || scoped) && (
+        {!answeringDirect && scoped && (
           <div className="composer-context">
-            {gxwSource.available && (
-              <span className="gxw-source">
-                <SelectMenu
-                  className="gxw-source-picker"
-                  triggerClassName="composer-pill"
-                  label={t("编辑的程序")}
-                  mono
-                  value={gxwSource.selected}
-                  disabled={!canWrite || gxwSource.loading || jobs.some(activeJob)}
-                  onChange={(value) => gxwSource.select(value)}
-                  options={(gxwSource.view?.programs || []).map((source) => ({
-                    value: source.source_name,
-                    label: `${source.source_name} · ${source.language?.toUpperCase()} · ${source.unit_kind}`,
-                  }))}
-                />
-                {gxwSource.loading && <small role="status">{t("正在读取…")}</small>}
-              </span>
-            )}
-            {scoped && (
-              <button
-                className="composer-pill scope-pill"
-                aria-expanded={scopeOpen}
-                title={t("修改范围")}
-                onClick={() => setScopeOpen((value) => !value)}
-              >
-                {t("修改范围")}：{scopeEnabled ? t("局部约束已启用") : t("整个程序")}
-              </button>
-            )}
+            <button
+              className="composer-pill scope-pill"
+              aria-expanded={scopeOpen}
+              title={t("修改范围")}
+              onClick={() => setScopeOpen((value) => !value)}
+            >
+              {t("修改范围")}：{scopeEnabled ? t("局部约束已启用") : t("整个程序")}
+            </button>
           </div>
         )}
         {scoped && (

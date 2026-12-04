@@ -40,22 +40,34 @@ export function DiffView({ value, t }: { value: unknown; t: (key: string) => str
   const commentTables = comments.some((change) => typeof change.table === "string");
   const sources = Array.isArray(diff.source_changes)
     ? diff.source_changes as Record<string, Json>[] : [];
+  const language = (value: Json | undefined) => typeof value === "string" ? value.toUpperCase() : t("未知语言");
+  const sourceLabels: Record<string, string> = {
+    added: "新增 POU", removed: "移除 POU", language_changed: "POU 语言已变更", unreadable: "无法比较 POU 正文",
+  };
   const commentText = (value: Json | undefined) => value === "" ? t("空注释") : String(value ?? "—");
   return (
     <div className="candidate-diff">
       <h3>{t("差异数据")}</h3>
+      {diff.kind === "gxw" && diff.before_mode !== diff.after_mode &&
+        <p>{t("主程序语言")} {language(diff.before_mode)} → {language(diff.after_mode)}</p>}
       {sources.length > 0 && (
         <section>
           <h4>{t("程序修改")}</h4>
-          {sources.map((source) => (
-            <details key={String(source.source_name)} open={sources.length === 1}>
-              <summary>{String(source.source_name)} · {String(source.language).toUpperCase()}</summary>
-              <pre>{String(source.unified_diff || "")}</pre>
-            </details>
-          ))}
+          {sources.map((source) => {
+            const label = sourceLabels[String(source.change)];
+            const mode = source.change === "language_changed"
+              ? `${language(source.before_language)} → ${language(source.after_language)}` : language(source.language);
+            const title = <>{String(source.source_name)} · {mode}{label && ` · ${t(label)}`}</>;
+            return source.unified_diff ? (
+              <details key={String(source.source_name)} open={sources.length === 1}>
+                <summary>{title}</summary>
+                <pre>{String(source.unified_diff)}</pre>
+              </details>
+            ) : <p key={String(source.source_name)}>{title}</p>;
+          })}
         </section>
       )}
-      {diff.kind === "fbd" ? (
+      {diff.kind === "gxw" ? null : diff.kind === "fbd" ? (
         <>
           <p>
             {t("对象")} {String(diff.before_object_count)} → {String(diff.after_object_count)} ·{" "}

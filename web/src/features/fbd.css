@@ -22,7 +22,6 @@
 .fbd-sheet input:disabled {opacity:.65}
 .fbd-error {color:var(--bad);padding:8px 18px}
 .fbd-sheet .muted {font-size:12px;line-height:1.7}
-.fbd-import p {line-height:1.7}
 .fbd-issues {padding:8px 18px;font-size:12px;border-bottom:1px solid var(--border);max-height:160px;overflow:auto}
 .fbd-issues ul {padding-left:18px;line-height:1.7}
 .fbd-native {max-width:1100px;width:100%;box-sizing:border-box}

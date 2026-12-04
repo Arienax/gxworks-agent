@@ -822,13 +822,15 @@ def project_source_groups(raw: bytes, *, folder_type: int = 7) -> tuple[dict[str
             groups[tuple(fields.get(key) for key in
                          ('ucProductType', 'uiFolderNo', 'ucReserve'))].append(fields)
     result, issues = {}, []
+    label_suffixes = ('.lh', '.lnl') if folder_type == 8 else ('.lh',)
+    source_suffixes = ('.pou', '.lnb') if folder_type == 8 else ('.pou',)
     for key, members in groups.items():
         labels = [m.get('szName', '') for m in members if m.get('ucFileType') == '1']
         sources = [m.get('szName', '') for m in members if m.get('ucFileType') == '2']
         if (key[0] != '1' or key[2] != '0' or not key[1] or not key[1].isascii()
                 or not key[1].isdecimal() or len(key[1]) > 10
                 or not 1 <= int(key[1]) <= 0xffffffff or len(labels) != 1 or len(sources) != 1
-                or not labels[0].endswith('.lh') or not sources[0].endswith('.pou')):
+                or not labels[0].endswith(label_suffixes) or not sources[0].endswith(source_suffixes)):
             issues.append({'code': 'project_source_owner_gap',
                            'streams': [m.get('szName', '') for m in members],
                            'message': 'missing or ambiguous native project declaration/source group'})

@@ -23,7 +23,7 @@ from application.project_commands import SpecConfirmationError
 from application.projects import media_type, public
 from application.workbench import WorkbenchService, sfc_requirement, ChangeScopeError
 from application.fbd import FBDValidationError
-from application.gxw_files import GXWProtectionError, GXW_PROTECTION_CODES
+from application.gxw_files import GXWFormatError, GXWProtectionError, GXW_PROTECTION_CODES
 from application.execution import ExecutionUnavailableError
 from application.workspace import ConflictError, default_state_dir
 from shared.paths import local_data_dir
@@ -181,6 +181,10 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
     async def protected_gxw(_request, error):
         return JSONResponse({"error": {"code": error.code, "message": public(str(error))}}, status_code=403)
 
+    @app.exception_handler(GXWFormatError)
+    async def invalid_gxw(_request, error):
+        return JSONResponse({"error": {"code": "invalid_gxw", "message": public(str(error))}}, status_code=400)
+
     @app.exception_handler(ValueError)
     async def invalid(_request, _error):
         return JSONResponse({"error": {"code": "invalid_request", "message": "输入或工程状态无效，请检查所选版本及设置。"}}, status_code=400)
@@ -231,7 +235,7 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
     def workspace_state():
         bound = holder.current()
         return {**workspace_snapshot(str(bound.store.base_dir) if bound is not None else None),
-                "read_only": holder.read_only}
+                "read_only": holder.read_only, "workspace_id": bound_workspace_id()}
 
     @app.get("/api/workspaces", response_model=dto.WorkspaceIndex)
     def list_workspaces():
@@ -316,13 +320,26 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
         from application.fbd import inspect_upload
         return inspect_upload(command.data_base64)
 
+    def check_gxw_workspace(command: GXWInspectionCommand):
+        if command.workspace_id is not None and command.workspace_id != bound_workspace_id():
+            # Preserve the protection denial even when the upload targets a stale workspace.
+            from application.gxw_files import read_file_input
+            from gxw.offline_project import read_offline_project
+            read_offline_project(read_file_input(data_base64=command.data_base64), allow_unverified=True)
+            raise ConflictError('GXW 导入目标工作区已切换，请重新选择。')
+
     @app.post('/api/gxw/inspect', response_model=dto.GXWInspection, response_model_exclude_unset=True)
     def gxw_inspect(command: GXWInspectionCommand):
-        return service.gxw_files.inspect(data_base64=command.data_base64, program=command.program)
+        with binding_changes:
+            check_gxw_workspace(command)
+            files = service.gxw_files
+        return files.inspect(data_base64=command.data_base64, program=command.program)
 
     @app.post('/api/gxw/import', status_code=201, response_model=dto.GXWImportResult, response_model_exclude_unset=True)
     def gxw_import(command: GXWImportCommand):
-        return service.gxw_files.import_project(**command.model_dump(exclude_none=True))
+        with binding_changes:
+            check_gxw_workspace(command)
+            return service.gxw_files.import_project(**command.model_dump(exclude_none=True, exclude={'workspace_id'}))
 
     @app.post('/api/gxw/edit', status_code=201, response_model=dto.Proposal, response_model_exclude_unset=True)
     def gxw_edit(command: GXWEditCommand):
@@ -384,7 +401,7 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
         return service.projects.version(project_id, version_id)
 
     @app.get("/api/projects/{project_id}/versions/{version_id}/diff",
-             response_model=dto.LadderProgramDiff | dto.STTextDiff | dto.FBDDiff | dto.SFCDiff | None,
+             response_model=dto.LadderProgramDiff | dto.STTextDiff | dto.FBDDiff | dto.SFCDiff | dto.GXWProjectDiff | None,
              response_model_exclude_unset=True)
     def version_diff(project_id: str, version_id: str, base_version_id: str):
         return service.projects.version_diff(project_id, version_id, base_version_id)

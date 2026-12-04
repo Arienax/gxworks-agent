@@ -2929,6 +2929,8 @@ export interface components {
             request_id: string;
             /** Version Id */
             version_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** GXWImportResult */
         GXWImportResult: {
@@ -3012,6 +3014,8 @@ export interface components {
             filename?: string | null;
             /** Program */
             program?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** GXWLadderEdit */
         GXWLadderEdit: {
@@ -3023,6 +3027,24 @@ export interface components {
              * @constant
              */
             operation: "edit";
+        };
+        /** GXWProjectDiff */
+        GXWProjectDiff: {
+            /** After Mode */
+            after_mode: string;
+            /** Base Version Id */
+            base_version_id: string;
+            /** Before Mode */
+            before_mode: string;
+            /** Has Changes */
+            has_changes: boolean;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "gxw";
+            /** Source Changes */
+            source_changes: components["schemas"]["GXWSourceChange"][];
         };
         /** GXWSFCEdit */
         GXWSFCEdit: {
@@ -3056,11 +3078,18 @@ export interface components {
         };
         /** GXWSourceChange */
         GXWSourceChange: {
+            /** After Language */
+            after_language?: ("ladder" | "st" | "fbd" | "sfc") | null;
+            /** Before Language */
+            before_language?: ("ladder" | "st" | "fbd" | "sfc") | null;
             /**
-             * Language
+             * Change
+             * @default modified
              * @enum {string}
              */
-            language: "ladder" | "st" | "fbd" | "sfc";
+            change: "modified" | "added" | "removed" | "language_changed" | "unreadable";
+            /** Language */
+            language: ("ladder" | "st" | "fbd" | "sfc") | null;
             /** Source Name */
             source_name: string;
             /** Unified Diff */
@@ -8832,6 +8861,8 @@ export interface components {
             read_only: boolean;
             /** Selected */
             selected: boolean;
+            /** Workspace Id */
+            workspace_id?: string | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
@@ -10256,7 +10287,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["LadderProgramDiff"] | components["schemas"]["STTextDiff"] | components["schemas"]["FBDDiff"] | components["schemas"]["SFCDiff"] | null;
+                    "application/json": components["schemas"]["LadderProgramDiff"] | components["schemas"]["STTextDiff"] | components["schemas"]["FBDDiff"] | components["schemas"]["SFCDiff"] | components["schemas"]["GXWProjectDiff"] | null;
                 };
             };
             /** @description Validation Error */
@@ -10274,6 +10305,7 @@ export interface operations {
         parameters: {
             query?: {
                 theme?: "light" | "dark";
+                program?: string | null;
             };
             header?: never;
             path: {

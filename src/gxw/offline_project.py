@@ -8,10 +8,12 @@ from .project_metadata import project_stream_mapping
 import copy
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Mapping
 
 from .integrity import GXWIntegrityError, inspect_project_integrity, read_outer_streams, read_physical_hdb, read_project_hdb
 from .models import GXWFormatError
+from .protection import GXWProtectionError
 from .project_metadata import logical_mapping, read_project_text_context
 from .source_header import source_payload_offset
 
@@ -36,22 +38,32 @@ class OfflineProject:
                                          cpu=self.context['cpu'])
 
     def select(self, program=None):
-        candidates = [row for row in self.sources() if row['unit_kind'] == 'program']
-        if program is not None:
-            candidates = [row for row in self.sources() if
-                program.casefold() in {row['source_name'].casefold(), row['name'].casefold()}]
+        sources = self.sources()
+        if program is None:
+            candidates = [row for row in sources if row['unit_kind'] == 'program']
+            if len(candidates) == 1 and not candidates[0]['readable']:
+                raise GXWFormatError(candidates[0]['reason'] or 'the only Program is unreadable')
+        else:
+            key = program.casefold()
+            candidates = [row for row in sources if row['source_name'].casefold() == key]
+            if not candidates:
+                candidates = [row for row in sources if row['name'].casefold() == key]
         if len(candidates) != 1:
             raise GXWFormatError('Select one unambiguous program: ' + ', '.join(row['source_name'] for row in candidates))
         return candidates[0]
 
     def sources(self):
+        return copy.deepcopy(self._source_inventory)
+
+    @cached_property
+    def _source_inventory(self):
         from .declarations import parse_declarations
         from .project_metadata import existing_source_groups
         groups, _ = existing_source_groups(self.outer['projectdatalist.xml'], self.streams)
         integrity = inspect_project_integrity(self.outer)
         result = []
         for name, payload in self.streams.items():
-            if name not in groups:
+            if name not in groups and not name.endswith('.pou'):
                 continue
             reason, language = None, None
             try:
@@ -63,7 +75,9 @@ class OfflineProject:
                 kind, reason = None, str(error)
             group = groups.get(name)
             owner = (group or {}).get('owner_name') or name.removesuffix('.Program.pou').removesuffix('.pou')
-            unit_kind = 'program' if name.endswith('.Program.pou') else 'function_block'
+            unit_kind = ('program' if name.endswith('.Program.pou')
+                         else 'function_block' if name.endswith(('.Body.pou', '.lnb'))
+                         else 'program')
             if group and group['labels'] in self.streams:
                 try:
                     document = parse_declarations(self.streams[group['labels']], logical_name=group['labels'],
@@ -77,28 +91,49 @@ class OfflineProject:
                 'program_kind': kind, 'unit_kind': unit_kind, 'readable': language is not None,
                 'offline_editable': language is not None and reason is None,
                 'reason': reason})
-            if reason is None:
-                try:
-                    if not integrity['supported']:
-                        raise GXWFormatError(integrity.get('message', 'unsupported saved-project envelope'))
-                    from .project_metadata import mark_observed_source_compile_pending
-                    if not name.endswith('.lnb'):
-                        mark_observed_source_compile_pending(payload, logical_name=name)
-                    if language == 'ladder':
-                        from .token_profiles import source_token_profile
-                        from .token_listing import decode_token_listing
-                        listing = decode_token_listing(payload, profile=source_token_profile(self.context['cpu']),
-                                                       text_encoding=self.context['text_encoding'])
-                        result[-1]['parse_status'] = 'partial' if listing.gaps else 'complete'
-                        result[-1]['preserved_records'] = sum(row.__class__.__name__ in {'TokenGap', 'TokenLabel'}
-                                                             for row in listing.records)
-                        result[-1]['native_requirements'] = _instruction_requirements(listing)
-                    elif language == 'st':
-                        from .text_pou import parse_st_pou
-                        if parse_st_pou(payload).text is None:
-                            raise GXWFormatError('ST body encoding is not covered')
-                except GXWFormatError as error:
-                    result[-1].update(offline_editable=False, reason=str(error))
+            if reason is not None:
+                continue
+            row = result[-1]
+            try:
+                if language == 'ladder':
+                    from .token_profiles import source_token_profile
+                    from .token_listing import decode_token_listing
+                    listing = decode_token_listing(payload, profile=source_token_profile(self.context['cpu']),
+                                                   text_encoding=self.context['text_encoding'])
+                    row['parse_status'] = 'partial' if listing.gaps else 'complete'
+                    row['preserved_records'] = sum(record.__class__.__name__ in {'TokenGap', 'TokenLabel'}
+                                                   for record in listing.records)
+                    row['native_requirements'] = _instruction_requirements(listing)
+                elif language == 'st':
+                    from .text_pou import parse_st_pou
+                    source = parse_st_pou(payload)
+                    if source.text is None:
+                        raise GXWFormatError(source.diagnostic or 'ST body encoding is not covered')
+                elif language == 'fbd':
+                    from .structured_pou import parse_structured_pou
+                    parse_structured_pou(payload, logical_name=name, preserve_unsupported_records=True)
+                elif language == 'sfc':
+                    from .sfc_pou import parse_sfc_pou
+                    if name not in groups:
+                        raise GXWFormatError('SFC requires a registered source with declarations')
+                    parse_sfc_pou(payload)
+            except GXWProtectionError:
+                raise
+            except GXWFormatError as error:
+                row.update(readable=False, offline_editable=False, reason=str(error))
+                continue
+            try:
+                if not integrity['supported']:
+                    raise GXWFormatError(integrity.get('message', 'unsupported saved-project envelope'))
+                if group is None:
+                    raise GXWFormatError('source has no paired declaration table for offline editing')
+                from .project_metadata import mark_observed_source_compile_pending
+                if not name.endswith('.lnb'):
+                    mark_observed_source_compile_pending(payload, logical_name=name)
+            except GXWProtectionError:
+                raise
+            except GXWFormatError as error:
+                row.update(offline_editable=False, reason=str(error))
         for row in result:
             row['capabilities'] = _source_capabilities(self, row)
         return result
@@ -293,7 +328,9 @@ def read_ordered_program(project, program=None, *, revision=1):
 def inspect_offline_project(raw, program=None):
     project = read_offline_project(raw, allow_unverified=True)
     sources = project.sources()
-    selected = project.select(program) if program is not None or len([p for p in sources if p['unit_kind'] == 'program']) == 1 else None
+    programs = [source for source in sources if source['unit_kind'] == 'program']
+    selected = (project.select(program) if program is not None else
+                programs[0] if len(programs) == 1 and programs[0]['readable'] else None)
     comments, tables, issues = project.comments()
     result = {'cpu_menu': project.context['cpu'], 'codepage': project.context['codepage'],
         'programs': sources, 'selected_source': selected, 'device_comments': comments,
@@ -320,6 +357,8 @@ def inspect_offline_project(raw, program=None):
             elif selected['language'] == 'sfc':
                 from .sfc_pou import parse_sfc_pou
                 parse_sfc_pou(project.streams[selected['source_name']])
+        except GXWProtectionError:
+            raise
         except GXWFormatError as error:
             selected.update(readable=False, offline_editable=False, reason=str(error))
             result['issues'].append({'code': 'uncovered_source_format',

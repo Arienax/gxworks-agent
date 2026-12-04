@@ -331,9 +331,21 @@ class GXWCommentChange(DeviceCommentChange):
 
 class GXWSourceChange(PublicResource):
     source_name: str
-    language: Literal['ladder', 'st', 'fbd', 'sfc']
+    language: Literal['ladder', 'st', 'fbd', 'sfc'] | None
     unit_kind: str
     unified_diff: str
+    change: Literal['modified', 'added', 'removed', 'language_changed', 'unreadable'] = 'modified'
+    before_language: Literal['ladder', 'st', 'fbd', 'sfc'] | None = None
+    after_language: Literal['ladder', 'st', 'fbd', 'sfc'] | None = None
+
+
+class GXWProjectDiff(PublicResource):
+    kind: Literal['gxw']
+    base_version_id: str
+    has_changes: bool
+    before_mode: str
+    after_mode: str
+    source_changes: list[GXWSourceChange]
 
 
 class LadderProgramDiff(PublicResource):
@@ -912,6 +924,7 @@ class WorkspaceState(ExtensibleResource):
 
     selected: bool
     read_only: bool
+    workspace_id: str | None = None
     path: str | None = None
     name: str | None = None
     home: str | None = None

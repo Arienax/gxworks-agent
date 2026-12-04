@@ -291,8 +291,23 @@ class ProjectService:
         before = self.raw_version(project_id, base_version_id)
         after = self.raw_version(project_id, version_id)
         mode = after.get("target_mode")
-        if before.get("target_mode") != mode or mode not in {"ladder", "st", "fbd", "sfc"}:
+        before_mode = before.get("target_mode")
+        if {before_mode, mode} - {"ladder", "st", "fbd", "sfc"}:
             return None
+
+        def saved_gxw(version):
+            if "gxw" in (version.get("artifacts") or {}):
+                return self.artifact(project_id, version["id"], "gxw").read_bytes()
+            return None
+
+        from .gxw_files import project_source_changes
+        before_gxw, after_gxw = saved_gxw(before), saved_gxw(after)
+        sources = project_source_changes(before_gxw, after_gxw)
+        gxw_diff = (public(dict(kind='gxw', base_version_id=base_version_id, has_changes=True,
+                           before_mode=before_mode, after_mode=mode, source_changes=sources), document="preview_diff")
+                    if before_mode != mode or sources else None)
+        if before_mode != mode:
+            return gxw_diff
         if mode == "st":
             from difflib import unified_diff
 
@@ -308,7 +323,7 @@ class ProjectService:
 
             left, right = saved_source(before), saved_source(after)
             if left is None or right is None:
-                return None
+                return gxw_diff
             lines = unified_diff(left.splitlines(keepends=True), right.splitlines(keepends=True),
                                  fromfile=base_version_id, tofile=version_id)
             diff = {"kind": "st", "has_changes": left != right, "before": left, "after": right,
@@ -318,7 +333,7 @@ class ProjectService:
             left = self.verified_program(project_id, base_version_id)
             right = self.verified_program(project_id, version_id)
             if left is None or right is None:
-                return None
+                return gxw_diff
             if mode == "ladder":
                 from plc.core import PLCCore
                 diff = PLCCore().diff_programs(left, right)
@@ -328,6 +343,8 @@ class ProjectService:
             else:
                 from .sfc import source_diff
                 diff = source_diff(left.get("source", left), right.get("source", right))
+        if sources:
+            diff = {**diff, "source_changes": sources, "has_changes": True}
         return public({**diff, "base_version_id": base_version_id}, document="preview_diff")
 
     def invoke(self, project_id: str, version_id: str | None, call_id: str, name: str, arguments: dict):
