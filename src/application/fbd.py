@@ -172,12 +172,11 @@ def decode_upload(value):
 
 
 def inspect_upload(data_base64):
-    from gxw.integrity import read_outer_streams, read_project_hdb
-    from gxw.project_metadata import project_stream_mapping
-    streams = read_outer_streams(decode_upload(data_base64))
-    payloads = read_project_hdb(streams).payloads
-    mapping = project_stream_mapping(streams)
-    return {"programs": sorted(k for k, v in mapping.items() if k.endswith(".pou") and v in payloads)}
+    from gxw.offline_project import read_offline_project
+    sources = read_offline_project(decode_upload(data_base64)).sources()
+    candidates = [source for source in sources if source['language'] == 'fbd' and source['readable']]
+    candidates.sort(key=lambda source: (source['unit_kind'] != 'program', source['source_name'].casefold()))
+    return {"programs": [source['source_name'] for source in candidates]}
 
 
 def decode_candidate_upload(value):

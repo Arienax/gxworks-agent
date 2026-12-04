@@ -17,9 +17,6 @@ const NewProjectDialog = lazy(() =>
 const GXWImportDialog = lazy(() =>
   import("./GXWImportDialog").then((module) => ({ default: module.GXWImportDialog })),
 );
-const FBDImport = lazy(() =>
-  import("../features/FBDPanel").then((module) => ({ default: module.FBDImport })),
-);
 type Props = Pick<WorkbenchModel, typeof workbenchDialogsFields[number]>;
 export function WorkbenchDialogs(props: Props) {
   const {
@@ -33,12 +30,9 @@ export function WorkbenchDialogs(props: Props) {
     gxSend,
     gxwImport,
     modal,
-    pid,
     setGXSend,
     setModal,
-    showFBDProposal,
     t,
-    vid,
   } = props;
 
   return (
@@ -106,22 +100,6 @@ export function WorkbenchDialogs(props: Props) {
           />
         </Suspense>
       )}
-      <Modal
-        open={modal === "fbd-import"}
-        onOpenChange={(v) => !v && setModal("")}
-        title={t("导入 GXW 工程")}
-      >
-        <Suspense fallback={<p role="status">{t("正在读取…")}</p>}>
-          <FBDImport
-            key={`${pid}:${vid}`}
-            pid={pid}
-            vid={vid}
-            disabled={!canWrite}
-            onProposal={showFBDProposal}
-            t={t}
-          />
-        </Suspense>
-      </Modal>
       <SettingsDialog {...pickView(props, settingsDialogFields)} />
       <Modal
         open={modal === "environment"}

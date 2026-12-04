@@ -359,7 +359,7 @@ def read_sfc_project_context(raw: bytes, program_name: str | None = None) -> Sfc
     """Bind selected SFC source, labels and CPU to the same current GXW bytes."""
     from .integrity import read_outer_streams, read_project_hdb
     from .declarations import parse_declarations
-    from .project_metadata import logical_mapping, project_source_groups, read_project_text_context
+    from .project_metadata import existing_source_groups, read_project_text_context
 
     raw = bytes(raw)
     outer = read_outer_streams(raw)
@@ -369,7 +369,8 @@ def read_sfc_project_context(raw: bytes, program_name: str | None = None) -> Sfc
                 if name.endswith('.prj') and key in nested]
     if len(projects) != 1:
         raise GXWFormatError('SFC project requires one current CPU configuration')
-    groups, issues = project_source_groups(outer['projectdatalist.xml'], folder_type=8)
+    streams = {name: nested[key] for name, key in mapping.items() if key in nested}
+    groups, issues = existing_source_groups(outer['projectdatalist.xml'], streams)
     names = []
     for name in groups:
         if name in mapping and mapping[name] in nested:

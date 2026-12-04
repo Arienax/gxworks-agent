@@ -881,6 +881,20 @@ pre {
   color: var(--text);
   font-size: 14px;
 }
+.gxw-declaration-table {
+  padding: 10px 16px;
+  overflow-x: auto;
+}
+.gxw-declarations {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 12px;
+}
+.gxw-declarations :is(th, td) {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
+}
 .document-view {
   padding: 24px;
   max-width: 1100px;

@@ -5041,6 +5041,18 @@
               }
             ],
             "title": "Version Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{16}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
           }
         },
         "required": [
@@ -5282,6 +5294,18 @@
               }
             ],
             "title": "Program"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{16}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
           }
         },
         "required": [
@@ -5312,6 +5336,49 @@
           "instruction_edits"
         ],
         "title": "GXWLadderEdit",
+        "type": "object"
+      },
+      "GXWProjectDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "after_mode": {
+            "title": "After Mode",
+            "type": "string"
+          },
+          "base_version_id": {
+            "title": "Base Version Id",
+            "type": "string"
+          },
+          "before_mode": {
+            "title": "Before Mode",
+            "type": "string"
+          },
+          "has_changes": {
+            "title": "Has Changes",
+            "type": "boolean"
+          },
+          "kind": {
+            "const": "gxw",
+            "title": "Kind",
+            "type": "string"
+          },
+          "source_changes": {
+            "items": {
+              "$ref": "#/components/schemas/GXWSourceChange"
+            },
+            "title": "Source Changes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "base_version_id",
+          "has_changes",
+          "before_mode",
+          "after_mode",
+          "source_changes"
+        ],
+        "title": "GXWProjectDiff",
         "type": "object"
       },
       "GXWSFCEdit": {
@@ -5438,15 +5505,68 @@
       "GXWSourceChange": {
         "additionalProperties": false,
         "properties": {
-          "language": {
-            "enum": [
-              "ladder",
-              "st",
-              "fbd",
-              "sfc"
+          "after_language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ladder",
+                  "st",
+                  "fbd",
+                  "sfc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Language",
+            "title": "After Language"
+          },
+          "before_language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ladder",
+                  "st",
+                  "fbd",
+                  "sfc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Language"
+          },
+          "change": {
+            "default": "modified",
+            "enum": [
+              "modified",
+              "added",
+              "removed",
+              "language_changed",
+              "unreadable"
+            ],
+            "title": "Change",
             "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ladder",
+                  "st",
+                  "fbd",
+                  "sfc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
           },
           "source_name": {
             "title": "Source Name",
@@ -26457,6 +26577,17 @@
           "selected": {
             "title": "Selected",
             "type": "boolean"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
           }
         },
         "required": [
@@ -28432,6 +28563,9 @@
                       "$ref": "#/components/schemas/SFCDiff"
                     },
                     {
+                      "$ref": "#/components/schemas/GXWProjectDiff"
+                    },
+                    {
                       "type": "null"
                     }
                   ],
@@ -28489,6 +28623,22 @@
               ],
               "title": "Theme",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "program",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Program"
             }
           }
         ],

@@ -14,17 +14,33 @@ export function GXWImportDialog({ open, model, enabled, t }: {
   const { inspection, program, phase } = model;
   const selected = inspection?.programs.find((source) => source.source_name === program);
   const label = (source: GXWSourceSummary) =>
-    `${source.name} · ${source.language === "ladder" ? t("梯形图") : source.language?.toUpperCase() || t("未知语言")}`;
+    `${source.name} · ${source.language === "ladder" ? t("梯形图") : source.language?.toUpperCase() || t("未知语言")}${!source.readable && source.reason ? ` · ${source.reason}` : ""}`;
   const programs = inspection?.programs.filter((source) => source.unit_kind === "program") || [];
   const blocks = inspection?.programs.filter((source) => source.unit_kind === "function_block") || [];
   const functions = inspection?.programs.filter((source) => source.unit_kind === "function") || [];
   return <Modal open={open} onOpenChange={(value) => !value && model.close()} title={t("导入 GXW 工程")}
     description={t("读取工程文件并保存到本地项目，不需要启动 GX Works2。")}>
     <div className="form gxw-import">
+      {model.currentProject && <label>{t("导入到")}
+        <select value={model.destination ? "current" : "new"} disabled={model.busy || !enabled}
+          onChange={(event) => model.selectDestination(event.target.value === "current")}>
+          <option value="new">{t("新建项目")}</option>
+          <option value="current">{model.currentProject.name}</option>
+        </select>
+      </label>}
+      <label>{t("选择 GXW 工程")}
+        <input type="file" accept=".gxw" disabled={phase === "importing" || !enabled}
+          onChange={(event) => {
+            const files = Array.from(event.target.files || []);
+            event.target.value = "";
+            void model.open(files, !!model.destination);
+          }} />
+      </label>
       {model.filename && <p className="gxw-filename">{model.filename}</p>}
       {model.busy && <p role="status">{t(phase === "importing" ? "正在导入工程…" : "正在检查工程…")}</p>}
       {inspection && <>
         <p className="muted">CPU：{inspection.cpu_menu}</p>
+        {inspection.integrity.supported === false && <p role="alert">{String(inspection.integrity.message)}</p>}
         <label>{t("选择程序、功能块或函数")}
           <select aria-label={t("选择程序、功能块或函数")} value={program}
             disabled={model.busy || !enabled} onChange={(event) => void model.selectProgram(event.target.value)}>
@@ -46,7 +62,7 @@ export function GXWImportDialog({ open, model, enabled, t }: {
       {model.error && <p role="alert" className="gxw-import-error">{model.error}</p>}
       <div className="proposal-actions">
         <Button disabled={phase === "importing"} onClick={model.close}>{t("取消")}</Button>
-        <Button variant="primary" disabled={!enabled || model.busy || !selected?.readable}
+        <Button variant="primary" disabled={!enabled || model.busy || inspection?.integrity.supported === false || !selected?.readable}
           onClick={() => void model.save()}>{t("导入工程")}</Button>
       </div>
     </div>
