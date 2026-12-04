@@ -138,6 +138,8 @@ def stage_original_cases(path):
 
     path = Path(path)
     data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or not isinstance(data.get('cases'), list):
+        return
     cases = {case['id']: case for case in data['cases']}
     cases.update(verified_timed_cases())
     data['cases'] = list(cases.values())
