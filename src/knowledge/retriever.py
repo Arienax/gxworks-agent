@@ -250,7 +250,7 @@ def retrieve_knowledge(
     if not plan["facts"]:
         return []
     permitted = set(plan["source_lanes"])
-    source_lanes = tuple(sorted(permitted if source_lanes is None else permitted.intersection(source_lanes)))
+    source_lanes = tuple(sorted(permitted if source_lanes is None else (permitted | {"example"}).intersection(source_lanes)))
     if not source_lanes:
         return []
     if query_is_out_of_scope(query, plc_model):
@@ -376,6 +376,62 @@ def retrieve_design_knowledge(
     )
 
 
+_DESIGN_PATTERNS = {
+    'bit_state_machine': r'位状态机|\bbit[ _-]+state[ _-]+machine\b',
+    'register_state_machine': r'寄存器状态机|\bregister[ _-]+state[ _-]+machine\b',
+    'set_reset_latch': r'置位\s*[/与和、-]?\s*复位|保持逻辑|锁存|\bset[ /_-]+reset\b|\blatch(?:ing)?\b',
+    'direct_logic': r'直接逻辑|\bdirect[ _-]+logic\b',
+}
+
+
+_DESIGN_REQUEST = re.compile(
+    r'比较|对比|取舍|权衡|参考|架构选型|方案选型|\b(?:compar\w*|versus|vs\.?|trade[ -]?offs?|'
+    r'refer(?:ence)?|evaluate\s+(?:the\s+)?(?:design|architecture))\b')
+_EXAMPLE_REQUEST = re.compile(
+    r'示例|案例|比较|对比|为什么|如何|\b(?:examples?|compar\w*|versus|vs\.?|why|how)\b')
+_EXCLUSION = re.compile(
+    r'无需|不要|不用|不采用|不使用|避免|排除|禁止|\b(?:do not|don.t|not|never|avoid|exclude|without|no|rather than)\b')
+_REFERENCE_CLAUSES = re.compile(r'[。；;！!？?\n,，]|\b(?:but|instead)\b|而是|改用')
+_OSCILLATOR_EXAMPLES = ('timer_m8000_not_oscillator', 'fx3u_timer_clock_oscillator')
+
+
+def _reference_text(query):
+    query_meta = getattr(query, 'metadata', {})
+    return normalize_text(query_meta.get('capability_requirement') or query).casefold()
+
+
+def _excluded_reference(pattern, clauses):
+    return any(_EXCLUSION.search(clause[:match.end()])
+               for clause in clauses for match in re.finditer(pattern, clause))
+
+
+def _excluded_design_targets(clauses):
+    return {identity for identity, aliases in _DESIGN_PATTERNS.items()
+            if _excluded_reference(r'\b' + identity + r'\b|' + aliases, clauses)}
+
+
+def requested_reference_targets(query):
+    """Recognize positive requests for named references within the user's scope."""
+    text = _reference_text(query)
+    clauses = _REFERENCE_CLAUSES.split(text)
+    excluded_design = _excluded_design_targets(clauses)
+
+    def requested(pattern):
+        return any(re.search(pattern, clause) for clause in clauses) and not _excluded_reference(pattern, clauses)
+
+    design = [identity for identity, aliases in _DESIGN_PATTERNS.items()
+              if identity not in excluded_design and (re.search(r'\b' + identity + r'\b', text)
+                                                     or (_DESIGN_REQUEST.search(text) and re.search(aliases, text)))]
+    examples = [identity for identity in _OSCILLATOR_EXAMPLES if requested(r'\b' + identity + r'\b')]
+    if (_EXAMPLE_REQUEST.search(text)
+            and requested(r'自振|振荡|闪烁|\b(?:oscillat\w*|flash\w*|blink\w*)\b')
+            and requested(r'定时器|\btimers?\b|(?<![a-z0-9_])t\d+(?![a-z0-9_])')):
+        if requested(r'\bm8000\b') and _OSCILLATOR_EXAMPLES[0] not in examples:
+            examples.append(_OSCILLATOR_EXAMPLES[0])
+        if requested(r'时钟|\b(?:clock|m8013)\b|双定时器|交替') and _OSCILLATOR_EXAMPLES[1] not in examples:
+            examples.append(_OSCILLATOR_EXAMPLES[1])
+    return design, examples
+
 
 def retrieve_fact_aware_knowledge(
     query,
@@ -425,10 +481,16 @@ def retrieve_fact_aware_knowledge(
     if not plan["facts"]:
         return []
     permitted = set(plan["source_lanes"])
-    lanes = tuple(sorted(
-        permitted if source_lanes is None else permitted.intersection(source_lanes)
-    ))
-    if not lanes:
+    design_targets, example_targets = requested_reference_targets(query)
+    reference_lanes = set()
+    if design_targets and task in {'analysis', 'generate', 'edit'}:
+        reference_lanes.add('design')
+    if example_targets:
+        reference_lanes.add('example')
+    allowed = permitted | reference_lanes if source_lanes is None else set(source_lanes)
+    reference_lanes.intersection_update(allowed)
+    lanes = tuple(sorted(permitted & allowed))
+    if not (lanes or reference_lanes):
         return []
 
     from plc.target_identity import reference_target_identity
@@ -441,6 +503,17 @@ def retrieve_fact_aware_knowledge(
     # user-selected instruction identities (for example the word in word shift).
     targets = (targets if targets is not None else {} if query_meta.get('semantic_function')
                else structured_fact_targets(query, plc_model=plc_model, language=language))
+    from knowledge.fact_corpus import resolve
+    references = []
+    if 'design' in reference_lanes:
+        references.extend(resolve('design', design_targets, plc_model=plc_model, task_type='analysis') or ())
+    if 'example' in reference_lanes:
+        from knowledge.original_cases import resolve_timed_examples
+        examples = resolve('example', example_targets, plc_model=plc_model, task_type=task) or []
+        references.extend(examples)
+        stored = {row.get('fact_target') for row in examples}
+        references.extend(resolve_timed_examples([target for target in example_targets if target not in stored],
+                                                 plc_model=plc_model, task_type=task))
     direct = [
         *resolve_positioning_records(targets.get("positioning"), plc_model=plc_model, task_type=task),
         *resolve_language_records(targets.get('language_features') or (), plc_model=plc_model, task_type=task),
@@ -468,7 +541,7 @@ def retrieve_fact_aware_knowledge(
     direct.extend(related_device_facts(direct, plc_model=plc_model, task_type=task))
     direct = [
         compact_structured_fact_record(row)
-        for row in filter_records(direct, lanes)
+        for row in [*filter_records(direct, lanes), *filter_records(references, reference_lanes)]
     ]
     if targets.get('errors'):
         direct = _diagnostic_candidate_rows(direct, targets['errors'], targets.get('diagnostic_namespace'))
@@ -487,7 +560,7 @@ def retrieve_fact_aware_knowledge(
         top_k=min(MAX_TOP_K, max(12, normalized_top_k * 3)),
         source_lanes=lanes,
         **prefilters,
-    ) if normalized_top_k and plan["facts"] and residual.strip() and not diagnostic_only else []
+    ) if lanes and normalized_top_k and plan["facts"] and residual.strip() and not diagnostic_only else []
     broad = filter_records(exclude_structured_target_hits(broad, resolved_targets), lanes)
     if targets.get('errors'):
         broad = _diagnostic_candidate_rows(broad, targets['errors'], targets.get('diagnostic_namespace'))
@@ -566,10 +639,12 @@ def build_knowledge_context(
     manifest["retrieval_scope"] = plan
     # Don't backfill a design-only query with unrelated fact/debug hits.
     design_slots = (min(2, max(0, count - 1), count // 2) if plan["facts"] else count) if plan["design"] else 0
+    design_text = query if design_query is None else design_query
     design_results = (filter_records(retrieve_design_knowledge(
-        query if design_query is None else design_query,
-        plc_model=plc_model, task_type=task, top_k=max(2, design_slots * 3),
+        design_text, plc_model=plc_model, task_type=task, top_k=max(2, design_slots * 3),
     ), ("design",)) if design_slots else [])
+    excluded_design = _excluded_design_targets(_REFERENCE_CLAUSES.split(_reference_text(design_text)))
+    design_results = [row for row in design_results if row.get('fact_target') not in excluded_design]
     seen = set()
     delivered_sources = set()
     delivered_fact_sources = {}
@@ -666,11 +741,18 @@ def build_knowledge_context(
     error_targets = list(exact_targets.get("errors") or ())
     process_targets = list(exact_targets.get("process") or ())
     # Both manual reads and generation use one target/dependency selection path.
+    design_targets, example_targets = requested_reference_targets(query)
+    source_lanes = [*plan["source_lanes"]] if plan['facts'] else []
+    if design_targets:
+        source_lanes.append('design')
+    if example_targets:
+        source_lanes.append('example')
     selected_results = retrieve_fact_aware_knowledge(
         query, plc_model=plc_model, task_type=task, top_k=fact_slots,
-        source_lanes=plan["source_lanes"], targets=exact_targets,
+        source_lanes=source_lanes,
+        targets=exact_targets if plan['facts'] else {},
         language=language, aspects=aspects, project_mode=project_mode,
-        instance_context=instance_context, version=version) if plan['facts'] else []
+        instance_context=instance_context, version=version) if source_lanes else []
     direct_results = [row for row in selected_results if row.get('_explicit_target')]
     broad_results = [row for row in selected_results if not row.get('_explicit_target')]
     process_results = (filter_records(resolve_process_records(

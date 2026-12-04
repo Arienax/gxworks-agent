@@ -109,16 +109,35 @@ def test_reviewed_boolean_control_needs_no_unrelated_startup_fact(language,model
     predicate=lambda value:_bounded_expr('eq',args=[_bounded_expr('device',name='M20'),_bounded_expr('constant',value=value)])
     trace={'initial':{'M20':True},'frames':[{'inputs':{'M0':a,'M1':b}} for a,b in [(True,False),(True,True),(False,False)]],
            'expectations':[{'scan':i,'requirement_id':'priority','predicate':predicate(v)} for i,v in enumerate([True,False,False])]}
-    program=({'st_code':'M20 := M0 AND NOT M1;'} if language=='st' else _bounded_ladder((['NO M0','NC M1'],['COIL M20'])))
+    program=({'st_code':'M20 := M0 AND NOT(M1);'} if language=='st' else _bounded_ladder((['NO M0','NC M1'],['COIL M20'])))
     report=check_bounded_traces(program,spec,[trace])
     assert report['status']=='no_violation_found_in_tested_scope',report
-    assert not report['first_scan_fact']['available']
+    if model == 'Q03UDV':
+        assert report['first_scan_fact']['available'] is True
+        assert report['first_scan_fact']['devices'] == ['SM402']
+    else:
+        assert report['first_scan_fact']['available'] is False
     assert not report['unsupported_or_missing']
     wrong=({'st_code':'IF M1 THEN M20 := FALSE; END_IF; M20 := M0;'} if language=='st' else
            _bounded_ladder((['NO M1'],['RST M20']),(['NO M0'],['COIL M20'])))
     report=check_bounded_traces(wrong,spec,[trace])
     assert report['status']=='violated' and report['violations'][0]['scan']==1,report
     assert report['violations'][0]['writes']
+
+
+@pytest.mark.parametrize('context,available', [
+    ({'program_type': 'scan'}, True),
+    ({'program_type': 'initial'}, False),
+    ({}, False),
+])
+def test_q03udv_first_scan_is_bound_to_scan_context(context, available):
+    from plc.runtime_semantics import first_scan_fact
+
+    fact = first_scan_fact('Q03UDV', context)
+    assert fact['available'] is available
+    assert fact['devices'] == ['SM402']
+    for model in ('Q03UDE', 'FX1S', 'L02'):
+        assert first_scan_fact(model, context)['available'] is False
 
 
 @pytest.mark.parametrize('model',['FX1NC','Q03UD','L02S','FX2N/FX2NC'])
@@ -177,7 +196,7 @@ def test_automatic_traces_vary_confirmed_external_bits_but_not_internal_state(in
 
 
 @pytest.mark.parametrize('source,violated', [
-    ('M20 := (M0 OR M1) AND NOT M2;',False),
+    ('M20 := (M0 OR M1) AND NOT(M2);',False),
     ('IF M0 OR M1 THEN M20 := TRUE; END_IF; IF M2 THEN M20 := FALSE; END_IF;',True),
     ('M20 := FALSE;',True),
     ('M20 := NOT (M2 OR NOT (M1 OR M0));',False),

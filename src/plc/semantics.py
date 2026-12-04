@@ -128,11 +128,8 @@ def generation_process_fact_needs(spec: Mapping[str, Any], *, plc_model: str | N
 
 
 def _always_on_devices(plc_model: str) -> set[str]:
-    return (
-        {"SM400", "SM8000"}
-        if str(plc_model or "").upper().startswith("FX5")
-        else {"M8000"}
-    )
+    from plc.runtime_semantics import control_runtime_facts
+    return set(control_runtime_facts(plc_model).get("always_on", ()))
 
 
 def timer_resets_when_disabled(address: str, plc_model: str) -> Optional[bool]:
@@ -154,21 +151,9 @@ def timer_resets_when_disabled(address: str, plc_model: str) -> Optional[bool]:
 
 
 def _clock_periods(plc_model: str) -> Dict[str, float]:
-    if str(plc_model or "").upper().startswith("FX5"):
-        return {
-            "SM409": 10.0,
-            "SM410": 100.0,
-            "SM411": 200.0,
-            "SM412": 1000.0,
-            "SM413": 2000.0,
-            "SM414": 60000.0,
-        }
-    return {
-        "M8011": 10.0,
-        "M8012": 100.0,
-        "M8013": 1000.0,
-        "M8014": 60000.0,
-    }
+    from plc.runtime_semantics import control_runtime_facts
+    clocks = control_runtime_facts(plc_model).get("clock_relays", {})
+    return {address: float(clock["off_ms"] + clock["on_ms"]) for address, clock in clocks.items()}
 
 
 def normalize_semantic_requirements(value: Any) -> List[Dict[str, Any]]:

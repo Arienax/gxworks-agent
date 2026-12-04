@@ -170,7 +170,7 @@ def test_every_supported_ladder_cpu_routes_only_source_scoped_constructions(mode
     from plc.construction import compile_constructions
     from plc.runtime_semantics import control_runtime_facts
     receipt = compile_constructions(_construction_spec(model))
-    if model in {'FX3U','FX5U'}:
+    if model in {'FX3U', 'FX5U', 'Q03UDV'}:
         assert len(receipt['instances']) == 3 and not receipt['gaps']
         assert receipt['target_model'] == model
         assert control_runtime_facts(model)['first_scan']['source']['manual_number']
