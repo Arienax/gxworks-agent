@@ -47,7 +47,7 @@ export function useWorkbenchController() {
 
   const { connection, connecting, setConnection } = useWorkbenchConnection();
 
-  const { error, setError, notice, setNotice } = useFeedback();
+  const { error: feedbackError, setError, notice, setNotice } = useFeedback();
 
   const workspace = useProjectWorkspace(connection, setError);
   const workspaceBinding = useWorkspaceBinding(connection, rebindWorkspace);
@@ -90,7 +90,9 @@ export function useWorkbenchController() {
 
   const { rightWidth, setRightWidth, resizePanel } = usePanelResize(leftOpen);
 
-  const composer = useComposer(pid, vid, connection?.path, t);
+  const gxwSource = useGXWSource(pid, vid, version, connection?.path);
+  const error = feedbackError || gxwSource.error;
+  const composer = useComposer(pid, vid, connection?.path, t, gxwSource.selected);
 
   const {
     scopeEnabled,
@@ -120,14 +122,22 @@ export function useWorkbenchController() {
 
   const [modal, setModal] = useState("");
   const gxwImport = useGXWImport({
-    enabled: !!connection && !connection.read_only && !busy && !loading,
+    enabled: !!connection?.workspace_id && connection.selected && !connection.read_only && !busy && !loading,
+    workspaceId: connection?.workspace_id,
+    workspacePath: connection?.path,
+    switchingWorkspace: workspaceBinding.busy,
+    isWorkspaceChanging: workspaceBinding.isChanging,
+    currentProject: project?.id === pid && pid ? {
+      projectId: pid, versionId: version?.id || project.active_version_id || undefined, name: project.name,
+    } : undefined,
     onOpen: () => setModal("gxw-import"),
     onClose: () => setModal(""),
     onImported: (result) => {
       clearPreview();
       workspace.adoptProject(result.project, result.version_id);
       setPanel("agent");
-      setTab(result.project.target_mode);
+      setTab(result.project.versions?.find((item) => item.id === result.version_id)?.target_mode || result.project.target_mode);
+      setCanvasOpen(true);
       setRefresh((value) => value + 1);
       setNotice(t("GXW 工程已导入。"));
     },
@@ -151,8 +161,7 @@ export function useWorkbenchController() {
   const [outputRetry, setOutputRetry] = useState(0);
 
   const { program, st: savedST } = useProgramDocument(pid, vid, version, connection, setError);
-  const gxwSource = useGXWSource(pid, vid, version, connection?.path, setError);
-  const st = gxwSource.view?.language === "st" ? String(gxwSource.view.model.st_text || "") : savedST;
+  const st = savedST;
 
   const displayedVersionStatus =
     version?.validation?.status === "candidate_ready"
@@ -178,7 +187,8 @@ export function useWorkbenchController() {
     task,
     workflow,
     editAction,
-    targetMode: project?.target_mode || "ladder",
+    targetMode: task === "edit" ? gxwSource.view?.language || version?.target_mode || project?.target_mode || "ladder"
+      : project?.target_mode || "ladder",
     hasVersions: !!hasSavedVersions,
     hasSpec: !!project?.confirmed_spec,
     hasImplementationPlan: !!project?.confirmed_spec?.implementation_items?.length,
@@ -245,7 +255,7 @@ export function useWorkbenchController() {
     !jobs.some(activeJob) &&
     (answeringDirect
       ? directReply.complete && (!!Object.keys(directReply.answers).length || !!text.trim())
-      : !gxwSource.loading && composerRoute.available && (task !== "edit" || !!version) &&
+      : !gxwSource.loading && (!gxwSource.programs.length || !!gxwSource.view) && composerRoute.available && (task !== "edit" || !!version) &&
         (intent !== "generation" || canGenerate) && (!composerRoute.requiresText || !!text.trim()));
 
   const operations = version?.capabilities?.operations || defaultOperations;
@@ -273,7 +283,7 @@ export function useWorkbenchController() {
   } = candidates;
 
   const { submitJob, submitMessage, repairFailedGeneration } = useJobCommands({ workspace, feed, composer, intent, continuingDirect, directReply, currentJob, composerRoute, locale, constructionExamples, freshConfirmedGeneration, clearSpecDirty, setPanel, t,
-    recordAnalysisRequest, selectedGXWProgram: gxwSource.available ? gxwSource.selected : undefined });
+    recordAnalysisRequest, selectedGXWProgram: gxwSource.view?.source_name });
 
   const { gxSend, setGXSend, requestGXSend, confirmGXSend } = useGXSend({ workspace, feed, canWrite, preview, operations, clearPreview, setPanel, guarded, proposeExecution });
 
@@ -291,8 +301,12 @@ export function useWorkbenchController() {
     if (version?.target_mode) setTab(version.target_mode);
     else if (project?.id === pid && !project.versions?.length && project.target_mode) setTab(project.target_mode);
   }, [version?.id, version?.target_mode, project?.id, project?.target_mode]);
-  useEffect(() => { if (gxwSource.view) setTab(gxwSource.view.language); },
-    [pid, vid, gxwSource.view?.source_name, gxwSource.view?.language]);
+  useEffect(() => {
+    if (gxwSource.view) {
+      setNetwork(null);
+      setTab(gxwSource.view.language);
+    }
+  }, [gxwSource.view?.source_name, gxwSource.view?.language, setNetwork]);
 
   // The canvas opens for content the operator should see: a saved version on a
   // wide screen, a candidate/diagnostic preview, or an explicitly requested view.
@@ -402,6 +416,8 @@ export function useWorkbenchController() {
     selectedProposal,
     preview,
     version: editorVersion,
+    gxwSource,
+    onImport: gxwImport.show,
     visibleProgram,
     showFBDProposal,
     svg,
@@ -481,6 +497,8 @@ export function useWorkbenchController() {
     gxSend,
     gxwImport,
     gxwSource,
+    canScopeLadderEdit: version?.target_mode === "ladder" &&
+      (!gxwSource.view || (gxwSource.view.language === "ladder" && gxwSource.view.source_name === version.program_name)),
     hasSavedVersions,
     intent,
     jobId,

@@ -50,5 +50,5 @@ export function useProgramDocument(
   }, [scope, pid, vid, stArtifact, setError]);
 
   return { program: program?.scope === scope ? program.value : null,
-    st: stArtifact && st?.scope === scope ? st.value : "" };
+    st: stArtifact && st?.scope === scope ? st.value : null };
 }

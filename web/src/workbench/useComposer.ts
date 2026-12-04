@@ -12,24 +12,40 @@ import type {
   TaskPurpose,
 } from "../features/conversationRouting";
 
-export function useComposer(pid: string, vid: string, workspacePath: string | null | undefined, t: (value: string) => string = (value) => value) {
+const emptyDrafts: Record<TaskPurpose, string> = { create: "", edit: "", question: "" };
+const emptyRange = { enabled: false, networks: "", addresses: "" };
+
+export function useComposer(pid: string, vid: string, workspacePath: string | null | undefined,
+  t: (value: string) => string = (value) => value, logicalPOU = "") {
   const [directAnswers, setDirectAnswers] = useState<Record<string, Record<string, string>>>({});
   const [ignoredClarification, setIgnoredClarification] = useState("");
   const scope = JSON.stringify([workspacePath, pid]);
   const activeProjectRef = useRef(scope);
   activeProjectRef.current = scope;
-  const [scopeEnabled, setScopeEnabled] = useState(false);
-  const [scopeNetworks, setScopeNetworks] = useState("");
-  const [scopeAddresses, setScopeAddresses] = useState("");
+  const editScope = JSON.stringify([scope, vid, logicalPOU]);
+  const [range, setRange] = useState({ scope: editScope, ...emptyRange });
+  const activeRange = range.scope === editScope ? range : emptyRange;
+  const setScopeEnabled = (enabled: boolean) =>
+    setRange((before) => ({ ...(before.scope === editScope ? before : emptyRange), scope: editScope, enabled }));
+  const setScopeNetworks = (networks: string) =>
+    setRange((before) => ({ ...(before.scope === editScope ? before : emptyRange), scope: editScope, networks }));
+  const setScopeAddresses = (addresses: string) =>
+    setRange((before) => ({ ...(before.scope === editScope ? before : emptyRange), scope: editScope, addresses }));
   const [task, setTask] = useState<TaskPurpose>("create");
   const [workflow, setWorkflow] = useState<CreationWorkflow>("review");
   const [editAction, setEditAction] = useState<GenerationAction>("edit");
   const [reviewRequested, setReviewRequested] = useState(false);
-  const [drafts, setDrafts] = useState<Record<TaskPurpose, string>>({
-    create: "",
-    edit: "",
-    question: "",
-  });
+  const [draftState, setDraftState] = useState({ scope, editScope, values: emptyDrafts });
+  function visibleDrafts(state: typeof draftState) {
+    if (state.scope !== scope) return emptyDrafts;
+    return state.editScope === editScope ? state.values : { ...state.values, edit: "" };
+  }
+  const drafts = visibleDrafts(draftState);
+  function setDrafts(value: SetStateAction<Record<TaskPurpose, string>>) {
+    setDraftState((before) => ({
+      scope, editScope, values: typeof value === "function" ? value(visibleDrafts(before)) : value,
+    }));
+  }
   const text = drafts[task];
   const setText = (value: SetStateAction<string>) =>
     setDrafts((before) => ({
@@ -80,17 +96,17 @@ export function useComposer(pid: string, vid: string, workspacePath: string | nu
     setAttachments([]);
   }, [scope]);
   useEffect(() => {
-    setScopeEnabled(false);
-    setScopeNetworks("");
-    setScopeAddresses("");
-  }, [scope, vid]);
+    setRange((before) => before.scope === editScope ? before : { scope: editScope, ...emptyRange });
+    setDraftState((before) => before.editScope === editScope ? before :
+      { scope, editScope, values: visibleDrafts(before) });
+  }, [scope, editScope]);
   return {
     directAnswers, setDirectAnswers, ignoredClarification, setIgnoredClarification,
-    scopeEnabled,
+    scopeEnabled: activeRange.enabled,
     setScopeEnabled,
-    scopeNetworks,
+    scopeNetworks: activeRange.networks,
     setScopeNetworks,
-    scopeAddresses,
+    scopeAddresses: activeRange.addresses,
     setScopeAddresses,
     task,
     setTask,

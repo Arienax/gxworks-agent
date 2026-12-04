@@ -12,8 +12,8 @@ export type GXWSourceView = ApiSchema["GXWSourceView"];
 export const inspectGXW = (body: ApiSchema["GXWInspectionCommand"], signal?: AbortSignal) =>
   api<GXWInspection>("/gxw/inspect", "POST", body, { signal });
 
-export const importGXW = (body: ApiSchema["GXWImportCommand"]) =>
-  api<GXWImportResult>("/gxw/import", "POST", body);
+export const importGXW = (body: ApiSchema["GXWImportCommand"], signal?: AbortSignal) =>
+  api<GXWImportResult>("/gxw/import", "POST", body, { signal });
 
 export const readGXWSource = (projectId: string, versionId: string, program?: string, signal?: AbortSignal) => {
   const query = new URLSearchParams({ project_id: projectId, version_id: versionId });
@@ -26,5 +26,5 @@ export const editGXW = (body: ApiSchema["GXWEditCommand"]) =>
 
 export function defaultGXWProgram(programs: GXWSourceSummary[]): string {
   const mainPrograms = programs.filter((source) => source.unit_kind === "program");
-  return mainPrograms.length === 1 ? mainPrograms[0].source_name : "";
+  return mainPrograms.length === 1 && mainPrograms[0].readable ? mainPrograms[0].source_name : "";
 }

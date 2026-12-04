@@ -35,6 +35,8 @@ def read_source(raw, program=None):
     """Read an explicitly selected owner without changing the saved version."""
     project = read_offline_project(raw)
     selected = project.select(program)
+    if not selected['readable']:
+        raise GXWFormatError(selected['reason'] or 'selected GXW source is unreadable')
     language, logical = selected['language'], selected['source_name']
     source_records = None
     if language == 'ladder':
@@ -62,7 +64,7 @@ def read_source(raw, program=None):
     tables = project.declaration_tables()
     result = {'source_name': logical, 'language': language, 'unit_kind': selected['unit_kind'],
             'model': model, 'svg': svg, 'programs': project.sources(),
-            'declaration_tables': [row for row in tables if row['source_name'] == groups[logical]['labels']
+            'declaration_tables': [row for row in tables if row['source_name'] == groups.get(logical, {}).get('labels')
                                    or row.get('scope') == 'global'],
             'capabilities': selected['capabilities'], 'write_backend': 'offline', 'native_required': False}
     if source_records is not None:
@@ -94,47 +96,73 @@ def read_source_tool(context, arguments):
                           (context.version or {}).get('program_name'))}
 
 
-def project_source_changes(before, after):
-    """Compare every changed owner using the same language projections as editing."""
+def _source_body_diff(original, current, name, language):
     from difflib import unified_diff
+    if language == 'st':
+        from gxw.text_pou import parse_st_pou
+        left, right = (parse_st_pou(project.streams[name]).text for project in (original, current))
+        lines = unified_diff(left.splitlines(True), right.splitlines(True),
+                             fromfile='base/' + name, tofile='candidate/' + name)
+        return ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n' for line in lines)
+    if language == 'ladder':
+        def text(project):
+            records = [{key: value for key, value in row.items()
+                        if key not in {'record_index', 'source_offset', 'step', 'operand_details'}}
+                       for row in read_ordered_program(project, name)['source_records']]
+            return json.dumps(records, ensure_ascii=False, indent=2).splitlines(True)
+        return ''.join(unified_diff(text(original), text(current),
+                                    fromfile='base/' + name, tofile='candidate/' + name))
+    if language == 'fbd':
+        from gxw.object_model import read_project_context
+        from .fbd import graph_diff
+        return graph_diff(read_project_context(original.raw, name).object_model(),
+                          read_project_context(current.raw, name).object_model())['unified_diff']
+    if language == 'sfc':
+        from .sfc import read_snapshot, source_diff
+        return source_diff(read_snapshot(original.raw, name)['model'],
+                           read_snapshot(current.raw, name)['model'])['unified_diff']
+    raise GXWFormatError('changed source has no review projection: ' + name)
+
+
+def project_source_changes(before, after):
+    """Compare matching logical owners, including structural changes in mixed GXW files."""
     from gxw.source_header import source_payload_offset
-    if before is None:
-        return []
-    original, current = read_offline_project(before), read_offline_project(after)
+    original = read_offline_project(before) if before is not None else None
+    current = read_offline_project(after) if after is not None else None
+    old_sources = {row['source_name']: row for row in original.sources()} if original else {}
+    new_sources = {row['source_name']: row for row in current.sources()} if current else {}
     changes = []
-    for source in current.sources():
-        name, language = source['source_name'], source['language']
-        previous, saved = original.streams.get(name), current.streams[name]
-        if previous is None or previous[source_payload_offset(previous):] == saved[source_payload_offset(saved):]:
-            continue
-        if language == 'st':
-            from gxw.text_pou import parse_st_pou
-            left, right = parse_st_pou(previous).text, parse_st_pou(saved).text
-            lines = unified_diff(left.splitlines(True), right.splitlines(True),
-                                 fromfile='base/' + name, tofile='candidate/' + name)
-            difference = ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n'
-                                 for line in lines)
-        elif language == 'ladder':
-            def records(project):
-                return [{key: value for key, value in row.items()
-                         if key not in {'record_index', 'source_offset', 'step', 'operand_details'}}
-                        for row in read_ordered_program(project, name)['source_records']]
-            text = lambda value: json.dumps(value, ensure_ascii=False, indent=2).splitlines(True)
-            difference = ''.join(unified_diff(text(records(original)), text(records(current)),
-                fromfile='base/' + name, tofile='candidate/' + name))
-        elif language == 'fbd':
-            from gxw.object_model import read_project_context
-            from .fbd import graph_diff
-            difference = graph_diff(read_project_context(before, name).object_model(),
-                                    read_project_context(after, name).object_model())['unified_diff']
-        elif language == 'sfc':
-            from .sfc import read_snapshot, source_diff
-            difference = source_diff(read_snapshot(before, name)['model'],
-                                     read_snapshot(after, name)['model'])['unified_diff']
+    for name in sorted(old_sources.keys() | new_sources.keys(), key=str.casefold):
+        older, newer = old_sources.get(name), new_sources.get(name)
+        source = newer or older
+        old_language = older['language'] if older else None
+        new_language = newer['language'] if newer else None
+        difference = ''
+        if older is None:
+            change = 'added'
+        elif newer is None:
+            change = 'removed'
+        elif old_language != new_language:
+            change = 'language_changed'
         else:
-            raise GXWFormatError('changed source has no review projection: ' + name)
-        changes.append({key: source[key] for key in ('source_name', 'language', 'unit_kind')} |
-                       {'unified_diff': difference})
+            previous, saved = original.streams[name], current.streams[name]
+            if previous == saved:
+                continue
+            if not (older['readable'] and newer['readable']):
+                change = 'unreadable'
+            elif previous[source_payload_offset(previous):] == saved[source_payload_offset(saved):]:
+                continue
+            else:
+                try:
+                    difference = _source_body_diff(original, current, name, new_language)
+                    change = 'modified'
+                except GXWProtectionError:
+                    raise
+                except GXWFormatError:
+                    change = 'unreadable'
+        changes.append(dict(source_name=name, language=source['language'], unit_kind=source['unit_kind'],
+                            unified_diff=difference, change=change,
+                            before_language=old_language, after_language=new_language))
     return changes
 
 
@@ -640,7 +668,7 @@ class GXWFileService:
                     if version_id is None and saved.get('active_version_id'):
                         raise ValueError('import into an existing project requires its explicit base version_id')
                 atomic_json(receipt, {'command_hash': digest, 'project_id': project_id})
-                payload.update(type='accept_generated_program', project_id=project_id,
+                payload.update(type='accept_generated_program', project_id=project_id, _gxw_import=True,
                     base_version_id=version_id, _confirmed_spec=copy.deepcopy(workbench.projects.raw_project(project_id).get('confirmed_spec')))
                 proposal = workbench.proposal_workflow.pending_proposal(payload, 'gxw_' + key,
                     base_version_id=version_id, direct_request=True)

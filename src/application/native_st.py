@@ -148,40 +148,89 @@ def _json_projection(value):
     return value
 
 
+def _read_saved_st(raw, program_name):
+    """Keep rich project context when available and isolate readable ST sources."""
+    from gxw.protection import GXWProtectionError
+    try:
+        snapshot = st_program_snapshot(raw)
+        project = project_context_snapshot(raw, program_name)
+        program = next((row for row in snapshot['programs'] if row['program'] == program_name), None)
+        if program is None:
+            program = next((row for row in project['pous'] if row['program'] == program_name
+                            and row['language'] == 'st' and row['source_status'] == 'available'), None)
+        if program is not None:
+            return snapshot, project, program
+        raise GXWFormatError('selected ST source has no complete project declaration context')
+    except GXWProtectionError:
+        raise
+    except GXWFormatError as error:
+        from .gxw_files import read_source
+        view = read_source(raw, program_name)
+        if view['language'] != 'st':
+            raise GXWFormatError('selected source is not ST') from error
+        from gxw.offline_project import read_offline_project
+        from gxw.native_write import _native_scope_inventory
+        source = read_offline_project(raw)
+        selection = source.select(program_name)
+        labels = next((table for table in view['declaration_tables'] if table.get('program') == program_name), {})
+        program = dict(program=program_name, name=selection['name'], language='st',
+            kind=selection['unit_kind'], st_text=view['model']['st_text'],
+            declarations=labels.get('rows', []), task_bindings=[], source_status='available')
+        if program['kind'] == 'function':
+            return_type = ''
+            if labels and labels.get('source_name') in source.streams:
+                from gxw.declarations import parse_declarations
+                name = labels['source_name']
+                try:
+                    raw_return = parse_declarations(source.streams[name], logical_name=name).owner_return_type
+                    return_type = '' if raw_return in (None, "@'VOID'") else raw_return
+                except GXWFormatError:
+                    return_type = ''
+            program['return_type'] = return_type
+        try:
+            resources, tasks = _native_scope_inventory(raw, allow_duplicate_lines=True)
+        except GXWProtectionError:
+            raise
+        except GXWFormatError:
+            resources, tasks = {}, []
+        snapshot = dict(cpu=source.context['cpu'], resources=[name[:-4] for name in resources], tasks=tasks)
+        project = dict(status='partial', cpu=snapshot['cpu'], selected_source=program_name,
+            pous=[program], structures=[], tasks=tasks, resources=snapshot['resources'],
+            globals=[dict(name=table['source_name'], source=table['source_name'], declarations=table.get('rows', []))
+                     for table in view['declaration_tables'] if table.get('scope') == 'global'],
+            issues=[dict(code='st_project_context_unavailable', message=str(error))])
+        return snapshot, project, program
+
+
 def _source_snapshot(raw, *, program_name, plc_model):
     if not isinstance(raw, (bytes, bytearray)) or not 0 < len(raw) <= 30 * 1024 * 1024:
         raise ValueError('ST candidate requires saved GXW bytes within 30 MiB')
     if not isinstance(program_name, str) or not program_name:
         raise ValueError('ST candidate requires an explicit current logical POU')
-    snapshot = st_program_snapshot(raw)
-    selected = [row for row in snapshot['programs'] if row['program'] == program_name]
-    project = project_context_snapshot(raw, program_name)
-    if not selected:
-        selected = [row for row in project['pous'] if row['program'] == program_name
-                    and row['kind'] in ('function_block', 'function') and row['language'] == 'st'
-                    and row['source_status'] == 'available']
-    if len(selected) != 1:
-        raise ValueError('ST candidate requires one selected current ST Program, FB or FUNCTION')
-    program, = selected
+    snapshot, project, program = _read_saved_st(raw, program_name)
     actual, expected = native_project_profile(snapshot['cpu']), native_project_profile(plc_model)
     if (not isinstance(plc_model, str) or actual is None or expected is None
             or not actual.program_supported or actual.cpu != expected.cpu):
         raise ValueError('ST candidate GXW CPU differs from its selected PLC model')
-    bindings = program['task_bindings']
-    if program['kind'] in ('function_block', 'function') and bindings:
+    from gxw.native_write import project_program_task_binding
+    status, bindings = project_program_task_binding(program['name'], snapshot['tasks'])
+    if program['kind'] == 'program':
+        program['task_bindings'] = bindings
+        if status in ('ambiguous', 'unverified'):
+            program['task_binding_status'] = status
+    elif bindings or program['task_bindings']:
         raise ValueError('An ST callable cannot acquire ordinary Program task membership')
-    for binding in bindings:
-        tasks = [task for task in snapshot['tasks']
-                 if (task['resource'], task['task']) == (binding['resource'], binding['task'])]
-        if len(tasks) != 1 or [row for row in tasks[0]['programs'] if row['line'] == binding['line']] != [
-                dict(name=program['name'], line=binding['line'])]:
-            raise ValueError('ST candidate task row does not bind the exact current Program owner')
+    from gxw.protection import GXWProtectionError
     try:
         compiler_sources = native_validation_source_plan(raw, include_logical_names=True)
+    except GXWProtectionError:
+        raise
     except GXWFormatError as error:
         compiler_sources = dict(status='unverified', reason=str(error), native_compile='not_run')
     try:
         gui_configuration = _json_projection(project_gui_configuration(raw))
+    except GXWProtectionError:
+        raise
     except GXWFormatError as error:
         gui_configuration = dict(status='not_verified', reason=str(error))
     return dict(cpu=snapshot['cpu'], selected_program=program,
@@ -190,6 +239,12 @@ def _source_snapshot(raw, *, program_name, plc_model):
         # address storage is outside the stricter visible editing contract.
         project=_json_projection(project),
         compiler_sources=compiler_sources, gui_configuration=gui_configuration)
+
+
+def _task_membership(program):
+    if program['kind'] != 'program':
+        return 'not_applicable'
+    return program.get('task_binding_status') or ('source_bound' if program['task_bindings'] else 'unassigned')
 
 
 def _source_binding(source):
@@ -227,7 +282,9 @@ def validate_candidate(artifacts, *, plc_model=None, program_name=None, metadata
         if (not isinstance(metadata, dict) or metadata.get('target_mode') != 'st'
                 or metadata.get('plc_model') != expected_model or metadata.get('program_name') != selected
                 or not isinstance(metadata.get('validation'), dict)
-                or metadata['validation'].get('source_binding') != _source_binding(source)):
+                or metadata['validation'].get('source_binding') != _source_binding(source)
+                or metadata['validation'].get('task_membership', _task_membership(source['selected_program']))
+                    != _task_membership(source['selected_program'])):
             raise ValueError('ST native candidate metadata differs from its saved source binding')
     return source
 
@@ -340,8 +397,7 @@ def prepare_candidate(output, *, imported, program_name, plc_model, summary='ST 
              'write_report': ('write_report.json', json_bytes(report))}
     metadata = dict(target_mode='st', plc_model=plc_model, program_name=program_name, summary=summary,
         validation=dict(status='source_preserved', source_readback='matched',
-            task_membership=('source_bound' if source['selected_program']['task_bindings'] else 'unassigned')
-                if source['selected_program']['kind'] == 'program' else 'not_applicable',
+            task_membership=_task_membership(source['selected_program']),
             source_binding=_source_binding(source), native_save='not_run', native_source_save_required=False,
             gx_compile='not_run', execution='not_run', gui_configuration=source['gui_configuration']['status'],
             messages=['已读取保存工程中的 ST 正文、声明和对象归属；Program 任务绑定按来源保留，编译与运行分别验证。']))

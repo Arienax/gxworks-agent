@@ -194,6 +194,7 @@ class AttachmentUpload(Command):
 
 
 class GXWInspectionCommand(Command):
+    workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
     data_base64: str = Field(min_length=1, max_length=42 * 1024 * 1024)
     filename: str | None = Field(default=None, max_length=255)
     program: str | None = Field(default=None, min_length=1, max_length=255)

@@ -16,6 +16,7 @@ type Exploration = ApiSchema["Exploration"];
 type Props = {
   pid: string;
   vid: string;
+  program?: string;
   proposalId?: string;
   jobId?: string;
   refreshKey?: unknown;
@@ -30,6 +31,7 @@ type Props = {
 export const ProgramExplorer = memo(function ProgramExplorer({
   pid,
   vid,
+  program,
   proposalId,
   jobId,
   refreshKey,
@@ -46,7 +48,7 @@ export const ProgramExplorer = memo(function ProgramExplorer({
       ? `/jobs/${jobId}/explorer`
       : `/projects/${pid}/versions/${vid}/explorer`;
   const { value: data, error: readError } = useResource<Exploration>(
-    `${path}?theme=${theme}`,
+    `${path}?${new URLSearchParams({ theme, ...(program && !proposalId && !jobId ? { program } : {}) })}`,
     refreshKey,
   );
   const [imageError, setImageError] = useState("");

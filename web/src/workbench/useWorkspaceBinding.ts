@@ -87,6 +87,7 @@ export function useWorkspaceBinding(connection: WorkbenchConnection | null, onBi
     index,
     error,
     busy,
+    isChanging: () => changing.current,
     loading: !!connection && index === null && !error,
     workspaces: index?.workspaces ?? [],
     activeId: index?.active ?? null,

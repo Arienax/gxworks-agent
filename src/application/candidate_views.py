@@ -117,6 +117,22 @@ class CandidateViews:
         base_raw = None
         if base_version_id and 'gxw' in self.projects.raw_version(project_id, base_version_id).get('artifacts', {}):
             base_raw = self.projects.artifact(project_id, base_version_id, 'gxw').read_bytes()
+        imported = payload.get('_gxw_import', False)
+        before_source = None
+        if imported and base_raw is not None:
+            from gxw.models import GXWFormatError
+            from gxw.offline_project import read_offline_project
+            from gxw.protection import GXWProtectionError
+            try:
+                base_sources = read_offline_project(base_raw).sources()
+            except GXWProtectionError:
+                raise
+            except GXWFormatError:
+                base_sources = []
+            metadata = payload['metadata']
+            before_source = next((row for row in base_sources if row['readable']
+                and row['source_name'] == metadata['program_name'] and row['language'] == payload['target_mode']), None)
+        comparable_raw = base_raw if not imported or before_source else None
         if payload.get('target_mode') in ('fbd', 'sfc') and 'gxw' not in payload.get('artifacts', {}):
             from application.fbd import staged_bytes
             values = staged_bytes(payload, self.state_dir)
@@ -134,11 +150,14 @@ class CandidateViews:
             from application.fbd import staged_bytes
             artifacts = staged_bytes(payload, self.state_dir)
             after = json.loads(artifacts['ir'])
-            if base_raw is not None:
+            if comparable_raw is not None:
                 from gxw.offline_project import read_offline_project, read_ordered_program
                 before = read_ordered_program(read_offline_project(base_raw), after['program_name'])['program_ir']
+            elif base_version_id and (not imported or (base_raw is None and
+                    self.projects.raw_version(project_id, base_version_id).get('target_mode') == 'ladder')):
+                before = self.projects.program(project_id, base_version_id)
             else:
-                before = self.projects.program(project_id, base_version_id) if base_version_id else None
+                before = None
             result = dict(PLCCore().diff_programs(before, after))
         elif payload.get("target_mode") == "fbd":
             from application.fbd import graph_diff, staged_bytes
@@ -146,7 +165,7 @@ class CandidateViews:
             before = None
             artifacts = staged_bytes(payload, self.state_dir)
             after = json.loads(artifacts['fbd'])
-            if base_raw is not None:
+            if comparable_raw is not None:
                 from gxw.offline_project import read_offline_project
                 base = read_offline_project(base_raw)
                 program = after['program']
@@ -192,7 +211,7 @@ class CandidateViews:
             artifacts = staged_bytes(payload, self.state_dir)
             after = json.loads(artifacts['sfc'])
             before = None
-            if base_raw is not None:
+            if comparable_raw is not None:
                 report = json.loads(artifacts['write_report'])
                 originals = [row['object'] for row in report.get('objects', [])
                              if row.get('saved_object', row.get('object')) == after['program']]
@@ -207,10 +226,10 @@ class CandidateViews:
                 base = self.projects.raw_version(project_id, base_version_id)
                 artifacts = base.get('artifacts') or {}
                 binding = ((payload.get('metadata') or {}).get('validation') or {}).get('source_binding')
-                if base_raw is not None and payload.get('metadata', {}).get('program_name'):
+                if comparable_raw is not None and payload.get('metadata', {}).get('program_name'):
                     from .gxw_files import read_source
                     before = read_source(base_raw, payload['metadata']['program_name'])['model']['st_text']
-                elif (isinstance(binding, dict) and binding.get('kind') == 'program'
+                elif (not imported and isinstance(binding, dict) and binding.get('kind') == 'program'
                         and binding.get('language') == 'st' and 'gxw' in artifacts):
                     from gxw.fb_authoring import st_program_snapshot
                     saved = self.projects.artifact(project_id, base_version_id, 'gxw').read_bytes()
@@ -219,7 +238,7 @@ class CandidateViews:
                     if len(same_owner) > 1:
                         raise ValueError('ST 候选在基础工程中的 Program 归属不唯一。')
                     before = same_owner[0]['st_text'] if same_owner else ''
-                else:
+                elif not imported or base_raw is None:
                     artifact_id = next((key for key in ('st', 'st_from_ir') if key in artifacts), None)
                     if artifact_id:
                         before = self.projects.artifact(project_id, base_version_id, artifact_id).read_text(encoding="utf-8")
@@ -239,13 +258,9 @@ class CandidateViews:
             from .fbd import staged_bytes
             from gxw.offline_project import project_comment_changes
             files = staged_bytes(payload, self.state_dir)
-            original = None
-            if base_version_id:
-                base = self.projects.raw_version(project_id, base_version_id)
-                if 'gxw' in (base.get('artifacts') or {}):
-                    original = self.projects.artifact(project_id, base_version_id, 'gxw').read_bytes()
             from .gxw_files import project_source_changes
-            sources = project_source_changes(original, files['gxw'])
+            original = base_raw
+            sources = project_source_changes(original, files['gxw']) if original is not None else []
             if sources:
                 result.update(source_changes=sources, has_changes=True)
             comments = project_comment_changes(original, files['gxw'])

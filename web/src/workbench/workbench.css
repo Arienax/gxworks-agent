@@ -1814,3 +1814,14 @@
     display: none;
   }
 }
+
+.canvas-meta .gxw-source-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gxw-source-picker select {
+  max-width: min(40vw, 320px);
+  text-overflow: ellipsis;
+}

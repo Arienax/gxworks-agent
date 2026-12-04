@@ -23,7 +23,7 @@ const source = (name, kind = "program", language = "ladder") => ({
 const main = source("MAIN"), second = source("SECOND"), fb = source("FB1", "function_block", "fbd");
 const info = (programs) => ({
   programs, cpu_menu: "FX3U/FX3UC", codepage: 936, selected_source: null,
-  device_comments: {}, issues: [], comment_tables: [], write_backend: "offline", native_required: false,
+  integrity: { supported: true }, device_comments: {}, issues: [], comment_tables: [], write_backend: "offline", native_required: false,
 });
 const file = { name: "warehouse.gxw", size: 100, data: "Z3h3" };
 const imported = {
@@ -63,6 +63,9 @@ function sandbox() {
         host.slots[index] = typeof value === "function" ? value(host.slots[index]) : value;
       }];
     },
+    useMemo(make) { return make(); },
+    useCallback(fn) { return fn; },
+    useLayoutEffect() {},
     useRef(initial) {
       const host = currentHost, index = host.cursor++;
       if (!(index in host.slots)) host.slots[index] = { current: initial };
@@ -78,7 +81,8 @@ function sandbox() {
   };
   const client = {
     api: async (...args) => { calls.push(args); return transport(...args); },
-    key: () => `gxw-request-${++sequence}`, activeJob: () => false,
+    key: () => `gxw-request-${++sequence}`, activeJob: () => false, isFBDModel: (value) => value?.nodes !== undefined,
+    isSFCModel: (value) => value?.graph !== undefined, artifactUrl: (...parts) => parts.join("/"),
   };
   function load(relative) {
     const filename = path.resolve(root, relative);
@@ -90,6 +94,8 @@ function sandbox() {
     modules.set(filename, module);
     const localRequire = (specifier) => {
       if (specifier === "react") return react;
+      if (specifier.endsWith(".css")) return {};
+      if (specifier === "./visibility") return { usePanelVisible: () => true };
       if (specifier.endsWith("/api/client") || specifier === "./client") return client;
       if (specifier.endsWith("/components/ui")) return {
         Button: (props) => React.createElement("button", props),
@@ -131,13 +137,15 @@ test("GXW defaults to one program and never implicitly chooses a function block"
   const { defaultGXWProgram } = sandbox().load("src/api/gxw.ts");
   assert.equal(defaultGXWProgram([main, fb]), main.source_name);
   assert.equal(defaultGXWProgram([main, second]), "");
+  const unreadable = { ...second, language: "st", readable: false, reason: "Invalid UTF-16" };
+  assert.equal(defaultGXWProgram([{ ...main, language: "st" }, unreadable]), "");
+  assert.equal(defaultGXWProgram([unreadable]), "");
   assert.equal(defaultGXWProgram([fb]), "");
 });
 
 
 test("saved-source selection is read-only and discards responses from the previous version", async () => {
   const s = sandbox(), slow = deferred();
-  const setError = assert.fail;
   s.setTransport(async (route) => {
     const query = new URLSearchParams(route.split("?")[1]);
     const name = query.get("program") || main.source_name;
@@ -145,7 +153,7 @@ test("saved-source selection is read-only and discards responses from the previo
     return { source_name: name, language: name === fb.source_name ? "fbd" : "ladder", model: {}, programs: [main, second, fb] };
   });
   const hook = s.load("src/workbench/useGXWSource.ts").useGXWSource;
-  const h = s.host((options) => hook(options.pid, options.vid, options.version, true, setError), {
+  const h = s.host((options) => hook(options.pid, options.vid, options.version, "workbench"), {
     pid: "project", vid: "v1", version: { program_name: main.source_name, artifacts: [{ id: "gxw", available: true }] },
   });
   await tick(); h.render(); h.flush();
@@ -401,4 +409,234 @@ test("a project list started before GXW import cannot replace the imported selec
     if (previousLocation === undefined) delete globalThis.location; else globalThis.location = previousLocation;
     if (previousHistory === undefined) delete globalThis.history; else globalThis.history = previousHistory;
   }
+});
+
+
+test("toolbar and dialog use the same GXW import flow and bind the chosen existing version", async () => {
+  const s = sandbox(), { instance: h } = s.flow();
+  const workspace = s.load("src/workbench/ProgramWorkspace.tsx");
+  const destination = { projectId: "existing", versionId: "v3", name: "Existing project" };
+  h.options.currentProject = destination; h.render();
+  const makeProps = () => ({
+    busy: false, canWrite: true, editorProps: {}, gxwImport: h.value, gxwSource: { programs: [] },
+    operations: {}, jobs: [], panel: "agent", project: { id: destination.projectId, name: destination.name },
+    pid: destination.projectId, vid: destination.versionId, t: (text) => text,
+  });
+  const panel = s.host(workspace.ProgramWorkspace, makeProps()).value;
+  const toolbar = find(panel, (element) => !!element.props?.more);
+  const importButton = find(toolbar.props.more, (element) => React.Children.toArray(element.props?.children).includes("导入 GXW"));
+  importButton.props.onClick(); h.render();
+  assert.deepEqual(h.value.destination, destination);
+  const { GXWImportDialog } = s.load("src/workbench/GXWImportDialog.tsx");
+  const dialog = GXWImportDialog({ open: true, enabled: true, model: h.value, t: (text) => text });
+  const input = find(dialog, (element) => element.type === "input" && element.props.accept === ".gxw");
+  input.props.onChange({ target: { files: [file], value: file.name } });
+  await tick(); h.render(); await h.value.save();
+  assert.deepEqual(s.calls.map(([route]) => route), ["/gxw/inspect", "/gxw/import"]);
+  assert.deepEqual({ ...s.calls[1][2], request_id: "key" },
+    { filename: file.name, data_base64: file.data, program: main.source_name,
+      project_id: "existing", version_id: "v3", request_id: "key" });
+});
+
+test("the canvas lists cross-language POUs in read-only mode and renders the selected source", () => {
+  const s = sandbox();
+  const fbd = source("MainFBD", "program", "fbd");
+  const stFB = source("FB_AlarmLatch", "function_block", "st");
+  const stFunction = source("F_Count", "function", "st");
+  const stProgram = source("Counter", "program", "st");
+  const sfc = source("Sequence", "program", "sfc");
+  const programs = [fbd, stFB, stFunction, stProgram, main, sfc];
+  const selected = [];
+  const { ProgramWorkspace } = s.load("src/workbench/ProgramWorkspace.tsx");
+  const { EditorContent } = s.load("src/workbench/EditorContent.tsx");
+  const project = { id: "p", target_mode: "fbd", name: "Mixed" };
+  let current = fbd;
+  const getProps = () => {
+    const view = { ...current, programs, model: current.language === "st" ? { st_text: "" } : {},
+      declaration_tables: [{ source_name: current.name + ".Labels.lh", scope: "local", rows: [
+        { name: "Flag", class_name: "VAR", data_type: "BOOL", comment: "Bound flag" },
+      ] }] };
+    const version = { target_mode: current.language, program_name: current.source_name };
+    return { project, pid: "p", vid: "v1", version, preview: null, canWrite: false,
+      gxwSource: { view, programs, selected: current.source_name, select(name) {
+        selected.push(name);
+        current = programs.find((row) => row.source_name === name);
+      } }, t: (text) => text };
+  };
+  for (const next of [stFB, stFunction, main, sfc, stProgram, fbd]) {
+    const picker = find(s.host(ProgramWorkspace, {
+      ...getProps(), editorProps: getProps(), busy: false, operations: {}, jobs: [], panel: "agent",
+      gxwImport: { show() {} }, setPanel() {}, setTab() {}, status: () => null,
+    }).value, (element) => element.type === "select" && element.props["aria-label"] === "所选 POU");
+    assert.equal(picker.props.value, current.source_name);
+    assert.equal(picker.props.disabled, undefined);
+    assert.ok(React.Children.toArray(picker.props.children).some((item) => item.props.value === next.source_name));
+    picker.props.onChange({ target: { value: next.source_name } });
+    const props = { ...getProps(), visibleTab: next.language, proposals: [], visibleProgram: next === sfc ? { graph: {} } : null };
+    const content = EditorContent(props);
+    if (next.language === "st") {
+      const markup = renderToStaticMarkup(content);
+      assert.ok(markup.includes(next.source_name) && markup.includes(next.name + ".Labels.lh"));
+      assert.match(markup, /<pre><\/pre>/);
+      assert.match(markup, /Flag/);
+      assert.doesNotMatch(markup, /此版本没有该产物/);
+    } else if (next.language === "sfc") {
+      assert.deepEqual(content.props.value, { graph: {} });
+    } else {
+      assert.equal(content.props.program, next.source_name);
+    }
+  }
+  assert.deepEqual(selected, [stFB, stFunction, main, sfc, stProgram, fbd].map((row) => row.source_name));
+});
+
+test("the FBD editor request explicitly binds the selected POU even in an ST version", async () => {
+  const s = sandbox(), logical = "FB_Graph.Body\\Library.lnb";
+  const { FBDPanel } = s.load("src/features/FBDPanel.tsx");
+  s.setTransport(async () => ({ model: { program: logical, nodes: [], issues: [] },
+    presentation: { blocks: [], nodes: [], tables: [], rows: {} } }));
+  const panel = s.host(FBDPanel, { program: logical, pid: "p", vid: "st-version", value: null,
+    preview: false, readOnly: false, t: (text) => text });
+  await tick();
+  assert.deepEqual(s.calls[0], ["/fbd/editor", "POST", { project_id: "p", version_id: "st-version", program: logical }]);
+  assert.match(renderToStaticMarkup(panel.render()), /FB_Graph/);
+});
+
+
+test("import cancels a stale project or workspace binding before submission", async () => {
+  for (const switchWorkspace of [false, true]) {
+    const s = sandbox(), { instance: h } = s.flow();
+    h.options.workspaceId = "workspace-a";
+    h.options.workspacePath = "A";
+    h.options.currentProject = { projectId: "a", versionId: "a1", name: "Project A" };
+    h.render(); h.flush();
+    h.value.show(); h.render();
+    await h.value.open([file], true); h.render();
+    const oldSave = h.value.save;
+    const { GXWImportDialog } = s.load("src/workbench/GXWImportDialog.tsx");
+    assert.match(renderToStaticMarkup(GXWImportDialog({ open: true, model: h.value, enabled: true, t: x => x })), /Project A/);
+
+    if (switchWorkspace) {
+      h.options.workspaceId = "workspace-b";
+      h.options.workspacePath = "B";
+    }
+    h.options.currentProject = { projectId: "b", versionId: "b1", name: "Project B" };
+    h.render();
+    assert.equal(h.value.destination, undefined);
+    assert.equal(h.value.currentProject, undefined);
+    await oldSave();
+    assert.deepEqual(s.calls.map(([route]) => route), ["/gxw/inspect"]);
+    h.flush(); h.render();
+    h.value.show(); h.render();
+    assert.match(renderToStaticMarkup(GXWImportDialog({ open: true, model: h.value, enabled: true, t: x => x })), /Project B/);
+    await h.value.open([file], true); h.render(); await h.value.save();
+    assert.deepEqual(s.calls.at(-1)[2], {
+      filename: file.name, data_base64: file.data, program: main.source_name, request_id: "gxw-request-1",
+      workspace_id: switchWorkspace ? "workspace-b" : "workspace-a", project_id: "b", version_id: "b1",
+    });
+  }
+});
+
+test("changing the binding discards an in-flight import completion", async () => {
+  const s = sandbox(), { instance: h, events } = s.flow();
+  const delayed = deferred();
+  s.setTransport(async (route) => route === "/gxw/inspect" ? info([main]) : delayed.promise);
+  h.options.workspaceId = "workspace-a";
+  h.options.currentProject = { projectId: "a", versionId: "a1", name: "Project A" };
+  h.render(); h.flush();
+  await h.value.open([file], true); h.render();
+  const pending = h.value.save();
+  const request = s.calls.at(-1);
+  h.options.workspaceId = "workspace-b";
+  h.options.currentProject = { projectId: "b", versionId: "b1", name: "Project B" };
+  h.render(); h.flush(); h.render();
+  assert.equal(request[3].signal.aborted, true);
+  delayed.resolve(imported);
+  await pending;
+  assert.ok(!events.includes(imported));
+  assert.equal(h.value.inspection, null);
+});
+
+test("an undecodable ST sibling leaves the readable program unselected", async () => {
+  const opaque = { ...second, language: "st", readable: false, reason: "Invalid UTF-16" };
+  const s = sandbox(), { instance: h } = s.flow([{ ...main, language: "st" }, opaque]);
+  await h.value.open([file]); h.render();
+  assert.equal(h.value.program, "");
+  const { GXWImportDialog } = s.load("src/workbench/GXWImportDialog.tsx");
+  const modal = GXWImportDialog({ open: true, model: h.value, enabled: true, t: x => x });
+  const disabled = find(modal, (el) => el.type === "option" && el.props.value === opaque.source_name);
+  assert.equal(disabled.props.disabled, true);
+  assert.match(renderToStaticMarkup(modal), /Invalid UTF-16/);
+  await h.value.save();
+  assert.deepEqual(s.calls.map(([route]) => route), ["/gxw/inspect"]);
+});
+
+test("changing POU isolates edit text and both scope fields before effects run", () => {
+  const s = sandbox(), { useComposer } = s.load("src/workbench/useComposer.ts");
+  const h = s.host((args) => useComposer("project", "version", "workspace", x => x, args.program), { program: "A" });
+  h.value.setTask("edit"); h.render();
+  h.value.setText("edit A");
+  h.value.setScopeEnabled(true);
+  h.value.setScopeNetworks("N0003");
+  h.value.setScopeAddresses("M17");
+  h.render();
+  assert.equal(h.value.text, "edit A");
+  assert.equal(h.value.scopeNetworks, "N0003");
+  h.options.program = "B";
+  h.render();
+  assert.deepEqual([h.value.text, h.value.scopeEnabled, h.value.scopeNetworks, h.value.scopeAddresses], ["", false, "", ""]);
+  h.flush(); h.render();
+  h.value.setText("edit B"); h.render();
+  assert.equal(h.value.text, "edit B");
+});
+
+test("the selected POU owns its read error and discards an obsolete response", async () => {
+  const s = sandbox(), { useGXWSource } = s.load("src/workbench/useGXWSource.ts");
+  const slow = deferred();
+  const late = source("LATE");
+  const view = { ...main, programs: [main, second, late] };
+  s.setTransport(async route => {
+    const logical = new URLSearchParams(route.split("?")[1]).get("program");
+    if (logical === second.source_name) throw Error("unreadable second");
+    if (logical === late.source_name) return slow.promise;
+    return view;
+  });
+  const h = s.host(() => useGXWSource("p", "v", {
+    program_name: main.source_name, artifacts: [{ id: "gxw", available: true }],
+  }, "workspace"), {});
+  await tick(); h.render(); h.flush();
+  h.value.select(second.source_name); h.render(); h.flush(); await tick(); h.render();
+  assert.equal(h.value.error, "unreadable second");
+  h.value.select(late.source_name); h.render(); h.flush();
+  assert.equal(h.value.error, "");
+  h.value.select(main.source_name); h.render(); h.flush();
+  slow.resolve({ ...late, programs: view.programs });
+  await tick(); h.render();
+  assert.equal(h.value.error, "");
+  assert.equal(h.value.view.source_name, main.source_name);
+});
+
+test("Version History shows a change of source language and added and removed POUs", async () => {
+  const s = sandbox(), { VersionHistory } = s.load("src/workbench/VersionHistory.tsx");
+  s.setTransport(async () => ({
+    kind: "gxw", has_changes: true, before_mode: "fbd", after_mode: "st",
+    source_changes: [
+      { source_name: main.source_name, language: "st", change: "language_changed", before_language: "fbd", after_language: "st" },
+      { source_name: second.source_name, language: "st", change: "added" },
+      { source_name: fb.source_name, language: "fbd", change: "removed" },
+    ],
+  }));
+  const h = s.host(VersionHistory, {
+    project: { id: "p", versions: [{ id: "v1" }, { id: "v2", parent_version_id: "v1" }] },
+    viewedId: "v2", t: x => x,
+  });
+  find(h.value, el => el.props?.children === "查看差异").props.onClick();
+  const comparison = find(h.render(), el => el.props?.baseId === "v1");
+  const comparisonHost = s.host(comparison.type, comparison.props);
+  await tick();
+  const markup = renderToStaticMarkup(comparisonHost.render());
+  assert.match(markup, /FBD → ST/);
+  assert.match(markup, /POU 语言已变更/);
+  assert.match(markup, /新增 POU/);
+  assert.match(markup, /移除 POU/);
+  assert.doesNotMatch(markup, /暂无可比较的程序/);
 });

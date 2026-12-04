@@ -19,9 +19,9 @@ const isActionEdit = (edit: GraphEdit): edit is ActionEdit => !("kind" in edit);
 const isJumpEdit = (edit: GraphEdit): edit is JumpEdit => "kind" in edit && edit.kind === "jump";
 type Preview = ApiSchema["SFCPreviewResource"];
 
-export function SFCPanel({ value, pid, vid, readOnly, preview, onProposal, t }: {
+export function SFCPanel({ value, pid, vid, readOnly, preview, onProposal, onImport, t }: {
   value: SFCModel | null; pid: string; vid: string; readOnly: boolean; preview: boolean;
-  onProposal: (proposal: Proposal) => Promise<void>; t: (s: string) => string;
+  onProposal: (proposal: Proposal) => Promise<void>; onImport: () => void; t: (s: string) => string;
 }) {
   const [source, setSource] = useState<SFCModel | null>(value), [candidate, setCandidate] = useState<Preview | null>(null);
   const [edits, setEdits] = useState<GraphEdit[]>([]), [selected, setSelected] = useState<string>("");
@@ -89,7 +89,7 @@ export function SFCPanel({ value, pid, vid, readOnly, preview, onProposal, t }: 
     finally { if (current === epoch.current) setBusy(false); }
   }
   if (!model) return <div className="empty-state"><h2>SFC</h2><p>{t("导入已有 SFC 工程以查看步骤、动作和转换条件。")}</p>
-    <SFCImport pid={pid} vid={vid} disabled={readOnly} onProposal={onProposal} t={t}/></div>;
+    <Button disabled={readOnly} onClick={onImport}>{t("导入 GXW")}</Button></div>;
   const maxX = Math.max(1, ...cells.map(cell => cell.x + 1)), maxY = Math.max(1, ...cells.map(cell => cell.y + 1));
   return <div className="sfc-panel">
     <header className="sfc-toolbar"><strong>{model.program} · {model.cpu}</strong>
@@ -248,42 +248,4 @@ function SourceGraph({ graph, selected, onSelect, t }: {
     </svg>
     {graph.issues.length > 0 && <p className="muted">{t("部分连接尚未解析。")}</p>}
   </>;
-}
-
-function SFCImport({ pid, vid, disabled, onProposal, t }: {
-  pid: string; vid: string; disabled: boolean; onProposal: (proposal: Proposal) => Promise<void>; t: (s: string) => string;
-}) {
-  const [upload, setUpload] = useState<string>(""), [programs, setPrograms] = useState<string[]>([]), [program, setProgram] = useState("");
-  const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const epoch = useRef(0);
-  useEffect(() => () => { epoch.current++; }, []);
-  async function read(file?: File) {
-    if (!file || disabled || busy) return;
-    const current = ++epoch.current; setBusy(true); setError(""); setUpload("");
-    try {
-      if (file.size > 30 * 1024 * 1024) throw new Error(t("GXW 文件不能超过 30 MiB。"));
-      const encoded = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = reject; reader.readAsDataURL(file);
-      });
-      const result = await api<{ programs: string[] }>("/fbd/inspect", "POST", { data_base64: encoded });
-      if (current === epoch.current) { setUpload(encoded); setPrograms(result.programs); setProgram(result.programs[0] || ""); }
-    } catch (e) { if (current === epoch.current) setError(e instanceof Error ? e.message : String(e)); }
-    finally { if (current === epoch.current) setBusy(false); }
-  }
-  async function save() {
-    if (!upload || !program || busy || disabled) return;
-    const current = ++epoch.current; setBusy(true); setError("");
-    try {
-      const result = await api<Proposal>("/sfc/proposals", "POST", { operation: "import", project_id: pid,
-        version_id: vid || undefined, request_id: key(), data_base64: upload, program });
-      if (current === epoch.current) await onProposal(result);
-    } catch (e) { if (current === epoch.current) setError(e instanceof Error ? e.message : String(e)); }
-    finally { if (current === epoch.current) setBusy(false); }
-  }
-  return <div className="form"><label>{t("已有 GXW 工程")}<input type="file" accept=".gxw" disabled={disabled || busy} onChange={e => void read(e.target.files?.[0])}/></label>
-    {programs.length > 0 && <label>{t("程序")}<select value={program} disabled={disabled || busy} onChange={e => setProgram(e.target.value)}>
-      {programs.map(name => <option key={name} value={name}>{name}</option>)}</select></label>}
-    <Button variant="primary" disabled={disabled || busy || !upload || !program} onClick={() => void save()}>{t("导入 SFC 工程")}</Button>
-    {error && <p className="sfc-error" role="alert">{error}</p>}
-  </div>;
 }

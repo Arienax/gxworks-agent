@@ -544,7 +544,7 @@ def st_program_authoring_plan(raw, command):
     New Programs require an explicit existing task. Creating task/resource
     objects is a separate native operation and has no implicit default here.
     """
-    from .native_write import native_program_creation_plan
+    from .native_write import native_program_creation_plan, project_program_task_binding
     if not isinstance(command, dict) or command.get('operation') not in ('create_st_program', 'edit_st_program'):
         raise GXWFormatError('unsupported ordinary ST Program operation')
     create = command['operation'] == 'create_st_program'
@@ -576,6 +576,9 @@ def st_program_authoring_plan(raw, command):
             raise GXWFormatError('ST Program selection requires its current owner name')
         before, = st_program_snapshot(raw, command['source_name'])['programs']
         name = before['name']
+        status, _ = project_program_task_binding(name, inventory['tasks'])
+        if status in ('ambiguous', 'unverified'):
+            raise GXWFormatError('ST Program task membership is ' + status)
         document = sources.declarations[before['labels']]
         scope = {}
     keep_declarations = not create and command.get('declarations') is None
