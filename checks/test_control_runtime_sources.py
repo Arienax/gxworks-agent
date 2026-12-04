@@ -59,3 +59,29 @@ def test_transfer_widths_keep_their_own_manual_pages():
     assert q['transfers_source']['manual_number'] == 'SH080809ENG'
     assert q['transfers_source']['pdf_pages'] == [301, 302]
 
+
+
+def test_reviewed_clock_periods_reuse_scan_timing_and_exact_cpu_scope():
+    from plc.semantics import _clock_periods
+    from simulator.bounded import ScanMachine
+    from simulator.io_example import _valid_execution_context
+
+    q = control_runtime_facts('Q03UDV')
+    assert q['clock_relays']['SM412'] == {'off_ms': 500, 'on_ms': 500}
+    assert q['clock_relays_source'] == {
+        'manual_number': 'SH080483ENG', 'revision': 'BC', 'pdf_page': 491,
+        'section': 'Appendix 2 Special Relay List', 'models': ['Q03UDV'],
+        'condition': 'time-based clock independent of scan; initially OFF at power-on or reset',
+    }
+    assert _clock_periods('Q03UDV') == {'SM412': 1000}
+    assert _clock_periods('FX3U') == {'M8011': 10, 'M8012': 100, 'M8013': 1000, 'M8014': 60000}
+    context = {'clock_phases_ms': {'SM412': 0}}
+    assert _valid_execution_context(context, 'Q03UDV')
+    assert not _valid_execution_context({'clock_phases_ms': {'SM412': 1000}}, 'Q03UDV')
+    for model in ('Q03UDE', 'Q03UD', 'FX9U'):
+        assert not _valid_execution_context(context, model)
+        assert not _clock_periods(model)
+    machine = ScanMachine({'rungs': []}, plc_model='Q03UDV', initial={}, execution_context=context)
+    assert [machine.scan({'timestamp_ms': ms})['after']['SM412'] for ms in (0, 499, 500, 999, 1000)] == [
+        False, False, True, True, False,
+    ]

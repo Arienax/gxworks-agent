@@ -132,6 +132,21 @@ def runtime_instruction_data(root, *, native_encoding_source=None, include_compi
     return result
 
 
+def stage_original_cases(path):
+    """Refresh project-authored cases in the staged release, keeping the installed input intact."""
+    from knowledge.original_cases import verified_timed_cases
+
+    path = Path(path)
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or not isinstance(data.get('cases'), list):
+        return
+    cases = {case['id']: case for case in data['cases']}
+    cases.update(verified_timed_cases())
+    data['cases'] = list(cases.values())
+    _inspect_public_value(data)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
 def runtime_knowledge_data(root, *, native_encoding_source=None):
     root = Path(root)
     for relative, _ in FILES:

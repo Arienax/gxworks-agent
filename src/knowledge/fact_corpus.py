@@ -328,7 +328,8 @@ def resolve(kind, targets, *, plc_model, task_type="analysis", connection=_DEFAU
     plc_model = model
     members = target_members(model)
     for target in targets or ():
-        name = str(target.get("opcode") if isinstance(target, dict) else target).upper()
+        identity = str(target.get("opcode") if isinstance(target, dict) else target)
+        name = identity.lower() if kind in {"design", "example"} else identity.upper()
         if kind == "device":
             from plc.device_identity import canonical_reference_device
             name = canonical_reference_device(name)

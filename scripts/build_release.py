@@ -14,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 
-from runtime_knowledge_resources import runtime_instruction_data, runtime_knowledge_data
+from runtime_knowledge_resources import runtime_instruction_data, runtime_knowledge_data, stage_original_cases
 from release_notices import stage as stage_notices
 from export_open_source import TEMPLATE_NAMES, safe_template_json, safe_native_encoding
 
@@ -106,6 +106,7 @@ def _build(args, output, parser):
             target.write_bytes(safe_template_json(source))
         else:
             shutil.copyfile(source, target)
+    stage_original_cases(inputs / 'resources/knowledge/runtime/original_cases.json')
     runtime_knowledge_data(inputs)
     if args.component != 'mcp':
         from stage_dsh_runtime import stage_dsh_runtime
