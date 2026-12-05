@@ -110,10 +110,12 @@ def test_export_includes_new_code_and_excludes_materials():
         base = Path(directory)
         root, destination = base / 'development', base / 'public'
         included = ['src/new.py', 'tools/new.py', 'checks/test_new.py', 'docs/guides/new.md',
-            'publication/source_policy.py', 'src/gxw/templates/new-template.gxw']
+            'publication/source_policy.py', 'src/gxw/templates/new-template.gxw',
+            'src/knowledge/retriever.py']
         excluded = ['research/notes.json', 'tmp/check.py', 'docs/reports/run.md',
             'samples/original.gxw', 'manual.pdf', 'node_modules/package/index.js',
-            'publication/public-files.json']
+            'publication/public-files.json', 'knowledge/THIRD_PARTY_NOTICES.md',
+            'knowledge/runtime/original_cases.json']
         for name in included + excluded:
             write(root, name)
         assert export_source(root, destination) == len(included)
