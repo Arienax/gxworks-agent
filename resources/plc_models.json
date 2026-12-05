@@ -693,14 +693,14 @@
   "FX5U": {
     "family": "iQ-F",
     "desc": "FX5U / FX5UC（iQ-F 系列）",
-    "addressing": "decimal",
+    "addressing": "octal",
     "soft_limits": {
-      "X": "X0-X1777（十进制设备编号；实际安装输入点数由 CPU 和扩展配置决定）",
-      "Y": "Y0-Y1777（十进制设备编号；实际安装输出点数由 CPU 和扩展配置决定）",
-      "M": "M0-M7679（通用/锁存靠参数设定）, SM0-SM2047（原生特殊）, SM8000-SM8999（FX兼容特殊；SM5000等间隔编号无效）",
-      "D": "D0-D7999（通用）, SD0-SD2047（原生特殊）, SD8000-SD8999（FX兼容特殊；SD5000等间隔编号无效）, 可扩展文件寄存器",
+      "X": "X0-X1777（八进制设备编号；实际安装输入点数由 CPU 和扩展配置决定）",
+      "Y": "Y0-Y1777（八进制设备编号；实际安装输出点数由 CPU 和扩展配置决定）",
+      "M": "M0-M32767（点数由工程参数分配）",
+      "D": "D0-D7999（点数由工程参数分配），R/ER 为独立的文件寄存器",
       "T": "T0-T1023；普通T时基由指令形式确定：OUT 100ms、OUTH 10ms、OUTHS 1ms；累计使用ST，不按T地址划分时基（JY997D55801-AB，PDF第136-137页）",
-      "C": "C0-C199（16位）, C200-C1023（32位）"
+      "C": "C0-C1023（16 位计数器），LC0-LC1023（独立的 32 位长计数器）"
     },
     "special_m": {
       "always_on": "SM8000 / SM400",
@@ -844,7 +844,2279 @@
       "single_phase": "CH1-CH8（固定输入X0-X7）",
       "notes": "FX5U 高速计数器用 CH 编号（CH1-CH8），与 FX3U 的 C235-C255 不同。输入口固定但编号体系变化。"
     },
-    "notes": "SM/SD 为特殊继电器/寄存器前缀。SM8000系列（兼容FX3U）与 SM400系列（Q系列风格）功能完全相同、可互换。X/Y 为十进制编址。新增结构化指令（MC_Power等IEC标准）。支持CC-Link IE Field Basic。"
+    "notes": "X/Y 为八进制，B/SB/W/SW 为十六进制，其余普通软元件编号为十进制。SM/SD 的用途、读写属性和适用条件取决于具体编号。",
+    "validation": {
+      "device_limits": {
+        "X": 1023,
+        "Y": 1023,
+        "M": 32767,
+        "L": 32767,
+        "B": 32767,
+        "SB": 32767,
+        "F": 32767,
+        "S": 4095,
+        "T": 1023,
+        "ST": 1023,
+        "C": 1023,
+        "LC": 1023,
+        "D": 7999,
+        "W": 32767,
+        "SW": 32767,
+        "R": 32767,
+        "ER": 32767,
+        "Z": 23,
+        "LZ": 11,
+        "TS": 1023,
+        "TC": 1023,
+        "TN": 1023,
+        "STS": 1023,
+        "STC": 1023,
+        "STN": 1023,
+        "CS": 1023,
+        "CC": 1023,
+        "CN": 1023,
+        "LCS": 1023,
+        "LCC": 1023,
+        "LCN": 1023,
+        "SM": 8999,
+        "SD": 9001
+      },
+      "device_regions": {
+        "SM": [
+          [
+            0,
+            2047
+          ],
+          [
+            5500,
+            5503
+          ],
+          [
+            8000,
+            8999
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            2047
+          ],
+          [
+            8000,
+            8999
+          ],
+          [
+            9001,
+            9001
+          ]
+        ]
+      },
+      "radices": {
+        "X": 8,
+        "Y": 8,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "M",
+        "L",
+        "B",
+        "SB",
+        "F",
+        "S",
+        "SM",
+        "T",
+        "ST",
+        "C",
+        "LC",
+        "TS",
+        "TC",
+        "STS",
+        "STC",
+        "CS",
+        "CC",
+        "LCS",
+        "LCC"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD",
+        "R"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "ST",
+        "C",
+        "LC"
+      ],
+      "special_regions": {
+        "SM": [
+          [
+            0,
+            2047
+          ],
+          [
+            5500,
+            5503
+          ],
+          [
+            8000,
+            8999
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            2047
+          ],
+          [
+            8000,
+            8999
+          ],
+          [
+            9001,
+            9001
+          ]
+        ]
+      },
+      "allocation_rules": {
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "F": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "ST": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "LC": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "R": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "X": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        },
+        "ER": {
+          "kind": "extended_file",
+          "requires": [
+            "sd_memory_card",
+            "compatible_cpu_version"
+          ]
+        },
+        "TS": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TC": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TN": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "STS": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STC": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STN": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "CS": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CC": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CN": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "LCS": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCC": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCN": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "SM": {
+          "kind": "system_device",
+          "numbering_coverage": "legacy_windows_and_verified_examples"
+        },
+        "SD": {
+          "kind": "system_device",
+          "numbering_coverage": "legacy_windows_and_verified_examples"
+        }
+      },
+      "default_allocations": {
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_verified",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "fx5_application_ag",
+          "manual": "JY997D55401",
+          "revision": "AG",
+          "pdf_page": 58,
+          "related_pdf_pages": [
+            62,
+            65,
+            67,
+            68,
+            70,
+            86,
+            87,
+            452,
+            841,
+            843,
+            861,
+            868,
+            900,
+            904
+          ],
+          "target_model": "FX5U",
+          "covered_models": [
+            "FX5U"
+          ]
+        },
+        {
+          "manual_id": "fx5_programming_ab",
+          "manual": "JY997D55801",
+          "revision": "AB",
+          "pdf_page": 28,
+          "related_pdf_pages": [],
+          "target_model": "FX5U",
+          "covered_models": [
+            "FX5U"
+          ]
+        }
+      ],
+      "model_conditions": [
+        {
+          "device": "U\\G",
+          "supported": true,
+          "requires": [
+            "compatible_module"
+          ],
+          "manual_id": "fx5_application_ag",
+          "pdf_page": 68
+        }
+      ],
+      "word_value_regions": {
+        "LC": [
+          {
+            "minimum": 0,
+            "maximum": 1023,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LCN": [
+          {
+            "minimum": 0,
+            "maximum": 1023,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  70
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "FX5S": {
+    "name": "FX5S",
+    "family": "iQ-F",
+    "addressing": "octal",
+    "validation": {
+      "device_limits": {
+        "X": 1023,
+        "Y": 1023,
+        "M": 32767,
+        "L": 32767,
+        "B": 32767,
+        "SB": 32767,
+        "F": 32767,
+        "S": 4095,
+        "T": 1023,
+        "ST": 1023,
+        "C": 1023,
+        "LC": 1023,
+        "D": 7999,
+        "W": 32767,
+        "SW": 32767,
+        "R": 32767,
+        "ER": 32767,
+        "Z": 23,
+        "LZ": 11,
+        "TS": 1023,
+        "TC": 1023,
+        "TN": 1023,
+        "STS": 1023,
+        "STC": 1023,
+        "STN": 1023,
+        "CS": 1023,
+        "CC": 1023,
+        "CN": 1023,
+        "LCS": 1023,
+        "LCC": 1023,
+        "LCN": 1023,
+        "SM": 8004,
+        "SD": 7
+      },
+      "device_regions": {
+        "SM": [
+          [
+            0,
+            1
+          ],
+          [
+            400,
+            403
+          ],
+          [
+            8000,
+            8004
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            7
+          ]
+        ]
+      },
+      "radices": {
+        "X": 8,
+        "Y": 8,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "M",
+        "L",
+        "B",
+        "SB",
+        "F",
+        "S",
+        "SM",
+        "T",
+        "ST",
+        "C",
+        "LC",
+        "TS",
+        "TC",
+        "STS",
+        "STC",
+        "CS",
+        "CC",
+        "LCS",
+        "LCC"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD",
+        "R"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "ST",
+        "C",
+        "LC"
+      ],
+      "special_regions": {
+        "SM": [
+          [
+            0,
+            1
+          ],
+          [
+            400,
+            403
+          ],
+          [
+            8000,
+            8004
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            7
+          ]
+        ]
+      },
+      "allocation_rules": {
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "F": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "ST": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "LC": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "R": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "X": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        },
+        "ER": {
+          "kind": "extended_file",
+          "requires": [
+            "sd_memory_card",
+            "compatible_cpu_version"
+          ]
+        },
+        "TS": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TC": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TN": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "STS": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STC": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STN": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "CS": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CC": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CN": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "LCS": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCC": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCN": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "SM": {
+          "kind": "system_device",
+          "numbering_coverage": "subset"
+        },
+        "SD": {
+          "kind": "system_device",
+          "numbering_coverage": "subset"
+        }
+      },
+      "default_allocations": {
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_verified",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "fx5_application_ag",
+          "manual": "JY997D55401",
+          "revision": "AG",
+          "pdf_page": 58,
+          "related_pdf_pages": [
+            62,
+            65,
+            67,
+            68,
+            70,
+            86,
+            87,
+            841,
+            843,
+            861,
+            868
+          ],
+          "target_model": "FX5S",
+          "covered_models": [
+            "FX5S"
+          ]
+        },
+        {
+          "manual_id": "fx5_programming_ab",
+          "manual": "JY997D55801",
+          "revision": "AB",
+          "pdf_page": 28,
+          "related_pdf_pages": [],
+          "target_model": "FX5S",
+          "covered_models": [
+            "FX5S"
+          ]
+        }
+      ],
+      "model_conditions": [
+        {
+          "device": "U\\G",
+          "supported": false,
+          "requires": [],
+          "manual_id": "fx5_application_ag",
+          "pdf_page": 68
+        }
+      ],
+      "word_value_regions": {
+        "LC": [
+          {
+            "minimum": 0,
+            "maximum": 1023,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LCN": [
+          {
+            "minimum": 0,
+            "maximum": 1023,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  70
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "FX5UJ": {
+    "name": "FX5UJ",
+    "family": "iQ-F",
+    "addressing": "octal",
+    "validation": {
+      "device_limits": {
+        "X": 1023,
+        "Y": 1023,
+        "M": 7679,
+        "L": 7679,
+        "B": 2047,
+        "SB": 2047,
+        "F": 127,
+        "S": 4095,
+        "T": 511,
+        "ST": 15,
+        "C": 255,
+        "LC": 63,
+        "D": 7999,
+        "W": 1023,
+        "SW": 1023,
+        "R": 32767,
+        "ER": 32767,
+        "Z": 19,
+        "LZ": 1,
+        "TS": 511,
+        "TC": 511,
+        "TN": 511,
+        "STS": 15,
+        "STC": 15,
+        "STN": 15,
+        "CS": 255,
+        "CC": 255,
+        "CN": 255,
+        "LCS": 63,
+        "LCC": 63,
+        "LCN": 63,
+        "SM": 8004,
+        "SD": 7
+      },
+      "device_regions": {
+        "SM": [
+          [
+            0,
+            1
+          ],
+          [
+            400,
+            403
+          ],
+          [
+            8000,
+            8004
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            7
+          ]
+        ]
+      },
+      "radices": {
+        "X": 8,
+        "Y": 8,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "M",
+        "L",
+        "B",
+        "SB",
+        "F",
+        "S",
+        "SM",
+        "T",
+        "ST",
+        "C",
+        "LC",
+        "TS",
+        "TC",
+        "STS",
+        "STC",
+        "CS",
+        "CC",
+        "LCS",
+        "LCC"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD",
+        "R"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "ST",
+        "C",
+        "LC"
+      ],
+      "special_regions": {
+        "SM": [
+          [
+            0,
+            1
+          ],
+          [
+            400,
+            403
+          ],
+          [
+            8000,
+            8004
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            7
+          ]
+        ]
+      },
+      "allocation_rules": {
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "F": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "T": {
+          "kind": "fixed_allocation",
+          "points": 512
+        },
+        "ST": {
+          "kind": "fixed_allocation",
+          "points": 16
+        },
+        "C": {
+          "kind": "fixed_allocation",
+          "points": 256
+        },
+        "LC": {
+          "kind": "fixed_allocation",
+          "points": 64
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "R": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "X": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Z": {
+          "kind": "fixed_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "fixed_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        },
+        "ER": {
+          "kind": "extended_file",
+          "requires": [
+            "sd_memory_card",
+            "compatible_cpu_version"
+          ]
+        },
+        "TS": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TC": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TN": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "STS": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STC": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STN": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "CS": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CC": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CN": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "LCS": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCC": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCN": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "SM": {
+          "kind": "system_device",
+          "numbering_coverage": "subset"
+        },
+        "SD": {
+          "kind": "system_device",
+          "numbering_coverage": "subset"
+        }
+      },
+      "default_allocations": {
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_verified",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "fx5_application_ag",
+          "manual": "JY997D55401",
+          "revision": "AG",
+          "pdf_page": 58,
+          "related_pdf_pages": [
+            62,
+            65,
+            67,
+            68,
+            70,
+            86,
+            87,
+            841,
+            843,
+            861,
+            868
+          ],
+          "target_model": "FX5UJ",
+          "covered_models": [
+            "FX5UJ"
+          ]
+        },
+        {
+          "manual_id": "fx5_programming_ab",
+          "manual": "JY997D55801",
+          "revision": "AB",
+          "pdf_page": 28,
+          "related_pdf_pages": [],
+          "target_model": "FX5UJ",
+          "covered_models": [
+            "FX5UJ"
+          ]
+        }
+      ],
+      "model_conditions": [
+        {
+          "device": "U\\G",
+          "supported": true,
+          "requires": [
+            "compatible_module"
+          ],
+          "manual_id": "fx5_application_ag",
+          "pdf_page": 68
+        }
+      ],
+      "word_value_regions": {
+        "LC": [
+          {
+            "minimum": 0,
+            "maximum": 63,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LCN": [
+          {
+            "minimum": 0,
+            "maximum": 63,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 1,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  70
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "FX5UC": {
+    "name": "FX5UC",
+    "family": "iQ-F",
+    "addressing": "octal",
+    "validation": {
+      "device_limits": {
+        "X": 1023,
+        "Y": 1023,
+        "M": 32767,
+        "L": 32767,
+        "B": 32767,
+        "SB": 32767,
+        "F": 32767,
+        "S": 4095,
+        "T": 1023,
+        "ST": 1023,
+        "C": 1023,
+        "LC": 1023,
+        "D": 7999,
+        "W": 32767,
+        "SW": 32767,
+        "R": 32767,
+        "ER": 32767,
+        "Z": 23,
+        "LZ": 11,
+        "TS": 1023,
+        "TC": 1023,
+        "TN": 1023,
+        "STS": 1023,
+        "STC": 1023,
+        "STN": 1023,
+        "CS": 1023,
+        "CC": 1023,
+        "CN": 1023,
+        "LCS": 1023,
+        "LCC": 1023,
+        "LCN": 1023,
+        "SM": 8004,
+        "SD": 7
+      },
+      "device_regions": {
+        "SM": [
+          [
+            0,
+            1
+          ],
+          [
+            400,
+            403
+          ],
+          [
+            8000,
+            8004
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            7
+          ]
+        ]
+      },
+      "radices": {
+        "X": 8,
+        "Y": 8,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "M",
+        "L",
+        "B",
+        "SB",
+        "F",
+        "S",
+        "SM",
+        "T",
+        "ST",
+        "C",
+        "LC",
+        "TS",
+        "TC",
+        "STS",
+        "STC",
+        "CS",
+        "CC",
+        "LCS",
+        "LCC"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD",
+        "R"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "ST",
+        "C",
+        "LC"
+      ],
+      "special_regions": {
+        "SM": [
+          [
+            0,
+            1
+          ],
+          [
+            400,
+            403
+          ],
+          [
+            8000,
+            8004
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            7
+          ]
+        ]
+      },
+      "allocation_rules": {
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "F": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "ST": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "LC": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "R": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true
+        },
+        "X": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        },
+        "ER": {
+          "kind": "extended_file",
+          "requires": [
+            "sd_memory_card",
+            "compatible_cpu_version"
+          ]
+        },
+        "TS": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TC": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "TN": {
+          "kind": "device_view",
+          "base_prefix": "T"
+        },
+        "STS": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STC": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "STN": {
+          "kind": "device_view",
+          "base_prefix": "ST"
+        },
+        "CS": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CC": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "CN": {
+          "kind": "device_view",
+          "base_prefix": "C"
+        },
+        "LCS": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCC": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "LCN": {
+          "kind": "device_view",
+          "base_prefix": "LC"
+        },
+        "SM": {
+          "kind": "system_device",
+          "numbering_coverage": "subset"
+        },
+        "SD": {
+          "kind": "system_device",
+          "numbering_coverage": "subset"
+        }
+      },
+      "default_allocations": {
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_verified",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "fx5_application_ag",
+          "manual": "JY997D55401",
+          "revision": "AG",
+          "pdf_page": 58,
+          "related_pdf_pages": [
+            62,
+            65,
+            67,
+            68,
+            70,
+            86,
+            87,
+            841,
+            843,
+            861,
+            868
+          ],
+          "target_model": "FX5UC",
+          "covered_models": [
+            "FX5UC"
+          ]
+        },
+        {
+          "manual_id": "fx5_programming_ab",
+          "manual": "JY997D55801",
+          "revision": "AB",
+          "pdf_page": 28,
+          "related_pdf_pages": [],
+          "target_model": "FX5UC",
+          "covered_models": [
+            "FX5UC"
+          ]
+        }
+      ],
+      "model_conditions": [
+        {
+          "device": "U\\G",
+          "supported": true,
+          "requires": [
+            "compatible_module"
+          ],
+          "manual_id": "fx5_application_ag",
+          "pdf_page": 68
+        }
+      ],
+      "word_value_regions": {
+        "LC": [
+          {
+            "minimum": 0,
+            "maximum": 1023,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LCN": [
+          {
+            "minimum": 0,
+            "maximum": 1023,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  65
+                ]
+              }
+            ]
+          }
+        ],
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "fx5_application_ag",
+                "manual_number": "JY997D55401",
+                "revision": "AG",
+                "pdf_pages": [
+                  70
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "R04CPU": {
+    "name": "R04CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "DX": 4095,
+        "DY": 4095,
+        "SM": 4095,
+        "SD": 4095,
+        "Z": 23,
+        "LZ": 11,
+        "FX": 15,
+        "FY": 15,
+        "FD": 4,
+        "RD": 1048575,
+        "M": 161882111,
+        "L": 32767,
+        "B": 161882111,
+        "SB": 161882111,
+        "F": 32767,
+        "V": 32767,
+        "S": 16383,
+        "T": 8993439,
+        "ST": 8993439,
+        "LT": 2529407,
+        "LST": 2529407,
+        "C": 8993439,
+        "LC": 4761215,
+        "D": 10117631,
+        "W": 10117631,
+        "SW": 10117631
+      },
+      "device_regions": {
+        "SM": [
+          [
+            0,
+            4095
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            4095
+          ]
+        ]
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "DX": 16,
+        "DY": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16,
+        "FX": 16,
+        "FY": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "DX",
+        "DY",
+        "FX",
+        "FY",
+        "M",
+        "L",
+        "B",
+        "SB",
+        "F",
+        "V",
+        "S",
+        "SM",
+        "T",
+        "ST",
+        "LT",
+        "LST",
+        "C",
+        "LC"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD",
+        "FD",
+        "RD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "ST",
+        "LT",
+        "LST",
+        "C",
+        "LC"
+      ],
+      "special_regions": {
+        "SM": [
+          [
+            0,
+            4095
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            4095
+          ]
+        ]
+      },
+      "allocation_rules": {
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "F": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "V": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "S": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "ST": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "LT": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "LST": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "LC": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "DX": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "DY": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 12288,
+        "L": 8192,
+        "B": 8192,
+        "SB": 2048,
+        "F": 2048,
+        "V": 2048,
+        "S": 0,
+        "T": 1024,
+        "ST": 0,
+        "LT": 1024,
+        "LST": 0,
+        "C": 512,
+        "LC": 512,
+        "D": 18432,
+        "W": 8192,
+        "SW": 2048,
+        "Z": 20,
+        "LZ": 2,
+        "RD": 524288
+      },
+      "status": "source_verified",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            378,
+            379,
+            404
+          ],
+          "target_model": "R04CPU",
+          "covered_models": [
+            "R04CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            66,
+            68,
+            84,
+            85,
+            422,
+            425,
+            450
+          ],
+          "target_model": "R04CPU",
+          "covered_models": [
+            "R04CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_cpu_instructions_af",
+          "manual": "SH-081266ENG",
+          "revision": "AF",
+          "pdf_page": 40,
+          "related_pdf_pages": [
+            29
+          ],
+          "target_model": "R04CPU",
+          "covered_models": [
+            "R04CPU"
+          ]
+        }
+      ],
+      "word_value_regions": {
+        "LT": [
+          {
+            "minimum": 0,
+            "maximum": 2529407,
+            "bits": 32,
+            "value_kind": "long_timer",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ],
+        "LST": [
+          {
+            "minimum": 0,
+            "maximum": 2529407,
+            "bits": 32,
+            "value_kind": "long_retentive_timer",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ],
+        "LC": [
+          {
+            "minimum": 0,
+            "maximum": 4761215,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ],
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "R08CPU": {
+    "name": "R08CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "DX": 4095,
+        "DY": 4095,
+        "SM": 4095,
+        "SD": 4095,
+        "Z": 23,
+        "LZ": 11,
+        "FX": 15,
+        "FY": 15,
+        "FD": 4,
+        "RD": 1048575,
+        "M": 161882111,
+        "L": 32767,
+        "B": 161882111,
+        "SB": 161882111,
+        "F": 32767,
+        "V": 32767,
+        "S": 16383,
+        "T": 8993439,
+        "ST": 8993439,
+        "LT": 2529407,
+        "LST": 2529407,
+        "C": 8993439,
+        "LC": 4761215,
+        "D": 10117631,
+        "W": 10117631,
+        "SW": 10117631
+      },
+      "device_regions": {
+        "SM": [
+          [
+            0,
+            4095
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            4095
+          ]
+        ]
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "DX": 16,
+        "DY": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16,
+        "FX": 16,
+        "FY": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "DX",
+        "DY",
+        "FX",
+        "FY",
+        "M",
+        "L",
+        "B",
+        "SB",
+        "F",
+        "V",
+        "S",
+        "SM",
+        "T",
+        "ST",
+        "LT",
+        "LST",
+        "C",
+        "LC"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD",
+        "FD",
+        "RD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "ST",
+        "LT",
+        "LST",
+        "C",
+        "LC"
+      ],
+      "special_regions": {
+        "SM": [
+          [
+            0,
+            4095
+          ]
+        ],
+        "SD": [
+          [
+            0,
+            4095
+          ]
+        ]
+      },
+      "allocation_rules": {
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "F": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "V": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "S": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "ST": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "LT": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "LST": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "LC": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "DX": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "DY": {
+          "kind": "hardware_io",
+          "numbering_is_not_installed_io": true
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 12288,
+        "L": 8192,
+        "B": 8192,
+        "SB": 2048,
+        "F": 2048,
+        "V": 2048,
+        "S": 0,
+        "T": 1024,
+        "ST": 0,
+        "LT": 1024,
+        "LST": 0,
+        "C": 512,
+        "LC": 512,
+        "D": 18432,
+        "W": 8192,
+        "SW": 2048,
+        "Z": 20,
+        "LZ": 2,
+        "RD": 524288
+      },
+      "status": "source_verified",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            378,
+            379,
+            404
+          ],
+          "target_model": "R08CPU",
+          "covered_models": [
+            "R08CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            66,
+            68,
+            84,
+            85,
+            422,
+            425,
+            450
+          ],
+          "target_model": "R08CPU",
+          "covered_models": [
+            "R08CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_cpu_instructions_af",
+          "manual": "SH-081266ENG",
+          "revision": "AF",
+          "pdf_page": 40,
+          "related_pdf_pages": [
+            29
+          ],
+          "target_model": "R08CPU",
+          "covered_models": [
+            "R08CPU"
+          ]
+        }
+      ],
+      "word_value_regions": {
+        "LT": [
+          {
+            "minimum": 0,
+            "maximum": 2529407,
+            "bits": 32,
+            "value_kind": "long_timer",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ],
+        "LST": [
+          {
+            "minimum": 0,
+            "maximum": 2529407,
+            "bits": 32,
+            "value_kind": "long_retentive_timer",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ],
+        "LC": [
+          {
+            "minimum": 0,
+            "maximum": 4761215,
+            "bits": 32,
+            "value_kind": "long_counter",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ],
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "iqr_cpu_application_ar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
   },
   "FX1N": {
     "family": "FX",

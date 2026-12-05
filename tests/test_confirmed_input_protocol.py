@@ -735,7 +735,7 @@ def test_execution_conflicting_levels_or_malformed_input_are_not_guessed():
 
 @pytest.mark.parametrize("model,address,valid", [
     ("FX3U", "X7", True), ("FX3U", "X8", False), ("FX3U", "X10", True),
-    ("FX5U", "X8", True), ("FX5U", "X18", True), ("FX5U", "X1778", False),
+    ("FX5U", "X8", False), ("FX5U", "X17", True), ("FX5U", "X1777", True), ("FX5U", "X2000", False),
 ])
 def test_input_predicates_use_the_selected_cpu_address_policy(model, address, valid):
     from plc.specification.conditions import generation_input_conditions
@@ -749,18 +749,18 @@ def test_input_predicates_use_the_selected_cpu_address_policy(model, address, va
         assert facts["unresolved_input_bindings"] == ["stop"]
 
 
-def test_fx5u_compact_and_full_final_requests_keep_decimal_input_predicates():
+def test_fx5u_compact_and_full_final_requests_keep_octal_input_predicates():
     from application.generation_agent import _build_agent_b_prompt
     from application.generation_context import build_generation_instructions
-    spec = {"plc_model": "FX5U", "io_table": [{"kind": "X", "address": "X18", "label": "停止"}],
-            "io_bindings": [{"binding_id": "stop", "kind": "X", "address": "X18", "role": "stop", "active_level": 0}]}
+    spec = {"plc_model": "FX5U", "io_table": [{"kind": "X", "address": "X17", "label": "停止"}],
+            "io_bindings": [{"binding_id": "stop", "kind": "X", "address": "X17", "role": "stop", "active_level": 0}]}
     context = build_confirmed_generation_context(spec, "FX5U", knowledge_builder=lambda *a, **k: "")
     compact = _build_agent_b_prompt(context.confirmed_spec, "FX5U", context=context)
     full = build_generation_instructions("generate", plc_model="FX5U", confirmed_context=spec,
         knowledge_builder=lambda *a, **k: "", profile_builder=lambda *a, **k: "",
         prompt_builder=lambda *a, **k: "existing full protocol")
-    assert '"active_when":"NC X18"' in compact and '"run_permit_when":"NO X18"' in compact
-    assert '"active_when":"NC X18"' in full and '"run_permit_when":"NO X18"' in full
+    assert '"active_when":"NC X17"' in compact and '"run_permit_when":"NO X17"' in compact
+    assert '"active_when":"NC X17"' in full and '"run_permit_when":"NO X17"' in full
 
 
 def test_execution_predicates_recompute_after_confirmed_io_edits_and_deletion():
