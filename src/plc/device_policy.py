@@ -40,6 +40,10 @@ def device_address(value: Any, plc_model: str = "FX3U", *, access: Access = "rea
     if access not in {"read", "stimulus", "reset", "feedback"}:
         raise ValueError("Unknown device access policy")
     model = normalize_plc_model(plc_model)
+    if native:
+        from plc.target_identity import PLATFORM_GXWORKS3, target_platform
+        if target_platform(model) == PLATFORM_GXWORKS3:
+            raise DevicePolicyError(f"No native device access adapter for GX Works3 target {model}")
     address = str(value or "").strip().upper()
     parsed = parse_device_address(address, model)
     profile = SOURCE_DEVICE_PROFILES.get(model, {})

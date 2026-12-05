@@ -8,11 +8,12 @@ from dataclasses import replace
 from copy import copy
 import re
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
-from plc.target_identity import target_members
+from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
     SUPPORTED_PLC_MODELS, parse_device_address, device_address_status, _validate_device_address,
-    _validate_instruction_boundaries, _validate_source_operand_types, _validate_writable_device)
-from plc.st_frontend import STUncovered, Declaration, Unit, parse_body, parse_initializer
+    _is_read_only_special_device, _validate_instruction_boundaries, _validate_source_operand_types,
+    _validate_writable_device)
+from plc.st_frontend import GX3_TYPED_DEVICE, STUncovered, Declaration, Unit, parse_body, parse_initializer
 from plc.instruction_definition import ValueType, DefinitionError
 from gxw.declarations import _type_parts, CLASS_CODES, BASIC_TYPES
 from gxw.models import GXWFormatError
@@ -138,7 +139,9 @@ def literal_value(text):
             value = int(token[1:])
         elif re.fullmatch(r'[+-]?\d+', token):
             value = int(token)
-        elif re.fullmatch(r'[+-]?(?:\d+\.\d*|\d*\.\d+|\d+[Ee][+-]?\d+)(?:[Ee][+-]?\d+)?', token):
+        elif re.fullmatch(r'E\d+\.\d+(?:E[+-]?\d+)?', token):
+            value = float(token[1:])
+        elif re.fullmatch(r'[+-]?(?:\d+\.\d*|\d*\.\d+|\d+E[+-]?\d+)(?:E[+-]?\d+)?', token):
             value = float(token)
         else:
             return None
@@ -154,7 +157,7 @@ def literal_value(text):
 
 class Symbols:
     """Bind one current POU using the existing GXW declaration projection."""
-    def __init__(self, unit=None, *, parsed=None, project_context=None, callable_sources=None):
+    def __init__(self, unit=None, *, parsed=None, project_context=None, callable_sources=None, gx3=False):
         self.unit = unit or Unit('__BODY__', 'program')
         self.context = project_context or {}
         selected = [pou for pou in self.context.get('pous', [])
@@ -168,6 +171,7 @@ class Symbols:
             self.unit = replace(self.unit, name=source['name'], kind='function',
                 return_type=return_type if return_type not in (None, "@'VOID'") else '')
         self.callable_sources = callable_sources
+        self.gx3 = gx3
         self.locals, self.globals, self.pous, self.errors = {}, {}, {}, []
         self.types = dict(parsed.types if parsed else self.unit.types)
         self.options = self.context.get('configuration', {}).get('compile_options', {})
@@ -176,23 +180,23 @@ class Symbols:
             if structure.get('status') != 'available':
                 self.errors.append(('ST_STRUCTURE_COVERAGE', 'Ambiguous structure: ' + structure['name'], 'unverified'))
                 continue
-            self.types[structure['name'].upper()] = [self.row(r) for r in structure.get('members', [])]
+            self.types[structure['name'].upper()] = [self.row(r, gx3=gx3) for r in structure.get('members', [])]
         for table in self.context.get('globals', []):
             for row in table.get('declarations', []):
-                self.add(self.globals, self.row(row))
+                self.add(self.globals, self.row(row, gx3=gx3))
         for declaration in (parsed.declarations if parsed else []):
             self.add(self.globals, declaration)
         for pou in self.context.get('pous', []):
             if pou.get('language') == 'st' and isinstance(pou.get('st_text'), str):
                 try:
-                    model = parse_body(pou['st_text'])
+                    model = parse_body(pou['st_text'], gx3=gx3)
                 except ValueError as error:
                     model = Unit(pou['name'], pou['kind'])
                     model.parse_diagnostic = str(error)
             else:
                 model = Unit(pou['name'], pou.get('kind', 'unknown'))
             model.name, model.kind = pou['name'], pou.get('kind', 'unknown')
-            model.declarations = [self.row(r) for r in pou.get('declarations', [])]
+            model.declarations = [self.row(r, gx3=gx3) for r in pou.get('declarations', [])]
             model.return_type = pou.get('return_type', '')
             model.project_source = pou
             self.pous[model.name.upper()] = model
@@ -220,13 +224,13 @@ class Symbols:
             self.add(self.locals, Declaration(self.unit.name, self.unit.return_type, 'RETURN'))
 
     @staticmethod
-    def row(row):
+    def row(row, *, gx3=False):
         classes = {v: k for k, v in CLASS_CODES.items()}
         initial_text = row.get('initial_value') or ''
         initial = None
         if initial_text:
             try:
-                initial = parse_initializer(initial_text, row['data_type'])
+                initial = parse_initializer(initial_text, row['data_type'], gx3=gx3)
             except ValueError:
                 pass
         return Declaration(row['name'], row['data_type'], row.get('class_name') or classes.get(row.get('class_code'), 'VAR'),
@@ -244,7 +248,7 @@ class Symbols:
         if self.callable_sources is not None:
             match = self.callable_sources.label(name)
             if match:
-                return self.row({key: getattr(match[1], key) for key in ('name', 'data_type', 'class_code', 'device', 'initial_value')})
+                return self.row({key: getattr(match[1], key) for key in ('name', 'data_type', 'class_code', 'device', 'initial_value')}, gx3=self.gx3)
         if name in self.locals and name in self.globals and self.options.get('global_variable_hiding') is not True:
             raise ValueError('Ambiguous local/global declaration: ' + name)
         return self.locals.get(name) or self.globals.get(name)
@@ -253,6 +257,8 @@ class Symbols:
         # Keep the GX declaration parser as the type owner. Resolve named
         # constant bounds before handing it the normalized declaration text.
         text = data_type
+        if self.gx3:
+            text = re.sub(r'\bWSTRING\s*\[\s*\d+\s*\]', 'WSTRING', text, flags=re.I)
         array = re.fullmatch(r'ARRAY\s*\[([^]]+)\]\s+OF\s+(.+)', text, re.I)
         if array:
             def bound(match):
@@ -290,9 +296,11 @@ class Symbols:
             base, bounds = self.parts(declaration.data_type)
             if len(bounds) != len(node[2]):
                 raise ValueError('Array index dimension mismatch')
-            for index, (low, high) in zip(node[2], bounds):
+            for dimension, (index, (low, high)) in enumerate(zip(node[2], bounds), 1):
                 value = constant_expression(index, self)
                 if value is not None and (type(value) is not int or not low <= value <= high):
+                    if self.gx3:
+                        raise _GX3ArrayBoundsError(index[-1], dimension, low, high)
                     raise ValueError('Array index out of bounds')
             return Declaration(declaration.name, base, declaration.class_name, address=declaration.address)
         return None
@@ -303,7 +311,7 @@ class Symbols:
         base, bounds = self.parts(declaration.data_type)
         if bounds:
             raise ValueError('Array requires an index before member access')
-        definition = self.pous.get(base.upper())
+        definition = self.pou_type(base)
         members = definition.declarations if definition else self.types.get(base.upper(), [])
         if not isinstance(members, list):
             return None
@@ -318,13 +326,16 @@ class Symbols:
             member = replace(member, class_name='VAR_CONSTANT')
         return member
 
+    def pou_type(self, name):
+        return self.pous.get(name.upper()) or (_GX3_TON if self.gx3 and name.upper() == 'TON' else None)
+
     def callable(self, name):
         declaration = self.lookup(name)
         if declaration is not None and declaration.class_name == 'RETURN':
             # The implicit result slot shares its FUNCTION's spelling but is
             # never a function-block instance when that spelling is called.
             declaration = None
-        definition = self.pous.get((declaration.data_type if declaration else name).upper())
+        definition = self.pou_type(declaration.data_type if declaration else name)
         if definition is None and self.callable_sources is not None:
             target = declaration.data_type if declaration else name
             kind = 'FUNCTION_BLOCK' if declaration else 'FUNCTION'
@@ -595,8 +606,12 @@ class Inspector(_DeviceInspector):
         for code, message, severity in self.symbols.errors:
             self.finding(code, message, severity=severity)
 
-    def finding(self, code, message, *, offset=0, severity='error'):
+    def finding(self, code, message, *, offset=0, severity='error', suggested_fix=None, device=None):
         row = {'code': code, 'severity': severity, 'message': message, 'offset': offset}
+        if suggested_fix is not None:
+            row['suggested_fix'] = suggested_fix
+        if device is not None:
+            row['device'] = device
         if row not in self.findings:
             self.findings.append(row)
 
@@ -2108,4 +2123,265 @@ class Inspector(_DeviceInspector):
                 self.assignment(statement[1], statement[2])
             else:
                 self.finding('ST_STATEMENT_COVERAGE', 'Statement semantics not mapped: ' + kind, severity='unverified')
+
+
+class _GX3ArrayBoundsError(ValueError):
+    def __init__(self, offset, dimension, low, high):
+        super().__init__(f'Array index in dimension {dimension} is outside {low}..{high}')
+        self.offset = offset
+
+
+# JY997D55701-M pp. 53, 61–62 / SH-081265ENG-R pp. 58, 67–68 (PDF pages).
+_GX3_TON = Unit('TON', 'function_block', declarations=[
+    Declaration('IN', 'BOOL', 'VAR_INPUT'), Declaration('PT', 'TIME', 'VAR_INPUT'),
+    Declaration('Q', 'BOOL', 'VAR_OUTPUT'), Declaration('ET', 'TIME', 'VAR_OUTPUT'),
+])
+_GX3_SUFFIX_TYPES = {'E': 'REAL', 'D': 'DINT', 'U': 'WORD'}
+_GX3_CONVERSIONS = {'WORD_TO_INT': 'INT', 'INT_TO_DINT': 'DINT', 'INT_TO_REAL': 'REAL'}
+# Native GX Works3 1.128.0.1 witnesses for one typed positional input.
+_GX3_TYPED_CONVERSIONS = {
+    'REAL_TO_INT': ('REAL', 'INT'), 'DINT_TO_INT': ('DINT', 'INT'),
+    'INT_TO_WORD': ('INT', 'WORD'), 'BOOL_TO_INT': ('BOOL', 'INT'),
+    'DINT_TO_REAL': ('DINT', 'REAL'), 'REAL_TO_DINT': ('REAL', 'DINT'),
+}
+_GX3_COMPARISONS = {'=', '<>', '<', '>', '<=', '>='}
+_GX3_COUNTER_FBS = {'CTU', 'CTD', 'CTUD'}
+_GX3_TIMER_CALLS = {'OUT_T', 'OUTH', 'OUTHS'}
+_GX3_LONG_TIMER_CONTACT = re.compile(r'(LTS|LSTS)\d+', re.ASCII)
+_GX3_ST_CALLS = {
+    'OUT_T': {3}, 'OUTH': {3}, 'OUTHS': {3}, 'MOV': {3},
+    'ADD': {2, 3}, 'ADD_E': {4}, 'MOVE_E': {3}, 'ABS': {1},
+    **dict.fromkeys(_GX3_CONVERSIONS, {1}),
+}
+
+
+class GX3Inspector(Inspector):
+    """Inspect GX3 source without applying GX2 call or device contracts."""
+
+    @property
+    def fx5(self):
+        return gx3_target_identity(self.model)[0] == SERIES_IQF
+
+    def device(self, address, offset, *, write=False):
+        self.devices.add(address)
+        base, _, suffix = address.partition(':')
+        match = DEVICE_ADDRESS_RE.fullmatch(base)
+        prefix, _, bit = match.groups() if match else (base.rstrip('0123456789'), None, None)
+        r04 = self.model == 'R04CPU'
+        # JY997D55401-AG pp. 58–67 / SH-082488ENG-J pp. 422–439.
+        if self.fx5 and (base.split('.')[0] in {'M8000', 'D8000'} or prefix in {'LT', 'LST', 'LTS', 'LSTS'}):
+            self.finding('GX3_DEVICE_UNAVAILABLE', f'{base} is unavailable on {self.model}', offset=offset, device=base)
+            return None
+        if r04 and base.split('.')[0] in {'SM8000', 'SD8000'}:
+            self.finding('GX3_DEVICE_UNAVAILABLE', f'{base} is unavailable on {self.model}', offset=offset, device=base)
+            return None
+        if r04 and prefix in {'LST', 'LSTS'}:
+            context = self.symbols.context
+            points = (context.get('device_points') or {}).get('LST', context.get('lst_points', 0))
+            if type(points) is int and points == 0:
+                self.finding('GX3_LST_UNALLOCATED', f'{base} requires LST points. The project allocation is 0 (the default).',
+                             offset=offset, suggested_fix='Configure the project LST point allocation and verify the address in GX Works3.')
+            else:
+                self.finding('GX3_LST_ALLOCATION_COVERAGE', f'{base} with a nondefault LST allocation needs native verification',
+                             offset=offset, severity='unverified')
+            return None
+        # These spellings represent contacts in the tested ST read contexts.
+        if ((self.fx5 or r04) and base == 'LC0') or (r04 and base in {'LT0', 'LTS0'}):
+            if not write:
+                return 'BOOL'
+        if device_address_status(base, self.model) != 'valid':
+            self.finding('GX3_DEVICE_COVERAGE', f'{base} has no bound GX3 device coverage for {self.model}',
+                         offset=offset, severity='unverified')
+            return None
+        if write and (prefix == 'X' or _is_read_only_special_device(base, self.model)):
+            self.finding('ST_WRITE_TARGET', f'{base} is a read-only device', offset=offset)
+        if suffix:
+            return _GX3_SUFFIX_TYPES[suffix]
+        if bit is not None or is_bit_device(base, self.model):
+            return 'BOOL'
+        # A raw word device can be read as INT, but a destination has its own
+        # rules for untyped operands. Keep it distinct from an INT label.
+        return None
+
+    def reference_type(self, node, *, write=False):
+        try:
+            if node[0] == 'index':
+                for index in node[2]:
+                    self.expression_type(index)
+            if node[0] == 'atom':
+                address = node[1].partition(':')[0]
+                if ((GX3_TYPED_DEVICE.fullmatch(node[1]) or DEVICE_ADDRESS_RE.fullmatch(address)
+                     or _GX3_LONG_TIMER_CONTACT.fullmatch(address)) and not self.symbols.lookup(address.split('.')[0])):
+                    return self.device(node[1], node[-1], write=write)
+            declaration = self.symbols.reference(node)
+            if declaration is None:
+                self.finding('ST_LABEL_COVERAGE', 'Label or member has no bound declaration/type',
+                             offset=node[-1], severity='unverified')
+                return None
+            if write and 'CONSTANT' in declaration.class_name:
+                self.finding('ST_WRITE_TARGET', 'Constant declaration cannot be assigned', offset=node[-1])
+            if declaration.address and DEVICE_ADDRESS_RE.fullmatch(declaration.address):
+                self.device(declaration.address.upper(), node[-1], write=write)
+            base, bounds = self.symbols.parts(declaration.data_type)
+            return base.upper() if not bounds else None
+        except _GX3ArrayBoundsError as error:
+            self.finding('GX3_ARRAY_BOUNDS', str(error), offset=error.offset)
+        except (ValueError, GXWFormatError) as error:
+            self.finding('ST_BINDING', str(error), offset=node[-1], severity='unverified')
+        return None
+
+    def expression_type(self, node, *, write=False):
+        kind = node[0]
+        if kind == 'atom':
+            try:
+                literal = literal_value(node[1])
+            except ValueError as error:
+                self.finding('ST_LITERAL', str(error), offset=node[-1],
+                             severity='unverified' if isinstance(error, STUncovered) else 'error')
+                return None
+            if literal is not None:
+                token = node[1].upper()
+                if token.startswith(('"', 'WSTRING#')):
+                    self.finding('GX3_WSTRING_COVERAGE', 'WSTRING requires native verification',
+                                 offset=node[-1], severity='unverified')
+                    return 'WSTRING'
+                if '#' in token and scalar_type(token.split('#', 1)[0]):
+                    return token.split('#', 1)[0]
+                if type(literal[0]) is int and not literal[1].unit:
+                    return None  # Plain, K, H and radix literals take their context's type.
+                return _iec_type_name(literal[1])
+        if kind in {'atom', 'index', 'member'}:
+            return self.reference_type(node, write=write)
+        if kind == 'unary':
+            return self.expression_type(node[2])
+        if kind == 'binary':
+            operator = node[1]
+            left, right = [self.expression_type(operand) for operand in node[2:4]]
+            if {left, right} == {'WORD', 'INT'} and operator in {'+', '='}:
+                self.finding('GX3_MIXED_WORD_INT', f'{operator} combines WORD and INT operands', offset=node[-1],
+                             suggested_fix='Use WORD_TO_INT(...) for an INT operation or INT_TO_WORD(...) for a WORD operation.')
+                return None
+            if operator in _GX3_COMPARISONS:
+                return 'BOOL'
+            if operator in {'+', '-', '*', '/', 'MOD'} and (left is None) != (right is None):
+                unknown, known = (node[2], right) if left is None else (node[3], left)
+                if unknown[0] == 'atom' and (literal := literal_value(unknown[1])) and type(literal[0]) is int:
+                    return known
+            return left if left == right else None
+        if kind == 'call':
+            return self.call(node)
+        if kind in {'array', 'structure', 'array_repeat'}:
+            values = node[2] if kind == 'array_repeat' else node[1]
+            for value in values:
+                self.expression_type(value[1] if kind == 'structure' else value)
+        return None
+
+    def value_type(self, node):
+        return type_family(scalar_type(self.expression_type(node)))
+
+    def raw_d(self, node):
+        return (node[0] == 'atom' and re.fullmatch(r'D\d+', node[1]) is not None
+                and not self.symbols.lookup(node[1]) and device_address_status(node[1], self.model) == 'valid')
+
+    def assignment(self, target, value, *, initializing=False):
+        if target[0] not in {'atom', 'index', 'member'} or target[0] == 'atom' and literal_value(target[1]) is not None:
+            self.finding('ST_WRITE_TARGET', 'Assignment requires a writable reference', offset=target[-1])
+            return
+        left = self.expression_type(target, write=not initializing)
+        right = self.expression_type(value)
+        if left == 'REAL' and right is None and self.raw_d(value):
+            right = 'INT'
+        if (self.model == 'R04CPU' and right == 'DINT' and value[0] == 'atom'
+                and GX3_TYPED_DEVICE.fullmatch(value[1]) and self.raw_d(target)):
+            left = 'INT'
+        if left == 'REAL' and right == 'INT':
+            self.finding('GX3_IMPLICIT_INT_REAL', 'Implicit INT to REAL conversion', offset=value[-1],
+                         severity='warning', suggested_fix='Convert the expression with INT_TO_REAL(...).')
+        elif (left, right) in {('WORD', 'INT'), ('INT', 'WORD'), ('INT', 'DINT')}:
+            self.finding('GX3_ASSIGNMENT_TYPE', f'Cannot implicitly assign {right} to {left}', offset=value[-1],
+                         suggested_fix=f'Convert the expression with {right}_TO_{left}(...).')
+
+    def call(self, node, *, statement_context=False):
+        _, name, args, offset = node
+        try:
+            definition, instance = self.symbols.callable(name)
+        except (ValueError, GXWFormatError) as error:
+            self.finding('ST_BINDING', str(error), offset=offset, severity='unverified')
+            return None
+        if definition and (definition.kind == 'function' or instance is not None):
+            try:
+                bindings = bind_arguments(definition, args)
+            except ValueError as error:
+                self.finding('ST_CALL_ARGUMENT', str(error), offset=offset)
+                return None
+            for formal, actual, direction in bindings.values():
+                writable = formal.class_name in {'VAR_OUTPUT', 'VAR_IN_OUT'}
+                if writable and (actual[0] not in {'atom', 'index', 'member'}
+                                 or actual[0] == 'atom' and literal_value(actual[1]) is not None):
+                    self.finding('ST_WRITE_TARGET', f'{formal.class_name} parameter {formal.name} requires a writable reference',
+                                 offset=actual[-1])
+                else:
+                    self.expression_type(actual, write=writable)
+                if definition.kind == 'function_block' and formal.class_name == 'VAR_OUTPUT' and direction == ':=':
+                    self.finding('GX3_FB_OUTPUT_ASSOCIATION', f'GX Works3 warning 0x11042FD0: use => for {formal.name}',
+                                 offset=actual[-1], severity='warning', suggested_fix=f'Connect {formal.name} using =>.')
+            self.calls.append(dict(name=name, kind=definition.kind, definition=definition.name,
+                                   parameters=list(bindings), offset=offset))
+            return (definition.return_type or '').upper() or None
+
+        values = [arg[3] if arg[0] == 'named' else arg for arg in args]
+        types = []
+        for index, value in enumerate(values):
+            if (instance is None and self.model == 'R04CPU' and name in _GX3_TIMER_CALLS
+                    and index == 1 and value[:2] == ('atom', 'TC0')):
+                self.devices.add('TC0')
+                types.append(None)
+            else:
+                types.append(self.expression_type(value))
+        self.calls.append(dict(name=name, kind='unbound' if instance or definition else 'instruction',
+                               operands=[_literal(v) for v in values], offset=offset))
+        if instance is None and self.model == 'R04CPU' and name == 'OUTHS':
+            self.finding('GX3_OUTHS_UNAVAILABLE', 'OUTHS is unavailable on R04CPU', offset=offset,
+                         suggested_fix='Use OUT_T or OUTH with the appropriate timer time base.')
+        elif (instance is None and self.model in {'FX5U', 'R04CPU'} and name in _GX3_TYPED_CONVERSIONS
+              and len(args) == 1 and args[0][0] != 'named'):
+            expected, destination = _GX3_TYPED_CONVERSIONS[name]
+            actual = 'INT' if types[0] is None and expected == 'INT' and self.raw_d(values[0]) else types[0]
+            if actual == expected:
+                return destination
+            self.finding('GX3_CALL_COVERAGE', f'{name} requires a verified {expected} input', offset=offset,
+                         severity='unverified')
+        elif (instance is None and len(args) in _GX3_ST_CALLS.get(name, ())
+              and all(arg[0] != 'named' for arg in args) and (name != 'OUTHS' or self.fx5)):
+            return _GX3_CONVERSIONS.get(name) or (types[0] if name == 'ABS' else None)
+        elif (instance.data_type.upper() if instance else name) in _GX3_COUNTER_FBS:
+            self.finding('GX3_COUNTER_FB_COVERAGE', 'IEC counter FB compilation and runtime behavior need native verification',
+                         offset=offset, severity='unverified')
+        else:
+            self.finding('GX3_CALL_COVERAGE', f'{name} call form or interface needs native verification',
+                         offset=offset, severity='unverified')
+        return None
+
+    def declarations(self):
+        for declaration in [*self.symbols.globals.values(), *self.symbols.locals.values()]:
+            offset = declaration.span.start if declaration.span else 0
+            try:
+                base, _ = self.symbols.parts(declaration.data_type)
+            except (ValueError, GXWFormatError) as error:
+                self.finding('ST_DECLARATION_COVERAGE', str(error), offset=offset, severity='unverified')
+                continue
+            if base.upper() == 'WSTRING':
+                self.finding('GX3_WSTRING_COVERAGE', 'WSTRING requires native verification',
+                             offset=offset, severity='unverified')
+            elif base.upper() in _GX3_COUNTER_FBS:
+                self.finding('GX3_COUNTER_FB_COVERAGE', 'IEC counter FB requires native verification',
+                             offset=offset, severity='unverified')
+            elif not scalar_type(base) and base.upper() not in self.symbols.types and not self.symbols.pou_type(base):
+                self.finding('ST_TYPE_COVERAGE', 'Declaration has no bound type: ' + base, offset=offset, severity='unverified')
+            name = declaration.name.upper()
+            if declaration.span and (name in {'A', 'AND', 'INT', 'EN', 'ENO'} or DEVICE_ADDRESS_RE.fullmatch(name)):
+                self.finding('GX3_LABEL_NAME_COVERAGE', 'Label spelling requires native declaration verification: ' + name,
+                             offset=offset, severity='unverified')
+            if declaration.initial:
+                self.assignment(('atom', name, offset), declaration.initial, initializing=True)
 

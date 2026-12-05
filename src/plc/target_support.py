@@ -1,7 +1,7 @@
 # Copyright 2026 Arienax
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-"""Operation-specific expansion points for every native GX Works2 CPU menu target.
+"""Target identities and exact, operation-scoped GX Works evidence.
 
 Selection metadata never grants instruction, ABI, or execution support. Evidence
 is exact-target and operation scoped; merged menu options retain their identity.
@@ -14,9 +14,16 @@ from dataclasses import dataclass
 from gxworks2.project_profiles import GXWORKS2_NATIVE_VERSION, NATIVE_PROJECT_PROFILES, native_project_profile
 from plc.runtime_semantics import control_runtime_facts
 from plc.target_identity import CORE_ONLY_TARGETS as CORE_TARGET_IDENTITIES
+from plc.target_identity import GX3_CPU_GROUPS, PLATFORM_GXWORKS3, gx3_target_identity, is_parameter_only
 
 
 OPERATIONS = ("composition", "fbd_topology", "fbd_native_compile", "closed_loop_scan")
+GXWORKS3_NATIVE_VERSION = "1.128.0.1"
+GXWORKS3_HEADLESS_SCOPE = "isolated_headless_project"
+GX3_OPERATIONS = (
+    "create_ladder", "create_st", "create_fbd", "create_sfc", "create_unspecified",
+    "compile", "save", "cold_reopen", "xml_export", "simulation",
+)
 # Core identities only: these are not GX Works2 native menu options.
 # Operation capabilities remain gated by exact CPU source-scoped facts.
 CORE_ONLY_TARGETS = frozenset(CORE_TARGET_IDENTITIES)
@@ -33,6 +40,8 @@ def require_native_program_target(cpu):
     """Validate a menu identity without granting native operation evidence."""
     profile = native_project_profile(cpu)
     if profile is None:
+        if gx3_target_identity(cpu):
+            raise ValueError("Live native editing requires GX Works2; this CPU requires GX Works3")
         raise ValueError("Live native editing requires a known GX Works2 FX, Q or L CPU menu target")
     if not profile.program_supported:
         raise ValueError("The selected native CPU is a parameter-only target without program operations")
@@ -42,10 +51,9 @@ def require_native_program_target(cpu):
 def target_cpu_names():
     """Known identities, independent of instruction/device validation coverage.
 
-    FX5 targets are Core identities, not GX Works2 creation options.
-    Native menu identities and their concrete members come from one catalogue.
+    Includes GX Works2 menu identities and members, plus GX Works3 identities.
     """
-    names = set(CORE_ONLY_TARGETS)
+    names = {cpu for _, cpus in GX3_CPU_GROUPS for cpu in cpus}
     for profile in NATIVE_PROJECT_PROFILES:
         names.add(profile.cpu)
         names.update(profile.cpu.removesuffix("(RemoteI/O)").split("/"))
@@ -58,8 +66,9 @@ def normalize_target_cpu(cpu="FX3U"):
     profile = native_project_profile(candidate)
     if profile is not None:
         return profile.cpu if candidate == profile.cpu.upper() else candidate
-    if candidate in CORE_ONLY_TARGETS:
-        return candidate
+    gx3 = gx3_target_identity(candidate)
+    if gx3:
+        return gx3[1]
     raise ValueError(f"Unknown PLC target {cpu!r}")
 
 
@@ -80,15 +89,21 @@ class TargetSupportRegistry:
         self._evidence = {}
         for row in evidence:
             profile = native_project_profile(row.cpu)
-            if profile is None or row.cpu != profile.cpu:
+            gx3 = gx3_target_identity(row.cpu)
+            exact_cpu = gx3[1] if gx3 else profile.cpu if profile else None
+            if exact_cpu is None or row.cpu != exact_cpu:
                 raise ValueError("target evidence must name the exact native menu option")
-            if row.operation not in OPERATIONS + LIVE_OPERATIONS or row.status not in {"verified", "unverified", "unsupported"}:
+            allowed_ops = GX3_OPERATIONS if gx3 else OPERATIONS + LIVE_OPERATIONS
+            if row.operation not in allowed_ops or row.status not in {"verified", "unverified", "unsupported"}:
                 raise ValueError("invalid target operation or evidence status")
             if (row.native_ui_language is not None and row.native_ui_language not in NATIVE_UI_LANGUAGES
-                    or row.operation in LIVE_OPERATIONS and row.native_ui_language is None):
+                    or not gx3 and row.operation in LIVE_OPERATIONS and row.native_ui_language is None):
                 raise ValueError("live native operation evidence requires the exact native UI language")
-            if not profile.program_supported and row.status == "verified":
-                raise ValueError("parameter-only targets cannot acquire program operation support")
+            if row.status == "verified":
+                if is_parameter_only(row.cpu):
+                    raise ValueError("parameter-only targets cannot acquire program operation support")
+                if gx3 and (row.cpu in {"MX-R", "MX-F"} or row.operation == "create_sfc"):
+                    raise ValueError("GX Works3 evidence requires a concrete CPU and a supported headless operation")
             if not all(isinstance(value, str) and value.strip() for value in (row.source, row.software_version, row.scope)):
                 raise ValueError("target evidence needs source, version and operation scope")
             key = (row.cpu, row.operation, row.software_version, row.scope, row.native_ui_language)
@@ -101,6 +116,9 @@ class TargetSupportRegistry:
             raise ValueError("unknown native UI language")
         profile = native_project_profile(cpu)
         if profile is None:
+            gx3 = gx3_target_identity(cpu)
+            if gx3:
+                return self._gx3_target(cpu, gx3, software_version, scope, native_ui_language)
             return {"requested_cpu": cpu, "menu_cpu": None, "status": "unknown", "operations": {}}
         family = "Q" if profile.series[0].startswith("Q") else "L" if profile.series[0].startswith("L") else "FX"
         operations = {}
@@ -119,6 +137,32 @@ class TargetSupportRegistry:
                 "catalog_version": ".".join(map(str, GXWORKS2_NATIVE_VERSION)),
                 "operations": operations,
                 "scan_fact_status": "source_scoped_subset" if control_runtime_facts(cpu).get("control") else "unverified"}
+
+    def _gx3_target(self, cpu, identity, software_version, scope, native_ui_language):
+        series, member = identity
+        target_boundary = None
+        if is_parameter_only(member):
+            target_boundary = "parameter_only_target"
+        elif member in {"MX-R", "MX-F"}:
+            target_boundary = "concrete_cpu_required"
+        if scope is None:
+            scope = GXWORKS3_HEADLESS_SCOPE
+        operations = {}
+        for operation in GX3_OPERATIONS:
+            reason = target_boundary or ("unsupported_headless_sfc" if operation == "create_sfc" else None)
+            row = self._evidence.get((member, operation, software_version, scope, native_ui_language))
+            if row is not None:
+                operations[operation] = {"status": row.status, "evidence": [vars(row).copy()]}
+            else:
+                operations[operation] = {
+                    "status": "unsupported" if reason else "unverified",
+                    "reason": reason or "exact_target_evidence_required",
+                    "evidence": [],
+                }
+        return {"requested_cpu": str(cpu), "menu_cpu": None, "family": series,
+                "members": [member], "engineering_platform": PLATFORM_GXWORKS3,
+                "status": "scoped" if software_version else "identity_only",
+                "program_supported": target_boundary is None, "operations": operations}
 
     def live_capabilities(self, cpu, *, software_version, native_ui_language, scope="live_native_session"):
         """Look up exact menu/version/language/operation receipts, with no family fallback."""
@@ -202,7 +246,28 @@ def _default_live_evidence():
     return tuple(records.values())
 
 
-DEFAULT_TARGET_SUPPORT = TargetSupportRegistry(_default_live_evidence())
+# Only observed CPU/operation pairs receive headless evidence.
+_GX3_HEADLESS_RECEIPTS = {
+    "FX5U": {
+        "create_ladder": "create-fx5u-ld", "create_st": "create-fx5u-st", "create_fbd": "create-fx5u-fbd_ld",
+        "compile": "fx5u_st-rebuild", "save": "fx5u_st-rebuild",
+        "cold_reopen": "fx5u_st-cold", "xml_export": "fx5u_st-cold#ExportProjectXml", "simulation": "fx5u_st-sim",
+    },
+    "R04CPU": {
+        "create_ladder": "create-r04cpu-ld", "create_st": "create-r04cpu-st", "create_fbd": "create-r04cpu-fbd_ld",
+        "compile": "r04cpu-rebuild", "save": "r04cpu-rebuild",
+        "cold_reopen": "r04cpu-cold", "xml_export": "r04cpu-cold#ExportProjectXml", "simulation": "r04cpu-sim",
+    },
+    "L04HCPU": {"create_ladder": "create-l04hcpu-ld"},
+    "R16NCCPU": {"create_ladder": "create-r16nccpu-ld"},
+}
+
+DEFAULT_TARGET_SUPPORT = TargetSupportRegistry((
+    *_default_live_evidence(),
+    *(TargetEvidence(cpu, operation, "verified", "gxworks3-sprint-1.5/" + receipt,
+                     GXWORKS3_NATIVE_VERSION, GXWORKS3_HEADLESS_SCOPE)
+      for cpu, receipts in _GX3_HEADLESS_RECEIPTS.items() for operation, receipt in receipts.items()),
+))
 
 
 def native_target_catalogue():

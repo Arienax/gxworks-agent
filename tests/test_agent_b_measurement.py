@@ -409,7 +409,7 @@ def test_no_rag_workbench_journey_restores_retrieval_for_the_next_arm(tmp_path, 
         assert len(calls) == 1
 
 
-@pytest.mark.parametrize('model,address', [('FX3U', 'X0'), ('FX5U', 'X18')])
+@pytest.mark.parametrize('model,address', [('FX3U', 'X0'), ('FX5U', 'X17')])
 @pytest.mark.parametrize('typed_level', [False, True])
 def test_user_journey_preflight_reports_levels_delivered_instead_of_guessing_from_labels(typed_level, model, address, monkeypatch):
     from scripts import benchmark_user_path as journey

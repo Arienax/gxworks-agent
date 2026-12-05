@@ -14,30 +14,8 @@ def _source_device_profiles():
 
 
 SOURCE_DEVICE_PROFILES = _source_device_profiles()
-SUPPORTED_PLC_MODELS = {"FX5U", *SOURCE_DEVICE_PROFILES}
-
-# These are software limits, not a promise that every address is physically
-# installed.  X/Y on FX5U are configuration-dependent, so only their decimal
-# syntax is enforced here.  SM/SD 8000-series compatibility devices are valid
-# on FX5U even though the native special-device range is also exposed at 0-2047.
-DEVICE_LIMITS = {
-    "FX5U": {
-        # The physical allocation remains configuration-dependent. 1777 is
-        # the decimal device-number ceiling used by the confirmed-spec and
-        # C++ hardware contracts; accepting the namespace here is not a claim
-        # that a particular installed rack exposes every point.
-        "X": 1777,
-        "Y": 1777,
-        "M": 7679,
-        "SM": 8999,
-        "D": 7999,
-        "SD": 8999,
-        "T": 1023,
-        "C": 1023,
-        "S": 4095,
-    },
-}
-DEVICE_LIMITS.update({cpu: p["device_limits"] for cpu, p in SOURCE_DEVICE_PROFILES.items()})
+SUPPORTED_PLC_MODELS = set(SOURCE_DEVICE_PROFILES)
+DEVICE_LIMITS = {cpu: profile["device_limits"] for cpu, profile in SOURCE_DEVICE_PROFILES.items()}
 
 
 def program_pointer_domain(plc_model):

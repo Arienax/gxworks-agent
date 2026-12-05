@@ -689,9 +689,6 @@ def _resolve_member(member: str, opcode: Any, operands: Sequence[Any], context: 
     family = target_family(member)
     if family is None:
         return _unresolved(STATUS_UNKNOWN_CPU, "Unknown PLC target " + repr(member))
-    if family == "FX5U":
-        return _unresolved(STATUS_NO_PROFILE,
-                           "No program step-width coverage for FX5U; FX rules are not borrowed")
     if family in ("Q", "L"):
         # The Q/L storage plan lives in Core's storage layer, which the project
         # writer imports as well, so this is the single implementation.
@@ -700,8 +697,11 @@ def _resolve_member(member: str, opcode: Any, operands: Sequence[Any], context: 
                                     assume_default_allocation=assume_default_allocation,
                                     text_encoding=text_encoding,
                                     target_identity=identity or member)
-    return default_step_width_catalog().resolve(opcode, operands, plc_model=member,
-                                                text_encoding=text_encoding)
+    if family == "FX":
+        return default_step_width_catalog().resolve(opcode, operands, plc_model=member,
+                                                    text_encoding=text_encoding)
+    return _unresolved(STATUS_NO_PROFILE,
+                       "No program step-width coverage for GX Works3 target " + member)
 
 
 def mnemonic_step_width(opcode: Any, operands: Sequence[Any] = (),

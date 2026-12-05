@@ -229,6 +229,22 @@ def _required_when_matches(required_when, parameter_values):
 
 def _validate_device_address(address, plc_model):
     """Return ``(error_message, warning_message, prefix, number)``."""
+    if plc_model == "FX5U":
+        from plc.validation import parse_device_address
+        match = _EXACT_DEVICE_RE.fullmatch(address)
+        if match is None:
+            return "地址格式无效，应为 X0、Y10、M100、D200 或 SM/SD 等软元件地址", None, None, None
+        prefix = match.group(1).upper()
+        if prefix not in _DEVICE_LIMITS[plc_model] and prefix not in {"SM", "SD"}:
+            return f"{plc_model} 当前设备模型不支持 {prefix} 地址", None, prefix, None
+        parsed = parse_device_address(address, plc_model)
+        if parsed is None:
+            return f"{address} 不符合 FX5U 的地址格式或已知范围", None, prefix, None
+        warning = None
+        if prefix in {"SM", "SD"} and address not in _KNOWN_READ_ONLY_SPECIAL_INPUTS:
+            warning = f"{address} 是系统特殊软元件，使用前需核对读写属性和 CPU/硬件条件"
+        return None, warning, *parsed
+
     if plc_model not in _DEVICE_LIMITS:
         from plc.validation import (
             DEVICE_ADDRESS_RE, ValidationProfileUnavailableError, parse_device_address,
@@ -247,8 +263,7 @@ def _validate_device_address(address, plc_model):
     match = _EXACT_DEVICE_RE.fullmatch(address)
     if not match:
         return (
-            "地址格式无效，应为 X0、Y10、M100、D200 等软元件地址"
-            + ("，FX5U 特殊软元件使用 SM/SD 前缀" if plc_model == "FX5U" else ""),
+            "地址格式无效，应为 X0、Y10、M100、D200 等软元件地址",
             None,
             None,
             None,
@@ -275,19 +290,6 @@ def _validate_device_address(address, plc_model):
         number = int(digits, 8)
     else:
         number = int(digits, 10)
-
-    if plc_model == "FX5U" and prefix in {"SM", "SD"}:
-        if not (0 <= number <= 2047 or 8000 <= number <= 8999):
-            return (
-                f"{address} 超出 FX5U {prefix}0-{prefix}2047 及兼容 {prefix}8000 系列范围",
-                None,
-                prefix,
-                number,
-            )
-        warning = None
-        if address not in _KNOWN_READ_ONLY_SPECIAL_INPUTS:
-            warning = f"{address} 是系统特殊软元件，使用前需核对读写属性和 CPU/硬件条件"
-        return None, warning, prefix, number
 
     maximum = _DEVICE_LIMITS[plc_model].get(prefix)
     if maximum is None:
