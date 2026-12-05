@@ -33,6 +33,7 @@ class ToolContext:
     native_session_pause: Any = None
     direct_input: Optional[Mapping[str, Any]] = None
     defer_read: bool = False
+    allow_gx3_file_output: bool = False
 
     @property
     def project_id(self) -> str:

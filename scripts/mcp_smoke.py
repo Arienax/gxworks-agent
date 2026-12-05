@@ -23,6 +23,7 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
+from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES
 from application.context_units import RESTORE_TOOL
 from plc.core import PLCCore
 from plc.ir import build_plc_ir, ir_to_ladder
@@ -48,6 +49,7 @@ async def read_context(client, arguments):
 
 
 async def smoke() -> dict:
+    standalone_tools = (set(SAFE_TOOL_NAMES) - set(GX3_FILE_TOOL_NAMES)) | {RESTORE_TOOL}
     with tempfile.TemporaryDirectory(prefix="gxworks-mcp-smoke-") as directory:
         store = ProjectSession(base_dir=Path(directory) / "workspace")
         project = store.create_project("MCP smoke test")
@@ -82,7 +84,7 @@ async def smoke() -> dict:
                     initialized = await client.initialize()
                     tools = (await client.list_tools()).tools
                     names = {tool.name for tool in tools}
-                    assert names == set(SAFE_TOOL_NAMES) | {RESTORE_TOOL}
+                    assert names == standalone_tools
                     assert not names & FORBIDDEN_TOOL_NAMES
                     result = await client.call_tool("read_network", {"network_id": "N0001"})
                     assert not result.is_error
@@ -115,7 +117,7 @@ async def smoke() -> dict:
             async with stdio_client(parameters) as streams:
                 async with ClientSession(*streams, read_timeout_seconds=10) as client:
                     await client.initialize()
-                    assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) | {RESTORE_TOOL}
+                    assert {tool.name for tool in (await client.list_tools()).tools} == standalone_tools
                     context = await read_context(client, {})
                     assert context["project_id"] == new_project["id"]
                     assert context["output_contract"]["format"] == "ladder_v1"

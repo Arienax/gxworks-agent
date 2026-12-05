@@ -14,7 +14,9 @@
   "ignored_inputs": ["pytest.ini", "tools/source_layout.json", "tools/private_materials.py"],
   "live_tests": [
     "tests/test_gxworks2_live_boundaries.py::test_running_gxworks2_without_project_has_no_csv_import_command",
-    "tests/test_gxworks2_live_boundaries.py::test_running_gxworks2_output_summary_is_machine_readable"
+    "tests/test_gxworks2_live_boundaries.py::test_running_gxworks2_output_summary_is_machine_readable",
+    "tests/test_gxworks3_native.py::test_native_gxworks3_catalog_create_compile_reopen_and_simulate",
+    "tests/test_gx3_native.py::test_edit_compile_cold_reopen"
   ],
   "domains": {
     "analysis": {"heading": "Analysis, planning and confirmation", "quick": ["tests/test_confirmed_input_protocol.py", "tests/test_analysis_prompt_routing.py"]},
@@ -23,6 +25,8 @@
     "plc": {"heading": "Deterministic PLC Core and instruction semantics", "quick": ["tests/test_review_noise_regressions.py", "tests/test_plc_core_boundary.py"]},
     "gxw": {"heading": "GXW reverse engineering and round-trip", "quick": ["tests/test_gxw_integrity.py::test_native_integrity_controls_and_noop_are_exact", "tests/test_gxw_integrity.py::test_corrupt_native_records_are_distinguished_from_unknown_layout"]},
     "native": {"heading": "GX Works2 native, CSV and synchronization", "quick": ["tests/test_gxworks2_import.py"]},
+    "gxworks3": {"heading": "GX Works3 native adapter", "quick": ["tests/test_gxworks3_adapter.py"]},
+    "gx3": {"heading": "GX Works3 offline projects", "quick": ["tests/test_gx3_offline.py"]},
     "simulation": {"heading": "Simulation and verification", "quick": ["tests/test_simulation_workbench.py"]},
     "model": {"heading": "Model runtime and provider compatibility", "quick": ["tests/test_model_contract.py"]},
     "mcp": {"heading": "MCP integration", "quick": ["tests/test_mcp_service.py"]},
@@ -50,6 +54,9 @@
     },
     {"paths": ["src/gxw/**"], "domains": ["gxw"]},
     {"paths": ["src/gxworks2/**", "native/**", "vendor/**"], "domains": ["native", "gxw"]},
+    {"paths": ["src/gxworks3/**", "native_adapters/GxWorks3*.cs", "tools/build_gxworks3_adapter.ps1", "tests/fake_gxworks3_worker.py"], "domains": ["gxworks3"]},
+    {"paths": ["src/gx3/**", "src/application/offline_project.py", "tests/test_gx3_*.py"], "domains": ["gx3"]},
+    {"paths": ["src/application/gx3_authoring.py", "src/agent_runtime/gx3_output_schema.py", "tests/test_gx3_mcp_authoring.py"], "domains": ["gx3", "mcp"], "quick": ["tests/test_gx3_mcp_authoring.py"]},
     {"paths": ["src/plc/**"], "domains": ["plc", "generation"]},
     {"paths": ["src/simulator/**"], "domains": ["simulation"]},
     {"paths": ["src/model_runtime/**", "src/application/model_*.py"], "domains": ["model", "diagnostics"]},
