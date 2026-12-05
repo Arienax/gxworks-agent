@@ -20,6 +20,7 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import (SAFE_TOOL_NAMES, READ_ONLY_TOOL_NAMES, DISCOVERY_TOOL_NAMES,
                                      ToolDefinition, ToolRegistry, build_tool_context)
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS
+from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES
 from agent_runtime.runtime import public_tool_result_data
 from application.workbench import WorkbenchService
 from application.design_session import DesignSession
@@ -161,7 +162,8 @@ class EngineeringSession:
 
     def list_tools(self, context=None):
         return self.registry.schemas() + [tool for tool in self.service.projects.runtime.list_tools()
-            if tool['function']['name'] not in self.registry.names]
+            if tool['function']['name'] not in self.registry.names
+            and not (getattr(self, '_host_owned', False) and tool['function']['name'] in GX3_FILE_TOOL_NAMES)]
 
     def check(self):
         """Read-only setup diagnostics; do not create state or inspect credentials."""
@@ -343,13 +345,17 @@ class EngineeringSession:
             with self._call_lock:
                 if self._closed:
                     return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
+                if call.name in GX3_FILE_TOOL_NAMES:
+                    if getattr(self, '_host_owned', False):
+                        return self._error(call, 'PERMISSION_DENIED', 'GX3 file output requires MCP --mode local.')
+                    context = replace(build_tool_context({}), inspection=self.inspection, allow_gx3_file_output=True)
+                    return self.service.projects.runtime.invoke(call, context)
                 if (self.project_id and not getattr(self, 'host_direct', False)
                         and (call.name == 'get_generation_context' or new_candidate(call.name, arguments))):
                     self.design.guard_generation(self.project_id, arguments, tool_name=call.name)
                 # Inspection never initializes a writer, migrates projects, or
                 # inherits an execution approval merely to read a source.
                 if call.name in READ_ONLY_TOOL_NAMES and not arguments.get("native"):
-                    from dataclasses import replace
                     independent = (call.name in DISCOVERY_TOOL_NAMES - {"get_current_project"}
                                    or bool(arguments.get("source_ref")))
                     context = (build_tool_context({}) if independent or not self.project_id else
@@ -392,7 +398,6 @@ class EngineeringSession:
                         selected = (self.service.projects.tool_context(self._require_project(), self.version_id, requirement='model')
                                     if call.name == 'get_design_context' else None)
                         if call.defer_read and selected is not None:
-                            from dataclasses import replace
                             selected = replace(selected, defer_read=True)
                         envelope = self.registry.call(call.name, arguments, selected, defer_read=call.defer_read)
                         if not is_cursor_read:

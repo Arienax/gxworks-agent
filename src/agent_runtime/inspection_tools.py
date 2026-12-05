@@ -135,6 +135,150 @@ def register_inspection_tools(registry):
         registry.register(ToolDefinition(name, description, {"type": "object", "properties": properties,
             "required": list(required), "additionalProperties": False}, handler))
 
+    _register_gx3_tools(registry)
+    _register_gx3_authoring_tools(registry)
+
+
+def _register_gx3_tools(registry):
+    from agent_runtime.plc_tools import ToolDefinition
+    from application.gx3_inspection import MAX_BASE64_LENGTH
+
+    text = {"type": "string", "minLength": 1, "maxLength": 512}
+    path = {"type": "string", "minLength": 1, "maxLength": 4096}
+    offset = {"type": "integer", "minimum": 0, "default": 0}
+    handle = {"gx3_ref": text, "path": path}
+
+    def integer(default, maximum):
+        return {"type": "integer", "minimum": 1, "maximum": maximum, "default": default}
+
+    definitions = (
+        ("inspect_gx3_project", "离线盘点 .gx3 的 CPU、语言、执行程序和来源。提供 path 或 data_base64。受保护时返回 protected；可读时复用 gx3_ref。include_declarations 可读取标签和结构字段。清单用 next_offset 续读。",
+         {"path": path, "data_base64": {"type": "string", "minLength": 4, "maxLength": MAX_BASE64_LENGTH},
+          "offset": offset, "limit": integer(12, 50),
+          "include_declarations": {"type": "boolean", "default": False}}, (), ("path", "data_base64")),
+        ("read_gx3_source", "用 gx3_ref 或 path 和来源清单中的 source_id 读取 LD 梯级、ST/Inline ST 源码或 FBD 连线。用 next_offset 续读。若单个梯级或 worksheet 有 next_detail_offset，传 offset=item_offset 和 detail_offset=next_detail_offset 续读该条目。FBD 执行顺序未验证。",
+         {**handle, "source": text, "kind": {"enum": ["auto", "ld", "st", "inline_st", "fbd"], "default": "auto"},
+          "offset": offset, "limit": integer(20, 50), "detail_offset": offset}, ("source",), ("gx3_ref", "path")),
+        ("trace_gx3_device", "用 gx3_ref 或 path 追踪设备写入及已验证的 LD 条件、注释。读取 unresolved_path_count 和 evidence_boundary 判断覆盖范围。",
+         {**handle, "device": {"type": "string", "minLength": 1, "maxLength": 128},
+          "max_depth": integer(6, 16), "max_writers": integer(15, 30), "offset": offset}, ("device",), ("gx3_ref", "path")),
+        ("read_gx3_simulator_devices", "用 gx3_ref 或 path 在隔离 Simulator3 中只读采样。FX5U/R04CPU 使用 D 字、M/Y/SM 位地址，须先编译。",
+         {**handle, "devices": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": True,
+                                "items": {"type": "string", "minLength": 2, "maxLength": 16}},
+          "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}},
+         ("devices",), ("gx3_ref", "path")),
+        ("lint_gx3_project", "用 gx3_ref 或 path 查看双线圈、写入冲突、LD 扫描顺序滞后、缺失检查覆盖和 GX3 ST 静态校验。",
+         {**handle, "include_st_validation": {"type": "boolean", "default": True},
+          "max_findings": integer(40, 100), "offset": offset}, (), ("gx3_ref", "path")),
+    )
+    for name, description, properties, required, alternatives in definitions:
+        def handler(context, arguments, name=name):
+            if context.inspection is None:
+                raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供离线分析服务。")
+            return getattr(context.inspection.gx3, name)(**arguments)
+
+        registry.register(ToolDefinition(name, description, {
+            "type": "object", "properties": properties, "required": list(required), "additionalProperties": False,
+            "oneOf": [{"required": [key]} for key in alternatives],
+        }, handler))
+
+
+def _register_gx3_authoring_tools(registry):
+    from agent_runtime.plc_tools import ToolDefinition
+    from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES
+
+    text = {"type": "string", "minLength": 1, "maxLength": 512}
+    path = {"type": "string", "minLength": 1, "maxLength": 4096}
+    output = {**path, "description": "本机尚不存在的 .gx3 绝对路径。"}
+    handle = {"gx3_ref": text, "path": path}
+    st = {"type": "string", "maxLength": 512000}
+    model = {"type": "string", "minLength": 1, "maxLength": 100}
+    st_edit = {"source": text, "block_id": text, "st_text": st}
+    comments = {"type": "object", "maxProperties": 512, "propertyNames": {
+        "type": "string", "minLength": 1, "maxLength": 64},
+        "additionalProperties": {"type": ["string", "null"], "maxLength": 8192}}
+    rungs = {"type": "array", "items": {"type": "object", "properties": {
+        "conditions": {"type": ["object", "array"], "description":
+                       "省略或 [] 表示无条件执行，自动使用 SM400。触点 {kind:'no',device:'X0'}、比较 {kind:'compare',op:'>=',left:'D0',right:5}，"
+                       "或 {op:'series'|'parallel',items:[...]} 递归组合。"},
+        "outputs": {"type": "array", "items": {"type": "object"}, "description":
+                    "例如 [{op:'OUT',device:'Y0'}]。多个输出自动并联。应用指令用 args，OUT_T/OUT_C 用 preset。"},
+        "comment": {"type": "string"},
+    }, "required": ["outputs"], "additionalProperties": False}}
+
+    def edits(properties, required):
+        return {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object",
+            "properties": properties, "required": required, "additionalProperties": False}}
+
+    label = {"name": {**text, "maxLength": 128}, "data_type": {**text, "maxLength": 180},
+             "initial": {"type": ["string", "number", "boolean", "null"], "maxLength": 128},
+             "comment": {"type": ["string", "null"], "maxLength": 1024}}
+    local = edits({**label, "class": {"enum": ["VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]}},
+                  ["name", "data_type"])
+    fields = edits(label, ["name", "data_type"])
+    declarations = {
+        "structs": edits({"name": label["name"], "fields": fields}, ["name", "fields"]),
+        "global_labels": edits({**label, "class": {"const": "VAR_GLOBAL"},
+                               "device": {"type": ["string", "null"], "maxLength": 32}}, ["name", "data_type"]),
+        "local_labels": edits({"pou": label["name"], "declarations": {
+            **local, "items": {**local["items"], "properties": {**label, "class": {"const": "VAR"}}}},
+            }, ["pou", "declarations"]),
+        "new_pous": edits({"name": label["name"], "pou_type": {"enum": ["program", "function_block", "function"]},
+                           "language": {"const": "st", "default": "st"}, "st_text": st,
+                           "local_labels": local, "return_type": {"enum": ["BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"]}},
+                          ["name", "pou_type", "st_text"]),
+    }
+
+    def flag(default=False):
+        return {"type": "boolean", "default": default}
+
+    source_choice = {"oneOf": [{"required": ["gx3_ref"]}, {"required": ["path"]}]}
+    definitions = (
+        ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。可传现有工程绑定标签和设备上下文，传 source_plc_model 检查迁移。读取 diagnostics 的位置、出处和修改建议。",
+         {**handle, "plc_model": model, "st_text": st, "source_plc_model": model,
+          "language": {"enum": ["st", "inline_st"], "default": "st"}, "device_points": {"type": "object",
+              "maxProperties": 64, "additionalProperties": {"type": "integer", "minimum": 0}}},
+         ["plc_model", "st_text"], {"not": {"required": ["gx3_ref", "path"]}}),
+        ("validate_gx3_ladder", "离线预检 FX5U/R04CPU 的梯形图 JSON。按 diagnostics 的 rung_index、path 和 suggestion 修正。"
+         "supported_ops 列出该型号实证支持的条件和输出。",
+         {"plc_model": model, "rungs": rungs}, ["plc_model", "rungs"], {}),
+        ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
+         "梯形图用 language=ladder、initial_rungs=[{conditions:{kind:'no',device:'X0'},outputs:[{op:'OUT',device:'Y0'}]}]。"
+         "SFC 返回 unsupported_headless_sfc。",
+         {"plc_model": model, "output_path": output, "language": {"enum": ["st", "ladder", "fbd", "sfc"], "default": "st"},
+          "initial_st_text": st, "initial_rungs": rungs, "device_comments": comments, "compile_after_create": flag()},
+         ["plc_model", "output_path"], {}),
+        ("edit_gx3_project", "仅 local 模式。写入 ST、Inline ST、LD 梯级（ld_rungs.mode=replace/append）、LD 操作数和软元件注释到新 .gx3。"
+         "FX5U/R04CPU 可同时写入 structs、global_labels 和现有 ST Program 的 VAR local_labels，或通过 new_pous 添加 ST Program、FB、Function。Function 必须给 return_type。"
+         "单 LD 源可省略 ld_rungs.source。注释 null 表示删除。读取静态诊断，再编译新 gx3_ref。",
+         {**handle, **declarations, "output_path": output, "st_edits": edits(st_edit, ["st_text"]),
+          "inline_st_edits": edits(st_edit, ["block_id", "st_text"]),
+          "ld_operand_edits": edits({"source": text, "block_id": text, "position": {"type": "array", "minItems": 2,
+              "maxItems": 2, "items": {"type": "integer", "minimum": 0}}, "operand_index": {"type": "integer", "minimum": 0},
+              "replacement": {"oneOf": [text, {"type": "integer"}]}},
+              ["block_id", "position", "operand_index", "replacement"]),
+          "ld_rungs": {"type": "object", "required": ["rungs"], "additionalProperties": False,
+                       "properties": {"source": text, "mode": {"enum": ["replace", "append"], "default": "replace"},
+                                      "rungs": rungs}},
+          "device_comments": {**comments, "minProperties": 1}, "allow_static_errors": flag()},
+         ["output_path"], {**source_choice, "anyOf": [{"required": [key]} for key in
+             ("st_edits", "inline_st_edits", "ld_operand_edits", "ld_rungs", "device_comments", *declarations)]}),
+        ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
+         {**handle, "save_output_path": output, "export_xml": flag(), "check_program": flag(True),
+          "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [], source_choice),
+    )
+    for name, description, properties, required, constraints in definitions:
+        def handler(context, arguments, name=name):
+            if name in GX3_FILE_TOOL_NAMES and not context.allow_gx3_file_output:
+                raise ToolPreconditionError("PERMISSION_DENIED", "GX3 文件产出需要 MCP --mode local。")
+            if context.inspection is None:
+                raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供 GX3 分析服务。")
+            return context.inspection.gx3_authoring.invoke(name, arguments)
+
+        registry.register(ToolDefinition(name, description, {
+            "type": "object", "properties": properties, "required": required, "additionalProperties": False, **constraints,
+        }, handler))
+
 
 def output_schema(name):
     """MCP output contracts; provider function schemas remain unchanged."""
@@ -166,6 +310,10 @@ def output_schema(name):
             "program_correspondence": {"const": "unverified"}},
     }
     properties = data_properties.get(name, {})
+    from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES
+    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES):
+        from .gx3_output_schema import gx3_output_schema
+        return gx3_output_schema(name)
     if name in {"prepare_simulator_scenario", "start_simulator_trace", "get_simulator_trace", "stop_simulator_trace"}:
         properties = {
             "view_ref": {"type": "string"}, "url": {"type": "string"},

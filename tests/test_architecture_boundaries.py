@@ -11,6 +11,17 @@ def _imports(path):
     return [module for _line, module in module_references(path, SOURCE_ROOT)]
 
 
+@pytest.mark.parametrize("package", ["model_runtime", "plc", "rendering", "integrations/mcp"])
+def test_gx3_engines_are_only_imported_from_higher_layers(package):
+    files = (SOURCE_ROOT / package).rglob("*.py")
+    assert dependency_violations(files, SOURCE_ROOT, {"gx3", "gxworks3"}) == []
+
+
+def test_gx3_offline_engine_does_not_import_application_or_native_adapters():
+    files = (SOURCE_ROOT / "gx3").rglob("*.py")
+    assert dependency_violations(files, SOURCE_ROOT, {"application", "gxworks2", "gxworks3", "integrations"}) == []
+
+
 def _transport_field_accesses(path):
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     fields = {"choices", "delta", "reasoning_content"}
@@ -88,7 +99,7 @@ def test_mcp_adapters_do_not_import_plc_or_desktop_implementations():
     forbidden = {
         "plc.core", "plc.ir", "plc.validation", "plc.semantics",
         "plc.static_analysis", "plc.timing", "rendering", "inspection.engine",
-        "knowledge.retriever", "gxworks2", "simulator", "pywinauto",
+        "knowledge.retriever", "gxworks2", "gxworks3", "simulator", "pywinauto",
         "ui.desktop.qt", "PyQt5", "PyQt6", "main", "agent_runtime.agent", "openai",
         "api", "model_runtime.provider", "model_runtime", "config", "storage.config", "storage.credentials",
     }
@@ -450,7 +461,7 @@ def test_architecture_import_parser_detects_forbidden_forms(source, expected):
     assert expected in references
 
 
-@pytest.mark.parametrize("package", ["plc", "gxw", "gxworks2", "simulator"])
+@pytest.mark.parametrize("package", ["plc", "gxw", "gx3", "gxworks2", "simulator"])
 def test_core_discovery_includes_new_nested_modules(tmp_path, package):
     path = tmp_path / package / "new_package/added.py"
     path.parent.mkdir(parents=True)

@@ -33,6 +33,33 @@ from plc.target_identity import Q_CPUS, PARAMETER_ONLY
 WAREHOUSE = 'research/fixtures/gxw-offline/warehouse/'
 
 
+@pytest.mark.parametrize('signature', [b'PK\x03\x04', b'7z\xbc\xaf\x27\x1c'])
+def test_offline_project_dispatch_recognizes_gx3_without_using_the_gxw_parser(signature, monkeypatch):
+    from application.offline_project import inspect_project_container
+    from gxw import offline_project
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('GX3 container was sent to the GXW parser')
+
+    monkeypatch.setattr(offline_project, 'inspect_offline_project', unexpected)
+    for filename in (None, 'project.GX3'):
+        result = inspect_project_container(signature + b'payload', filename=filename)
+        assert (result['format'], result['platform'], result['status']) == ('gx3', 'gxworks3', 'unreadable')
+    for filename in ('project.gxw', 'ordinary.zip'):
+        assert inspect_project_container(signature, filename=filename)['status'] == 'unrecognized_container'
+    assert inspect_project_container(b'invalid', filename='project.gx3')['status'] == 'unrecognized_container'
+
+
+def test_offline_project_dispatch_keeps_gxw_inspection_fields():
+    from application.offline_project import inspect_project_container
+    from gxw.offline_project import inspect_offline_project
+    raw = q_native_origin_projects()['Q00J']
+    legacy = inspect_offline_project(raw)
+    assert inspect_project_container(raw, filename='project.gxw') == {
+        **legacy, 'format': 'gxw', 'platform': 'gxworks2', 'status': 'inspected'}
+    assert inspect_project_container(raw, filename='project.gx3')['status'] == 'unrecognized_container'
+
+
 @lru_cache(maxsize=1)
 def q_native_origin_projects():
     import json
