@@ -401,6 +401,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_plc_agent.py` | focused coverage for plc agent |
 | `tests/test_plc_condition_normalizer.py` | focused coverage for plc condition normalizer |
 | `tests/test_plc_core_boundary.py` | Python-Core ownership of PLC semantics versus TS presentation/C# native adapters |
+| `tests/test_gx3_migration.py` | source-backed FX3 → FX5 and Q/L → iQ-R ST migration findings |
 | `tests/test_plc_debug_loop.py` | focused coverage for plc debug loop |
 | `tests/test_plc_ir.py` | IR/artifact integrity, headless generation and edits, historical workspace identity |
 | `tests/test_plc_multi_agent.py` | focused coverage for plc multi agent |
@@ -491,7 +492,6 @@ Owns GX Works3 installation discovery, native menus, isolated project operations
 | `tests/test_gx3_samples.py` | ten official samples when the private sample directory is available |
 | `tests/test_gx3_native.py` | isolated ST and Inline ST edits, compilation and cold reopen with `GXWORKS3_LIVE_TEST=1` |
 | `tests/test_gx3_st_semantics.py` | GX3 ST and Inline ST syntax, static severity, CPU device rules and unverified compiler behavior |
-| `tests/test_gx3_migration.py` | source-backed FX3 → FX5 and Q/L → iQ-R ST migration findings |
 
 ### Simulation and verification
 
