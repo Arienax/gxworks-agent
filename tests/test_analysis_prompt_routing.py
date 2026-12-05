@@ -259,10 +259,10 @@ def test_full_contract_guide_and_raw_user_request_are_preserved_without_mutation
 
 
 def test_fx5u_profile_does_not_inherit_fx3u_special_devices():
-    registry = {"FX5U": {"addressing": "decimal", "special_m": {"clock": "SM8012"},
-                        "soft_limits": {"X": "decimal X range"}}}
+    registry = {"FX5U": {"addressing": "octal", "special_m": {"clock": "SM8012"},
+                        "soft_limits": {"X": "octal X range"}}}
     result = minimal_analysis_profile("FX5U", registry, route("使用 SFTL M10 M100 K128 K1 和 SM8012"))
-    assert result["addressing"] == "decimal"
+    assert result["addressing"] == "octal"
     assert "SM8012" in result["special_devices"]
     assert "M8012" not in result["special_devices"]
 
@@ -276,10 +276,10 @@ def test_missing_model_profile_does_not_borrow_fx3u_data():
 
 @pytest.mark.parametrize("model,expected", [
     ("FX3U", {"D": 10, "M": 10, "X": 8, "Y": 8}),
-    ("FX5U", {"D": 10, "M": 10, "X": 10, "Y": 10}),
+    ("FX5U", {"D": 10, "M": 10, "X": 8, "Y": 8}),
 ])
 def test_first_profile_scopes_radix_to_the_actual_device_family(model, expected):
-    registry = {model: {"addressing": "octal" if model == "FX3U" else "decimal"}}
+    registry = {model: {"addressing": "octal"}}
     profile = minimal_analysis_profile(model, registry, route("D0 分类，M100~M227 共128 bit"))
     assert profile["device_address_radix"] == expected
     assert "X/Y only" in profile["addressing_scope"]

@@ -4,6 +4,8 @@
 """Core-owned project modes and client presentation metadata."""
 from __future__ import annotations
 
+from plc.target_identity import PLATFORM_GXWORKS2, PLATFORM_GXWORKS3, target_dialect_profile, target_platform
+
 DEFAULT_PLC_MODEL = "FX3U"
 DEFAULT_TARGET_MODE = "ladder"
 STARTER_REQUIREMENT = (
@@ -63,6 +65,8 @@ def normalize_project_selection(plc_model, target_mode="ladder", native_project_
     from gxworks2.project_profiles import native_project_profile
     profile = native_project_profile(plc_model)
     if profile is None:
+        if target_platform(plc_model) == PLATFORM_GXWORKS3:
+            raise ValueError("This CPU requires GX Works3; project creation currently requires GX Works2")
         raise ValueError("CPU is not a GX Works2 native New-dialog target")
     target = next(row for row in project_creation_options()["native_targets"] if row["menu_cpu"] == profile.cpu)
     project_type = native_project_type or ("parameter" if not profile.program_supported else
@@ -87,11 +91,15 @@ def normalize_project_selection(plc_model, target_mode="ladder", native_project_
 
 def project_capabilities(version=None):
     from plc.target_support import DEFAULT_TARGET_SUPPORT
-    mode = str((version or {}).get("target_mode") or "ladder").lower()
+    version = version or {}
+    model = version.get("plc_model") or DEFAULT_PLC_MODEL
+    mode = str(version.get("target_mode") or "ladder").lower()
     ladder = mode == "ladder"
     fbd = mode == "fbd"
     sfc = mode == "sfc"
-    target = DEFAULT_TARGET_SUPPORT.target((version or {}).get("plc_model") or DEFAULT_PLC_MODEL)
+    target = DEFAULT_TARGET_SUPPORT.target(model)
+    dialect = target_dialect_profile(model)
+    platform = dialect.get("engineering_platform")
     result = {"project_type": target.get("family", "unknown").lower(), "body_form": mode,
             "representations": ["ladder_svg", "st", "ir"] if ladder else ["fbd", "svg", "gxw"] if fbd else ["sfc", "gxw"] if sfc else ["st"],
             "operations": {"view": True, "generate": mode in ("ladder", "st", "fbd", "sfc"),
@@ -101,10 +109,21 @@ def project_capabilities(version=None):
             "sfc": "imported_child_source" if sfc else "requirement_input",
             "structured_semantics": "verified_native_templates" if fbd else "source_records_only" if sfc else "experimental_read_only"}
 
+    result.update(engineering_platform=None, project_model=None, st_dialect=None)
+    result.update(dialect)
+    result["capabilities_scope"] = {
+        PLATFORM_GXWORKS2: "gxworks2", PLATFORM_GXWORKS3: "identity_only",
+    }.get(platform, "unknown")
     result["creation"] = project_creation_options()
-    if ((version or {}).get('validation') or {}).get('source_format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
+    if (version.get('validation') or {}).get('source_format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
         result['representations'] = ['ordered_instructions', 'ladder_svg', 'ir', 'gxw']
     result["target_support"] = target
+    if platform == PLATFORM_GXWORKS3:
+        result["representations"] = []
+        result["operations"] = {name: name == "view" for name in result["operations"]}
+        result["sfc"] = "unavailable"
+        result["structured_semantics"] = "unavailable"
+        return result
     if target.get("program_supported") is False:
         for operation in ("generate", "diagnose", "patch", "gx_import", "simulation", "fbd_edit", "fbd_convert", "sfc_edit"):
             result["operations"][operation] = False

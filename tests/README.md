@@ -401,6 +401,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_plc_agent.py` | focused coverage for plc agent |
 | `tests/test_plc_condition_normalizer.py` | focused coverage for plc condition normalizer |
 | `tests/test_plc_core_boundary.py` | Python-Core ownership of PLC semantics versus TS presentation/C# native adapters |
+| `tests/test_gx3_migration.py` | source-backed FX3 → FX5 and Q/L → iQ-R ST migration findings |
 | `tests/test_plc_debug_loop.py` | focused coverage for plc debug loop |
 | `tests/test_plc_ir.py` | IR/artifact integrity, headless generation and edits, historical workspace identity |
 | `tests/test_plc_multi_agent.py` | focused coverage for plc multi agent |

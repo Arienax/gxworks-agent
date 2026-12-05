@@ -107,7 +107,7 @@ the only generation source.
 """,
     "mitsubishi_fx5u": """
 ## Mitsubishi FX5U / iQ-F rules
-- Use decimal X/Y addressing and the FX5U instruction/device profile supplied
+- Use octal X/Y addressing and the FX5U instruction/device profile supplied
   by the project. Do not silently apply FX3U-only register-pair rules.
 - SM/SD are the native special relay/register prefixes. Compatible SM8000
   aliases may be used only when the selected model profile documents them.

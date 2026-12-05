@@ -3,26 +3,35 @@
 
 """ST inspection and compatibility adapters over the shared syntax frontend."""
 from __future__ import annotations
+from bisect import bisect_right
 import re
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 from plc.validation import DEVICE_ADDRESS_RE, SUPPORTED_PLC_MODELS, parse_device_address
 from plc.st_frontend import Parser as _Parser, STParseError, STUncovered, BACKEND
-from plc.st_semantics import Inspector as _Inspector, Symbols, _literal
+from plc.st_semantics import GX3Inspector, Inspector as _Inspector, Symbols, _literal
+from plc.target_identity import PLATFORM_GXWORKS3, target_platform
 
 def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_spec=None,
-                       project_context=None, callable_sources=None):
-    """Return syntax/static coverage without modifying source or invoking a model."""
+                       project_context=None, callable_sources=None, language='st'):
+    """Inspect an ST body or Inline ST row without modifying source.
+
+    GX3 LST allocation can be supplied as project_context['device_points']['LST'].
+    """
     from plc.target_support import normalize_target_cpu
     model = normalize_target_cpu(plc_model)
-    inspector = _Inspector(model,hardware_context)
+    if language not in {'st', 'inline_st'}:
+        raise ValueError(f'Unknown ST inspection language {language!r}')
+    gx3 = target_platform(model) == PLATFORM_GXWORKS3
+    dialect = 'gx3_strict' if gx3 else 'gx2_legacy'
+    inspector = (GX3Inspector if gx3 else _Inspector)(model, hardware_context)
     statement_count, ast_statement_count, syntax, kinds = 0, 0, 'unverified', set()
     try:
         if not isinstance(source, str) or len(source) > 512000:
             raise STUncovered('ST source is absent or exceeds the inspection size limit')
-        parser = _Parser(source)
+        parser = _Parser(source, gx3=gx3)
         body = parser.body()
         inspector.symbols = Symbols(parser.unit, parsed=parser.parsed, project_context=project_context,
-                                    callable_sources=callable_sources)
+                                    callable_sources=callable_sources, gx3=gx3)
         for code, message, severity in inspector.symbols.errors:
             inspector.finding(code, message, severity=severity)
         statement_count = parser.statements
@@ -41,7 +50,10 @@ def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_sp
                 elif statement[0] in {'for', 'while', 'repeat'}:
                     coverage(statement[-1])
         coverage(body)
-        if not body:
+        if not body and gx3 and (parser.unit.declarations or parser.parsed.declarations or parser.parsed.types):
+            inspector.finding('GX3_DECLARATION_COVERAGE', 'Declaration-only source requires native declaration verification',
+                              severity='unverified')
+        elif not body and not (gx3 and model in {'FX5U', 'R04CPU'} and language == 'st' and parser.parsed.body_only):
             raise STParseError('ST body has no executable statements')
         syntax = 'passed'
         inspector.declarations()
@@ -56,19 +68,22 @@ def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_sp
     counts = {key: sum(item['severity'] == key for item in inspector.findings)
               for key in ('error', 'warning', 'unverified')}
     status = 'failed' if counts['error'] else 'unverified' if counts['unverified'] else 'passed'
+    source_text = source if isinstance(source, str) else ''
+    line_starts = [0, *(m.end() for m in re.finditer('\n', source_text))] if inspector.findings else [0]
     for finding in inspector.findings:
-        offset = finding['offset']
-        before = source[:offset] if isinstance(source, str) else ''
         if 'source_name' not in finding:
-            finding.update(line=before.count('\n') + 1, column=len(before.rsplit('\n', 1)[-1]) + 1)
+            offset = slice(None, finding['offset']).indices(len(source_text))[1]
+            line = bisect_right(line_starts, offset)
+            finding.update(line=line, column=offset - line_starts[line - 1] + 1)
     result = {'available': True, 'valid': status == 'passed', 'status': status,
-        'plc_model': model, 'profile': 'st_body_static', 'syntax': syntax,
+        'plc_model': model, 'profile': 'st_body_static', 'syntax': syntax, 'dialect': dialect,
         'semantic': status if syntax == 'passed' else 'unverified',
         'native_compile': 'unverified', 'behavior': 'unverified', 'frontend': BACKEND,
         'coverage': {'statements': sorted(kinds), 'ast_statement_count': ast_statement_count,
-                     'project_context_bound': project_context is not None},
+                     'project_context_bound': project_context is not None,
+                     **({'inline_st_runtime': 'unverified'} if language == 'inline_st' else {})},
         'evidence': {'source': 'current_input', 'cpu': model,
-                     'language': 'st', 'software_version': (project_context or {}).get('software_version'),
+                     'language': language, 'software_version': (project_context or {}).get('software_version'),
                      'fact_bundle_version': getattr(DEFAULT_INSTRUCTION_REGISTRY, 'fact_bundle_version', None),
                      'selected_source': (project_context or {}).get('selected_source'),
                      'native_execution': 'not_run'},
@@ -77,7 +92,7 @@ def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_sp
         'constraint_checks': inspector.constraint_checks,
         'devices': sorted(inspector.devices),
         'native': 'unverified', 'requirements': 'unverified', 'runtime': 'unverified'}
-    if confirmed_spec and confirmed_spec.get('behavior_constraints'):
+    if not gx3 and language == 'st' and confirmed_spec and confirmed_spec.get('behavior_constraints'):
         from simulator.bounded import check_confirmed_behavior
         behavior = check_confirmed_behavior({'st_code':source, **({'project_context':project_context} if project_context else {})},
                                            {**confirmed_spec,'plc_model':model})

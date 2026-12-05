@@ -23,8 +23,12 @@ from plc.device_profiles import (
 )
 
 
+_ADDITIONAL_DEVICE_PREFIXES = ("LST", "LT", "LCC", "LCS", "LCN", "LC", "LZ",
+                               "STC", "STS", "STN", "DX", "DY", "FX", "FY", "FD", "RD")
 DEVICE_ADDRESS_RE = re.compile(
-    r"^(ZR|ER|SM|SD|SB|SW|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)([0-9A-F]+)(?:\.([0-9A-F]+))?$", re.IGNORECASE
+    r"^(" + "|".join(_ADDITIONAL_DEVICE_PREFIXES) + r"|"
+    r"ZR|ER|SM|SD|SB|SW|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)"
+    r"([0-9A-F]+)(?:\.([0-9A-F]+))?$", re.IGNORECASE
 )
 from plc.device_identity import (
     INDEXABLE_DEC_PREFIXES,
@@ -225,11 +229,6 @@ def parse_device_address(value, plc_model="FX3U"):
     regions = profile.get("device_regions", {}).get(prefix)
     if regions and not any(lo <= index <= hi for lo, hi in regions):
         return None
-    if model == "FX5U" and prefix in {"SM", "SD"}:
-        # Native iQ-F specials occupy 0-2047; the FX-compatible aliases occupy
-        # the 8000 series.  Values such as SM5000 are not valid devices.
-        if not (0 <= index <= 2047 or 8000 <= index <= 8999):
-            return None
     if any(
         start <= index <= end
         for start, end in RESERVED_SPECIAL_DEVICE_RANGES.get(model, {}).get(
@@ -305,15 +304,20 @@ def device_address_status(value, plc_model="FX3U"):
     """
     if not isinstance(value, str):
         return "invalid"
-    if not DEVICE_ADDRESS_RE.fullmatch(value.strip()) and value.strip().upper() not in {'V', 'Z'}:
+    text = value.strip().upper()
+    match = DEVICE_ADDRESS_RE.fullmatch(text)
+    if not match and text not in {'V', 'Z'}:
         return 'invalid'
+    if match and match.group(1) in _ADDITIONAL_DEVICE_PREFIXES:
+        from plc.target_identity import PLATFORM_GXWORKS2, target_platform
+        if target_platform(plc_model) == PLATFORM_GXWORKS2:
+            return 'invalid'
     try:
         model = normalize_plc_model(plc_model)
     except ValidationProfileUnavailableError:
         return "unverified"
     if parse_device_address(value, model) is not None:
         return "valid"
-    match = DEVICE_ADDRESS_RE.fullmatch(value.strip())
     if not match:
         return 'invalid'
     prefix = match.group(1).upper()
