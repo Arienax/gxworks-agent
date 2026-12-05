@@ -16,7 +16,7 @@ PRIVATE_DIRECTORIES = frozenset({
 })
 PRIVATE_PREFIXES = (
     'docs/reports/', 'docs/process/', 'docs/internal/', 'docs/research/',
-    'resources/knowledge/', 'resources/gxw/', 'tests/fixtures/',
+    'knowledge/', 'resources/knowledge/', 'resources/gxw/', 'tests/fixtures/',
     'publication/public/',
     'src/pro/', 'web/src/pro/',
     'web/dist/', 'tests/tmp/', 'checks/tmp/',
