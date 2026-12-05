@@ -116,6 +116,10 @@ class ProgramInspectionService:
         self._gateway = gateway
         self._clock, self.ttl = clock, ttl
         self._sessions, self._sources, self._targets = {}, {}, {}
+        from application.gx3_inspection import GX3Inspection
+        from application.gx3_authoring import GX3Authoring
+        self.gx3 = GX3Inspection(clock, ttl)
+        self.gx3_authoring = GX3Authoring(self.gx3)
 
     @property
     def native(self):
@@ -320,11 +324,18 @@ class ProgramInspectionService:
         return _csv_source_context(build_tool_context, source, parsed, self)
 
     def inspect_gxw_project(self, *, data_base64=None, path=None, program=None):
+        from application.gx3_inspection import gxw_route_gx3
         from application.gxw_files import read_file_input
         from gxw.models import GXWFormatError
         from gxw.protection import GXWProtectionError
         from gxw.offline_project import read_offline_project, inspect_offline_project, read_ordered_program
+        if data_base64 is None and path is not None:
+            source = Path(path).expanduser()
+            if source.suffix.casefold() == ".gx3" and source.is_file():
+                with source.open("rb") as stream:
+                    gxw_route_gx3(stream.read(8), path)
         raw = read_file_input(data_base64=data_base64, path=path)
+        gxw_route_gx3(raw, path)
         project = read_offline_project(raw, allow_unverified=True)
         public = inspect_offline_project(raw, program)
         selected = public['selected_source']

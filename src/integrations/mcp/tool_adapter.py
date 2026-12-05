@@ -16,6 +16,9 @@ from mcp.types import CallToolResult, TextContent, Tool
 from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.runtime import ToolRuntime, public_tool_result_data
+from agent_runtime.tool_policy import (
+    GX3_AUTHORING_TOOL_NAMES, GX3_FILE_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
+)
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema
 from gxw.protection import GXWProtectionError
 
@@ -37,7 +40,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                 input_schema=parameters,
                 output_schema=(None if function["name"] in {"search_plc_manual", "get_generation_context", "get_fbd_catalog", "get_design_context", RESTORE_TOOL}
                                else output_schema(function["name"])),
-                annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL,
+                annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES,
                     "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
                     "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "list_simulator_targets",
                     "inspect_gxworks2_csv_files", "get_generation_context", "get_fbd_catalog",
@@ -72,9 +75,16 @@ def _read_result_fits(public, response=None):
 def to_mcp_result(result: ToolResult, *, context=None, available_tools=None, read_units=None) -> CallToolResult:
     public = public_tool_result_data(result)
     if available_tools is not None:
+        def available_action(action):
+            return isinstance(action, dict) and (
+                action.get("tool") in available_tools
+                or (result.name == "read_gx3_simulator_devices" and action.get("tool") == "compile_gx3_project"
+                    and action.get("mode") == "local")
+            )
+
         def filter_actions(value):
             if isinstance(value, dict):
-                return {key: [action for action in item if isinstance(action, dict) and action.get("tool") in available_tools]
+                return {key: [action for action in item if available_action(action)]
                         if key == "next_actions" and isinstance(item, list) else filter_actions(item)
                         for key, item in value.items()}
             if isinstance(value, list):
@@ -102,12 +112,21 @@ def to_mcp_result(result: ToolResult, *, context=None, available_tools=None, rea
     audit = {"call_id": result.call_id, "tool": result.name}
     if context is not None:
         audit.update(project_id=context.project_id, version_id=context.version_id)
-    return CallToolResult(
+    response = CallToolResult(
         content=[TextContent(type="text", text=text)],
         structured_content=public if result.data else None,
         is_error=result.is_error,
         meta={"gxworks": audit},
     )
+    if result.name in GX3_AUTHORING_TOOL_NAMES and len(text.encode("utf-8")) >= 8000:
+        return _error(ToolCall(result.call_id, result.name, {}), "GX3_RESULT_TOO_LARGE",
+                      "GX3 回执超出 8 KB，请缩短文件路径或缩小单次检查范围。")
+    if result.name in GX3_INSPECTION_TOOL_NAMES and len(
+        response.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")
+    ) >= 16000:
+        return _error(ToolCall(result.call_id, result.name, {}), "GX3_RESULT_TOO_LARGE",
+                      "GX3 回执超出 16 KB。可缩小查询范围或选择其他来源。")
+    return response
 
 
 def _error(call: ToolCall, code: str, message: str) -> CallToolResult:
@@ -189,7 +208,7 @@ class MCPToolAdapter:
         for schema in self.runtime.list_tools():
             function = schema["function"]
             name = function["name"]
-            if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES:
+            if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in GX3_FILE_TOOL_NAMES:
                 continue
             tools.append(mcp_tool(schema, read_budget_tokens=budget))
         return [*tools, mcp_tool(restore_tool_schema(), read_budget_tokens=budget)]

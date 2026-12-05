@@ -6,6 +6,14 @@ from __future__ import annotations
 import re
 
 
+GX3_INSPECTION_TOOL_NAMES = (
+    "inspect_gx3_project", "read_gx3_source", "trace_gx3_device", "read_gx3_simulator_devices", "lint_gx3_project",
+)
+GX3_FILE_TOOL_NAMES = ("create_gx3_project", "edit_gx3_project", "compile_gx3_project")
+GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder")
+GX3_AUTHORING_TOOL_NAMES = (*GX3_VALIDATION_TOOL_NAMES, *GX3_FILE_TOOL_NAMES)
+
+
 SAFE_TOOL_NAMES = (
     "get_current_project",
     "get_project_spec",
@@ -52,6 +60,8 @@ SAFE_TOOL_NAMES = (
     "read_native_device_assignments",
     "compare_native_compiled_code",
     "locate_native_code_steps",
+    *GX3_INSPECTION_TOOL_NAMES,
+    *GX3_AUTHORING_TOOL_NAMES,
 )
 
 
@@ -71,6 +81,8 @@ READ_ONLY_TOOL_NAMES = frozenset({
     "list_simulator_targets", "get_simulator_status", "read_simulator_devices",
     "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
     "get_simulator_trace", "stop_simulator_trace",
+    *GX3_INSPECTION_TOOL_NAMES,
+    *GX3_VALIDATION_TOOL_NAMES,
 })
 
 
@@ -84,7 +96,8 @@ DISCOVERY_TOOL_NAMES = frozenset({"get_current_project", "list_gxworks2_sessions
                                 "read_gxworks2_snapshot", "list_simulator_targets",
                                 "get_simulator_status", "read_simulator_devices",
                                 "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
-                                "get_simulator_trace", "stop_simulator_trace"})
+                                "get_simulator_trace", "stop_simulator_trace", *GX3_INSPECTION_TOOL_NAMES,
+                                *GX3_AUTHORING_TOOL_NAMES})
 
 
 NATIVE_INSPECTION_TOOL_NAMES = frozenset({"read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps"})

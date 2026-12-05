@@ -63,6 +63,7 @@ def main(argv=None) -> int:
         help="Estimated tokens the host can receive in one assembled engineering read (1000–128000).")
     parser.add_argument("--check", action="store_true", help="Check the selected runtime and print a small JSON result instead of starting MCP stdio.")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--mode", choices=("local", "service", "standalone"), help="Select the runtime mode explicitly.")
     modes.add_argument("--local", action="store_true", help="Independent engineering runtime (default); local edits save without workbench review.")
     modes.add_argument("--service", action="store_true", help="Connect to the running Web service using its local binding and approval policy.")
     modes.add_argument("--standalone", action="store_true", help="Read an existing saved SessionStore snapshot without saving or executing GX.")
@@ -88,6 +89,9 @@ def main(argv=None) -> int:
         help="Optional environment variable containing the Agent token. Normal Windows use reads Credential Manager instead.",
     )
     args = parser.parse_args(raw_args)
+    args.local |= args.mode == "local"
+    args.service |= args.mode == "service"
+    args.standalone |= args.mode == "standalone"
     if args.read_budget_tokens is not None and not 1000 <= args.read_budget_tokens <= 128000:
         parser.error("--read-budget-tokens must be between 1000 and 128000")
     explicit_workspace = _has_option(raw_args, "--workspace")

@@ -86,5 +86,5 @@ def dependency_violations(paths, source_root, forbidden):
 
 def core_paths(source_root):
     return [source_root / "rendering/ladder_svg.py",
-            *(path for package in ("plc", "gxw", "gxworks2", "simulator")
+            *(path for package in ("plc", "gxw", "gx3", "gxworks2", "simulator")
               for path in sorted((source_root / package).rglob("*.py")))]

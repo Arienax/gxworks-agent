@@ -473,6 +473,26 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 | `tests/test_gxworks2_sync.py` | GX Works2 synchronization state, scope and preservation |
 | `tests/test_io_protocol_and_gx_fastpath.py` | focused coverage for io protocol and gx fastpath |
 
+### GX Works3 native adapter
+
+Owns GX Works3 installation discovery, native menus, isolated project operations and Simulator3 reads. The local acceptance test requires `GXWORKS3_LIVE_TEST=1` and external project inputs.
+
+| Test file | File-level focus |
+| --- | --- |
+| `tests/test_gxworks3_adapter.py` | file protocol, cache, project isolation, receipts and exact CPU operation evidence |
+| `tests/test_gxworks3_native.py` | local GX Works3 catalog, creation, compile and cold reopen, and Simulator3 read |
+
+### GX Works3 offline projects
+
+| Test file | File-level focus |
+| --- | --- |
+| `tests/test_gx3_offline.py` | generated ZIP, 7z and SQLite projects, language parsing, analysis and writes |
+| `tests/test_gx3_ld_builder.py` | structured ladder validation, LDDB grid layout, operand decoding and immutable rung edits |
+| `tests/test_gx3_samples.py` | ten official samples when the private sample directory is available |
+| `tests/test_gx3_native.py` | isolated ST and Inline ST edits, compilation and cold reopen with `GXWORKS3_LIVE_TEST=1` |
+| `tests/test_gx3_st_semantics.py` | GX3 ST and Inline ST syntax, static severity, CPU device rules and unverified compiler behavior |
+| `tests/test_gx3_migration.py` | source-backed FX3 → FX5 and Q/L → iQ-R ST migration findings |
+
 ### Simulation and verification
 
 Owns simulator/workbench execution, verification, reporting and GX Works2 simulation integration. It must consume confirmed PLC semantics rather than redefine them.
@@ -515,6 +535,8 @@ Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and M
 | Test file | File-level focus |
 | --- | --- |
 | `tests/test_mcp.py` | public MCP tool contracts and end-to-end MCP data paths |
+| `tests/test_gx3_mcp.py` | read-only GX3 MCP contracts, routing, coverage and paging with synthetic archives |
+| `tests/test_gx3_mcp_authoring.py` | GX3 MCP authoring, static diagnostics, immutable file output and native receipts with synthetic archives |
 | `tests/test_design_claim_receipts.py` | design claim receipt persistence and dropped-claim reporting |
 | `tests/test_mcp_client_activity.py` | focused coverage for mcp client activity |
 | `tests/test_mcp_local_onboarding.py` | focused coverage for mcp local onboarding |

@@ -63,8 +63,19 @@ def test_invalid_ladder_does_not_produce_candidate_evidence(client_service):
 
 def test_validated_candidate_links_real_pending_proposal_and_retry(client_service):
     service, client, project, _ = client_service
-    _call(client, project, "get_generation_context", "context-before-candidate")
-    arguments = {"ladder": _ladder()}
+    result = _call(client, project, "get_generation_context", "context-before-candidate")
+    context_id = None
+    while True:
+        assert not result["is_error"], result["data"]
+        page = result["data"]["data"]
+        context_id = page["document"].get("generation_context_id", context_id)
+        delivery = page["delivery"]
+        if delivery["complete"]:
+            break
+        result = _call(client, project, "get_generation_context", f"context-page-{delivery['page'] + 1}",
+                       delivery["next"]["arguments"])
+    assert context_id
+    arguments = {"ladder": _ladder(), "generation_context_id": context_id}
     result = _call(client, project, "create_program_candidate", "valid-candidate", arguments)
     assert not result["is_error"] and result["proposal_id"]
     proposal = service.proposals.get(result["proposal_id"])

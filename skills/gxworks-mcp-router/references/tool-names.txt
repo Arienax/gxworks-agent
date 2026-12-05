@@ -26,6 +26,16 @@ gxworks_read_context_unit
 import_current_program_to_gxworks2
 import_gxw_project
 inspect_gxw_project
+inspect_gx3_project
+read_gx3_source
+trace_gx3_device
+read_gx3_simulator_devices
+lint_gx3_project
+validate_gx3_st
+validate_gx3_ladder
+create_gx3_project
+edit_gx3_project
+compile_gx3_project
 inspect_gxworks2_csv_files
 list_gxworks2_sessions
 list_projects

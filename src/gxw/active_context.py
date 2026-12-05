@@ -284,7 +284,8 @@ def read_active_labels_csv(raw, *, owner, scope, identity, document_handle, docu
         compilation='not_run', execution='not_run', save_performed=False)
     if scope == 'fb':
         rows = [SimpleNamespace(name=row['name'], class_code=row['class_code'], data_type=row['data_type'],
-                                record_id=row['csv_row'], offset=None) for row in declarations]
+                                record_id=row['csv_row'], offset=None, initial_value=row['initial_value'])
+                for row in declarations]
         definition = dict(name=owner, source_kind='project_labels',
                           declarations=SimpleNamespace(rows=rows), return_type_raw=None)
         masks = {row['data_type']: row['type'].get('type_mask') for row in declarations}
