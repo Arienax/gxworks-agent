@@ -185,16 +185,21 @@ def test_new_binding_cannot_consume_an_existing_different_owner_address(unowned)
     assert "conflicting_io_owners" in {e["code"] for e in validate_spec_draft(saved)["errors"]}
 
 
-@pytest.mark.parametrize("model,valid", [("FX3U", False), ("FX5U", True)])
-def test_split_resolution_keeps_the_selected_cpu_address_policy(model, valid):
+@pytest.mark.parametrize("model,address,canonical", [
+    ("FX3U", "x0008", None),
+    ("FX5U", "x0008", None),
+    ("FX5U", "x0010", "X10"),
+    ("Q03UDV", "x0008", "X8"),
+])
+def test_split_resolution_keeps_the_selected_cpu_address_policy(model, address, canonical):
     draft = split_entry_draft()
     draft["plc_model"] = model
-    draft["parameters"][1]["value"] = "x0008"
+    draft["parameters"][1]["value"] = address
     errors = validate_spec_draft(draft)["errors"]
-    if valid:
+    if canonical is not None:
         assert not errors
         stop = next(b for b in canonicalize_confirmed_spec(draft)["io_bindings"] if b.get("role") == "stop")
-        assert stop["address"] == "X8" and stop["active_level"] == 1
+        assert stop["address"] == canonical and stop["active_level"] == 1
     else:
         assert "invalid_io_address" in {e["code"] for e in errors}
 
