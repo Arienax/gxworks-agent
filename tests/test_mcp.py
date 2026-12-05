@@ -36,6 +36,7 @@ from plc.core import PLCCore
 from plc.ir import build_plc_ir, canonical_sha256
 from application.session import ProjectSession as SessionStore
 from agent_runtime.runtime import InProcessToolRuntime, build_default_tool_runtime
+from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1503,9 +1504,10 @@ def test_discovery_and_schemas_come_from_the_runtime(saved_project):
     runtime = build_default_tool_runtime()
     adapter = MCPToolAdapter(runtime, _provider(saved_project))
     tools = adapter.list_tools()
-    assert tuple(tool.name for tool in tools) == (*SAFE_TOOL_NAMES, "gxworks_read_context_unit")
+    exposed = tuple(name for name in SAFE_TOOL_NAMES if name not in GX3_FILE_TOOL_NAMES)
+    assert tuple(tool.name for tool in tools) == (*exposed, "gxworks_read_context_unit")
     assert not {tool.name for tool in tools} & FORBIDDEN_TOOL_NAMES
-    for tool, source in zip(tools, runtime.list_tools()):
+    for tool, source in zip(tools, (row for row in runtime.list_tools() if row["function"]["name"] in exposed)):
         assert tool.description == source["function"]["description"]
         assert tool.input_schema == source["function"]["parameters"]
         Draft202012Validator.check_schema(tool.input_schema)
@@ -1528,7 +1530,7 @@ def test_mcp_client_discovers_and_calls_the_shared_runtime(saved_project):
     async def exercise():
         async with Client(create_server(_provider(saved_project), runtime)) as client:
             discovered = await client.list_tools()
-            assert {tool.name for tool in discovered.tools} == set(SAFE_TOOL_NAMES) | {"gxworks_read_context_unit"}
+            assert {tool.name for tool in discovered.tools} == set(SAFE_TOOL_NAMES) - set(GX3_FILE_TOOL_NAMES) | {"gxworks_read_context_unit"}
             for name, arguments in [
                 ("get_current_project", {}),
                 ("get_current_program_info", {}),
@@ -1588,7 +1590,7 @@ def test_forbidden_and_unknown_calls_never_invoke_runtime(saved_project, name):
             pytest.fail("A tool outside SAFE_TOOL_NAMES was invoked")
 
     adapter = MCPToolAdapter(UntrustedRuntime(), _provider(saved_project))
-    assert adapter.list_tools() == []
+    assert [tool.name for tool in adapter.list_tools()] == ["gxworks_read_context_unit"]
     assert adapter.call_tool(name, {}, "blocked").structured_content["error"]["code"] == "UNKNOWN_TOOL"
 
     async def exercise():
@@ -2434,7 +2436,7 @@ raise SystemExit(main())
                         assert "do not start an automatic repeated-submission loop" in initialized.instructions
                         assert "locate_native_code_steps" in initialized.instructions
                         assert initialized.capabilities.tools is not None
-                        assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) | {"gxworks_read_context_unit"}
+                        assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) - set(GX3_FILE_TOOL_NAMES) | {"gxworks_read_context_unit"}
                         calls = [] if without_version else [
                             ("read_network", {"network_id": "N0001"}),
                             ("compile_project", {}),
@@ -2448,6 +2450,13 @@ raise SystemExit(main())
                             result = await client.call_tool(name, arguments)
                             assert not result.is_error
                             assert _mcp_body(result)["ok"]
+                            if name == "get_generation_context":
+                                next_read = _mcp_body(result)["data"]["delivery"]["next"]
+                                while next_read is not None:
+                                    result = await client.call_tool(name, next_read["arguments"])
+                                    assert not result.is_error
+                                    assert _mcp_body(result)["ok"]
+                                    next_read = _mcp_body(result)["data"]["delivery"]["next"]
                             if name == "create_program_candidate":
                                 assert _mcp_body(result)["status"] == "confirmation_required"
                                 assert "_candidate_ir" not in result.model_dump_json()
@@ -2489,7 +2498,7 @@ def test_scriptable_stdio_smoke():
     assert result.returncode == 0, result.stderr
     summary = json.loads(result.stdout)
     assert summary["ok"] is True
-    assert summary["tool_count"] == len(SAFE_TOOL_NAMES) + 1
+    assert summary["tool_count"] == len(set(SAFE_TOOL_NAMES) - set(GX3_FILE_TOOL_NAMES)) + 1
     assert summary["called_tool"] == "read_network"
     assert summary["generation"] == {
         "called_tools": ["get_generation_context", "create_program_candidate"],

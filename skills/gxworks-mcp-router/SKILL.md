@@ -28,11 +28,18 @@ metadata:
 | 查看/修改已有 Agent 工程 | `list_projects` → `select_project`，需要指定版本时传 `version_id`；读取该版本实际源码，再使用返回的编辑合同。选择版本不等于激活版本。 |
 | 修改或确认需求规格 | `get_project_spec` → `update_project_spec`；用户明确确认展示的草稿后才用 `confirm_project_spec`。普通 Direct 生成不额外插入规格确认流程。 |
 | 只读分析外部文件/已打开工程 | `.gxw` 用 `inspect_gxw_project`；CSV 用 `inspect_gxworks2_csv_files`；窗口用 `list_gxworks2_sessions` → `read_gxworks2_snapshot`。不为只读分析创建无关工程。 |
+| 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，再用 `gx3_ref` 调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读；受保护时报告证据边界。 |
+| 在 Simulator3 观察 GX3 软元件 | FX5U/R04CPU 先编译，再调用 `read_gx3_simulator_devices`。D 返回无符号 16 位字，M/Y/SM 返回 0 或 1。 |
+| 编写与交付 GX Works3 工程 | 用 `validate_gx3_ladder` 预检 FX5U/R04CPU 梯形图 JSON，ST 则用 `validate_gx3_st`。在 `--mode local` 下新建或编辑对应语言 → `compile_gx3_project` → `inspect_gx3_project` 或 `trace_gx3_device`。沿用新 `gx3_ref` 与 `next_actions`，输出传尚不存在的 `.gx3` 绝对路径。 |
 | 导入外部 GXW 后编辑 | `import_gxw_project` 创建源码版本；多程序文件明确选择 `program`，按文件实际 CPU/语言处理。 |
 | 查询指令、软元件或诊断码 | `search_plc_manual`，带实际 CPU、目标 `language` 和所需 `aspects`，可一次补查多个实际用到的指令。 |
 | 原生编译/保存/冷重开 | 已保存 GXW 的检查用 `validate_project(native=true)`；需要执行编译、保存、重开等步骤时用 `execute_native_engineering` 的后台计划。 |
 | 持续可见编辑 | 用户要求时用 `execute_native_engineering` 的 live 会话；复用返回的会话和工程，按修订继续。 |
 | 模拟器设备/波形观察 | `list_simulator_targets` → 连接或选择实际目标 → 读取设备或启动 trace。连接和观察不包含下载、RUN 或写 PLC。 |
+
+FX5U/R04CPU 上的 `edit_gx3_project` 可同时导入结构体、全局标签和现有 ST Program 的 `VAR`，并添加 ST Program、FB 或 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
+
+GX3 编写后用 `lint_gx3_project` 检查双线圈、冲突写入和 `read_before_write_scan_delay`（扫描顺序滞后）。`compile_gx3_project` 默认开启 `check_program=true`。
 
 工具名可能带宿主前缀。参数以运行时 schema 为准，不照搬不同版本示例。创建工程使用工具支持的 CPU 名称（例如 `FX3U`），完整订货型号的点数/输出类型另外保留；不猜型号支持的语言或工程类型。
 

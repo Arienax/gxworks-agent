@@ -1,0 +1,429 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+"""GX3 offline cases generated independently in temporary SQLite and archives."""
+import io
+import json
+import sqlite3
+from zipfile import ZipFile
+
+import py7zr
+import pytest
+
+from application.offline_project import inspect_project_container
+from gx3.analysis import build_gx3_xref, diff_gx3_projects, lint_gx3_project, trace_gx3_device
+from gx3.container import read_container, read_database
+from gx3.lddb import parse_ladder, verify_lddb_roundtrip
+from gx3.models import GX3FormatError, GX3ProtectionError
+from gx3.offline_project import read_gx3_project, read_gx3_source
+from gx3.writer import edit_device_comments, edit_inline_st_source, edit_ld_operand, edit_st_source, reconcile_comment_import
+
+
+RUNG = "00000000-0000-0000-0000-000000000005"
+INLINE = "00000000-0000-0000-0000-000000000006"
+ST = "00000000-0000-0000-0000-000000000007"
+LD_MEMBER = "body_LDDB.db"
+ST_MEMBER = "logic_STDB.db"
+COMMENT_MEMBER = "tag_DC.db"
+COMMENT_SCHEMA = """
+    CREATE TABLE DEVICE_DATA (SEQ INTEGER PRIMARY KEY, DevCode INTEGER, ExtCode INTEGER,
+        ExtNo INTEGER, IsLocal INTEGER, DevNoHigh INTEGER, DevNoLow INTEGER, BitNo INTEGER);
+    CREATE TABLE COMMENT_DATA (SEQ INTEGER PRIMARY KEY, DeviceSEQ INTEGER,
+        CmtNo INTEGER, CmtData TEXT, DelFlag INTEGER);
+    CREATE TABLE DEVICE_COMPINFO (DevCode INTEGER, ExtCode INTEGER, IsLocal INTEGER,
+        ExtNo INTEGER, TypeOrder INTEGER, StartDeviceNoHigh INTEGER, StartDeviceNoLow INTEGER,
+        EndDeviceNoHigh INTEGER, EndDeviceNoLow INTEGER);
+    CREATE INDEX COMMENT_DATA_DEVICE_IDX ON COMMENT_DATA (DeviceSEQ, CmtNo);
+    CREATE INDEX DEVICE_DATA_ALL_IDX ON DEVICE_DATA (DevCode, ExtCode, ExtNo, IsLocal, DevNoHigh, DevNoLow, BitNo);
+    CREATE INDEX DEVICE_DATA_DEVICENO_IDX ON DEVICE_DATA (DevNoHigh, DevNoLow, BitNo);
+    CREATE INDEX DEVICE_DATA_DEVICE_IDX ON DEVICE_DATA (DevCode, ExtCode, ExtNo, IsLocal);
+"""
+_CONTACT = "ce{op=ct{op=#:ct=a:as=[as{vt=Abl}]}:args=[%s]}"
+_COIL = "ce{op=cl{op=#:ct=a:as=[as{vt=Abl}]}:args=[%s]}"
+
+
+def db(tmp_path, name, schema, values=()):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / (name + ".sqlite")
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            connection.executescript(schema)
+            for statement, rows in values:
+                connection.executemany(statement, rows)
+    finally:
+        connection.close()
+    return path.read_bytes()
+
+
+def archive(entries):
+    raw = io.BytesIO()
+    with ZipFile(raw, "w") as container:
+        container.comment = b"synthetic"
+        for name, data in entries.items():
+            container.writestr(name, data)
+    return raw.getvalue()
+
+
+def config(cpu="FX5U", unit=528):
+    return f'<Project><Config Unit="{cpu}" UnitId="{unit}"/></Project>'
+
+
+def ladder(symbols, cells, width, height=1):
+    fields = ":".join(["V1", str(len(symbols)), *["1"] * len(symbols), *symbols])
+    elements = ":".join(f"e{{s={value}:pos={x},{y}}}" for value, x, y in cells)
+    return f"{fields}:cb{{fg=fg{{dim={width}x{height}:es=[{elements}]}}}}"
+
+
+def dev(number):
+    return f"d{{s=#:a={number}:vt=nn}}"
+
+
+def word_bit(number, bit):
+    return f"M{{b={dev(number)}:m=c{{s=#:v={bit}}}}}"
+
+
+def test_fbd_connections_preserve_worksheet_ports_and_unresolved_ids(tmp_path):
+    xml = '''<body><FBD>
+      <inVariable localId="1"><expression>D0</expression><connectionPointOut/></inVariable>
+      <block localId="2"><inputVariables><variable formalParameter="IN">
+        <connectionPointIn><connection refLocalId="1" formalParameter="Q"/>
+          <connection refLocalId="99"/></connectionPointIn>
+      </variable></inputVariables></block>
+      <outVariable localId="3"><connectionPointIn><connection refLocalId="2"/></connectionPointIn>
+        <expression>D1</expression></outVariable>
+    </FBD></body>'''
+    member = 'sample_FBDDB.db'
+    database = db(tmp_path, 'fbd-graph', 'CREATE TABLE worksheet(id TEXT, data BLOB)', [
+        ('INSERT INTO worksheet VALUES (?,?)', [('sheet', xml.encode('utf-16le'))])])
+    project = read_gx3_project(archive({'Config.xml': config('R04'), member: database}))
+    source, = project['sources']
+    sheet, = source['worksheets']
+    assert sheet['edges'] == [dict(source='1', target='2', source_port='Q', target_port='IN'),
+                              dict(source='2', target='3', source_port=None, target_port=None)]
+    assert sheet['unresolved_edges'] == [dict(source='99', target='2', source_port=None, target_port='IN')]
+    assert source['analysis_state'].status == 'partial'
+    refs = build_gx3_xref(project)['references']
+    assert [(r['device'], r['access']) for r in refs] == [('D0', 'reference'), ('D1', 'reference')]
+
+
+@pytest.mark.parametrize('edge, expected', [('p', 'rising'), ('f', 'falling')])
+def test_ld_parallel_paths_preserve_spans_polarity_and_edge(tmp_path, edge, expected):
+    text = ladder(["a","M","b","M","a","M","c","M"], [
+        (_CONTACT % dev(0), 0, 0), (_CONTACT % dev(1), 1, 0),
+        ((_CONTACT % dev(2)).replace("ct=a", "ct=" + edge), 1, 1), (_COIL % dev(20), 2, 0),
+    ], 3, 2)
+    text = text[:-2] + ":vs=[v{pos=1,1}:v{pos=2,1}]}}"
+    database = db(tmp_path, 'ladder', '''CREATE TABLE LadderBlocks(
+        id TEXT, pos REAL, blocktype INTEGER, data TEXT, rowsize INTEGER, translated INTEGER, ConvTarget INTEGER)''',
+        [('INSERT INTO LadderBlocks VALUES (?,1,0,?,2,1,0)', [(RUNG,text)])])
+    project = read_gx3_project(archive({'Config.xml': config(), LD_MEMBER: database}))
+    rung, = project['sources'][0]['blocks']
+    assert rung['verticals'] == [(1,1),(2,1)]
+    assert verify_lddb_roundtrip(text, rung, 'FX5U')
+    path, = trace_gx3_device(project, 'M20')['writers'][0]['enable_paths']
+    assert path['condition']['operator'] == 'parallel' and not path['unresolved_paths']
+    legs = path['condition']['paths']
+    assert [[c['device'] for c in leg['contacts']] for leg in legs] == [['M0','M1'], ['M0','M2']]
+    assert legs[0]['contacts'][-1]['polarity'] == 'normally_closed'
+    assert legs[1]['contacts'][-1]['edge'] == expected
+
+
+def test_signed_ld_comparison_has_two_reads_and_connects_to_its_output(tmp_path):
+    comparison = 'ce{op=ct{op=#:ct=a:as=[as{vt=A16s}:as{vt=A16s}]}:args=[d{s=#:a=0:vt=nn}:c{s=#:v=7:si=s}]}'
+    text = ladder(['=', 'D', 'K_1', 'c', 'M'], [(comparison, 0, 0), (_COIL % dev(0), 3, 0)], 4)
+    database = db(tmp_path, 'compare', '''CREATE TABLE LadderBlocks(
+        id TEXT, pos REAL, blocktype INTEGER, data TEXT, rowsize INTEGER, translated INTEGER, ConvTarget INTEGER)''',
+        [('INSERT INTO LadderBlocks VALUES (?,1,0,?,1,1,0)', [(RUNG, text)])])
+    project = read_gx3_project(archive({'Config.xml': config(), LD_MEMBER: database}))
+    rung, = project['sources'][0]['blocks']
+    assert verify_lddb_roundtrip(text, rung, 'FX5U')
+    assert [operand['access'] for operand in rung['cells'][0]['operands']] == ['read', 'read']
+    path, = trace_gx3_device(project, 'M0')['writers'][0]['enable_paths']
+    predicate, = path['condition']['contacts']
+    assert predicate['comparison'] == '=' and not path['unresolved_paths']
+    assert predicate['operands'][0]['device'] == 'D0' and predicate['operands'][1]['constant'] == 7
+
+
+def test_ld_constant_preserves_conflicting_text_and_numeric_fields():
+    expression = 'ce{op=ct{op=#:ct=a:as=[as{vt=A16s}:as{vt=A16s}]}:args=[d{s=#:a=0:vt=nn}:c{s=#:v=7:t=#:si=s}]}'
+    text = ladder(['=', 'D', 'K_1', '4', 'c', 'M'], [(expression, 0, 0), (_COIL % dev(0), 3, 0)], 4)
+    decoded = parse_ladder(text, 'FX5U')
+    operand = decoded['cells'][0]['operands'][1]
+    assert operand['literal_uncertain'] and operand['literal_text'] == '4' and operand['value'] == 7
+    assert decoded['analysis_state'].status == 'partial' and verify_lddb_roundtrip(text, decoded, 'FX5U')
+
+
+def synthetic(tmp_path, *, unit="R04", unit_id=4097, partial=False, prm=False, duplicate=False):
+    rung = ladder(["a", "X", "a", "D", "Dots", "c", "Y"], [
+        (_CONTACT % dev(31 if unit == "R04" else 16), 0, 0),
+        ("-", 1, 0), (_CONTACT % word_bit(0, 0), 2, 0), (_COIL % dev(3), 3, 0),
+    ], 4)
+    inline = ladder(["a", "W", "Dots", ".I+ST" + INLINE.replace("-", ""), ""], [
+        (_CONTACT % word_bit(0, 15), 0, 0), ("ist{st=#:t=#:dim=1x1}", 1, 0),
+    ], 2)
+    end = "00000000-0000-0000-0000-000000000008"
+    second = "00000000-0000-0000-0000-000000000009"
+    lddb = db(tmp_path, "ladder", """
+        CREATE TABLE LadderBlocks (id TEXT PRIMARY KEY, pos REAL, blocktype INTEGER,
+            data TEXT, rowsize INTEGER, translated INTEGER, ConvTarget INTEGER);
+        CREATE TABLE IstBlocks (id TEXT PRIMARY KEY, pos REAL, data TEXT);
+    """, [("INSERT INTO LadderBlocks VALUES (?, ?, ?, ?, ?, ?, ?)", [
+        ("_guid/" + RUNG, 1, 0, rung, 1, 1, 0),
+        ("_guid/" + INLINE, 2, 0, inline, 1, 1, 0),
+        ("_guid/" + end, 3, 5, "V1:0:end{type=end:dim=1x1}", 1, 1, 0),
+        *([("_guid/" + second, 2.5, 0, rung, 1, 1, 0)] if duplicate else []),
+    ]), ("INSERT INTO IstBlocks VALUES (?, ?, ?)", [
+        ("_guid/" + INLINE, 1, "IF M19 THEN\r\nD90 := D10 + 3;\r\nEND_IF;"),
+    ])])
+    stdb = db(tmp_path, "st", """
+        CREATE TABLE StBlocks (id TEXT PRIMARY KEY, pos REAL, data TEXT)
+    """, [("INSERT INTO StBlocks VALUES (?, ?, ?)", [
+        ("_guid/" + ST, 1, "/* generated */\r\nPROGRAM Sequence\r\n"
+                          "outputWord := D90 + INT#2;\r\nY3 := X0;\r\nEND_PROGRAM"),
+    ])])
+    comments = db(tmp_path, "comments", COMMENT_SCHEMA, [("INSERT INTO DEVICE_DATA VALUES (?, ?, 0, 0, 0, 0, ?, ?)", [
+        (1, 16, 31 if unit == "R04" else 8, 0), (2, 32, 0, 0), (3, 32, 0, 1), (4, 48, 0, 16),
+        *([(5, 991, 5, 0)] if partial else []),
+    ]), ("INSERT INTO COMMENT_DATA VALUES (?, ?, 7, ?, NULL)", [
+        (1, 1, "permissive"), (2, 2, "word"), (3, 3, "low bit"), (4, 4, "high bit"),
+        *([(5, 5, "unknown code")] if partial else []),
+    ])])
+    memory = db(tmp_path, "memory", """
+        CREATE TABLE MEMORY_DATA (MemorySEQ INTEGER, DevCode INTEGER, ExtCode INTEGER,
+            ExtNo INTEGER, DevNo INTEGER, MemSize INTEGER, MemData BLOB)
+    """, [("INSERT INTO MEMORY_DATA VALUES (?, ?, 0, 0, 0, ?, ?)", [
+        (1, 32, 11, b"\0" * 20 + int(1234).to_bytes(2, "little")),
+        (2, 1, 1, b"\0\x04"),
+    ])])
+    labels = db(tmp_path, "labels", """
+        CREATE TABLE ColumnDefineMst (ColumnID INTEGER, ColumnType INTEGER);
+        CREATE TABLE ColumnMappingMst (LabelTypeID INTEGER, ColumnID INTEGER);
+        CREATE TABLE LabelTbl (LabelID TEXT, LabelTypeID INTEGER);
+        CREATE TABLE ColumnDataTbl (LabelID TEXT, RowID INTEGER, ColumnID INTEGER,
+            ColumnStrValue TEXT, ColumnIntValue INTEGER);
+        CREATE TABLE ArrayInfoTbl (LabelID TEXT, RowID INTEGER, ArrayNo INTEGER, StartNo INTEGER, ArrayCount INTEGER);
+        CREATE TABLE RowRelationTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT);
+        CREATE TABLE DeviceAssignTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT, RelatedRowID INTEGER, MELSECDevice TEXT);
+        CREATE TABLE InstanceLayerTbl (LabelID TEXT, RowID INTEGER, ParentInstanceID INTEGER);
+        CREATE TABLE StructureLayerTbl (LabelID TEXT, RowID INTEGER, LeftPt INTEGER, RightPt INTEGER);
+        CREATE TABLE RowTbl (LabelID TEXT, RowID INTEGER, RowNo INTEGER);
+        INSERT INTO ColumnDefineMst VALUES (2, 1);
+        INSERT INTO ColumnMappingMst VALUES (5122, 2);
+        INSERT INTO LabelTbl VALUES ('g',5122), ('a',5123), ('b',5123), ('f',5126);
+        INSERT INTO RowTbl VALUES ('g',1,1), ('a',1,1), ('a',2,2), ('b',1,1), ('f',1,1);
+        INSERT INTO ColumnDataTbl VALUES ('g',1,1,'VAR_GLOBAL',1), ('g',1,2,'outputWord',0),
+          ('g',1,3,'',2), ('g',1,7,'D100',0), ('a',1,2,'nested',0), ('a',1,3,'Inner',99),
+          ('a',2,2,'cube',0), ('b',1,2,'leaf',0), ('f',1,1,'VAR_IN_OUT',11), ('f',1,2,'value',0);
+        INSERT INTO RowRelationTbl VALUES ('a',1,'b');
+        INSERT INTO ArrayInfoTbl VALUES ('a',2,1,0,2), ('a',2,2,-1,3), ('a',2,3,2,4);
+        INSERT INTO DeviceAssignTbl VALUES ('g',1,'g',1,'D100');
+    """)
+    steps = db(tmp_path, "steps", """
+        CREATE TABLE T_Block (Pos REAL, BlockID TEXT, StepSize INTEGER, BodyID INTEGER)
+    """, [("INSERT INTO T_Block VALUES (?, ?, ?, 42)", [(1, "{" + RUNG.upper() + "}", 4),
+                                                      (2, "{" + INLINE.upper() + "}", 2)])])
+    entries = {"Config.xml": config(unit, unit_id), LD_MEMBER: lddb, ST_MEMBER: stdb, COMMENT_MEMBER: comments,
+               "seed_DM.db": memory, "LabelData.db": labels, "31_StepInfo.db": steps,
+               "ConvertData\\3\\PouLinkOrder.info": "31\n",
+               "ConvertData/3/Program.qpg": b"\x0c\0" + "Logic".encode("utf-16le") + b"\0\0",
+               "ConvertData/31/PouPCode.pcode": b"opaque", "_Project.txc": bytes(range(256))}
+    if partial:
+        entries["view_FBDDB.db"] = db(tmp_path, "fbd", "CREATE TABLE worksheet(id TEXT, data BLOB)",
+            [("INSERT INTO worksheet VALUES (?, ?)", [("mock",
+                ('<?xml version="1.0" encoding="utf-16"?><body><LD>'
+                 '<contact localId="1"><variable>???</variable></contact>'
+                 '<inOutVariable localId="2"><expression>X10</expression></inOutVariable>'
+                 '</LD></body>').encode("utf-16le"))])])
+        entries["sequence_SFCDB.db"] = b"opaque"
+    if prm:
+        entries["CPU.PRM"] = b"\x01\0\x0e\0\x05\0" + "MAIN".encode("utf-16le") + b"\0\0"
+    source = tmp_path / "synthetic.gx3"
+    source.write_bytes(archive(entries))
+    return source
+
+
+def test_container_protection_cpu_and_format(tmp_path):
+    plain = tmp_path / "container.gx3"
+    plain.write_bytes(archive({"!!Config.xml": config("L04H", 4625), "side\\opaque": b"not a cipher"}))
+    assert read_container(plain).members["side/opaque"] == b"not a cipher"
+    inspected = inspect_project_container(plain.read_bytes(), filename=plain)
+    assert (inspected["status"], inspected["cpu"], inspected["metadata"]["hardware"]) == (
+        "inspected", "L04HCPU", None)
+    json.dumps(inspected)
+    raw = bytearray(plain.read_bytes())
+    raw[6] |= 1
+    assert inspect_project_container(bytes(raw))["status"] == "protected"
+    raw[6] &= ~1
+    raw[raw.index(b"PK\x01\x02") + 8] |= 1
+    assert inspect_project_container(bytes(raw))["status"] == "protected"
+    for password in (None, "synthetic-test-only"):
+        path = tmp_path / "archive.gx3"
+        with py7zr.SevenZipFile(path, "w", password=password) as output:
+            output.writestr(config("R16NC", 4120).encode(), "Config.xml")
+        if password:
+            with pytest.raises(GX3ProtectionError):
+                read_container(path)
+            assert inspect_project_container(path.read_bytes())["status"] == "protected"
+        else:
+            assert inspect_project_container(path.read_bytes())["cpu"] == "R16NCCPU"
+    assert inspect_project_container(b"7z\xbc\xaf\x27\x1c")["status"] == "unreadable"
+
+
+@pytest.mark.parametrize(("unit", "unit_id", "address"), [("FX5U", 528, "X10"), ("R04", 4097, "X1F")])
+def test_read_flat_devices_bits_and_sources(tmp_path, unit, unit_id, address):
+    project = read_gx3_project(synthetic(tmp_path, unit=unit, unit_id=unit_id, prm=True))
+    assert project["metadata"]["programs"] == ["MAIN"]
+    assert project["metadata"]["pou_links"] == {"31": ["3"]}
+    assert project["metadata"]["steps"][INLINE][0]["step"] == 4
+    assert {address, "D0", "D0.0", "W0.F"} <= {row["device"] for row in project["comments"]}
+    assert {row["device"]: row["BitNo"] for row in project["comments"]}["W0.F"] == 16
+    ld = next(s for s in project["sources"] if s["language"] == "LD")
+    rung = ld["blocks"][0]
+    assert rung["cells"][0]["operands"][0]["raw_address"] == (31 if unit == "R04" else 16)
+    assert rung["cells"][0]["operands"][0]["device"] == address
+    assert not rung["cells"][0]["operands"][0]["address_uncertain"]
+    assert rung["cells"][2]["operands"][0]["bit"] == 0
+    assert ld["blocks"][1]["cells"][0]["operands"][0]["bit"] == 15
+    assert verify_lddb_roundtrip(rung["data"], rung, project["cpu"])
+    assert not verify_lddb_roundtrip(rung["data"], dict(rung, cells=rung["cells"][1:]), project["cpu"])
+    assert ld["inline_st"][INLINE]["ast"][0].kind == "if"
+    assert read_gx3_source(synthetic(tmp_path / "another", unit=unit, unit_id=unit_id), ST_MEMBER)[0]["language"] == "ST"
+
+
+def test_fx5u_ld_address_edit_encodes_the_display_digits(tmp_path):
+    raw = synthetic(tmp_path, unit='FX5U', unit_id=528)
+    original = read_gx3_project(raw)['sources'][0]['blocks'][0]
+    operand = original['cells'][0]['operands'][0]
+    start, end = operand['value_span']
+    change = edit_ld_operand(raw, original['id'], (0, 0), 0, 'X17', member=LD_MEMBER)
+    edited = read_gx3_project(change.raw)['sources'][0]['blocks'][0]
+    assert edited['data'] == original['data'][:start] + '23' + original['data'][end:]
+    assert edited['cells'][0]['operands'][0]['device'] == 'X17'
+    assert verify_lddb_roundtrip(edited['data'], edited, 'FX5U')
+
+
+def test_labels_memory_analysis_and_partial(tmp_path):
+    project = read_gx3_project(synthetic(tmp_path, partial=True))
+    groups = project["labels"]["groups"]
+    assert groups["a"]["rows"][0]["related_labels"] == ["b"]
+    assert [dim["count"] for dim in groups["a"]["rows"][1]["dimensions"]] == [2, 3, 4]
+    assert groups["f"]["rows"][0]["class"] == "VAR_IN_OUT"
+    assert project["comments"][-1]["device"] == "unknown_devcode:991"
+    assert any(p["language"] == "SFC" and p["analysis_state"].status == "unsupported" for p in project["sources"])
+    fbd = next(p for p in project["sources"] if p["language"] == "FBD")
+    assert fbd["analysis_state"].status == "partial"
+    assert fbd["worksheets"][0]["objects"][1]["fields"]["expression"] == "X10"
+    refs = build_gx3_xref(project)["devices"]
+    assert [(ref["language"], ref["access"]) for ref in refs["D100"]] == [("ST", "write"), ("Label", "allocation")]
+    assert [r["value"] for r in refs["D10"] if r["language"] == "DM"] == [1234]
+    assert [r["value"] for r in refs["M10"] if r["language"] == "DM"] == [1]
+    assert all(r["comment"] == "high bit" for r in refs["W0.F"])
+    trace = trace_gx3_device(project, "Y3")
+    assert trace["analysis_state"].status == "partial"
+    ld_writer = next(row for row in trace["writers"] if row["language"] == "LD")
+    condition = ld_writer["enable_paths"][0]["condition"]
+    assert condition["operator"] == "series"
+    assert [row["device"] for row in condition["contacts"]] == ["X1F", "D0.0"]
+    assert condition["contacts"][0]["polarity"] == "normally_open"
+    assert condition["contacts"][0]["comment"] == "permissive"
+    assert trace_gx3_device(project, "D90")["writers"][0]["guards"][0][1].kind == "atom"
+    lint = lint_gx3_project(project)
+    assert lint["absence_checks"] == "partial"
+    assert any(row["code"] == "multiple_writers" and row["device"] == "Y3" for row in lint["findings"])
+    assert not any(row["code"] in {"not_read", "not_written"} for row in lint["findings"])
+
+
+def test_writes_preserve_untargeted_members_and_diff(tmp_path):
+    src = synthetic(tmp_path)
+    original = src.read_bytes()
+    before = read_gx3_project(src)
+    ld = edit_ld_operand(src, RUNG, (0, 0), 0, "X1E")
+    inline = edit_inline_st_source(ld.raw, INLINE, "D90 := D10 + 6;")
+    st = edit_st_source(inline.raw, ST, "outputWord := 54;")
+    comment = edit_device_comments(st.raw, {"D0": None, "W0.F": "revised", "M90": "new"})
+    assert src.read_bytes() == original
+    assert all(edit.compile_state == "stale" for edit in (ld, inline, st, comment))
+    for source, result in zip((original, ld.raw, inline.raw, st.raw), (ld, inline, st, comment)):
+        left, right = read_container(source), read_container(result.raw)
+        assert left.members.keys() == right.members.keys()
+        assert [k for k in left.members if left.members[k] != right.members[k]] == [result.changed_member]
+    after = read_gx3_project(comment.raw)
+    assert after["dirty_rungs"] == [RUNG, INLINE]
+    with read_database(after["container"].members[LD_MEMBER], LD_MEMBER) as conn:
+        assert list(map(tuple, conn.execute("SELECT translated, ConvTarget FROM LadderBlocks ORDER BY pos"))) == [
+            (0, 1), (0, 1), (1, 0)]
+    assert {r["device"]: r["text"] for r in after["comments"]} == {
+        "X1F": "permissive", "D0.0": "low bit", "W0.F": "revised", "M90": "new"}
+    diff = diff_gx3_projects(before, after)["sections"]
+    assert {key for key, value in diff.items() if value["status"] == "changed"} == {
+        "ladder", "inline_st", "st", "comments", "compile_state"}
+    assert diff["ladder"]["changes"][0]["operands"][0]["after"] == "X1E"
+    assert diff["hardware"]["status"] == "missing"
+    assert diff["labels"]["status"] == "same"
+    with pytest.raises(GX3FormatError):
+        edit_ld_operand(src, RUNG, (0, 0), 0, "D6")
+    with pytest.raises(GX3FormatError):
+        edit_inline_st_source(src, INLINE, "D90 := ;")
+
+
+def test_comment_edits_require_native_storage_and_reuse_existing_column(tmp_path):
+    source = synthetic(tmp_path)
+    members = dict(read_container(source).members)
+    original = members.pop(COMMENT_MEMBER)
+    with pytest.raises(GX3FormatError, match="Import device comments with GX Works3"):
+        edit_device_comments(archive(members), {"X1F": "更新"})
+
+    members["old_orphan_DC.db"] = db(tmp_path, "old-orphan", COMMENT_SCHEMA.split("CREATE TABLE DEVICE_COMPINFO")[0])
+    with pytest.raises(GX3FormatError, match="Import device comments with GX Works3"):
+        edit_device_comments(archive(members), {"X1F": "更新"})
+
+    native = tmp_path / "native.sqlite"
+    native.write_bytes(original)
+    with sqlite3.connect(native) as connection:
+        connection.execute("UPDATE COMMENT_DATA SET CmtNo=0, DelFlag=1 WHERE DeviceSEQ=1")
+        connection.execute("UPDATE COMMENT_DATA SET CmtNo=0 WHERE DeviceSEQ<>1")
+    connection.close()
+    members[COMMENT_MEMBER] = native.read_bytes()
+    assert {row["device"]: row["text"] for row in read_gx3_project(archive(members))["comments"]}["X1F"] == "permissive"
+    edited = edit_device_comments(archive(members), {"X1F": "更新", "M19": "新增"})
+    archive_after = read_container(edited.raw)
+    assert archive_after.members["old_orphan_DC.db"] == members["old_orphan_DC.db"]
+    assert archive_after.members["_Project.txc"] == members["_Project.txc"]
+    with read_database(archive_after.members[COMMENT_MEMBER], COMMENT_MEMBER) as connection:
+        rows = list(map(tuple, connection.execute("SELECT CmtNo, CmtData, DelFlag FROM COMMENT_DATA ORDER BY SEQ")))
+    assert rows[0] == (0, "更新", None)
+    assert rows[-1] == (0, "新增", None)
+
+
+@pytest.mark.parametrize("replacement_is_native", [False, True])
+def test_comment_import_prunes_only_proven_orphans(tmp_path, replacement_is_native):
+    orphan = db(tmp_path, "orphan", COMMENT_SCHEMA.split("CREATE TABLE DEVICE_COMPINFO")[0])
+    legacy = {name: orphan for name in (COMMENT_MEMBER, "old_orphan_DC.db")}
+    before = archive(legacy)
+    imported_members = dict(legacy)
+    if replacement_is_native:
+        imported_members[COMMENT_MEMBER] = db(tmp_path, "replacement", COMMENT_SCHEMA)
+    imported = archive(imported_members)
+    result, changed = reconcile_comment_import(before, imported, original_orphans=legacy)
+    if replacement_is_native:
+        assert dict(read_container(result).members) == {COMMENT_MEMBER: imported_members[COMMENT_MEMBER]}
+        assert set(changed) == set(legacy)
+    else:
+        assert result == imported and not changed
+
+
+def test_lint_checked_duplicates_and_unreadable_section(tmp_path):
+    src = synthetic(tmp_path, duplicate=True)
+    project = read_gx3_project(src)
+    lint = lint_gx3_project(project)
+    assert lint["absence_checks"] == "checked"
+    findings = {(row["code"], row["device"]) for row in lint["findings"]}
+    assert {("duplicate_coil", "Y3"), ("not_read", "Y3"), ("not_written", "X1F")} <= findings
+
+    entries = dict(project["container"].members)
+    entries[ST_MEMBER] = b"invalid SQLite"
+    damaged = read_gx3_project(archive(entries))
+    assert damaged["analysis_state"].status == "partial"
+    assert damaged["section_states"][ST_MEMBER].status == "unreadable"
+    assert diff_gx3_projects(project, damaged)["sections"]["st"]["status"] == "unreadable"

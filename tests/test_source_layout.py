@@ -60,27 +60,27 @@ def test_production_and_tests_use_canonical_imports():
 
 
 def test_foundation_package_initializers_are_inert():
-    for name in ("model_runtime", "knowledge", "plc", "agent_runtime", "inspection", "storage", "shared", "rendering"):
+    for name in ("model_runtime", "knowledge", "plc", "agent_runtime", "inspection", "storage", "shared", "rendering", "gx3", "gxworks3"):
         tree = ast.parse((SRC / name / "__init__.py").read_text(encoding="utf-8"))
         assert all(isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
                    and isinstance(n.value.value, str) for n in tree.body), name
 
 
 def test_model_package_is_independent_of_plc_and_desktop():
-    forbidden = {"plc", "gxw", "gxworks2", "simulator", "pywinauto", "application", "integrations", "ui", "main", "api", "rendering"}
+    forbidden = {"plc", "gxw", "gxworks2", "gxworks3", "simulator", "pywinauto", "application", "integrations", "ui", "main", "api", "rendering"}
     for path in (SRC / "model_runtime").rglob("*.py"):
         assert not forbidden.intersection(n.split(".")[0] for n in _imports(path)), path
 
 
 def test_deterministic_core_cannot_load_models_or_application():
     for path in (SRC / "plc").rglob("*.py"):
-        assert not {"model_runtime", "application", "ui", "integrations", "openai", "mcp"}.intersection(
+        assert not {"model_runtime", "application", "ui", "integrations", "openai", "mcp", "gxworks3"}.intersection(
             n.split(".")[0] for n in _imports(path)), path
 
 
 def test_shared_renderer_never_imports_desktop_or_csv_export():
     for path in (SRC / "rendering").rglob("*.py"):
-        assert not {"ui", "PyQt5", "PyQt6", "gxworks2", "openai"}.intersection(
+        assert not {"ui", "PyQt5", "PyQt6", "gxworks2", "gxworks3", "openai"}.intersection(
             n.split(".")[0] for n in _imports(path)), path
 
 

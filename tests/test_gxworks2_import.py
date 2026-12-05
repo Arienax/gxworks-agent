@@ -20,7 +20,8 @@ def test_all_native_cpu_entries_have_independent_composition_expansion_slots():
     assert all(e["operations"]["fbd_topology"]["status"] == ("unverified" if e["program_supported"] else "unsupported") for e in entries)
     assert DEFAULT_TARGET_SUPPORT.target("L02-P")["menu_cpu"] == "L02/L02-P"
     assert DEFAULT_TARGET_SUPPORT.target("Q02H")["members"] == ["Q02", "Q02H"]
-    assert DEFAULT_TARGET_SUPPORT.target("FX5U")["status"] == "unknown"
+    fx5 = DEFAULT_TARGET_SUPPORT.target("FX5U")
+    assert fx5["status"] == "identity_only" and fx5["menu_cpu"] is None
     evidence = TargetEvidence("Q03UDV", "fbd_topology", "verified", "frozen-source", "1.635.0.1", "owned-test-program")
     registry = TargetSupportRegistry([evidence])
     assert registry.target("Q03UDV")["operations"]["fbd_topology"]["status"] == "unverified"

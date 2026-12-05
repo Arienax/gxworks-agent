@@ -15,6 +15,7 @@ import pytest
 from integrations.mcp.service_client import ApplicationServiceClient, ServiceConnectionError, validate_service_url
 from agent_runtime.plc_tools import SAFE_TOOL_NAMES
 from agent_runtime.runtime import build_default_tool_runtime
+from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES
 from gxworks2.project_profiles import NATIVE_PROJECT_PROFILES
 
 
@@ -188,7 +189,7 @@ def test_service_url_accepts_only_uncredentialed_loopback_origins(url):
 def test_service_reuses_runtime_schema_and_public_complete_result(service_server):
     url, calls, mode, schemas = service_server
     client = ApplicationServiceClient(url, "isolated-agent-token")
-    assert client.list_tools() == schemas
+    assert client.list_tools() == [schema for schema in schemas if schema["function"]["name"] not in GX3_FILE_TOOL_NAMES]
     result = client.call_tool("create_program_candidate", {"ladder": {}}, "unique-call", project_id="p1", version_id="v1")
     assert result.data["proposal_id"] == "proposal_saved_by_backend"
     assert result.data["status"] == "confirmation_required"
@@ -389,7 +390,7 @@ def test_token_environment_and_http_errors_do_not_expose_secrets(service_server,
     url, calls, _, _ = service_server
     monkeypatch.setenv("ISOLATED_MCP_AGENT_TOKEN", "isolated-agent-token")
     client = ApplicationServiceClient.from_environment(url, "ISOLATED_MCP_AGENT_TOKEN")
-    assert {schema["function"]["name"] for schema in client.list_tools()} == set(SAFE_TOOL_NAMES)
+    assert {schema["function"]["name"] for schema in client.list_tools()} == set(SAFE_TOOL_NAMES) - set(GX3_FILE_TOOL_NAMES)
     with pytest.raises(ValueError):
         ApplicationServiceClient.from_environment(url, "DOES_NOT_EXIST_FOR_TEST")
     with pytest.raises(ServiceConnectionError) as raised:
@@ -491,7 +492,7 @@ raise SystemExit(main())
                         initialized = await client.initialize()
                         assert "cannot approve" in initialized.instructions
                         assert "The host configures the delivery budget" in initialized.instructions
-                        assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) | {"gxworks_read_context_unit"}
+                        assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) - set(GX3_FILE_TOOL_NAMES) | {"gxworks_read_context_unit"}
                         result = await client.call_tool("create_program_candidate", {"ladder": {}})
                         assert result.structured_content["proposal_id"] == "proposal_saved_by_backend"
                         assert result.structured_content["status"] == "confirmation_required"

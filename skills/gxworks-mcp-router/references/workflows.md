@@ -38,6 +38,29 @@ ST 正文、接口、FBD 调用者和声明有联动时，优先使用 `edit_gxw
 
 外部 GXW 先 `inspect_gxw_project`；需要保存成 Agent 版本时再 `import_gxw_project`。已打开工程先发现窗口，再读取绑定快照。CSV 用 CSV 检查工具。`source_ref` 可传给接受此参数的分析工具，不把它当版本 ID。
 
+外部 .gx3 先 `inspect_gx3_project(path=...)`。若为 `protected`，依照 `evidence_boundary` 报告哪些证据无法读取。若为 `inspected`，用返回的 `gx3_ref` 和 `sources[].source_id` 读特定来源，也可直接传 `path`。列表用 `next_offset` 续读，ST 的 offset 以文本片段计。单个 LD 梯级或 FBD 工作表出现 `next_detail_offset` 时，用该条目的 `item_offset` 作为 `offset`，用 `next_detail_offset` 作为 `detail_offset`。按需要回溯设备或检查项目。结合 `analysis_state` 报告缺口。FBD 可见连线仅限局部拓扑，编译和 PLC 运行均无离线验证。
+
+### GX Works3 编写与交付
+
+1. 用 `validate_gx3_st(plc_model, st_text)` 做静态预检。迁移时传 `source_plc_model`，改造已有工程可传 `gx3_ref` 或 `path` 绑定标签和设备上下文。按 `diagnostics` 的行列、规则和建议修正。
+2. 在 local 模式中，新建用 `create_gx3_project`，可随 ST 工程同时提交 `initial_st_text` 和 `device_comments`。改造用 `edit_gx3_project` 回写到新文件。ST 源和块都唯一时，`st_edits` 每项只填 `st_text`。有多个候选时使用返回的来源和块 ID。设备注释的 `null` 表示删除。
+3. 用新的 `gx3_ref` 调用 `lint_gx3_project`，检查双线圈、冲突写入和 `read_before_write_scan_delay`（扫描顺序滞后）。调用 `compile_gx3_project` 时默认开启 `check_program=true`。要交付文件时填新的 `save_output_path`。结合 `compile.errors`、`compile.warnings`、`compile.check_warnings` 和 `static_diagnostics` 查看诊断，再核对 `cold_reopen.status`。`cold_reopen.comment_visibility` 报告最多 16 个设备注释的原生抽查结果。随后按 `next_actions` 盘点并回读源码。
+
+FX5U/R04CPU 梯形图先用 `validate_gx3_ladder(plc_model, rungs)` 检查。每条梯级例如
+`{"conditions":{"kind":"no","device":"X0"},"outputs":[{"op":"OUT","device":"Y0"}]}`。
+`conditions` 可使用 `series` 或 `parallel` 的递归 `items`，多个 `outputs` 自动并联。省略条件或传 `[]` 时自动用 `SM400` 实现无条件执行。梯级 `comment` 显示在预检摘要中。
+按 `supported_ops` 选择指令，按 `diagnostics` 的 `rung_index`、`path` 和建议修正。
+新建用 `create_gx3_project(language="ladder", initial_rungs=..., device_comments=...)`。
+改造用 `edit_gx3_project(ld_rungs={"mode":"replace","rungs":[...]}, device_comments=...)`。
+追加用 `append`。多个 LD 来源时用 `ld_rungs.source` 指定成员或 POU。编译冷重开后用 `inspect_gx3_project` 盘点并用 `trace_gx3_device` 核对条件和注释。
+来源带有 Inline ST 或引用现有梯级的控制元数据时，整段替换会报告该限制。
+
+三个文件产出工具都要求新的 `.gx3` 绝对路径。
+
+FX5U/R04CPU 的 `edit_gx3_project` 可在同一次调用中提交 `structs`、`global_labels`、`local_labels`、`new_pous`、ST/LD 编辑和设备注释。声明由 GX Works3 1.128.0.1 原生导入。全局标签更新合并现有 `Global` 表。现有 ST Program 通过 `local_labels` 写入 `VAR`。新增 ST Function 需要 `return_type`，新增 ST Program 追加到 `MAIN` 扫描资源。用 `inspect_gx3_project(include_declarations=true)` 和 `next_offset` 回读。现有 ST Program 的 `VAR_INPUT`／`VAR_OUTPUT`、空 LD POU、合成 Inline ST 框和无头 SFC 暂不支持。已存在的 Inline ST 正文仍可通过 `inline_st_edits` 修改。
+
+在两种 CPU 上可用 `read_gx3_simulator_devices(gx3_ref=..., devices=["D20","M10","Y0","SM400"])` 观察编译成品。也可用 `path`，每次接收 1–64 个不同地址，默认超时 90 秒。D 值为无符号 16 位字。M/Y/SM 每个地址返回 0 或 1。采样来自隔离的 Simulator3 副本，结束后检查 `simulation.stopped`。若工具要求先编译，按 `next_actions` 使用可读工程副本。
+
 多程序文件用读取结果选程序；用户已经给了明确程序时不再提问。仅在真实歧义会改变修改对象时确认。失败或身份未知时保留原文件，不创建另一个同名工程来假装接管成功。
 
 ## GXW 后台编译与持续可见编辑

@@ -680,9 +680,9 @@ class ReadDeliveryStore:
         identity_fields = {key: document[key] for key in ('project_id', 'plc_model', 'target_mode', 'language')
                            if key in document}
         def page(part, index, final=False):
-            result = copy.deepcopy(complete)
-            result['data']['document'] = {**identity_fields, **part}
-            delivery = result['data']['delivery']
+            # Page sizing calls this for every candidate section. Copy the
+            # mutable delivery metadata without copying the replaced document.
+            delivery = copy.deepcopy(complete['data']['delivery'])
             delivery.update(page=index, complete=final,
                 next=None if final else {'tool': tool, 'arguments': {
                     **continuation, 'cursor': identity + ':' + str(index + 1)}},
@@ -690,7 +690,8 @@ class ReadDeliveryStore:
             delivery['limits'] = {'estimated_tokens': tokens, 'utf8_bytes': byte_limit}
             if 'coverage' in delivery:
                 delivery['coverage']['delivery'] = 'delivered' if final else 'pending'
-            return result
+            return PreparedReadEnvelope(complete, data={
+                **complete['data'], 'document': {**identity_fields, **part}, 'delivery': delivery})
 
         def wrap(path, value):
             for key in reversed(path):

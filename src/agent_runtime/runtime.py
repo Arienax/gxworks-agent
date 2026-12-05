@@ -10,6 +10,7 @@ import json
 from typing import Any, List, Mapping, Protocol
 
 from agent_runtime.messages import ToolCall, ToolResult
+from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES
 from shared.i18n import tr
 from shared.public_results import public_result_field
 
@@ -48,12 +49,22 @@ _DEBUG_TOOLS = frozenset({
 def _model_tool_value(name, value):
     from shared.model_context import model_review_view
     from application.read_delivery import PreparedReadEnvelope
+    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES):
+        # These application views already project and size only source evidence.
+        # Here sources and source_id refer to the supplied program, not citations.
+        return _public_value(value)
     projected = _model_tool_document(name, value)
     # The measured paged document was projected before pagination. Preserve
     # its transport type and do not change the object table after delivery.
     if isinstance(projected, PreparedReadEnvelope) or name in {
             'get_project_spec', 'update_project_spec', 'confirm_project_spec'}:
         return projected
+    if name == "get_native_engineering_session":
+        from application.live_engineering import is_live_engineering_receipt
+        # The public live status receipt is already projected by its owner.
+        # An unverified operation capability is part of the runtime contract.
+        if is_live_engineering_receipt(projected.get("data")):
+            return projected
     return model_review_view(projected)
 
 
