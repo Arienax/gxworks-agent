@@ -267,6 +267,141 @@ def test_device_numbering_covers_every_supported_native_cpu_and_each_menu_member
             assert all(device_address_status(address, cpu) == 'valid' for address in ('X0', 'M0', 'D0'))
 
 
+def test_engineering_platforms_keep_gxworks2_menus_and_gxworks3_identities_separate():
+    from gxworks2.project_profiles import NATIVE_PROJECT_PROFILES, native_project_profile
+    from plc.project_capabilities import normalize_project_selection, project_capabilities
+    from plc.target_identity import (GX3_CPU_GROUPS, gx3_target_identity, is_parameter_only, known_menu_identities,
+                                     target_dialect_profile, target_platform, target_series)
+    from plc.target_support import normalize_target_cpu, require_native_program_target, target_cpu_names
+
+    programmable = [profile for profile in NATIVE_PROJECT_PROFILES if profile.program_supported]
+    assert len(programmable) == 57
+    assert len({member for profile in programmable for member in profile.cpu.split('/')}) == 69
+    for profile in NATIVE_PROJECT_PROFILES:
+        for cpu in {profile.cpu, *profile.cpu.removesuffix('(RemoteI/O)').split('/')}:
+            assert target_platform(cpu) == 'gxworks2'
+            assert native_project_profile(cpu) == profile
+
+    legacy = project_capabilities({'plc_model': 'FX3UC'})
+    assert legacy['engineering_platform'] == 'gxworks2'
+    assert legacy['st_dialect'] == 'gx2_legacy'
+    assert legacy['operations']['gx_import'] is True
+    for series, cpus in GX3_CPU_GROUPS:
+        for cpu in cpus:
+            assert target_platform(cpu) == 'gxworks3'
+            assert gx3_target_identity(cpu) == (series, cpu)
+            assert target_series(cpu) is None
+            assert cpu in known_menu_identities() and cpu in target_cpu_names()
+            assert normalize_target_cpu(cpu.lower()) == cpu
+            assert native_project_profile(cpu) is None
+            with pytest.raises(ValueError, match='requires GX Works3'):
+                require_native_program_target(cpu)
+            with pytest.raises(ValueError, match='requires GX Works3'):
+                normalize_project_selection(cpu)
+            caps = project_capabilities({'plc_model': cpu, 'target_mode': 'fbd'})
+            assert caps['engineering_platform'] == 'gxworks3'
+            assert caps['project_model'] == 'unified_iec_label'
+            assert caps['st_dialect'] == 'gx3_strict'
+            assert caps['capabilities_scope'] == 'identity_only'
+            assert caps['target_support']['family'] == series
+            assert all(operation['status'] in {'unverified', 'unsupported'}
+                       for operation in caps['target_support']['operations'].values())
+            assert {name for name, enabled in caps['operations'].items() if enabled} == {'view'}
+            assert caps['fbd_mode'] == 'fbd_ld_unified'
+            assert caps['inline_st_supported'] is (series != 'NC' and not is_parameter_only(cpu))
+            if is_parameter_only(cpu):
+                assert caps['allowed_languages'] == ()
+    assert {row['menu_cpu'] for row in legacy['creation']['native_targets']} == {
+        profile.cpu for profile in NATIVE_PROJECT_PROFILES}
+    nc = target_dialect_profile('R16NCCPU')
+    assert nc['allowed_languages'] == ('ladder',)
+    assert nc['labels_transferred_to_cpu'] is False
+    assert nc['device_ladder_primary'] is True
+
+
+@pytest.mark.parametrize('alias,canonical', [
+    (' r04 ', 'R04CPU'), ('R08', 'R08CPU'), ('ＦＸ５ＵＣＰＵ', 'FX5U'),
+    ('L04H', 'L04HCPU'), ('R16NCCPU-S1', 'R16NCCPU'),
+])
+def test_gxworks3_reference_aliases_identify_one_cpu(alias, canonical):
+    from plc.instruction_steps import instruction_step_width
+    from plc.target_identity import reference_target_identity, target_platform
+    from plc.target_support import normalize_target_cpu
+    assert reference_target_identity(alias) == normalize_target_cpu(alias) == canonical
+    assert target_platform(alias) == 'gxworks3'
+    assert instruction_step_width('LD', ['X0'], plc_model=canonical).status == 'no_profile'
+
+
+@pytest.mark.parametrize('invalid', [
+    'Q03UDV/R04CPU', 'R04/R08CPU', 'FX5U/FX5UC', 'FX3U/FX5U', 'L04HCPU/L06',
+    'R04CPU/', 'R04CPU-T', 'R05CPU', 'C80',
+])
+def test_engineering_platform_rejects_unregistered_composites_and_aliases(invalid):
+    from plc.target_identity import reference_target_identity, target_platform
+    from plc.target_support import normalize_target_cpu
+    assert reference_target_identity(invalid) is None
+    assert target_platform(invalid) is None
+    with pytest.raises(ValueError, match='Unknown PLC target'):
+        normalize_target_cpu(invalid)
+
+
+@pytest.mark.parametrize('cpu,valid,invalid', [
+    ('FX5U', {'X10': ('X', 8, None), 'Y1777': ('Y', 1023, None),
+              'SM400': ('SM', 400, None), 'SD0': ('SD', 0, None),
+              'D0.0': ('D', 0, 0), 'LC1023': ('LC', 1023, None), 'LZ11': ('LZ', 11, None),
+              'LCC0': ('LCC', 0, None), 'W0.F': ('W', 0, 15)},
+     ('X8', 'Y2000', 'LC1024', 'LZ12', 'D0.10', 'X0.0', 'SM5000')),
+    ('R04CPU', {'X2FFF': ('X', 12287, None), 'Y1A': ('Y', 26, None),
+                'DXF': ('DX', 15, None), 'DY5E': ('DY', 94, None), 'SM4095': ('SM', 4095, None),
+                'SD0': ('SD', 0, None), 'D0.0': ('D', 0, 0), 'LT0': ('LT', 0, None),
+                'LST0': ('LST', 0, None), 'LC0': ('LC', 0, None),
+                'LZ11': ('LZ', 11, None), 'W0.F': ('W', 0, 15)},
+     ('X3000', 'DY1000', 'LST0.0', 'SM4096', 'LZ12', 'W0.G')),
+    ('R08', {'X1F': ('X', 31, None), 'YF': ('Y', 15, None), 'LT1': ('LT', 1, None),
+             'LST1': ('LST', 1, None), 'LC1': ('LC', 1, None), 'LZ1': ('LZ', 1, None),
+             'W0.F': ('W', 0, 15)}, ('Y3000', 'LZA', 'W0.10')),
+])
+def test_gxworks3_device_numbering_and_word_bit_selection(cpu, valid, invalid):
+    from plc.device_policy import DevicePolicyError, native_read_plan
+    from plc.device_profiles import SOURCE_DEVICE_PROFILES, device_address_rules, native_word_value_bits
+    from plc.validation import parse_device_address, parse_device_reference
+    rules = device_address_rules(cpu)
+    profile = SOURCE_DEVICE_PROFILES[rules['cpu']]
+    assert profile['status'] == 'source_verified'
+    assert all(source['target_model'] == rules['cpu'] and source['pdf_page'] > 0 for source in rules['sources'])
+    for address, (prefix, number, bit) in valid.items():
+        assert parse_device_address(address, cpu) == (prefix, number)
+        assert parse_device_reference(address, cpu)['bit'] == bit
+    assert all(parse_device_address(address, cpu) is None for address in invalid)
+    assert native_word_value_bits('LC', 0, cpu) == native_word_value_bits('LZ', 0, cpu) == 32
+    with pytest.raises(DevicePolicyError, match='GX Works3 target'):
+        native_read_plan(['X0'], cpu)
+    if cpu.startswith('R'):
+        assert rules['default_allocations']['LST'] == 0
+        assert rules['families']['LST']['allocation']['current_project_points_required'] is True
+        assert native_word_value_bits('LT', 0, cpu) == native_word_value_bits('LST', 0, cpu) == 32
+
+
+def test_fx5_member_device_rules_follow_their_own_manual_columns():
+    from plc.device_profiles import device_address_rules
+    from plc.validation import parse_device_address
+    assert device_address_rules('FX5S')['model_conditions'][0]['supported'] is False
+    assert device_address_rules('FX5UC')['model_conditions'][0]['supported'] is True
+    assert parse_device_address('LC63', 'FX5UJ') == ('LC', 63)
+    assert parse_device_address('LC64', 'FX5UJ') is None
+    assert parse_device_address('LC64', 'FX5UC') == ('LC', 64)
+    assert parse_device_address('LZ2', 'FX5UJ') is None
+    assert parse_device_address('LZ2', 'FX5S') == ('LZ', 2)
+
+
+def test_additional_gxworks3_device_prefixes_do_not_extend_gxworks2_profiles():
+    from plc.validation import device_address_status, parse_device_address
+    for cpu in ('FX3U', 'FX1N/FX1NC', 'L02', 'Q00U', 'Q06UDV'):
+        for address in ('LC0', 'LT1', 'LZ0', 'DY5E'):
+            assert device_address_status(address, cpu) == 'invalid'
+            assert parse_device_address(address, cpu) is None
+
+
 @pytest.mark.parametrize('cpu,good,bad', [
     ('Q13UDV', ['D41983', 'D4779007', 'M28671', 'X1FFF', 'ST0'], ['D4779008', 'X2000', 'SM2048', 'D0.G']),
     ('Q26UDPV', ['D41983', 'BEFFF'], ['BF000', 'Y2000']),

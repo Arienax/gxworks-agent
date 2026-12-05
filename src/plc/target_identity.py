@@ -17,11 +17,19 @@ from __future__ import annotations
 from functools import lru_cache
 import re
 import unicodedata
-from typing import Any, Optional, Tuple
+from typing import Any, NamedTuple, Optional, Tuple
 
 SERIES_Q = "Q"
 SERIES_L = "L"
 SERIES_FX = "FX"
+SERIES_IQF = "iQ-F"
+SERIES_IQR = "iQ-R"
+SERIES_LH = "LH"
+SERIES_NC = "NC"
+SERIES_MX = "MX"
+
+PLATFORM_GXWORKS2 = "gxworks2"
+PLATFORM_GXWORKS3 = "gxworks3"
 
 Q_CPUS = (
     "Q00J", "Q00UJ", "Q00", "Q00U", "Q01", "Q01U", "Q02/Q02H", "Q02PH", "Q02U",
@@ -41,11 +49,38 @@ FX_CPUS = ("FX0S/FX0", "FX0N", "FX1", "FX1S", "FX1N/FX1NC", "FXU/FX2C",
 CPU_GROUPS = ((SERIES_Q, Q_CPUS), (SERIES_L, L_CPUS), (SERIES_FX, FX_CPUS))
 
 #: Menu options that expose parameter navigation without a program source.
-PARAMETER_ONLY = frozenset({"QJ72LP25/QJ72BR15(RemoteI/O)", "LJ72GF15-T2", "LJ72MS15"})
+GX3_PARAMETER_ONLY = ("RJ72GF15-T2", "RJ72GF15-T2(SR)", "RJ72GF15-T2(LR)")
+PARAMETER_ONLY = frozenset({"QJ72LP25/QJ72BR15(RemoteI/O)", "LJ72GF15-T2", "LJ72MS15", *GX3_PARAMETER_ONLY})
 
 #: Identities the project knows without a GX Works2 creation option.
 # Keep Core identities queryable without borrowing native FX step rules.
 CORE_ONLY_TARGETS = {cpu: SERIES_FX + "5U" for cpu in ("FX5S", "FX5UJ", "FX5U", "FX5UC")}
+
+GX3_CPU_GROUPS = (
+    (SERIES_IQF, tuple(CORE_ONLY_TARGETS)),
+    (SERIES_IQR, (
+        "R00CPU", "R01CPU", "R02CPU", "R04CPU", "R08CPU", "R16CPU", "R32CPU", "R120CPU",
+        "R04ENCPU", "R08ENCPU", "R16ENCPU", "R32ENCPU", "R120ENCPU",
+        "R08PCPU", "R16PCPU", "R32PCPU", "R120PCPU",
+        "R08PSFCPU", "R16PSFCPU", "R32PSFCPU", "R120PSFCPU",
+        "R08SFCPU", "R16SFCPU", "R32SFCPU", "R120SFCPU",
+        *GX3_PARAMETER_ONLY,
+    )),
+    (SERIES_LH, ("L04HCPU", "L08HCPU", "L16HCPU", "L32HCPU")),
+    (SERIES_NC, ("R16NCCPU",)),
+    (SERIES_MX, (
+        "MX-R", "MX-F",
+        "MXR-Z500", "MXR500-64", "MXR500-128", "MXR500-256",
+        "MXR300-0", "MXR300-16", "MXR300-32", "MXR300-64",
+        "MXF100-8", "MXF100-8-EC", "MXF100-16", "MXF100-16-EC",
+        "MXF100S-0", "MXF100S-8", "MXF100S-16",
+    )),
+)
+_GX3_IDENTITIES = {cpu: (series, cpu) for series, cpus in GX3_CPU_GROUPS for cpu in cpus}
+_GX3_ALIASES = {cpu.removesuffix("CPU"): cpu for cpu in _GX3_IDENTITIES if cpu.endswith("CPU")}
+_GX3_ALIASES.update({cpu + "CPU": cpu for cpu in CORE_ONLY_TARGETS})
+# IB-1501452(ENG)-G, PDF p. 29, names the CNC module in the C80 system.
+_GX3_ALIASES["R16NCCPU-S1"] = "R16NCCPU"
 
 REMOTE_IO_SUFFIX = "(REMOTEI/O)"
 
@@ -70,15 +105,14 @@ def _catalog() -> dict:
 
 @lru_cache(maxsize=1)
 def known_menu_identities() -> frozenset:
-    """Every saved CPU menu option, with and without a Remote/O suffix."""
+    """Registered CPU identities, including both saved Remote I/O spellings."""
     names = set()
     for _series, cpus in CPU_GROUPS:
         for cpu in cpus:
             text = cpu.strip().upper()
             names.add(text)
             names.add(text.removesuffix(REMOTE_IO_SUFFIX))
-    # Existing Core target without a GX Works2 creation option.
-    names.update(CORE_ONLY_TARGETS)
+    names.update(_GX3_IDENTITIES)
     return frozenset(name for name in names if name)
 
 
@@ -114,12 +148,65 @@ def target_identity_state(plc_model: Any) -> Tuple[Optional[Tuple[str, ...]], Op
                           "it is not a saved CPU menu option")
     if not members:
         return None, "A stored step width needs the saved CPU identity"
-    return members, None
+    return tuple(_GX3_ALIASES.get(member, member) for member in members), None
 
 
 def target_series(plc_model: Any) -> Optional[Tuple[str, str]]:
-    """``(series, owning menu identity)`` for one identity or concrete member."""
+    """GX Works2 ``(series, owning menu identity)`` for a menu or member."""
     return _catalog().get(_key(plc_model))
+
+
+def gx3_target_identity(plc_model: Any) -> Optional[Tuple[str, str]]:
+    """GX Works3 ``(series, canonical CPU)`` for a registered identity or alias."""
+    if not isinstance(plc_model, str):
+        return None
+    key = _key(unicodedata.normalize("NFKC", plc_model))
+    return _GX3_IDENTITIES.get(_GX3_ALIASES.get(key, key))
+
+
+class Gx3NativeMenuAlias(NamedTuple):
+    name: str
+    series: int
+    cpu: int
+
+
+def gx3_native_menu_alias(plc_model: Any) -> Optional[Gx3NativeMenuAlias]:
+    """Native menu for a distinct member that shares another CPU's menu entry."""
+    if gx3_target_identity(plc_model) == (SERIES_IQF, "FX5UC"):
+        return Gx3NativeMenuAlias("FX5U", 11, 528)
+    return None
+
+
+def target_platform(plc_model: Any) -> Optional[str]:
+    identity = reference_target_identity(plc_model)
+    if identity in _GX3_IDENTITIES:
+        return PLATFORM_GXWORKS3
+    if identity is not None:
+        return PLATFORM_GXWORKS2
+    return None
+
+
+def target_dialect_profile(plc_model: Any) -> dict:
+    """Engineering language metadata for a registered target."""
+    platform = target_platform(plc_model)
+    if platform == PLATFORM_GXWORKS2:
+        return {"engineering_platform": platform, "project_model": "simple_structured",
+                "st_dialect": "gx2_legacy", "fbd_mode": "structured_fbd",
+                "inline_st_supported": False}
+    if platform is None:
+        return {}
+    series, _ = gx3_target_identity(plc_model)
+    # SH-081215ENG-AV, PDF pp. 120 (project creation), 400–401 (inline ST), 442 (FBD/LD).
+    profile = {"engineering_platform": platform, "project_model": "unified_iec_label",
+               "st_dialect": "gx3_strict", "fbd_mode": "fbd_ld_unified",
+               "inline_st_supported": True}
+    if is_parameter_only(plc_model):
+        profile.update(inline_st_supported=False, allowed_languages=())
+    elif series == SERIES_NC:
+        # SH-081215ENG-AV, PDF p. 40, section 1.7.
+        profile.update(inline_st_supported=False, allowed_languages=("ladder",),
+                       labels_transferred_to_cpu=False, device_ladder_primary=True)
+    return profile
 
 
 def execution_target_member(source_model, selected_model):
@@ -132,21 +219,18 @@ def execution_target_member(source_model, selected_model):
 
 
 def is_parameter_only(plc_model: Any) -> bool:
-    resolved = target_series(plc_model)
+    resolved = target_series(plc_model) or gx3_target_identity(plc_model)
     return bool(resolved and resolved[1] in PARAMETER_ONLY)
 
 
 def target_family(plc_model: Any) -> Optional[str]:
-    """Existing native CPU family for one identity; never narrows the model range."""
-    identity = _key(plc_model)
-    resolved = target_series(identity)
-    if resolved is not None:
-        return resolved[0]
-    if identity.upper() in CORE_ONLY_TARGETS:
-        # Existing Core target; not a GX Works2 native creation option, and it has
-        # no program-width coverage of its own yet.
-        return CORE_ONLY_TARGETS[identity.upper()]
-    return None
+    """CPU family, including the existing FX5U key used by Core callers."""
+    key = _key(plc_model)
+    identity = _GX3_ALIASES.get(key, key)
+    if identity in CORE_ONLY_TARGETS:
+        return CORE_ONLY_TARGETS[identity]
+    resolved = target_series(identity) or gx3_target_identity(identity)
+    return resolved[0] if resolved else None
 
 
 def reference_target_identity(value: Any) -> Optional[str]:
@@ -166,9 +250,11 @@ def reference_target_identity(value: Any) -> Optional[str]:
         member = part.strip()
         if target_family(member) is None:
             member = re.sub(r"CPU(?:-T)?$", "", member).strip()
+            if member in _GX3_ALIASES or member in _GX3_IDENTITIES:
+                return None
         if not member or target_family(member) is None:
             return None
-        members.append(member)
+        members.append(_GX3_ALIASES.get(member, member))
     identity = "/".join(members) + (REMOTE_IO_SUFFIX if remote else "")
     if remote and identity not in known_menu_identities():
         return None

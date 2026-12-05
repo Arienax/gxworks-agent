@@ -1,7 +1,7 @@
 # Copyright 2026 Arienax
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-"""IEC ST syntax trees with a source-preserving GX Works2 lexical adapter.
+"""IEC ST syntax trees with a source-preserving Mitsubishi lexical adapter.
 
 The pinned tree-sitter grammar owns recognition. This adapter owns GX device
 views and GX expression binding, never CPU instruction or device permissions.
@@ -9,6 +9,8 @@ Tuple-compatible nodes keep existing Core consumers on the same syntax tree.
 """
 from __future__ import annotations
 
+from array import array
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 import re
 
@@ -29,6 +31,8 @@ class SourceRange:
     end: int
     line: int
     column: int
+    start_byte: int = field(default=0, compare=False, repr=False)
+    end_byte: int = field(default=0, compare=False, repr=False)
 
 
 class Node(tuple):
@@ -74,6 +78,7 @@ class SourceUnit:
     units: list[Unit]
     declarations: list[Declaration]
     types: dict
+    body_only: bool = False
 
 
 # SH080782ENG-O, ST operator table: equality differs from ordering; operators
@@ -92,28 +97,73 @@ def operator_binding():
 
 BACKEND = 'tree-sitter-iec61131-3-st@00e24f50f8ded0d71c146659030fb66d7c4d1529'
 
+GX3_TYPED_DEVICE = re.compile(r'(D\d+):([DEU])', re.I | re.ASCII)
+_GX3_REAL = rb'E\d+\.\d+(?:E[+-]?\d+)?'
+_GX3_TOKENS = re.compile(
+    rb'''(?P<string>'(?:\$[\s\S]|[^'])*'|"(?:\$[\s\S]|[^"])*")'''
+    rb'|(?P<line>//[^\r\n]*)|(?P<block>\(\*|/\*)'
+    rb'|(?P<declaration>\b(?:END_VAR|END_STRUCT|VAR(?:_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_EXTERNAL|_TEMP|_RETAIN)?|STRUCT)\b)'
+    rb'|(?P<sized_string>\bW?STRING[ \t]*\[[ \t]*\d+[ \t]*\])'
+    rb'|(?P<initializer>:=)|(?P<semicolon>;)'
+    rb'|(?P<real>\b' + _GX3_REAL + rb'\b)'
+    rb'|(?P<device>\bD\d+:[DEU]\b)|(?P<bit>\b[A-Z]+[0-9A-F]+\.[0-9A-F]\b)', re.I,
+)
+
+
+def _gx3_projection(raw, *, prefix=0):
+    from plc.validation import DEVICE_ADDRESS_RE
+
+    view = bytearray(raw)
+    declaration_depth = 0
+    initializing = False
+    cursor = 0
+    while match := _GX3_TOKENS.search(raw, cursor):
+        start, cursor = match.span()
+        token = match[0]
+        kind = match.lastgroup
+        if kind == 'block':
+            end = raw.find(b'*)' if token == b'(*' else b'*/', cursor)
+            if end == -1:
+                raise STParseError('Unterminated ST block comment', len(raw[prefix:start].decode('utf-8')))
+            nested = raw.find(token, cursor, end)
+            if nested != -1:
+                raise STParseError('Nested ST block comment', len(raw[prefix:nested].decode('utf-8')))
+            cursor = end + 2
+            if token == b'/*':
+                view[start:cursor] = re.sub(rb'[^\r\n]', b' ', raw[start:cursor])
+        elif kind == 'declaration':
+            declaration_depth = max(0, declaration_depth - 1) if token.upper().startswith(b'END_') else declaration_depth + 1
+            initializing = False
+            if token.upper() == b'VAR_RETAIN':
+                view[start:cursor] = b'VAR RETAIN'
+        elif kind in {'initializer', 'semicolon'}:
+            initializing = kind == 'initializer'
+        elif kind == 'sized_string':
+            view[start:cursor] = token.replace(b'[', b'(').replace(b']', b')')
+        elif kind == 'device' and (not declaration_depth or initializing):
+            view[start:cursor] = token.replace(b':', b'_')
+        elif kind == 'bit' and DEVICE_ADDRESS_RE.fullmatch(token.decode('ascii')):
+            view[start:cursor] = token.replace(b'.', b'_')
+        elif kind == 'real':
+            # Use a numeric CST token with the original GX spelling in the AST.
+            view[start] = ord('0')
+    return bytes(view)
+
 
 class _Adapter:
-    def __init__(self, source, *, body=False):
+    def __init__(self, source, *, body=False, gx3=True):
         if not isinstance(source, str) or len(source) > 512000:
             raise STUncovered('ST source is absent or exceeds the inspection size limit')
         self.source = source
         self.prefix = 'PROGRAM __BODY__\n' if body else ''
         self.raw = (self.prefix + source + ('\nEND_PROGRAM' if body else '')).encode('utf-8')
-        # A bit-qualified GX device is an identifier, rather than a floating
-        # member name. Equal-length projection keeps every byte position intact.
-        from plc.validation import DEVICE_ADDRESS_RE
-        def view(match):
-            token = match.group()
-            return token.replace('.', '_') if DEVICE_ADDRESS_RE.fullmatch(token) else token
-        projected = re.sub(rb'\b[A-Za-z]+[0-9A-Fa-f]+\.[0-9]+\b',
-            lambda m: view(re.match(r'.*', m.group().decode())).encode(), self.raw)
-        projected = re.sub(rb'\bW?STRING\s*\[[0-9]+\]',
-            lambda m: m.group().replace(b'[', b'(').replace(b']', b')'), projected, flags=re.I)
-        # The native declaration formatter spells stored class 10 VAR_RETAIN.
-        # The pinned grammar recognizes IEC's equal-length VAR RETAIN spelling;
-        # the original bytes still own declaration text and source positions.
-        projected = re.sub(rb'\bVAR_RETAIN\b', b'VAR RETAIN', projected, flags=re.I)
+        self.line_starts = [0, *(match.end() for match in re.finditer('\n', source))]
+        self.byte_offsets = None
+        if not source.isascii():
+            self.byte_offsets = array('I', [0])
+            for char in source:
+                self.byte_offsets.append(self.byte_offsets[-1] + len(char.encode('utf-8')))
+        projected = _gx3_projection(self.raw, prefix=len(self.prefix)) if gx3 else self.legacy_projection()
         try:
             import tree_sitter
             import tree_sitter_iec61131_3_st
@@ -131,19 +181,40 @@ class _Adapter:
                 stack.extend(reversed(node.children))
             raise STParseError('Invalid ST syntax')
 
+    def legacy_projection(self):
+        # A bit-qualified GX device is an identifier, rather than a floating
+        # member name. Equal-length projection keeps every byte position intact.
+        from plc.validation import DEVICE_ADDRESS_RE
+        def view(match):
+            token = match.group()
+            return token.replace('.', '_') if DEVICE_ADDRESS_RE.fullmatch(token) else token
+        projected = re.sub(rb'\b[A-Za-z]+[0-9A-Fa-f]+\.[0-9]+\b',
+            lambda m: view(re.match(r'.*', m.group().decode())).encode(), self.raw)
+        projected = re.sub(rb'\bW?STRING\s*\[[0-9]+\]',
+            lambda m: m.group().replace(b'[', b'(').replace(b']', b')'), projected, flags=re.I)
+        # The native declaration formatter spells stored class 10 VAR_RETAIN.
+        # The pinned grammar recognizes IEC's equal-length VAR RETAIN spelling;
+        # the original bytes still own declaration text and source positions.
+        return re.sub(rb'\bVAR_RETAIN\b', b'VAR RETAIN', projected, flags=re.I)
+
     def text(self, node):
         return self.raw[node.start_byte:node.end_byte].decode('utf-8') if node is not None else ''
 
     def span(self, node):
-        start = len(self.raw[:node.start_byte].decode('utf-8')) - len(self.prefix)
-        end = len(self.raw[:node.end_byte].decode('utf-8')) - len(self.prefix)
+        start = node.start_byte - len(self.prefix)
+        end = node.end_byte - len(self.prefix)
+        if self.byte_offsets is not None:
+            start = bisect_left(self.byte_offsets, start)
+            end = bisect_left(self.byte_offsets, end)
         return self.range(start, end)
 
     def range(self, start, end):
         start = min(len(self.source), max(0, start))
         end = min(len(self.source), max(start, end))
-        before = self.source[:start]
-        return SourceRange(start, end, before.count('\n') + 1, len(before.rsplit('\n', 1)[-1]) + 1)
+        line = bisect_right(self.line_starts, start)
+        start_byte, end_byte = ((start, end) if self.byte_offsets is None
+                                else (self.byte_offsets[start], self.byte_offsets[end]))
+        return SourceRange(start, end, line, start - self.line_starts[line - 1] + 1, start_byte, end_byte)
 
     def expression(self, start, end, *values):
         span = self.range(start, end)
@@ -348,17 +419,20 @@ class _Adapter:
             elif kind.startswith('var_'):
                 globals_.extend(self.declarations(node))
             elif kind in {'program_declaration', 'function_declaration', 'function_block_declaration'}:
-                declarations = [d for block in node.named_children if block.type.startswith('var_') for d in self.declarations(block)]
+                children = node.named_children
+                headers = [child for child in children if child.type.startswith('var_')]
+                declarations = [d for block in headers for d in self.declarations(block)]
+                body_nodes = node.children_by_field_name('body')
+                body_ids = {child.id for child in body_nodes}
+                return_type = node.child_by_field_name('return_type')
                 known = {'identifier', 'elementary_type', 'comment'}
-                for child in node.named_children:
-                    if (child.type not in known and child != node.child_by_field_name('return_type')
-                            and not child.type.startswith('var_') and child not in node.children_by_field_name('body')):
+                for child in children:
+                    if (child.type not in known and child != return_type
+                            and not child.type.startswith('var_') and child.id not in body_ids):
                         raise STUncovered('Recognized POU feature is not mapped: ' + child.type, self.span(child).start)
                 unit = Unit(self.text(node.child_by_field_name('name')), kind.removesuffix('_declaration'),
-                    self.statements(node.children_by_field_name('body')), declarations,
-                    self.text(node.child_by_field_name('return_type')), source=self.source)
-                headers = [child for child in node.named_children if child.type.startswith('var_')]
-                end_header = headers[-1].end_byte if headers else (node.child_by_field_name('return_type') or node.child_by_field_name('name')).end_byte
+                    self.statements(body_nodes), declarations, self.text(return_type), source=self.source)
+                end_header = headers[-1].end_byte if headers else (return_type or node.child_by_field_name('name')).end_byte
                 closing = [child for child in node.children if child.type.upper() in {'END_PROGRAM', 'END_FUNCTION', 'END_FUNCTION_BLOCK'}]
                 unit.body_text = self.raw[end_header:(closing[-1].start_byte if closing else node.end_byte)].decode('utf-8').strip()
                 units.append(unit)
@@ -369,33 +443,37 @@ class _Adapter:
         return SourceUnit(units, globals_, types)
 
 
-def parse_unit(source):
-    return _Adapter(source).convert()
+def parse_unit(source, *, gx3=True):
+    return _Adapter(source, gx3=gx3).convert()
 
 
-def parse_body(source):
-    return _Adapter(source, body=True).convert().units[0]
+def parse_body(source, *, gx3=True):
+    return _Adapter(source, body=True, gx3=gx3).convert().units[0]
 
 
-def parse_initializer(source, data_type):
+def parse_initializer(source, data_type, *, gx3=True):
     # Initializers are a declaration production, not a general expression.
     # This also covers the native array repetition form, e.g. [3(0)].
-    return parse_body(f'VAR __st_initial_value : {data_type} := {source}; END_VAR').declarations[0].initial
+    return parse_body(f'VAR __st_initial_value : {data_type} := {source}; END_VAR', gx3=gx3).declarations[0].initial
 
 
-def parse_source(source):
+def parse_source(source, *, gx3=True):
     # Only choose the input form, never a second parsing backend.
-    head = re.sub(r'(?s)\(\*.*?\*\)|//[^\n]*', '', source).lstrip() if isinstance(source, str) else ''
-    return parse_unit(source) if re.match(r'(PROGRAM|FUNCTION_BLOCK|FUNCTION|TYPE)\b', head, re.I) else SourceUnit([parse_body(source)], [], {})
+    comments = r'(?s)\(\*.*?\*\)|//[^\n]*' + (r'|/\*.*?\*/' if gx3 else '')
+    head = re.sub(comments, ' ', source).lstrip() if isinstance(source, str) else ''
+    if re.match(r'(PROGRAM|FUNCTION_BLOCK|FUNCTION|TYPE)\b', head, re.I):
+        return parse_unit(source, gx3=gx3)
+    return SourceUnit([parse_body(source, gx3=gx3)], [], {}, body_only=True)
 
 
 class Parser:
     """Compatibility for consumers of the previous body parser."""
-    def __init__(self, source):
+    def __init__(self, source, *, gx3=False):
         self.source, self.statements, self.unit = source, 0, None
+        self.gx3 = gx3
 
     def body(self):
-        parsed = parse_source(self.source)
+        parsed = parse_source(self.source, gx3=self.gx3)
         self.parsed = parsed
         programs = [unit for unit in parsed.units if unit.kind == 'program']
         if len(parsed.units) == 1:
