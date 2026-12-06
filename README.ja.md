@@ -47,6 +47,8 @@ Full パッケージの `GXWorks-Agent-Launcher.exe` を起動してポートを
 
 Full パッケージには `dsh-runtime/` が同梱されており、Web 上での Ladder Design、単一プラン分析、Direct 生成および後続編集に利用されます。Web に保存したモデル設定をそのまま使用し、DSH Desktop、別個の DSH アカウント、システム Node.js は不要です。ST、FBD、SFC はそれぞれのモデル経路を使用します。ソース環境での準備は[コントリビューションガイド](CONTRIBUTING.md#development-environment)を参照してください。
 
+![Web ワークベンチの画面。プロジェクト一覧、新規タスク、FX3U のラダー図、デバイスコメントを表示](resources/assets/web-workbench-ja.png)
+
 <a name="capabilities"></a>
 
 ## 対応機能
@@ -82,6 +84,8 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 | ST | Program、FB、FUNCTION の本文と宣言の編集、インターフェース変更時の呼び出し元チェック |
 | FBD | ネットワーク、オブジェクト、配線、既存 FB インスタンスの編集。`create_fbd_candidate` の `operation="create_st_fb"` で ST FB を作成、`operation="import_library"` で対応する ST ライブラリ実装を移行（FBD ライブラリ本体は対象外） |
 | SFC | 対応するチャート、ステップ、移行条件、アクション、子ソース、プロジェクト登録の編集 |
+
+![GX Works2 の GXW 編集例。ラダー図、ST ソース、FBD ネットワーク、SFC チャートを表示](resources/assets/feature-languages-ja.png)
 
 新規 `.gxw` 作成時、Ladder/SFC はシンプルプロジェクト、ST/FBD は構造化プロジェクトが既定です。メニュー構成は機種により異なり、FX1 はシンプル Ladder/SFC、他のプログラマブル FX は構造化 ST/FBD、Q/L はプロジェクト種別に応じてシンプル ST・構造化 Ladder にも対応します（パラメーター専用機種にはプログラム操作がありません）。詳細は[4 言語ワークフロー](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改)を参照してください。
 
@@ -134,6 +138,8 @@ GX Works3 には専用の MCP ファイル処理があります。Web の通常�
 4. **宣言と ST POU の作成。** FX5U と R04CPU では GX Works3 `1.128.0.1` の `edit_gx3_project` でユーザー定義構造体（`structs`）、デバイス割付付きグローバルラベル（`global_labels`）、既存 ST Program の `VAR` ローカルラベル（`local_labels`）を編集し、ST Program、FB、Function（`new_pous`）を新規作成できます。新規 FB では `VAR_INPUT`、`VAR_OUTPUT`、`VAR_IN_OUT` を宣言できます。新規 Function は `VAR_INPUT` に対応し、`return_type` に対応する基本型を指定します。
 5. **`local` モードでのコンパイルと納品。** `compile_gx3_project` で隔離コピーをコンパイルし、既定でプログラムをチェックしてコールド再オープンします。`save_output_path` に新しい `.gx3` の絶対パスを指定して出力し、`gx3_ref` で保存した結果を読み戻します。`export_xml=true` でコンパイル時とコールド再オープン時にプロジェクト XML を出力し、各段階の結果とバイト数を返します。納品ファイルはコンパイル済みの `.gx3` です。[GX Works3 の手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
+![GXW と GX3 のワークフロー。GXW の版レビューと任意のローカルコンパイル、GX3 の内容確認、検証、編集、コンパイル、結果確認を表示](resources/assets/feature-workflow-ja.png)
+
 <a name="diagnostics"></a>
 
 ## 診断とシミュレーション
@@ -146,6 +152,8 @@ GX Works3 には専用の MCP ファイル処理があります。Web の通常�
 | Simulator2 ライブ波形 | `connect_simulator` と `start_simulator_trace` で起動中ターゲットから型付き信号を読み取り専用でサンプリングし、同梱タイムラインで表示します（シナリオ入力は計画用途で、サンプリング自体は読み取り専用）。 |
 | Simulator3 隔離サンプリング | `read_gx3_simulator_devices` でコンパイル済み FX5U/R04CPU 隔離コピーをサンプリングします（1 回 1～64 アドレス、D は符号なし 16 ビットワード、M/Y/SM はビット。完了後に `simulation.stopped` を確認）。 |
 | Web 実機監視 | FX3U と FX5U を MX Component と設定済みの論理局経由で読み取り専用監視できます。操作者の承認はプロジェクトの版、アドレス範囲、有効期限に紐づきます。 |
+
+![GX Works2 と GX Works3 の主な MCP ツール。プロジェクト編集、コンパイル、診断、シミュレーターのサンプリングを一覧表示](resources/assets/feature-functions-ja.png)
 
 ## ソースからの実行とリソース配置
 
@@ -173,6 +181,8 @@ py -3.13 -m venv .venv-mcp
 ## 参考資料とライセンス
 
 Core は CPU 別の命令知識、エンジニアリング事例、決定論的な検証ルールを利用します。設計詳細、対応ワークフロー、ツール引数は[知識の構成と配布ガイド](docs/guides/runtime-owner-store-production.md)および [MCP ツールカタログ](skills/gxworks-mcp-router/references/tool-catalog.md)を参照してください。
+
+![GX Works2 の GXW 向け知識検索と生成の流れ。CPU 別の検索、プログラム生成、Core による検証を表示](resources/assets/feature-rag-ja.png)
 
 仕様書ベースで生成する場合は、`get_project_spec` を確認のうえ `draft_revision` を `expected_revision` として `changes` と共に `update_project_spec` へ送信し、更新差分をユーザーに提示して明示承認を得た後、最新の `expected_revision` と `user_confirmed=true` で `confirm_project_spec` を呼び出します。詳細は[仕様確定の手順](skills/gxworks-mcp-router/references/workflows.md#规格文档)を参照してください。
 

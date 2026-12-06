@@ -47,6 +47,8 @@ GXWorks Agent 是一套面向三菱 PLC 的工程工具链，可通过 MCP 接�
 
 Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方案分析、Direct 生成及后续修改，复用 Web 中保存的模型配置，无需安装 DSH Desktop、注册额外账号或安装系统 Node.js。ST、FBD、SFC 沿用各自模型流程。源码环境的准备方式见[贡献指南](CONTRIBUTING.md#development-environment)。
 
+![Web 工作台截图，显示工程列表、新任务面板、FX3U 梯形图与软元件注释](resources/assets/web-workbench.png)
+
 <a name="capabilities"></a>
 
 ## 能力概览
@@ -82,6 +84,8 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 | ST | 编辑 Program、FB、FUNCTION 正文与声明，并在接口变更时检查受影响的调用方 |
 | FBD | 编辑网络、对象、连线及已有 FB 实例；通过 `create_fbd_candidate` 的 `operation="create_st_fb"` 新建 ST FB，或用 `operation="import_library"` 迁移受支持的 ST 库实现（不含 FBD 库正文） |
 | SFC | 编辑受支持的流程图、步、转换、动作、子源码及工程注册信息 |
+
+![GX Works2 的 GXW 四语言编辑示例，展示梯形图、ST 源码、FBD 网络和 SFC 流程图](resources/assets/feature-languages.png)
 
 新建 `.gxw` 工程时，Ladder 与 SFC 默认使用简单工程，ST 与 FBD 默认使用结构化工程。具体菜单组合随 CPU 而定：FX1 提供简单 Ladder/SFC；其余可编程 FX 提供结构化 ST/FBD；Q/L 在项目类型允许时同时支持简单 ST 与结构化 Ladder（纯参数型目标不提供程序编辑）。详见[四语言工作流](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改)。
 
@@ -134,6 +138,8 @@ GX Works3 使用独立的 MCP 文件工作流。Web 常规建工程仍使用 GX 
 4. **编写声明和 ST POU。** FX5U 和 R04CPU 在 GX Works3 `1.128.0.1` 下可用 `edit_gx3_project` 写入自定义 `structs`、可绑定软元件的 `global_labels`、已有 ST Program 的 `VAR` 局部标签（`local_labels`），以及新建 ST Program、FB、Function（`new_pous`）。新建 FB 可声明 `VAR_INPUT`、`VAR_OUTPUT`、`VAR_IN_OUT`。新建 Function 可使用 `VAR_INPUT`，并需指定受支持的基本类型 `return_type`。
 5. **在 `local` 模式编译与交付。** `compile_gx3_project` 在隔离副本编译，默认执行程序检查，并冷重开结果。向 `save_output_path` 传入新的 `.gx3` 绝对路径发布成品，再用 `gx3_ref` 回读。启用 `export_xml=true` 后，编译和冷重开时都执行工程 XML 导出，并返回各阶段的结果与字节数。对外发布的文件为编译后的 `.gx3`。[GX Works3 工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
+![GXW 与 GX3 工程流程，展示 GXW 版本审阅和可选本地编译，以及 GX3 的盘点、校验、编辑、编译与复核](resources/assets/feature-workflow.png)
+
 <a name="diagnostics"></a>
 
 ## 诊断与仿真
@@ -146,6 +152,8 @@ GX Works3 使用独立的 MCP 文件工作流。Web 常规建工程仍使用 GX 
 | Simulator2 实时波形 | 通过 `connect_simulator` 与 `start_simulator_trace` 从已运行目标只读采样，并在内置时间轴查看器中展示（场景输入仅作计划参考，采样全程只读）。 |
 | Simulator3 隔离采样 | `read_gx3_simulator_devices` 对已编译 FX5U/R04CPU 工程的隔离副本只读采样（单次 1–64 个地址，D 为无符号 16 位字，M/Y/SM 为位，结束后检查 `simulation.stopped`）。 |
 | Web 实机监控 | FX3U 和 FX5U 可通过 MX Component 与已配置的逻辑站只读采样。操作员授权绑定工程版本、地址范围与有效期。 |
+
+![GX Works2 与 GX Works3 常用 MCP 工具一览，涵盖工程编辑、编译、诊断与仿真采样](resources/assets/feature-functions.png)
 
 ## 从源码运行与安装资源
 
@@ -173,6 +181,8 @@ py -3.13 -m venv .venv-mcp
 ## 参考资料与许可
 
 Core 基于按 CPU 组织的指令事实、工程案例与确定性规则执行校验。架构细节、完整工作流与工具参数见[知识架构与分发指南](docs/guides/runtime-owner-store-production.md)与 [MCP 工具目录](skills/gxworks-mcp-router/references/tool-catalog.md)。
+
+![GX Works2 的 GXW 知识检索与生成流程，展示按 CPU 检索、程序生成与 Core 校验](resources/assets/feature-rag.png)
 
 如需按规格文档驱动生成，先读取 `get_project_spec`，将 `draft_revision` 作为 `expected_revision` 连同 `changes` 提交给 `update_project_spec`；向用户展示更新差异并获明确同意后，再以当前 `expected_revision` 和 `user_confirmed=true` 调用 `confirm_project_spec`。详见[规格工作流](skills/gxworks-mcp-router/references/workflows.md#规格文档)。
 
