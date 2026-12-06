@@ -37,6 +37,8 @@
 | `get_diagnostics`, `validate_current_program` | 当前程序的静态诊断/验证；不代表真实 PLC 行为。 |
 | `compile_project` | Core 编译及产物构建，不能用来证明 GX Works2 原生编译。 |
 | `validate_project` | 保存工程或受支持来源的检查；native 模式检查实际 GXW。 |
+| `inspect_native_environment` | 只读查看本机 GX Works2 安装、实际 COM 模块和原生能力。可传 `installation`，省略时自动发现。无需选择工程。 |
+| `configure_native_environment` | 保存当前用户的 GX Works2 适配配置。可传 `installation` 与 `verify_project`，后者使用已保存 GXW 的隔离副本进行原生验真。 |
 | `import_current_program_to_gxworks2` | 按已有执行策略导入当前程序；pending 不是导入成功。 |
 | `execute_native_engineering` | 后台或 live 原生工程计划，执行范围服从支持的命令和用户授权。 |
 | `get_native_engineering_session`, `pause_native_engineering_session` | live 持续会话状态、revision 和步骤间暂停。 |
