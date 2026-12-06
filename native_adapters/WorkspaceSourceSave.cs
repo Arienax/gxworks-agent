@@ -2,7 +2,7 @@
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 // One-shot offline workspace save. Python owns source/declaration semantics.
-// Slots/layouts are bound to DZDataABS_Workspace 1.635.0.1 (32-bit).
+// Vendor calls use the selected x86 installation and its verified interfaces.
 using System;
 using System.IO;
 using System.Text;
@@ -23,8 +23,6 @@ namespace PlcAi.NativeAdapter
         [DllImport("kernel32")] static extern uint GetACP();
         [DllImport("kernel32")] static extern uint GetThreadLocale();
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetDllDirectory(string path);
-        [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
-        [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetModuleFileName(IntPtr module, StringBuilder path, int capacity);
 
         [StructLayout(LayoutKind.Sequential)] struct ObjectId
         {
@@ -84,14 +82,37 @@ namespace PlcAi.NativeAdapter
         object projectOpenAttributes;
         IntPtr workspace, operations;
         string installation;
-        const string NativeVersion = "1.635.0.1";
+        NativeRuntimeContext runtime;
+        string NativeVersion { get { return runtime == null ? null : runtime.Version; } }
+        readonly HashSet<IntPtr> verifiedVtables = new HashSet<IntPtr>();
+        readonly NativeComContracts comContracts = new NativeComContracts();
         // Adapter allocation capacity, not a vendor CPU program-count limit.
         const int MaxInventoryEntries = 8192;
 
-        static T Slot<T>(IntPtr self, int offset)
+        T Slot<T>(IntPtr self, int offset)
         {
-            return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(self), offset), typeof(T));
+            if (self == IntPtr.Zero) throw new InvalidOperationException("null_native_interface");
+            IntPtr table = Marshal.ReadIntPtr(self);
+            if (!verifiedVtables.Contains(table))
+            {
+                runtime.VerifyInterface(self);
+                verifiedVtables.Add(table);
+            }
+            return ComMethodBinding.Resolve<T>(self, comContracts.Offset(table, offset));
         }
+        bool OptionalTailMethod(IntPtr instance, int slot, string name)
+        {
+            if (comContracts.HasTailMethod(instance, slot)) return true;
+            Event(new { operation = "NativeOptionalComMethodUnavailable", method = name, reason = "absent_from_typelib_tail" });
+            return false;
+        }
+
+        uint MethodRva(IntPtr instance, int slot)
+        {
+            IntPtr table = Marshal.ReadIntPtr(instance);
+            return NativeAbiInventory.AddressRva(Marshal.ReadIntPtr(table, comContracts.Offset(table, slot)));
+        }
+
         sealed class NativeCallException : InvalidOperationException
         {
             internal readonly string Operation;
@@ -159,15 +180,27 @@ namespace PlcAi.NativeAdapter
         IntPtr Create(string clsid, string iid)
         {
             Guid type = new Guid(clsid), contract = new Guid(iid); IntPtr result;
+            int entry = Array.FindIndex(NativeAbiInventory.Classes, item => item[1] == clsid && item[2] == iid);
+            if (entry < 0) throw new InvalidOperationException("unresolved_native_com_class");
+            string module = NativeAbiInventory.ClassModules[entry];
+            runtime.VerifyRegistration(type, module);
             Check("CoCreateInstance:" + clsid, CoCreateInstance(ref type, IntPtr.Zero, 1, ref contract, out result), 0);
-            if (result == IntPtr.Zero) throw new InvalidOperationException("null_native_interface");
-            interfaces.Add(result); return result;
+            if (result != IntPtr.Zero) interfaces.Add(result);
+            string owner = runtime.VerifyInterface(result);
+            if (!String.Equals(Path.GetFileName(owner), module, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("native_com_activation_module_differs: " + module);
+            comContracts.Register(result, contract, owner, NativeAbiInventory.Classes[entry][0]);
+            return result;
         }
         IntPtr Query(IntPtr owner, string iid)
         {
             Guid contract = new Guid(iid); IntPtr result;
             Check("QueryInterface:" + iid, Marshal.QueryInterface(owner, ref contract, out result), 0);
-            interfaces.Add(result); return result;
+            if (result != IntPtr.Zero) interfaces.Add(result);
+            string ownerPath = runtime.VerifyInterface(result);
+            if (contract != new Guid("00000000-0000-0000-c000-000000000046"))
+                comContracts.Register(result, contract, ownerPath);
+            return result;
         }
         static uint InstalledDword(string section, string name, uint fallback)
         {
@@ -178,30 +211,14 @@ namespace PlcAi.NativeAdapter
                 return unchecked((uint)(int)key.GetValue(name));
             }
         }
-        void VerifyWorkspaceVersion()
-        {
-            IntPtr module = GetModuleHandle("DZDataABS_Workspace.dll");
-            var path = new StringBuilder(32768);
-            if (module == IntPtr.Zero || GetModuleFileName(module, path, path.Capacity) == 0) throw new InvalidOperationException("native_module_unavailable");
-            string actual = Path.GetFullPath(path.ToString());
-            string expected = Path.Combine(installation, "DNaviZero", "DataAbsorber", "DZDataABS_Workspace.dll");
-            if (!String.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)
-                    || FileVersionInfo.GetVersionInfo(actual).FileVersion != NativeVersion)
-                throw new InvalidOperationException("unverified_native_workspace_version");
-            foreach (var entry in new[] { new[] { 1692, 0x78b7d }, new[] { 1688, 0x86487 }, new[] { 1552, 0x82bbb }, new[] { 1972, 0x86769 }, new[] { 3200, 0x7e42d } })
-                if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(workspace), entry[0]) != IntPtr.Add(module, entry[1]))
-                    throw new InvalidOperationException("native_workspace_entry_mismatch");
-        }
         void Initialize(string directory)
         {
             if (IntPtr.Size != 4) throw new InvalidOperationException("native_workspace_requires_x86");
             installation = Path.GetFullPath(directory);
+            runtime = new NativeRuntimeContext(installation);
             Event(new { operation = "NativeProcessEncoding", ansi_codepage = GetACP(), thread_locale = GetThreadLocale(),
                 provenance = "process code page; project source code page is read separately" });
             string libraries = Path.Combine(installation, "DNaviZero", "DataAbsorber");
-            string binary = Path.Combine(libraries, "DZDataABS_Workspace.dll");
-            if (!File.Exists(binary) || FileVersionInfo.GetVersionInfo(binary).FileVersion != NativeVersion)
-                throw new InvalidOperationException("unverified_native_workspace_version");
             SetErrorMode(3);
             if (!SetDllDirectory(libraries)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             Check("CoInitializeEx", CoInitializeEx(IntPtr.Zero, 2), 0); initialized = true;
@@ -222,7 +239,6 @@ namespace PlcAi.NativeAdapter
             }
             finally { Marshal.FreeCoTaskMem(buffer); Marshal.FreeBSTR(extra); }
             workspace = Create("97de49af-71ee-4f89-b6c3-f8bc47b6f5ad", "a5421505-a3a7-4614-8b3e-086afa94c770");
-            VerifyWorkspaceVersion();
             IntPtr inside = Query(workspace, "2a4da64f-0505-4b64-9414-e5c97594ba51");
             Check("Inside.SetDNaviServer", Slot<PointerCall>(inside, 16)(inside, navigator, out code), code);
             // Required offline connection metadata. No communication/device API.
@@ -238,7 +254,8 @@ namespace PlcAi.NativeAdapter
             Check("Workspace.Initialize", Slot<CodeCall>(workspace, 28)(workspace, out code), code);
             IntPtr borrowed;
             Check("Workspace.GetCommonManager", Slot<FunctionCall>(workspace, 32)(workspace, 0x10003, out borrowed, out code), code);
-            Check("Workspace.SetDABOperationSetting", Slot<IntCall>(workspace, 4828)(workspace, 2), 0);
+            if (OptionalTailMethod(workspace, 4828, "SetDABOperationSetting"))
+                Check("Workspace.SetDABOperationSetting", Slot<IntCall>(workspace, 4828)(workspace, 2), 0);
             Check("Workspace.GetProjectOperation", Slot<FunctionCall>(workspace, 32)(workspace, 0x10000, out borrowed, out code), code);
             operations = Query(borrowed, "d4368a41-d713-4013-86f3-9ea1a3922930");
             navigatorPointer = navigator; insidePointer = inside;
@@ -264,7 +281,8 @@ namespace PlcAi.NativeAdapter
             string imported = Path.Combine(homePath, "isolated", projectName) + Path.DirectorySeparatorChar;
             string state = Path.Combine(imported, "Project.gd2");
             missingGuiProjectEntry = !File.Exists(state);
-            if (!File.Exists(state) || new FileInfo(state).Length == 0)
+            if ((!File.Exists(state) || new FileInfo(state).Length == 0) &&
+                OptionalTailMethod(operations, 448, "CreateProjectHash"))
                 Check("MaterializeVendorSaveState", Slot<PointerCall>(operations, 448)(operations, BStr(imported), out code), code);
             ProjectAttributes attributes;
             Check("GetProjectAttributesForOpenProject", Slot<AttributesCall>(operations, 408)(operations, home, ws, project, out attributes, out code), code);
@@ -931,12 +949,6 @@ namespace PlcAi.NativeAdapter
             ExportSavedProject(root, id, home, ws, project);
         }
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int LibraryCreateCall(IntPtr self, ObjectId project, IntPtr name, IntPtr path, IntPtr help, out ObjectId created, out int code);
-        void LibraryEntry(int offset, int rva)
-        {
-            IntPtr module = GetModuleHandle("DZDataABS_Workspace.dll");
-            if (module == IntPtr.Zero || Marshal.ReadIntPtr(Marshal.ReadIntPtr(workspace), offset) != IntPtr.Add(module, rva))
-                throw new InvalidOperationException("unverified_original_library_entry");
-        }
         void TransferLibrary(string root, IDictionary<string, object> request, bool import)
         {
             NativeRequest.Version(request, 1);
@@ -960,7 +972,6 @@ namespace PlcAi.NativeAdapter
                     ObjectFacts(child, out kind, out actual);
                     if (String.Equals(actual, name, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("target_library_already_exists");
                 }
-                LibraryEntry(1920, 0x6216d);
                 Check("Library.CreateUserLibrary", Slot<LibraryCreateCall>(workspace, 1920)(workspace, id, BStr(name), BStr(file), BStr(""), out library, out code), code);
                 var after = Children(collection);
                 if (after.Count != before.Count + 1 || before.Exists(delegate(ObjectId child) { return !after.Exists(delegate(ObjectId other) { return Same(child, other); }); }))
@@ -974,9 +985,7 @@ namespace PlcAi.NativeAdapter
             if (kind != 0x301 || actual != name) throw new InvalidOperationException("library_namespace_differs");
             if (!import)
             {
-                LibraryEntry(1928, 0x621ae);
                 Check("Library.SetOwnedLibPath", Slot<IdSetStringCall>(workspace, 1928)(workspace, library, BStr(file), out code), code);
-                LibraryEntry(1940, 0x6221e);
                 Check("Library.SaveUserLibrary", Slot<DeleteCall>(workspace, 1940)(workspace, library, out code), code);
                 if (!File.Exists(file) || new FileInfo(file).Length == 0) throw new InvalidOperationException("native_library_export_missing");
             }
@@ -1116,7 +1125,8 @@ namespace PlcAi.NativeAdapter
                 finally { Marshal.FreeCoTaskMem(data); }
             }
             Check("SaveProject", Slot<SaveCall>(operations, 24)(operations, home, ws, project, 0, id, 0, out code), code);
-            Check("FinalizeVendorSaveState", Slot<PointerCall>(operations, 448)(operations, BStr(savedDirectory), out code), code);
+            if (OptionalTailMethod(operations, 448, "CreateProjectHash"))
+                Check("FinalizeVendorSaveState", Slot<PointerCall>(operations, 448)(operations, BStr(savedDirectory), out code), code);
             string output = Path.Combine(root, "candidate.gxw");
             Check("ExportOneFileProject", Slot<ExportCall>(operations, 420)(operations, home, ws, project, BStr(output), 3, 0, 0, out code), code);
             if (!File.Exists(output) || new FileInfo(output).Length == 0) throw new InvalidOperationException("native_export_missing");
@@ -1207,11 +1217,17 @@ namespace PlcAi.NativeAdapter
             if (initialized) { initialized = false; CoUninitialize(); }
         }
         [STAThread]
-        static int Main()
+        static int Main(string[] args)
         {
             Console.InputEncoding = Encoding.UTF8; Console.OutputEncoding = new UTF8Encoding(false);
-            NativeExceptionTrace.Install();
             var json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+            if (args.Length == 2 && args[0] == "--inspect-native")
+            {
+                try { Console.WriteLine(json.Serialize(NativeAbiInventory.Inspect(args[1]))); return 0; }
+                catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+            }
+            if (args.Length != 0) return 1;
+            NativeExceptionTrace.Install();
             var adapter = new WorkspaceSourceSave(); IDictionary<string, object> request = null;
             string status = "failed", message = "", cpu = ""; int result = 1;
             try
@@ -1255,8 +1271,10 @@ namespace PlcAi.NativeAdapter
             NativeExceptionTrace.Flush("status=" + status + ";compile="
                 + (adapter.Validation == null ? "not_requested" : Convert.ToString(adapter.Validation["compile_status"]))
                 + ";records=" + NativeExceptionTrace.Count);
-            Console.WriteLine(json.Serialize(new { protocol_version = WorkspaceBusinessProtocol.Version, status = status, message = message, native_version = NativeVersion,
-                cpu = cpu,
+            Console.WriteLine(json.Serialize(new { protocol_version = WorkspaceBusinessProtocol.Version, status = status, message = message, native_version = adapter.NativeVersion,
+                cpu = cpu, native_abi = adapter.runtime == null ? null : new {
+                    schema_version = 1, workspace = adapter.workspace != IntPtr.Zero,
+                    public_diagnostics = adapter.publicReportStride != 0, advanced_diagnostics = adapter.advancedDiagnostics },
                 compile = adapter.Validation == null ? "not_requested" : adapter.Validation["compile_status"],
                 check = adapter.Validation == null ? "not_requested" : adapter.Validation["check_status"],
                 exception_trace = NativeExceptionTrace.Enabled ? NativeExceptionTrace.Count : -1,

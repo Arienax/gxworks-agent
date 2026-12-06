@@ -283,6 +283,8 @@ def _register_gx3_authoring_tools(registry):
 def output_schema(name):
     """MCP output contracts; provider function schemas remain unchanged."""
     data_properties = {
+        'inspect_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
+        'configure_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
         'inspect_gxw_project': {'source_ref': {'type': ['string', 'null']},
             'cpu_menu': {'type': 'string'}, 'programs': {'type': 'array'},
             'write_backend': {'const': 'offline'}, 'native_required': {'const': False}},

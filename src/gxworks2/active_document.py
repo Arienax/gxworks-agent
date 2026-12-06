@@ -4,6 +4,8 @@
 """Version-bound active-document transport, independent of offline Workspace."""
 from __future__ import annotations
 
+from gxworks2.workspace_observations import workspace_abi_bound
+
 import json
 import os
 from pathlib import Path
@@ -321,8 +323,18 @@ class ActiveDocumentAdapter:
         self._require_ready()
         if os.name != 'nt' or not self.executable.is_file():
             raise NativeEngineeringDriverError('活动文档读取需要已构建的本机原生适配器。')
+        from .native_environment import _read_profile
+        env = dict(os.environ)
+        env.pop('GX_NATIVE_ABI_LIVE_PROFILE', None)
+        profile = _read_profile()
+        configured = profile.get('gx_works2_executable')
+        selected = request.get('executable')
+        anchors = profile.get('live_anchors')
+        if (configured and selected and os.path.normcase(configured) == os.path.normcase(selected)
+                and isinstance(anchors, dict) and anchors):
+            env['GX_NATIVE_ABI_LIVE_PROFILE'] = json.dumps(anchors)
         child = subprocess.Popen([str(self.executable)], stdin=subprocess.PIPE,
-                encoding='utf-8', stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                encoding='utf-8', stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
             stdout, _ = child.communicate(json.dumps(request, ensure_ascii=False), timeout=self.timeout)
@@ -375,7 +387,7 @@ class ActiveDocumentAdapter:
         if not isinstance(result, dict):
             raise NativeEngineeringDriverError('活动文档适配器返回了无效结果类型。')
         if (returncode or result.get('status') != 'observed'
-                or result.get('protocol_version') != 1 or result.get('native_version') != '1.635.0.1'
+                or result.get('protocol_version') != 1 or not workspace_abi_bound(result, 'live_active_document')
                 or result.get('process_id') != request['process_id']):
             raise NativeEngineeringDriverError('当前活动文档未确认：' + str(result.get('message', 'invalid_observation')),
                                                observation=result)

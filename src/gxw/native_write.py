@@ -17,6 +17,7 @@ import struct
 from .declarations import BASIC_TYPES, LabelRecord, _type_parts, local_table_for, parse_declarations
 from .models import GXWFormatError
 from gxworks2.workspace_observations import task_configuration_values
+from gxworks2.workspace_observations import workspace_abi_bound
 from .project_metadata import (current_rows, logical_mapping, project_resource_groups, project_source_groups,
                                read_project_text_context, read_resource_source, read_task_source, verify_task_source_append)
 from .project_writer import PreparedProjectWrite, ProjectWriteResult, binary_diff
@@ -46,11 +47,15 @@ def verify_native_compilation_save(before, saved, validation, cold, observation)
     if current['cpu'] == 'FX3U/FX3UC' and gui['status'] != 'matched' and not legacy_timer_gap:
         raise GXWFormatError('saved GUI allocation configuration differs from the current workspace')
     for phase, result in (('save', validation), ('cold_reopen', cold)):
+        basic = (isinstance(observation.get('native_abi'), dict)
+                 and observation['native_abi'].get('advanced_diagnostics') is False
+                 and workspace_abi_bound(observation, 'public_diagnostics')
+                 and result.get('basic_source_check') == 'established')
         if (result.get('compilation',{}).get('acceptance') != 'accepted'
                 or result.get('compilation',{}).get('completed') is not True
                 or result.get('compilation',{}).get('diagnostics_complete') is not True
                 or result.get('public_check') != {'status':'passed','completed':True}
-                or result.get('current_source_check') != 'established'):
+                or (result.get('current_source_check') != 'established' and not basic)):
             codes = sorted({row['code'] for row in result.get('compilation', {}).get('diagnostics', [])
                             if isinstance(row, dict) and type(row.get('code')) is int})
             diagnostics = '; diagnostics=' + ','.join(f'0x{code & 0xffffffff:08x}' for code in codes) if codes else ''
@@ -59,7 +64,7 @@ def verify_native_compilation_save(before, saved, validation, cold, observation)
                 + '; public_check=' + str(result.get('public_check', {}).get('status'))
                 + '; source_check=' + str(result.get('current_source_check')) + diagnostics)
     calls = observation.get('calls',[])
-    if (observation.get('native_version')!='1.635.0.1' or observation.get('cpu')!=previous['cpu']
+    if (not workspace_abi_bound(observation) or observation.get('cpu')!=previous['cpu']
             or observation.get('status')!='observed' or observation.get('protocol_version')!=1
             or not {'SaveProject','ExportOneFileProject'}.issubset(row.get('operation') for row in calls)):
         raise GXWFormatError('native compile save observation lacks the original save/export calls')
@@ -72,10 +77,13 @@ def verify_native_compilation_save(before, saved, validation, cold, observation)
                 or any(row.get('matches') is not True or type(row.get('saved_bytes')) is not int
                     or row['saved_bytes']<0 or row['saved_bytes']!=row.get('generated_bytes') for row in channels)):
             raise GXWFormatError('cold saved code channels are incomplete or differ')
-    return ProjectWriteResult(bytes(saved),dict(operation='native_compilation_save',native_workspace=observation,
-        native_validation=validation,cold_validation=cold,validation=dict(native_save='passed',gx_compile='passed',
-            source_bodies='matched',public_check='completed-passed',saved_code='matched',cold_reopen='passed',
-            gui_configuration=gui['status'],execution='not_run')))
+    checks = dict(native_save='passed', gx_compile='passed', source_bodies='matched',
+                  public_check='completed-passed', saved_code='matched', cold_reopen='passed',
+                  gui_configuration=gui['status'], execution='not_run')
+    if validation.get('basic_source_check') == 'established':
+        checks['diagnostic_scope'] = 'basic'
+    return ProjectWriteResult(bytes(saved), dict(operation='native_compilation_save', native_workspace=observation,
+        native_validation=validation, cold_validation=cold, validation=checks))
 
 
 def workspace_body(raw: bytes) -> bytes:
@@ -1351,7 +1359,8 @@ def _native_sfc_graph_output(prepared, plan, graph_body, observation):
         if (len(changed) != 1 or changed[0] != {**matches[0], 'number': edit['target_step_reference']}
                 or trace.get('edit') != edit or trace.get('mode') != 1 or trace.get('result') != 0):
             raise GXWFormatError('native SFC jump edit was rejected or differs from the request')
-    return wanted, {'status': 'source-bound', 'cpu': plan['cpu'], 'native_version': '1.635.0.1',
+    return wanted, {'status': 'source-bound', 'cpu': plan['cpu'], 'native_version': observation.get('native_version'),
+                    **({'native_abi': observation['native_abi']} if observation.get('native_abi') is not None else {}),
                     'edits': plan['graph_edits'], 'before': initial, 'after': final,
                     'encoding': encoded[0], 'graph_check': checked[0],
                     'limits': ['original graph cells; branch values remain raw',

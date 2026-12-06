@@ -33,6 +33,8 @@ from agent_runtime.manual_tools import (
     _search_plc_manual,
 )
 from agent_runtime.native_tools import (
+    _inspect_native_environment,
+    _configure_native_environment,
     _request_native_engineering,
     _request_gxworks2_import,
     _get_fbd_catalog,
@@ -296,6 +298,20 @@ def generation_definitions(generation):
 
 
 def native_definitions(generation):
+    install_path = {'type': 'string', 'minLength': 1, 'maxLength': 4096,
+                    'description': 'GX Works2 安装根目录或 GD2.exe 的绝对路径。省略时自动发现。'}
+    yield ToolDefinition(
+        'inspect_native_environment',
+        '读取本机 GX Works2 的安装、实际 COM 模块、绑定来源和原生能力。无需选择工程。',
+        _engineering_object({'installation': install_path}), _inspect_native_environment,
+    )
+    yield ToolDefinition(
+        'configure_native_environment',
+        '检查本机 GX Works2 并保存当前用户的适配配置。可提供 GXW 路径，在隔离工作区验证编译、诊断报告和检查输入。',
+        _engineering_object({'installation': install_path, 'verify_project': {
+            'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': '可选的本机 GXW 绝对路径。'}}),
+        _configure_native_environment,
+    )
     yield ToolDefinition(
         "import_current_program_to_gxworks2",
         "请求把当前所选梯形图版本导入已打开的 GX Works2 工程。该工具只生成确认请求；用户明确确认后才会由既有高层导入服务执行。",

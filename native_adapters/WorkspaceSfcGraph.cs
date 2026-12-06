@@ -28,10 +28,6 @@ namespace PlcAi.NativeAdapter
         void RestoreRetainedSfcActions(ObjectId owner, object[] actions, object[] children)
         {
             if (actions.Length == 0) return;
-            IntPtr module = Module("DZDataABS_Workspace.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            foreach (var entry in new[] { new[] {3000, 513359}, new[] {3004, 513439}, new[] {2972, 512915} })
-                if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(workspace), entry[0]) != IntPtr.Add(module, entry[1]))
-                    throw new InvalidOperationException("sfc_retention_entry_profile_differs");
             foreach (object supplied in actions)
             {
                 var row = Fields(supplied, "number", "action_name", "zoom_name");
@@ -91,11 +87,12 @@ namespace PlcAi.NativeAdapter
             if (width == 0 || height == 0 || width > 256 || height > 4096 || (long)width * height > 65536)
                 throw new InvalidOperationException("sfc_grid_exceeds_adapter_bound");
             var cells = new List<Dictionary<string, object>>();
+            var readSymbol = Slot<SfcGraphCellCall>(converter, 760);
             for (short y = 0; y < height; y++) for (short x = 0; x < width; x++)
             {
                 short type = short.MinValue, undefined = short.MinValue, substep = short.MinValue,
                     number = short.MinValue, branch = short.MinValue, result = short.MinValue;
-                int hr = Slot<SfcGraphCellCall>(converter, 760)(converter, x, y, out type, out undefined, out substep, out number, out branch, out result, out code);
+                int hr = readSymbol(converter, x, y, out type, out undefined, out substep, out number, out branch, out result, out code);
                 if (hr < 0 || code != 0) Check("Sfc.ReadSymbol", hr, code);
                 if (result != 0) cells.Add(new Dictionary<string, object> { {"x", (int)x}, {"y", (int)y},
                     {"type", (int)type}, {"undefined", (int)undefined}, {"substep", (int)substep},
@@ -210,17 +207,15 @@ namespace PlcAi.NativeAdapter
                 Check("Workspace.GetSfcGraphFunction", Slot<ProjectFunctionCall>(workspace, 2560)(workspace, project, 0x10009, out borrowed, out code), code);
                 Guid contract = new Guid("be5a1e9b-bedf-42fe-891b-46cea35f9e04");
                 Check("Sfc.QueryInterface", Marshal.QueryInterface(borrowed, ref contract, out converter), 0);
-                IntPtr module = Module("DZDataABS_CodeGenerator.dll", NativeVersion, "DNaviZero/DataAbsorber");
-                if (fx) Module("ECCodeGeneratorFX2.dll", "15.31", "Easysocket/CodeGenerator");
-                foreach (var entry in new[] {new[] {fx ? 916 : 696,fx ? 62626 : 62544}, new[] {716,63073}, new[] {760,63885},
-                        new[] {772,64125}, new[] {700,62784}, new[] {704,62857}, new[] {844,65604}, new[] {836,65440}})
-                    if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(converter), entry[0]) != IntPtr.Add(module, entry[1]))
-                        throw new InvalidOperationException("sfc_graph_entry_profile_differs");
-                if (!fx && !readOnly)
-                    foreach (var entry in new[] {new[] {756,63815}, new[] {808,64875}, new[] {816,65036}, new[] {824,65197},
-                            new[] {832,65358}, new[] {856,65844}, new[] {864,66005}})
-                        if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(converter), entry[0]) != IntPtr.Add(module, entry[1]))
-                            throw new InvalidOperationException("sfc_symbol_writer_entry_profile_differs");
+                string converterPath = runtime.VerifyInterface(converter);
+                if (!NativeRuntimeContext.SamePath(converterPath, NativeAbiInventory.ModulePath(installation, "DZDataABS_CodeGenerator.dll")))
+                    throw new InvalidOperationException("sfc_converter_module_differs");
+                comContracts.Register(converter, contract, converterPath);
+                if (fx)
+                {
+                    string path;
+                    runtime.RequireExportModule("ECCodeGeneratorFX2.dll", "Easysocket/CodeGenerator", out path, NativeAbiInventory.SfcExports);
+                }
                 for (int index = 0; index < 9; index++)
                 {
                     byte[] data = new byte[capacity];

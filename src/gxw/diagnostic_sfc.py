@@ -75,7 +75,7 @@ def bind_native_sfc_child_snapshots(program_raw, *, owner_id, stage, reads, snap
 
 
 def bind_native_source_chain(programs, required_sources, *, project_id, native_version,
-                             selections, reads, snapshots, cpu=None):
+                             selections, reads, snapshots, cpu=None, workspace_abi_verified=False):
     """Require current original bodies for every callee and caller in a chain.
 
     Equal compiled code, names or coordinates cannot bind source offsets. Use
@@ -106,7 +106,8 @@ def bind_native_source_chain(programs, required_sources, *, project_id, native_v
         matching = selections_by_source.get((library, pou), ())
         selected = matching[-1][1] if matching else {}
         identity = project_native_source_identity(selected.get('source_object'), pou=pou,
-            program_kind=selected.get('program_kind'), project_id=project_id, native_version=native_version, library=library)
+            program_kind=selected.get('program_kind'), project_id=project_id, native_version=native_version, library=library,
+            workspace_abi_verified=workspace_abi_verified)
         if identity['status'] != 'source-resolved':
             sources.append({'pou': pou, **namespace, 'status': 'unresolved', 'reason': identity['reason']})
             continue

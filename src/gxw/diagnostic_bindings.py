@@ -249,7 +249,8 @@ def bind_native_source_snapshot(program_raw, *, body_id, reads, snapshots):
             'provenance': 'source bytes versus last original getter read of this body'}
 
 
-def project_native_source_identity(source, *, pou, program_kind, project_id, native_version, library=''):
+def project_native_source_identity(source, *, pou, program_kind, project_id, native_version, library='',
+                                   workspace_abi_verified=False):
     """Verify the original namespace, body, POU parent and language reads."""
     unresolved = {'status': 'unresolved', 'public_check_promoted': False}
 
@@ -262,7 +263,7 @@ def project_native_source_identity(source, *, pou, program_kind, project_id, nat
         return isinstance(value, dict) and value.get('hresult') == 0 and value.get('code') == 0
 
     project = native_id(project_id)
-    if native_version != '1.635.0.1' or project is None:
+    if (not workspace_abi_verified and native_version != '1.635.0.1') or project is None:
         return {**unresolved, 'reason': 'unobserved native version or missing project identity'}
     source = source if isinstance(source, dict) else {}
     kind = program_kind

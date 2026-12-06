@@ -15,6 +15,18 @@ from agent_runtime.tool_context import (
 )
 
 
+def _inspect_native_environment(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    from gxworks2.native_environment import inspect_native_environment
+
+    return inspect_native_environment(arguments.get('installation'))
+
+
+def _configure_native_environment(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    from gxworks2.native_environment import configure_native_environment
+
+    return configure_native_environment(arguments.get('installation'), verify_project=arguments.get('verify_project'))
+
+
 def _request_native_engineering(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     from application.native_engineering import normalize_native_plan, validate_native_baseline
     background = arguments.get('plan', {}).get('mode') == 'background'

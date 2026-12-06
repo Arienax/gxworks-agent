@@ -528,6 +528,9 @@ def test_workspace_transport_sends_business_protocol_and_preserves_private_evide
     import gxworks2.workspace_adapter as adapter
     if adapter.os.name != 'nt' and common_files != 'inherited':
         pytest.skip('Common Files lookup is Windows-only')
+    monkeypatch.setenv('PLC_AI_DATA_DIR', str(tmp_path / 'profile'))
+    for name in ('GX_NATIVE_ABI_VERIFY', 'GX_NATIVE_ABI_RECEIPT', 'GX_NATIVE_ABI_SFC_RECEIPT'):
+        monkeypatch.delenv(name, raising=False)
     key = 'COMMONPROGRAMFILES(X86)'
     folder = tmp_path / 'Common Files'
     folder.mkdir()

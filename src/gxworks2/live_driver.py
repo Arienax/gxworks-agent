@@ -16,6 +16,7 @@ from gxw.live_context import (_identity, _same_native_cpu, live_context_state, v
                               verify_active_saved_context, verify_active_st)
 from .engineering_driver import NativeEngineeringDriverError
 from .native_locale import native_tree_path
+from .ui_observations import visible_engineering_layout_supported
 from gxw.native_locale import native_language, program_title, ui_text
 
 
@@ -38,7 +39,7 @@ class LiveEngineeringDriver:
         self.identity = _identity(driver.inspect())
         if (profile is None or not profile.program_supported or not _same_native_cpu(profile.cpu, config['cpu'])
                 or not _same_native_cpu(self.identity['cpu_menu'], config['cpu'])
-                or self.identity['software_version'] != '1.635.0.1'):
+                or not visible_engineering_layout_supported(self.identity['software_version'])):
             raise NativeEngineeringDriverError('持续编辑的 CPU、版本或保存来源不一致。')
         tasks = native_task_scope_context(baseline)
         if tasks['status'] != 'available':

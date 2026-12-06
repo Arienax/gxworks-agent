@@ -3,6 +3,7 @@
 
 """Current-project definition plans, independent of imported user libraries."""
 from __future__ import annotations
+from gxworks2.workspace_observations import workspace_abi_bound
 
 import base64
 from dataclasses import replace
@@ -799,7 +800,7 @@ def verify_authoring(raw, command, saved, observation):
                 else 'Definition.GetOwner' if command['operation'] == 'edit_st_fb' else 'Definition.Create'}
     if command['operation'] != 'create_structure' and not global_edit and not pou_edit and not configure and not remove:
         required.add('Definition.SetSTBody')
-    if (observation.get('status') != 'saved' or observation.get('native_version') != '1.635.0.1'
+    if (observation.get('status') != 'saved' or not workspace_abi_bound(observation)
             or type(observation.get('protocol_version')) is not int or observation['protocol_version'] != 1
             or observation.get('cpu') != plan['cpu']
             or observation.get('compile') != 'not_requested' or observation.get('check') != 'not_requested'

@@ -24,6 +24,7 @@ from gxw.native_diagnostics import native_validation_source_plan, project_native
 from .finder import GXWorks2Finder
 from shared.paths import bundled_executable, cached_executable
 from .workspace_protocol import WORKSPACE_PROTOCOL, workspace_business_request
+from .workspace_observations import workspace_abi_bound
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ def _native_adapter_environment(error_type):
     return {**os.environ, key: str(folder)}
 
 
-def _run_native_adapter(executable, request, root, timeout, error_type):
+def _run_native_adapter(executable, request, root, timeout, error_type, *, verify_native_abi=False):
     # The outer process deadline also covers a COM call that never returns,
     # where the adapter's bounded progress iterator cannot run another check.
     timeout = 300.0 if timeout is None else float(timeout)
@@ -109,7 +110,9 @@ def _run_native_adapter(executable, request, root, timeout, error_type):
         gui = gui_application_save_plan((root/'input.gxw').read_bytes(), request['source'])
         if gui is not None:
             wire_request['change']['gui_application'] = b64encode(gui).decode('ascii')
-    child_env = _native_adapter_environment(error_type)
+    from .native_environment import _runtime_binding_environment
+
+    child_env = _runtime_binding_environment(_native_adapter_environment(error_type), verification=verify_native_abi)
     deadline = time.monotonic() + timeout
     def incomplete(message):
         error = error_type(message)
@@ -174,7 +177,7 @@ class _NativeWorkspaceAdapter:
                                or cached_executable(f'workspace-adapter/v{WORKSPACE_PROTOCOL}',
                                                     'PlcAi.WorkspaceSourceSave.exe')).expanduser().resolve()
         gx = GXWorks2Finder().find_executable() if installation is None else None
-        self.installation = Path(installation).resolve() if installation else gx.parent.parent if gx else None
+        self.installation = Path(installation).resolve() if installation else GXWorks2Finder.installation_root(gx) if gx else None
 
 
 class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
@@ -216,7 +219,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
             creation, calls = observed.get('creation') or {}, observed.get('calls')
             required = {'Creation.Factory', 'Creation.OpenProject', 'Creation.ReadCodePage',
                         'Creation.ReadCpu', 'Creation.ReadLanguage', 'SaveProject', 'ExportOneFileProject'}
-            if (code or observed.get('status') != 'saved' or observed.get('native_version') != '1.635.0.1'
+            if (code or observed.get('status') != 'saved' or not workspace_abi_bound(observed)
                     or observed.get('protocol_version') != 1 or creation.get('cpu') != native_cpu
                     or creation.get('encoding') != 936 or creation.get('language') != language
                     or creation.get('project_kind') != request['source']['project_kind']
@@ -316,7 +319,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
             if command['operation'] not in ('create_structure','edit_global_labels','create_global_labels','edit_pou_labels','configure_project','remove_empty_program'):
                 required.add('Definition.SetSTBody')
             if (code or observed.get('status') != 'saved' or observed.get('protocol_version') != 1
-                    or observed.get('native_version') != '1.635.0.1' or observed.get('cpu') != plan['cpu']
+                    or not workspace_abi_bound(observed) or observed.get('cpu') != plan['cpu']
                     or observed.get('compile') != 'not_requested' or observed.get('check') != 'not_requested'
                     or not isinstance(calls, list) or any(not isinstance(row, dict) or row.get('hresult', -1) < 0
                         or row.get('code') != 0 for row in calls)
@@ -354,7 +357,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
                 required = ({'Library.SetOwnedLibPath', 'Library.SaveUserLibrary'} if operation == 'export_library'
                             else {'Library.CreateUserLibrary', 'SaveProject', 'ExportOneFileProject'})
                 if (code or observed.get('status') != ('exported' if operation == 'export_library' else 'saved')
-                        or observed.get('native_version') != '1.635.0.1' or observed.get('protocol_version') != 1
+                        or not workspace_abi_bound(observed) or observed.get('protocol_version') != 1
                         or observed.get('cpu') != cpu or observed.get('compile') != 'not_requested'
                         or observed.get('check') != 'not_requested' or not isinstance(calls, list)
                         or any(not isinstance(row, dict) or type(row.get('hresult')) is not int or row['hresult'] < 0
@@ -399,7 +402,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
                 'Workspace.WriteRetainedSfcBody', 'Workspace.MarkRetainedSfcEdited', 'Workspace.MarkRetainedSfcCompileChanged'}
             required = {'OpenProjectEX2', 'Sfc.ConvertPcodeToSFC', 'Sfc.GetCmXY', 'Workspace.GetPOUBodyData'}
             required.add('Sfc.SAPOpenFX' if graph_profile['family'] == 'fx' else 'Sfc.SAPOpen')
-            if (code or observed.get('status') != 'observed' or observed.get('native_version') != '1.635.0.1'
+            if (code or observed.get('status') != 'observed' or not workspace_abi_bound(observed)
                     or observed.get('protocol_version') != 1 or observed.get('cpu') != source['cpu']
                     or observed.get('compile') != 'not_requested' or observed.get('check') != 'not_requested'
                     or not isinstance(calls, list) or any(not isinstance(row, dict) or row.get('hresult', -1) < 0 or row.get('code') != 0 for row in calls)
@@ -432,7 +435,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
             calls = observation.get('calls')
             if (returncode or observation.get('status') != 'saved'
                     or type(observation.get('protocol_version')) is not int or observation['protocol_version'] != 1
-                    or observation.get('native_version') != '1.635.0.1' or observation.get('cpu') != source['cpu']
+                    or not workspace_abi_bound(observation) or observation.get('cpu') != source['cpu']
                     or observation.get('compile') != 'not_requested' or observation.get('check') != 'not_requested'
                     or not isinstance(calls, list)
                     or any(not isinstance(c, dict) or type(c.get('hresult')) is not int or c['hresult'] < 0
@@ -477,7 +480,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
                 required.update(('Workspace.GetTaskEventName', 'Workspace.GetTaskInterval', 'Workspace.GetTaskPriority'))
             if (returncode or observation.get('status') != 'saved'
                     or type(observation.get('protocol_version')) is not int or observation['protocol_version'] != 1
-                    or observation.get('native_version') != '1.635.0.1' or observation.get('cpu') != source['cpu']
+                    or not workspace_abi_bound(observation) or observation.get('cpu') != source['cpu']
                     or observation.get('compile') != 'not_requested' or observation.get('check') != 'not_requested'
                     or not isinstance(calls, list)
                     or any(not isinstance(c, dict) or type(c.get('hresult')) is not int or c['hresult'] < 0
@@ -512,7 +515,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
             calls = observation.get('calls')
             if (returncode or observation.get('status') != 'saved'
                     or type(observation.get('protocol_version')) is not int or observation['protocol_version'] != 1
-                    or observation.get('native_version') != '1.635.0.1' or observation.get('cpu') != source['cpu']
+                    or not workspace_abi_bound(observation) or observation.get('cpu') != source['cpu']
                     or observation.get('compile') != 'not_requested' or observation.get('check') != 'not_requested'
                     or not isinstance(calls, list)
                     or any(not isinstance(c, dict) or type(c.get('hresult')) is not int or c['hresult'] < 0
@@ -562,7 +565,7 @@ class NativeWorkspaceSourceSave(_NativeWorkspaceAdapter):
                 required_calls.add('Workspace.SetPOUBodyData')
             if (returncode or observation.get('status') != 'saved'
                     or type(observation.get('protocol_version')) is not int or observation['protocol_version'] != 1
-                    or observation.get('native_version') != '1.635.0.1'
+                    or not workspace_abi_bound(observation)
                     or observation.get('cpu') != source['cpu'] or observation.get('compile') != 'not_requested'
                     or observation.get('check') != 'not_requested' or not isinstance(calls, list)
                     or any(not isinstance(c, dict) or type(c.get('hresult')) is not int or c['hresult'] < 0

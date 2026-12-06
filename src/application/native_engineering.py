@@ -403,6 +403,7 @@ def validate_native_baseline(raw, *, plc_model, live=False):
 
 def _identity(value, expected_cpu):
     from gxworks2.project_profiles import native_project_profile
+    from gxworks2.ui_observations import visible_engineering_layout_supported
     if not isinstance(value, Mapping) or any(key not in value for key in _IDENTITY_FIELDS):
         raise ValueError('The visible engineering target identity is incomplete')
     result = {key: value[key] for key in _IDENTITY_FIELDS}
@@ -413,8 +414,8 @@ def _identity(value, expected_cpu):
             or ntpath.basename(result['executable']).casefold() != 'gd2.exe'
             or not ntpath.isabs(result['executable']) or not ntpath.isabs(result['project_path'])):
         raise ValueError('The native process, project path or software identity is unconfirmed')
-    if result['software_version'] != '1.635.0.1':
-        raise ValueError('Visible engineering requires the verified GX Works2 1.635.0.1 profile')
+    if not visible_engineering_layout_supported(result['software_version']):
+        raise ValueError('Visible engineering requires a verified GX Works2 UI layout')
     expected, actual = native_project_profile(expected_cpu), native_project_profile(result['cpu_menu'])
     if expected is None or actual is None or expected.cpu != actual.cpu:
         raise ValueError('The selected native CPU differs from the requested engineering target')

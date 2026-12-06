@@ -20,13 +20,16 @@ if (-not (Test-Path -LiteralPath $compiler)) { throw "A .NET Framework C# compil
 New-Item -ItemType Directory -Path $resolvedOutput -Force | Out-Null
 $executable = Join-Path $resolvedOutput "PlcAi.WorkspaceSourceSave.exe"
 & $compiler /nologo /target:exe /platform:x86 /optimize+ "/out:$executable" `
-    "/win32manifest:$(Join-Path $repositoryRoot 'native_adapters\WorkspaceSourceSave.manifest')" /reference:System.Web.Extensions.dll `
+    "/win32manifest:$(Join-Path $repositoryRoot 'native_adapters\WorkspaceSourceSave.manifest')" /reference:System.Web.Extensions.dll /reference:System.Security.dll `
     /reference:System.Windows.Forms.dll `
     (Join-Path $repositoryRoot "native_adapters\WorkspaceSourceSave.cs") `
     (Join-Path $repositoryRoot "native_adapters\WorkspaceProjectCreation.cs") `
     (Join-Path $repositoryRoot "native_adapters\WorkspaceValidation.cs") `
     (Join-Path $repositoryRoot "native_adapters\WorkspaceTasks.cs") (Join-Path $repositoryRoot "native_adapters\WorkspaceSfcGraph.cs") `
     (Join-Path $repositoryRoot "native_adapters\NativeRequest.cs") (Join-Path $repositoryRoot "native_adapters\WorkspaceBusinessProtocol.cs") `
-    (Join-Path $repositoryRoot "native_adapters\NativeExceptionTrace.cs")
+    (Join-Path $repositoryRoot "native_adapters\NativeExceptionTrace.cs") (Join-Path $repositoryRoot "native_adapters\NativeAbiInventory.cs") `
+    (Join-Path $repositoryRoot "native_adapters\NativeRuntimeContext.cs") (Join-Path $repositoryRoot "native_adapters\NativeModuleProfiles.cs") `
+    (Join-Path $repositoryRoot "native_adapters\NativeComContracts.cs") `
+    (Join-Path $repositoryRoot "native_adapters\LegacyNavigatorContract.cs") (Join-Path $repositoryRoot "native_adapters\NativeAnchorResolvers.cs")
 if ($LASTEXITCODE -ne 0) { throw "Native workspace adapter compilation failed with exit code $LASTEXITCODE." }
 Write-Output $executable

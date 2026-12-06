@@ -5,6 +5,7 @@
 from __future__ import annotations
 from collections import defaultdict
 from .diagnostic_events import EventIndex
+from gxworks2.workspace_observations import workspace_abi_bound
 from gxw.diagnostic_sources import (
     _native_assignment_sources,
     native_inspection_queries,
@@ -114,7 +115,8 @@ def project_native_inspection(raw, observation, snapshots, validation, requested
             if all(type(getter.get(key)) is int and getter[key] == 0 for key in ('hresult', 'code')):
                 projection = project_native_source_identity(getter.get('source_object'), pou=location.get('pou'),
                     program_kind=location.get('program_kind'), project_id=(observation.get('validation') or {}).get('project'),
-                    native_version=observation.get('native_version'), library=location.get('library'))
+                    native_version=observation.get('native_version'), library=location.get('library'),
+                    workspace_abi_verified=workspace_abi_bound(observation, 'public_diagnostics'))
                 if projection['status'] == 'source-resolved':
                     projection['native_position'] = {key: location.get(key) for key in
                         ('network', 'start_step', 'step_count', 'element_id', 'action_transition_present')}

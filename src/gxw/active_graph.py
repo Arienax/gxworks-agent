@@ -9,6 +9,8 @@ object reconstruction. No prior process address is accepted as an edit target.
 """
 from __future__ import annotations
 
+from gxworks2.workspace_observations import workspace_abi_bound
+
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -148,7 +150,7 @@ def _project_ports(raw, kind, bbox, owner, sources):
 
 def active_graph_projection(observation, *, sources=None):
     if (not isinstance(observation, dict) or observation.get('status') != 'observed'
-            or observation.get('protocol_version') != 1 or observation.get('native_version') != '1.635.0.1'
+            or observation.get('protocol_version') != 1 or not workspace_abi_bound(observation, 'live_active_document')
             or observation.get('owner_kind') not in ('program', 'fb')
             or not isinstance(observation.get('owner'), str) or not observation['owner']
             or not isinstance(observation.get('networks'), list) or len(observation['networks']) > 512):

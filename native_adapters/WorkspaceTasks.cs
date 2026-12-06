@@ -1,7 +1,7 @@
 // Copyright 2026 Arienax
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-// Original resource/task interfaces, bound to Workspace 1.635.0.1 (x86).
+// Original resource/task interfaces from the verified x86 workspace.
 // Python supplies current source, ownership, configuration and append intent.
 using System;
 using System.Collections.Generic;

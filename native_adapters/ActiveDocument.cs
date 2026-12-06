@@ -36,7 +36,6 @@ namespace PlcAi.NativeAdapter
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string className,string title);
         [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr window,uint message,IntPtr wparam,IntPtr lparam,uint flags,uint timeout,out UIntPtr result);
-        const string Version = "1.635.0.1";
         static bool MutationMayHaveStarted=false;
         static bool OwnUiSuspendBalanced=true;
         static int SelectionWritesCompleted=0;
@@ -125,11 +124,11 @@ namespace PlcAi.NativeAdapter
             for(int index=0;index<left.Length;index++) if(left[index]!=right[index]) return false;
             return true;
         }
-        static NativeArray ReadConnectionHeaderArray(Memory memory,uint edit)
+        static NativeArray ReadConnectionHeaderArray(Memory memory,EditorModule edit)
         {
-            uint address=memory.U32(checked(edit+0x39a48));
+            uint address=memory.U32(checked(edit.Address("Editor")));
             if(address==0) return null;
-            if(memory.U32(address)!=checked(edit+0x274a4))
+            if(memory.U32(address)!=checked(edit.Address("EditorVtable")))
                 throw new InvalidOperationException("unverified_connection_header_array_object");
             uint header=memory.Data(checked(address+4)); byte[] raw=memory.Read(header,16);
             int stride=BitConverter.ToInt32(raw,0),count=BitConverter.ToInt32(raw,4);
@@ -141,7 +140,7 @@ namespace PlcAi.NativeAdapter
                 throw new InvalidOperationException("native_connection_header_array_outside_bound");
             return new NativeArray { Address=address,Header=header,Stride=stride,Count=count };
         }
-        static void VerifyConnectionHeaderArray(Memory memory,uint edit,NativeArray expected)
+        static void VerifyConnectionHeaderArray(Memory memory,EditorModule edit,NativeArray expected)
         {
             NativeArray current=ReadConnectionHeaderArray(memory,edit);
             if((expected==null)!=(current==null) || (expected!=null &&
@@ -160,7 +159,7 @@ namespace PlcAi.NativeAdapter
                 !SameBytes(memory.Read(witness.Ports,witness.PortRecords.Length),witness.PortRecords))
                 throw new InvalidOperationException("native_connection_records_changed_during_read");
         }
-        static Dictionary<string,object> ReadConnections(Memory memory,uint edit,NativeArray headers,
+        static Dictionary<string,object> ReadConnections(Memory memory,EditorModule edit,NativeArray headers,
             uint box,byte[] boxRecord,List<ConnectionReadWitness> witnesses)
         {
             const int portStride=0x16;
@@ -212,19 +211,53 @@ namespace PlcAi.NativeAdapter
                 "header_native_type",nativeType,"header_type_name",nameText,"port_array",portAddress,
                 "port_stride",portStride,"port_count",portCount);
         }
-        static uint Module(Process process, string name, string directory, string expectedVersion=Version)
+        sealed class EditorModule
+        {
+            internal uint Base;
+            internal Dictionary<string, uint> Rvas;
+            internal uint Address(string name) { return checked(Base + Rvas[name]); }
+        }
+
+        static void VerifyEditorProfile(string module, string file, Dictionary<string,uint> rvas)
+        {
+            string profile=Environment.GetEnvironmentVariable("GX_NATIVE_ABI_LIVE_PROFILE");
+            if(String.IsNullOrEmpty(profile)) return;
+            var record=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(profile);
+            object value;
+            if(!record.TryGetValue(module,out value)) throw new InvalidOperationException("native_live_profile_missing: "+module);
+            var row=value as Dictionary<string,object>;
+            if(row==null || !row.ContainsKey("sha256") || !row.ContainsKey("rvas")
+                || !NativeModuleProfiles.Fingerprint(file).Equals(row["sha256"]))
+                throw new InvalidOperationException("native_live_profile_stale: "+module);
+            var expected=row["rvas"] as Dictionary<string,object>;
+            if(expected==null || expected.Count!=rvas.Count)
+                throw new InvalidOperationException("native_live_profile_rva_extent: "+module);
+            foreach(var offset in rvas)
+                if(!expected.ContainsKey(offset.Key) || Convert.ToUInt32(expected[offset.Key])!=offset.Value)
+                    throw new InvalidOperationException("native_live_profile_rva_differs: "+offset.Key);
+        }
+
+        static EditorModule Module(Process process, string name, string directory)
         {
             ProcessModule found=null;
             foreach(ProcessModule item in process.Modules) if(String.Equals(item.ModuleName,name,StringComparison.OrdinalIgnoreCase))
             { if(found!=null) throw new InvalidOperationException("ambiguous_native_module"); found=item; }
             if(found==null || !String.Equals(Path.GetDirectoryName(found.FileName),directory,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("native_module_path_mismatch");
-            var v=FileVersionInfo.GetVersionInfo(found.FileName);
-            string version=String.Format("{0}.{1}.{2}.{3}",v.FileMajorPart,v.FileMinorPart,v.FileBuildPart,v.FilePrivatePart);
-            if(version!=expectedVersion) throw new InvalidOperationException("unverified_native_module_version");
-            using(var file=File.OpenRead(found.FileName)) using(var reader=new BinaryReader(file))
-            { file.Position=0x3c; int pe=reader.ReadInt32(); file.Position=pe+4; if(reader.ReadUInt16()!=0x14c) throw new InvalidOperationException("native_module_not_x86"); }
-            return unchecked((uint)found.BaseAddress.ToInt32());
+            var pe=new NativeAbiInventory.PortableExecutable(found.FileName);
+            if(pe.Machine!=0x14c) throw new InvalidOperationException("native_module_not_x86");
+            Dictionary<string,uint> rvas=null;
+            if(String.Equals(name,"fpSPRU70.OCX",StringComparison.OrdinalIgnoreCase))
+            {
+                if(!NativeAbiInventory.SpreadControlSupported(found.FileName,pe))
+                    throw new InvalidOperationException("unresolved_native_spread_layout");
+            }
+            else if(!String.Equals(name,"GD2.exe",StringComparison.OrdinalIgnoreCase))
+            {
+                rvas=LiveAnchorResolver.Resolve(name,pe);
+                VerifyEditorProfile(name,found.FileName,rvas);
+            }
+            return new EditorModule { Base=unchecked((uint)found.BaseAddress.ToInt32()),Rvas=rvas };
         }
         static void ValidateWindow(uint window,uint pid,uint thread)
         {
@@ -334,7 +367,7 @@ namespace PlcAi.NativeAdapter
                     throw new InvalidOperationException("owned_process_identity_changed");
                 string directory=Path.GetDirectoryName(executable);
                 Module(process,"GD2.exe",directory);
-                Module(process,"fpSPRU70.OCX",directory,"7.0.0.52");
+                Module(process,"fpSPRU70.OCX",directory);
                 var first=ReadSpread(memory,grid); var second=ReadSpread(memory,grid);
                 var json=new JavaScriptSerializer { MaxJsonLength=32*1024*1024 };
                 if(json.Serialize(first)!=json.Serialize(second)) throw new InvalidOperationException("native_label_table_changed_during_read");
@@ -342,7 +375,8 @@ namespace PlcAi.NativeAdapter
                 if(WindowText(doc,false).TrimEnd()!=title.TrimEnd()
                     || SendMessageTimeout(mdi,0x229,IntPtr.Zero,IntPtr.Zero,2,1000,out active)==IntPtr.Zero || active.ToUInt32()!=doc)
                     throw new InvalidOperationException("native_label_document_changed_during_read");
-                return Obj("status","observed","protocol_version",1,"native_version",Version,"process_id",pid,
+                return Obj("status","observed","protocol_version",1,"native_version",FileVersionInfo.GetVersionInfo(executable).FileVersion,
+                    "native_abi",Obj("schema_version",1,"live_active_document",true),"process_id",pid,
                     "document_handle",doc,"document_title",title,"grid_handle",grid,"control_version","7.0.0.52",
                     "table",Obj("columns",second["columns"],"rows",second["rows"]),"save_performed",false);
             }
@@ -368,16 +402,17 @@ namespace PlcAi.NativeAdapter
                     || !String.Equals(Path.GetFileName(executable),"GD2.exe",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("owned_process_identity_changed");
                 string directory=Path.GetDirectoryName(executable);
-                uint mdi=Module(process,"sc_mdi.dll",directory),fbd=Module(process,"ed_fbd.dll",directory),edit=Module(process,"sc_edit.dll",directory);
+                Module(process,"GD2.exe",directory);
+                EditorModule mdi=Module(process,"sc_mdi.dll",directory),fbd=Module(process,"ed_fbd.dll",directory),edit=Module(process,"sc_edit.dll",directory);
                 NativeArray connectionHeaders=ReadConnectionHeaderArray(memory,edit);
                 var connectionReads=new List<ConnectionReadWitness>();
-                uint manager=memory.U32(mdi+0x24008),entries=memory.U32(manager+0x3c),count=memory.U32(manager+0x40);
+                uint manager=memory.U32(mdi.Address("MdiManager")),entries=memory.U32(manager+0x3c),count=memory.U32(manager+0x40);
                 if(count<1 || count>256) throw new InvalidOperationException("native_editor_manager_bound");
                 uint editor=0,sclded=0; int matches=0;
                 for(uint index=0;index<count;index++)
                 {
                     uint candidate=memory.U32(entries+4*index),native=memory.U32(candidate+0x14);
-                    if(native!=0 && memory.U32(native)==fbd+0x50a98 && memory.U32(native+0xc)==view)
+                    if(native!=0 && memory.U32(native)==fbd.Address("FbdVtable") && memory.U32(native+0xc)==view)
                     { editor=candidate; sclded=native; matches++; }
                 }
                 if(matches!=1) throw new InvalidOperationException("active_fbd_editor_not_unique");
@@ -395,7 +430,7 @@ namespace PlcAi.NativeAdapter
                     for(int n=0;n<boxes.Count;n++)
                     {
                         uint address=boxes.Item(n); byte[] raw=memory.Read(address,boxes.Stride);
-                        if(boxes.Stride!=120 || BitConverter.ToUInt32(raw,0)!=edit+0x27478) throw new InvalidOperationException("unverified_box_record_layout");
+                        if(boxes.Stride!=120 || BitConverter.ToUInt32(raw,0)!=edit.Address("BoxVtable")) throw new InvalidOperationException("unverified_box_record_layout");
                         uint pointer=BitConverter.ToUInt32(raw,0x1a);
                         uint nativeType=BitConverter.ToUInt32(raw,0x1e);
                         // Only mappings witnessed in the active-document ABI.
@@ -424,17 +459,20 @@ namespace PlcAi.NativeAdapter
                 foreach(var witness in connectionReads) VerifyConnectionRead(memory,witness);
                 VerifyConnectionHeaderArray(memory,edit,connectionHeaders);
                 uint cursor=memory.U32(sclded+0x19a);
-                return Obj("status","observed","protocol_version",1,"native_version",Version,"process_id",pid,"ui_thread",thread,
+                return Obj("status","observed","protocol_version",1,"native_version",FileVersionInfo.GetVersionInfo(executable).FileVersion,
+                    "native_abi",Obj("schema_version",1,"live_active_document",true),"process_id",pid,"ui_thread",thread,
                     "document_handle",doc,"view_handle",view,"data_id",dataId,"editor",editor,"mdiwin",sclded,"active_network",active,
-                    "modules",Obj("sc_mdi.dll",mdi,"ed_fbd.dll",fbd,"sc_edit.dll",edit),
-                    "native_edit_state",Obj("inline_editor",memory.U32(fbd+0x6b288),
-                        "network_clipboard_active",memory.U32(fbd+0x69454),
+                    "modules",Obj("sc_mdi.dll",mdi.Base,"ed_fbd.dll",fbd.Base,"sc_edit.dll",edit.Base),
+                    "editor_addresses",Obj("manager",mdi.Address("MdiManager"),"vtable",fbd.Address("FbdVtable"),
+                        "inline_editor",fbd.Address("InlineEditor"),"network_clipboard",fbd.Address("NetworkClipboard")),
+                    "native_edit_state",Obj("inline_editor",memory.U32(fbd.Address("InlineEditor")),
+                        "network_clipboard_active",memory.U32(fbd.Address("NetworkClipboard")),
                         "base_mode",BitConverter.ToUInt16(memory.Read(sclded+0x10a,2),0),
                         "guided_override",memory.U32(sclded+0xda),"override_mode",memory.U32(sclded+0xd2),
                         "guided_submode",BitConverter.ToUInt16(memory.Read(sclded+0x164,2),0),
-                        "auto_connect",memory.U32(fbd+0x69458),
-                        "connection_stage",memory.U32(fbd+0x6b488),
-                        "pending_connection_network",unchecked((int)memory.U32(fbd+0x6adac)),
+                        "auto_connect",memory.U32(fbd.Address("AutoConnect")),
+                        "connection_stage",memory.U32(fbd.Address("ConnectionStage")),
+                        "pending_connection_network",unchecked((int)memory.U32(fbd.Address("PendingNetwork"))),
                         "cursor_logical",cursor==0?null:new int[]{unchecked((int)memory.U32(cursor+0x28)),unchecked((int)memory.U32(cursor+0x2c))}),
                     "context",Obj("manager",manager,"entries",entries,"editor_count",count,"network_list",list,"network_array",networks.Describe()),
                     "networks",rows,"save_performed",false,"target_memory_written",false);
@@ -442,11 +480,11 @@ namespace PlcAi.NativeAdapter
         }
         static void VerifyCurrentMembership(Memory memory,Dictionary<string,object> before,Dictionary<string,object> network)
         {
-            var modules=(Dictionary<string,object>)before["modules"]; var context=(Dictionary<string,object>)before["context"];
-            uint manager=memory.U32(Convert.ToUInt32(modules["sc_mdi.dll"])+0x24008),editor=Convert.ToUInt32(before["editor"]),native=Convert.ToUInt32(before["mdiwin"]);
+            var addresses=(Dictionary<string,object>)before["editor_addresses"]; var context=(Dictionary<string,object>)before["context"];
+            uint manager=memory.U32(Convert.ToUInt32(addresses["manager"])),editor=Convert.ToUInt32(before["editor"]),native=Convert.ToUInt32(before["mdiwin"]);
             if(manager!=Convert.ToUInt32(context["manager"]) || memory.U32(manager+0x3c)!=Convert.ToUInt32(context["entries"])
                 || memory.U32(manager+0x40)!=Convert.ToUInt32(context["editor_count"]) || memory.U32(editor+0x14)!=native
-                || memory.U32(native)!=Convert.ToUInt32(modules["ed_fbd.dll"])+0x50a98 || memory.U32(native+0xc)!=Convert.ToUInt32(before["view_handle"])
+                || memory.U32(native)!=Convert.ToUInt32(addresses["vtable"]) || memory.U32(native+0xc)!=Convert.ToUInt32(before["view_handle"])
                 || Hex(memory.Read(editor+0x20,48))!=(string)before["data_id"])
                 throw new InvalidOperationException("active_editor_reconstructed_before_selection");
             bool found=false; uint entries=Convert.ToUInt32(context["entries"]),count=Convert.ToUInt32(context["editor_count"]);
@@ -502,10 +540,10 @@ namespace PlcAi.NativeAdapter
                 if(!GetProcessTimes(memory.Handle,out created,out exited,out kernel,out user)
                     || (((ulong)created.High<<32)|created.Low).ToString(CultureInfo.InvariantCulture)!=Text(request,"process_started"))
                     throw new InvalidOperationException("owned_process_identity_changed_before_selection");
-                var modules=(Dictionary<string,object>)before["modules"];
-                if(memory.U32(Convert.ToUInt32(modules["ed_fbd.dll"])+0x6b288)!=0)
+                var addresses=(Dictionary<string,object>)before["editor_addresses"];
+                if(memory.U32(Convert.ToUInt32(addresses["inline_editor"]))!=0)
                     throw new InvalidOperationException("native_inline_editor_pending");
-                if(memory.U32(Convert.ToUInt32(modules["ed_fbd.dll"])+0x69454)!=0)
+                if(memory.U32(Convert.ToUInt32(addresses["network_clipboard"]))!=0)
                     throw new InvalidOperationException("native_network_clipboard_pending");
                 IntPtr ui=OpenThread(0x62,false,Convert.ToUInt32(before["ui_thread"]));
                 if(ui==IntPtr.Zero) throw new InvalidOperationException("open_owned_ui_thread_failed");
@@ -517,9 +555,9 @@ namespace PlcAi.NativeAdapter
                     // No GUI messages while suspended. Re-derive the complete
                     // current membership and compare full records before writes.
                     VerifyCurrentMembership(memory,before,network);
-                    if(memory.U32(Convert.ToUInt32(modules["ed_fbd.dll"])+0x6b288)!=0)
+                    if(memory.U32(Convert.ToUInt32(addresses["inline_editor"]))!=0)
                         throw new InvalidOperationException("native_inline_editor_changed_before_selection");
-                    if(memory.U32(Convert.ToUInt32(modules["ed_fbd.dll"])+0x69454)!=0)
+                    if(memory.U32(Convert.ToUInt32(addresses["network_clipboard"]))!=0)
                         throw new InvalidOperationException("native_network_clipboard_changed_before_selection");
                     foreach(var element in elements)
                     {

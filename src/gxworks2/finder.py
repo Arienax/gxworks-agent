@@ -21,11 +21,14 @@ class GXWorks2Finder:
         Path(r"D:\GXWORKS2\GPPW2\GD2.exe"),
     )
 
-    def find_executable(self, *, sessions=None):
+    def find_executable(self, *, sessions=None, remember=True):
         configured = os.path.expandvars(os.environ.get("GXWORKS2_EXE", "").strip().strip('"'))
         if configured and Path(configured).is_file() and Path(configured).name.casefold() == 'gd2.exe':
             return Path(configured).resolve()
         cache_file = user_data_dir() / "gxworks2-installation.json"
+        adapted = self._cached_executable(cache_file.with_name("gxworks2-native-profile.json"))
+        if adapted is not None and adapted.name.casefold() == 'gd2.exe' and adapted.is_file():
+            return adapted.resolve()
         cached = self._cached_executable(cache_file)
         legacy_cached = None
         if cached is None and (legacy_dir := legacy_user_data_dir()) is not None:
@@ -41,13 +44,24 @@ class GXWorks2Finder:
                 seen.add(key)
                 if candidate.name.casefold() == 'gd2.exe' and candidate.is_file():
                     executable = candidate.resolve()
-                    if executable != cached:
+                    if remember and executable != cached:
                         try:
                             SessionStore._write_json(cache_file, {"gx_works2_executable": str(executable)})
                         except OSError:
                             pass  # A read-only user data directory must still support discovery.
                     return executable
         return None
+
+    def inspect_native_environment(self, installation=None, *, executable=None, include_metadata=False):
+        """Return x86 module and activation evidence for the selected installation."""
+        from .native_environment import inspect_native_environment
+
+        return inspect_native_environment(installation, executable=executable, include_metadata=include_metadata, finder=self)
+
+    @staticmethod
+    def installation_root(executable):
+        parent = Path(executable).parent
+        return parent.parent if parent.name.casefold() == 'gppw2' else parent
 
     @staticmethod
     def _cached_executable(cache_file):

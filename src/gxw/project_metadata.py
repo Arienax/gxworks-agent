@@ -3,6 +3,7 @@
 
 """Lossless updates of observed GXW metadata (no XML reserialization)."""
 from __future__ import annotations
+from gxworks2.workspace_observations import workspace_abi_bound
 
 import base64
 from collections import defaultdict
@@ -700,7 +701,7 @@ def native_project_compile_option_initialization(before: bytes, after: bytes, ob
     """
     creation = observation.get('creation') or {}
     attributes = creation.get('project_attributes') or {}
-    if (observation.get('native_version') != '1.635.0.1'
+    if (not workspace_abi_bound(observation)
             or type(attributes.get('attribute')) is not int or attributes['attribute'] != 1
             or type(attributes.get('mode')) is not int or attributes['mode'] != 2):
         return None

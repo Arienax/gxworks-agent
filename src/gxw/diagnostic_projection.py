@@ -3,6 +3,7 @@
 
 """Bind native validation evidence in independently reviewable phases."""
 from __future__ import annotations
+from gxworks2.workspace_observations import workspace_abi_bound
 
 from collections import Counter, defaultdict
 
@@ -465,7 +466,7 @@ def _project_native_validation(raw, observation, snapshots, *, event_index=None)
     library_sources = _native_validation_library_sources(raw)
     if (not isinstance(observation, dict) or observation.get('protocol_version') != 1
             or type(observation.get('protocol_version')) is not int
-            or observation.get('native_version') != '1.635.0.1'
+            or not workspace_abi_bound(observation)
             or observation.get('cpu') != context['cpu']
             or observation.get('status') not in ('observed', 'failed')):
         raise GXWFormatError('native validation observation has an unbound protocol, version or CPU')
@@ -479,7 +480,7 @@ def _project_native_validation(raw, observation, snapshots, *, event_index=None)
     all_programs = {**programs, **{(row['library'], row['name']): row['raw'] for row in library_sources}}
     source_bodies = bind_native_source_chain(all_programs, list(all_programs), project_id=project,
         native_version=observation['native_version'], selections=events, reads=events,
-        snapshots=snapshots, cpu=context['cpu'])
+        snapshots=snapshots, cpu=context['cpu'], workspace_abi_verified=workspace_abi_bound(observation))
     imported = {'status': 'unresolved', 'streams': [], 'reason': 'original imported HDB is missing'}
     if isinstance(snapshots.get('imported-hdb.bin'), bytes):
         try:
@@ -508,7 +509,8 @@ def _project_native_validation(raw, observation, snapshots, *, event_index=None)
         result = bind_native_check_selection(result, selection)
     compile_context = bind_native_compile_source_context(all_programs, project_id=project,
         native_version=observation['native_version'], events=events, snapshots=snapshots,
-        selection=selection, compilation=result['compilation'], cpu=context['cpu'])
+        selection=selection, compilation=result['compilation'], cpu=context['cpu'],
+        workspace_abi_verified=workspace_abi_bound(observation))
     result['compilation']['source_context'] = compile_context
     declaration_bindings = bind_native_compile_declarations([*sources, *library_sources],
         events=events, source_context=compile_context)
@@ -548,14 +550,20 @@ def _project_native_validation(raw, observation, snapshots, *, event_index=None)
     result['diagnostic_projection'].update(source_audits=source_audits,
         source_body_binding=_public_source_audit_binding(source_audits, result['diagnostic_projection']['public_diagnostics']))
     phase_reads_complete = _source_phase_reads(events, all_programs, source_bodies, snapshots, cpu=context['cpu'])
-    code_current = (selection['status'] == 'verified' and configuration_current and phase_reads_complete
+    publication_current = (selection['status'] == 'verified' and configuration_current and phase_reads_complete
         and result['compilation']['acceptance'] == 'accepted'
-        and result['published_resources']['correspondence'] == 'current'
+        and result['published_resources']['correspondence'] == 'current')
+    code_current = (publication_current
         and result['owned_check_inputs']['correspondence'] == 'current'
         and result['checker_resources']['correspondence'] in ('current', 'not_observed')
         and not result['checker_resources']['observation_errors'])
     current_check = code_current and (result['raw_backend_check']['completed'] or result['public_check']['completed'])
     result['current_source_check'] = 'established' if code_current and result['public_check']['completed'] else 'not_established'
+    if (workspace_abi_bound(observation, 'public_diagnostics') and observation.get('native_abi')
+            and observation['native_abi'].get('advanced_diagnostics') is False):
+        result['basic_source_check'] = ('established' if publication_current and result['public_check']['completed']
+                                         else 'not_established')
+        result['advanced_diagnostics'] = {'status': 'degraded', 'reason': 'private module layout has no matching profile'}
     lexical_reads = bind_native_code_lexical_read(events, generated_names, snapshots,
                                                 cpu=context['cpu'], codepage=context['codepage'])
     lexical_by_resource = {row['resource']: row for row in lexical_reads if row['status'] == 'current'}

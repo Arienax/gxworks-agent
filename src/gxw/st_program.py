@@ -8,6 +8,7 @@ write files, open an IDE, compile, or turn stored addresses into current results
 The isolated workspace adapter owns the native save operation.
 """
 from __future__ import annotations
+from gxworks2.workspace_observations import workspace_abi_bound
 
 import base64
 from copy import deepcopy
@@ -193,7 +194,7 @@ def verify_background_st_program_save(baseline, command, saved, observation):
                      'Workspace.CreateTaskElement', 'Workspace.SetTaskElementName', 'Workspace.SetTaskElementLine'}
     if (not isinstance(observation, dict) or observation.get('status') != 'saved'
             or type(observation.get('protocol_version')) is not int or observation['protocol_version'] != 1
-            or observation.get('native_version') != '1.635.0.1' or observation.get('cpu') != plan['cpu']
+            or not workspace_abi_bound(observation) or observation.get('cpu') != plan['cpu']
             or observation.get('compile') != 'not_requested' or observation.get('check') != 'not_requested'
             or not isinstance(calls, list) or any(not isinstance(row, dict)
                 or not isinstance(row.get('operation'), str)

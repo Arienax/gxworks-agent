@@ -8,6 +8,8 @@ Graph references describe source bindings, not SFC execution semantics. Unknown
 storage modes, graph instructions and registration qualifiers remain explicit.
 """
 from __future__ import annotations
+
+from gxworks2.workspace_observations import workspace_abi_bound
 from .project_metadata import project_stream_mapping
 
 from dataclasses import dataclass
@@ -171,7 +173,7 @@ class SfcProjectContext:
         region = self.source.layout['graph']
         current = self.source.raw[region['offset']:region['offset'] + region['size']]
         if (not isinstance(evidence, dict) or evidence.get('status') != 'source-bound'
-                or evidence.get('cpu') != self.project['cpu'] or evidence.get('native_version') != '1.635.0.1'
+                or evidence.get('cpu') != self.project['cpu'] or not workspace_abi_bound(evidence)
                 or evidence.get('logical_name') != self.program_name or evidence.get('source_body_hex') != current.hex()):
             return None
         grid = evidence.get('after')

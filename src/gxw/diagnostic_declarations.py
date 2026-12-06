@@ -327,7 +327,7 @@ def correlate_native_compile_declaration(report, *, cpu, binding):
 
 
 def bind_native_compile_source_context(programs, *, project_id, native_version, events, snapshots,
-                                       selection, compilation, cpu=None):
+                                       selection, compilation, cpu=None, workspace_abi_verified=False):
     """Bind completed Build reports to original source reads around that Build.
 
     Rejected compilation can have current source positions even though it has
@@ -353,7 +353,7 @@ def bind_native_compile_source_context(programs, *, project_id, native_version, 
         reads = list(events.numbered('NativeBodyRead', stage=stage))
         phase_reads = EventIndex.of(events.rows('NativeBodyRead', 'NativeSfcChildRead', stage=stage))
         binding = bind_native_source_chain(programs, list(programs), project_id=project_id, native_version=native_version,
-            selections=selections, reads=phase_reads, snapshots=snapshots)
+            selections=selections, reads=phase_reads, snapshots=snapshots, workspace_abi_verified=workspace_abi_verified)
         stages.append({'stage': stage, **binding})
         selection_counts, read_counts = {}, {}
         if binding['status'] == 'current' and len(reads) == len(selections) == len(programs):
@@ -383,11 +383,12 @@ def bind_native_source_references(events, *, compilation):
     queries = list(events.numbered('Compiler.GetProgramAnalysis3'))
     records = list(events.numbered('NativeSourceReferences'))
     polls = list(events.numbered('NativeReferenceProgress'))
+    public_only = bool(polls) and all(row.get('report_interface') == 'public-compiler' for _, row in polls)
     build_ends = [i for i, row in events.numbered('Progress') if row.get('percent') == 100]
     check_starts = [i for i, _ in events.numbered('Compiler.ProgramCheck')]
     if (compilation.get('acceptance') != 'accepted' or len(creates) != 1 or len(queries) != 1 or len(records) != 1
             or not polls or not build_ends or not check_starts
-            or not source_reference_modules_bound(tuple(events.rows('OwnedBackendModule')))):
+            or (not public_only and not source_reference_modules_bound(tuple(events.rows('OwnedBackendModule'))))):
         return {**unresolved, 'reason': 'original reference analysis or current compilation is incomplete'}
     create_index, create = creates[0]; query_index, query = queries[0]; record_index, record = records[0]
     if (any(type(row.get(key)) is not int or row[key] != 0
@@ -401,7 +402,8 @@ def bind_native_source_references(events, *, compilation):
             or not max(build_ends) < create_index < min(i for i, _ in polls)
             or not max(i for i, _ in polls) < query_index <= record_index < min(check_starts)):
         return {**unresolved, 'reason': 'original reference query is unbound, partial or out of order'}
-    reports_by_poll = events.grouped('NativeReferenceRawReports', key=lambda row: row.get('poll'))
+    reports_by_poll = events.grouped('NativeReferencePublicReports' if public_only else 'NativeReferenceRawReports',
+                                     key=lambda row: row.get('poll'))
     seen = set()
     for poll_index, poll in polls:
         if (any(type(poll.get(key)) is not int or poll[key] != 0 for key in ('hresult', 'code'))

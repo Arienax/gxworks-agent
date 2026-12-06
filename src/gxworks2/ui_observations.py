@@ -12,6 +12,15 @@ from copy import deepcopy
 import re
 
 from gxw.models import GXWFormatError
+from .project_profiles import GXWORKS2_NATIVE_VERSION
+
+
+_UI_LAYOUT_VERSION = '.'.join(map(str, GXWORKS2_NATIVE_VERSION))
+
+
+def visible_engineering_layout_supported(software_version):
+    """Whether the version has a catalogued UI control layout."""
+    return software_version == _UI_LAYOUT_VERSION
 
 
 def native_allocation_controls(control_profile: str) -> dict:
@@ -35,7 +44,7 @@ def native_allocation_controls(control_profile: str) -> dict:
     if not isinstance(control_profile, str) or control_profile not in schemas:
         raise GXWFormatError('native allocation control profile is unverified')
     return {'control_profile': control_profile, 'status': 'static_resource_observed',
-            'software_version': '1.635.0.1', **schemas[control_profile]}
+            'software_version': _UI_LAYOUT_VERSION, **schemas[control_profile]}
 
 
 def _bounded_allocation_grid_rows(rows, columns):

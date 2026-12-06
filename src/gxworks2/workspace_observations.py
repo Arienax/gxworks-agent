@@ -14,6 +14,16 @@ from enum import Enum
 from gxw.models import GXWFormatError
 
 
+def workspace_abi_bound(observation, capability='workspace'):
+    """Bind current receipts to the selected adapter contract, including legacy receipts."""
+    abi = observation.get('native_abi')
+    if abi is None:
+        return observation.get('native_version') == '1.635.0.1'
+    version = observation.get('native_version')
+    return (isinstance(abi, dict) and type(abi.get('schema_version')) is int and abi['schema_version'] == 1
+            and isinstance(version, str) and bool(version) and abi.get(capability) is True)
+
+
 class EvidenceOrigin(str, Enum):
     """Stable collector origins; descriptions are never evidence identifiers."""
 
@@ -55,10 +65,33 @@ def native_code_reader_scope(cpu):
     return None
 
 
+def _local_binding(row):
+    return row.get('binding') == 'verified-local-anchors'
+
+
+def _bound_anchor(row, field):
+    return _local_binding(row) and type(row.get(field)) is int and row[field] > 0
+
+
+def _bound_modules(events, names):
+    versions = {}
+    for name in names:
+        rows = [row for row in events if row.get('operation') == 'OwnedBackendModule' and row.get('name') == name]
+        if (not rows or any(not _local_binding(row) or not isinstance(row.get('sha256'), str)
+                           or len(row['sha256']) != 64 for row in rows)
+                or len({(row.get('path'), row.get('version'), row['sha256']) for row in rows}) != 1):
+            return {}
+        versions[name] = rows[0]['version']
+    return versions
+
+
 def check_input_kind(event, *, native_version, checker_version):
     backend = event.get('input_backend')
     sfc = isinstance(backend, dict) and backend.get('module') == 'DZDataABS_Compiler.dll'
-    if native_version != '1.635.0.1' or checker_version != ('1.635.0.1' if sfc else '15.50'):
+    if _local_binding(event):
+        if not native_version or not checker_version:
+            return None
+    elif native_version != '1.635.0.1' or checker_version != ('1.635.0.1' if sfc else '15.50'):
         return None
     return 'sfc' if sfc else 'structured'
 
@@ -67,19 +100,26 @@ def check_input_layout_bound(event, *, sfc):
     if (event.get('compiler_member_offset') != (8 if sfc else 12)
             or event.get('manager_records_offset') != 32):
         return False
-    if sfc and event.get('input_backend') != {'module': 'DZDataABS_Compiler.dll', 'version': '1.635.0.1',
-                                             'progress_rva': 0x73e5, 'program_check_rva': 0x4810}:
-        return False
+    if sfc:
+        backend = event.get('input_backend') or {}
+        if _local_binding(event):
+            if (backend.get('module') != 'DZDataABS_Compiler.dll' or not _bound_anchor(backend, 'progress_rva')
+                    or not _bound_anchor(backend, 'program_check_rva')):
+                return False
+        elif backend != {'module': 'DZDataABS_Compiler.dll', 'version': '1.635.0.1',
+                         'progress_rva': 0x73e5, 'program_check_rva': 0x4810}:
+            return False
     contract = event.get('input_contract')
     return contract is None or contract == {'schema_version': 1, 'kind': 'sfc' if sfc else 'structured', 'status': 'verified'}
 
 
 def check_input_framing_bound(framing, *, sfc):
     return (framing.get('reader_module') == 'DZDataABS_SICConverter.dll'
-        and framing.get('reader_version') == '1.635.0.1'
+        and (_local_binding(framing) or framing.get('reader_version') == '1.635.0.1')
         and evidence_origin_bound(framing, EvidenceOrigin.SFC_LENGTH_PREFIX)) if sfc else (
-        framing.get('reader_module') == 'ECCompiler_IEC.dll' and framing.get('reader_version') == '15.50'
-        and framing.get('reader_rva') == 0x39f30 and framing.get('code') == 0
+        framing.get('reader_module') == 'ECCompiler_IEC.dll' and (_bound_anchor(framing, 'reader_rva') or
+             (framing.get('reader_version') == '15.50' and framing.get('reader_rva') == 0x39f30))
+        and framing.get('code') == 0
         and evidence_origin_bound(framing, EvidenceOrigin.STRUCTURED_CHECK_ENVELOPE))
 
 
@@ -119,26 +159,31 @@ def task_configuration_values(configuration):
 
 
 def source_reference_modules_bound(events):
+    names = ('DZDataABS_CompilerAdapter.dll', 'DZDataABS_Compiler_IEC.dll')
+    if _bound_modules(events, names):
+        return True
     return all({row.get('version') for row in events if row.get('operation') == 'OwnedBackendModule'
                 and row.get('name') == name} == {'1.635.0.1'}
-               for name in ('DZDataABS_CompilerAdapter.dll', 'DZDataABS_Compiler_IEC.dll'))
+               for name in names)
 
 
 def structured_input_reader_bound(item):
-    return (isinstance(item, dict) and item.get('framing', {}).get('reader_module') == 'ECCompiler_IEC.dll'
-            and item['framing'].get('reader_version') == '15.50')
+    framing = item.get('framing', {}) if isinstance(item, dict) else {}
+    return (framing.get('reader_module') == 'ECCompiler_IEC.dll'
+            and (_bound_anchor(framing, 'reader_rva') or framing.get('reader_version') == '15.50'))
 
 
 def public_report_converter_bound(row):
-    return (row.get('module') == 'DZDataABS_CompilerAdapter.dll' and row.get('version') == '1.635.0.1'
-            and row.get('converter_rva') == 0x8e48 and row.get('original_record_size') == 68
-            and row.get('record_size') == 100)
+    return (row.get('module') == 'DZDataABS_CompilerAdapter.dll'
+            and (_bound_anchor(row, 'converter_rva') or
+                 (row.get('version') == '1.635.0.1' and row.get('converter_rva') == 0x8e48))
+            and row.get('original_record_size') == 68 and row.get('record_size') == 100)
 
 
 def source_named_check_diagnostics(row, *, resource=None, reports=()):
     backend = row.get('input_backend')
     if (isinstance(backend, dict) and backend.get('module') == 'DZDataABS_Compiler.dll'
-            and backend.get('version') == '1.635.0.1'):
+            and (_local_binding(backend) or backend.get('version') == '1.635.0.1')):
         return True
     rows = row.get('rows')
     return (row.get('input_contract') == {'schema_version': 1, 'kind': 'structured', 'status': 'verified'}
@@ -154,6 +199,10 @@ def check_input_versions(events, first_copy):
     sfc = isinstance(backend, dict) and backend.get('module') == 'DZDataABS_Compiler.dll'
     required = {'DZDataABS_CompilerAdapter.dll', 'DZDataABS_Compiler.dll', 'DZDataABS_SICConverter.dll'} if sfc else {
         'DZDataABS_CompilerAdapter.dll', 'DZDataABS_Compiler_IEC.dll', 'DZDataABS_SICConverter_IEC.dll'}
+    if _local_binding(first_copy):
+        reader = 'DZDataABS_SICConverter.dll' if sfc else 'ECCompiler_IEC.dll'
+        resolved = _bound_modules(events, required | {reader})
+        return resolved.get('DZDataABS_CompilerAdapter.dll'), resolved.get(reader)
     owner_version = '1.635.0.1' if all((name, '1.635.0.1') in versions
         and all(version == '1.635.0.1' for module, version in versions if module == name) for name in required) else None
     return owner_version, owner_version if sfc else ec_version

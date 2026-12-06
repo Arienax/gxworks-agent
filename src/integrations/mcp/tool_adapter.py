@@ -42,7 +42,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                                else output_schema(function["name"])),
                 annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES,
                     "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
-                    "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "list_simulator_targets",
+                    "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",
                     "inspect_gxworks2_csv_files", "get_generation_context", "get_fbd_catalog",
                     "read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps",
                     "read_fbd_libraries",

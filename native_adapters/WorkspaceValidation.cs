@@ -63,6 +63,7 @@ namespace PlcAi.NativeAdapter
         }
         string validationRoot;
         int nativeCodePage;
+        uint? checkManagerImportSlot;
         List<Dictionary<string, object>> nativeReferences;
         [StructLayout(LayoutKind.Sequential)] struct CompilerInitialize { public IntPtr Path; public ObjectId Project; }
         [StructLayout(LayoutKind.Sequential)] struct NativeCodeRange { public IntPtr Resource; public int Start, Count, Timestamp; }
@@ -87,7 +88,6 @@ namespace PlcAi.NativeAdapter
         [DllImport("msvcr71.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_mbctolower")] static extern int NativeLower(int value);
         [DllImport("msvcr71.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_mbctoupper")] static extern int NativeUpper(int value);
         [DllImport("msvcr71.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_ismbclower")] static extern int NativeIsLower(int value);
-        [DllImport("kernel32", CharSet = CharSet.Ansi, ExactSpelling = true)] static extern IntPtr GetProcAddress(IntPtr module, string name);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr ReaderNewCall();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ReaderOpenCall(IntPtr handle, int cpu, int mode);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ReaderVersionCall(IntPtr handle, int count, [In] uint[] versions);
@@ -98,12 +98,6 @@ namespace PlcAi.NativeAdapter
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ReaderStepsCall(IntPtr handle,
             int inputSize, [In] byte[] input, ref int steps);
 
-        static T ReaderExport<T>(IntPtr module, string name) where T : class
-        {
-            IntPtr address = GetProcAddress(module, name);
-            if (address == IntPtr.Zero) throw new InvalidOperationException("native_lexical_export_missing: " + name);
-            return Marshal.GetDelegateForFunctionPointer(address, typeof(T)) as T;
-        }
         void ReadCodeLexical(object requested, string cpu, Dictionary<string, byte[][]> generated)
         {
             if (requested == null) return;
@@ -152,19 +146,22 @@ namespace PlcAi.NativeAdapter
                         cursor += size; boundaries.Add(cursor);
                         if (boundaries.Count > 4096) throw new InvalidOperationException("native_lexical_prefixes_exceed_observation_bound");
                     }
-                    IntPtr module = Module(moduleName, version, "Easysocket/CodeGenerator");
-                    close = ReaderExport<ReaderCloseCall>(module, "Close"); destroy = ReaderExport<ReaderDeleteCall>(module, "ObjectDelete");
-                    var open = ReaderExport<ReaderOpenCall>(module, "Open");
-                    var decode = ReaderExport<ReaderDecodeCall>(module, "ChangePToILcode");
-                    var steps = ReaderExport<ReaderStepsCall>(module, "GetStepSize");
-                    handle = ReaderExport<ReaderNewCall>(module, "ObjectNew")();
+                    string readerPath;
+                    IntPtr module = runtime.RequireExportModule(moduleName, "Easysocket/CodeGenerator", out readerPath, NativeAbiInventory.ReaderExports);
+                    Event(new { operation = "OwnedBackendModule", name = moduleName, version = FileVersionInfo.GetVersionInfo(readerPath).FileVersion,
+                        path = readerPath, binding = "export", sha256 = runtime.Fingerprint(readerPath) });
+                    close = ExportFunctionBinding.Resolve<ReaderCloseCall>(module, "Close"); destroy = ExportFunctionBinding.Resolve<ReaderDeleteCall>(module, "ObjectDelete");
+                    var open = ExportFunctionBinding.Resolve<ReaderOpenCall>(module, "Open");
+                    var decode = ExportFunctionBinding.Resolve<ReaderDecodeCall>(module, "ChangePToILcode");
+                    var steps = ExportFunctionBinding.Resolve<ReaderStepsCall>(module, "GetStepSize");
+                    handle = ExportFunctionBinding.Resolve<ReaderNewCall>(module, "ObjectNew")();
                     calls["object_new"] = handle != IntPtr.Zero;
                     if (handle == IntPtr.Zero) throw new InvalidOperationException("native_lexical_object_unavailable");
                     int result = open(handle, nativeCpu, 0); calls["open"] = result;
                     if (result != 0) throw new InvalidOperationException("native_lexical_open_rejected");
                     if (versions.Length > 0)
                     {
-                        result = ReaderExport<ReaderVersionCall>(module, "SetVersion")(handle, versions.Length, versions);
+                        result = ExportFunctionBinding.Resolve<ReaderVersionCall>(module, "SetVersion")(handle, versions.Length, versions);
                         calls["set_version"] = result;
                         if (result != 0) throw new InvalidOperationException("native_lexical_version_rejected");
                     }
@@ -221,32 +218,30 @@ namespace PlcAi.NativeAdapter
             validationCharacters += size;
             validationEvents.Add(item);
         }
-        IntPtr Module(string name, string version, string folder)
+        bool advancedDiagnostics;
+        int publicReportStride;
+        readonly Dictionary<string, bool> verifiedCompilerFeatures = new Dictionary<string, bool>();
+
+        IntPtr Module(string name, string folder)
         {
-            IntPtr module = GetModuleHandle(name); var path = new StringBuilder(32768);
-            if (module == IntPtr.Zero || GetModuleFileName(module, path, path.Capacity) == 0)
-                throw new InvalidOperationException("native_validation_module_unavailable: " + name);
-            if (!String.Equals(Path.GetFullPath(path.ToString()), Path.GetFullPath(Path.Combine(installation, folder, name)), StringComparison.OrdinalIgnoreCase)
-                    || FileVersionInfo.GetVersionInfo(path.ToString()).FileVersion != version)
-                throw new InvalidOperationException("unverified_native_validation_module: " + name);
-            Event(new { operation = "OwnedBackendModule", name = name, version = version, path = path.ToString() });
+            string path;
+            IntPtr module = runtime.RequirePrivateModule(name, folder, out path);
+            Event(new { operation = "OwnedBackendModule", name = name, version = FileVersionInfo.GetVersionInfo(path).FileVersion,
+                path = path, binding = runtime.PrivateBindingKind, sha256 = runtime.Fingerprint(path) });
             return module;
         }
         IntPtr Backend(IntPtr compiler, out IntPtr adapter)
         {
-            IntPtr module = Module("DZDataABS_CompilerAdapter.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(compiler), 40) != IntPtr.Add(module, 0x13e2e))
-                throw new InvalidOperationException("native_public_progress_entry_differs");
-            var contextCall = (ContextCall)Marshal.GetDelegateForFunctionPointer(IntPtr.Add(module, 0x117ec), typeof(ContextCall));
-            var adapterCall = (AdapterCall)Marshal.GetDelegateForFunctionPointer(IntPtr.Add(module, 0x13a2a), typeof(AdapterCall));
+            Module("DZDataABS_CompilerAdapter.dll", "DNaviZero/DataAbsorber");
+            var contextCall = PrivateFunctionBinding.Resolve<ContextCall>(runtime, PrivateFunction.CompilerContext);
+            var adapterCall = PrivateFunctionBinding.Resolve<AdapterCall>(runtime, PrivateFunction.SelectCompilerAdapter);
             int context = contextCall(IntPtr.Add(compiler, -0x10));
             IntPtr entry = adapterCall(IntPtr.Add(compiler, 0xdc), ref context);
             if (entry == IntPtr.Zero || (adapter = Marshal.ReadIntPtr(entry)) == IntPtr.Zero)
                 throw new InvalidOperationException("owned_native_compiler_adapter_missing");
             IntPtr backend = Marshal.ReadIntPtr(adapter, 0x14);
-            module = Module("DZDataABS_Compiler_IEC.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (backend == IntPtr.Zero || Marshal.ReadIntPtr(Marshal.ReadIntPtr(backend), 44) != IntPtr.Add(module, 0x700b))
-                throw new InvalidOperationException("native_backend_progress_entry_differs");
+            IntPtr module = Module("DZDataABS_Compiler_IEC.dll", "DNaviZero/DataAbsorber");
+            comContracts.Register(backend, new Guid("174a0ebf-c472-4d2f-a2db-f3e712890638"), NativeAbiInventory.LoadedPath(module));
             return backend;
         }
         Dictionary<string, object> ObjectFacts(ObjectId id, out int kind, out string name)
@@ -603,16 +598,16 @@ namespace PlcAi.NativeAdapter
         }
         void DisposeReports(IntPtr adapter, IntPtr reports, int count)
         {
-            IntPtr module = Module("DZDataABS_CompilerAdapter.dll", NativeVersion, "DNaviZero/DataAbsorber");
+            Module("DZDataABS_CompilerAdapter.dll", "DNaviZero/DataAbsorber");
             IntPtr guard = Marshal.AllocCoTaskMem(24), outputs = Marshal.AllocCoTaskMem(8);
             try
             {
                 Marshal.Copy(new byte[24], 0, guard, 24); Marshal.Copy(new byte[8], 0, outputs, 8);
                 Marshal.WriteIntPtr(outputs, reports); Marshal.WriteInt32(outputs, 4, count);
                 Marshal.WriteIntPtr(guard, 4, outputs); Marshal.WriteIntPtr(guard, 8, IntPtr.Add(outputs, 4)); Marshal.WriteIntPtr(guard, 12, adapter);
-                var cleanup = (CleanupCall)Marshal.GetDelegateForFunctionPointer(IntPtr.Add(module, 0x7d9b), typeof(CleanupCall)); cleanup(guard);
+                var cleanup = PrivateFunctionBinding.Resolve<CleanupCall>(runtime, PrivateFunction.ReleaseRawReports); cleanup(guard);
                 if (Marshal.ReadIntPtr(outputs) != IntPtr.Zero) throw new InvalidOperationException("native_report_cleanup_incomplete");
-                Event(new { operation = "ProgramCheckRawReportCleanup", count = count, original_cleanup_rva = 0x7d9b, reports_cleared = true });
+                Event(new { operation = "ProgramCheckRawReportCleanup", count = count, original_cleanup_rva = runtime.PrivateRva(PrivateFunction.ReleaseRawReports), reports_cleared = true });
             }
             finally { Marshal.FreeCoTaskMem(outputs); Marshal.FreeCoTaskMem(guard); }
         }
@@ -648,9 +643,8 @@ namespace PlcAi.NativeAdapter
         {
             // Complete report controls cover each concrete menu separately.
             if (!publicCheckReportConversionCpus.Contains(diagnosticConversionCpu) || validationCheckPass != "raw-recheck") return;
-            IntPtr module = Module("DZDataABS_CompilerAdapter.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            var convert = (PublicReportConvertCall)Marshal.GetDelegateForFunctionPointer(
-                IntPtr.Add(module, 0x8e48), typeof(PublicReportConvertCall));
+            IntPtr module = Module("DZDataABS_CompilerAdapter.dll", "DNaviZero/DataAbsorber");
+            var convert = PrivateFunctionBinding.Resolve<PublicReportConvertCall>(runtime, PrivateFunction.ConvertPublicReport);
             byte[] before = new byte[68]; Marshal.Copy(raw, before, 0, before.Length);
             IntPtr copy = Marshal.AllocCoTaskMem(68), output = Marshal.AllocCoTaskMem(100);
             try
@@ -698,8 +692,8 @@ namespace PlcAi.NativeAdapter
                 byte[] after = new byte[68]; Marshal.Copy(raw, after, 0, after.Length);
                 bool originalUnchanged = Equal(before, after);
                 Event(new { operation = "NativePublicDiagnosticConversion", target = target.Words,
-                    cpu = diagnosticConversionCpu, module = "DZDataABS_CompilerAdapter.dll", version = NativeVersion,
-                    converter_rva = 0x8e48, original_record_size = 68, record_size = 100,
+                    cpu = diagnosticConversionCpu, module = "DZDataABS_CompilerAdapter.dll", version = LoadedModuleVersion(module),
+                    converter_rva = runtime.PrivateRva(PrivateFunction.ConvertPublicReport), binding = runtime.PrivateBindingKind, original_record_size = 68, record_size = 100,
                     original = original, report = report, hresult = result, code = code,
                     scope_adapted = adapted, resource_lookup = resourceLookup, original_report_unchanged = originalUnchanged,
                     provenance = "original converter on an owned report copy; original GetProgress completion is separate" });
@@ -723,7 +717,7 @@ namespace PlcAi.NativeAdapter
                 {
                     for (int i = 0; i < count; i++)
                     {
-                        IntPtr row = IntPtr.Add(reports, i * 100);
+                        IntPtr row = IntPtr.Add(reports, i * publicReportStride);
                         foreach (int offset in new[] { 8, 16 })
                         {
                             IntPtr value = Marshal.ReadIntPtr(row, offset);
@@ -746,13 +740,10 @@ namespace PlcAi.NativeAdapter
                 finally { Marshal.FreeCoTaskMem(reports); }
             }
             Event(new { operation = "CompilePublicReportCleanup", poll = poll, count = count,
-                report_interface = "public-compiler", record_size = 100 });
+                report_interface = "public-compiler", record_size = publicReportStride });
         }
-        List<Dictionary<string, object>> PollCompileReports(IntPtr compiler, out bool rejected, int progressSlot = 40)
+        List<Dictionary<string, object>> PollCompileReports(IntPtr compiler, out bool rejected, int progressSlot = 40, bool reference = false)
         {
-            IntPtr module = Module("DZDataABS_CompilerAdapter.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(compiler), 40) != IntPtr.Add(module, 0x13e2e))
-                throw new InvalidOperationException("native_public_progress_entry_differs");
             var all = new List<Dictionary<string, object>>(); rejected = false;
             foreach (int poll in ValidationPolls())
             {
@@ -762,17 +753,17 @@ namespace PlcAi.NativeAdapter
                     throw new InvalidOperationException("native_public_report_array_extent_invalid");
                 try
                 {
-                    Event(new { operation = "Progress", poll = poll, hresult = hr, code = code, percent = percent,
+                    Event(new { operation = reference ? "NativeReferenceProgress" : "Progress", poll = poll, hresult = hr, code = code, percent = percent,
                         count = count, report_interface = "public-compiler", progress_slot = progressSlot });
                     // A failed conversion can leave a partially filled, zeroed
                     // public array. Release it but do not interpret it as a
                     // complete diagnostic list, even at terminal progress.
-                    Check("Compiler.BuildProgress", hr, code);
+                    Check(reference ? "Compiler.ReferenceProgress" : "Compiler.BuildProgress", hr, code);
                     if (percent < 0 || percent > 100) throw new InvalidOperationException("native_compile_progress_invalid");
                     var rows = new List<Dictionary<string, object>>();
                     for (int i = 0; i < count; i++)
                     {
-                        IntPtr row = IntPtr.Add(reports, i * 100); var arguments = new List<object>();
+                        IntPtr row = IntPtr.Add(reports, i * publicReportStride); var arguments = new List<object>();
                         IntPtr values; int n = PublicArgumentCount(Marshal.ReadIntPtr(row, 96), out values);
                         for (int j = 0; j < n; j++) arguments.Add(PublicReportText(Marshal.ReadIntPtr(values, j * 4)));
                         uint[] identity = new uint[12];
@@ -785,12 +776,13 @@ namespace PlcAi.NativeAdapter
                             {"left",Marshal.ReadInt32(row,80)}, {"top",Marshal.ReadInt32(row,84)},
                             {"right",Marshal.ReadInt32(row,88)}, {"bottom",Marshal.ReadInt32(row,92)},
                             {"arguments",arguments}, {"poll",poll}, {"report_index",i},
-                            {"report_interface","public-compiler"}, {"record_size",100} };
+                            {"report_interface","public-compiler"}, {"record_size",publicReportStride} };
                         if ((int)item["kind"] == 2 || ((int)item["kind"] == 1 && (int)item["code"] == 0x20)) rejected = true;
-                        RetainReport(item); rows.Add(item); all.Add(item);
+                        if (!reference) RetainReport(item);
+                        rows.Add(item); all.Add(item);
                     }
-                    Event(new { operation = "CompilePublicReports", poll = poll, percent = percent, reports = rows,
-                        report_interface = "public-compiler", record_size = 100 });
+                    Event(new { operation = reference ? "NativeReferencePublicReports" : "CompilePublicReports", poll = poll, percent = percent, reports = rows,
+                        report_interface = "public-compiler", record_size = publicReportStride });
                 }
                 finally { DisposePublicReports(reports, count, poll); }
                 if (percent == 100) return all;
@@ -799,9 +791,6 @@ namespace PlcAi.NativeAdapter
         }
         List<Dictionary<string, object>> PollPublicCheckReports(IntPtr compiler, ObjectId target, out bool rejected, bool sfc = false)
         {
-            IntPtr module = Module("DZDataABS_CompilerAdapter.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(compiler), 40) != IntPtr.Add(module, 0x13e2e))
-                throw new InvalidOperationException("native_public_check_progress_entry_differs");
             var all = new List<Dictionary<string, object>>(); rejected = false;
             Validation["public_adapter_projection"] = "original_public_get_progress";
             Event(new { operation = "ProgramCheckReportContext", target = target.Words, path = "original-public-get-progress" });
@@ -816,14 +805,14 @@ namespace PlcAi.NativeAdapter
                 {
                     Event(new { operation = "ProgramCheckOriginalProgress", target = target.Words, poll = poll,
                         hresult = hr, code = code, percent = percent, count = count,
-                        report_interface = "public-compiler", record_size = 100 });
+                        report_interface = "public-compiler", record_size = publicReportStride });
                     lastPublicCheckHResult = hr; lastPublicCheckCode = code; lastPublicCheckPercent = percent;
                     Check("Compiler.OriginalPublicCheckProgress", hr, code);
                     if (percent < 0 || percent > 100) throw new InvalidOperationException("native_public_check_percent_invalid");
                     var rows = new List<Dictionary<string, object>>();
                     for (int i = 0; i < count; i++)
                     {
-                        IntPtr row = IntPtr.Add(reports, i * 100); var arguments = new List<object>();
+                        IntPtr row = IntPtr.Add(reports, i * publicReportStride); var arguments = new List<object>();
                         IntPtr values; int n = PublicArgumentCount(Marshal.ReadIntPtr(row, 96), out values);
                         for (int j = 0; j < n; j++) arguments.Add(PublicReportText(Marshal.ReadIntPtr(values, j * 4)));
                         uint[] identity = new uint[12];
@@ -836,12 +825,12 @@ namespace PlcAi.NativeAdapter
                             {"left",Marshal.ReadInt32(row,80)}, {"top",Marshal.ReadInt32(row,84)},
                             {"right",Marshal.ReadInt32(row,88)}, {"bottom",Marshal.ReadInt32(row,92)},
                             {"arguments",arguments}, {"poll",poll}, {"report_index",i},
-                            {"report_interface","public-compiler"}, {"record_size",100} };
+                            {"report_interface","public-compiler"}, {"record_size",publicReportStride} };
                         if ((int)item["kind"] == 2) rejected = true;
                         RetainReport(item); rows.Add(item); all.Add(item);
                     }
                     Event(new { operation = "ProgramCheckOriginalReports", target = target.Words, poll = poll,
-                        percent = percent, reports = rows, report_interface = "public-compiler", record_size = 100,
+                        percent = percent, reports = rows, report_interface = "public-compiler", record_size = publicReportStride,
                         provenance = "original compiler.GetProgress40 after actual selected resource ProgramCheck; no direct raw drain or synthetic report" });
                 } finally { DisposePublicReports(reports, count, poll); }
                 if (percent == 100)
@@ -905,11 +894,32 @@ namespace PlcAi.NativeAdapter
             throw new TimeoutException("native_raw_progress_incomplete");
         }
         static string NullableBStr(IntPtr value) { return value == IntPtr.Zero ? null : ReadBStr(value); }
+        bool PublicCompilerFeature(IntPtr compiler, string feature)
+        {
+            bool supported;
+            if (verifiedCompilerFeatures.TryGetValue(feature, out supported)) return supported;
+            try
+            {
+                NativeAbiInventory.VerifyCompilerFeature(feature, runtime.VerifyInterface(compiler), slot => MethodRva(compiler, slot));
+                verifiedCompilerFeatures.Add(feature, true);
+                return true;
+            }
+            catch (Exception error)
+            {
+                Event(new { operation = "NativeCapabilityDegraded", capability = feature, reason = error.Message });
+                verifiedCompilerFeatures.Add(feature, false);
+                return false;
+            }
+        }
+
         void ReadReferences(IntPtr compiler, ObjectId project)
         {
+            if (!PublicCompilerFeature(compiler, "references")) return;
             int code; Validation["reference_status"] = "incomplete";
             Check("Compiler.CreateProgramAnalysis3", Slot<AnalysisCreateCall>(compiler, 216)(compiler, 0, 0, BStr(""), BStr(""), out code), code);
-            bool rejected; PollRawReports(compiler, project, false, out rejected);
+            bool rejected;
+            if (advancedDiagnostics) PollRawReports(compiler, project, false, out rejected);
+            else PollCompileReports(compiler, out rejected, 40, true);
             Validation["reference_status"] = rejected ? "completed_rejected" : "completed_accepted";
             if (rejected) return;
             int count = 0; IntPtr data = IntPtr.Zero; var rows = new List<Dictionary<string, object>>();
@@ -1015,8 +1025,7 @@ namespace PlcAi.NativeAdapter
         }
         bool PublishedCode(ObjectId target, string name, Dictionary<string, byte[][]> generated)
         {
-            IntPtr module = Module("DZDataABS_Workspace.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(workspace), 1720) != IntPtr.Add(module, 0x78d08)) throw new InvalidOperationException("native_published_reader_differs");
+            if (advancedDiagnostics) Module("DZDataABS_Workspace.dll", "DNaviZero/DataAbsorber");
             IntPtr[] buffers = { IntPtr.Zero, IntPtr.Zero, IntPtr.Zero }; int[] sizes = { 0, 0, 0 }; int code;
             try
             {
@@ -1054,14 +1063,18 @@ namespace PlcAi.NativeAdapter
         }
         void ReadCheckInput(IntPtr compiler, ObjectId target, string stage, bool sfc = false)
         {
+            if (!advancedDiagnostics) return;
             if (sfc) { ReadSfcCheckInput(compiler, target, stage); return; }
             IntPtr adapter, backend = Backend(compiler, out adapter);
-            IntPtr iec = Module("DZDataABS_Compiler_IEC.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            IntPtr sic = Module("DZDataABS_SICConverter_IEC.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(backend), 152) != IntPtr.Add(iec, 0x4853)
-                    || Marshal.ReadIntPtr(IntPtr.Add(iec, 0x1014c)) != IntPtr.Add(sic, 0x325d)) throw new InvalidOperationException("native_check_input_owner_differs");
-            IntPtr ec = Module("ECCompiler_IEC.dll", "15.50", "Easysocket/Compiler");
-            var envelope = (EnvelopeCall)Marshal.GetDelegateForFunctionPointer(IntPtr.Add(ec, 0x39f30), typeof(EnvelopeCall));
+            IntPtr iec = Module("DZDataABS_Compiler_IEC.dll", "DNaviZero/DataAbsorber");
+            IntPtr sic = Module("DZDataABS_SICConverter_IEC.dll", "DNaviZero/DataAbsorber");
+            if (!checkManagerImportSlot.HasValue)
+                checkManagerImportSlot = runtime.ExecutableImage(NativeAbiInventory.LoadedPath(iec))
+                    .ImportAddressSlot("DZDataABS_SICConverter_IEC.dll", "?ProgramCheck@CDZDataABS_ProcessManager@@QAEJJJPAU_stProgramCheckInformation@@@Z");
+            if (!NativeRuntimeContext.SamePath(NativeAbiInventory.AddressPath(Marshal.ReadIntPtr(iec, checked((int)checkManagerImportSlot.Value))),
+                NativeAbiInventory.LoadedPath(sic))) throw new InvalidOperationException("native_check_input_owner_differs");
+            IntPtr structured = Module("ECCompiler_IEC.dll", "Easysocket/Compiler");
+            var envelope = PrivateFunctionBinding.Resolve<EnvelopeCall>(runtime, PrivateFunction.ReadStructuredEnvelope);
             IntPtr manager = Marshal.ReadIntPtr(backend, 12);
             if (manager == IntPtr.Zero) throw new InvalidOperationException("native_check_manager_missing");
             int count = Marshal.ReadInt32(manager, 28); IntPtr table = Marshal.ReadIntPtr(manager, 32);
@@ -1086,41 +1099,45 @@ namespace PlcAi.NativeAdapter
                 string file = "check-input-" + validationEvents.Count + "-" + i + ".bin"; File.WriteAllBytes(Path.Combine(validationRoot, file), bytes);
                 rows.Add(new { resource = name, bytes = size, file = file, tag = Marshal.ReadInt32(row, 12),
                     resource_name = new { codepage = nativeCodePage, raw_hex = BitConverter.ToString(nameBytes).Replace("-", "").ToLowerInvariant() },
-                    framing = new { reader_module = "ECCompiler_IEC.dll", reader_version = "15.50", reader_rva = 0x39f30,
+                    framing = new { reader_module = "ECCompiler_IEC.dll", reader_version = LoadedModuleVersion(structured), reader_rva = runtime.PrivateRva(PrivateFunction.ReadStructuredEnvelope),
+                        binding = runtime.PrivateBindingKind,
                         code = code, mode = mode, body_offset = offset, body_bytes = bodySize, first_length = first, second_length = second,
                         evidence = WorkspaceEvidence.Describe(EvidenceOrigin.StructuredCheckEnvelope),
                         provenance = "original checker envelope helper; optional tables omitted; read-only" } });
             }
             Event(new { operation = "OwnedCheckInput", target = target.Words, stage = stage, mask = Marshal.ReadInt32(manager, 24),
                 manager = manager.ToString(), compiler_member_offset = 12, manager_records_offset = 32, rows = rows,
-                input_contract = new { schema_version = 1, kind = "structured", status = "verified" },
+                input_contract = new { schema_version = 1, kind = "structured", status = "verified" }, binding = runtime.PrivateBindingKind,
                 evidence = WorkspaceEvidence.Describe(EvidenceOrigin.OwnedCheckInput),
                 provenance = "original ProcessManager.ProgramCheck owned code copy; read-only; no interception" });
         }
-        IntPtr ReadSfcBackend(IntPtr compiler)
+        static string LoadedModuleVersion(IntPtr module)
         {
-            IntPtr module = Module("DZDataABS_CompilerAdapter.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(compiler), 40) != IntPtr.Add(module, 0x13e2e))
-                throw new InvalidOperationException("sfc_adapter_progress_identity_differs");
-            var contextCall = (ContextCall)Marshal.GetDelegateForFunctionPointer(IntPtr.Add(module, 0x117ec), typeof(ContextCall));
-            var adapterCall = (AdapterCall)Marshal.GetDelegateForFunctionPointer(IntPtr.Add(module, 0x13a2a), typeof(AdapterCall));
+            return FileVersionInfo.GetVersionInfo(NativeAbiInventory.LoadedPath(module)).FileVersion;
+        }
+
+        IntPtr ReadSfcBackend(IntPtr compiler, out string version)
+        {
+            Module("DZDataABS_CompilerAdapter.dll", "DNaviZero/DataAbsorber");
+            var contextCall = PrivateFunctionBinding.Resolve<ContextCall>(runtime, PrivateFunction.CompilerContext);
+            var adapterCall = PrivateFunctionBinding.Resolve<AdapterCall>(runtime, PrivateFunction.SelectCompilerAdapter);
             int context = contextCall(IntPtr.Add(compiler, -0x10));
             IntPtr entry = adapterCall(IntPtr.Add(compiler, 0xdc), ref context);
             if (entry == IntPtr.Zero) throw new InvalidOperationException("sfc_adapter_context_absent");
             IntPtr adapter = Marshal.ReadIntPtr(entry), backend = Marshal.ReadIntPtr(adapter, 0x14), vtable = Marshal.ReadIntPtr(backend);
-            IntPtr simple = Module("DZDataABS_Compiler.dll", NativeVersion, "DNaviZero/DataAbsorber");
-            if (Marshal.ReadIntPtr(vtable, 44) != IntPtr.Add(simple, 0x73e5)
-                    || Marshal.ReadIntPtr(vtable, 152) != IntPtr.Add(simple, 0x4810))
-                throw new InvalidOperationException("sfc_simple_backend_entries_differ");
+            IntPtr simple = Module("DZDataABS_Compiler.dll", "DNaviZero/DataAbsorber");
+            comContracts.Register(backend, new Guid("174a0ebf-c472-4d2f-a2db-f3e712890638"), NativeAbiInventory.LoadedPath(simple));
+            version = LoadedModuleVersion(simple);
             Event(new { operation = "SfcBackendIdentity", adapter = adapter.ToInt64(), backend = backend.ToInt64(),
-                module = "DZDataABS_Compiler.dll", version = NativeVersion, base_address = simple.ToInt64(),
-                vtable_rva = vtable.ToInt64() - simple.ToInt64(), progress_rva = 0x73e5, program_check_rva = 0x4810 });
+                module = "DZDataABS_Compiler.dll", version = version, base_address = simple.ToInt64(),
+                vtable_rva = vtable.ToInt64() - simple.ToInt64(), progress_rva = MethodRva(backend, 44), program_check_rva = MethodRva(backend, 152), binding = runtime.PrivateBindingKind });
             return backend;
         }
         void ReadSfcCheckInput(IntPtr compiler, ObjectId target, string stage)
         {
-            IntPtr backend = ReadSfcBackend(compiler);
-            Module("DZDataABS_SICConverter.dll", NativeVersion, "DNaviZero/DataAbsorber");
+            string backendVersion;
+            IntPtr backend = ReadSfcBackend(compiler, out backendVersion);
+            string converterVersion = LoadedModuleVersion(Module("DZDataABS_SICConverter.dll", "DNaviZero/DataAbsorber"));
             IntPtr manager = Marshal.ReadIntPtr(backend, 8);
             if (manager == IntPtr.Zero) throw new InvalidOperationException("sfc_check_manager_absent");
             int count = Marshal.ReadInt32(manager, 28); IntPtr table = Marshal.ReadIntPtr(manager, 32);
@@ -1145,7 +1162,7 @@ namespace PlcAi.NativeAdapter
                 File.WriteAllBytes(Path.Combine(validationRoot, file), bytes);
                 rows.Add(new { resource = name, bytes = size, file = file, tag = Marshal.ReadInt32(row, 12),
                     resource_name = new { codepage = nativeCodePage, raw_hex = BitConverter.ToString(nameBytes).Replace("-", "").ToLowerInvariant() },
-                    framing = new { reader_module = "DZDataABS_SICConverter.dll", reader_version = NativeVersion,
+                    framing = new { reader_module = "DZDataABS_SICConverter.dll", reader_version = converterVersion, binding = runtime.PrivateBindingKind,
                         first_length = first, second_length = second, body_offset = offset, body_bytes = size - offset,
                         evidence = WorkspaceEvidence.Describe(EvidenceOrigin.SfcLengthPrefix),
                         provenance = "observed SFC length prefix; remaining header bytes uninterpreted" } });
@@ -1153,14 +1170,15 @@ namespace PlcAi.NativeAdapter
             Event(new { operation = "OwnedCheckInput", target = target.Words, stage = stage,
                 mask = Marshal.ReadInt32(manager, 24), manager = manager.ToString(), compiler_member_offset = 8,
                 manager_records_offset = 32, rows = rows,
-                input_contract = new { schema_version = 1, kind = "sfc", status = "verified" },
+                input_contract = new { schema_version = 1, kind = "sfc", status = "verified" }, binding = runtime.PrivateBindingKind,
                 evidence = WorkspaceEvidence.Describe(EvidenceOrigin.OwnedCheckInput),
-                input_backend = new { module = "DZDataABS_Compiler.dll", version = NativeVersion,
-                    progress_rva = 0x73e5, program_check_rva = 0x4810 },
+                input_backend = new { module = "DZDataABS_Compiler.dll", version = backendVersion,
+                    progress_rva = MethodRva(backend, 44), program_check_rva = MethodRva(backend, 152), binding = runtime.PrivateBindingKind },
                 provenance = "original ProcessManager.ProgramCheck owned code copy; read-only; no interception" });
         }
         void NativeLocation(IntPtr compiler, ObjectId project, Dictionary<string, object> report)
         {
+            if (!PublicCompilerFeature(compiler, "locations")) return;
             int step = (int)report["step"]; if (step < 0) return;
             string resource = (string)((Dictionary<string, object>)report["name"])["text"];
             IntPtr location = Marshal.AllocCoTaskMem(32), resourceName = IntPtr.Zero; int code;
@@ -1201,8 +1219,22 @@ namespace PlcAi.NativeAdapter
         Dictionary<string, IntPtr> ResourceCompilerContexts(IntPtr compiler, ObjectId project, List<ObjectId> targets)
         {
             var contexts = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
+            if (!advancedDiagnostics)
+            {
+                foreach (ObjectId target in targets)
+                {
+                    int kind, code; string name;
+                    ObjectFacts(target, out kind, out name);
+                    if (kind != 8) throw new ArgumentException("native_resource_factory_target_not_current_resource");
+                    IntPtr borrowed;
+                    Check("Workspace.GetResourceContextCompiler", Slot<ProjectFunctionCall>(workspace, 2560)(
+                        workspace, target, 0x10001, out borrowed, out code), code);
+                    contexts.Add(name, Query(borrowed, "99db1d02-f474-430d-bc1f-03abf0c7064b"));
+                }
+                return contexts;
+            }
             IntPtr projectAdapter; IntPtr projectBackend = Backend(compiler, out projectAdapter);
-            IntPtr compilerModule = Module("DZDataABS_CompilerAdapter.dll", NativeVersion, "DNaviZero/DataAbsorber");
+            IntPtr compilerModule = Module("DZDataABS_CompilerAdapter.dll", "DNaviZero/DataAbsorber");
             uint[] compiledProject = new uint[12];
             for (int i = 0; i < 12; i++) compiledProject[i] = unchecked((uint)Marshal.ReadInt32(projectAdapter, 0x1c + 4 * i));
             foreach (ObjectId target in targets)
@@ -1217,18 +1249,15 @@ namespace PlcAi.NativeAdapter
                     provenance = "original Workspace.GetProjectFunction2560 with exact resource target, matching CDZClient::ProgramCheck getter argument" });
                 Check("Workspace.GetResourceContextCompiler", hr, code);
                 IntPtr current = Query(borrowed, "99db1d02-f474-430d-bc1f-03abf0c7064b");
-                IntPtr borrowedVtable = Marshal.ReadIntPtr(borrowed);
+                comContracts.Register(borrowed, new Guid("99db1d02-f474-430d-bc1f-03abf0c7064b"), NativeAbiInventory.LoadedPath(compilerModule));
                 Event(new { operation = "ResourceCompilerInterface", target = target.Words, resource = name,
                     borrowed_compiler = borrowed.ToInt64(), queried_compiler = current.ToInt64(),
                     same_interface = borrowed == current,
-                    original_progress_rva = Marshal.ReadIntPtr(borrowedVtable, 40).ToInt64() - compilerModule.ToInt64(),
-                    original_program_check_rva = Marshal.ReadIntPtr(borrowedVtable, 180).ToInt64() - compilerModule.ToInt64(),
+                    original_progress_rva = MethodRva(borrowed, 40),
+                    original_program_check_rva = MethodRva(borrowed, 180),
                     provenance = "actual original factory return used directly by CDZClient ProgramCheck/GetProgress; no interface substitution" });
-                if (Marshal.ReadIntPtr(borrowedVtable, 40) != IntPtr.Add(compilerModule, 0x13e2e)
-                        || Marshal.ReadIntPtr(borrowedVtable, 180) != IntPtr.Add(compilerModule, 0x15061))
-                    throw new InvalidOperationException("native_resource_borrowed_compiler_entries_unobserved");
-                if (Marshal.ReadIntPtr(Marshal.ReadIntPtr(current), 40) != IntPtr.Add(compilerModule, 0x13e2e))
-                    throw new InvalidOperationException("native_resource_factory_public_progress_entry_differs");
+                if (MethodRva(borrowed, 40) != MethodRva(current, 40) || MethodRva(borrowed, 180) != MethodRva(current, 180))
+                    throw new InvalidOperationException("native_resource_compiler_entries_differ");
                 IntPtr resourceAdapter; IntPtr resourceBackend = Backend(current, out resourceAdapter);
                 uint[] resourceProject = new uint[12];
                 for (int i = 0; i < 12; i++) resourceProject[i] = unchecked((uint)Marshal.ReadInt32(resourceAdapter, 0x1c + 4 * i));
@@ -1338,7 +1367,7 @@ namespace PlcAi.NativeAdapter
                         Event(new { operation = "FailedPublicTaskNaturalTerminal", target = target.Words,
                             percent = lastPublicCheckPercent, tail_rows = 0, complete_diagnostic_set = false,
                             provenance = "original public GetProgress reported terminal before diagnostic projection failure" });
-                    else
+                    else if (advancedDiagnostics)
                     {
                         bool tailRejected; var tail = PollRawReports(targetCompiler, target, true, out tailRejected);
                         Event(new { operation = "FailedPublicTaskNaturalTerminal", target = target.Words,
@@ -1369,7 +1398,7 @@ namespace PlcAi.NativeAdapter
                 skipped_targets = publicSkipped, projection_failed_targets = publicFailed,
                 validation_failed = publicRejected, completed = publicFailed == 0 && publicSkipped == 0 });
             Validation["raw_recheck_status"] = "not_requested";
-            if (publicFailed > 0 || identityMismatches > 0)
+            if (advancedDiagnostics && (runtime.IsVerificationRun || publicFailed > 0 || identityMismatches > 0))
             {
                 Validation["diagnostic_recheck"] = true;
                 validationCheckPass = "raw-recheck"; int completed = 0, skipped = 0; bool anyRejected = false;
@@ -1505,6 +1534,8 @@ namespace PlcAi.NativeAdapter
         void ReadSelectedAssignments(IntPtr compiler, object[] queries)
         {
             if (queries.Length > 128) throw new ArgumentException("assignment_query_count_exceeds_bound");
+            if (queries.Length == 0) return;
+            if (!PublicCompilerFeature(compiler, "assignments")) return;
             foreach (object value in queries)
             {
                 var query = NativeRequest.AssignmentQuery(value);
@@ -1549,6 +1580,8 @@ namespace PlcAi.NativeAdapter
         void ReadRequestedLocations(IntPtr compiler, ObjectId project, object[] queries, Dictionary<string, byte[][]> generated)
         {
             if (queries.Length > 64) throw new ArgumentException("location_query_count_exceeds_bound");
+            if (queries.Length == 0) return;
+            if (!PublicCompilerFeature(compiler, "locations")) return;
             foreach (object value in queries)
             {
                 var query = Fields(value, "resource", "step"); string resource = Text(query["resource"]); int step = NativeRequest.Integer(query["step"]);
@@ -1645,6 +1678,8 @@ namespace PlcAi.NativeAdapter
             int code; IntPtr borrowed;
             Check("Workspace.GetProjectCompiler", Slot<ProjectFunctionCall>(workspace, 2560)(workspace, project, 0x10001, out borrowed, out code), code);
             IntPtr compiler = Query(borrowed, "99db1d02-f474-430d-bc1f-03abf0c7064b");
+            string compilerPath = runtime.VerifyInterface(compiler);
+            publicReportStride = runtime.PublicReportStride(compilerPath);
             Validation["compile_status"] = "incomplete";
             bool standaloneSfc = sfc && !hasOtherSource;
             if (standaloneSfc) Check("Compiler.ChangeSFCProgram", Slot<CodeCall>(compiler, 156)(compiler, out code), code);
@@ -1652,6 +1687,8 @@ namespace PlcAi.NativeAdapter
             {
                 Check("Compiler.ToBackward", Slot<IntCodeCall>(compiler, 236)(compiler, 1, out code), code);
                 string compilerDirectory = Path.Combine(root, "compiler"); Directory.CreateDirectory(compilerDirectory);
+                PublicRecordTransport.VerifyInitialize(runtime.ExecutableImage(compilerPath), MethodRva(compiler, 16),
+                    NativeComContracts.RecordSize(compilerPath, "_stInitializeDataW"));
                 Check("Compiler.Reinitialize", Slot<CompilerInitializeCall>(compiler, 16)(compiler,
                     new CompilerInitialize { Path = BStr(compilerDirectory), Project = project }, out code), code);
                 Check("Compiler.PrepareBuildData", Slot<CodeCall>(compiler, 132)(compiler, out code), code);
@@ -1659,6 +1696,10 @@ namespace PlcAi.NativeAdapter
                 Check("Compiler.Build", Slot<CompilerBuildCall>(compiler, 28)(compiler, 0, -1, out code), code);
             }
             bool rejected; PollCompileReports(compiler, out rejected, standaloneSfc ? 168 : 40);
+            advancedDiagnostics = runtime.TryBindAdvancedDiagnostics(compiler, comContracts, standaloneSfc);
+            if (!advancedDiagnostics)
+                Event(new { operation = "NativeCapabilityDegraded", capability = "advanced_diagnostics",
+                    reason = runtime.PrivateBindingError });
             if (!standaloneSfc) VerifyCharacterCase();
             Validation["compile_status"] = rejected ? "completed_rejected" : "completed_accepted";
             ReadSources(project, programs, "after-build");
@@ -1670,7 +1711,15 @@ namespace PlcAi.NativeAdapter
             if (simpleLadder)
                 Event(new { operation = "NativeSourceReferencesUnavailable", reason = "simple Ladder has no established IEC symbol-analysis binding",
                     provenance = "L02 non-label source: original CreateProgramAnalysis3 progress fails; task/source identity remains independently checked" });
-            else if (!standaloneSfc) ReadReferences(compiler, project);
+            else if (!standaloneSfc)
+            {
+                try { ReadReferences(compiler, project); }
+                catch (Exception error)
+                {
+                    Validation["reference_status"] = "incomplete";
+                    Event(new { operation = "NativeSourceReferencesUnavailable", reason = error.Message });
+                }
+            }
             Check("Workspace.UpdatePCodeBeforeProgramCheck", Slot<DeleteCall>(workspace, 1736)(workspace, project, out code), code);
             if (standaloneSfc) CheckSfcResources(project, generated);
             else CheckResources(compiler, project, generated);
