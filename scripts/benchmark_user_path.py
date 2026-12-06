@@ -39,7 +39,7 @@ from scripts.benchmark_agent_b import (
     EVIDENCE_ARMS, NO_RAG_ARM, ObservedProvider, PreviewProvider, no_rag_context, no_rag_scope,
     run_case, evidence_experiment_context, curated_evidence_context, assess_first_candidate,
     summarize,
-    _wire_items, _wire_text,
+    _wire_items, _wire_text, _wire_generation_payload, _write_wire_payload,
 )
 from shared.tracing import sanitize
 
@@ -83,6 +83,12 @@ def private_directory(value):
 
 def request_without_examples(request):
     result = copy.deepcopy(request)
+    wire = _wire_generation_payload(result)
+    if wire is not None:
+        holder, key, payload = wire
+        payload['examples'] = EXAMPLE_BLOCK.sub('', payload['examples'])
+        _write_wire_payload(holder, key, payload)
+        return result
     for message in _wire_items(result):
         if isinstance(message.get("content"), str):
             message["content"] = EXAMPLE_BLOCK.sub("", message["content"])
@@ -91,15 +97,23 @@ def request_without_examples(request):
 
 def request_without_rag(request, evidence_text):
     """Remove only the observed evidence and its availability flag for comparison."""
-    from shared.model_context import technical_context_text
-    evidence_text = technical_context_text(evidence_text)
+    from shared.model_context import technical_context_text, technical_context_units
+
+    evidence = technical_context_units(technical_context_text(evidence_text))
     result = copy.deepcopy(request)
+    wire = _wire_generation_payload(result)
+    if wire is None:
+        raise ValueError("Generation request requires a JSON user payload")
+    holder, key, payload = wire
+    for unit in evidence:
+        if payload['knowledge'].count(unit) != 1:
+            raise ValueError("Retrieved evidence must be present once in the final request")
+        payload['knowledge'].remove(unit)
+    payload.pop('knowledge_coverage', None)
+    _write_wire_payload(holder, key, payload)
+
     system = _wire_items(result)[0]
     content = system["content"]
-    if evidence_text:
-        if content.count(evidence_text) != 1:
-            raise ValueError("Retrieved evidence must be present once in the final request")
-        content = content.replace(evidence_text, "", 1)
     marker = "# Settled input predicates (not a new requirement)\n"
     if marker in content:
         prefix, predicates = content.rsplit(marker, 1)
@@ -119,6 +133,10 @@ def assert_no_rag_request(request, contexts):
                            for row in contexts):
         raise ValueError("No-RAG requires explicitly disabled retrieval with empty evidence")
     content = "\n".join(map(_wire_text, _wire_items(request)))
+    wire = _wire_generation_payload(request)
+    if wire is not None and any(wire[2].get(key) for key in (
+            'knowledge', 'examples', 'operation_bindings', 'historical_context')):
+        raise ValueError("Knowledge, examples or automatic operation binding leaked into the no-RAG request")
     if any(marker in content for marker in KNOWLEDGE_MARKERS):
         raise ValueError("Knowledge, examples or automatic operation binding leaked into the no-RAG request")
     if '"retrieved_text_present":true' in content:
@@ -133,6 +151,7 @@ def generation_arms(include_no_rag=False):
 def evidence_preflight(case, spec, provider):
     """Only the manual lane may differ; Core binding remains in every arm."""
     from knowledge.retriever import format_knowledge_reference
+    from shared.model_context import technical_context_text, technical_context_units
     curated_evidence_context(case)
     records = [run_case({**case, "confirmed_spec": spec}, arm,
                provider=PreviewProvider(provider), model=provider.profile["model"])
@@ -142,21 +161,27 @@ def evidence_preflight(case, spec, provider):
         if len(record["actual_requests"]) != 1 or len(record["evidence"]) != 1:
             raise ValueError("Evidence preflight requires exactly one final request and context per arm")
         request, evidence = record["actual_requests"][0], record["evidence"][0]
+        wire = _wire_generation_payload(request)
+        if wire is None:
+            raise ValueError("Generation request requires a JSON user payload")
+        payload = wire[2]
         if record.get("handoff", {}).get("construction_examples", {}).get("enabled"):
             raise ValueError("Construction examples must be off in all evidence arms")
         content = "\n".join(map(_wire_text, _wire_items(request)))
-        if "# Routed construction examples" in content or "# Compacted historical context" in content:
+        if (payload.get('examples') or payload.get('historical_context') or
+                "# Routed construction examples" in content or "# Compacted historical context" in content):
             raise ValueError("Examples or historical context leaked into an evidence arm")
         if arm == "no_manual" and (evidence["text"] or evidence["manifest"].get("records")
-                or any(marker in content for marker in KNOWLEDGE_MARKERS[:4])):
+                or payload['knowledge'] or any(marker in content for marker in KNOWLEDGE_MARKERS[:4])):
             raise ValueError("Manual evidence leaked into the no-manual arm")
         common.append(request_without_rag(request, evidence["text"]))
         requests[arm] = request
     if any(value != common[0] for value in common[1:]):
         raise ValueError("Specifications, protocol, Core bindings or tuning differ between evidence arms")
     for row in case["curated_evidence"]["records"]:
-        content = _wire_text(_wire_items(requests["curated_evidence"])[0])
-        if content.count(format_knowledge_reference(row)) != 1:
+        knowledge = _wire_generation_payload(requests["curated_evidence"])[2]['knowledge']
+        expected = technical_context_units(technical_context_text(format_knowledge_reference(row)))
+        if not expected or any(knowledge.count(unit) != 1 for unit in expected):
             raise ValueError("A required curated source block was lost or changed after budgeting")
     return {"case_id": case["case_id"], "network_calls": 0, "passed": True,
         "non_evidence_content_identical": True, "Core_binding_policy_identical": True,
@@ -211,7 +236,7 @@ def preflight(case, spec, provider, *, include_no_rag=False):
         evidence = records[0]["evidence"]
         if len(evidence) != 1:
             raise ValueError("A single common knowledge context is required for the RAG contrast")
-        if request_without_rag(requests[0], evidence[0]["text"]) != request:
+        if request_without_rag(requests[0], evidence[0]["text"]) != request_without_rag(request, ""):
             raise ValueError("Non-RAG content differs; specifications, protocol and tuning must match")
         no_rag_check = {"passed": True, "non_rag_content_identical": True,
                         "retrieval_enabled": False, "evidence_records": 0, "examples_enabled": False,

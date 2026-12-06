@@ -22,7 +22,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.benchmark_agent_b import PreviewProvider, run_case, schedule, summarize
+from scripts.benchmark_agent_b import (
+    PreviewProvider, run_case, schedule, summarize, _wire_generation_payload, _write_wire_payload,
+)
 from scripts.benchmark_user_path import (
     ROOT, CONSTRUCTION_ARMS, Journey, RequestCheckedProvider, diagnostic_specification,
     assert_unfilled_spec, assert_frozen_code, freeze_code, write_new, export_blind_candidate,
@@ -46,18 +48,29 @@ def construction_specification(case):
 
 
 def common_construction_request(request):
+    from application.compact_protocol import compact_response_schema
+
     value = copy.deepcopy(request)
-    messages = value.get('messages', [])
-    if not messages or not isinstance(messages[0].get('content'), str) or len(_BLOCK.findall(messages[0]['content'])) != 1:
+    wire = _wire_generation_payload(value)
+    if wire is None:
         raise ValueError('One complete construction delivery block is required')
-    messages[0]['content'] = _BLOCK.sub('', messages[0]['content'])
-    # A strict provider may carry the two documented wire schemas. Only their
-    # reference mechanism differs; transport/model parameters cannot differ.
-    if 'response_format' in value:
-        fmt = value['response_format']
-        if fmt.get('type') == 'json_schema':
-            from application.compact_protocol import compact_response_schema
-            fmt['json_schema']['schema'] = compact_response_schema()
+    holder, key, payload = wire
+    bindings = payload.get('construction_bindings')
+    if not isinstance(bindings, str) or not _BLOCK.fullmatch(bindings):
+        raise ValueError('One complete construction delivery block is required')
+    payload.pop('construction_bindings')
+    reference = compact_response_schema(allow_construct=True)['properties']['r']['items']['anyOf'][1]
+    # Only the documented construction reference may differ in either schema.
+    schemas = [payload.get('output_schema'),
+               (value.get('response_format') or {}).get('json_schema', {}).get('schema'),
+               (value.get('text') or {}).get('format', {}).get('schema')]
+    for schema in schemas:
+        rung = (schema or {}).get('properties', {}).get('r', {})
+        items = rung.get('items', {})
+        alternatives = items.get('anyOf', [])
+        if set(items) == {'anyOf'} and len(alternatives) == 2 and alternatives[1] == reference:
+            rung['items'] = alternatives[0]
+    _write_wire_payload(holder, key, payload)
     return value
 
 
@@ -104,27 +117,24 @@ def construction_preflight(case, spec, provider):
         if len(record['actual_requests']) != 1 or len(record['evidence']) != 1:
             raise ValueError('Preflight must have exactly one final request and evidence context')
         request = record['actual_requests'][0]
-        text = request['messages'][0]['content']
-        marker = '\n# Confirmed project specification\n'
-        if text.count(marker) != 1:
+        wire = _wire_generation_payload(request)
+        if wire is None or not isinstance(wire[2]['confirmed_spec'], dict):
             raise ValueError('One complete confirmed specification is required')
-        try:
-            delivered_spec, _ = json.JSONDecoder().raw_decode(text.split(marker,1)[1].lstrip())
-        except ValueError as error:
-            raise ValueError('Confirmed relation delivery was truncated') from error
+        payload = wire[2]
+        delivered_spec = payload['confirmed_spec']
         if (delivered_spec.get('behavior_constraints') != delivered_expected.get('behavior_constraints') or
                 (delivered_spec.get('selected_approach') or {}).get('construction_plan') !=
                 (delivered_expected.get('selected_approach') or {}).get('construction_plan')):
             raise ValueError('Complete confirmed relations or construction plan were lost')
         expected_block = construction_prompt({**projected, 'plc_model':case['plc_model']}, delivery=delivery)
-        if _BLOCK.findall(text) != [expected_block]:
+        if payload.get('construction_bindings') != expected_block:
             raise ValueError('Complete construction method delivery was lost')
-        if '# Routed construction examples' in text or '# Compacted historical context' in text:
+        if payload.get('examples') or payload.get('historical_context'):
             raise ValueError('Examples/history leaked into a construction arm')
         if record.get('handoff', {}).get('construction_examples', {}).get('enabled'):
             raise ValueError('Reference examples must remain disabled')
         for row in receipts['instances']:
-            if '"id":"'+row['id']+'"' not in text:
+            if '"id":"'+row['id']+'"' not in payload['construction_bindings']:
                 raise ValueError('Required construction relation was lost to budgeting')
         records[arm], requests[arm] = record, request
     if common_construction_request(requests[CONSTRUCTION_ARMS[0]]) != common_construction_request(requests[CONSTRUCTION_ARMS[1]]):

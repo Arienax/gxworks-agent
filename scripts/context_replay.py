@@ -117,7 +117,14 @@ def offline_environment():
         attempted.append("blocked_network_or_provider_access")
         raise RuntimeError("Offline replay forbids network/provider resolution")
     with ExitStack() as stack:
-        stack.enter_context(patch.dict(os.environ, {"HAYSTACK_TELEMETRY_ENABLED": "false"}))
+        telemetry_key = "HAYSTACK_TELEMETRY_ENABLED"
+        previous = os.environ.get(telemetry_key)
+        # Rebuilding os.environ drops unrelated empty values in Windows child processes.
+        if previous is None:
+            stack.callback(os.environ.pop, telemetry_key, None)
+        else:
+            stack.callback(os.environ.__setitem__, telemetry_key, previous)
+        os.environ[telemetry_key] = "false"
         for owner, names in (
             (socket, ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex")),
             (socket.socket, ("connect", "connect_ex", "sendto", "sendmsg")),
@@ -151,11 +158,22 @@ class RecordedProvider:
 
 
 def _request_spec(request):
+    from application.generation_wire import expand_context_document
+    from model_runtime.provider import UserMessage
+
     prompt = "\n".join(str(getattr(message, "content", "")) for message in request.messages)
-    marker = "# Confirmed project specification\n"
-    if marker not in prompt:
-        raise ValueError("Real generation request has no specification section")
-    return json.JSONDecoder().raw_decode(prompt.split(marker, 1)[1])[0], prompt
+    for message in request.messages:
+        if not isinstance(message, UserMessage) or not isinstance(message.content, str):
+            continue
+        try:
+            payload = json.loads(message.content)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and payload.get("context_schema_version") == 3 and "confirmed_spec" in payload:
+            spec = expand_context_document(payload)["confirmed_spec"]
+            if isinstance(spec, dict):
+                return spec, prompt
+    raise ValueError("Real generation request has no confirmed specification in its user payload")
 
 
 def run_case(case, *, include_content=False):

@@ -268,23 +268,50 @@ def _without_candidate_slots(slots):
 _TECHNICAL_BLOCK = re.compile(r'(?m)^\[PLC KNOWLEDGE\]\n([^\r\n]+)\n\[/PLC KNOWLEDGE\]')
 
 
-def technical_fact_groups(text):
-    """Read delivered semantic groups without requiring source/proof fields."""
-    result = []
-    def visit(value, target):
-        if isinstance(value, dict):
-            target = value.get('target', target)
-            for key, item in value.items():
-                if key == 'facts' and isinstance(item, list):
-                    result.extend((target, group) for group in item if isinstance(group, dict))
-                elif isinstance(item, (dict, list)):
-                    visit(item, target)
-        elif isinstance(value, list):
-            for item in value:
-                visit(item, target)
-    for match in _TECHNICAL_BLOCK.finditer(str(text)):
-        visit(json.loads(match[1]), None)
-    return result
+WIRE_RELATION_DIMENSIONS = ('effects.result_mapping', 'execution.disabled_retention')
+
+
+def _instruction_values(units):
+    for unit in units:
+        if unit.get('kind') == 'instruction':
+            yield unit
+
+
+def _parameter_rows(unit):
+    for table in unit['value'].get('parameter_tables', []):
+        yield from table.get('parameters', [])
+
+
+def _has_delivered_purpose(row):
+    return 'purpose' in row or bool(row.get('facet_alternatives', {}).get('purpose'))
+
+
+def _remove_usage(unit):
+    for row in _parameter_rows(unit):
+        row.pop('purpose', None)
+        alternatives = row.get('facet_alternatives')
+        if alternatives and 'purpose' in alternatives:
+            alternatives.pop('purpose')
+            if not alternatives:
+                row.pop('facet_alternatives')
+
+
+def _remove_relations(unit):
+    value = unit['value']
+    groups = value.get('additional_knowledge')
+    if not groups:
+        return
+    retained = []
+    for group in groups:
+        semantics = group.get('semantics', {})
+        for dimension in WIRE_RELATION_DIMENSIONS:
+            semantics.pop(dimension, None)
+        if semantics:
+            retained.append(group)
+    if retained:
+        value['additional_knowledge'] = retained
+    else:
+        value.pop('additional_knowledge')
 
 
 def _usage_group(group):
@@ -293,53 +320,39 @@ def _usage_group(group):
 
 def _relation_group(group):
     value = group.get('value') or {}
-    return (group.get('dimension') in RELATION_DIMENSIONS
+    return (group.get('dimension') in (*RELATION_DIMENSIONS, *WIRE_RELATION_DIMENSIONS)
             or isinstance(value, dict) and
             (value.get('behavior') == 'conditional_results' or value.get('disabled') == 'retain'))
 
 
-def _without_technical_groups(text, remove):
-    """Ablate values in the current wire format; preserve unrelated blocks."""
+def _ablate_knowledge_text(text, remove):
+    from shared.model_context import model_knowledge_value, technical_block
+
     def replace(match):
-        packet = json.loads(match[1])
-        changed = False
-        def visit(value):
-            nonlocal changed
-            if isinstance(value, dict):
-                for key, item in value.items():
-                    if key == 'facts' and isinstance(item, list):
-                        retained = [group for group in item if not isinstance(group, dict) or not remove(group)]
-                        changed |= len(retained) != len(item)
-                        value[key] = retained
-                    elif isinstance(item, (dict, list)):
-                        visit(item)
-            elif isinstance(value, list):
-                for item in value:
-                    visit(item)
-        visit(packet)
-        if not changed:
+        unit = json.loads(match[1])
+        if unit.get('kind') != 'instruction':
             return match[0]
-        if isinstance(packet, dict) and packet.get('value') == {'facts': []}:
-            return ''
-        from shared.model_context import technical_block
-        return technical_block(packet)
+        # Project the complete table first. Removing purpose earlier can make
+        # Core restore a second copy of roles, widths and source effects.
+        projected = model_knowledge_value(unit)
+        if not projected:
+            return match[0]
+        edited = copy.deepcopy(projected)
+        remove(edited)
+        return technical_block(edited) if edited != projected else match[0]
+
     return _TECHNICAL_BLOCK.sub(replace, str(text))
 
 
 def without_candidate_usage(text):
-    """Experiment-only ablation; leave every manual byte and other lane intact."""
-    def replace(match):
+    """Remove the parameter purpose treatment while preserving other columns."""
+    def legacy_slots(match):
         value = json.loads(match[1])
         value["slots"] = _without_candidate_slots(value["slots"])
         return "OPERAND_SEMANTICS: " + json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    value = re.sub(r"(?m)^OPERAND_SEMANTICS: (\{[^\r\n]+\})", replace, str(text))
-    def compiled(match):
-        payload = json.loads(match[2])
-        payload['groups'] = [g for g in payload['groups'] if not (
-            g.get('status') == 'candidate_evidence' and g.get('value', {}).get('facet'))]
-        return match[1] + '\n' + json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n[/INSTRUCTION FACTS]' if payload['groups'] else ''
-    value = re.sub(r'(?m)^(\[INSTRUCTION FACTS [^\n]+\])\n(\{[^\n]+\})\n\[/INSTRUCTION FACTS\]', compiled, value)
-    return _without_technical_groups(value, _usage_group)
+
+    value = re.sub(r"(?m)^OPERAND_SEMANTICS: (\{[^\r\n]+\})", legacy_slots, str(text))
+    return _ablate_knowledge_text(value, _remove_usage)
 
 
 def manual_text_context(context):
@@ -406,11 +419,44 @@ def _wire_text(item):
     return str(content)
 
 
+def _wire_generation_payload(params):
+    """Locate the JSON user payload in Chat Completions or Responses requests."""
+    from application.generation_wire import expand_context_document
+
+    for message in _wire_items(params):
+        if message.get('role') != 'user':
+            continue
+        content = message.get('content')
+        fields = [(message, 'content')] if isinstance(content, str) else [
+            (part, 'text') for part in content or [] if part.get('type') in {'input_text', 'text'}
+        ]
+        for holder, key in fields:
+            try:
+                payload = json.loads(holder[key])
+            except ValueError:
+                continue
+            if isinstance(payload, dict) and payload.get('context_schema_version') == 3 and 'confirmed_spec' in payload:
+                return holder, key, expand_context_document(payload)
+    return None
+
+
+def _write_wire_payload(holder, key, payload):
+    from application.generation_wire import structured_context_text
+
+    holder[key] = structured_context_text(payload)
+
+
 def _wire_without_usage(params):
+    return _wire_without_knowledge(params, _remove_usage)
+
+
+def _wire_without_knowledge(params, *remove):
     value = copy.deepcopy(params)
-    for message in _wire_items(value):
-        if isinstance(message.get("content"), str):
-            message["content"] = without_candidate_usage(message["content"])
+    holder, key, payload = _wire_generation_payload(value)
+    for unit in _instruction_values(payload['knowledge']):
+        for ablate in remove:
+            ablate(unit)
+    _write_wire_payload(holder, key, payload)
     return value
 
 
@@ -453,25 +499,8 @@ def _reconcile_compiled_ablation(manifest, text):
 
 
 def without_relation_evidence(text):
-    """Experiment-only removal of the entire atomic manual relation group."""
-    value = re.sub(r'(?ms)(?:\n\n)?^\[RELATION EVIDENCE \{[^\n]+\}\]\n.*?^\[/RELATION EVIDENCE\]', '', str(text))
-    def compiled(match):
-        payload = json.loads(match[2])
-        groups = payload['groups']
-        retained = [g for g in groups
-                    if g['dimension'] not in RELATION_DIMENSIONS
-                    and g['value'].get('behavior') != 'conditional_results'
-                    and g['value'].get('disabled') != 'retain']
-        if not retained:
-            return ''
-        if len(retained) == len(groups):
-            return match[0]
-        # Structured delivery can now combine relation and operand facts in a
-        # single block. Ablating one factor must not remove the other factor.
-        payload['groups'] = retained
-        return match[1] + '\n' + json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n[/INSTRUCTION FACTS]'
-    value = re.sub(r'(?m)^(\[INSTRUCTION FACTS [^\n]+\])\n(\{[^\n]+\})\n\[/INSTRUCTION FACTS\]', compiled, value)
-    return _without_technical_groups(value, _relation_group)
+    """Remove the result mapping and disabled retention from delivered semantics."""
+    return _ablate_knowledge_text(text, _remove_relations)
 
 
 def without_relation_context(context):
@@ -509,10 +538,7 @@ def without_relation_context(context):
 
 
 def _wire_without_factors(params):
-    value = _wire_without_usage(params)
-    for message in _wire_items(value):
-        if isinstance(message.get("content"), str): message["content"] = without_relation_evidence(message["content"])
-    return value
+    return _wire_without_knowledge(params, _remove_usage, _remove_relations)
 
 
 def preflight_factorial(cases, *, provider, model=None, evidence_cache=None):
@@ -543,23 +569,17 @@ def preflight_factorial(cases, *, provider, model=None, evidence_cache=None):
 
 
 def _candidate_count(params):
-    count = 0
-    for message in _wire_items(params):
-        content = _wire_text(message)
-        count += sum(_usage_group(group) for _target, group in technical_fact_groups(content))
-        for match in re.finditer(r'(?m)^\[INSTRUCTION FACTS [^\n]+\]\n(\{[^\n]+\})', content):
-            count += sum(g.get('status') == 'candidate_evidence' and bool(g.get('value', {}).get('facet'))
-                         for g in json.loads(match[1])['groups'])
-        for match in re.finditer(r"(?m)^OPERAND_SEMANTICS: (\{[^\r\n]+\})", content):
-            count += sum(fact.get("status") == "candidate_evidence"
-                         for slot in json.loads(match[1])["slots"] for fact in slot.get("usage_facts", []))
-    return count
+    _, _, payload = _wire_generation_payload(params)
+    return sum(_has_delivered_purpose(row)
+               for unit in _instruction_values(payload['knowledge'])
+               for row in _parameter_rows(unit))
 
 
 def _relation_count(params):
-    return sum(text.count('[RELATION EVIDENCE ')
-               + sum(_relation_group(group) for _target, group in technical_fact_groups(text))
-               for text in map(_wire_text, _wire_items(params)))
+    _, _, payload = _wire_generation_payload(params)
+    return sum(len(group.get('semantics', {}).keys() & set(WIRE_RELATION_DIMENSIONS))
+               for unit in _instruction_values(payload['knowledge'])
+               for group in unit['value'].get('additional_knowledge', []))
 
 
 class PreviewProvider:

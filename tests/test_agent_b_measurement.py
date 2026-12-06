@@ -131,7 +131,7 @@ def test_reported_reasoning_usage_is_preserved_including_empty_choice_tail(detai
         {"choices": [{"delta": {}, "finish_reason": "stop"}]},
         {"choices": [], "usage": metering},
     ]
-    events = list(provider._streaming_events(response))
+    events = list(provider._chat_streaming_events(response, origin="offline"))
     usage = next(event for event in events if isinstance(event, Usage))
     assert usage.reasoning_tokens == 15 and usage.raw_usage == metering
     assert captured[-1][1]["reasoning_tokens"] == 15 and captured[-1][1]["finish_seen"]
@@ -349,15 +349,24 @@ def test_user_journey_no_rag_checks_final_request_not_only_empty_retrieval(leak)
 
 def test_user_journey_rag_comparison_preserves_everything_except_observed_evidence():
     from scripts.benchmark_user_path import request_without_rag
+    from application.generation_wire import structured_context_text
     evidence = "\n# Retrieved PLC evidence\nmanual source bytes\n"
+    unit = {"kind": "context_text", "text": evidence.strip()}
+    payload = {"context_schema_version": 3, "confirmed_spec": {"summary": "fixed request"},
+               "knowledge": [unit, {"kind": "ladder_instruction_form", "opcode": "MOV"}],
+               "knowledge_coverage": {"targets": []}}
     suffix = '# Settled input predicates (not a new requirement)\n{"retrieved_text_present":true,"active":"X0=1"}\n\n# Provider JSON protocol\nunchanged schema'
     actual = {"model": "same", "temperature": 0.2, "messages": [
-        {"role": "system", "content": "protocol" + evidence + "confirmed specification\n" + suffix},
-        {"role": "user", "content": "fixed request"}]}
+        {"role": "system", "content": "protocol\n" + suffix},
+        {"role": "user", "content": structured_context_text(payload)}]}
     expected = copy.deepcopy(actual)
-    expected["messages"][0]["content"] = "protocolconfirmed specification\n" + suffix.replace(":true", ":false")
+    expected["messages"][0]["content"] = "protocol\n" + suffix.replace(":true", ":false")
+    expected_payload = copy.deepcopy(payload)
+    expected_payload["knowledge"].remove(unit)
+    expected_payload.pop("knowledge_coverage")
+    expected["messages"][1]["content"] = structured_context_text(expected_payload)
     assert request_without_rag(actual, evidence) == expected
-    assert evidence in actual["messages"][0]["content"]
+    assert json.loads(actual["messages"][1]["content"]) == payload
     with pytest.raises(ValueError, match="once"):
         request_without_rag(actual, "unobserved evidence")
 
@@ -480,6 +489,7 @@ def _mapping_ladder(case, operands=None):
 
 def test_cmp_four_factor_preflight_uses_identical_specs_and_distinct_delivery(private_manual_evidence):
     from scripts.benchmark_agent_b import FACTORIAL_ARMS,preflight_factorial
+    from application.generation_wire import expand_context_document
     provider=OpenAICompatibleProvider(offline_runtime_profile(),'fixture-key',client=object())
     cases=[c for c in _challenge_cases() if c['evaluation'].get('opcode')=='CMP']
     result=preflight_factorial(cases,provider=provider,evidence_cache={})
@@ -494,13 +504,12 @@ def test_cmp_four_factor_preflight_uses_identical_specs_and_distinct_delivery(pr
         for row in block['records']:
             message=json.dumps(row['actual_requests'][0]['messages'],ensure_ascii=False)
             assert ' '.join(['CMP',*case['evaluation']['operands']]) not in message
-            import re
-            cmp_usage = {group['value']['position']
-                for message in row['actual_requests'][0]['messages']
-                for match in re.finditer(r'(?m)^\[PLC KNOWLEDGE\]\n(\{[^\n]+\})', str(message.get('content', '')))
-                if json.loads(match[1]).get('target') == 'CMP'
-                for group in json.loads(match[1]).get('value', {}).get('facts', [])
-                if group.get('value', {}).get('facet') == 'purpose'}
+            user = expand_context_document(json.loads(row['actual_requests'][0]['messages'][1]['content']))
+            cmp_units = [unit['value'] for unit in user['knowledge'] if unit.get('target') == 'CMP']
+            cmp_usage = {parameter['position'] for unit in cmp_units
+                         for table in unit.get('parameter_tables', [])
+                         for parameter in table['parameters']
+                         if 'purpose' in parameter or parameter.get('facet_alternatives', {}).get('purpose')}
             assert cmp_usage == ({1, 2, 3}
                                  if row['arm'] in {FACTORIAL_ARMS[1], FACTORIAL_ARMS[3]} else set())
             assert 'candidate_evidence' not in message
@@ -517,10 +526,7 @@ def test_factorial_preflight_rejects_missing_or_unequal_usage_treatment(monkeypa
     def strip_treatment(case, arm, **kwargs):
         record = original_run_case(case, arm, **kwargs)
         if arm in removed_arms:
-            for request in record['actual_requests']:
-                for message in request['messages']:
-                    if isinstance(message.get('content'), str):
-                        message['content'] = without_candidate_usage(message['content'])
+            record['actual_requests'] = [benchmark._wire_without_usage(request) for request in record['actual_requests']]
         return record
 
     monkeypatch.setattr(benchmark, 'run_case', strip_treatment)
@@ -623,34 +629,27 @@ def test_paired_preflight_compares_real_final_requests_and_does_not_use_transpor
     pair = result["pairs"][0]
     raw, bound = [record["actual_requests"][0] for record in pair["records"]]
     assert {k:v for k,v in raw.items() if k != 'messages'} == {k:v for k,v in bound.items() if k != 'messages'}
-    for a,b in zip(raw['messages'],bound['messages']):
-        assert a['role'] == b['role']
-        # Independent check: all other lines, including complete manual bodies,
-        # confirmed specification, CPU facts and examples, match byte for byte.
-        def independent_content(text):
-            import re
-            def technical(match):
-                packet = json.loads(match[1])
-                def remove_usage(value):
-                    if isinstance(value, dict):
-                        for key, item in value.items():
-                            if key == 'facts' and isinstance(item, list):
-                                value[key] = [group for group in item if not group.get('value', {}).get('facet')]
-                            elif isinstance(item, (dict, list)):
-                                remove_usage(item)
-                    elif isinstance(value, list):
-                        for item in value: remove_usage(item)
-                remove_usage(packet)
-                if packet.get('value') == {'facts': []}: return ''
-                return '[PLC KNOWLEDGE]\n' + json.dumps(packet, ensure_ascii=False, sort_keys=True) + '\n[/PLC KNOWLEDGE]'
-            def remove(match):
-                groups = json.loads(match[1])['groups']
-                remaining = [g for g in groups if not (g['status'] == 'candidate_evidence' and g['value'].get('facet'))]
-                return json.dumps(remaining, ensure_ascii=False, sort_keys=True) if remaining else ''
-            result = re.sub(r'(?m)^\[INSTRUCTION FACTS [^\n]+\]\n(\{[^\n]+\})\n\[/INSTRUCTION FACTS\]', remove, text)
-            result = re.sub(r'(?m)^\[PLC KNOWLEDGE\]\n(\{[^\n]+\})\n\[/PLC KNOWLEDGE\]', technical, result)
-            return [line for line in result.splitlines() if line.strip() and not line.startswith('OPERAND_SEMANTICS: ')]
-        assert independent_content(a['content']) == independent_content(b['content'])
+    from application.generation_wire import expand_context_document
+
+    def independent_payload(message):
+        payload = expand_context_document(json.loads(message['content']))
+        for unit in payload['knowledge']:
+            if unit.get('kind') != 'instruction':
+                continue
+            for table in unit['value'].get('parameter_tables', []):
+                for parameter in table['parameters']:
+                    parameter.pop('purpose', None)
+                    if 'facet_alternatives' in parameter:
+                        parameter['facet_alternatives'].pop('purpose', None)
+                        if not parameter['facet_alternatives']:
+                            del parameter['facet_alternatives']
+        return payload
+
+    assert len(raw['messages']) == len(bound['messages']) == 2
+    assert raw['messages'][0] == bound['messages'][0]
+    a, b = raw['messages'][1], bound['messages'][1]
+    assert a['role'] == b['role'] == 'user'
+    assert independent_payload(a) == independent_payload(b)
     if case_id != 'hold-control':
         assert pair['candidate_counts']['manual_text'] == 0 < pair['candidate_counts']['usage_bound']
         supplied = json.dumps(raw['messages'],ensure_ascii=False)
@@ -1324,6 +1323,7 @@ def test_curated_evidence_rejects_leakage_wrong_cpu_missing_conditions_and_false
 
 def test_evidence_preflight_real_compiler_keeps_core_and_suppresses_examples():
     from scripts.benchmark_user_path import evidence_preflight
+    from application.generation_wire import expand_context_document
     case = copy.deepcopy(_purpose_cases()[0])
     case["curated_evidence"] = _curated_fixture()
     # The fixture is merely a delivery check, not a manually reviewed fact oracle.
@@ -1333,9 +1333,11 @@ def test_evidence_preflight_real_compiler_keeps_core_and_suppresses_examples():
     assert flight["passed"] and flight["Core_binding_policy_identical"]
     assert flight["network_calls"] == 0 and case == before
     a, b, c = (flight["requests"][arm] for arm in ("no_manual", "current_rag", "curated_evidence"))
-    assert "# Retrieved PLC evidence" not in a["messages"][0]["content"]
-    assert "synthetic_manual.pdf" not in c["messages"][0]["content"]
-    assert "FX3U ordinary timer; 100ms count time." in c["messages"][0]["content"]
+    assert not json.loads(a["messages"][1]["content"])["knowledge"]
+    user = expand_context_document(json.loads(c["messages"][1]["content"]))
+    assert "synthetic_manual.pdf" not in json.dumps(c["messages"])
+    assert any("FX3U ordinary timer; 100ms count time." in unit.get("text", "")
+               for unit in user["knowledge"])
     assert any(row.get("source") == "synthetic_manual.pdf"
                for row in flight["records"][2]["evidence"][0]["manifest"]["records"])
     assert a != b and b != c
@@ -1345,20 +1347,23 @@ def test_evidence_preflight_real_compiler_keeps_core_and_suppresses_examples():
 def test_evidence_preflight_rejects_drift_and_budget_loss(defect, monkeypatch):
     from scripts import benchmark_user_path as journey
     from scripts.benchmark_agent_b import curated_evidence_context
-    from shared.model_context import technical_context_text
+    from shared.model_context import technical_context_text, technical_context_units
     case = {"case_id": "fixture", "plc_model": "FX3U", "curated_evidence": _curated_fixture()}
     context = curated_evidence_context(case)
     def fake_run(case, arm, **kwargs):
         evidence = context if arm != "no_manual" else ""
+        payload = {"context_schema_version": 3, "confirmed_spec": {},
+                   "knowledge": technical_context_units(technical_context_text(evidence))}
         request = {"model": "fixture", "temperature": 0.1, "messages": [
-            {"role": "system", "content": "common Core" + technical_context_text(evidence)}]}
+            {"role": "system", "content": "common Core"}]}
         if arm == "curated_evidence":
             if defect == "tuning": request["temperature"] = 0.2
             if defect == "core": request["messages"][0]["content"] += " changed binding"
             if defect == "budget":
                 evidence = "truncated"
-                request["messages"][0]["content"] = "common Coretruncated"
-            if defect == "examples": request["messages"][0]["content"] += "# Routed construction examples"
+                payload["knowledge"] = technical_context_units(evidence)
+            if defect == "examples": payload["examples"] = "# Routed construction examples"
+        request["messages"].append({"role": "user", "content": json.dumps(payload)})
         return {"actual_requests": [request], "evidence": [{"text": str(evidence), "manifest": {"records": []}}]}
     monkeypatch.setattr(journey, "run_case", fake_run)
     provider = SimpleNamespace(profile={"model": "fixture"}, api_key="fixture")
@@ -1594,7 +1599,12 @@ def test_construction_preflight_keeps_real_compiled_requests_equal_except_mechan
     a,b = (flight['requests'][arm] for arm in CONSTRUCTION_ARMS)
     assert a != b and common_construction_request(a) == common_construction_request(b)
     for missing in ('', '\n# Core construction delivery\nincomplete'):
-        with pytest.raises(ValueError): common_construction_request({'messages':[{'content':missing}]})
+        incomplete = copy.deepcopy(a)
+        payload = json.loads(incomplete['messages'][1]['content'])
+        payload['construction_bindings'] = missing
+        incomplete['messages'][1]['content'] = json.dumps(payload)
+        with pytest.raises(ValueError, match='One complete construction delivery block'):
+            common_construction_request(incomplete)
 
 
 @pytest.mark.parametrize('damage,message',[
@@ -1607,24 +1617,21 @@ def test_construction_preflight_rejects_equal_arm_requests_with_ids_but_changed_
     original = runner.run_case
     def damaged_request(*args,**kwargs):
         record = original(*args,**kwargs)
-        wire = record['actual_requests'][0]['messages'][0]
-        content = wire['content']
+        wire = record['actual_requests'][0]['messages'][1]
+        payload = json.loads(wire['content'])
         if damage == 'method':
-            block = runner._BLOCK.search(content)
+            block = payload['construction_bindings']
             # Keep every instance ID and the entire common request intact.
-            altered = block.group().replace('"method":"first_scan_isolation"','"method":"unsupported"')
-            assert altered != block.group()
-            wire['content'] = content[:block.start()]+altered+content[block.end():]
+            altered = block.replace('"method":"first_scan_isolation"', '"method":"unsupported"')
+            assert altered != block
+            payload['construction_bindings'] = altered
         else:
-            marker = '\n# Confirmed project specification\n'
-            prefix,tail = content.split(marker,1)
-            body = tail.lstrip()
-            spec,end = json.JSONDecoder().raw_decode(body)
+            spec = payload['confirmed_spec']
             if damage == 'relation':
                 spec['behavior_constraints'][0]['values']['M100'] = True
             else:
                 spec['selected_approach']['construction_plan']['instances'][0]['method'] = 'source_history'
-            wire['content'] = prefix+marker+json.dumps(spec,ensure_ascii=False)+body[end:]
+        wire['content'] = json.dumps(payload, ensure_ascii=False)
         return record
     monkeypatch.setattr(runner,'run_case',damaged_request)
     case = _construction_measurement_fixture()
