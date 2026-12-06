@@ -121,9 +121,10 @@ def test_cpu_range_validation_is_not_bypassed_by_normalizing_padding():
     from plc.validation import PLCJsonValidationError
     raw = ladder_fixture()
     raw["rungs"][0]["branches"][0]["inputs"][0]["address"] = "X008"
-    with pytest.raises(PLCJsonValidationError):
-        prepare_ladder_candidate(raw, plc_model="FX3U")
-    result = prepare_ladder_candidate(raw, plc_model="FX5U")
+    for cpu in ("FX3U", "FX5U"):
+        with pytest.raises(PLCJsonValidationError, match="device address 'X8'"):
+            prepare_ladder_candidate(raw, plc_model=cpu)
+    result = prepare_ladder_candidate(raw, plc_model="Q03UDV")
     assert "X8" in result["program_ir"]["devices"]
 
 
@@ -150,9 +151,10 @@ def test_alias_spec_rows_and_binding_values_coalesce_without_losing_roles():
 def test_http_analysis_confirmation_delivery_keeps_comments_without_bogus_vfd(tmp_path, monkeypatch, representation, padded_logic):
     import application.model_api as api
     from fastapi.testclient import TestClient
+    from application.generation_wire import expand_context_document
     from application.workbench import WorkbenchService
     from integrations.web.app import create_app
-    from model_runtime.provider import SystemMessage, TextDelta
+    from model_runtime.provider import TextDelta, UserMessage
     from test_web_api import ORIGIN, _complete
     from test_hardware_intent_boundary import hallucinated_analysis
     monkeypatch.setattr(api, "_build_knowledge_context", lambda *a, **k: "")
@@ -188,8 +190,8 @@ def test_http_analysis_confirmation_delivery_keeps_comments_without_bogus_vfd(tm
                     ]
             else:
                 assert len(requests) == 2  # one analysis, one generation, no probes
-                prompt = next(m.content for m in request.messages if isinstance(m, SystemMessage))
-                spec, _ = json.JSONDecoder().raw_decode(prompt.split("# Confirmed project specification\n", 1)[1])
+                context = next(m.content for m in request.messages if isinstance(m, UserMessage))
+                spec = expand_context_document(json.loads(context))["confirmed_spec"]
                 assert not spec["hardware_requirements"]["vfd"]
                 assert {r["address"] for r in spec["io_table"]} == {"X0", "X1", "Y0"}
                 assert not any(p["id"] == "control_method" for p in spec["parameters"])
@@ -213,10 +215,21 @@ def test_http_analysis_confirmation_delivery_keeps_comments_without_bogus_vfd(tm
             "kind": "analysis", "project_id": project, "request_id": "analyze", "text": "起保停", "response_language": "zh-CN"}))
         draft = analysis["spec_draft"]
         assert [p["id"] for p in draft["parameters"]] == ["start_input", "stop_input", "output_address"]
-        for p, address in zip(draft["parameters"], ("X000", "X001", "Y000")):
-            p.update(value=address, source="user")
-        confirmation = client.put(f"/api/projects/{project}/spec", headers=headers, json={"expected_hash": None, "spec": draft})
-        assert confirmation.status_code == 200 and confirmation.json()["valid"], confirmation.text
+        spec_url = f"/api/projects/{project}/spec-document"
+        document = client.get(spec_url).json()
+        updated = client.patch(spec_url, headers=headers, json={
+            "expected_revision": document["draft_revision"],
+            "changes": [
+                {"section": "parameters", "id": parameter["id"],
+                 "value": {**parameter, "value": address, "source": "user"}}
+                for parameter, address in zip(draft["parameters"], ("X000", "X001", "Y000"))
+            ],
+        })
+        assert updated.status_code == 200, updated.text
+        confirmation = client.post(f"{spec_url}/confirm", headers=headers, json={
+            "expected_revision": updated.json()["draft_revision"],
+        })
+        assert confirmation.status_code == 200, confirmation.text
         assert len(requests) == 1
         _, output = _complete(client, service, client.post("/api/jobs", headers=headers, json={
             "kind": "generation", "project_id": project, "request_id": "generate", "text": "按确认规格生成", "response_language": "zh-CN"}))

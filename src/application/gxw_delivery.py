@@ -458,6 +458,8 @@ def finalize_saved(output, metadata):
                 if key not in {'summary', 'validation', 'semantic_validation', 'maintainability_review', 'generation_handoff', 'generation_metadata'}:
                     metadata[key] = value
             metadata.setdefault('summary', prepared.get('summary', ''))
+            if 'maintainability_review' in prepared:
+                metadata.setdefault('maintainability_review', prepared['maintainability_review'])
             existing_validation = metadata.setdefault('validation', {})
             for key, value in prepared.get('validation', {}).items():
                 if key == 'messages':

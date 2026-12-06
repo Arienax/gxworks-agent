@@ -14,7 +14,8 @@ import itertools
 import json
 import re
 
-from plc.device_identity import canonical_device, canonical_reference_device, decimal_region_address, digit_specified_devices, word_region_addresses
+from plc.device_identity import (canonical_device, canonical_reference_device, decimal_region_address,
+                                 digit_specified_devices, digit_specified_operand_devices, word_region_addresses)
 from plc.instruction_definition import Expression, UnknownInstructionSemantics, evaluate_expression, select_fact_dependencies
 from plc.instruction_effects import execute_behavior
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
@@ -586,6 +587,17 @@ class ScanMachine:
                         accumulator = None
                     else:
                         _reads, writes = access
+                        if (op in {'MOV', 'MOVP', 'DMOV', 'DMOVP'} and len(args) == 2
+                                and re.match(r'K[1-8][A-Z]', args[1], re.I)):
+                            # The rejected transfer may affect the whole digit
+                            # group even when the access analysis only has its head.
+                            try:
+                                group = digit_specified_operand_devices(
+                                    args[1], self.model, maximum_groups=8 if op.startswith('D') else 4)
+                            except ValueError:
+                                self.gap('unknown_instruction_write_scope', location)
+                            else:
+                                writes = sorted(set(writes).union(group))
                         if op in {'OUT', 'OUTH', 'OUTHS'} and args and args[0].startswith('T'):
                             writes = sorted(set(writes) | {args[0]})
                         for address in writes:

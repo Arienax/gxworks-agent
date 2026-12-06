@@ -1560,5 +1560,10 @@
   "独立生成 Agent 未返回梯形图候选": "The independent generation agent did not return a ladder candidate.",
   "部分选型依据未通过来源或状态检查。": "Some design premises could not be verified against their sources or stated status.",
   "适用条件待核对（{variant}）：{premise}": "Condition to verify ({variant}): {premise}",
-  "候选结构与当前可机检的已确认语义已通过；其余工程检查保留给 Review": "The candidate structure and currently machine-checkable confirmed semantics passed; remaining engineering checks belong to Review."
+  "候选结构与当前可机检的已确认语义已通过；其余工程检查保留给 Review": "The candidate structure and currently machine-checkable confirmed semantics passed; remaining engineering checks belong to Review.",
+  "已由独立生成 Agent 根据确认规格生成完整 ladder_v1": "The independent generation agent generated a complete ladder_v1 from the confirmed specification.",
+  "工具续轮已达上限，模型尚未提交可用程序。": "The tool-call round limit was reached before the model submitted a usable program.",
+  "模型返回了无效的工具调用。": "The model returned an invalid tool call.",
+  "已规范为 Q 系原生整数算术形式：": "Normalized to native Q-series integer arithmetic: ",
+  "候选未沿用已确认方案的指令或软元件 ": "The candidate did not retain the confirmed instructions or devices: "
 }

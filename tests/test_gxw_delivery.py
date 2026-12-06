@@ -77,6 +77,7 @@ def test_delivery_preserves_summary_static_results_and_generation_context(tmp_pa
         return {'artifacts': {'st': {'path': 'program.txt'}}, 'metadata': {
             'summary': 'Generated source candidate', 'validation': prepared_validation,
             'delivery': {'degraded': True, 'reason': 'No installation'},
+            'maintainability_review': {'model_calls': 0, 'used_capabilities': ['assignment']},
             'generation_handoff': {'wrong': True}}}
     monkeypatch.setattr(delivery, 'prepare_generated', prepare)
     metadata = {'target_mode': 'st', 'plc_model': 'FX3U', 'summary': 'User summary',
@@ -84,6 +85,7 @@ def test_delivery_preserves_summary_static_results_and_generation_context(tmp_pa
             'messages': ['static error'], 'native': 'unverified'}, 'generation_handoff': {'receipt': 'kept'}}
     delivery.finalize_saved(tmp_path, metadata)
     assert metadata['summary'] == 'User summary' and metadata['generation_handoff'] == {'receipt': 'kept'}
+    assert metadata['maintainability_review'] == {'model_calls': 0, 'used_capabilities': ['assignment']}
     assert metadata['validation']['static'] == metadata['validation']['status'] == 'failed'
     assert metadata['validation']['messages'][0] == 'static error'
 

@@ -807,8 +807,13 @@ def test_each_q_sfc_scope_inventory_keeps_its_native_graph_and_declaration_owner
 @lru_cache(maxsize=1)
 def q_mixed_sfc_native_rejection():
     root = private_path('research/experiments/q-gxw-compatibility-20261026')
-    recorded = json.loads((root / 'sfc-mixed-first-negative-sfc-evidence.json').read_text(encoding='utf-8'))
-    return ((root / 'sfc-mixed-first-negative-sfc.gxw').read_bytes(), recorded['observation'],
+    evidence = root / 'sfc-mixed-first-negative-sfc-evidence.json'
+    project = root / 'sfc-mixed-first-negative-sfc.gxw'
+    missing = [str(path) for path in (evidence, project) if not path.is_file()]
+    if missing:
+        pytest.skip('missing private SFC evidence: ' + ', '.join(missing))
+    recorded = json.loads(evidence.read_text(encoding='utf-8'))
+    return (project.read_bytes(), recorded['observation'],
             {name: base64.b64decode(data) for name, data in recorded['snapshots'].items()})
 
 
@@ -943,7 +948,18 @@ def test_sfc_ql_connection_geometry_replays_complete_current_source_checks(archi
 
 def test_sfc_instruction_position_menus_replay_complete_rejection_and_current_graph_correspondence(archived_native_requests):
     from research.freeze_gxw_sfc_position_menus import replay
-    result = archived_native_requests(replay, document_projection=_recorded_sfc_document)
+
+    def recorded_positions(document):
+        document = _recorded_sfc_document(document)
+        data = document.get('data') if isinstance(document, dict) else None
+        payload = data.get('data', data) if isinstance(data, dict) else None
+        if isinstance(payload, dict):
+            for row in (payload.get('diagnostic_projection') or {}).get('source_diagnostics', []):
+                # The current projection also displays the archived integer code in hexadecimal.
+                row.setdefault('code_hex', f"0x{row['original']['code'] & 0xFFFFFFFF:08x}")
+        return document
+
+    result = archived_native_requests(replay, document_projection=recorded_positions)
     assert result['menu_count'] == 57
     assert sum(row['diagnostic_count'] for row in result['cases']) == 325
     assert all(row['public_check'] == {'status': 'rejected', 'completed': True}

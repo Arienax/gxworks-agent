@@ -156,7 +156,8 @@ class ProposalService:
             prepared.append((name, relative, data))
         if payload.get("target_mode") == "fbd" and 'gxw' in manifest:
             from .fbd import validate_candidate
-            validate_candidate({name: data for name, _relative, data in prepared})
+            validate_candidate({name: data for name, _relative, data in prepared},
+                               target_model=payload.get("plc_model"))
         elif payload.get('target_mode') == 'ladder':
             if 'gxw' in manifest:
                 from .gxw_files import validate_ladder_candidate

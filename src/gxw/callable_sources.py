@@ -366,6 +366,7 @@ class ProjectCallableSources:
         self.project_structure_names = frozenset(project_structure_names) | frozenset(self.project_structures)
         self.global_variable_hiding = global_variable_hiding
         self.system_variable_ranges = None
+        self.melsec_function_alias = False
         self.library_cpu = LIBRARY_CPU_SECTIONS.get(cpu, cpu)
         self.catalog = defaultdict(list)
         self.issues = []
@@ -476,6 +477,20 @@ class ProjectCallableSources:
         result.declaration_owners = {group['labels']: name for name, group in
                                     source_groups.items()}
         result.source_streams = streams
+        if result.cpu in {'Q03UDV', 'Q06UDV'} and 'MELSECFunction.lif' in streams:
+            # Both Q menus retain this registered built-in role when the
+            # visible editor and Workspace save use different stream names.
+            rows, _ = current_rows(outer['projectdatalist.xml'], 'DSPROJECTDATA', 'D_Projectdata')
+            alias_id = mapping['MELSECFunction.lif']
+            for row in rows:
+                fields = {key: value.text.strip() for key, value in row.fields().items()}
+                if fields.get('iID') != alias_id or fields.get('szName') != 'MELSECFunction.lif':
+                    continue
+                role = tuple(fields.get(key) for key in
+                             ('ucProductType', 'ucFolderType', 'uiFolderNo', 'ucReserve', 'ucFileType'))
+                if role == ('1', '48', '0', '0', '0') and fields.get('bScrapFlag', 'false').lower() in {'false', '0'}:
+                    result.melsec_function_alias = True
+                    break
         return result
 
     def with_declarations(self, declarations):
@@ -518,9 +533,13 @@ class ProjectCallableSources:
     def fbd_instruction_block_shape_source_available(self, opcode):
         """The bundled MELSEC interface must independently establish its pins."""
         matches = self.catalog.get(str(opcode or '').strip().casefold(), ())
-        return (len(matches) == 1 and matches[0][0].casefold() == 'melsec.lif'
-                and matches[0][1].get('kind') == 'FUNCTION'
-                and matches[0][1].get('source_kind') != 'project_labels')
+        if len(matches) != 1:
+            return False
+        stream, definition = matches[0]
+        built_in = stream.casefold() == 'melsec.lif' or (
+            self.melsec_function_alias and stream == 'MELSECFunction.lif')
+        return (built_in and definition.get('kind') == 'FUNCTION'
+                and definition.get('source_kind') != 'project_labels')
 
     def fbd_instruction_block_graphic_shape_matches(self, opcode, contract):
         """Check an exact source signature against the visible MELSEC.lif pins."""

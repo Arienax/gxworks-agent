@@ -223,13 +223,18 @@ def test_authored_runtime_rejects_renamed_original_database(tmp_path, monkeypatc
 def test_authored_runtime_manifest_cases_and_exact_model_boundaries():
     from knowledge.fact_corpus import resolve, CORPUS_KIND
     from knowledge.retriever import retrieve_fact_aware_knowledge, build_knowledge_context
+    from knowledge.structured_facts import authored_packet
     path = Path(resource_path('knowledge/runtime/plc_facts.sqlite'))
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT value FROM meta WHERE key='corpus_kind'").fetchone()[0] == CORPUS_KIND
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert not tables.intersection({'page_artifacts', 'tables', 'device_sections'})
-    assert resolve('device', ['M8028'], plc_model='FX1N')[0]['device_definition_status'] == 'not_applicable'
-    assert resolve('device', ['M8028'], plc_model='FX3U') == []
+    fx1n = resolve('device', ['M8028'], plc_model='FX1N')
+    exact, = [row for row in fx1n if authored_packet(row)['scope']['models'] == ['FX1N']]
+    assert exact['device_definition_status'] == 'not_applicable'
+    fx3u = resolve('device', ['M8028'], plc_model='FX3U')
+    assert fx3u and exact['id'] not in {row['id'] for row in fx3u}
+    assert all('FX3U' in authored_packet(row)['scope']['models'] for row in fx3u)
     assert resolve('device', ['D8020'], plc_model='FX1N')[0]['device_definition_status'] == 'conditions_missing'
     assert resolve('device', ['SB0041'], plc_model='L26-BT')[0]['id'] == resolve('device', ['SB41'], plc_model='L26-BT')[0]['id']
     rows = retrieve_fact_aware_knowledge('PLSY operands', plc_model='FX3U', top_k=3)
@@ -265,26 +270,37 @@ def test_authored_package_allowlist_excludes_all_original_evidence():
         assert_fact_database(private_path('resources/knowledge/fx3u_knowledge.sqlite'))
 
 
-def test_authored_pwm_resources_are_collected_for_release_and_public_source():
+def test_authored_pwm_resources_remain_in_public_source_and_outside_the_release(tmp_path):
+    import gzip
+
     from scripts.export_open_source import STRUCTURED_CATALOGS
     from scripts.runtime_knowledge_resources import INSTRUCTION_FILES, runtime_instruction_data
     names = {'pwm_reviewed_facts.json', 'pwm_contract.generated.json'}
-    assert names <= set(INSTRUCTION_FILES)
+    assert names.isdisjoint(INSTRUCTION_FILES)
     assert names <= set(STRUCTURED_CATALOGS)
-    root = Path(__file__).resolve().parents[1]
-    collected = {Path(source).name for source, _ in runtime_instruction_data(root)}
-    assert names <= collected
+    directory = tmp_path / 'resources' / 'instructions' / 'mitsubishi'
+    directory.mkdir(parents=True)
+    for name in set(INSTRUCTION_FILES) | names:
+        (directory / name).touch()
+    with gzip.open(directory / 'instruction_definitions.json.gz', 'wt', encoding='utf-8') as stream:
+        json.dump({'corpus_kind': 'authored_plc_facts_v1'}, stream)
+    collected = {Path(source).name for source, _ in runtime_instruction_data(tmp_path)}
+    assert names.isdisjoint(collected)
 
 
 def test_authored_diagnostic_facts_keep_code_register_and_threshold_distinct():
     from knowledge.fact_corpus import resolve
     rows = resolve('error', ['6105'], plc_model='FX3U')
     packets = [json.loads(row['text'].split('\n')[-1]) for row in rows]
-    watchdog = next(p['value'] for p in packets if p['value'].get('category') == 'watchdog')
-    assert watchdog['register'] == 'D8061'
-    assert watchdog['trigger'] == {'left': 'scan_time', 'operator': 'gt', 'right': {'device': 'D8000'}}
-    assert watchdog['recovery'] == 'unknown'
-    assert watchdog['cpu_applicability'].endswith('individual_cpu_condition_not_certified')
+    watchdogs = [p['value'] for p in packets if p['value'].get('meaning') == 'watchdog_timeout']
+    assert watchdogs
+    for watchdog in watchdogs:
+        assert watchdog['code'] == '6105' and watchdog['register'] == 'D8061'
+        assert watchdog['trigger'] == {'left': 'scan_time', 'operator': 'gt', 'right': {'device': 'D8000'}}
+        assert watchdog['recovery'] == {'actions': [{'action': 'review_user_program_scan_time'}]}
+        applicability = watchdog['cpu_applicability']
+        assert applicability['individual_CPU_feature_conditions'] == 'reviewed_for_declared_scope'
+        assert 'FX3U' in applicability['reviewed_scope_models']
 
 
 def test_authored_mcp_viewer_asset_graph_excludes_workbench_entry(tmp_path):
@@ -771,19 +787,29 @@ def test_catalogue_instruction_is_targeted_without_admitting_its_call():
     assert [t['opcode'] for t in targets['instructions']] == ['EXPT']
     rows = retrieve_fact_aware_knowledge('FX3U EXPT 参数限制', plc_model='FX3U', top_k=1)
     assert rows[0]['fact_target'] == 'EXPT'
-    assert retrieval_coverage('FX3U EXPT 参数限制', rows, plc_model='FX3U')['status'] == 'complete'
+    target, = retrieval_coverage('FX3U EXPT 参数限制', rows, plc_model='FX3U')['targets']
+    assert target['identity_found'] and target['status'] == 'incomplete'
+    assert {row['aspect']: row['status'] for row in target['aspects']}['constraints'] == 'unresolved'
+    assert target['core_call_available'] is False
     assert DEFAULT_INSTRUCTION_REGISTRY.resolve_st_call('EXPT', cpu='FX3U') is None
 
 
 def test_reviewed_compiler_warning_keeps_compiler_and_runtime_domains_separate():
     from knowledge.retriever import retrieve_fact_aware_knowledge, build_knowledge_context
-    from knowledge.structured_facts import structured_fact_targets, retrieval_coverage
+    from knowledge.structured_facts import authored_packet, structured_fact_targets, retrieval_coverage
     query = 'GX Works2 C9146 编译警告'
     targets = structured_fact_targets(query, plc_model='FX3U')
     assert targets['devices'] == [] and targets['errors'] == ['C9146']
     rows = retrieve_fact_aware_knowledge(query, plc_model='FX3U')
     assert rows and all(row.get('fact_target') != 'K6706' for row in rows)
-    assert retrieval_coverage(query, rows, plc_model='FX3U')['status'] == 'complete'
+    warning, = [authored_packet(row)['value'] for row in rows
+               if row.get('fact_kind') == 'error' and row.get('fact_target') == 'C9146']
+    assert warning['severity'] == 'warning' and warning['runtime_domain_separate'] is True
+    assert warning['software_version'] == '1.635.0.1'
+    coverage = retrieval_coverage(query, rows, plc_model='FX3U')
+    assert coverage['status'] == 'incomplete'
+    diagnostic, = [entry for entry in coverage['targets'] if entry['kind'] == 'error']
+    assert diagnostic['runtime_execution'] == 'not_established'
     context = build_knowledge_context(query, plc_model='FX3U')
     assert 'EXP(In2*LOG(In1))' in context and 'compiler_base_minimum' in context
 
@@ -1021,8 +1047,11 @@ def test_timer_address_range_matches_the_reference_intervals(number):
 
 
 def _coverage_instruction(facts=(), *, call=None, models=('FX3U',)):
+    applicability = {'id': 'cpu', 'dimension': 'identity.applicability', 'value': {'available': True},
+                     'status': 'source_verified', 'scope': {'models': list(models), 'forms': ['SAMPLE']},
+                     'sources': [{'manual_id': 'synthetic'}], 'verification': 'source_checked'}
     packet = {'kind': 'instruction', 'target': 'SAMPLE', 'scope': {'models': list(models)},
-              'content_origin': 'authored_fact', 'value': {'facts': list(facts), 'call_available': True,
+              'content_origin': 'authored_fact', 'value': {'facts': [applicability, *facts], 'call_available': True,
               'registry_contract': {'st_call': call, 'native_operand_order': ['S1', 'S2'],
                                     'verification': {'st_call': 'source_verified'}}}}
     return {'fact_kind': 'instruction', 'fact_target': 'SAMPLE', 'text': json.dumps(packet)}
@@ -1041,7 +1070,7 @@ def test_operand_coverage_requires_every_slot_and_its_dependencies(second_status
              dict(common, id='p2', dimension='parameters.2.purpose', value={'purpose': 'destination'}, status=second_status,
                   depends_on=['absent'] if dependency else [])]
     result = retrieval_coverage('操作数含义', [_coverage_instruction(facts)], plc_model='FX3U',
-                                targets={'instructions': [{'opcode': 'SAMPLE'}]})
+                                targets={'instructions': [{'opcode': 'SAMPLE'}]}, aspects=['purpose'])
     assert result['status'] == ('complete' if complete else 'incomplete')
 
 
@@ -1050,7 +1079,7 @@ def test_st_signature_coverage_treats_enable_as_a_parameter_flag(enable):
     from knowledge.structured_facts import retrieval_coverage
     row = _coverage_instruction(call={'name': 'SAMPLE', 'enable': enable})
     entry = retrieval_coverage('ST 调用', [row], plc_model='FX3U',
-                              targets={'instructions': [{'opcode': 'SAMPLE'}]})['targets'][0]
+                              targets={'instructions': [{'opcode': 'SAMPLE'}]}, aspects=['st_call'])['targets'][0]
     assert entry['status'] == 'complete'
     assert entry['call_available'] is True and entry['st_call_available'] is True
     assert entry['st_has_enable_parameter'] is enable
@@ -1065,7 +1094,7 @@ def test_operand_facet_coverage_matches_only_the_requested_slots(query, complete
              dict(common, id='order', dimension='parameters.order', value={'symbols': ['S1', 'S2']}, status='source_verified'),
              dict(common, id='unit', dimension='parameters.1.unit', value={'unit': 'ms'}, status='source_verified')]
     result = retrieval_coverage(query, [_coverage_instruction(facts)], plc_model='FX3U',
-                                targets={'instructions': [{'opcode': 'SAMPLE'}]})
+                                targets={'instructions': [{'opcode': 'SAMPLE'}]}, aspects=['unit'])
     assert result['status'] == ('complete' if complete else 'incomplete')
 
 

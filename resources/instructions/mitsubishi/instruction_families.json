@@ -358512,7 +358512,10 @@
         },
         {
           "id": "family:PLSY:fx_native:limits",
-          "dimension": "constraints.pulse_parameters",
+          "dimension": "parameters.pulse_limits",
+          "replaces": [
+            "authored:applied:operand_range@fx3_programming_r"
+          ],
           "value": {
             "definition_ref": "limits",
             "parameter_bindings": {

@@ -1629,6 +1629,22 @@ def test_menu_completion_replays_native_acceptance_and_separate_check_stages(arc
     assert result['diagnostic_projection']['empty_public_list_means_no_errors'] is (name == 'FX1-scalar-control')
 
 
+@pytest.mark.parametrize('field,value', [('declared_initial_value_raw', 'TRUE'), ('x', 100)])
+def test_older_fbd_port_projection_rejects_changed_source_fields(field, value):
+    from gxw.models import GXWFormatError
+    from gxw.object_model import prepare_object_project
+
+    case, entries = menu_completion_witness('FX0S-two-instances')
+    model = load_frozen_native_json(entries['draft.json'])
+    baseline = entries[case['save_baseline']]
+    prepare_object_project(model, baseline=baseline, save_policy='draft')
+    node = next(node for node in model['nodes'] if node['symbol'] == 'MODEL_STAGE_ALPHA')
+    port = next(port for port in node['ports'] if port['name'] == 'SIGNAL')
+    port[field] = value
+    with pytest.raises(GXWFormatError, match='derived from its native ABI template'):
+        prepare_object_project(model, baseline=baseline, save_policy='draft')
+
+
 def test_menu_completion_ui_created_fxu_source_does_not_establish_a_bootstrap_alias(archived_native_evidence):
     from research.freeze_gxw_fbd_menu_completion import replay_ui_entry
     result = archived_native_evidence(replay_ui_entry)
@@ -4130,6 +4146,7 @@ def test_native_scope_transport_keeps_current_input_and_requires_original_config
 def test_native_validation_transport_reads_copies_before_removing_its_workspace(tmp_path, monkeypatch, partial, cleanup_failure, caplog):
     import types
     import gxworks2.workspace_adapter as adapter
+    import gxw.diagnostic_reports as diagnostic_reports
     raw, observation, snapshots = native_validation_observation()
     observation['protocol_version'] = adapter.WORKSPACE_PROTOCOL
     if partial:
@@ -4157,6 +4174,7 @@ def test_native_validation_transport_reads_copies_before_removing_its_workspace(
             return self.returncode
     monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
     monkeypatch.setattr(adapter.subprocess, 'Popen', Process)
+    monkeypatch.setattr(diagnostic_reports, '_installed_diagnostic_messages', lambda *_: {})
     def clean(pid, token):
         cleaned.append((pid, token))
         if cleanup_failure == 'child':

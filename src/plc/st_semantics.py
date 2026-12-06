@@ -720,11 +720,8 @@ class Inspector(_DeviceInspector):
 
     @staticmethod
     def _operator_expression_arity(node, operator):
-        if node[0] == 'unary' and node[1] == operator:
-            return 1
         if node[0] == 'binary' and node[1] == operator:
-            return (Inspector._operator_expression_arity(node[2], operator)
-                    + Inspector._operator_expression_arity(node[3], operator))
+            return 2
         return 1
 
     @staticmethod

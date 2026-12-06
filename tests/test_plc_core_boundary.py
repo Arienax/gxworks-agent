@@ -691,17 +691,17 @@ def test_st_io_uses_the_selected_cpu_identity_radix_type_and_write_policy(cpu, s
     assert result['native_compile'] == result['runtime'] == 'unverified'
 
 
-@pytest.mark.parametrize('source,status', [
-    ('Y0 := T0;', 'unverified'), ('IF T0 THEN Y0 := TRUE; END_IF;', 'unverified'),
-    ('MOV(TRUE,K1,R0);', 'unverified'), ('MOV(TRUE,X8,R0);', 'failed'),
+@pytest.mark.parametrize('source,status,codes', [
+    ('Y0 := T0;', 'passed', set()),
+    ('IF T0 THEN Y0 := TRUE; END_IF;', 'passed', set()),
+    ('MOV(TRUE,K1,R0);', 'unverified', {'ST_CALL_COVERAGE'}),
+    ('MOV(TRUE,X8,R0);', 'failed', {'ST_OPERAND', 'ST_CALL_COVERAGE'}),
 ])
-def test_partial_st_device_coverage_does_not_invent_an_address_error_or_word_type(source, status):
+def test_reviewed_st_device_coverage_checks_address_and_type_separately_from_call(source, status, codes):
     from plc.st_validation import inspect_st_program
     result = inspect_st_program(source, plc_model='FX3U/FX3UC')
     assert result['status'] == status
-    assert any(row['code'] == 'ST_DEVICE_COVERAGE' for row in result['findings'])
-    assert not any(row['code'] in {'ST_TYPE', 'ST_WRITE_TARGET'} for row in result['findings'])
-    assert any(row['code'] == 'ST_OPERAND' for row in result['findings']) is (status == 'failed')
+    assert {row['code'] for row in result['findings']} == codes
 
 
 @pytest.mark.parametrize('cpu', ['FX3UC', 'FX3U/FX3UC'])
@@ -883,18 +883,21 @@ def test_ladder_and_st_share_source_diagnostics_even_without_cpu_range_profile(c
     assert not st['valid']
 
 
-def test_source_known_error_is_checked_before_missing_cpu_profile():
-    from plc.validation import validate_ladder_full
+def test_source_known_error_is_checked_before_missing_cpu_profile(monkeypatch):
+    from plc import validation
     ladder = ir_to_ladder(_program())
     ladder['rungs'][0]['branches'][0]['outputs'] = [{'type':'COIL','address':'SM1500'}]
-    with pytest.raises(ValueError, match='DEVICE_NOT_APPLICABLE'):
-        validate_ladder_full(ladder,plc_model='Q03UD')
+    with pytest.raises(validation.PLCJsonValidationError, match='Write access to Q03UD special device SM1500 is not source-verified'):
+        validation.validate_ladder_full(ladder, plc_model='Q03UD')
+    monkeypatch.setattr(validation, 'SUPPORTED_PLC_MODELS', validation.SUPPORTED_PLC_MODELS - {'Q03UD'})
+    with pytest.raises(validation.PLCJsonValidationError, match='DEVICE_NOT_APPLICABLE'):
+        validation.validate_ladder_full(ladder, plc_model='Q03UD')
 
 
 @pytest.mark.parametrize('cpu', ['FX1N/FX1NC','FX2C','FX3U'])
 @pytest.mark.parametrize('output,reason', [
     ({'type':'APP_INSTR','opcode':'MOV','operands':['SD?','D100']}, 'invalid operand token'),
-    ({'type':'APP_INSTR','opcode':'MOV','operands':['D0']}, 'operands'),
+    ({'type':'APP_INSTR','opcode':'MOV','operands':['D0']}, 'MOV requires exactly 2 operands; received 1'),
     ({'type':'COIL','address':'M?'}, 'invalid device address'),
     ({'type':'MADE_UP','address':'M0'}, 'unknown type'),
 ])
@@ -903,12 +906,6 @@ def test_universal_ladder_errors_are_not_hidden_by_cpu_profile(cpu,output,reason
     from plc.validation import validate_ladder_full, ValidationProfileUnavailableError
     ladder = expand_compact_ladder({'r':[{'h':None,'s':[],'b':[{'i':['NO M0'],'o':['MOV D0 D100']}]}]})
     ladder['rungs'][0]['branches'][0]['outputs'] = [output]
-    if reason == 'operands' and cpu != 'FX3U':
-        # These CPUs have no source-reviewed MOV signature yet. A signature
-        # from another CPU must not be imported just to make this test pass.
-        with pytest.raises(ValidationProfileUnavailableError):
-            validate_ladder_full(ladder,plc_model=cpu)
-        return
     with pytest.raises(ValueError,match=reason) as caught:
         validate_ladder_full(ladder,plc_model=cpu)
     assert not isinstance(caught.value,ValidationProfileUnavailableError)
@@ -961,13 +958,13 @@ def test_missing_hardware_condition_is_visible_in_ladder_project_validation():
         assert receipt['data']['status'] == 'unverified'
 
 
-@pytest.mark.parametrize("cpu,source", [
-    ("FX1N", 'MOV(M8002,K2000,D8018); M0 := LDP(TRUE,X0); TWR(M0,D0); M8017 := X1;'),
-    ("Q00J", 'DUTY(X0,1,3,SM420);'),
-    ("Q03UDV", 'IF M5000 AND SD1282.0 AND SD1286.0 THEN S_SOCRCVS(TRUE,"U0",1,D5000); END_IF;'),
-    ("L02", 'ICCNTRD1(M0); DMOV(M0,SD1880,D0);'),
+@pytest.mark.parametrize("cpu,source,status,code", [
+    ("FX1N", 'MOV(M8002,K2000,D8018); M0 := LDP(TRUE,X0); TWR(M0,D0); M8017 := X1;', 'unverified', 'PLC_CONSTRAINT'),
+    ("Q00J", 'DUTY(X0,1,3,SM420);', 'passed', None),
+    ("Q03UDV", 'IF M5000 AND SD1282.0 AND SD1286.0 THEN S_SOCRCVS(TRUE,"U0",1,D5000); END_IF;', 'unverified', 'PLC_CONSTRAINT'),
+    ("L02", 'ICCNTRD1(M0); DMOV(M0,SD1880,D0);', 'passed', None),
 ])
-def test_st_shared_tools_check_the_bound_source_without_claiming_native_compile(cpu, source):
+def test_st_shared_tools_check_the_bound_source_without_claiming_native_compile(cpu, source, status, code):
     context = build_tool_context({'id': 'isolated', 'plc_model': cpu, 'target_mode': 'st'},
                                  version={'id': 'v1', 'plc_model': cpu}, st_text=source)
     registry = build_default_tool_registry()
@@ -975,7 +972,9 @@ def test_st_shared_tools_check_the_bound_source_without_claiming_native_compile(
         result = registry.call(name, {}, context)
         assert result['ok'], result
         report = result['data']
-        assert report['valid'] is True and report['status'] == 'passed'
+        assert report['valid'] is (status == 'passed') and report['status'] == status
+        if code:
+            assert any(item['code'] == code and item['severity'] == 'unverified' for item in report['findings'])
         assert report['plc_model'] == cpu and report['version_id'] == 'v1'
         assert report['native'] == report['runtime'] == report['requirements'] == 'unverified'
     result = registry.call('compile_project', {}, context)
@@ -996,7 +995,7 @@ def test_st_shared_tools_check_the_bound_source_without_claiming_native_compile(
     ('L02', 'FOR i := 0 TO 1 DO D0 := 1; END_FOR;', 'unverified', 'ST_LABEL_COVERAGE'),
     ('FX1N', 'out_label := X0;', 'unverified', 'ST_LABEL_COVERAGE'),
     ('L02', 'values[0] := 1;', 'unverified', 'ST_LABEL_COVERAGE'),
-    ('Q01U', 'Y0 := X0;', 'unverified', 'ST_DEVICE_COVERAGE'),
+    ('FX5U', 'RD0 := 1;', 'unverified', 'GX3_DEVICE_COVERAGE'),
     ('L02', 'IF M0 THEN DMOV(TRUE,SD1880,D0);', 'failed', 'ST_SYNTAX'),
 ])
 def test_st_diagnostics_separate_known_errors_from_missing_coverage(cpu, source, status, code):
@@ -1006,15 +1005,18 @@ def test_st_diagnostics_separate_known_errors_from_missing_coverage(cpu, source,
     assert code in {item['code'] for item in report['findings']}
 
 
-@pytest.mark.parametrize("cpu,source", [
-    ('Q00J', 'DUTY(X0,3,1,SM420);'),
-    ('Q03UDV', 'IF M5000 AND SD1282.0 AND NOT SD1286.0 THEN S_SOCRCVS(TRUE,"U0",1,D5000); END_IF;'),
-    ('L02', 'ICCNTRD1(M0); DMOV(M0,SD1900,D0);'),
+@pytest.mark.parametrize("cpu,source,status,code", [
+    ('Q00J', 'DUTY(X0,3,1,SM420);', 'passed', None),
+    ('Q03UDV', 'IF M5000 AND SD1282.0 AND NOT SD1286.0 THEN S_SOCRCVS(TRUE,"U0",1,D5000); END_IF;', 'unverified', 'PLC_CONSTRAINT'),
+    ('L02', 'ICCNTRD1(M0); DMOV(M0,SD1900,D0);', 'passed', None),
 ])
-def test_valid_st_mutations_are_not_claimed_as_requirement_or_runtime_failures(cpu, source):
+def test_valid_st_mutations_are_not_claimed_as_requirement_or_runtime_failures(cpu, source, status, code):
     from plc.st_validation import inspect_st_program
     report = inspect_st_program(source, plc_model=cpu)
-    assert report['status'] == 'passed'
+    assert report['status'] == status
+    assert not any(item['severity'] == 'error' for item in report['findings'])
+    if code:
+        assert any(item['code'] == code and item['severity'] == 'unverified' for item in report['findings'])
     assert report['requirements'] == report['runtime'] == 'unverified'
 
 
@@ -1195,12 +1197,11 @@ def test_plc_core_reads_validates_and_compiles_through_existing_pipeline(tmp_pat
         "json",
         "ir",
         "svg",
-        "st_from_ir",
         "program_csv",
         "comment_csv",
     }
     assert all((output_dir / name).is_file() for name in compiled["artifacts"].values())
-    assert len(compiled["hashes"]) == 6
+    assert len(compiled["hashes"]) == 5
 
 
 @pytest.mark.parametrize('cpu', ['Q01U', 'L26-BT', 'FX0N'])
@@ -1587,14 +1588,15 @@ def test_generated_candidate_uses_only_temporary_artifacts_and_never_persists(tm
     renderer = plc_generation.render_generation_artifacts
     directories = []
 
-    def render(program, directory):
+    def render(program, directory, *, include_st_translation=False):
         directories.append(directory)
         assert not directory.is_relative_to(store.base_dir)
+        assert include_st_translation is False
         if compile_failure:
             (directory / "partial.txt").write_text("partial")
             raise ValueError("test compile failure")
-        rendered = renderer(program, directory)
-        assert len(rendered["artifacts"]) == 6
+        rendered = renderer(program, directory, include_st_translation=include_st_translation)
+        assert set(rendered["artifacts"]) == {"json", "ir", "svg", "program_csv", "comment_csv"}
         assert all((directory / name).exists() for name in rendered["artifacts"].values())
         return rendered
 
@@ -1621,7 +1623,7 @@ def test_generated_candidate_uses_only_temporary_artifacts_and_never_persists(tm
         assert pending["type"] == "accept_generated_program"
         assert pending["_candidate_ir"]["program_name"] == "MOTOR"
         assert pending["_candidate_ir"]["revision"] == pending["revision"] == 1
-        assert len(pending["artifact_hashes"]) == 6
+        assert len(pending["artifact_hashes"]) == 5
     assert len(directories) == 1
     assert all(not directory.exists() for directory in directories)
     assert store.get_project(project["id"]) == project

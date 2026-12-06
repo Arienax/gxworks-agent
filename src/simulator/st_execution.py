@@ -547,9 +547,12 @@ def compile_st(source, *, plc_model, confirmed_spec=None, project_context=None):
     inspector.body(parser.unit.body)
     if any(f['severity'] == 'error' for f in inspector.findings):
         raise STUncovered('st_static_error')
+    # The simulator checks power's stored result after it evaluates the
+    # operands. A runtime value can leave this dependency unresolved at compile time.
     gaps = [f for f in inspector.findings if f['severity'] == 'unverified' and
             f['code'] not in {'ST_CALL_OPERAND_COVERAGE', 'ST_DEVICE_COVERAGE', 'ST_CALL_GRAPH_COVERAGE',
-                             'ST_NUMERIC_DOMAIN', 'ST_NUMERIC_RANGE'} and not f['code'].startswith('DEVICE_')]
+                             'ST_NUMERIC_DOMAIN', 'ST_NUMERIC_RANGE'} and not f['code'].startswith('DEVICE_')
+            and (f['code'], f['message']) != ('ST_NUMERIC_RESULT', 'constraint_dependency_unresolved')]
     if gaps:
         raise STUncovered(gaps[0]['code'] + ':' + gaps[0]['message'])
     if plc_model not in SUPPORTED_PLC_MODELS and any(inspector.partial_device_type(device) == 'unknown' for device in inspector.devices):

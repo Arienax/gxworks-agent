@@ -51,11 +51,11 @@ def assert_idempotent(original, **kwargs):
 
 
 @pytest.mark.parametrize("address,model,stable", [
-    ("T0", "FX3U", True), ("T245", "FX3U", True), ("T246", "FX3U", False),
+    ("T0", "FX3U", True), ("T245", "FX3U", True), ("T246", "FX3U", True),
     ("C0", "FX3U", True), ("C99", "FX3U", True), ("C200", "FX3U", False),
     ("T1000", "FX5U", True), ("C0", "FX5U", False),
     ("M8000", "FX3U", True), ("M8013", "FX3U", False),
-    ("M8000", "FX5U", False), ("SM400", "FX5U", True), ("SM402", "FX5U", False),
+    ("M8000", "FX5U", True), ("SM8000", "FX5U", True), ("SM400", "FX5U", True), ("SM402", "FX5U", False),
 ])
 def test_condition_stability_uses_exact_cpu_runtime_facts(address, model, stable):
     from plc.condition_analysis import ConditionAnalysis

@@ -42,7 +42,7 @@ def _motion_ladder(opcode="DRVI", pulse="Y0", direction="Y7", speed="K2000"):
     }
 
 
-def _plsy_ladder(pulse="Y0", frequency="K1000"):
+def _plsy_ladder(pulse="Y0", frequency="K1000", *, opcode="PLSY"):
     return {
         "device_comments": {},
         "rungs": [
@@ -57,7 +57,7 @@ def _plsy_ladder(pulse="Y0", frequency="K1000"):
                         "outputs": [
                             {
                                 "type": "APP_INSTR",
-                                "opcode": "PLSY",
+                                "opcode": opcode,
                                 "operands": [frequency, "K100", pulse],
                                 "label": "pulse",
                             }
@@ -276,25 +276,27 @@ def test_direction_output_accepts_any_confirmed_nonconflicting_y_device():
 
     with pytest.raises(PLCJsonValidationError, match="must not reuse pulse output"):
         validate_ladder_full(_motion_ladder(direction="Y0"), "FX3U", _profile())
-    with pytest.raises(PLCJsonValidationError, match="valid FX3U Y device"):
+    with pytest.raises(PLCJsonValidationError, match="FX3U input device X1 cannot be used as a write target"):
         validate_ladder_full(_motion_ladder(direction="X1"), "FX3U", _profile())
 
 
 def test_high_speed_output_adapter_requires_two_units_for_y3_and_200khz():
     base = _profile(output_type="晶体管输出型")
     with pytest.raises(PLCJsonValidationError, match="Y0, Y1, or Y2"):
-        validate_ladder_full(_plsy_ladder("Y3", "K150000"), "FX3U", base)
+        validate_ladder_full(_plsy_ladder("Y3", "K150000", opcode="DPLSY"), "FX3U", base)
+    with pytest.raises(PLCJsonValidationError, match="operand_outside_numeric_range"):
+        validate_ladder_full(_plsy_ladder("Y0", "K150000"), "FX3U", base)
 
     one_adapter = _profile(
         output_type="relay",
         positioning_module_model="FX3U-2HSY-ADP",
     )
     assert validate_ladder_full(
-        _plsy_ladder("Y0", "K150000"), "FX3U", one_adapter
+        _plsy_ladder("Y0", "K150000", opcode="DPLSY"), "FX3U", one_adapter
     )
     with pytest.raises(PLCJsonValidationError, match="requires two confirmed"):
         validate_ladder_full(
-            _plsy_ladder("Y3", "K150000"), "FX3U", one_adapter
+            _plsy_ladder("Y3", "K150000", opcode="DPLSY"), "FX3U", one_adapter
         )
 
     adapter = _profile(
@@ -303,8 +305,10 @@ def test_high_speed_output_adapter_requires_two_units_for_y3_and_200khz():
         positioning_module_quantity=2,
     )
     assert validate_ladder_full(
-        _plsy_ladder("Y3", "K150000"), "FX3U", adapter
+        _plsy_ladder("Y3", "K200000", opcode="DPLSY"), "FX3U", adapter
     )
+    with pytest.raises(PLCJsonValidationError, match="exceeds the confirmed Y3 range"):
+        validate_ladder_full(_plsy_ladder("Y3", "K200001", opcode="DPLSY"), "FX3U", adapter)
 
 
 def test_hardware_profile_preserves_motion_interface_and_positioning_module():

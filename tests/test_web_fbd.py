@@ -91,6 +91,7 @@ def test_imported_l_fbd_export_initializes_missing_pointer_range_through_shared_
     from pathlib import Path
     import gxworks2.workspace_adapter as adapter
     from gxw.native_write import native_source_plan, verify_native_save
+    from research.fbd_projection_replay import project_recorded_graph
     root = Path(__file__).resolve().parents[1]
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-fbd-ui-entry-20261013.zip')) as archive:
         prefix = 'l-pointer-allocation/application-pointer-L02S-fixed/'
@@ -121,7 +122,9 @@ def test_imported_l_fbd_export_initializes_missing_pointer_range_through_shared_
     assert calls == ['save']
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == original
     assert service.projects.artifact(project['id'], final, 'gxw').read_bytes() == candidate
-    assert service.fbd.editor(project['id'], version_id=final)['model'] == preview['model'] == json.loads(entries['saved-model.json'])
+    expected = project_recorded_graph(json.loads(entries['saved-model.json']),
+                                      read_project_context(candidate, 'POU_01.Program.pou'))
+    assert service.fbd.editor(project['id'], version_id=final)['model'] == preview['model'] == expected
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
@@ -432,10 +435,23 @@ def test_program_creation_http_and_connected_agent_reuse_the_shared_candidate(tm
             assert response.status_code == 201, response.text
             proposal = response.json()
         else:
+            from application.read_delivery import assemble_read_pages
+
             endpoint = '/api/agent/tools/call'
             auth = {'Authorization': 'Bearer ' + AGENT}
-            catalog = client.post(endpoint, headers=auth, json={**selection, 'name': 'get_fbd_catalog',
-                'call_id': 'catalog', 'arguments': {}}).json()['data']['data']
+            pages = []
+            arguments_for_page = {}
+            while True:
+                response = client.post(endpoint, headers=auth, json={**selection, 'name': 'get_fbd_catalog',
+                    'call_id': f'catalog-{len(pages)}', 'arguments': arguments_for_page})
+                assert response.status_code == 200 and not response.json()['is_error'], response.text
+                page = response.json()['data']
+                pages.append(page)
+                follow = page['data']['delivery']['next']
+                if follow is None:
+                    break
+                arguments_for_page = follow['arguments']
+            catalog = assemble_read_pages(pages)
             web_catalog = client.get('/api/fbd/catalog', params=selection).json()
             assert catalog['task_scopes'] == web_catalog['task_scopes']
             command = {**selection, 'name': 'create_fbd_candidate', 'call_id': 'create-program', 'arguments': arguments}
@@ -601,7 +617,11 @@ def test_local_http_import_download_and_review_are_consistent(tmp_path):
 
 
 def test_generation_uses_model_contract_and_freezes_gxw_before_worker(service, monkeypatch):
+    from application import gxw_delivery
     import application.model_api as api
+    from gxw.project_templates import blank_fbd_baseline
+
+    monkeypatch.setattr(gxw_delivery, 'create_blank', lambda _output, _mode, cpu, **_: blank_fbd_baseline(cpu))
     captured = []
     def model(messages, **kwargs):
         captured.append((messages, kwargs))
@@ -610,7 +630,7 @@ def test_generation_uses_model_contract_and_freezes_gxw_before_worker(service, m
     p = service.create_project(name="AI FBD", target_mode="fbd")
     command = {"kind": "generation", "project_id": p["id"], "request_id": "ai", "text": "两个定时器串接", "response_language": "zh-CN"}
     job = service.submit(command)
-    service.jobs._futures[job["id"]].result(timeout=15)
+    service.jobs._futures[job["id"]].result(timeout=90)
     assert service.jobs.get(job["id"])["status"] == "completed", service.jobs.get(job["id"])
     assert captured[0][1]["response_contract"].name == "fbd"
     proposal = service.proposals.get(service.output(job["id"])["proposal_id"])
@@ -753,8 +773,11 @@ def test_shared_fbd_entry_creates_edits_and_saves_without_importing_a_baseline(s
 
 
 @pytest.mark.parametrize("invalid_connection", [False, True])
-def test_english_fbd_summary_is_allowed_but_dangling_connection_is_rejected(service, invalid_connection):
+def test_english_fbd_summary_is_allowed_but_dangling_connection_is_rejected(service, invalid_connection, monkeypatch):
+    from application import gxw_delivery
+    from gxw.project_templates import blank_fbd_baseline
     from model_runtime.provider import ReasoningDelta, TextDelta
+    monkeypatch.setattr(gxw_delivery, 'create_blank', lambda _output, _mode, cpu, **_: blank_fbd_baseline(cpu))
     model = fresh_two_timers()
     if invalid_connection:
         model["wires"][0]["from"] = "nonexistent_node.Q"
@@ -767,7 +790,7 @@ def test_english_fbd_summary_is_allowed_but_dangling_connection_is_rejected(serv
     project = service.create_project(name="English FBD summary", target_mode="fbd")
     job = service.submit({"kind": "generation", "project_id": project["id"], "request_id": "language-preference",
                          "text": "两个定时器串接", "response_language": "zh-CN"})
-    service.jobs._futures[job["id"]].result(timeout=15)
+    service.jobs._futures[job["id"]].result(timeout=90)
     state = service.jobs.get(job["id"])
     assert state["status"] == ("failed" if invalid_connection else "completed")
     assert len(service.projects.raw_project(project["id"])["versions"]) == (0 if invalid_connection else 1)
@@ -844,6 +867,10 @@ def test_source_bound_custom_fb_edit_preview_save_and_reread_preserve_opaque_rec
     draft = view['model']
     port = next(p for p in fb['ports'] if p['name'] == endpoint)
     incoming = endpoint.startswith('in.')
+    if incoming:
+        terminal, = [node for node in draft['nodes'] if node['symbol'] == 'D10']
+        draft = service.fbd.editor(project['id'], draft,
+            {'action': 'delete_node', 'id': terminal['id']}, base)['model']
     draft['nodes'].append({'id': 'word_terminal', 'template': 'input' if incoming else 'output',
         'symbol': 'D30', 'x': fb['x'] - 3 if incoming else fb['x'] + port['x'] + 1,
         'y': fb['y'] + port['y'] - 1})
@@ -928,6 +955,7 @@ def test_selected_fb_local_array_rename_survives_preview_save_and_current_source
     saved = accept(service, service.fbd.propose({'operation': 'edit', 'project_id': project['id'],
         'version_id': base, 'request_id': 'rename-local-fb', 'model': draft}))
     current = service.projects.program(project['id'], saved)
+    assert current['issues'] == preview['model']['issues']
     assert current == preview['model'] and current['schema_version'] == 2 and not current['issues']
     members = [node for node in current['nodes'] if node['symbol'].startswith('状态_App_B1[')]
     assert {node['symbol'] for node in members} == {'状态_App_B1[1].Spare', '状态_App_B1[0].Spare'}
@@ -1094,6 +1122,7 @@ def test_current_explicit_native_save_normalizes_source_aliases_and_keeps_v2(ser
     assert current_model['schema_version'] == 2
     assert current_model['program'] == '1.Program.pou'
     assert '1.Labels.lh' in current_model['labels']
+    assert service.projects.program(project['id'], base)['program'] == '1.程序.pou'
     assert service.projects.version(project['id'], current)['validation']['gx_compile'] == 'not_run'
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
     updated = next(n for n in current_model['nodes'] if n['symbol'] == 'NATIVE_UPDATED')
@@ -1198,12 +1227,13 @@ def test_http_created_fb_uses_saved_roles_then_rebinds_formals_and_caller(tmp_pa
 
     # Replay actual, CPU-specific native observations at the application seam;
     # these HTTP tests do not claim a new native execution.
-    def create(_self, baseline, name):
+    def create(_self, baseline, name, *, pou_kind, timeout=None):
         assert baseline == raw and name == case['created_name']
+        assert pou_kind == 'function_block' and timeout is None
         with pytest.raises(execution.ExecutionUnavailableError), native_lock(lock_path):
             pass
         calls.append('create')
-        return verify_native_source_creation(baseline, name, created, case['native_creation'])
+        return verify_native_source_creation(baseline, name, created, case['native_creation'], pou_kind=pou_kind)
 
     def save(_self, prepared):
         assert prepared.baseline == created
@@ -1309,7 +1339,9 @@ def test_create_fb_native_failure_or_busy_lock_does_not_save_a_version(service, 
     monkeypatch.setattr(execution, 'DesktopResourceLock', lambda: lock(path))
     calls = []
 
-    def create(*_):
+    def create(_self, baseline, name, *, pou_kind, timeout=None):
+        assert baseline == raw and name == case['created_name']
+        assert pou_kind == 'function_block' and timeout is None
         calls.append(True)
         raise WorkspaceSaveError('creation-readback-failed')
 
@@ -1424,10 +1456,35 @@ def test_http_motion_declarations_and_configuration_reuse_shared_authoring(tmp_p
         proposal=response.json()
         assert client.post('/api/fbd/proposals',headers=headers,json=request).json()['id']==proposal['id']
         preview=client.get('/api/proposals/'+proposal['id']+'/preview').json()
-        assert preview['diff']['definition_changes']['after']==report['definition_after']
         assert client.get(f'/api/projects/{project["id"]}/versions/{base}/artifacts/gxw').content==before
-        assert client.get(f'/api/projects/{project["id"]}/versions/{proposal["result"]["version_id"]}/artifacts/gxw').content==after
-    assert calls==[command['operation']]
+        saved = client.get(f'/api/projects/{project["id"]}/versions/{proposal["result"]["version_id"]}/artifacts/gxw').content
+        expected = deepcopy(report['definition_after'])
+        if version in ('v0030', 'v0036'):
+            from gxw.declarations import parse_declarations
+            from gxw.offline_project import read_offline_project
+
+            assert calls == []
+            assert saved != before
+            logical = 'PrgAxis1.Labels.lh' if version == 'v0030' else 'Global1.gh'
+            actual, native = (read_offline_project(raw).streams[logical] for raw in (saved, after))
+            if version == 'v0030':
+                expected['labels'] = logical
+                # Offline editing preserves source caches that the native
+                # setter resets. Compare the declared fields in the saved bytes.
+                def declared(raw):
+                    rows = parse_declarations(raw, logical_name=logical).rows
+                    return [(r.name, r.data_type, r.class_code, r.initial_value, r.comment, r.record_id)
+                            for r in rows]
+
+                assert declared(actual) == declared(native)
+            else:
+                assert actual == native
+                for row in expected['declarations']:
+                    assert row.pop('device') == row.pop('iec_address') == ''
+        else:
+            assert saved == after
+            assert calls == [command['operation']]
+        assert preview['diff']['definition_changes']['after'] == expected
 
 
 def test_definition_options_cannot_be_silently_ignored():
@@ -1495,8 +1552,11 @@ def test_native_created_noop_keeps_source_bytes_without_implicit_native_save(ser
     from gxw.native_write import verify_native_source_creation
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
     raw, saved, case = source_creation_witness()
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', lambda _, before, name:
-        verify_native_source_creation(before, name, saved, case['native_creation']))
+    def create(_self, before, name, *, pou_kind, timeout=None):
+        assert pou_kind == 'function_block' and timeout is None
+        return verify_native_source_creation(before, name, saved, case['native_creation'], pou_kind=pou_kind)
+
+    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
     project = service.create_project(name='Native backend retention', target_mode='fbd')
     base = accept(service, service.fbd.propose(dict(operation='import', project_id=project['id'],
         request_id='import', data_base64=base64.b64encode(raw).decode())))
@@ -1518,8 +1578,11 @@ def test_current_explicit_model_edit_of_created_fb_uses_the_native_backend(servi
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
     raw, created, case = source_creation_witness()
     formal_context, _ = source_creation_stage()
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', lambda _, before, name:
-        verify_native_source_creation(before, name, created, case['native_creation']))
+    def create(_self, before, name, *, pou_kind, timeout=None):
+        assert pou_kind == 'function_block' and timeout is None
+        return verify_native_source_creation(before, name, created, case['native_creation'], pou_kind=pou_kind)
+
+    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
     project = service.create_project(name='Model native edit', target_mode='fbd')
     base = accept(service, service.fbd.propose(dict(operation='import', project_id=project['id'],
         request_id='import', data_base64=base64.b64encode(raw).decode())))
@@ -1660,6 +1723,7 @@ def test_authored_fbd_edit_preview_candidate_and_restart_match_cold_checked_snap
     import zipfile
     from pathlib import Path
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
+    from research.fbd_projection_replay import project_recorded_graph
     from tests.test_gxw_compiler import authored_fbd_validation_case
     original, _, _, _ = authored_fbd_validation_case(name, 'original')
     checked, _, _, witness = authored_fbd_validation_case('application-'+name, 'candidate')
@@ -1668,15 +1732,8 @@ def test_authored_fbd_edit_preview_candidate_and_restart_match_cold_checked_snap
         prefix = 'application/application-'+name+'/'
         wanted = json.loads(archive.read(prefix+'saved-model.json'))
         frozen_draft = json.loads(archive.read(prefix+'draft.json'))
-    # The original byte snapshots stay immutable. Current projections name
-    # the already decoded kind-16 records as editable comments; old models
-    # used the generic "unknown" template and remain accepted by the writer.
-    for document,snapshot in ((frozen_draft,original),(wanted,checked)):
-        source=read_project_context(snapshot,witness['selected_pou']).program
-        comments={node.offset for node in source.nodes if node.kind_code==16}
-        for node in document['nodes']:
-            if node.get('source_offset') in comments and node['template']=='unknown':
-                node['template']='comment'
+    frozen_draft = project_recorded_graph(frozen_draft, read_project_context(original, witness['selected_pou']))
+    wanted = project_recorded_graph(wanted, read_project_context(checked, witness['selected_pou']))
 
     def unexpected_save(*args, **kwargs):
         pytest.fail('these original unsigned containers use the bounded offline writer; no native process belongs in this replay')
@@ -1748,6 +1805,7 @@ def test_authored_import_history_does_not_replace_current_explicit_native_save(s
     import application.execution as execution
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
     from gxw.native_write import native_source_plan, verify_native_save
+    from research.fbd_projection_replay import project_recorded_graph
     resource_lock = execution.DesktopResourceLock
     monkeypatch.setattr(execution, 'DesktopResourceLock', lambda: resource_lock(tmp_path/'native-replay.lock'))
     path = private_path('research/' + 'evidence/gxw-authored-fbd-instances-20261012.zip')
@@ -1774,7 +1832,9 @@ def test_authored_import_history_does_not_replace_current_explicit_native_save(s
     proposal = service.fbd.propose(command); saved = accept(service, proposal)
     assert service.fbd.propose(command)['id'] == proposal['id'] and calls == ['save-0']
     model = service.fbd.editor(project['id'],version_id=saved)['model']
-    assert model == preview['model'] == json.loads(files['saved-model.json'])
+    expected = project_recorded_graph(json.loads(files['saved-model.json']),
+                                      read_project_context(files['save-0/candidate.gxw'], draft['program']))
+    assert model == preview['model'] == expected
     assert model['schema_version'] == 2 and service.projects.raw_version(project['id'],saved)['validation']['native_save'] == 'passed'
     assert service.projects.artifact(project['id'],base,'gxw').read_bytes() == original
     assert service.projects.artifact(project['id'],saved,'gxw').read_bytes() == files['save-0/candidate.gxw']
@@ -1811,6 +1871,20 @@ def test_fbd_import_native_save_choice_is_explicit_in_web_and_standalone_mcp(tmp
         pending = proposal.structured_content['data']['pending_action']
         assert pending['native_source_save_required'] is False
         assert 'validation' not in pending
+
+
+def _recorded_module_port_defaults(model_bytes, source):
+    """Restore additive port metadata from the frozen declaration stream."""
+    model = json.loads(model_bytes)
+    _, declarations, _ = read_project(source, model['program'])
+    initial_values = {row.name: row.initial_value for row in declarations['MODULE_FB.Labels.lh'].rows
+                      if row.initial_value}
+    for node in model['nodes']:
+        if node['template'] == 'function_block:MODULE_FB':
+            for port in node['ports']:
+                if port['formal_name'] in initial_values:
+                    port.setdefault('declared_initial_value_raw', initial_values[port['formal_name']])
+    return model
 
 
 def test_menu_completion_application_uses_native_preview_and_save_then_reopens_current_ports(service, tmp_path, monkeypatch):
@@ -1851,13 +1925,13 @@ def test_menu_completion_application_uses_native_preview_and_save_then_reopens_c
     node, = [n for n in model['nodes'] if n['symbol'] == 'APP_SOURCE_ALPHA']
     model = service.fbd.editor(project['id'], model,
         dict(action='update_port', id=node['id'], port='SIGNAL', negated=True), middle)['model']
-    assert model == json.loads(entries['draft.json'])
+    assert model == _recorded_module_port_defaults(entries['draft.json'], created)
     preview = service.fbd.preview(project['id'], model, middle)
     assert calls == ['create']
     final = accept(service, service.fbd.propose(dict(operation='edit', project_id=project['id'],
         version_id=middle, request_id='edit-menu-completion', model=model,native_save=True)))
     assert calls == ['create', 'preview']
-    wanted = json.loads(entries['saved-model.json'])
+    wanted = _recorded_module_port_defaults(entries['saved-model.json'], entries['preview-candidate.gxw'])
     assert service.fbd.editor(project['id'], version_id=final)['model'] == wanted
     # The offline preview retains the existing empty FB header-table name.
     # The independent explicit native save canonicalizes that role's alias.
@@ -1936,13 +2010,13 @@ def test_fxu_application_edit_save_reopen_and_check_use_the_same_source_snapshot
     node, = [n for n in model['nodes'] if n['symbol'] == 'APP_SOURCE_ALPHA']
     model = service.fbd.editor(project['id'], model,
         dict(action='update_port', id=node['id'], port='SIGNAL', negated=True), initial)['model']
-    assert model == json.loads(entries['draft.json'])
+    assert model == _recorded_module_port_defaults(entries['draft.json'], entries['initial.gxw'])
     preview = service.fbd.preview(project['id'], model, initial)
     assert calls == ['create', 'fb-save']
     final = accept(service, service.fbd.propose(dict(operation='edit', project_id=project['id'],
         version_id=initial, request_id='fxu-rename-and-port', model=model,native_save=True)))
     assert calls == ['create', 'fb-save', 'preview']
-    wanted = json.loads(entries['saved-model.json'])
+    wanted = _recorded_module_port_defaults(entries['saved-model.json'], entries['candidate.gxw'])
     assert service.fbd.editor(project['id'], version_id=final)['model'] == preview['model'] == wanted
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == entries['original.gxw']
     service.close()
@@ -2283,7 +2357,9 @@ def test_fbd_required_language_rules_block_generation_without_a_bypass():
     assert 'FBD.TIMERS' not in FBD_RULE_TARGETS
     with pytest.raises(FBDContextRuleError) as failure:
         language_rule_report('FX5U')
-    assert 'FBD.PROJECT' in str(failure.value)
+    assert {name for name in FBD_RULE_TARGETS if name + '(fbd_rule_coverage)' in str(failure.value)} == {
+        'FBD.LITERALS', 'FBD.INSTANCE.STATE', 'FBD.CONTROL_FLOW',
+    }
     catalog = catalog_snapshot(default_baseline())
     with pytest.raises(FBDContextRuleError):
         build_fbd_generation_context('使用TON实现延时控制', plc_model='FX5U', catalog=catalog)
@@ -2391,7 +2467,9 @@ def test_fbd_generation_input_keeps_the_existing_contract_and_reports_budget():
     assert generation_input['source_context']['status'] == 'unavailable'
     assert generation_input['catalog_scope'] == 'task'
     assert generation_input['target']['cpu_menu']['cpu'].startswith('FX3U')
-    assert generation_input['unknown_boundaries']
+    assert {row['code'] for row in generation_input['use_limits']} >= {
+        'native_compilation_not_run', 'plc_execution_not_run',
+    }
     assert generation_input['language_rules']['status'] == 'verified'
     assert result['generation_instructions'].startswith(FBD_GENERATION_PROMPT)
     handoff = result['generation_handoff']

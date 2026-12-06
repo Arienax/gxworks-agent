@@ -138,6 +138,22 @@ def _condition(condition, values, context):
         if roles is None:
             raise UnknownInstructionSemantics('operand_form_binding_required')
         return all(str(name).upper() in roles for name in condition['required_operands'])
+    if (condition.get('addressing') == 'SFC_step_group'
+            and set(condition) == {'addressing', 'device_kind', 'operand'}
+            and condition['device_kind'] in (['S'], ('S',))):
+        roles, operands = context.get('$OPERAND_ROLES', ()), values.get('$OPERANDS', ())
+        operand = str(condition['operand']).upper()
+        if operand in roles:
+            index = roles.index(operand)
+            if index < len(operands) and isinstance(operands[index], str):
+                token = operands[index].strip().upper()
+                if re.fullmatch(r'(?:K[+-]?\d+|H[0-9A-F]+)', token):
+                    return False
+                from plc.validation import parse_device_address
+                address = parse_device_address(token, context['$PLC_MODEL'])
+                if address is not None and address[0] != 'S':
+                    return False
+        raise UnknownInstructionSemantics('sfc_step_group_binding_required')
     if set(condition) == {'native_operand_count'}:
         if context.get('$LANGUAGE') not in {None, 'ladder'}:
             return False

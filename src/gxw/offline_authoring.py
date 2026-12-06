@@ -355,7 +355,7 @@ def _normalized_address_edits(document, patch, *, cpu, sources):
                     continue
                 previous = old_pairs.get(name.casefold(), dict(device='', iec_address=''))
                 pair = {**previous, **supplied}
-                if 'device' in supplied and supplied['device'] != previous.get('device') and 'iec_address' not in supplied:
+                if 'device' in supplied and 'iec_address' not in supplied:
                     pair['iec_address'] = ''
                 try:
                     pair = normalize_declaration_address_pair(pair, cpu=cpu)
@@ -392,10 +392,11 @@ def _edited_document(config, sources, document, patch):
     for name in (patch.get('renames') or {}).values():
         _name(name, config['codepage'])
     owner = next((name for name, group in sources.source_groups.items() if group['labels'] == document.logical_name), None)
+    owner_source = sources.source_streams.get(owner)
     # Native-created local caches use the same observed Program/FB shape for ST
     # and FBD. Existing rows retain their original caches through the editor.
-    native_locals = (document.owner_pou_type in (0x1000000, 0x1000002) and owner is not None
-                     and sources.source_groups[owner].get('source_kind') in (193, 208))
+    native_locals = (document.owner_pou_type in (0x1000000, 0x1000002) and owner_source is not None
+                     and owner_source[source_payload_offset(owner_source)] in (193, 208))
     return edit_declarations(document, **patch, native_fbd_locals=native_locals,
                              structure_members=_structure_layouts(sources, document, patch))
 

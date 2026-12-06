@@ -202,18 +202,20 @@ def test_source_subset_missing_coverage_never_discards_existing_device_rows():
     raw, comments = native_control()
     document = parse_device_comments(raw, plc_model="FX3U/FX3UC")
     assert document.comments == comments
-    # Preserve the source's X/Y rows; timer numbering remains outside this
-    # menu's reviewed address subset and must not block comment storage.
+    # Keep the existing X/Y rows editable even when the QCD holds an annotation
+    # outside Core's device namespaces.
     changed = edit_device_comments(document, {"X000": "中文", "Y000": None}, expected={"X0": comments["X0"]})
     assert parse_device_comments(serialize_device_comments(changed), plc_model=document.plc_model).comments == {
         **{key: value for key, value in comments.items() if key != "Y0"}, "X0": "中文"}
-    inserted = edit_device_comments(document, {"T002": "annotation with unverified hardware coverage"})
+    inserted = edit_device_comments(document, {"P001": "annotation with unverified hardware coverage"})
     reread = parse_device_comments(serialize_device_comments(inserted), plc_model=document.plc_model)
-    assert reread.comments["T2"] == "annotation with unverified hardware coverage"
+    assert reread.comments["P1"] == "annotation with unverified hardware coverage"
     from plc.validation import device_address_status, parse_device_address
     assert parse_device_address("X2", document.plc_model) == ('X', 2)
-    assert parse_device_address("T2", document.plc_model) is None
-    assert device_address_status("T2", document.plc_model) == 'unverified'
+    assert parse_device_address("T2", document.plc_model) == ('T', 2)
+    assert parse_device_address("P1", document.plc_model) is None
+    assert device_address_status("P1", document.plc_model) == 'invalid'
+    assert reread.address_validation == "unverified"
 
 
 @pytest.mark.parametrize('cpu', ['FX3U', 'fx3u', 'FX3U/FX3UC', 'fx3u/fx3uc',
@@ -223,17 +225,25 @@ def test_comment_storage_does_not_extend_known_hardware_limits(cpu):
     document = parse_device_comments(raw, plc_model=cpu)
     with pytest.raises(GXWFormatError, match="coverage"):
         edit_device_comments(document, {"M4294967295": "outside known hardware limits"})
-    from plc.validation import parse_device_address, ValidationProfileUnavailableError
-    no_core = parse_device_comments(raw, plc_model="Q13UDV")
-    inserted = edit_device_comments(no_core, {"M32768": "stored format identity"})
-    assert parse_device_comments(serialize_device_comments(inserted), plc_model="Q13UDV").comments["M32768"] == "stored format identity"
-    with pytest.raises(ValidationProfileUnavailableError):
-        parse_device_address("M32768", "Q13UDV")
-    assert no_core.address_validation == "unverified"
     # A missing namespace is a gap in Core's hardware checks, while its proved
     # annotation identity can be stored. Known ranges above still reject.
     stored = edit_device_comments(document, {"P1": "annotation only"})
     assert stored.address_validation == "unverified"
+
+
+def test_q13udv_comments_follow_the_documented_numbering_envelope():
+    from plc.validation import parse_device_address
+
+    raw, _ = native_control()
+    document = parse_device_comments(raw, plc_model="Q13UDV")
+    inserted = edit_device_comments(document, {"M32768": "stored format identity"})
+    reread = parse_device_comments(serialize_device_comments(inserted), plc_model="Q13UDV")
+    assert reread.comments["M32768"] == "stored format identity"
+    assert parse_device_address("M32768", "Q13UDV") == ('M', 32768)
+    assert reread.address_validation == "available"
+    assert parse_device_address("M61440", "Q13UDV") is None
+    with pytest.raises(GXWFormatError, match="coverage"):
+        edit_device_comments(document, {"M61440": "outside the numbering envelope"})
 
 
 def test_known_qcd_numeric_identity_uses_q_cpu_hexadecimal_spelling():

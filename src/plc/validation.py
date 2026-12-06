@@ -4,6 +4,7 @@
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from plc.ladder_facts import (TIMER_CYCLIC_INTENT_RE, flatten_inputs as _flatten_input_elements,
     timer_descriptive_text as _timer_descriptive_text, same_scan_toggle_findings, always_on_inputs)
 
@@ -14,6 +15,7 @@ from plc.instructions import (
     generation_app_instr_mnemonics,
 )
 from plc.generation_contract import APP_INSTR_OPCODE_PATTERN, MAX_LABEL_LEN
+from plc.target_identity import target_identity_state
 
 
 from plc.device_profiles import (
@@ -1248,6 +1250,33 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             _validate_reviewed_integer_literal_width(spec, index, value, operand_path)
 
 
+def _with_reviewed_app_instr_arity(spec, plc_model):
+    if spec.min_operands is not None or spec.max_operands is not None or spec.native_overloads:
+        return spec
+    members, reason = target_identity_state(plc_model)
+    if reason is not None or not members:
+        return spec
+    target = set(members)
+    coverage = {}
+    for fact in spec.definition_facts:
+        if fact.dimension != "parameters.arity" or fact.status != "source_verified" or not fact.sources:
+            continue
+        value = fact.value
+        if not isinstance(value, Mapping) or value.get("representation") != "native_ladder_instruction":
+            continue
+        minimum, maximum = value.get("minimum"), value.get("maximum")
+        if type(minimum) is not int or type(maximum) is not int or not 0 <= minimum <= maximum:
+            continue
+        models = set(fact.scope.get("models") or ())
+        if models and models <= target:
+            coverage.setdefault((minimum, maximum), set()).update(models)
+    if len(coverage) == 1:
+        (minimum, maximum), models = next(iter(coverage.items()))
+        if models == target:
+            return replace(spec, min_operands=minimum, max_operands=maximum)
+    return spec
+
+
 def _app_instr_arity_error(spec, actual_count):
     minimum = spec.min_operands
     maximum = spec.max_operands
@@ -1432,6 +1461,7 @@ def _validate_element(
                 fail_opcode(
                     f"{opcode} is not supported by {model}; catalogue support: {supported}",
                 )
+            spec = _with_reviewed_app_instr_arity(spec, model)
             if not spec.accepts_arity(len(operands)):
                 _fail(f"{path}.operands", _app_instr_arity_error(spec, len(operands)))
 

@@ -25,17 +25,23 @@ def test_all_q_buffer_numbers_remain_decimal_in_source_validation_and_encoding(c
 
 
 @pytest.mark.parametrize('cpu', [cpu for cpu in Q_CPUS if cpu not in PARAMETER_ONLY])
-@pytest.mark.parametrize('operand', ['U9\\G36320.1', 'U9\\G36320.2', 'U9\\G36320.3',
-    'U9\\G2000.8', 'U0B\\G2000.8', 'U0B\\G8000.8', 'U0B\\G8000.F'])
-def test_all_q_ordered_buffer_bits_keep_qualified_access_and_remain_source_unverified(cpu, operand):
+@pytest.mark.parametrize('operand,identity', [
+    (r'U9\G36320.1', r'U9\G36320.1'), (r'U9\G36320.2', r'U9\G36320.2'),
+    (r'U9\G36320.3', r'U9\G36320.3'), (r'U9\G2000.8', r'U9\G2000.8'),
+    (r'U0B\G2000.8', r'UB\G2000.8'), (r'U0B\G8000.8', r'UB\G8000.8'),
+    (r'U0B\G8000.F', r'UB\G8000.F'),
+])
+def test_all_q_ordered_buffer_bits_keep_qualified_access_and_remain_source_unverified(cpu, operand, identity):
     from plc.ordered_source import build_instruction_ir, validate_ordered_rung
     from plc.ir import analyze_instruction_access, validate_plc_ir
     rows = [{'op': 'LD', 'args': ['M0']}, {'op': 'OUT', 'args': [operand]}]
     ir = build_instruction_ir([{'instructions': rows}], plc_model=cpu)
     validate_plc_ir(ir, require_catalogued_instructions=False)
-    assert analyze_instruction_access('OUT', [operand], plc_model=cpu) == ([], [operand])
-    assert ir['networks'][0]['writes'] == [operand]
-    assert ir['devices'][operand]['kind'] == 'U_G'
+    assert analyze_instruction_access('OUT', [operand], plc_model=cpu) == ([], [identity])
+    assert analyze_instruction_access('OUT', [identity], plc_model=cpu) == ([], [identity])
+    assert ir['networks'][0]['instructions'][1]['args'] == [operand]
+    assert ir['networks'][0]['writes'] == [identity]
+    assert ir['devices'][identity]['kind'] == 'U_G'
     assert any(row['code'] == 'SOURCE_BUFFER_MEMORY_SEMANTICS_UNVERIFIED'
                and row['severity'] == 'unverified' for row in ir['analysis']['findings'])
     with pytest.raises(ValueError, match='invalid operand token'):
@@ -50,12 +56,18 @@ def test_all_q_ordered_buffer_bits_keep_qualified_access_and_remain_source_unver
     ("'DInput.手动[2]", [], []),
 ])
 def test_ordered_nonlocal_and_symbolic_destinations_do_not_become_local_devices(operand, reads, writes):
-    from plc.ordered_source import build_instruction_ir
+    from plc.ordered_source import build_instruction_ir, source_label_reference
     from plc.ir import analyze_instruction_access, validate_plc_ir
+    from plc.validation import PLCJsonValidationError
     actual_reads, actual_writes = analyze_instruction_access('MOV', ['K1', operand], plc_model='Q03UDV')
     assert set(actual_reads) == set(reads) and set(actual_writes) == set(writes)
     ir = build_instruction_ir([{'instructions': [{'op': 'MOV', 'args': ['K1', operand]}]}], plc_model='Q03UDV')
-    validate_plc_ir(ir, require_catalogued_instructions=False)
+    if source_label_reference(operand):
+        with pytest.raises(PLCJsonValidationError, match='Expected a storage device reference'):
+            validate_plc_ir(ir, require_catalogued_instructions=False)
+        assert ir['networks'][0]['instructions'][0]['args'][1] == operand
+    else:
+        validate_plc_ir(ir, require_catalogued_instructions=False)
     assert any(row['severity'] == 'unverified' for row in ir['analysis']['findings'])
 
 
@@ -114,8 +126,7 @@ def test_q_source_manual_roles_keep_destinations_and_memory_extents(opcode, args
     from plc.ordered_source import validate_ordered_rung
     actual_reads, actual_writes = analyze_instruction_access(opcode, args, plc_model='Q03UDV')
     assert set(actual_reads) == set(reads) and set(actual_writes) == set(writes)
-    if opcode not in {'TTMR', 'STMR', 'LEN', 'RIGHT', 'INSTR'}:
-        assert DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu='Q03UDV') is None
+    assert DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(opcode, len(args), cpu='Q03UDV') is not None
     with pytest.raises(ValueError, match='writable|read.only|read-only'):
         validate_ordered_rung({'rung_id': 1, 'ordered_instructions': [dict(op='+', args=['K1', 'K2'])]},
                               plc_model='Q03UDV', require_catalogued=False)
@@ -617,7 +628,11 @@ def test_st_comments_and_device_zero_padding_preserve_static_call_identity(paddi
     from plc.st_validation import inspect_st_program
     source = f'(* {comment} *)\nIF M{str(5000).zfill(padding)} AND SD1282.0 THEN\n S_SOCRCVS(TRUE,"U0",1,D5000);\nEND_IF;'
     report = inspect_st_program(source, plc_model='Q03UDV')
-    assert report['status'] == 'passed' and report['statement_count'] == 1
+    assert report['status'] == 'unverified' and report['statement_count'] == 1
+    finding, = report['findings']
+    assert (finding['code'], finding['severity'], finding['message']) == (
+        'PLC_CONSTRAINT', 'unverified', 'condition_not_resolved',
+    )
     assert report['coverage']['ast_statement_count'] == 2  # IF plus its invocation.
     assert report['calls'] == [{'name': 'S_SOCRCVS', 'opcode': 'S.SOCRCVS',
                                 'operands': ['"U0"', 'K1', 'D5000']}]
@@ -636,7 +651,14 @@ def test_q03udv_ladder_st_export_uses_source_bit_addresses_and_language_call_for
     assert 'SD1282.0' in text and 'SD1286.0' in text
     assert 'S_SOCRCVS(' in text and 'S.SOCRCVS(' not in text
     from plc.st_validation import inspect_st_program
-    assert inspect_st_program(text, plc_model='Q03UDV')['status'] == 'passed'
+    report = inspect_st_program(text, plc_model='Q03UDV')
+    assert report['status'] == 'unverified'
+    assert report['calls'] == [{'name': 'S_SOCRCVS', 'opcode': 'S.SOCRCVS',
+                                'operands': ['"U0"', 'K1', 'D5000']}]
+    finding, = report['findings']
+    assert (finding['code'], finding['severity'], finding['message']) == (
+        'PLC_CONSTRAINT', 'unverified', 'condition_not_resolved',
+    )
 
 
 def input_element(kind, address, label=""):
@@ -1006,8 +1028,11 @@ def test_ir_st_renderer_fails_closed_on_unrepresentable_free_form_operand():
 
 def test_generation_workflow_persists_ir_and_all_interchange_artifacts(monkeypatch, tmp_path):
     import application.model_api as api
+    from plc.candidate_service import CandidateService
 
-    ladder = sample_ladder()
+    ladder = {"device_comments": {"X0": "启动", "Y0": "输出"}, "rungs": [
+        rung(10, inputs=[input_element("NO", "X0")], outputs=[{"type": "COIL", "address": "Y0", "label": ""}]),
+    ]}
     monkeypatch.setattr(
         api,
         "stream_model_response",
@@ -1030,8 +1055,8 @@ def test_generation_workflow_persists_ir_and_all_interchange_artifacts(monkeypat
         "svg",
         "program_csv",
         "comment_csv",
-        "st_from_ir",
     }
+    assert result["st_translation"] == "disabled"
     for name in result["artifacts"].values():
         assert (tmp_path / name).is_file()
 
@@ -1051,14 +1076,16 @@ def test_generation_workflow_persists_ir_and_all_interchange_artifacts(monkeypat
     ]
     assert any("读取 JSON 结构" in message for message in parsing_messages)
     assert any("规范化梯形图协议" in message for message in parsing_messages)
-    assert any("检查结构与地址" in message for message in parsing_messages)
+    assert any("将按已有规格和验收用例检查逻辑与动作时序" in message for message in parsing_messages)
     assert any("构建 PLC IR" in message for message in parsing_messages)
     assert "模型输出已解析为候选程序" in parsing_messages
-    st_text = (tmp_path / result["artifacts"]["st_from_ir"]).read_text(
+    with_st = tmp_path / "with_st"
+    translated = CandidateService().compile(program, with_st, include_st_translation=True)
+    st_text = (with_st / translated["artifacts"]["st_from_ir"]).read_text(
         encoding="utf-8"
     )
     assert validate_st_traceability(program, st_text)
-    assert result["st_from_ir_sha256"] == hashlib.sha256(
+    assert translated["st_from_ir_sha256"] == hashlib.sha256(
         st_text.encode("utf-8")
     ).hexdigest()
     assert result["semantic_schema_version"] == 1
@@ -1109,11 +1136,7 @@ def test_compiler_does_not_repair_semantic_mismatch_after_confirmed_generation(
     assert program["timing"]["coverage"] == []
 
 
-def test_compiler_partial_edit_uses_ir_revision_and_preserves_other_networks(
-    monkeypatch, tmp_path
-):
-    import application.model_api as api
-
+def test_compiler_partial_edit_uses_ir_revision_and_preserves_other_networks(tmp_path):
     ladder = sample_ladder()
     base_ir = build_plc_ir(ladder, revision=23)
     replacement = copy.deepcopy(ladder["rungs"][0])
@@ -1126,13 +1149,10 @@ def test_compiler_partial_edit_uses_ir_revision_and_preserves_other_networks(
         "rungs": [replacement],
         "delete_rung_ids": [],
     }
-    monkeypatch.setattr(
-        api,
-        "stream_model_response",
-        lambda *args, **kwargs: ("", json.dumps(partial, ensure_ascii=False)),
-    )
     request = GenerationRequest('把 X3 急停加进去', effort='high', target_mode='ladder', model_name='offline', previous_json=ladder, previous_ir=base_ir, current_version_json=ladder, plc_model='FX3U', program_name='MAIN', revision=24)
-    worker = GenerationWorkflow(request, tmp_path)
+    worker = GenerationWorkflow(request, tmp_path, dependencies=GenerationDependencies(
+        stream_response=lambda *args, **kwargs: ("", json.dumps(partial, ensure_ascii=False)),
+    ))
 
     result = worker.run()
 

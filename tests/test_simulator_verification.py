@@ -161,13 +161,16 @@ def test_missing_startup_semantics_still_block_initialization_claims(model):
 
 
 @pytest.mark.parametrize('binding',[None, {'address':'M0','kind':'D'}])
-def test_partial_st_types_require_a_confirmed_matching_binding(binding):
+def test_reviewed_st_device_types_do_not_require_an_io_binding(binding):
     from simulator.bounded import check_bounded_traces
-    spec=_bounded_spec([],'FX1S')
+    spec=_bounded_spec([_bounded_row('assigned', 'assertion',
+        when=_bounded_expr('constant', value=True), predicate=_bounded_expr('device', name='M8028'))], 'FX1S')
     spec['io_bindings']=[] if binding is None else [binding]
     report=check_bounded_traces({'st_code':'M8028 := M0;'},spec,
         [{'initial':{'M8028':False},'frames':[{'inputs':{'M0':True}}]}])
-    assert report['status']=='unverified' and report['coverage']['traces_tested']==0
+    assert report['status'] == 'no_violation_found_in_tested_scope'
+    assert report['coverage']['traces_tested'] == 1
+    assert not report['unsupported_or_missing']
 
 
 @pytest.mark.parametrize('cpu,device',[('FX2C','D8001.0'),('FX3S','D8030.0'),('FX1S','M8028.0')])
@@ -607,8 +610,35 @@ def test_bit_group_transfer_checks_fx3u_and_keeps_other_cpu_unverified(model):
     assert not result['activation_blocked']
     assert not result['violations']
     if model == 'FX5U':
-        assert result['checks'][0]['unverified_witnesses']
-        assert 'unknown_instruction_write_scope' in result['checks'][0]['reasons']
+        assert result['checks'][0]['unknown_observations'] == 1
+
+
+def test_unsupported_digit_transfer_invalidates_all_destination_bits_only():
+    from simulator.bounded import ScanMachine
+
+    ladder = _bounded_ladder(([], ['MOV K1X0 K1M120']))
+    initial = {f'M{address}': True for address in range(119, 125)}
+    machine = ScanMachine(ladder, plc_model='FX5U', initial=initial, execution_context={})
+    result = machine.scan({'inputs': {'X0': False, 'X1': True, 'X2': False, 'X3': False}})
+    assert {address: result['after'][address] for address in initial} == {
+        'M119': True, 'M120': None, 'M121': None, 'M122': None, 'M123': None, 'M124': True,
+    }
+    assert [gap['reason'] for gap in machine.gaps] == ['constraint_unverified:MOV']
+
+
+def test_fx5u_mov_keeps_sfc_step_group_rules_out_of_ordinary_ladder():
+    from plc.instruction_constraints import check_instruction_constraints
+
+    def sfc_checks(source):
+        result = check_instruction_constraints('MOV', {'$OPERANDS': [source, 'D100']},
+            plc_model='FX5U', language='ladder',
+            context={'project_mode': 'native_ladder_instruction', 'program_context': 'ladder'})
+        return {row['status'] for row in result['checks']
+                if 'batch_reading_the_status_of_steps' in row['fact_id']}
+
+    assert sfc_checks('K17') == {'not_applicable'}
+    assert sfc_checks('D0') == {'not_applicable'}
+    assert sfc_checks('S0') == {'not_applicable', 'unverified'}
 
 
 def test_generated_trace_domain_reports_budget_cutoff_and_checker_exceptions(monkeypatch):
@@ -1149,7 +1179,10 @@ def test_device_column_qualification_does_not_block_verified_ordinary_arithmetic
     from simulator.bounded import ScanMachine
     ladder = _bounded_ladder((['NO X0'], ['APP ADD D20 D21 D22']))
     reports = inspect_ladder_constraints(ladder, plc_model='FX3U')
-    assert reports and all(report['status'] == 'passed' for report in reports)
+    contact, addition = reports
+    assert contact['status'] == 'unverified'
+    assert {row['message'] for row in contact['findings']} == {'constraint_not_formalized'}
+    assert addition['status'] == 'passed'
     machine = ScanMachine(ladder, plc_model='FX3U', initial={'D20': 17, 'D21': 6, 'D22': 0}, execution_context={})
     machine.scan({'inputs': {'X0': True}})
     assert machine.memory['D22'] == 23
@@ -1180,10 +1213,12 @@ def test_hexadecimal_constraints_match_signed_instruction_values_in_static_and_d
     form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form('PLSV', cpu='FX3U')
     values = literal_operand_values(form.spec, operands)
     assert values['$0'] == -1
+    hardware = {'output_type': 'transistor'}
     assert check_instruction_constraints('PLSV', values, plc_model='FX3U', language='ladder',
-        context={'hardware': {'output_type': 'transistor'}})['status'] == 'passed'
+        context={'hardware': hardware, 'project_mode': 'native_ladder_instruction',
+                 'program_context': 'ladder'})['status'] == 'passed'
     machine = ScanMachine({'rungs': []}, plc_model='FX3U', initial={},
-        execution_context={'hardware': {'output_type': 'transistor'}})
+        execution_context={'hardware': hardware})
     machine._check_constraints('PLSV', operands)
 
 

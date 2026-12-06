@@ -86,7 +86,7 @@ def test_index_registers_are_not_accepted_as_bit_contacts():
     ladder["rungs"][0]["shared_inputs"] = [
         {"type": "NO", "address": "Z0", "label": "非法位触点"}
     ]
-    with pytest.raises(PLCJsonValidationError, match="expected prefix"):
+    with pytest.raises(PLCJsonValidationError, match="NO requires a bit device"):
         validate_ladder_full(ladder, plc_model="FX3U")
 
 
@@ -122,7 +122,9 @@ def test_issue22_ql_indexed_w_r_b_operands_validate_and_track_ir(tmp_path):
         {"op": "MOV", "args": ["D0", "W900ZZ0"]},
     ]
     ordered_rung = {"rung_id": 1, "ordered_instructions": issue22_instructions}
-    validate_ordered_rung(ordered_rung, plc_model="Q03UDV")
+    with pytest.raises(ValueError, match='instruction is not catalogued for Q03UDV: AND'):
+        validate_ordered_rung(ordered_rung, plc_model="Q03UDV")
+    validate_ordered_rung(ordered_rung, plc_model="Q03UDV", require_catalogued=False)
 
     typed_coil_rung = {
         "rung_id": 2,
@@ -148,9 +150,9 @@ def test_issue22_ql_indexed_w_r_b_operands_validate_and_track_ir(tmp_path):
         ],
     }
     ladder = {"device_comments": {}, "rungs": [ordered_rung, typed_coil_rung, typed_combo_rung]}
-    validate_ladder_full(ladder, plc_model="Q03UDV")
+    validate_ladder_full(ladder, plc_model="Q03UDV", require_catalogued_instructions=False)
     program = build_plc_ir(ladder, plc_model="Q03UDV")
-    validate_plc_ir(program, validate_ladder=True)
+    validate_plc_ir(program, validate_ladder=True, require_catalogued_instructions=False)
 
     net0, net1, net2 = program["networks"]
     assert set(net0["reads"]) == {"B600", "D0", "D3730", "R100", "W107", "Z0", "Z1"}
@@ -168,7 +170,8 @@ def test_issue22_ql_indexed_w_r_b_operands_validate_and_track_ir(tmp_path):
     full_validation = core.validate_project(program)
     assert full_validation["counts"]["error"] == 0
 
-    # Single-index W/R/B operands pass PLCCore cleanly with valid=True.
+    # The indexed W/R/B operands introduce no gaps. The stored AND has no
+    # reviewed execution contract and remains visible in Core's report.
     single_index_ladder = {
         "device_comments": {},
         "rungs": [
@@ -178,8 +181,12 @@ def test_issue22_ql_indexed_w_r_b_operands_validate_and_track_ir(tmp_path):
         ],
     }
     single_validation = core.validate_project(build_plc_ir(single_index_ladder, plc_model="Q03UDV"))
-    assert single_validation["valid"] is True
+    assert single_validation["valid"] is False
+    assert single_validation["status"] == "unverified"
     assert single_validation["counts"]["error"] == 0
+    finding, = single_validation["findings"]
+    assert finding["code"] == "SOURCE_RECORD_SEMANTICS_UNVERIFIED"
+    assert finding["severity"] == "unverified" and finding["message"].endswith(": AND")
 
     # Project/session loading must succeed without CONTEXT_UNAVAILABLE.
     with EngineeringSession(tmp_path / "ws", state_dir=tmp_path / "state") as session:
@@ -233,10 +240,10 @@ def test_valid_ql_and_fx_indexed_devices_and_ir_dependencies():
                 }
             ],
         }
-        validate_ordered_rung(ladder["rungs"][0], plc_model=model)
-        validate_ladder_full(ladder, plc_model=model)
+        validate_ordered_rung(ladder["rungs"][0], plc_model=model, require_catalogued=False)
+        validate_ladder_full(ladder, plc_model=model, require_catalogued_instructions=False)
         ir = build_plc_ir(ladder, plc_model=model)
-        validate_plc_ir(ir, validate_ladder=True)
+        validate_plc_ir(ir, validate_ladder=True, require_catalogued_instructions=False)
         assert set(ir["networks"][0]["reads"]) == {"D0", "F10", "SB10", "SW10", "V0", "X10", "X1F", "Z0", "Z1"}
         assert set(ir["networks"][0]["writes"]) == {"L100", "W100", "Y2AF", "ZR100"}
 

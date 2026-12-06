@@ -11,6 +11,7 @@ from plc.change_scope import (ChangeScopeError, candidate_impact, enforce_change
 from plc.core import PLCCore
 from plc.ir import build_plc_ir, ir_to_ladder
 from application.session import ProjectSession as SessionStore
+from model_profile_fixtures import offline_runtime_profile
 
 
 def program(first="X0", second="X1", *, comments=None, reverse=False, name="MAIN"):
@@ -230,6 +231,7 @@ class _ScopedProvider:
     def __init__(self, outputs):
         self.outputs = outputs
         self.requests = []
+        self.profile = offline_runtime_profile()
 
     def stream(self, request):
         from model_runtime.provider import TextDelta
@@ -262,7 +264,7 @@ def test_scoped_generation_autosaves_once_and_preserves_structural_profile(engin
     with pytest.raises(PLCJsonValidationError):
         validate_ladder_full(candidate, confirmed_spec=spec)
     provider = _ScopedProvider([candidate])
-    workbench.model_factory = lambda: (provider, {"model": "offline"})
+    workbench.model_factory = lambda: (provider, provider.profile)
     job = _submit_scoped(workbench, project_id, version_id)
     completed = _finish(workbench, job)
     assert completed["status"] == "completed", completed
@@ -284,7 +286,7 @@ def test_scoped_generation_autosaves_once_and_preserves_structural_profile(engin
 def test_real_generation_scope_violation_does_not_autosave_or_retry(engineering):
     workbench, store, project_id, version_id, _ = engineering
     provider = _ScopedProvider([ir_to_ladder(program(second="X2"))])
-    workbench.model_factory = lambda: (provider, {"model": "offline"})
+    workbench.model_factory = lambda: (provider, provider.profile)
     before = snapshot_files(store.base_dir)
     completed = _finish(workbench, _submit_scoped(workbench, project_id, version_id))
     assert completed["status"] == "failed"
@@ -323,15 +325,21 @@ def test_gx_read_scope_is_enforced_before_local_autosave(engineering, monkeypatc
         assert proposal["summary"]["approval"]["source"] == "local_autosave"
 
 
-def test_explicit_structural_repair_inherits_original_scope(engineering):
+def test_explicit_structural_repair_inherits_original_scope(engineering, monkeypatch):
+    from application.ladder_candidate_flow import LadderCandidateFlow
+
     workbench, store, project_id, version_id, _ = engineering
     candidate = ir_to_ladder(program(first="X2"))
     invalid = copy.deepcopy(candidate)
     invalid["rungs"][0]["debug_note"] = "过长说明" * 20
-    provider = _ScopedProvider([invalid])
-    workbench.model_factory = lambda: (provider, {"model": "offline"})
+    provider = _ScopedProvider([invalid, {}, {}])
+    workbench.model_factory = lambda: (provider, provider.profile)
 
-    failed = _finish(workbench, _submit_scoped(workbench, project_id, version_id))
+    # Exercise an explicitly repaired diagnostic version even when the same
+    # field could have been repaired during initial generation.
+    with monkeypatch.context() as initial_generation:
+        initial_generation.setattr(LadderCandidateFlow, '_repair_proven_field', lambda _self: None)
+        failed = _finish(workbench, _submit_scoped(workbench, project_id, version_id))
     assert failed["status"] == "completed", failed
     assert failed["error_code"] is None
     assert failed["result"]["status"] == "saved_invalid"
@@ -339,14 +347,16 @@ def test_explicit_structural_repair_inherits_original_scope(engineering):
     assert diagnostic_version != version_id
     assert store.get_project(project_id)["active_version_id"] == diagnostic_version
     assert len(store.get_project(project_id)["versions"]) == 2
-    assert len(provider.requests) == 1
+    assert [request.response_contract.name for request in provider.requests] == [
+        "compact_ladder_partial", "ladder_candidate_repair", "ladder_candidate_repair",
+    ]
 
     repair = workbench.repair_generation(failed["id"], "explicit-repair")
     completed = _finish(workbench, repair)
     repair_snapshot = workbench.jobs._load(repair["id"])["snapshot"]
     assert repair_snapshot["change_scope"] == {"network_ids": ["N0001"]}
     assert repair_snapshot["repair_mode"] is True
-    assert len(provider.requests) == 1, "deterministic structural repair must not call the model again"
+    assert len(provider.requests) == 3, "deterministic structural repair must not call the model again"
     assert completed["status"] == "completed", completed
     assert completed["result"]["status"] == "saved"
     assert len(store.get_project(project_id)["versions"]) == 3

@@ -5,15 +5,12 @@ from inspection.models import merge_inspection_reports, normalize_finding
 from plc.review import review_ladder
 
 
-@pytest.mark.parametrize("model,status", [("FX1N", "local_only"), ("Q00J", "local_only"),
-    ("Q03UDV", "local_only"), ("L02", "local_only"), ("FX1N/FX1NC", "unsupported")])
-def test_inspection_retains_cpu_and_does_not_apply_fx3u_rules(model, status):
+@pytest.mark.parametrize("model", ["FX1N", "Q00J", "Q03UDV", "L02", "FX1N/FX1NC"])
+def test_inspection_retains_cpu_and_does_not_apply_fx3u_rules(model):
     program = {"device_comments": {}, "rungs": []}
     report = run_local_inspection(program, plc_model=model)
     assert report["plc_model"] == model
-    assert report["status"] == status and report["findings"] == []
-    if status == "unsupported":
-        assert model in report["summary"]
+    assert report["status"] == "local_only" and report["findings"] == []
 
 
 def test_inspection_rejects_report_bound_to_different_new_cpu():
@@ -22,16 +19,15 @@ def test_inspection_rejects_report_bound_to_different_new_cpu():
         normalize_inspection_report({"plc_model": "L02"}, defaults={"plc_model": "Q00J"})
 
 
-@pytest.mark.parametrize('model,status', [('Q02', 'partial'), ('L06', 'local_only'),
-                                        ('FX2N', 'partial'), ('FX1N/FX1NC', 'partial')])
-def test_cpu_profile_scope_does_not_hide_duplicate_output_writers(model, status):
+@pytest.mark.parametrize('model', ['Q02', 'L06', 'FX2N', 'FX1N/FX1NC'])
+def test_cpu_profile_scope_does_not_hide_duplicate_output_writers(model):
     from plc.core import PLCCore
     from plc.ir import build_plc_ir
     from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
     program = ladder(rung(1, [{'type': 'NO', 'address': 'M0'}], [{'type': 'COIL', 'address': 'M21'}]),
                      rung(2, [{'type': 'NC', 'address': 'M0'}], [{'type': 'COIL', 'address': 'M21'}]))
     report = run_local_inspection(program, plc_model=model)
-    assert report['status'] == status
+    assert report['status'] == 'local_only'
     assert any('duplicate COIL' in f['message'] and f['severity'] == 'error' for f in report['findings'])
     ir = build_plc_ir(program, plc_model=model)
     assert PLCCore().validate_project(ir)['valid'] is False
@@ -41,12 +37,15 @@ def test_cpu_profile_scope_does_not_hide_duplicate_output_writers(model, status)
     assert result['data']['counts']['error'] > 0
 
 
-@pytest.mark.parametrize('model,status', [('Q02', 'unsupported'), ('L06', 'local_only'), ('FX2N', 'unsupported')])
-def test_multiple_latch_writers_preserve_cpu_profile_scope(model, status):
+@pytest.mark.parametrize('model', ['Q02', 'L06', 'FX2N'])
+def test_multiple_latch_writers_preserve_cpu_profile_scope(model):
     program = ladder(rung(1, [{'type': 'NO', 'address': 'M0'}], [instruction('SET', ['M21'])]),
                      rung(2, [{'type': 'NC', 'address': 'M0'}], [instruction('RST', ['M21'])]))
     report = run_local_inspection(program, plc_model=model)
-    assert report['status'] == status and report['findings'] == []
+    assert report['plc_model'] == model
+    assert report['status'] == 'local_only'
+    categories = {(finding['category'], finding['severity']) for finding in report['findings']}
+    assert categories == ({('instruction_constraints_unverified', 'info')} if model == 'FX2N' else set())
 
 
 def rung(rung_id, inputs=None, outputs=None, header=None, shared=None, note=""):

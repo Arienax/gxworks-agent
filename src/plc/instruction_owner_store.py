@@ -78,6 +78,9 @@ class OwnerDefinitionStore:
         self._db.execute('PRAGMA trusted_schema=OFF')
         self._stats = {'hydrated_owner_count': 0, 'owner_lookup_count': 0,
                        'source_load_count': 0, 'value_load_count': 0, 'field_load_count':0, 'owner_cache_hits': 0}
+        # A validated owner is an immutable sealed fact, so hydrate each key once.
+        # get_entry still returns a detached copy, so no caller can mutate the cache.
+        self._owner_cache = {}
         try:
             meta = dict(self._db.execute('SELECT key,value FROM meta'))
             from knowledge.exact_search_storage import validate_search_schema
@@ -267,8 +270,13 @@ class OwnerDefinitionStore:
         with self._lock:
             self._check()
             self._stats['owner_lookup_count'] += 1
+            if key in self._owner_cache:
+                self._stats['owner_cache_hits'] += 1
+                cached = self._owner_cache[key]
+                return None if cached is None else copy.deepcopy(cached)
             row = self._db.execute('SELECT owner,packet_sha256 FROM runtime_owner_index WHERE vendor=? AND opcode=? AND target_model=?', key).fetchone()
             if row is None:
+                self._owner_cache[key] = None
                 return None
             stored = self._db.execute('SELECT payload_json FROM runtime_definitions WHERE owner=?', (row[0],)).fetchone()
             if stored is None or hashlib.sha256(stored[0].encode()).hexdigest() != row[1]:
@@ -304,7 +312,8 @@ class OwnerDefinitionStore:
                 self._stats[name] += count
             self._stats['hydrated_owner_count'] += 1
             self._check()
-            return entry
+            self._owner_cache[key] = entry
+            return copy.deepcopy(entry)
 
     def stats(self):
         with self._lock:

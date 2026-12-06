@@ -248,6 +248,23 @@ def _ports(node, sources=None, *, bind_instance=True):
             for name, port in zip(_port_names(node), node.ports)]
 
 
+def _matches_derived_ports(supplied, derived):
+    if not isinstance(supplied, list) or len(supplied) != len(derived):
+        return False
+    for port, expected in zip(supplied, derived):
+        if not isinstance(port, dict):
+            return False
+        # Older v2 models omit read-only source annotations and explicitly
+        # write the default non-negated state on source-bound instruction pins.
+        omitted = {'declared_initial_value_raw', 'source_pin'} - port.keys()
+        comparable = {key: value for key, value in expected.items() if key not in omitted}
+        if 'source_pin' in expected and 'negated' in port:
+            comparable.setdefault('negated', False)
+        if port != comparable:
+            return False
+    return True
+
+
 def _source_fb_template(key, sources):
     """Observed kind-2 envelope with source formals and unmodified data ports.
 
@@ -811,7 +828,8 @@ def build_object_program(source, model, *, sources=None, original_sources=None, 
                     pass  # An unresolved original interface remains opaque.
                 else:
                     sources.callable(template, bind_instance=False)
-        if any(field in item and item[field] != value for field, value in original_derived.items()):
+        if (any(field in item and item[field] != original_derived[field] for field in ('width', 'height'))
+                or ('ports' in item and not _matches_derived_ports(item['ports'], original_derived['ports']))):
             raise GXWFormatError("node dimensions/ports are derived from its native ABI template")
         resize = item.get('resize')
         if resize is not None:

@@ -268,6 +268,8 @@ def validate_candidate(artifacts, *, target_model=None):
     if not {"gxw", "fbd", "svg", "write_report"}.issubset(artifacts):
         raise ValueError("FBD candidate is missing required artifacts")
     model = json.loads(artifacts["fbd"])
+    if json.loads(artifacts["write_report"]).get("operation") == "import":
+        target_model = None
     context = read_project_context(artifacts['gxw'], model.get('program'), target_model=target_model)
     sources = context.sources if model.get('schema_version') == 2 else None
     if export_object_model(context.program, context.declarations, sources=sources) != model:
@@ -439,7 +441,7 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
     checked_source = source_checks(context)
     if imported is None and model is not None:
         from gxw.fbd_validation import require_graph_checks
-        original = read_project_context(baseline, context.program.logical_name,
+        original = read_project_context(baseline, model.get('program'),
                                         target_model=plc_model)
         require_graph_checks(source_checks(original)['findings'], checked_source['findings'],
                              save_policy=save_policy)
@@ -457,8 +459,7 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
     if isinstance(model, dict) and 'networks' in model:
         files['source_fbd'] = ('source_fbd.json', json_bytes(model))
         messages.append('接口和图形由当前源码生成；原始参数保存在 source_fbd.json。')
-    validate_candidate({key: value[1] for key, value in files.items()},
-                       target_model=plc_model if imported is None else None)
+    validate_candidate({key: value[1] for key, value in files.items()}, target_model=plc_model)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     artifacts = {}
