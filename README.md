@@ -47,6 +47,8 @@ Launch `GXWorks-Agent-Launcher.exe` from the Full package and select a port. Con
 
 The Full package bundles `dsh-runtime/` for Web Ladder Design, single-plan analysis, Direct generation, and follow-up edits. It reuses the model settings saved in Web and runs without DSH Desktop, a separate DSH account, or system Node.js. ST, FBD, and SFC follow their respective model pipelines. See the [contributor guide](CONTRIBUTING.md#development-environment) for source setup.
 
+![Web workbench showing the project list, new task panel, FX3U ladder diagram, and device comments](resources/assets/web-workbench-en.png)
+
 <a name="capabilities"></a>
 
 ## Capability overview
@@ -82,6 +84,8 @@ Project parsing, source editing, code generation, and semantic analysis work wit
 | ST | Edit Program, FB, and FUNCTION bodies and declarations; check affected callers when interfaces change |
 | FBD | Edit networks, objects, connections, and existing FB instances; use `create_fbd_candidate` with `operation="create_st_fb"` to create an ST FB or `operation="import_library"` to transfer supported ST library implementations (excluding FBD library bodies) |
 | SFC | Edit supported charts, steps, transitions, actions, child sources, and project registrations |
+
+![GX Works2 GXW editing examples showing a ladder diagram, ST source, FBD networks, and an SFC chart](resources/assets/feature-languages-en.png)
 
 New `.gxw` projects default to simple projects for Ladder/SFC and structured projects for ST/FBD. Available combinations follow GX Works2 menus: FX1 supports simple Ladder/SFC; other programmable FX targets support structured ST/FBD; Q/L also support simple ST and structured Ladder where the project type allows (parameter-only targets have no program editing). See the [four-language workflows](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改).
 
@@ -134,6 +138,8 @@ GX Works3 uses a dedicated MCP file workflow. Standard Web project creation cont
 4. **Author declarations and ST POUs.** On FX5U and R04CPU with GX Works3 `1.128.0.1`, `edit_gx3_project` supports custom `structs`, `global_labels` with device bindings, `local_labels` for `VAR` in existing ST Programs, and `new_pous` for ST Program, Function Block, and Function. A new FB can declare `VAR_INPUT`, `VAR_OUTPUT`, and `VAR_IN_OUT`. A new Function supports `VAR_INPUT` and requires a supported primitive `return_type`.
 5. **Compile and publish in `local`.** `compile_gx3_project` compiles in isolation, runs program checks by default, and cold-reopens the result. Use a new absolute `.gx3` path for `save_output_path`, then review the saved project with `gx3_ref`. `export_xml=true` also exports project XML during compilation and cold reopen and reports each result and byte count. The published file is the compiled `.gx3`. [GX Works3 workflow](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
+![GXW and GX3 workflows showing GXW version review and optional local compilation, plus GX3 inspection, validation, editing, compilation, and review](resources/assets/feature-workflow-en.png)
+
 <a name="diagnostics"></a>
 
 ## Diagnostics and simulation
@@ -146,6 +152,8 @@ GX Works3 uses a dedicated MCP file workflow. Standard Web project creation cont
 | Simulator2 live trace | `connect_simulator` and `start_simulator_trace` sample typed signals read-only from a running target for the bundled timeline viewer (scenario inputs act as a plan; tracing itself is read-only). |
 | Simulator3 isolated sampling | `read_gx3_simulator_devices` samples an isolated compiled FX5U/R04CPU copy (1–64 distinct devices per call; D returns unsigned 16-bit words, M/Y/SM return bits; verify `simulation.stopped` afterward). |
 | Web PLC monitoring | Read-only access for FX3U and FX5U through MX Component and a configured logical station. Operator authorization is scoped to the project version, address range, and expiry. |
+
+![Common MCP tools for GX Works2 and GX Works3, covering project editing, compilation, diagnostics, and simulator sampling](resources/assets/feature-functions-en.png)
 
 ## Run from source and install resources
 
@@ -173,6 +181,8 @@ py -3.13 -m venv .venv-mcp
 ## References and license
 
 The Core relies on CPU-scoped instruction facts, engineering examples, and deterministic validation. See the [knowledge architecture and distribution guide](docs/guides/runtime-owner-store-production.md) and the [MCP tool catalog](skills/gxworks-mcp-router/references/tool-catalog.md) for architecture details, workflows, and tool parameters.
+
+![GX Works2 GXW knowledge and generation workflow showing CPU-specific retrieval, program generation, and Core validation](resources/assets/feature-rag-en.png)
 
 For specification-driven generation, read `get_project_spec`, submit `changes` to `update_project_spec` with `draft_revision` as `expected_revision`, present the updated diff to the user, and call `confirm_project_spec` with the latest `expected_revision` and `user_confirmed=true` once explicitly approved. See the [specification workflow](skills/gxworks-mcp-router/references/workflows.md#规格文档).
 
