@@ -1227,7 +1227,6 @@ namespace PlcAi.NativeAdapter
                 catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
             }
             if (args.Length != 0) return 1;
-            NativeExceptionTrace.Install();
             var adapter = new WorkspaceSourceSave(); IDictionary<string, object> request = null;
             string status = "failed", message = "", cpu = ""; int result = 1;
             try
@@ -1268,16 +1267,12 @@ namespace PlcAi.NativeAdapter
                 try { adapter.Dispose(); }
                 catch (Exception error) { status = "failed"; result = 1; message = "native_cleanup_failed: " + error.Message; }
             }
-            NativeExceptionTrace.Flush("status=" + status + ";compile="
-                + (adapter.Validation == null ? "not_requested" : Convert.ToString(adapter.Validation["compile_status"]))
-                + ";records=" + NativeExceptionTrace.Count);
             Console.WriteLine(json.Serialize(new { protocol_version = WorkspaceBusinessProtocol.Version, status = status, message = message, native_version = adapter.NativeVersion,
                 cpu = cpu, native_abi = adapter.runtime == null ? null : new {
                     schema_version = 1, workspace = adapter.workspace != IntPtr.Zero,
                     public_diagnostics = adapter.publicReportStride != 0, advanced_diagnostics = adapter.advancedDiagnostics },
                 compile = adapter.Validation == null ? "not_requested" : adapter.Validation["compile_status"],
                 check = adapter.Validation == null ? "not_requested" : adapter.Validation["check_status"],
-                exception_trace = NativeExceptionTrace.Enabled ? NativeExceptionTrace.Count : -1,
                 validation = adapter.Validation, creation = adapter.CreatedSource, calls = adapter.Calls }));
             return result;
         }

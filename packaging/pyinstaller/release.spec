@@ -48,7 +48,6 @@ if not any(Path(source).name == 'pdfium.dll' for source, _ in pdfium_binaries):
     raise FileNotFoundError('pypdfium2_raw is missing its Windows PDFium binary')
 for directory, executable in (
     ('workspace-adapter', 'PlcAi.WorkspaceSourceSave.exe'),
-    ('native-active', 'PlcAi.ActiveDocument.exe'),
     ('hardware-reader', 'PlcAi.HardwareReader.exe'),
     ('simulator-gateway', 'PlcAi.GxSimulator2Gateway.exe'),
     ('gxworks3-adapter', 'PlcAi.GxWorks3Adapter.exe'),

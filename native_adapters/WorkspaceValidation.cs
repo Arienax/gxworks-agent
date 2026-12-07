@@ -1687,8 +1687,7 @@ namespace PlcAi.NativeAdapter
             {
                 Check("Compiler.ToBackward", Slot<IntCodeCall>(compiler, 236)(compiler, 1, out code), code);
                 string compilerDirectory = Path.Combine(root, "compiler"); Directory.CreateDirectory(compilerDirectory);
-                PublicRecordTransport.VerifyInitialize(runtime.ExecutableImage(compilerPath), MethodRva(compiler, 16),
-                    NativeComContracts.RecordSize(compilerPath, "_stInitializeDataW"));
+                throw new InvalidOperationException("Undeclared compiler record transport is retired.");
                 Check("Compiler.Reinitialize", Slot<CompilerInitializeCall>(compiler, 16)(compiler,
                     new CompilerInitialize { Path = BStr(compilerDirectory), Project = project }, out code), code);
                 Check("Compiler.PrepareBuildData", Slot<CodeCall>(compiler, 132)(compiler, out code), code);

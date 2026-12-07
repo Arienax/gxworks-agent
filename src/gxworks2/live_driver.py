@@ -33,8 +33,7 @@ class LiveEngineeringDriver:
         self.driver, self.baseline, self.path = driver, baseline, driver.path
         self.adapter = (adapter if adapter is not None else
                         getattr(driver, '_label_reader', None) or ActiveDocumentAdapter())
-        # Graph and label reads share timeout recovery. A retained label child
-        # must be polled by the same pending/rebind boundary as graph work.
+        # Use the same explicitly selected transport for graph and label reads.
         driver._label_reader = self.adapter
         self.identity = _identity(driver.inspect())
         if (profile is None or not profile.program_supported or not _same_native_cpu(profile.cpu, config['cpu'])

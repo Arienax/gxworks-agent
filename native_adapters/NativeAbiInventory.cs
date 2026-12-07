@@ -224,7 +224,7 @@ namespace PlcAi.NativeAdapter
                             matches.Add(addresses + index * 4);
                     }
                 }
-                return PrivateAnchorResolver.Unique(matches, module + "!" + entry);
+                return matches.Count == 1 ? matches[0] : throw new InvalidOperationException("No unique match");
             }
 
             internal bool HasExports(params string[] required)
@@ -515,7 +515,7 @@ namespace PlcAi.NativeAdapter
                             IntPtr table = Marshal.ReadIntPtr(instance);
                             foreach (int slot in new[] { 16, 40, 180 })
                                 compilerEntries.Add(slot, AddressRva(Marshal.ReadIntPtr(table, bindings.Offset(table, slot))));
-                            anchors = PrivateAnchorResolver.ResolveCompiler(new PortableExecutable(loaded), compilerEntries[40], compilerEntries[180]);
+                            anchorError = "Private compiler binding is retired.";
                         }
                         catch (Exception error) { anchorError = error.Message; }
                         IntPtr compilerTable = Marshal.ReadIntPtr(instance);
@@ -567,13 +567,11 @@ namespace PlcAi.NativeAdapter
             {
                 case "assignments":
                     NativeComContracts.RecordSize(path, "_stDeviceAssignmentDataW");
-                    PublicRecordTransport.VerifyAssignment(new PortableExecutable(path), method(56),
-                        NativeComContracts.RecordSize(path, "_stRetrievalKeyW"));
+                    throw new InvalidOperationException("Undeclared assignment record transport is retired.");
                     break;
                 case "references":
                     method(216);
-                    PublicRecordTransport.VerifyAnalysis(new PortableExecutable(path), method(220),
-                        NativeComContracts.RecordSize(path, "_stProgramAnalysisDataW"));
+                    throw new InvalidOperationException("Undeclared analysis record transport is retired.");
                     break;
                 case "locations":
                     method(96);
@@ -618,13 +616,8 @@ namespace PlcAi.NativeAdapter
                 {
                     string path = Path.Combine(directory, name);
                     liveModules.Add(name, InspectModule(path, false));
-                    if (!String.Equals(name, "fpSPRU70.OCX", StringComparison.OrdinalIgnoreCase))
-                        liveAnchors.Add(name, DescribeAnchors(path, pe => LiveAnchorResolver.Resolve(name, pe)));
                 }
-                string structured = ModulePath(root, "ECCompiler_IEC.dll");
-                object envelope = DescribeAnchors(structured, pe => new Dictionary<string, uint> {
-                    { "ReadStructuredEnvelope", PrivateAnchorResolver.ResolveEnvelope(pe) }
-                });
+                object envelope = null;
                 string compiler = ModulePath(root, "DZDataABS_CompilerAdapter.dll");
                 object reportTransport = null;
                 if (compiler != null && NativeComContracts.HasModuleContract(compiler))

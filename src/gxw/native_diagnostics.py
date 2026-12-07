@@ -106,14 +106,15 @@ def project_native_validation(raw, observation, snapshots):
         result = _project_native_diagnostic_recheck(raw, observation, snapshots, event_index=events)
     else:
         result = _project_native_validation(raw, observation, snapshots, event_index=events)
+    events = EventIndex.of(rows or []) if events is None else events
+    validation = validation or {}
     identity = _public_diagnostic_identity(observation, events=events)
     if identity and identity['mismatches']:
         result['public_diagnostic_identity'] = identity
         result['current_source_check'] = 'not_established'
         result['diagnostic_projection']['status'] = 'identity_mismatch'
         result['diagnostic_projection']['empty_public_list_means_no_errors'] = False
-    if (validation.get('public_diagnostic_conversion_requested') is True
-            or events.has('NativePublicDiagnosticConversion')):
+    if (validation.get('public_diagnostic_conversion_requested') is True):
         result['public_diagnostic_conversion'] = _project_public_diagnostic_conversion(result, observation, events=events)
         if result['public_check'].get('completed') is True and not result['public_diagnostic_conversion']['completed']:
             result['diagnostic_projection']['status'] = 'conversion_incomplete'

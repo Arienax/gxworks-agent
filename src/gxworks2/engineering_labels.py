@@ -69,11 +69,9 @@ class LabelEditor:
             raise NativeEngineeringDriverError(str(error)) from error
 
     def _csv_labels(self, name, scope, rows):
-        observed = self.desktop.read_labels(name, scope)
+        observed = self.desktop._export_label_csv(name, scope)
         replacement = _merge_label_csv(observed['raw_bytes'], rows, structure=scope == 'structure',
             native_ui_language=getattr(self.desktop, 'native_ui_language', 'zh-CN'))
-        # The only transfer file is the requested import. Reading the current
-        # table and checking the result never request a CSV export.
         self.desktop._transfers += 1
         transfer = (nullcontext(self.desktop.evidence_directory / f'labels-{self.desktop._transfers:03d}')
                     if self.desktop.evidence_directory is not None

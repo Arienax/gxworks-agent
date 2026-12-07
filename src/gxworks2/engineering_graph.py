@@ -18,8 +18,7 @@ class GraphEditor:
         if (not isinstance(owner, str) or not owner or any(c in owner for c in '\0\r\n')
                 or kind not in ('program', 'fb') or type(network) is not int or not 0 <= network < 512):
             raise NativeEngineeringDriverError('图形网络定位需要明确的 Program/FB 归属及网络编号。')
-        # A retained child may still own the UI-thread critical section. No
-        # GUI query or navigation is safe until that same child has returned.
+        # Check the graph transport before navigating or sending a command.
         adapter._require_ready()
         sent = False
         try:

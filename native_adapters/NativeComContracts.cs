@@ -411,7 +411,7 @@ namespace PlcAi.NativeAdapter
             Dictionary<int, int> resolved;
             var unavailable = new Dictionary<int, string>();
             if (String.Equals(Path.GetFileName(path), "DZDataNavigatorServer.dll", StringComparison.OrdinalIgnoreCase))
-                resolved = LegacyNavigatorContract.Bind(table, iid, className, path);
+                throw new InvalidOperationException("The legacy GX Works2 Data Navigator contract is retired.");
             else
                 resolved = BindTypeLibrary(iid, path, unavailable);
             foreach (var method in resolved.ToArray())

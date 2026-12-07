@@ -61,7 +61,7 @@ namespace PlcAi.NativeAdapter
         {
             if (reportLoopImage != image)
             {
-                reportLoopSites = PrivateAnchorResolver.ReportLoopSites(image);
+                throw new InvalidOperationException("Private report scanning is retired.");
                 reportLoopImage = image;
             }
             return reportLoopSites;
@@ -120,11 +120,11 @@ namespace PlcAi.NativeAdapter
                 uint progress = NativeAbiInventory.AddressRva(Marshal.ReadIntPtr(table, contracts.Offset(table, 40)));
                 uint check = NativeAbiInventory.AddressRva(Marshal.ReadIntPtr(table, contracts.Offset(table, 180)));
                 var compilerImage = ExecutableImage(adapter);
-                var rvas = PrivateAnchorResolver.ResolveCompiler(compilerImage, progress, check, ReportLoopSites(compilerImage));
+                var rvas = new Dictionary<string, uint>();
                 if (!sfc)
                 {
                     string envelope = NativeAbiInventory.ModulePath(root, "ECCompiler_IEC.dll");
-                    rvas.Add("ReadStructuredEnvelope", PrivateAnchorResolver.ResolveEnvelope(ExecutableImage(envelope)));
+                    return false;
                 }
                 if (!IsVerificationRun) VerifyReceipt(modules, rvas, sfc);
                 privateAddresses = rvas;
@@ -182,7 +182,7 @@ namespace PlcAi.NativeAdapter
             NativeComContracts.RecordSize(path, "stObjID");
             if (declared == 100) return declared;
             Pe image = ExecutableImage(path);
-            return PrivateAnchorResolver.PublicReportStride(image, ReportLoopSites(image));
+            throw new InvalidOperationException("Undeclared report layout is unsupported.");
         }
 
         internal IntPtr RequirePrivateModule(string name, string folder, out string path)

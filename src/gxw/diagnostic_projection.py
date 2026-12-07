@@ -563,7 +563,7 @@ def _project_native_validation(raw, observation, snapshots, *, event_index=None)
             and observation['native_abi'].get('advanced_diagnostics') is False):
         result['basic_source_check'] = ('established' if publication_current and result['public_check']['completed']
                                          else 'not_established')
-        result['advanced_diagnostics'] = {'status': 'degraded', 'reason': 'private module layout has no matching profile'}
+        result['advanced_diagnostics'] = {'status': 'degraded', 'reason': 'the private collector has been retired'}
     lexical_reads = bind_native_code_lexical_read(events, generated_names, snapshots,
                                                 cpu=context['cpu'], codepage=context['codepage'])
     lexical_by_resource = {row['resource']: row for row in lexical_reads if row['status'] == 'current'}

@@ -3523,37 +3523,19 @@ def _live_pages_wrapper(tmp_path):
     return raw,pages,LiveEngineeringDriver(pages,raw,'FX3U',adapter)
 
 
-@pytest.mark.parametrize('explicit', [False, True])
-def test_live_label_reads_share_pending_recovery_without_replaying_the_import(tmp_path, explicit):
-    import json
-    from types import SimpleNamespace
+def test_live_label_reads_report_unsupported_without_changing_the_project(tmp_path):
     from gxw.project_templates import blank_fbd_baseline
-    from gxworks2.active_document import ActiveDocumentAdapter
-    from gxworks2.engineering_driver import NativeEngineeringDriverError
+    from gxworks2.engineering_errors import NativeEngineeringDriverError
     from gxworks2.live_driver import LiveEngineeringDriver
+
     raw = blank_fbd_baseline('FX3U')
-    pages = _LiveNativePages(tmp_path / 'pending-label-read.gxw', raw)
-    adapter = ActiveDocumentAdapter('never-launched.exe')
-    pages._label_reader = ActiveDocumentAdapter('superseded.exe') if explicit else adapter
-    live = LiveEngineeringDriver(pages, raw, 'FX3U', adapter=adapter if explicit else None)
-    assert live.adapter is pages._label_reader is adapter
-    state = SimpleNamespace(finished=False)
-    response = dict(status='observed', protocol_version=1, native_version='1.635.0.1',
-                    process_id=pages.inspect()['process_id'])
-    child = SimpleNamespace(returncode=0, poll=lambda: 0 if state.finished else None,
-                            communicate=lambda: (json.dumps(response), ''))
-    adapter._pending['label-read'] = (child, dict(operation='read_active_labels', process_id=response['process_id']))
-    with pytest.raises(NativeEngineeringDriverError, match='未确认'):
-        live._ready()
-    assert pages.calls == []
-    assert live.pending_operations() == [dict(native_task_id='label-read', status='running', operation='read_active_labels')]
-    state.finished = True
-    assert live.pending_operations() == [dict(native_task_id='label-read', status='ready_to_reconcile',
-        operation='read_active_labels', native_observation=response)]
-    assert adapter._pending == {}
-    live._ready()
-    assert pages.calls == [('verify_project_codepage',)]
-    assert pages.saves == pages.reopens == 0 and pages.path.read_bytes() == raw
+    pages = _LiveNativePages(tmp_path / 'retired-label-read.gxw', raw)
+    live = LiveEngineeringDriver(pages, raw, 'FX3U')
+    with pytest.raises(NativeEngineeringDriverError) as caught:
+        pages._label_reader.read_label_table(pages, owner='Global', scope='global')
+    assert caught.value.observation['status'] == 'unsupported'
+    assert live.pending_operations() == []
+    assert pages.calls == [] and pages.path.read_bytes() == raw
 
 
 @pytest.mark.parametrize('selected,saved,observed,accepted', [

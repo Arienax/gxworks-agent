@@ -241,143 +241,25 @@ def _public_diagnostic_identity(observation, *, events=None):
 
 
 def _project_public_diagnostic_conversion(result, observation, *, events=None):
-    """Bind every original report to its original 68-to-100-byte conversion.
-
-    Completion of this conversion does not change the vendor GetProgress
-    result. The original check task, code and source bindings remain required.
-    """
+    """Project original public reports when their identity is bound."""
     events = EventIndex.of(observation.get('validation', {}).get('events', []) if events is None else events)
-    converted = list(events.rows('NativePublicDiagnosticConversion'))
     unavailable = dict(status='not_observed', completed=False, current_source='not_established',
                        reports=[], public_check_promoted=False)
-    if not converted:
-        if result['public_check'].get('completed') is True:
-            identity = _public_diagnostic_identity(observation, events=events)
-            if identity and identity['mismatches']:
-                return {**unavailable, 'status': 'incomplete', 'origin': 'original-public-get-progress',
-                        'reason': 'original public diagnostic resource identity differs',
-                        'identity_mismatches': identity['mismatches']}
-            reports = [report for row in events.rows('ProgramCheckOriginalReports')
-                       if row.get('check_pass') in (None, 'public') for report in row.get('reports', [])]
-            try:
-                for report in reports:
-                    _validate_public_report_layout(report, 'public-compiler')
-            except (KeyError, ValueError, TypeError, UnicodeError) as error:
-                return {**unavailable, 'status': 'incomplete', 'origin': 'original-public-get-progress',
-                        'reason': str(error), 'observed_report_count': len(reports)}
-            return dict(status='completed', completed=True,
-                        current_source=result['current_source_check'], reports=reports,
-                        origin='original-public-get-progress', public_check_promoted=False)
-        return unavailable
-
-    def reject(reason):
-        return {**unavailable, 'status': 'incomplete', 'reason': reason,
-                'observed_conversions': len(converted), 'origin': 'original-native-converter'}
-
-    if (result.get('cpu') not in PUBLIC_CHECK_REPORT_CONVERSION_CPUS
-            or result.get('native_version') != '1.635.0.1'):
-        return reject('converter scope is unverified for this CPU or version')
-    if (result.get('current_raw_source_check') != 'established'
-            or result.get('diagnostic_recheck', {}).get('status') != 'current'
-            or result['raw_backend_check'].get('completed') is not True):
-        return reject('complete original task and current source/code bindings are not established')
-    project = _id(observation['validation'].get('project'))
-    planned = {_id(row.get('target')) for row in result['raw_backend_check'].get('targets', [])}
-    if project is None or None in planned or not planned:
-        return reject('selected resource identities are unavailable')
-    native_names = {}
-    for row in events.rows('NativeObject'):
-        if row.get('name_hresult') == row.get('name_code') == 0:
-            try:
-                native_names[_id(row.get('id'))] = row.get('name')
-            except TypeError:
-                continue
-    raw_reports, stream, names = {}, None, {}
-    for row in events.rows('ProgramCheckReportContext', 'ProgramCheckRawReports', 'ProgramCheckTargetOutcome'):
-        if row.get('check_pass') != 'raw-recheck':
-            continue
-        if row.get('operation') == 'ProgramCheckReportContext':
-            stream = _id(row.get('target'))
-        elif row.get('operation') == 'ProgramCheckRawReports':
-            for report in row.get('reports', []):
-                key = (stream, row.get('poll'), report.get('report_index'))
-                if stream not in planned or key in raw_reports or report.get('poll') != row.get('poll'):
-                    return reject('raw report identity is missing or duplicated')
-                raw_reports[key] = report
-        elif row.get('operation') == 'ProgramCheckTargetOutcome':
-            target = _id(row.get('target'))
-            # Resource names also have independent original Workspace reads.
-            if target in native_names:
-                names[target] = native_names[target]
-
-    def original_text(value):
-        if not isinstance(value, dict) or value.get('codepage') != result.get('codepage'):
-            raise ValueError('original text codepage differs')
-        data = bytes.fromhex(value['raw_hex'])
-        if data and data[-1] != 0:
-            raise ValueError('original text has no terminator')
-        text = (data[:-1] if data else data).decode('cp' + str(result['codepage']))
-        if text != value.get('text'):
-            raise ValueError('original text bytes differ')
-        return text
-
-    public_text = _public_report_text
-
-    output, seen = [], set()
-    numeric = ('kind', 'code', 'program_kind', 'step', 'network', 'left', 'top', 'right', 'bottom')
-    try:
-        for row in converted:
-            original, report = row.get('original'), row.get('report')
-            target = _id(row.get('target'))
-            if not isinstance(original, dict) or not isinstance(report, dict):
-                return reject('original or converted report is missing')
-            _validate_public_report_layout(report, 'native-converted-public')
-            key = (target, original.get('poll'), original.get('report_index'))
-            if key not in raw_reports or key in seen or original != raw_reports[key]:
-                return reject('conversion does not match one unique original report')
-            if (row.get('check_pass') != 'raw-recheck' or row.get('cpu') != result['cpu']
-                    or not public_report_converter_bound(row) or row.get('hresult') != 0 or row.get('code') != 0
-                    or row.get('original_report_unchanged') is not True
-                    or report.get('report_interface') != 'native-converted-public' or report.get('record_size') != 100
-                    or (report.get('poll'), report.get('report_index')) != key[1:]):
-                return reject('native conversion failed or its ABI/record origin differs')
-            if any(type(report.get(field)) is not int or report[field] != original.get(field) for field in numeric):
-                return reject('conversion changed a diagnostic code or position')
-            if (public_text(report.get('name')) != original_text(original.get('name'))
-                    or public_text(report.get('instance')) != original_text(original.get('instance'))
-                    or not isinstance(report.get('arguments'), list) or not isinstance(original.get('arguments'), list)
-                    or [public_text(value) for value in report['arguments']] != [original_text(value) for value in original['arguments']]):
-                return reject('conversion changed a diagnostic name or argument')
-            resource_named = (original.get('kind') in (2, 3) and original.get('instance_kind') == 6
-                              and original.get('program_kind') == 1
-                              and original_text(original.get('library')) == ''
-                              and names.get(target) == original_text(original['name'])
-                              and names.get(target) == original_text(original['instance']))
-            if resource_named and row.get('scope_adapted') is not True:
-                return reject('resource-named diagnostic still uses the original incompatible body scope')
-            if original.get('kind') in (2, 3) and _id(report.get('source_object_id')) in (None, (0,) * 12):
-                return reject('converted diagnostic has no native source object identity')
-            if row.get('scope_adapted') is True:
-                lookup = row.get('resource_lookup') or {}
-                if (original.get('kind') not in (2, 3) or original.get('instance_kind') != 6
-                        or original.get('program_kind') != 1 or report.get('instance_kind') != 3
-                        or original_text(original.get('library')) != ''
-                        or names.get(target) != original_text(original['name'])
-                        or names.get(target) != original_text(original['instance'])
-                        or lookup.get('hresult') != 0 or lookup.get('code') != 0
-                        or lookup.get('requested_type') != 8 or _id(lookup.get('parent')) != project
-                        or lookup.get('name') != names[target] or _id(lookup.get('id')) != target
-                        or _id(report.get('source_object_id')) != target):
-                    return reject('resource-scope adaptation has no exact native resource identity')
-            elif row.get('scope_adapted') is not False or report.get('instance_kind') != original.get('instance_kind'):
-                return reject('unexpected scope change')
-            seen.add(key)
-            output.append({'target': list(target), 'original': original, 'report': report,
-                           'resource_scope_adapted': row['scope_adapted']})
-    except (KeyError, ValueError, TypeError, UnicodeError):
-        return reject('native report text or layout cannot be verified')
-    if seen != set(raw_reports):
-        return reject('conversion is missing original reports')
-    return dict(status='completed', completed=True, current_source='established', reports=output,
-                origin='original-native-converter', original_report_count=len(raw_reports),
-                converted_report_count=len(output), resource_count=len(planned), public_check_promoted=False)
+    if result['public_check'].get('completed') is True:
+        identity = _public_diagnostic_identity(observation, events=events)
+        if identity and identity['mismatches']:
+            return {**unavailable, 'status': 'incomplete', 'origin': 'original-public-get-progress',
+                    'reason': 'original public diagnostic resource identity differs',
+                    'identity_mismatches': identity['mismatches']}
+        reports = [report for row in events.rows('ProgramCheckOriginalReports')
+                   if row.get('check_pass') in (None, 'public') for report in row.get('reports', [])]
+        try:
+            for report in reports:
+                _validate_public_report_layout(report, 'public-compiler')
+        except (KeyError, ValueError, TypeError, UnicodeError) as error:
+            return {**unavailable, 'status': 'incomplete', 'origin': 'original-public-get-progress',
+                    'reason': str(error), 'observed_report_count': len(reports)}
+        return dict(status='completed', completed=True,
+                    current_source=result['current_source_check'], reports=reports,
+                    origin='original-public-get-progress', public_check_promoted=False)
+    return unavailable
