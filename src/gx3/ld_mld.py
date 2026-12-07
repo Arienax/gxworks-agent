@@ -3,7 +3,7 @@
 
 """Route structured GX3 ladder to the grid writer or Mitsubishi instruction list."""
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from math import isfinite
 import re
 import struct
@@ -28,6 +28,15 @@ _COMPARISON_TYPES = {"int16": 16, "int32": 32, "float": "float", "string": "stri
 _UNCONDITIONAL = {"FOR", "NEXT", "FEND", "SRET", "IRET"}
 _OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LC"}
 _CALL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
+_REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:E[+-]?[0-9]+)?)", re.ASCII | re.I)
+_INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
+_REFERENCE = re.compile(r"@?[^\W\d]\w*(?:(?:[.\\][^\W\d]\w*)|\[[^\[\]\s]+\])*")
+_REAL_ARITHMETIC = {"E" + symbol + suffix for symbol in "+-*/" for suffix in ("", "P")}
+# EBIN reads packed decimal notation and writes REAL. Only EBCD reads a REAL source.
+_REAL_SOURCES = {"EMOV": 1, "EMOVP": 1, "DEMOV": 1, "DEMOVP": 1, "EBCD": 1, "EBCDP": 1,
+                 "ECMP": 2, "ECMPP": 2, "EZCP": 3, "EZCPP": 3}
+_BODY_MLD_CAPABILITIES = ("float_compare", "string_compare", "extended_outputs", "branches",
+                          "INLINE_ST", "fb_call", "fun_call", "I[n]")
 
 
 @dataclass(frozen=True)
@@ -85,18 +94,38 @@ def _extended_condition(node, depth=0):
     return isinstance(items, list) and any(_extended_condition(item, depth + 1) for item in items)
 
 
-def _operand(value, cpu, path):
+def _real_constant(value, path):
+    try:
+        single = struct.unpack(">f", struct.pack(">f", float(value)))[0]
+    except OverflowError:
+        single = float("inf")
+    _require(isfinite(single) and (single != 0 or value == 0), path, "GX3_LD_FLOAT_RANGE",
+             "浮点常量超出有限单精度范围。", "请填写有限且可转换为单精度的数值。")
+    if not value:
+        return "E-0" if value.is_signed() else "E0"
+    literal = format(value, "f")
+    return "E" + (literal.rstrip("0").rstrip(".") if "." in literal else literal)
+
+
+def _operand(value, cpu, path, *, real=False):
+    if type(value) is float or (real and type(value) is int):
+        return _real_constant(Decimal(str(value) if type(value) is float else value), path)
     if type(value) is int and -(1 << 63) <= value < (1 << 63):
         return f"K{value}"
-    if type(value) is float:
-        try:
-            single = struct.unpack(">f", struct.pack(">f", value))[0]
-        except OverflowError:
-            single = float("inf")
-        _require(isfinite(single) and (single != 0 or value == 0), path, "GX3_LD_FLOAT_RANGE",
-                 "浮点常量超出有限单精度范围。", "请填写有限且可转换为单精度的数值。")
-        return "E" + format(Decimal(repr(value)), "f").removesuffix(".0")
     token = value.strip() if isinstance(value, str) else ""
+    if real:
+        match = _REAL_LITERAL.fullmatch(token) if len(token) <= 512 else None
+        if match:
+            try:
+                constant = Decimal(match[1])
+            except InvalidOperation:
+                raise _InvalidRung(path, "GX3_LD_FLOAT_RANGE", "浮点常量超出有限单精度范围。",
+                                   "请填写有限且可转换为单精度的数值。") from None
+            return _real_constant(constant, path)
+        _require(len(token) <= 512 and _REFERENCE.fullmatch(token) and not _INTEGER_LITERAL.fullmatch(token)
+                 and token.upper() not in {"TRUE", "FALSE"}, path, "GX3_LD_REAL_OPERAND",
+                 "实数源操作数需要 REAL 设备或标签、JSON 数值或 E 常量。",
+                 '例如填写 D20、60、75.5 或 "E60"。整数常量 "K60" 请改为 60 或 "E60"。')
     _require(0 < len(token) <= 512 and _TOKEN.fullmatch(token) and not _INVALID_COMMENT_CHAR.search(token),
              path, "GX3_LD_OPERAND_TYPE", "操作数必须是单个三菱操作数、整数或有限浮点数。", "请逐项填写 args。")
     upper = token.upper()
@@ -143,7 +172,7 @@ def _conditions(node, cpu, path, depth=0):
         _require(op in _COMPARISONS and data_type is not None, path, "GX3_LD_COMPARE_OP",
                  "比较符或位宽无效。", "请使用 16、32、float 或 string。")
         return [dict(type="COMPARE", expression=op, comparison_data_type=data_type,
-                     comparison_operands=[_operand(node.get(key), cpu, path + "." + key)
+                     comparison_operands=[_operand(node.get(key), cpu, path + "." + key, real=data_type == "float")
                                           for key in ("left", "right")])]
     _fields(node, {"kind", "device"}, path)
     _require(isinstance(kind, str) and kind in _CONTACTS, path + ".kind", "GX3_LD_CONTACT_KIND",
@@ -201,7 +230,9 @@ def _command(node, cpu, path, inline):
         op = "OUT"
     if cpu in IQR_LD_CPUS:
         op = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/"}.get(op, op)
-    return op, [_operand(value, cpu, f"{path}.args[{i}]") for i, value in enumerate(args)]
+    real_sources = (1 if len(args) == 2 else 2) if op in _REAL_ARITHMETIC else _REAL_SOURCES.get(op, 0)
+    return op, [_operand(value, cpu, f"{path}.args[{i}]", real=i < real_sources)
+                for i, value in enumerate(args)]
 
 
 def _row_commands(rows, cpu, path, inline):
@@ -336,6 +367,7 @@ def plan_ladder_rungs(rungs, *, plc_model):
         summaries.append(summary)
     visible = _visible_diagnostics(diagnostics)
     report.update(write_path="bodyMLD", status="failed" if diagnostics else "passed",
+                  body_mld_capabilities=list(_BODY_MLD_CAPABILITIES),
                   error_count=len(diagnostics), diagnostics=visible, rung_summaries=summaries[:12],
                   truncated=len(diagnostics) != len(visible) or len(summaries) > 12)
     return report, None if diagnostics else LadderMld(tuple(instructions), tuple(inline))

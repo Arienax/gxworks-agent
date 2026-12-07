@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
+from itertools import islice, zip_longest
 import json
 import math
 import ntpath
@@ -24,7 +25,9 @@ import time
 from typing import Any, Literal
 from xml.etree import ElementTree
 
+from gx3.devices import canonical_device
 from gx3.native_support import DECLARATION_CPUS, PROTECTED_DEFAULT_CPUS, SIMULATOR_CPUS
+from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT
 from plc.target_identity import (
     PLATFORM_GXWORKS3, SERIES_IQR, gx3_native_menu_alias, gx3_target_identity, is_parameter_only, target_platform,
 )
@@ -41,6 +44,7 @@ _DEVICE = re.compile(r"[A-Za-z]{1,6}[0-9A-Fa-f]{1,8}", re.ASCII)
 _COMMENT_DEVICE = re.compile(r"[A-Z]{1,6}[0-9A-F]{1,8}(?:\.[0-9A-F])?", re.ASCII)
 _XML_INVALID_CHAR = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _MLD_REAL = re.compile(r"(?<!\S)E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:E[+-]?[0-9]+)?)(?!\S)")
+_MLD_INTEGER = re.compile(r"(?:K([+-]?[0-9]+)|H([0-9A-F]+))")
 _CANCEL_GRACE = 3
 _PARTIAL_XML = 0x1901
 _ALREADY_SIMULATING = 0x1026
@@ -183,6 +187,73 @@ class CompileAndReopenReceipt(StageReceipt):
     worker: WorkerReceipt | None = None
     diagnostics_directory: Path | None = None
     pou_download: PouDownloadReceipt = PouDownloadReceipt("skipped")
+    readback_diff: dict[str, Any] | None = None
+    ladder_import_diagnostic: dict[str, Any] | None = None
+
+
+def _mld_operand(token, cpu):
+    if real := _MLD_REAL.fullmatch(token):
+        try:
+            value = float(real[1])
+            if math.isfinite(value):
+                return "E#" + struct.pack(">f", value).hex()
+        except (OverflowError, ValueError):
+            pass
+        return token
+    if integer := _MLD_INTEGER.fullmatch(token):
+        if integer[2] is not None:
+            return "H" + (integer[2].lstrip("0") or "0")
+        digits = integer[1].lstrip("+-").lstrip("0")
+        return ("K-" if digits and integer[1].startswith("-") else "K") + (digits or "0")
+    return canonical_device(cpu, token) or token
+
+
+def _normalized_mld(lines, cpu):
+    end = lines.index("END")
+    instructions = []
+    for line in lines[:end]:
+        if line.startswith(";*"):
+            instructions.append(line.replace("\r\n", "\n").replace(r"\r\n", "\n"))
+            continue
+        # Normalize unquoted LD tokens. Quoted literals and Inline ST retain their text.
+        parts = line.strip().split('"')
+        for index in range(0, len(parts), 2):
+            words = re.sub(r"\s+", " ", parts[index].upper()).split(" ")
+            parts[index] = " ".join(word if index == 0 and i == 0 else _mld_operand(word, cpu)
+                                    for i, word in enumerate(words))
+        instructions.append('"'.join(parts))
+    return (*instructions, "END", *(line.strip() for line in lines[end + 1:]))
+
+
+def _diagnostic_text(value, limit):
+    if value is None or len(value) <= limit:
+        return value
+    return value[:limit - 1] + "…"
+
+
+def _ladder_readback_diff(expected, warm, cold, cpu):
+    expected_normal, warm_normal, cold_normal = (_normalized_mld(lines, cpu)
+                                                  for lines in (expected, warm, cold))
+    warm_equals_cold = warm_normal == cold_normal
+    if expected_normal != cold_normal:
+        comparison, reference, reference_normal = "expected_vs_cold", expected, expected_normal
+    elif not warm_equals_cold:
+        comparison, reference, reference_normal = "warm_vs_cold", warm, warm_normal
+    else:
+        return None
+    index = next(i for i, (left, right) in enumerate(zip_longest(reference_normal, cold_normal)) if left != right)
+    return dict(index=index, comparison=comparison, warm_equals_cold=warm_equals_cold,
+                expected=_diagnostic_text(reference[index] if index < len(reference) else None, 120),
+                actual=_diagnostic_text(cold[index] if index < len(cold) else None, 120))
+
+
+def _ladder_import_diagnostic(expected, worker):
+    end = expected.index("END")
+    samples = ((i, line) for i, line in enumerate(expected[:end])
+               if not line.startswith(";*") and line != "LD SM400")
+    return dict(instruction_count=sum(not line.startswith(";*") for line in expected[:end + 1]),
+                native_message=_diagnostic_text(worker.message, 160),
+                sample=[dict(index=i, instruction=_diagnostic_text(line, 80)) for i, line in islice(samples, 4)])
 
 
 @dataclass(frozen=True)
@@ -961,6 +1032,7 @@ class GxWorks3Adapter:
         structs=(), global_labels=(), local_labels=(), new_pous=(), timeout: float = DEFAULT_TIMEOUT,
     ) -> SaveReceipt:
         """Merge declarations and add ST POUs via an isolated GX Works3 XML import."""
+        from gx3.offline_project import read_gx3_project
         from .project_xml import declaration_import_xml
 
         identity = gx3_target_identity(plc_model)
@@ -997,9 +1069,22 @@ class GxWorks3Adapter:
                                     "Could not export the current declarations for this CPU.", readback)
             try:
                 root = ElementTree.parse(current, parser=ElementTree.XMLParser(target=_ExportTreeBuilder())).getroot()
+                owners = {group["pou"].casefold() for group in local_labels}
+                ld_owners = {pou.get("name", "").casefold()
+                             for pou in root.findall("./{*}types/{*}pous/{*}pou[@pouType='program']")
+                             if pou.find("./{*}body/{*}LD") is not None}
+                if owners & ld_owners and read_gx3_project(source)["dirty_rungs"]:
+                    compiled_dir = directory / "declaration-source"
+                    compiled, _ = self._compile_ladder_export(installation, compiled_dir, source, timeout)
+                    if not self._ladder_export_available(compiled):
+                        raise GxWorks3Error("declaration_ld_source_compile_failed",
+                                            "Could not export the unconverted LD source. Compile and fix its errors "
+                                            "before importing local declarations.", compiled.worker)
+                    root = ElementTree.parse(compiled_dir / "cold" / "compiled.xml",
+                                             parser=ElementTree.XMLParser(target=_ExportTreeBuilder())).getroot()
                 payload = declaration_import_xml(root, identity[1], structs=structs, global_labels=global_labels,
                                                  local_labels=local_labels, new_pous=new_pous)
-            except (ValueError, KeyError, TypeError) as error:
+            except (ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
                 raise GxWorks3Error("invalid_declarations", str(error)) from error
             change.write_bytes(payload)
             worker = self._run(installation, imported, "import_project_declarations", timeout,
@@ -1109,22 +1194,26 @@ class GxWorks3Adapter:
             if mode == "append" and read_gx3_project(source)["dirty_rungs"]:
                 # ExportProjectXml can emit only END instead of the unconverted grids.
                 # Rebuild a copy to materialize current LD edits before merging bodyMLD.
-                prior = directory / "append-source.gx3"
-                prepared = self.compile_and_reopen_gx3(source, save_output_path=prior, timeout=timeout)
-                if prepared.status != "passed":
-                    return replace(prepared, code="ladder_append_source_compile_failed")
-                source = prior
-            exported = directory / "export"
-            exported.mkdir()
-            copied, export = exported / "input.gx3", exported / "source.xml"
-            shutil.copyfile(source, copied)
-            readback = self._run(installation, exported, "inspect_cold", timeout,
-                                 project_path=_windows_path(copied), xml_path=_windows_path(export))
-            actual, _ = _describe(readback)
-            if (readback.code or not _passed(readback.call("CloseProject"))
-                    or gx3_target_identity(actual) != gx3_target_identity(plc_model)
-                    or _xml_receipt(readback, export, keep=False).status != "passed"):
-                raise GxWorks3Error("ladder_export_failed", "Could not export the current LD Program for this CPU.", readback)
+                prepared_dir = directory / "append-source"
+                prepared, source = self._compile_ladder_export(installation, prepared_dir, source, timeout)
+                if not self._ladder_export_available(prepared):
+                    return replace(prepared, status="failed", code="ladder_append_source_compile_failed")
+                export = prepared_dir / "cold" / "compiled.xml"
+                if gx3_target_identity(prepared.cold_reopen.cpu) != gx3_target_identity(plc_model):
+                    raise GxWorks3Error("ladder_export_failed", "Exported LD Program uses a different CPU.",
+                                        prepared.cold_reopen.worker)
+            else:
+                exported = directory / "export"
+                exported.mkdir()
+                copied, export = exported / "input.gx3", exported / "source.xml"
+                shutil.copyfile(source, copied)
+                readback = self._run(installation, exported, "inspect_cold", timeout,
+                                     project_path=_windows_path(copied), xml_path=_windows_path(export))
+                actual, _ = _describe(readback)
+                if (readback.code or not _passed(readback.call("CloseProject"))
+                        or gx3_target_identity(actual) != gx3_target_identity(plc_model)
+                        or _xml_receipt(readback, export, keep=False).status != "passed"):
+                    raise GxWorks3Error("ladder_export_failed", "Could not export the current LD Program for this CPU.", readback)
             try:
                 registered = _pou_parameter_entries(source)
                 functions = tuple(name for kind, name in registered if kind == 0x000A)
@@ -1141,7 +1230,8 @@ class GxWorks3Adapter:
             )
             imported = result.worker.call("ImportProjectXml")
             if imported and (not imported.succeeded() or imported.data.get("errors") != 0):
-                return replace(result, status="failed", code="ladder_import_failed")
+                return replace(result, status="failed", code="ladder_import_failed",
+                               ladder_import_diagnostic=_ladder_import_diagnostic(expected, result.worker))
             if result.status != "passed":
                 return result
 
@@ -1156,34 +1246,22 @@ class GxWorks3Adapter:
             except (ElementTree.ParseError, KeyError, StopIteration, ValueError) as error:
                 raise GxWorks3Error("ladder_readback_failed", str(error), result.worker) from error
 
-            def normalized(lines):
-                end = lines.index("END")
-                # Device mnemonics and label identifiers are case-insensitive.
-                # Preserve statement and quoted literal text during comparison.
-                instructions = []
-                for line in lines[:end]:
-                    if line.startswith(";*"):
-                        # GX Works3 exports line-statement breaks as literal escape sequences.
-                        instructions.append(line.replace("\r\n", r"\r\n"))
-                    else:
-                        parts = line.strip().split('"')
-                        instructions.append('"'.join(part if index % 2 else _MLD_REAL.sub(real, part.upper())
-                                                     for index, part in enumerate(parts)))
-                return (*instructions, "END", *(line.strip() for line in lines[end + 1:]))
-
-            def real(match):
-                try:
-                    value = float(match[1])
-                    if math.isfinite(value):
-                        return "E#" + struct.pack(">f", value).hex()
-                except (OverflowError, ValueError):
-                    pass
-                return match[0]
-
-            if warm != cold or normalized(cold) != normalized(expected):
-                return replace(result, status="failed", code="ladder_readback_mismatch")
+            if diff := _ladder_readback_diff(expected, warm, cold, plc_model):
+                return replace(result, status="failed", code="ladder_readback_mismatch", readback_diff=diff)
             publish_new_gx3(saved, output)
             return replace(result, save=replace(result.save, artifact=replace(result.save.artifact, path=output)))
+
+    def _compile_ladder_export(self, installation, directory, source, timeout):
+        directory.mkdir()
+        return self._compile_copy(installation, directory, source, timeout, export_xml=True, check_program=True,
+                                  expected_comments={}, comment_context="MAIN", keep_diagnostics=False)
+
+    @staticmethod
+    def _ladder_export_available(result):
+        # A staging copy can export valid LD even if an uncalled FB/FUN has no download code yet.
+        # The final authored project still has to pass the full download verification.
+        return (result.compile.status == result.save.status == result.cold_reopen.status ==
+                result.xml_export.cold_reopen.status == "passed")
 
     def _export_function_import(self, installation, directory, source, timeout, file_names):
         from .project_xml import function_reimport_xml
@@ -1317,7 +1395,7 @@ class GxWorks3Adapter:
 
     def simulate_scenario(
         self, source_path: PathArg | bytes, steps: Sequence[Mapping[str, Any]], *, plc_model: str,
-        timeout: float = DEFAULT_TIMEOUT, keep_diagnostics: bool = False,
+        timeout: float = SIMULATOR_SCENARIO_TIMEOUT, keep_diagnostics: bool = False,
     ) -> SimulatorScenarioReceipt:
         """Run ordered writes and observations against a single Simulator3 copy."""
         cpu = _simulator_cpu(plc_model, scenario=True)

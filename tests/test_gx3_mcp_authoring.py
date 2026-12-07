@@ -233,6 +233,9 @@ def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
         tool = tools[GX3_SCENARIO_TOOL]
         Draft202012Validator.check_schema(tool.input_schema)
         Draft202012Validator.check_schema(tool.output_schema)
+        assert tool.input_schema["properties"]["timeout"] == {
+            "type": "integer", "minimum": 15, "maximum": 300, "default": 180,
+        }
         assert not tool.annotations.read_only_hint and not tool.annotations.destructive_hint
         assert len(tools) == 68
         project = await call("inspect_gx3_project", path=str(path))
@@ -247,11 +250,14 @@ def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
         }
         assert any("X1" in warning for warning in coverage["coverage_warnings"])
         assert any("X2" in warning for warning in coverage["coverage_warnings"])
+        assert (await call(GX3_SCENARIO_TOOL, path=str(path), steps=steps))["simulation"]["stopped"]
+        assert (await call(GX3_SCENARIO_TOOL, path=str(path), steps=steps, timeout=300))["simulation"]["stopped"]
         async with Client(_server()) as restricted:
             assert GX3_SCENARIO_TOOL not in {tool.name for tool in (await restricted.list_tools()).tools}
 
     _run(tmp_path, exercise)
-    assert seen == [(original, steps, "R04CPU", 45)] and path.read_bytes() == original
+    assert seen == [(original, steps, "R04CPU", timeout) for timeout in (45, 180, 300)]
+    assert path.read_bytes() == original
     runtime = build_default_tool_runtime()
     denied = runtime.invoke(ToolCall("service", GX3_SCENARIO_TOOL, dict(path=str(path), steps=steps)),
                             build_tool_context({}))
@@ -373,6 +379,47 @@ def test_comment_warning_on_gx3_source_write_without_device_comments(tmp_path, m
             assert reply["status"] == "passed"
             assert (reply["rung_comment_count"], reply["device_comment_count"]) == (1, 0)
             assert "device_comments" in reply["comment_warnings"][0]
+
+    _run(tmp_path, exercise)
+
+
+def test_bodymld_native_failure_details_survive_create_and_edit_mcp(tmp_path, monkeypatch):
+    from gxworks3.adapter import CallReceipt, WorkerReceipt
+
+    base = tmp_path / "base.gx3"
+    base.write_bytes(blank_ladder(tmp_path))
+    _mock_create(monkeypatch, base.read_bytes())
+    diff = dict(index=1, comparison="expected_vs_cold", expected="EMOV E60 D28",
+                actual="EMOV E60 D30", warm_equals_cold=True)
+    details = dict(instruction_count=3, native_message="ImportProjectXml returned 6403",
+                   sample=[dict(index=1, instruction="EMOV E60 D28")])
+
+    def fail(self, source, saved, ladder, **options):
+        assert ladder.instructions == ("LD SM400", "EMOV E60 D28")
+        if len(options["expected_comments"]):
+            worker = WorkerReceipt("compile_and_verify", 1, 1, 0, "declaration_import_failed", details["native_message"],
+                                   (CallReceipt("ImportProjectXml", 0, 1, 6403, {"errors": 136}),))
+            return CompileAndReopenReceipt("failed", "ladder_import_failed", worker=worker,
+                                           ladder_import_diagnostic=details)
+        return CompileAndReopenReceipt("failed", "ladder_readback_mismatch", readback_diff=diff)
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_ladder_and_reopen", fail)
+
+    async def exercise(client, call, tools):
+        extended = [rung([], output("EMOV", 60, "D28"))]
+        validated = await call("validate_gx3_ladder", plc_model="FX5U", rungs=extended)
+        assert {"float_compare", "fb_call", "fun_call"} <= set(validated["body_mld_capabilities"])
+        created_path = tmp_path / "created.gx3"
+        result = await call("create_gx3_project", plc_model="FX5U", language="ladder", output_path=str(created_path),
+                            initial_rungs=extended, device_comments={"D28": "设定温度"})
+        assert result["code"] == "ladder_import_failed" and not created_path.exists()
+        assert result["compile"]["xml_import"] == dict(hresult=1, return_code=6403, errors=136)
+        assert result["compile"]["ladder_import_diagnostic"] == details
+        edited_path = tmp_path / "edited.gx3"
+        result = await call("edit_gx3_project", path=str(base), output_path=str(edited_path),
+                            ld_rungs={"rungs": extended})
+        assert result["code"] == "ladder_readback_mismatch" and not edited_path.exists()
+        assert result["compile"]["readback_diff"] == diff
 
     _run(tmp_path, exercise)
 
@@ -601,3 +648,81 @@ def test_native_declaration_xml_rejects_unsupported_shapes(arguments, message):
 
     with pytest.raises(ValueError, match=message):
         declaration_import_xml(_project_xml(), "FX5U", **arguments)
+
+
+@pytest.mark.parametrize("scope", ["global", "local", "field", "pou", "pou_local"])
+def test_declaration_xml_rejects_mitsubishi_mnemonic_in_each_scope(scope):
+    from gxworks3.project_xml import declaration_import_xml
+
+    label = {"name": "Delta", "data_type": "INT"}
+    program = {"name": "ExtraScan", "pou_type": "program", "st_text": "D20 := 100;"}
+    declarations = {
+        "global": {"global_labels": [label]},
+        "local": {"local_labels": [{"pou": "ProgPou", "declarations": [label]}]},
+        "field": {"structs": [{"name": "ST_MotorCfg", "fields": [label]}]},
+        "pou": {"new_pous": [dict(program, name="Delta")]},
+        "pou_local": {"new_pous": [dict(program, local_labels=[label])]},
+    }
+
+    with pytest.raises(ValueError, match=r"'Delta'.*Mitsubishi instruction DELTA.*'iDelta'"):
+        declaration_import_xml(_project_xml(), "R04CPU", **declarations[scope])
+
+
+@pytest.mark.parametrize("name", "LIMIT MAX MIN MOV DIV ADD SUB MUL SET RST OUT INC DEC CMP ABS SIN COS SUM MEAN".split())
+def test_declaration_xml_rejects_instruction_and_standard_function_names(name):
+    from gxworks3.project_xml import declaration_import_xml
+
+    with pytest.raises(ValueError, match=rf"'{name}' conflicts with built-in .* {name}"):
+        declaration_import_xml(_project_xml(), "R04CPU", global_labels=[{"name": name, "data_type": "INT"}])
+
+
+def test_declaration_xml_accepts_common_engineering_names():
+    from xml.etree import ElementTree as ET
+
+    from gxworks3.project_xml import declaration_import_xml
+
+    names = "Result Flow Press Reset Run Start Stop Fault Permit iDelta".split()
+    labels = [{"name": name, "data_type": "INT"} for name in names]
+    xml = ET.fromstring(declaration_import_xml(
+        _project_xml(), "R04CPU", global_labels=labels,
+        structs=[{"name": "ST_Process", "fields": labels}],
+    ))
+
+    for path in (".//{*}globalVars/{*}variable", ".//{*}struct/{*}variable"):
+        assert set(names) <= {row.get("name") for row in xml.findall(path)}
+
+
+@pytest.mark.parametrize("labels", [{}, {"local_labels": []}, {
+    "local_labels": [{"name": "iLocal", "data_type": "INT", "class": "VAR"}],
+}])
+def test_declaration_xml_requires_function_input(labels):
+    from gxworks3.project_xml import declaration_import_xml
+
+    function = dict(name="F_TestRet", pou_type="function", return_type="INT", st_text="F_TestRet := 123;", **labels)
+    with pytest.raises(ValueError, match=r"'F_TestRet' requires at least one VAR_INPUT.*local_labels"):
+        declaration_import_xml(_project_xml(), "R04CPU", new_pous=[function])
+
+
+def test_edit_reports_invalid_declarations_before_native_ladder_import(tmp_path, monkeypatch):
+    source, output_path = tmp_path / "source.gx3", tmp_path / "edited.gx3"
+    source.write_bytes(blank_ladder(tmp_path, "R04CPU"))
+
+    def fail_native():
+        pytest.fail("Declaration validation must run before any native operation")
+
+    monkeypatch.setattr("application.gx3_authoring._native_adapter", fail_native)
+
+    async def exercise(client, call, tools):
+        result = await call(
+            "edit_gx3_project", path=str(source), output_path=str(output_path),
+            local_labels=[{"pou": "ProgPou", "declarations": [{"name": "dElTa", "data_type": "INT"}]}],
+            ld_rungs={"mode": "append", "rungs": [
+                {"fun_call": {"function": "CalcFun", "inputs": {"WordIn": "D0"}, "result": "D11"}},
+            ]},
+        )
+        assert result["code"] == "invalid_declarations"
+        assert "'dElTa'" in result["message"] and "Mitsubishi instruction DELTA" in result["message"]
+        assert "type prefix" in result["message"]
+        assert not output_path.exists()
+
+    _run(tmp_path, exercise)

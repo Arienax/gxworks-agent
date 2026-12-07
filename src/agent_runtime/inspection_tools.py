@@ -188,6 +188,7 @@ def _register_gx3_tools(registry):
 def _register_gx3_authoring_tools(registry):
     from agent_runtime.plc_tools import ToolDefinition
     from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL
+    from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
     text = {"type": "string", "minLength": 1, "maxLength": 512}
     path = {"type": "string", "minLength": 1, "maxLength": 4096}
@@ -202,18 +203,21 @@ def _register_gx3_authoring_tools(registry):
     conditions = {"type": ["object", "array"], "description":
         "触点 {kind:'no',device:'X0'}、比较 {kind:'compare',op:'>=',left:'D0',right:5}，"
         "或 {op:'series'|'parallel',items:[...]} 递归组合。比较可用 data_type=int16/int32/float/string，"
-        "也可用 width=16/32/float/string，默认 16 位。JSON 浮点数转换为 E 常量，字符串常量保留三菱双引号。"}
+        "也可用 width=16/32/float/string，默认 16 位。实数比较接受 JSON 数值（含整数 60）、"
+        "E 常量（如 E60 或 E75.5）及 REAL 设备或标签。字符串常量保留三菱双引号。"}
     outputs = {"type": "array", "items": {"type": "object"}, "description":
         "多个输出并联。基础输出可用 device 或 args。扩展用 op 和 args，例如 {op:'SFTL',args:['M10','M100',8,1]}。"
         "OUT_ST 可用 device/preset 或 args。FOR/NEXT、FEND、P0、I0、SRET、IRET 独占梯级并省略 conditions。"
-        "EI/DI 是普通条件输出。Inline ST 用 {op:'INLINE_ST',st_text:'D0 := 1;'}。"}
+        "EI/DI 是普通条件输出。EMOV 等实数源操作数接受 JSON 数值，60 转为 E60。"
+        "Inline ST 用 {op:'INLINE_ST',st_text:'D0 := 1;'}。调用由 new_pous 创建的 FB 时显式传 EN := TRUE。"}
     call_operand = {"type": ["string", "number"]}
     call_pins = {"type": "object", "maxProperties": 64, "additionalProperties": call_operand}
     rungs = {"type": "array", "items": {"type": "object", "properties": {
         "conditions": {**conditions, "description": "省略或 [] 由 SM400 提供无条件使能。 " + conditions["description"]},
         "outputs": outputs,
         "fb_call": {"type": "object", "description": "独占梯级调用局部或全局标签中声明的自定义 FB 实例。"
-                    "用 inputs/outputs 按引脚名绑定操作数。FB 启用 EN/ENO 时可用顶层 conditions 接 EN，"
+                    "用 inputs/outputs 按引脚名绑定操作数。由 new_pous 创建的 FB 启用 EN/ENO。"
+                    "启用 EN/ENO 的 FB 由顶层 conditions 接 EN，省略或 [] 时以 SM400 接 EN，"
                     "用 eno 绑定 ENO 的位软元件或标签。", "properties": {
                         "instance": text, "inputs": call_pins, "outputs": call_pins, "eno": text},
                     "required": ["instance"], "additionalProperties": False},
@@ -245,11 +249,13 @@ def _register_gx3_authoring_tools(registry):
                                "device": {"type": ["string", "null"], "maxLength": 32}}, ["name", "data_type"]),
         "local_labels": edits({"pou": label["name"], "declarations": {
             **local, "items": {**local["items"], "properties": {**label, "class": {"const": "VAR"}}}},
-            }, ["pou", "declarations"]),
+            }, ["pou", "declarations"]) | {"description": "为现有 ST 或 LD Program 写入局部 VAR，可独立提交或与梯级编辑同用。"},
         "new_pous": edits({"name": label["name"], "pou_type": {"enum": ["program", "function_block", "function"]},
                            "language": {"const": "st", "default": "st"}, "st_text": st,
                            "local_labels": local, "return_type": {"enum": ["BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"]}},
-                          ["name", "pou_type", "st_text"]),
+                          ["name", "pou_type", "st_text"]) | {"description":
+                              "添加 ST POU。新建 FB 启用 EN/ENO，LD 省略条件时以 SM400 接 EN，"
+                              "ST / Inline ST 调用时显式传 EN := TRUE。"},
     }
 
     def flag(default=False):
@@ -275,8 +281,8 @@ def _register_gx3_authoring_tools(registry):
               "maxProperties": 64, "additionalProperties": {"type": "integer", "minimum": 0}}},
          ["plc_model", "st_text"], {"not": {"required": ["gx3_ref", "path"]}}),
         ("validate_gx3_ladder", "按 iQ-F/iQ-R 型号预检梯形图 JSON。supported_ops 列出离线网格合成能力。"
-         "write_path=bodyMLD 需要 GX Works3 原生导入及编译确认，包括浮点与字符串比较、中断指针、"
-         "带各自子条件的输出分支、扩展指令、变址、标签或 Inline ST。",
+         "write_path=bodyMLD 时另见 body_mld_capabilities，需要 GX Works3 原生导入及编译确认。"
+         "扩展包括浮点与字符串比较、I[n] 中断指针、branches、扩展输出、Inline ST、fb_call 和 fun_call。",
          {"plc_model": model, "rungs": rungs}, ["plc_model", "rungs"], {}),
         ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
          "梯形图用 language=ladder、initial_rungs=[{conditions:{kind:'no',device:'X0'},outputs:[{op:'OUT',device:'Y0'}]}]。"
@@ -292,10 +298,10 @@ def _register_gx3_authoring_tools(registry):
          "交付 LD/ST 时请用 device_comments 补齐所用软元件的中文短注释，并为 LD 梯级填写 ld_rungs.rungs[i].comment 行声明。"
          "核对回执的注释计数和 comment_warnings。"
          "扩展梯级自动用原生 bodyMLD，append 保留旧梯级、行声明及 Inline ST，成功后已编译。"
-         "支持声明导入的 CPU 可同时写入 structs、global_labels 和现有 ST Program 的 VAR local_labels，"
+         "支持声明导入的 CPU 可写入 structs、global_labels 和现有 ST 或 LD Program 的 VAR local_labels，"
          "并通过 new_pous 添加 ST Program、FB、Function。Function 必须给 return_type。"
          "LD 可用独占梯级 fb_call 调用已声明的 FB 实例并绑定引脚及 EN/ENO，也可用 fun_call 调用 Function。"
-         "bodyMLD 编辑可同时声明同一 LD Program 的局部 VAR。单 LD 源可省略 ld_rungs.source。注释 null 表示删除。",
+         "LD 局部 VAR 可独立编辑，也可随 bodyMLD 一起编辑。单 LD 源可省略 ld_rungs.source。注释 null 表示删除。",
          {**handle, **declarations, "output_path": output, "st_edits": edits(st_edit, ["st_text"]),
           "inline_st_edits": edits(st_edit, ["block_id", "st_text"]),
           "ld_operand_edits": edits({"source": text, "block_id": text, "position": {"type": "array", "minItems": 2,
@@ -315,7 +321,9 @@ def _register_gx3_authoring_tools(registry):
          "按步骤写 X/M/Y/B/L 位或 D/W/R 字、等待、读取并断言。只在适配器自建的仿真会话写入，禁止写 SM/SD 或连接真实 PLC。"
          "每步等待最多 15000 ms，累计最多 45000 ms。检查 steps、failed_step、simulation.stopped 和 coverage。"
          "先验证正常流程，再依据覆盖缺口安排独立的联锁与故障响应场景。",
-         {**handle, "steps": scenario_steps, "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}},
+         {**handle, "steps": scenario_steps, "timeout": {"type": "integer", "minimum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[0],
+                                                         "maximum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[1],
+                                                         "default": SIMULATOR_SCENARIO_TIMEOUT}},
          ["steps"], source_choice),
     )
     for name, description, properties, required, constraints in definitions:

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
 from application.gx3_inspection import _part, _select_source, _short
+from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
 
 _NATIVE_LOCK = Lock()
@@ -115,7 +116,8 @@ def _native_adapter():
         if error.pou_download is not None:
             raise ToolPreconditionError(error.code, _pou_download_message(error.pou_download),
                                         details={"pou_download": _pou_download_summary(error.pou_download)}) from error
-        raise ToolPreconditionError(error.code, _short(str(error), 220)) from error
+        limit = 1000 if error.code == "invalid_ladder_import" else 220
+        raise ToolPreconditionError(error.code, _short(str(error), limit)) from error
 
 
 def _cpu(model):
@@ -344,7 +346,7 @@ class GX3Authoring:
         self.inspection.register_output(entry, output, compile_state)
         return dict(output_path=str(output), gx3_ref=entry.ref, compile_state=compile_state), entry
 
-    def run_gx3_simulator_scenario(self, *, steps, gx3_ref=None, path=None, timeout=90):
+    def run_gx3_simulator_scenario(self, *, steps, gx3_ref=None, path=None, timeout=SIMULATOR_SCENARIO_TIMEOUT):
         entry = self._load(gx3_ref, path)
         action = _compile_action(entry)
         if path is not None:
@@ -352,8 +354,9 @@ class GX3Authoring:
             action["arguments"]["path"] = str(entry.path)
         if entry.project["compile_state"] == "stale":
             raise ToolPreconditionError("GX3_SIMULATOR_REQUIRES_COMPILE", "工程含未编译的修改。", next_actions=(action,))
-        if type(timeout) is not int or not 15 <= timeout <= 180:
-            raise ToolPreconditionError("INVALID_ARGUMENTS", "timeout 须为 15 到 180 秒的整数。")
+        minimum, maximum = SIMULATOR_SCENARIO_TIMEOUT_RANGE
+        if type(timeout) is not int or not minimum <= timeout <= maximum:
+            raise ToolPreconditionError("INVALID_ARGUMENTS", f"timeout 须为 {minimum} 到 {maximum} 秒的整数。")
         cpu = entry.project["cpu"]
         source = self.inspection.project_bytes(entry)
         with _native_adapter() as adapter:
@@ -560,6 +563,14 @@ class GX3Authoring:
         entry = self._load(gx3_ref, path)
         operations, checks = [], []
         cpu = _cpu(entry.project["cpu"])
+        if any((structs, global_labels, local_labels, new_pous)):
+            from gxworks3.project_xml import preflight_declarations
+
+            try:
+                preflight_declarations(cpu, structs=structs or (), global_labels=global_labels or (),
+                                       local_labels=local_labels or (), new_pous=new_pous or ())
+            except (KeyError, TypeError, ValueError) as error:
+                raise ToolPreconditionError("invalid_declarations", _short(str(error), 220)) from error
         st_count = len(st_edits or ()) + len(inline_st_edits or ())
         for kind, edits, writer in (("st", st_edits, edit_st_source), ("inline_st", inline_st_edits, edit_inline_st_source),
                                     ("ld", ld_operand_edits, edit_ld_operand)):
@@ -721,7 +732,11 @@ class GX3Authoring:
             return dict(_compile_result(CompileAndReopenReceipt("failed", error.code)), message=str(error)), None
         result = _compile_result(receipt)
         if receipt.worker is not None and (call := receipt.worker.call("ImportProjectXml")) is not None:
-            result["xml_import"] = dict(hresult=call.hresult, return_code=call.return_code, errors=call.data["errors"])
+            result["xml_import"] = dict(hresult=call.hresult, return_code=call.return_code, errors=call.data.get("errors"))
+        if receipt.ladder_import_diagnostic is not None:
+            result["ladder_import_diagnostic"] = receipt.ladder_import_diagnostic
+        if receipt.readback_diff is not None:
+            result["readback_diff"] = receipt.readback_diff
         if receipt.worker is not None and (call := receipt.worker.call("GetFileListForDownload")) is not None:
             files = [dict(name=_short(row["name"], 100), bytes=row["bytes"]) for row in call.data.get("files", ())]
             result["warm_pou_download"] = dict(hresult=call.hresult, return_code=call.return_code,
