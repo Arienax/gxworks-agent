@@ -134,7 +134,8 @@ def register_inspection_tools(registry):
                 sfc_graph=context.sfc_graph, inspection=inspection)
             if result.get('status') == 'unsupported':
                 raise ToolPreconditionError(result['code'], result['message'],
-                                            details={'status': result['status'], 'capability': result['capability']})
+                                            details={key: result[key] for key in
+                                                       ('status', 'capability', 'availability', 'alternatives') if key in result})
             return result
         registry.register(ToolDefinition(name, description, {"type": "object", "properties": properties,
             "required": list(required), "additionalProperties": False}, handler))

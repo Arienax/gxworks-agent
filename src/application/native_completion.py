@@ -80,7 +80,7 @@ class NativeCompletion:
             return dict(status=failure.get('status') if failure.get('status') in ('error', 'unavailable', 'unsupported') else 'interrupted',
                 passed=False, mode='background', operation='native_engineering',
                 message=failure.get('message') or '后台原生工程未返回已核对的保存结果。',
-                **{key: failure[key] for key in ('code', 'capability') if key in failure},
+                **{key: failure[key] for key in ('code', 'capability', 'availability', 'alternatives') if key in failure},
                 phase=failure.get('phase'), diagnostics=copy.deepcopy(failure.get('diagnostics', [])),
                 findings=copy.deepcopy(failure.get('findings', [])))
         project_id, base_id = payload['project_id'], payload['version_id']

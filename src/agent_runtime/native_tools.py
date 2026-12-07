@@ -28,7 +28,8 @@ def _configure_native_environment(context: ToolContext, arguments: Mapping[str, 
 
 
 def _request_native_engineering(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
-    from application.native_engineering import normalize_native_plan, validate_native_baseline
+    from application.native_engineering import background_engineering_unavailable, normalize_native_plan, validate_native_baseline
+    from application.native_providers import LIVE_DOCUMENT, build_default_registry
     background = arguments.get('plan', {}).get('mode') == 'background'
     modes = {'ladder', 'st', 'fbd', 'sfc'} if background else {'fbd', 'st'}
     if not isinstance(context.version, Mapping) or context.version.get('target_mode') not in modes:
@@ -47,13 +48,17 @@ def _request_native_engineering(context: ToolContext, arguments: Mapping[str, An
             plan = normalize_native_plan(arguments.get('plan'), plc_model=selected_cpu)
     except ValueError as error:
         raise ToolPreconditionError('INVALID_ARGUMENTS', str(error)) from error
+    unavailable = None
     if background:
-        from gxworks2.workspace_adapter import workspace_unsupported
-        result = workspace_unsupported()
-        raise ToolPreconditionError(result['code'], result['message'],
-                                    details={'status': result['status'], 'capability': result['capability']})
+        unavailable = background_engineering_unavailable()
+    elif plan.get('mode') == 'live':
+        unavailable = build_default_registry().unsupported(LIVE_DOCUMENT)
+    if unavailable is not None:
+        raise ToolPreconditionError(unavailable['code'], unavailable['message'],
+                                    details={key: unavailable[key] for key in
+                                             ('status', 'capability', 'availability', 'alternatives')})
     validate_native_baseline(baseline, plc_model=selected_cpu, live=plan.get('mode') == 'live')
-    if not background and context.version['target_mode'] == 'st':
+    if context.version['target_mode'] == 'st':
         from gxw.fb_authoring import st_program_snapshot
         from gxw.visible_engineering import normalized_st
         selected = [row for row in st_program_snapshot(baseline)['programs']
@@ -63,8 +68,7 @@ def _request_native_engineering(context: ToolContext, arguments: Mapping[str, An
                 or normalized_st(selected[0]['st_text']) != normalized_st(context.st_text)):
             raise ValueError('ST 版本正文、当前 Program 及唯一任务绑定不一致。')
     return {'requires_confirmation': True,
-        'message': ('将后台编译、保存并重开核对当前 GXW，完成后交付新的同语言版本。' if background else
-                    '工程步骤已冻结，获准后沿同一原生会话执行；保存步骤单独交付版本。'
+        'message': ('工程步骤已冻结，获准后沿同一原生会话执行；保存步骤单独交付版本。'
                     if plan.get('mode') == 'live' else
                     '工程方案已冻结。获准后会在独立 GX Works2 工程副本中执行，核对所请求的验证层后保存新版本。'),
         'pending_action': {'type': 'execute_native_engineering', 'project_id': context.project_id,

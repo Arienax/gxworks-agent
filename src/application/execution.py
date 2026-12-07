@@ -586,7 +586,10 @@ class GXExecutionCoordinator:
             cpu = native_saved_cpu(version, self.store.get_project(project_id))
             normalize_native_plan(payload['plan'], plc_model=cpu)
             from application.native_engineering import (validate_background_artifacts, verified_background_result,
-                                                        background_engineering_failure)
+                                                        background_engineering_failure, background_engineering_unavailable)
+            unavailable = background_engineering_unavailable()
+            if unavailable is not None:
+                return {**unavailable, 'passed': False, 'mode': 'background', 'operation': 'native_engineering'}
             from gxworks2.workspace_adapter import WorkspaceAdapterError
             artifacts = {name: contained(root / artifact_relative_path(filename), root).read_bytes()
                          for name, filename in version['artifacts'].items()}

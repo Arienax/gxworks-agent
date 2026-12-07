@@ -27,6 +27,16 @@ from tests.test_gxw_compiler import native_request_semantics
 from tests.native_fixtures import load_frozen_native_json
 
 
+@pytest.fixture
+def fake_validation_provider(monkeypatch):
+    """Admit only the injected validation double used by archived contract tests."""
+    from types import SimpleNamespace
+    from application import native_providers
+
+    monkeypatch.setattr(native_providers, 'build_default_registry',
+                        lambda *args: SimpleNamespace(unsupported=lambda name: None))
+
+
 def _recorded_sfc_model(value):
     """Fill additive step metadata from the frozen native cells themselves."""
     model = deepcopy(value)
@@ -1142,7 +1152,7 @@ def test_sfc_graph_web_preview_and_mcp_candidate_use_the_shared_current_source(t
         assert calls == (['read'] if case == 'jump-closure' else [])
 
 
-def test_sfc_checked_graph_cell_is_shared_by_application_and_mcp(tmp_path, monkeypatch):
+def test_sfc_checked_graph_cell_is_shared_by_application_and_mcp(tmp_path, monkeypatch, fake_validation_provider):
     import zipfile
     from research.freeze_gxw_sfc_application_graph import ARCHIVE
     from application.native_validation import validate_native_snapshot
@@ -1221,7 +1231,7 @@ MODEL_DIFFERENCE_SIMPLE_SOURCES = [
 
 @pytest.mark.parametrize('cpu,device,source_hex',MODEL_DIFFERENCE_SIMPLE_SOURCES)
 @pytest.mark.parametrize('damage',[None,'device','cpu'])
-def test_native_difference_witness_binds_exact_cpu_and_special_address(monkeypatch,cpu,device,source_hex,damage):
+def test_native_difference_witness_binds_exact_cpu_and_special_address(monkeypatch,cpu,device,source_hex,damage, fake_validation_provider):
     from agent_runtime.plc_tools import build_tool_context, build_default_tool_registry
     from plc.ir import build_plc_ir
     from tests.test_simulator_verification import _bounded_ladder
@@ -1407,7 +1417,7 @@ def test_ladder_tail_support_does_not_relax_other_native_source_envelopes(langua
 
 
 @pytest.mark.parametrize('damage', [None, 'constant', 'condition', 'target', 'cpu', 'missing_ir', 'unknown_opcode'])
-def test_simple_ladder_native_candidate_binding_never_launches_for_another_program(monkeypatch, damage):
+def test_simple_ladder_native_candidate_binding_never_launches_for_another_program(monkeypatch, damage, fake_validation_provider):
     from agent_runtime.plc_tools import build_tool_context, build_default_tool_registry
     from plc.ir import build_plc_ir
     from tests.test_simulator_verification import _bounded_ladder
@@ -1446,7 +1456,7 @@ def test_simple_ladder_native_candidate_binding_never_launches_for_another_progr
 
 @pytest.mark.parametrize('cpu,text,allowed', [('L02','IF M0 THEN D100 := 5; END_IF;',True),
     ('Q03UDV','IF M0 THEN D100 := 5; END_IF;',False),('L02','D100 := 0;',False)])
-def test_saved_st_native_snapshot_is_cpu_and_source_bound(monkeypatch,cpu,text,allowed):
+def test_saved_st_native_snapshot_is_cpu_and_source_bound(monkeypatch,cpu,text,allowed, fake_validation_provider):
     from types import SimpleNamespace
     from agent_runtime.plc_tools import build_tool_context, build_default_tool_registry
     import gxw.native_diagnostics as diagnostics
@@ -1636,7 +1646,7 @@ def test_http_routes_require_local_origin_and_explicit_attestation(tmp_path):
         assert response.json()["gx_compile"] == "not_run"
 
 
-def test_native_check_missing_snapshot_or_occupied_resource_never_starts(service, monkeypatch):
+def test_native_check_missing_snapshot_or_occupied_resource_never_starts(service, monkeypatch, fake_validation_provider):
     import gxworks2.workspace_adapter as adapter
     from application.execution import DesktopResourceLock, ExecutionUnavailableError
     from agent_runtime.plc_tools import build_tool_context

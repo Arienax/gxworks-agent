@@ -144,6 +144,12 @@ def background_native_diagnostics(validation, *, phase='compile'):
     return public(diagnostics)
 
 
+def background_engineering_unavailable():
+    from application.native_providers import HEADLESS_WORKSPACE, build_default_registry
+
+    return build_default_registry().unsupported(HEADLESS_WORKSPACE)
+
+
 def background_engineering_failure(error):
     """A rejected check is a completed diagnostic result, never a saved version."""
     observation = getattr(error, 'observation', None) or {}

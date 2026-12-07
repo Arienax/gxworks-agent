@@ -26,6 +26,7 @@ def validate_native_snapshot(raw, *, project_id, version_id, program=None, expec
     """
     from gxw.native_diagnostics import native_validation_source_plan
     from gxworks2.workspace_adapter import NativeWorkspaceValidation
+    from .native_providers import HEADLESS_WORKSPACE, build_default_registry
     from .execution import DesktopResourceLock, ExecutionUnavailableError
 
     raw = bytes(raw)
@@ -68,6 +69,9 @@ def validate_native_snapshot(raw, *, project_id, version_id, program=None, expec
     if inspection is not None:
         from gxw.native_diagnostics import native_inspection_queries
         inspection = native_inspection_queries(raw, inspection)
+    unavailable = build_default_registry().unsupported(HEADLESS_WORKSPACE)
+    if unavailable is not None:
+        return unavailable
     try:
         with DesktopResourceLock():
             options = {'inspection': inspection} if inspection is not None else {}

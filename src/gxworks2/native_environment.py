@@ -120,7 +120,12 @@ def inspect_native_environment(installation=None, *, executable=None, include_me
                   installed_ui_codepages=gx2_report.get('installed_ui_codepages', []))
     if not observed:
         report.setdefault('reason', 'No GX Works installation was found.')
+    from application.native_providers import build_default_registry
+
     report['capabilities'] = _capabilities(report)
+    summary = build_default_registry(report).summary()
+    report['capabilities'].update(summary['capabilities'])
+    report['providers'] = summary['providers']
     return report
 
 

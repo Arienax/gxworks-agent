@@ -351,7 +351,8 @@ def _validate_project(
         if result.get('status') == 'unsupported':
             from agent_runtime.tool_errors import ToolPreconditionError
             raise ToolPreconditionError(result['code'], result['message'],
-                                        details={'status': result['status'], 'capability': result['capability']})
+                                        details={key: result[key] for key in
+                                                       ('status', 'capability', 'availability', 'alternatives') if key in result})
         return result
     if 'program' in arguments:
         raise ValueError('program 仅用于 native=true 的原生检查上下文。')
