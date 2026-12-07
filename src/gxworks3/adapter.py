@@ -620,6 +620,8 @@ def _pou_parameter_entries(path: Path) -> tuple[tuple[int, str], ...]:
 
 def _pou_download_receipt(required: tuple[str, ...], worker: WorkerReceipt) -> PouDownloadReceipt:
     call = worker.call("GetFileListForDownload")
+    if worker.code == "download_layout_unconfirmed":
+        return PouDownloadReceipt("failed", worker.code, required)
     files = call.data.get("files") if _passed(call) and call.data.get("valid") is True else None
     if not isinstance(files, list) or not all(
         isinstance(row, dict) and isinstance(row.get("name"), str)

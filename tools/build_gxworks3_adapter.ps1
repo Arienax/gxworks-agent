@@ -32,6 +32,8 @@ if ($null -ne $existing -and ($existing.Attributes -band [IO.FileAttributes]::Re
 & $compiler /nologo /target:exe /platform:x86 /unsafe /optimize+ "/out:$executable" `
     /reference:System.Web.Extensions.dll `
     (Join-Path $repositoryRoot "native_adapters\GxWorks3Adapter.cs") `
-    (Join-Path $repositoryRoot "native_adapters\GxWorks3ComBridge.cs")
+    (Join-Path $repositoryRoot "native_adapters\GxWorks3ComBridge.cs") `
+    (Join-Path $repositoryRoot "native_adapters\GxWorks3TypeLibContract.cs") `
+    (Join-Path $repositoryRoot "native_adapters\WindowsNativeMetadata.cs")
 if ($LASTEXITCODE -ne 0) { throw "GX Works3 adapter compilation failed with exit code $LASTEXITCODE." }
 Write-Output $executable

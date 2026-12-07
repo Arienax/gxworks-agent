@@ -29,9 +29,9 @@ internal sealed unsafe class GxWorks3ComBridge
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct ProjectId { public fixed byte Bytes[32]; }
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct MenuRow { public uint Id; public fixed char Name[22]; }
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    [StructLayout(LayoutKind.Sequential, Pack = 2)]
     private struct PouName { public fixed char Name[257]; }
 
     [DllImport("ole32.dll")]
@@ -55,6 +55,8 @@ internal sealed unsafe class GxWorks3ComBridge
     private delegate int SaveAs(IntPtr self, ProjectId* id, IntPtr path, IntPtr title, int saveType, int inherit, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetFlag(IntPtr self, ProjectId* id, out int value, out int code);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetSimulationFlag(IntPtr self, ProjectId* id, out uint value, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetText(IntPtr self, ProjectId* id, out IntPtr value, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -80,46 +82,74 @@ internal sealed unsafe class GxWorks3ComBridge
         char* bitDevices, char* wordDevices, char* doubleWordDevices, char* quadWordDevices,
         ushort* bitValues, ushort* wordValues, uint* doubleWordValues, ulong* quadWordValues, out int code);
 
-    private static readonly Interface Product = new Interface("Product", "8da501e2-a5c2-48f5-9e18-b396fe88c5dc", "7ad9a457-0428-4b0d-9bb0-7dd3267821f6", 14);
-    private static readonly Interface Project = new Interface("Project", "b8fb0f14-3102-4c45-bc50-ddd931402475", "e08d3c60-12e5-4f3c-9a79-315cfbfe3389", 23);
-    private static readonly Interface Session = new Interface("Session", "6896a2ff-5f4e-4540-a167-00e220c5a521", "7ecae380-ec16-4562-a71b-3046455b5a7c", 14);
-    private static readonly Interface View = new Interface("View", "9b637eca-ad0c-44a8-a8dc-8d84aa631894", "8bc7e5ad-7b5d-443d-8bd7-08a098327080", 8);
-    private static readonly Interface Communication = new Interface("Communication", "59f35404-36d9-4291-92de-1e8f5f540f13", "69f228f8-5ec3-4dc6-b870-63dc1a258aee", 45);
+    private static readonly Interface Product = new Interface("Product", WindowsNativeMetadata.ProductClass, "7ad9a457-0428-4b0d-9bb0-7dd3267821f6");
+    private static readonly Interface Project = new Interface("Project", WindowsNativeMetadata.ProjectClass, "e08d3c60-12e5-4f3c-9a79-315cfbfe3389");
+    private static readonly Interface Session = new Interface("Session", WindowsNativeMetadata.SessionClass, "7ecae380-ec16-4562-a71b-3046455b5a7c");
+    private static readonly Interface View = new Interface("View", WindowsNativeMetadata.ViewClass, "8bc7e5ad-7b5d-443d-8bd7-08a098327080");
+    private static readonly Interface Communication = new Interface("Communication", WindowsNativeMetadata.CommunicationClass, "69f228f8-5ec3-4dc6-b870-63dc1a258aee");
     internal static readonly Regex DeviceAddress = new Regex(@"\A(?:K4(?:SM|M|Y)|[A-Za-z]{1,6})[0-9A-Fa-f]{1,8}\z", RegexOptions.CultureInvariant);
     internal static readonly Regex CommentAddress = new Regex(@"\A[A-Za-z]{1,6}[0-9A-Fa-f]{1,8}(\.[0-9A-Fa-f])?\z", RegexOptions.CultureInvariant);
 
     private readonly GxWorks3Adapter worker;
     private readonly string callDll;
+    private readonly GxWorks3TypeLibContract typeLibrary;
+    private readonly string fileVersion;
 
-    internal GxWorks3ComBridge(GxWorks3Adapter worker, string callDll)
+    // GXW3Call.dll 1.28.5.1 has been observed to return this packed form.
+    // Its TypeLib declares 568 bytes with the final field at byte 560.
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct PackedDownloadFile
+    {
+        public ushort Type;
+        public fixed char Name[257];
+        public int Drive;
+        public fixed sbyte Password[33];
+        public ulong Size;
+    }
+
+    internal GxWorks3ComBridge(GxWorks3Adapter worker, string callDll, string fileVersion)
     {
         this.worker = worker;
         this.callDll = callDll;
+        this.fileVersion = fileVersion;
+        var interfaces = new[] { Product, Project, Session, View, Communication };
+        foreach (var contract in interfaces) RequireRegisteredServer(contract);
+        typeLibrary = GxWorks3TypeLibContract.Load(callDll,
+            interfaces.ToDictionary(contract => contract.Name, contract => contract.InterfaceId));
     }
 
     private sealed class Interface
     {
         internal readonly string Name;
         internal readonly Guid ClassId, InterfaceId;
-        internal readonly int InitializeSlot;
 
-        internal Interface(string name, string clsid, string iid, int slot)
+        internal Interface(string name, string clsid, string iid)
         {
             Name = name;
             ClassId = new Guid(clsid);
             InterfaceId = new Guid(iid);
-            InitializeSlot = slot;
         }
     }
 
     private sealed class ComPtr : IDisposable
     {
         internal readonly IntPtr Value;
-        internal ComPtr(IntPtr value) { Value = value; }
-        internal T Method<T>(int slot) where T : class
+        private readonly Interface contract;
+        private readonly GxWorks3TypeLibContract typeLibrary;
+
+        internal ComPtr(IntPtr value, Interface contract, GxWorks3TypeLibContract typeLibrary)
         {
-            IntPtr method = Marshal.ReadIntPtr(Marshal.ReadIntPtr(Value), slot * IntPtr.Size);
-            return (T)(object)Marshal.GetDelegateForFunctionPointer(method, typeof(T));
+            Value = value;
+            this.contract = contract;
+            this.typeLibrary = typeLibrary;
+        }
+        internal T Method<T>(string method) where T : class
+        {
+            int offset = typeLibrary.Offset(contract.Name, method);
+            IntPtr pointer = Marshal.ReadIntPtr(Marshal.ReadIntPtr(Value), offset);
+            if (pointer == IntPtr.Zero)
+                throw new GxWorks3Failure("typelib_contract_mismatch", contract.Name + "." + method + " has no callable entry.");
+            return (T)(object)Marshal.GetDelegateForFunctionPointer(pointer, typeof(T));
         }
         public void Dispose() { Marshal.Release(Value); }
     }
@@ -143,29 +173,32 @@ internal sealed unsafe class GxWorks3ComBridge
         public void Dispose() { Marshal.FreeHGlobal(Value); }
     }
 
-    private ComPtr Activate(Interface contract)
+    private void RequireRegisteredServer(Interface contract)
     {
-        Guid clsid = contract.ClassId, iid = contract.InterfaceId;
         using (RegistryKey classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry32))
-        using (RegistryKey server = classes.OpenSubKey(@"CLSID\" + clsid.ToString("B") + @"\InprocServer32"))
         {
-            string registered = server == null ? null : server.GetValue(null) as string;
-            if (String.IsNullOrWhiteSpace(registered) ||
-                !String.Equals(Path.GetFullPath(registered.Trim().Trim('"')), callDll, StringComparison.OrdinalIgnoreCase))
+            string registered = WindowsNativeMetadata.RegisteredServer(classes, contract.ClassId);
+            if (!WindowsNativeMetadata.IsSamePath(registered, callDll))
                 throw new GxWorks3Failure("com_installation_mismatch", "The x86 COM registration does not select the requested GXW3Call.dll.");
         }
+    }
+
+    private ComPtr Activate(Interface contract)
+    {
+        RequireRegisteredServer(contract);
+        Guid clsid = contract.ClassId, iid = contract.InterfaceId;
         var clock = worker.Begin();
         IntPtr instance;
         int hr = CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out instance);
         worker.Record(contract.Name + ".CoCreateInstance", clock, hr, null, null);
         Marshal.ThrowExceptionForHR(hr);
-        var com = new ComPtr(instance);
+        var com = new ComPtr(instance, contract, typeLibrary);
         try
         {
             using (var culture = new TextArgument("en-US"))
             {
                 clock = worker.Begin();
-                hr = com.Method<Initialize>(contract.InitializeSlot)(com.Value, IntPtr.Zero, culture.Value);
+                hr = com.Method<Initialize>("InitializeEX")(com.Value, IntPtr.Zero, culture.Value);
                 worker.Record(contract.Name + ".InitializeEX", clock, hr, null, null);
                 Marshal.ThrowExceptionForHR(hr);
             }
@@ -219,27 +252,27 @@ internal sealed unsafe class GxWorks3ComBridge
                 uint count;
                 IntPtr rows;
                 int code;
-                int hr = com.Method<ListSeries>(9)(com.Value, id, CallTimeout, out count, out rows, out code);
+                int hr = com.Method<ListSeries>("GetPlcSeriesList")(com.Value, id, CallTimeout, out count, out rows, out code);
                 var series = CopyMenu(hr, code, count, rows);
                 worker.Record("GetPlcSeriesList", clock, hr, code, new { count, items = series });
                 Require(hr, code, "GetPlcSeriesList");
                 if (series.Length == 0)
                     throw new GxWorks3Failure("invalid_catalog", "No GX Works3 series were returned.");
                 foreach (MenuItem entry in series)
-                    ReadMenu(com, id, 10, "GetPlcTypeList", entry.id);
+                    ReadMenu(com, id, "GetPlcTypeList", entry.id);
             }
             foreach (uint cpu in languageCpus)
-                ReadMenu(com, id, 11, "GetLanguageTypeList", cpu);
+                ReadMenu(com, id, "GetLanguageTypeList", cpu);
         }
     }
 
-    private void ReadMenu(ComPtr com, ProjectId* id, int slot, string method, uint key)
+    private void ReadMenu(ComPtr com, ProjectId* id, string method, uint key)
     {
         var clock = worker.Begin();
         uint count;
         IntPtr rows;
         int code;
-        int hr = com.Method<ListMenu>(slot)(com.Value, id, key, CallTimeout, out count, out rows, out code);
+        int hr = com.Method<ListMenu>(method)(com.Value, id, key, CallTimeout, out count, out rows, out code);
         var items = CopyMenu(hr, code, count, rows);
         worker.Record(method, clock, hr, code, new { key, count, items });
         Require(hr, code, method);
@@ -247,8 +280,17 @@ internal sealed unsafe class GxWorks3ComBridge
             throw new GxWorks3Failure("invalid_catalog", method + " returned an invalid table.");
     }
 
+    private void RequireDownloadLayout()
+    {
+        if (fileVersion != "1.28.5.1" || Environment.GetEnvironmentVariable("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") != "1")
+            throw new GxWorks3Failure("download_layout_unconfirmed",
+                "The download record differs from the registered TypeLib on GXW3Call 1.28.5.1. " +
+                "For that version only, an explicit GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1 enables the observed packed layout.");
+    }
+
     internal void RunProject(GxWorks3Request request)
     {
+        if (request.include_download_files) RequireDownloadLayout();
         using (var output = new NativeOutput(sizeof(ProjectId)))
         using (var com = Activate(Project))
         using (var path = new TextArgument(request.project_path))
@@ -262,7 +304,7 @@ internal sealed unsafe class GxWorks3ComBridge
                 int code, hr;
                 if (request.operation == "create")
                 {
-                    hr = com.Method<Create>(9)(com.Value, path.Value, title.Value, 0, request.series,
+                    hr = com.Method<Create>("CreateNewProject")(com.Value, path.Value, title.Value, 0, request.series,
                         request.cpu, request.language, CallTimeout, Hidden, id, out code);
                     opened = Succeeded(hr, code);
                     worker.Record("CreateNewProject", clock, hr, code, new {
@@ -276,7 +318,7 @@ internal sealed unsafe class GxWorks3ComBridge
                 }
 
                 int readOnly = 0;
-                hr = com.Method<Open>(10)(com.Value, path.Value, CallTimeout, Hidden, id, ref readOnly, out code);
+                hr = com.Method<Open>("OpenProject")(com.Value, path.Value, CallTimeout, Hidden, id, ref readOnly, out code);
                 opened = Succeeded(hr, code);
                 worker.Record("OpenProject", clock, hr, code, new { path = request.project_path, read_only = readOnly != 0, user_interface_mode = Hidden });
                 Require(hr, code, "OpenProject");
@@ -340,7 +382,7 @@ internal sealed unsafe class GxWorks3ComBridge
                 {
                     var clock = Stopwatch.StartNew();
                     int code;
-                    int hr = com.Method<ProjectOption>(11)(com.Value, id, 0, out code);
+                    int hr = com.Method<ProjectOption>("CloseProject")(com.Value, id, 0, out code);
                     worker.Record("CloseProject", clock, hr, code, null);
                 }
             }
@@ -358,7 +400,7 @@ internal sealed unsafe class GxWorks3ComBridge
     {
         var clock = worker.Begin();
         int raw, code;
-        int hr = com.Method<GetFlag>(38)(com.Value, id, out raw, out code);
+        int hr = com.Method<GetFlag>("IsProjectCompiled")(com.Value, id, out raw, out code);
         worker.Record("IsProjectCompiled", clock, hr, code, new { phase, compiled = Succeeded(hr, code) ? (bool?)(raw != 0) : null });
         Require(hr, code, "IsProjectCompiled");
         return raw != 0;
@@ -369,7 +411,7 @@ internal sealed unsafe class GxWorks3ComBridge
         var clock = worker.Begin();
         IntPtr text;
         int code;
-        int hr = com.Method<GetText>(8)(com.Value, id, out text, out code);
+        int hr = com.Method<GetText>("GetPlcTypeString")(com.Value, id, out text, out code);
         string name;
         try { name = text == IntPtr.Zero ? null : Marshal.PtrToStringBSTR(text); }
         finally { if (text != IntPtr.Zero) Marshal.FreeBSTR(text); }
@@ -387,7 +429,7 @@ internal sealed unsafe class GxWorks3ComBridge
         uint count;
         IntPtr rows;
         int code;
-        int hr = com.Method<GetNames>(60)(com.Value, id, filter, out count, out rows, out code);
+        int hr = com.Method<GetNames>("GetPOUNames")(com.Value, id, filter, out count, out rows, out code);
         var names = new List<string>();
         if (Succeeded(hr, code) && count <= 4096 && rows != IntPtr.Zero)
         {
@@ -408,7 +450,7 @@ internal sealed unsafe class GxWorks3ComBridge
         var clock = worker.Begin();
         uint errors, warnings, checkWarnings;
         int code;
-        int hr = com.Method<Rebuild>(41)(com.Value, id, assignment, check, out errors, out warnings, out checkWarnings, out code);
+        int hr = com.Method<Rebuild>("RebuildProject")(com.Value, id, assignment, check, out errors, out warnings, out checkWarnings, out code);
         worker.Record("RebuildProject", clock, hr, code, new { errors, warnings, checkWarnings, label_assignment_type = assignment, check_program = check });
         bool compiled = IsCompiled(com, id, "after_rebuild");
         Require(hr, code, "RebuildProject");
@@ -420,7 +462,7 @@ internal sealed unsafe class GxWorks3ComBridge
         using (var path = new TextArgument(request.save_path))
         {
             clock = worker.Begin();
-            hr = com.Method<SaveAs>(14)(com.Value, id, path.Value, title.Value, saveType, 0, out code);
+            hr = com.Method<SaveAs>("SaveAsProject")(com.Value, id, path.Value, title.Value, saveType, 0, out code);
             worker.Record("SaveAsProject", clock, hr, code, new { path = request.save_path, save_type = saveType });
             Require(hr, code, "SaveAsProject");
         }
@@ -429,13 +471,13 @@ internal sealed unsafe class GxWorks3ComBridge
 
     private void ReadPouDownloadFiles(ComPtr com, ProjectId* id)
     {
-        // GXW3Call 1.28.5.1 returns packed records, including an unaligned size field.
-        const int stride = 561, nameOffset = 2, nameCapacity = 257, sizeOffset = 553;
+        const int nameCapacity = 257;
+        int stride = sizeof(PackedDownloadFile);
         var clock = worker.Begin();
         uint count;
         IntPtr rows;
         int code;
-        int hr = com.Method<GetDownloadFiles>(76)(com.Value, id, out count, out rows, out code);
+        int hr = com.Method<GetDownloadFiles>("GetFileListForDownload")(com.Value, id, out count, out rows, out code);
         var files = new List<object>();
         bool valid = count <= 4096 && (count == 0 || rows != IntPtr.Zero);
         try
@@ -444,12 +486,12 @@ internal sealed unsafe class GxWorks3ComBridge
             {
                 for (int index = 0; index < count; index++)
                 {
-                    IntPtr row = IntPtr.Add(rows, index * stride);
-                    ushort type = unchecked((ushort)Marshal.ReadInt16(row));
+                    var row = (PackedDownloadFile*)IntPtr.Add(rows, index * stride);
+                    ushort type = row->Type;
                     if (type != 16 && type != 36) continue; // FB and FUN files
-                    string name = ReadName((char*)IntPtr.Add(row, nameOffset), nameCapacity);
-                    long bytes = Marshal.ReadInt64(row, sizeOffset);
-                    if (name.Length == 0 || name.Length == nameCapacity || bytes < 0)
+                    string name = ReadName(row->Name, nameCapacity);
+                    ulong bytes = row->Size;
+                    if (name.Length == 0 || name.Length == nameCapacity || bytes > Int64.MaxValue)
                     {
                         valid = false;
                         break;
@@ -462,7 +504,9 @@ internal sealed unsafe class GxWorks3ComBridge
         {
             if (rows != IntPtr.Zero) Marshal.FreeCoTaskMem(rows);
         }
-        worker.Record("GetFileListForDownload", clock, hr, code, new { count, valid, files });
+        worker.Record("GetFileListForDownload", clock, hr, code, new { count, valid, files,
+            layout_source = "version_specific_packed_opt_in", typelib_size = typeLibrary.DownloadRecordSize,
+            typelib_file_size_offset = typeLibrary.DownloadFileSizeOffset, runtime_stride = stride });
         Require(hr, code, "GetFileListForDownload");
         if (!valid)
             throw new GxWorks3Failure("invalid_download_file_list", "GX Works3 returned an invalid download file list.");
@@ -475,7 +519,7 @@ internal sealed unsafe class GxWorks3ComBridge
         {
             var clock = worker.Begin();
             int errors, code;
-            int hr = com.Method<Export>(24)(com.Value, id, path.Value, 0, out errors, out code);
+            int hr = com.Method<Export>("ExportProjectXml")(com.Value, id, path.Value, 0, out errors, out code);
             worker.Record("ExportProjectXml", clock, hr, code, new { path = xmlPath, errors });
             worker.RecordXml(xmlPath, hr, code);
         }
@@ -491,7 +535,7 @@ internal sealed unsafe class GxWorks3ComBridge
             var clock = worker.Begin();
             IntPtr text = IntPtr.Zero;
             int code;
-            int hr = com.Method<GetDeviceComment>(86)(com.Value, id, name.Value, owner.Value,
+            int hr = com.Method<GetDeviceComment>("GetLabelDeviceComment")(com.Value, id, name.Value, owner.Value,
                 programContext, commentProperties, ref text, out code);
             try
             {
@@ -516,7 +560,7 @@ internal sealed unsafe class GxWorks3ComBridge
         {
             var clock = worker.Begin();
             int errors, code;
-            int hr = com.Method<ImportXml>(26)(com.Value, id, path.Value, importFlags, importMode,
+            int hr = com.Method<ImportXml>("ImportProjectXml")(com.Value, id, path.Value, importFlags, importMode,
                 reserved.Value, out errors, out code);
             worker.Record("ImportProjectXml", clock, hr, code, new { errors, importMode, importFlags });
             Require(hr, code, "ImportProjectXml");
@@ -529,7 +573,7 @@ internal sealed unsafe class GxWorks3ComBridge
     {
         var clock = worker.Begin();
         int code;
-        int hr = com.Method<ProjectAction>(13)(com.Value, id, out code);
+        int hr = com.Method<ProjectAction>("SaveProject")(com.Value, id, out code);
         worker.Record("SaveProject", clock, hr, code, new { path = projectPath });
         Require(hr, code, "SaveProject");
     }
@@ -577,8 +621,9 @@ internal sealed unsafe class GxWorks3ComBridge
     private bool IsSimulation(ComPtr session, ProjectId* id)
     {
         var clock = worker.Begin();
-        int raw, code;
-        int hr = session.Method<GetFlag>(11)(session.Value, id, out raw, out code);
+        uint raw;
+        int code;
+        int hr = session.Method<GetSimulationFlag>("IsSimulation")(session.Value, id, out raw, out code);
         worker.Record("IsSimulation", clock, hr, code, new { active = Succeeded(hr, code) && raw != 0 });
         Require(hr, code, "IsSimulation");
         return raw != 0;
@@ -594,7 +639,7 @@ internal sealed unsafe class GxWorks3ComBridge
             bool ownsSimulator = false;
             try
             {
-                int hr = view.Method<ProjectOption>(29)(view.Value, id, 0, out code);
+                int hr = view.Method<ProjectOption>("StartSimulator")(view.Value, id, 0, out code);
                 worker.Record("StartSimulator", clock, hr, code, new { already_running = hr >= 0 && code == AlreadySimulating });
                 if (hr >= 0 && code == AlreadySimulating)
                     throw new GxWorks3Failure("simulator_already_running", "Simulator3 already has a session.");
@@ -617,7 +662,7 @@ internal sealed unsafe class GxWorks3ComBridge
                 if (ownsSimulator)
                 {
                     clock = Stopwatch.StartNew();
-                    int hr = view.Method<ProjectAction>(30)(view.Value, id, out code);
+                    int hr = view.Method<ProjectAction>("StopSimulator")(view.Value, id, out code);
                     worker.Record("StopSimulator", clock, hr, code, null);
                 }
             }
@@ -631,7 +676,7 @@ internal sealed unsafe class GxWorks3ComBridge
         var clock = worker.Begin();
         int online, simulation, code;
         IntPtr onlineCpu;
-        int hr = com.Method<OnlineState>(62)(com.Value, id, out online, out simulation, out onlineCpu, out code);
+        int hr = com.Method<OnlineState>("IsPlcOnline")(com.Value, id, out online, out simulation, out onlineCpu, out code);
         string target;
         try { target = Marshal.PtrToStringBSTR(onlineCpu); }
         finally { Marshal.FreeBSTR(onlineCpu); }
@@ -668,7 +713,7 @@ internal sealed unsafe class GxWorks3ComBridge
         RequireIsolatedSimulator(com, session, id, cpu, ownsSimulator);
         var clock = worker.Begin();
         int code;
-        int hr = com.Method<ProjectAction>(88)(com.Value, id, out code);
+        int hr = com.Method<ProjectAction>("DeviceWriteOpen")(com.Value, id, out code);
         worker.Record("DeviceWriteOpen", clock, hr, code, null);
         Require(hr, code, "DeviceWriteOpen");
         bool written = false;
@@ -677,7 +722,7 @@ internal sealed unsafe class GxWorks3ComBridge
             clock = worker.Begin();
             fixed (char* bitNames = bits, wordNames = words)
             fixed (ushort* bitData = bitArray, wordData = wordArray)
-                hr = com.Method<WriteRandom>(89)(com.Value, id, (uint)bitArray.Length, (uint)wordArray.Length, 0, 0,
+                hr = com.Method<WriteRandom>("DeviceWriteRun")(com.Value, id, (uint)bitArray.Length, (uint)wordArray.Length, 0, 0,
                     bitNames, wordNames, null, null, bitData, wordData, null, null, out code);
             worker.Record("DeviceWriteRun", clock, hr, code, new { bit_devices = bitDevices, word_devices = wordDevices });
             if (!Succeeded(hr, code))
@@ -688,7 +733,7 @@ internal sealed unsafe class GxWorks3ComBridge
         finally
         {
             clock = Stopwatch.StartNew();
-            hr = com.Method<ProjectAction>(90)(com.Value, id, out code);
+            hr = com.Method<ProjectAction>("DeviceWriteClose")(com.Value, id, out code);
             worker.Record("DeviceWriteClose", clock, hr, code, null);
             if (written) Require(hr, code, "DeviceWriteClose");
         }
@@ -754,7 +799,7 @@ internal sealed unsafe class GxWorks3ComBridge
                 var clock = worker.Begin();
                 int code, hr;
                 fixed (IntPtr* addresses = arguments)
-                    hr = com.Method<ReadRandom>(23)(com.Value, id, addresses, (uint)devices.Length, (ushort*)output.Value, out code);
+                    hr = com.Method<ReadRandom>("ReadDeviceRandom")(com.Value, id, addresses, (uint)devices.Length, (ushort*)output.Value, out code);
                 ushort[] values = null;
                 if (Succeeded(hr, code))
                 {

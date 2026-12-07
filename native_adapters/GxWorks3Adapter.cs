@@ -206,10 +206,11 @@ internal sealed class GxWorks3Adapter
 
         string installation = AbsolutePath(request.installation);
         string dll = Path.Combine(installation, "GXW3Call.dll");
-        if (!File.Exists(dll) || !File.Exists(Path.Combine(installation, "GXW3.exe")))
+        string gui = Path.Combine(installation, "GXW3.exe");
+        if (!File.Exists(dll) || !File.Exists(gui))
             throw new GxWorks3Failure("installation_unavailable", "GXW3.exe and GXW3Call.dll are required.");
-        if (request.operation == "simulate_scenario" &&
-            FileVersionInfo.GetVersionInfo(dll).FileVersion != "1.28.5.1")
+        string fileVersion = FileVersionInfo.GetVersionInfo(dll).FileVersion;
+        if (request.operation == "simulate_scenario" && fileVersion != "1.28.5.1")
             throw new GxWorks3Failure("unsupported_simulator_version", "Scenario writes require GXW3Call.dll 1.28.5.1.");
         ContainProcessTree();
         using (var mutex = new Mutex(false, @"Local\PlcAi.GxWorks3Adapter.Native"))
@@ -221,8 +222,14 @@ internal sealed class GxWorks3Adapter
                 throw new GxWorks3Failure("native_worker_busy", "Another GX Works3 adapter is still running.");
             try
             {
-                Begin();
-                var bridge = new GxWorks3ComBridge(this, dll);
+                var clock = Begin();
+                var guiSignature = WindowsNativeMetadata.VerifySignature(gui);
+                var callSignature = WindowsNativeMetadata.VerifySignature(dll);
+                Record("VendorAuthenticode", clock, 0, null, new { gxworks3 = guiSignature, gxw3call = callSignature });
+                if (Environment.GetEnvironmentVariable("GX_REQUIRE_VENDOR_SIGNATURE") == "1" &&
+                    (!guiSignature.valid || !callSignature.valid))
+                    throw new GxWorks3Failure("invalid_vendor_signature", "GXW3.exe and GXW3Call.dll must both pass Authenticode verification.");
+                var bridge = new GxWorks3ComBridge(this, dll, fileVersion);
                 if (request.operation == "catalog")
                     bridge.Catalog(request.include_cpus, request.language_cpus.Distinct().ToArray());
                 else

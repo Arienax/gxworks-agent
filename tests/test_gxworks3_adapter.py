@@ -209,6 +209,14 @@ def test_compile_checks_pou_download_files_before_publish(fake_adapter, tmp_path
     assert output.exists() == (not missing)
 
 
+def test_unconfirmed_download_layout_is_reported_without_download_evidence():
+    worker = adapter.WorkerReceipt("inspect_cold", None, 1, 0, "download_layout_unconfirmed", None)
+    receipt = adapter._pou_download_receipt(("FBFILE",), worker)
+    assert receipt.status == "failed"
+    assert receipt.code == "download_layout_unconfirmed"
+    assert receipt.required == ("FBFILE",) and receipt.call is None
+
+
 @pytest.mark.parametrize("cpu_variant", [0x01, 0x03, 0x05, 0x15])
 def test_cpu_parameter_pou_list_uses_record_type_not_cpu_variant(cpu_variant):
     from gx3.metadata import pou_parameter_entries, pou_parameter_files
