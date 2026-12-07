@@ -57,7 +57,8 @@ def audit(package, component):
             assert not {"research", "reports", "evidence", ".git"} & set(path.relative_to(package).parts), path
     for directory, name in (("hardware-reader", "PlcAi.HardwareReader.exe"),
                             ("simulator-gateway", "PlcAi.GxSimulator2Gateway.exe"),
-                            ("gxworks3-adapter", "PlcAi.GxWorks3Adapter.exe")):
+                            ("gxworks3-adapter", "PlcAi.GxWorks3Adapter.exe"),
+                            ("compatibility-inventory", "PlcAi.NativeCompatibility.exe")):
         assert (package / directory / name).is_file()
     from PyInstaller.archive.readers import CArchiveReader
     mcp_exe = package / "gxworks-agent-mcp.exe"

@@ -50,6 +50,7 @@ for directory, executable in (
     ('hardware-reader', 'PlcAi.HardwareReader.exe'),
     ('simulator-gateway', 'PlcAi.GxSimulator2Gateway.exe'),
     ('gxworks3-adapter', 'PlcAi.GxWorks3Adapter.exe'),
+    ('compatibility-inventory', 'PlcAi.NativeCompatibility.exe'),
 ):
     source = helpers / directory / executable
     if not source.is_file():

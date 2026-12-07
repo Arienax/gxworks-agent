@@ -53,7 +53,7 @@ class GXWorks2Finder:
         return None
 
     def inspect_native_environment(self, installation=None, *, executable=None, include_metadata=False):
-        """Return x86 module and activation evidence for the selected installation."""
+        """Return read-only installation and compatibility metadata."""
         from .native_environment import inspect_native_environment
 
         return inspect_native_environment(installation, executable=executable, include_metadata=include_metadata, finder=self)

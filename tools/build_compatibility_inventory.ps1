@@ -1,0 +1,38 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+param([string]$OutputDirectory = "")
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+$repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $env:LOCALAPPDATA "gxworks-agent\compatibility-inventory\v2"
+}
+$resolvedOutput = [IO.Path]::GetFullPath($OutputDirectory)
+$repositoryPrefix = $repositoryRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+if ($resolvedOutput.StartsWith($repositoryPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+    $resolvedOutput.Equals($repositoryRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The native compatibility inventory must be built outside the project directory."
+}
+# Reject redirected output directories so a junction cannot send the build into the repository.
+for ($folder = [IO.DirectoryInfo]::new($resolvedOutput); $null -ne $folder; $folder = $folder.Parent) {
+    if ($folder.Exists -and ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "The native compatibility inventory output directory must not use a reparse point."
+    }
+}
+$compiler = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe"
+if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw "A .NET Framework x86 C# compiler was not found." }
+New-Item -ItemType Directory -Path $resolvedOutput -Force | Out-Null
+$executable = Join-Path $resolvedOutput "PlcAi.NativeCompatibility.exe"
+$existing = Get-Item -LiteralPath $executable -ErrorAction SilentlyContinue
+if ($null -ne $existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "The native compatibility inventory output file must not use a reparse point."
+}
+& $compiler /nologo /target:exe /platform:x86 /optimize+ "/out:$executable" `
+    /reference:System.Web.Extensions.dll `
+    (Join-Path $repositoryRoot "native_adapters\NativeCompatibilityInventory.cs") `
+    (Join-Path $repositoryRoot "native_adapters\WindowsNativeMetadata.cs") `
+    (Join-Path $repositoryRoot "native_adapters\NativeModuleProfiles.cs")
+if ($LASTEXITCODE -ne 0) { throw "native compatibility inventory compilation failed with exit code $LASTEXITCODE." }
+Write-Output $executable

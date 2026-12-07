@@ -131,6 +131,7 @@ def _build(args, output, parser):
     for label, script, directory in (
         ('hardware-helper', 'build_hardware_reader.ps1', 'hardware-reader'),
         ('simulator-helper', 'build_simulator_gateway.ps1', 'simulator-gateway'),
+        ('compatibility-helper', 'build_compatibility_inventory.ps1', 'compatibility-inventory'),
         ('gxworks3-helper', 'build_gxworks3_adapter.ps1', 'gxworks3-adapter'),
     ):
         run(label, ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',

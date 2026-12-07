@@ -322,17 +322,17 @@ def generation_definitions(generation):
 
 def native_definitions(generation):
     install_path = {'type': 'string', 'minLength': 1, 'maxLength': 4096,
-                    'description': 'GX Works2 安装根目录或 GD2.exe 的绝对路径。省略时自动发现。'}
+                    'description': 'GX Works2/3 安装根目录或 GD2.exe/GXW3.exe 的绝对路径。省略时自动发现。'}
     yield ToolDefinition(
         'inspect_native_environment',
-        '读取本机 GX Works2 的安装、实际 COM 模块、绑定来源和原生能力。无需选择工程。',
+        '只读检查本机 GX Works2/3 安装、文件版本、签名、COM 注册和兼容能力。',
         _engineering_object({'installation': install_path}), _inspect_native_environment,
     )
     yield ToolDefinition(
         'configure_native_environment',
-        '检查本机 GX Works2 并保存当前用户的适配配置。可提供 GXW 路径，在隔离工作区验证编译、诊断报告和检查输入。',
+        '检查本机 GX Works 安装并保存当前用户的兼容性报告。',
         _engineering_object({'installation': install_path, 'verify_project': {
-            'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': '可选的本机 GXW 绝对路径。'}}),
+            'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': '兼容旧请求字段。公开版后台工程校验已停用。'}}),
         _configure_native_environment,
     )
     yield ToolDefinition(
