@@ -33,3 +33,12 @@ END_PROGRAM'''
     assert inspect_st_program('IF TRUE THEN D0:=1;', plc_model='FX3U')['syntax'] == 'failed'
     return dict(frontend=report['frontend'], syntax='passed', bounded_behavior='passed',
                 native_compile='unverified', private_materials_required=False)
+
+
+if __name__ == '__main__':
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+    print(json.dumps(check_st_runtime()))

@@ -154,7 +154,7 @@ def test_ld_constant_preserves_conflicting_text_and_numeric_fields():
     assert decoded['analysis_state'].status == 'partial' and verify_lddb_roundtrip(text, decoded, 'FX5U')
 
 
-def synthetic(tmp_path, *, unit="R04", unit_id=4097, partial=False, prm=False, duplicate=False):
+def synthetic(tmp_path, *, unit="R04", unit_id=4097, partial=False, prm=False, duplicate=False, unbound_inline=False):
     rung = ladder(["a", "X", "a", "D", "Dots", "c", "Y"], [
         (_CONTACT % dev(31 if unit == "R04" else 16), 0, 0),
         ("-", 1, 0), (_CONTACT % word_bit(0, 0), 2, 0), (_COIL % dev(3), 3, 0),
@@ -175,6 +175,7 @@ def synthetic(tmp_path, *, unit="R04", unit_id=4097, partial=False, prm=False, d
         *([("_guid/" + second, 2.5, 0, rung, 1, 1, 0)] if duplicate else []),
     ]), ("INSERT INTO IstBlocks VALUES (?, ?, ?)", [
         ("_guid/" + INLINE, 1, "IF M19 THEN\r\nD90 := D10 + 3;\r\nEND_IF;"),
+        *([("_guid/" + second, 2, "D90 := 1;")] if unbound_inline else []),
     ])])
     stdb = db(tmp_path, "st", """
         CREATE TABLE StBlocks (id TEXT PRIMARY KEY, pos REAL, data TEXT)
@@ -334,6 +335,16 @@ def test_labels_memory_analysis_and_partial(tmp_path):
     assert not any(row["code"] in {"not_read", "not_written"} for row in lint["findings"])
 
 
+def test_unbound_inline_st_is_readable_but_not_an_executing_writer(tmp_path):
+    project = read_gx3_project(synthetic(tmp_path, unbound_inline=True))
+    ld = next(pou for pou in project["sources"] if pou["language"] == "LD")
+    assert len(ld["inline_st"]) == 2
+    assert any(reason.startswith("Unbound inline ST") for reason in ld["analysis_state"].reasons)
+    assert trace_gx3_device(project, "D90")["writer_count"] == 1
+    assert not any(row["code"] == "multiple_writers" and row["device"] == "D90"
+                   for row in lint_gx3_project(project)["findings"])
+
+
 def test_writes_preserve_untargeted_members_and_diff(tmp_path):
     src = synthetic(tmp_path)
     original = src.read_bytes()
@@ -427,3 +438,68 @@ def test_lint_checked_duplicates_and_unreadable_section(tmp_path):
     assert damaged["analysis_state"].status == "partial"
     assert damaged["section_states"][ST_MEMBER].status == "unreadable"
     assert diff_gx3_projects(project, damaged)["sections"]["st"]["status"] == "unreadable"
+
+
+@pytest.mark.parametrize("clean", [False, True], ids=["findings", "guarded"])
+def test_ladder_safety_lint(tmp_path, clean):
+    from gx3.writer import write_ld_rungs
+    from tests.test_gx3_ld_builder import blank_ladder, contact, group, output, rung
+
+    def compare(device, op, value):
+        return dict(kind="compare", op=op, left=device, right=value)
+
+    raw = blank_ladder(tmp_path, cpu="R04CPU")
+    members = dict(read_container(raw).members)
+    members[COMMENT_MEMBER] = db(tmp_path, "safety-comments", COMMENT_SCHEMA, [
+        ("INSERT INTO DEVICE_DATA VALUES (?, 16, 0, 0, 0, 0, ?, 0)", [(1, 0), (2, 6), (3, 7)]),
+        ("INSERT INTO COMMENT_DATA VALUES (?, ?, 7, ?, NULL)", [
+            (1, 1, "自动模式旋钮"), (2, 2, "备用泵阀位"), (3, 3, "保留位"),
+        ]),
+    ])
+    mode = contact("X0")
+    select = contact("M0")
+    release = contact("X5", "rising")
+    state0, state1 = (compare("D10", "=", n) for n in range(2))
+    other_branch = group("series", contact("M0", "nc"), *([contact("X8")] if clean else []))
+    rungs = [
+        rung(group("series", contact("X2", "rising"), mode), output("SET", "M1")),
+        rung(group("series", contact("M1"), *([mode] if clean else [])), output("OUT", "M20")),
+        rung(group("parallel", group("series", select, contact("X8")), other_branch), output("OUT", "M30")),
+        rung(group("series", contact("M20"), contact("M30")), output("OUT", "Y0")),
+        rung(group("series", release, compare("D20", ">", 0), contact("X4")) if clean else release,
+             output("RST", "M1"), output("MOV", 0, "D10")),
+        rung(state1, output("OUT", "M50")),
+        rung(state0, output("MOV", 1, "D10")),
+        rung(contact("M50") if clean else state1, output("MOV", 2, "D10")),
+        rung([], output("DIV", "D0", 4, "D50")),
+        rung([], output("MOV", 7, "D52" if clean else "D51")),
+        rung(group("series", compare("D20", "=", 0), contact("M20")), output("OUT", "M21")),
+        rung(contact("M21"), output("OUT", "Y1")),
+        rung(contact("X4", "nc"), output("MOV", 1, "D20") if not clean else output("MOV", 1, "D30")),
+    ]
+    if clean:
+        rungs.append(rung(contact("X6"), output("OUT", "Y2")))
+    raw = write_ld_rungs(archive(members), rungs).raw
+    project = read_gx3_project(raw)
+    findings = lint_gx3_project(project)["findings"]
+    codes = {"asymmetric_interlock_branch", "mode_interlock_start_only", "unguarded_reset_clears_run_state",
+             "same_scan_step_cascade", "word_pair_overlap", "commented_io_unused"}
+    safety = {row["code"]: row for row in findings if row["code"] in codes}
+    if clean:
+        assert safety == {}
+        return
+    assert safety.keys() == codes
+    asymmetric = safety["asymmetric_interlock_branch"]
+    assert (asymmetric["device"], asymmetric["interlock"], asymmetric["unguarded_branches"]) == ("M30", "X8", [2])
+    assert safety["mode_interlock_start_only"]["downstream_outputs"] == ["Y0", "Y1"]
+    assert safety["unguarded_reset_clears_run_state"]["reset_latches"] == ["M1"]
+    assert safety["same_scan_step_cascade"]["states"] == [0, 1, 2]
+    assert safety["word_pair_overlap"]["device"] == "D51"
+    assert [row["device"] for row in findings if row["code"] == "commented_io_unused"] == ["X6"]
+    delayed = next(row for row in findings if row["code"] == "read_before_write_scan_delay" and row["device"] == "D20")
+    assert delayed["downstream_outputs"] == ["Y1"]
+
+    members = dict(project["container"].members)
+    members["other_STDB.db"] = b"unreadable source"
+    partial = lint_gx3_project(read_gx3_project(archive(members)))["findings"]
+    assert not any(row["code"] == "commented_io_unused" for row in partial)

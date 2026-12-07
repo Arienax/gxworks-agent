@@ -92,13 +92,10 @@ try {
             $env:PYTHONPATH = Join-Path $root "src"
             & $venvPython -m plc.instruction_catalog_store (Join-Path $root "resources\instructions\mitsubishi")
             if ($LASTEXITCODE -ne 0) { throw "Instruction catalogue compilation failed." }
-            $knowledgeIndex = Join-Path $root "resources\knowledge\runtime\plc_facts.sqlite"
-            if (Test-Path -LiteralPath $knowledgeIndex -PathType Leaf) {
-                & $venvPython (Join-Path $root "scripts\web_entry.py") --self-test-knowledge
-                if ($LASTEXITCODE -ne 0) { throw "Knowledge runtime verification failed in .venv. Check the local knowledge index." }
-            } else {
-                Write-Host "[INFO] No local manual-backed knowledge index; RAG manual lookup is unavailable until one is provided." -ForegroundColor Yellow
-            }
+            $manualCatalog = Join-Path $root "resources\manuals\catalog.json.gz"
+            if (-not (Test-Path -LiteralPath $manualCatalog -PathType Leaf)) { throw "Official manual catalog is missing." }
+            & $venvPython (Join-Path $root "scripts\web_entry.py") --self-test-knowledge
+            if ($LASTEXITCODE -ne 0) { throw "Knowledge runtime verification failed in .venv." }
         } finally { $env:PYTHONPATH = $previousPythonPath }
     } else {
         Write-Step "[1/4] Skipping Python setup (--frontend-only)."

@@ -100,6 +100,14 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
                                  confirmed_spec=None, catalog=(), token_budget=None, repair_scope=None,
                                  selected_plan_query=None, for_analysis=False, check_cpu_version=None):
     """Deliver relevant complete discovery units; legacy token_budget is ignored."""
+    from knowledge.mode import is_references_only
+    if is_references_only():
+        if "manual_references" in getattr(knowledge, "manifest", {}) or repair_scope is not None:
+            return knowledge
+        from knowledge.manual_locator import manual_reference_context
+        from application.generation_support import _build_knowledge_query
+        query = _build_knowledge_query(requirement, selected_plan_query, confirmed_spec)
+        return manual_reference_context(query, plc_model=plc_model, language=target_mode)
     from knowledge.structured_facts import structured_fact_targets
     from knowledge.instruction_facts import retrieve_instruction_facts
     from shared.cpu_version_projection import cpu_version_requested, project_cpu_version_text

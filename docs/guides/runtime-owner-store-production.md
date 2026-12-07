@@ -35,19 +35,37 @@ synonyms and resource concepts, not CPU support or mandatory instruction choices
 
 ## Packaging boundary
 
-`build_release.py --resource-root` stages the resource graph selected by the same
+`build_release.py` defaults to `--knowledge-profile references_only`. Its inputs
+are the public source checkout, the official manual catalog, and the existing
+build dependencies. The compiled instruction catalog contains the `base`,
+`source`, and `cpu` sections. `search_plc_manual` returns official manual
+locations for the host to verify.
+
+For a local research run, configure the external directory and the Owner Store
+manifest before starting MCP or Web:
+
+```powershell
+$env:GXW2_KNOWLEDGE_MODE = 'full_facts'
+$env:GXW2_KNOWLEDGE_RUNTIME_DIR = 'D:\gxworks-knowledge'
+$env:GXW2_INSTRUCTION_OWNER_MANIFEST = 'D:\gxworks-knowledge\instruction_definitions.manifest.json'
+```
+
+The directory accepts both a `resources/` tree and flat runtime files. Use
+`GXW2_KNOWLEDGE_MODE=references_only` to force isolation for an A/B run. The
+default `auto` selects `full_facts` when a mount or a valid fact database is
+present and `references_only` otherwise.
+
+`build_release.py --knowledge-profile full_facts --resource-root <directory>` stages the resource graph selected by the same
 validated collector used by the release specification. A supported manifest and
 its sibling database can replace the definition gzip; the normal catalog seed
 and the other required mixed-corpus resources remain required. Legacy resource
 roots without a manifest retain their existing gzip path. Missing, altered or
 inconsistent selected resources fail rather than silently falling back.
 
-The manifest must be in a collector-supported location inside the explicitly
-chosen resource root, such as `resources/instructions/mitsubishi` or
-`resources/knowledge/runtime`, with its authenticated sibling database. Merely
-setting an environment variable to an arbitrary external temporary candidate
-DOES NOT include that candidate in a release package. Resource selection and
-release staging are explicit, separate from temporary runtime comparison.
+Place the manifest and its authenticated sibling database in the selected
+resource root, in `resources/instructions/mitsubishi`, or in
+`resources/knowledge/runtime`. Runtime environment variables apply to the
+running application. The release builder selects private files via `--resource-root`.
 
 The staging entry point refuses a reused nonempty runtime-input staging area.
 Tests exercise the actual `build_release.main()` selection/copy path while

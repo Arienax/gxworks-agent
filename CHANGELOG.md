@@ -1,6 +1,15 @@
 # Release changes
 
-## [Unreleased]
+## 0.5.0 — 2026-12-07
+
+Changes since `v0.4.4-20261129` through runtime source `2fdf92b`.
+
+- GX Works3 adds 11 dedicated MCP tools, bringing the local MCP catalog to 68. Author and compile projects for 21 programmable non-safety CPU targets (4 iQ-F and 17 iQ-R). Ladder uses offline synthesis for basic rungs and native PLCopen XML `bodyMLD` for extended instructions, including floating-point and string comparisons, interrupt pointers, per-branch conditions, Inline ST, and calls to custom FBs and functions. Edit ST, structures, labels, and ST POUs, and retain both LD row statements and device comments. Six industrial-control lint rules cover asymmetric interlocks, start-only mode interlocks, unguarded resets, same-scan state cascades, word-pair overlap, and unused I/O.
+- All 21 targets support read-only power-on sampling and isolated multi-step stimuli in local Simulator3. Scenario receipts report X-input stimulus and Y-output observation coverage. Before any write, the worker checks that it owns the session, that GX Works3 reports simulation active, and that the communication endpoint confirms an online simulator with the expected CPU.
+- The bundled catalog has metadata for 89 Mitsubishi official manuals with direct PDF links on `dl.mitsubishielectric.com`. `search_plc_manual` ranks catalog metadata with BM25, Chinese and English terms, and cross-generation bridges. The distribution excludes vendor PDFs and offline full-text indexes. `read_official_manual_pages` uses bundled `pypdfium2` to cache official PDFs locally on demand and extract text or render PNGs for selected pages.
+- GX Works2 adds three-layer local ABI adaptation across workspace COM contracts, compiler and diagnostic interfaces, and live editor bindings. The Web workbench unifies GXW import, mixed-language POU switching, and cross-language diffs.
+- `dsh-gxworks@0.5.0` is a single self-contained npm package of about 43 MB. First extraction automatically attempts to remove older local runtime directories. In-use directories can remain.
+- Headless GX3 synthesis does not cover SFC or general FBD graphs. CPU and module parameter access is read-only. The eight safety CPUs require the GX Works3 GUI beyond protected blank project creation. The three remote heads are parameter-only. Native compilation and Simulator3 results verify software behavior within their reported scope. Physical I/O, hardware timing, and pulse waveforms require separate validation.
 
 ## 0.4.2 — 2026-11-17
 

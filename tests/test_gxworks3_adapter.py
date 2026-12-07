@@ -34,7 +34,7 @@ def fake_adapter(tmp_path, monkeypatch):
         tmp_path / "GPPW3" / "GXW3.exe", tmp_path / "GPPW3" / "GXW3Call.dll", "1.128.0.1", "1.28.5.1",
     )
     controller = adapter.GxWorks3Adapter(
-        executable=sys.executable, installation=installation, cache_directory=tmp_path / "cache",
+        executable=sys._base_executable, installation=installation, cache_directory=tmp_path / "cache",
     )
 
     def requests():
@@ -159,6 +159,80 @@ def test_compile_save_cold_reopen_and_xml_have_independent_receipts(fake_adapter
     assert result.status == ("failed" if mode else "passed")
 
 
+@pytest.mark.parametrize("missing", [None, "FBFILE", "FUNFILE"])
+def test_compile_checks_pou_download_files_before_publish(fake_adapter, tmp_path, monkeypatch, missing):
+    controller, requests = fake_adapter
+    source = tmp_path / "original.gx3"
+    source.write_bytes(b"uncompiled")
+    output = tmp_path / "published.gx3"
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((0x09, "FBFILE"), (0x0A, "FUNFILE")))
+    if missing:
+        monkeypatch.setenv("GX3_FAKE_MODE", "missing_fb_download" if missing == "FBFILE" else "missing_pou_download")
+    result = controller.compile_and_reopen_gx3(source, save_output_path=output)
+    assert result.compile.status == result.cold_reopen.status == "passed"
+    assert requests()[-1]["include_download_files"] is True
+    assert result.pou_download.call.succeeded()
+    assert result.pou_download.missing == ((missing,) if missing else ())
+    assert result.code == ("incomplete_pou_download" if missing else None)
+    assert result.status == ("failed" if missing else "passed")
+    assert output.exists() == (not missing)
+
+
+@pytest.mark.parametrize("cpu_variant", [0x01, 0x03, 0x05, 0x15])
+def test_cpu_parameter_pou_list_uses_record_type_not_cpu_variant(cpu_variant):
+    from gx3.metadata import pou_parameter_entries, pou_parameter_files
+
+    record = b"\xff\xff\x18\0\0\0\x02\x37\0" + bytes((cpu_variant,))
+    record += b"\x02\0\x09\0\x07\0" + "FBFILE\0".encode("utf-16-le")
+    record += b"\x0a\0\x08\0" + "FUNFILE\0".encode("utf-16-le")
+    assert pou_parameter_entries(record) == ((0x09, "FBFILE"), (0x0A, "FUNFILE"))
+    assert pou_parameter_files(record) == ("FBFILE", "FUNFILE")
+
+
+def test_compile_reimports_function_in_the_rebuild_session(fake_adapter, tmp_path, monkeypatch):
+    controller, requests = fake_adapter
+    source = tmp_path / "original.gx3"
+    source.write_bytes(b"uncompiled")
+    output = tmp_path / "published.gx3"
+    monkeypatch.setenv("GX3_FAKE_MODE", "refresh_pou_download")
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((0x0A, "FUNFILE"),))
+    result = controller.compile_and_reopen_gx3(source, save_output_path=output)
+    assert result.status == result.pou_download.status == "passed"
+    assert result.pou_download.missing == ()
+    assert [request["operation"] for request in requests()] == [
+        "inspect_cold", "compile_and_verify", "inspect_cold",
+    ]
+    calls = [call.method for call in result.worker.calls]
+    assert calls.index("ImportProjectXml") < calls.index("RebuildProject")
+    assert output.read_bytes() == b"compiled" and source.read_bytes() == b"uncompiled"
+
+
+def test_compile_verifies_fb_download_without_exporting_functions(fake_adapter, tmp_path, monkeypatch):
+    controller, requests = fake_adapter
+    source = tmp_path / "original.gx3"
+    source.write_bytes(b"uncompiled")
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((0x09, "FBFILE"),))
+    result = controller.compile_and_reopen_gx3(source)
+    assert result.status == result.pou_download.status == "passed"
+    assert [request["operation"] for request in requests()] == ["compile_and_verify", "inspect_cold"]
+    assert requests()[-1]["include_download_files"] is True
+
+
+@pytest.mark.parametrize("pou_type", ["function", "function_block"])
+def test_add_pou_can_save_uncalled_definition(fake_adapter, tmp_path, monkeypatch, pou_type):
+    controller, requests = fake_adapter
+    source = tmp_path / "original.gx3"
+    source.write_bytes(b"uncompiled")
+    output = tmp_path / "edited.gx3"
+    monkeypatch.setattr("gxworks3.project_xml.declaration_import_xml", lambda *a, **kw: b"<project/>")
+    save = controller.add_pou(source, output, plc_model="FX5U", name="MyPou", pou_type=pou_type,
+                              st_text="D0 := 42;", return_type="INT" if pou_type == "function" else None)
+    assert save.status == "passed" and save.artifact.path == output
+    assert [request["operation"] for request in requests()] == ["inspect_cold", "import_project_declarations"]
+    assert source.read_bytes() == b"uncompiled"
+    assert output.read_bytes() == b"uncompiled"
+
+
 @pytest.mark.parametrize(("mode", "enabled"), [("", False), ("legacy_check_receipt", None)])
 def test_compile_disabled_check_and_cold_comment_receipt(fake_adapter, tmp_path, monkeypatch, mode, enabled):
     controller, requests = fake_adapter
@@ -222,13 +296,127 @@ def test_simulator_samples_only_valid_local_devices(fake_adapter, tmp_path):
     assert result.simulation.active and not result.simulation.already_running and result.simulation.stopped
     assert [receipt.method for receipt in result.worker.calls] == [
         "OpenProject", "IsProjectCompiled", "StartSimulator", "IsSimulation",
-        "ReadDeviceRandom", "StopSimulator", "CloseProject",
+        "ReadDeviceRandom", "ReadDeviceRandom", "StopSimulator", "CloseProject",
     ]
     assert source.read_bytes() == b"compiled"
     source.write_bytes(b"uncompiled")
     rejected = controller.read_simulator3_devices(source, ["D0"])
     assert rejected.code == "uncompiled_project"
     assert rejected.worker.call("StartSimulator") is None
+
+
+@pytest.mark.parametrize("mode, code, run_status, error_code", [
+    ("cpu_error", "simulator_cpu_error", "STOP", "0x21A0"),
+    ("stopped", "simulator_plc_stopped", "STOP", "0x0000"),
+    ("paused", "simulator_plc_stopped", "PAUSE", "0x0000"),
+    ("sm0_error", "simulator_cpu_error", "RUN", "0x0000"),
+    ("still_starting", "simulator_plc_stopped", "UNKNOWN", "0x0000"),
+    ("missing_diagnostics", "simulator_diagnostics_unavailable", None, None),
+])
+def test_simulator_rejects_unhealthy_or_unverified_cpu(fake_adapter, monkeypatch, mode, code, run_status, error_code):
+    controller, _ = fake_adapter
+    monkeypatch.setenv("GX3_FAKE_MODE", mode)
+    result = controller.read_simulator3_devices(b"compiled", ["D20"], plc_model="FX5U")
+    assert (result.status, result.code) == ("failed", code)
+    assert result.simulation.values == () and result.simulation.stopped
+    diagnostics = result.simulation.diagnostics
+    if run_status is None:
+        assert diagnostics is None
+    else:
+        assert (diagnostics.run_status, diagnostics.error_code) == (run_status, error_code)
+        assert result.worker.call("ReadDeviceRandom", phase="sample") is None
+
+
+def test_simulator_uses_diagnostics_after_first_scan(fake_adapter, monkeypatch):
+    controller, _ = fake_adapter
+    monkeypatch.setenv("GX3_FAKE_MODE", "first_scan")
+    result = controller.read_simulator3_devices(b"compiled", ["D20"], plc_model="FX5U")
+    assert result.status == "passed" and result.simulation.values == (100,)
+    assert result.simulation.diagnostics.run_status == "RUN"
+
+
+@pytest.mark.parametrize(("cpu", "steps", "code"), [
+    ("FX5U", [], "invalid_scenario"),
+    ("FX5U", [{}] * 33, "invalid_scenario"),
+    ("FX5U", [{"wait_ms": 15001}], "invalid_scenario"),
+    ("FX5U", [{"wait_ms": 15000}] * 4, "invalid_scenario"),
+    ("FX5U", [{"wait_ms": True}], "invalid_scenario"),
+    ("FX5U", [{"writes": {"X8": 1}}], "invalid_devices"),
+    ("R04CPU", [{"writes": {"XG": 1}}], "invalid_devices"),
+    ("FX5U", [{"writes": {"SM400": 1}}], "invalid_devices"),
+    ("R04CPU", [{"writes": {"SD0": 0}}], "invalid_devices"),
+    ("FX5U", [{"writes": {"D0": -32769}}], "invalid_device_value"),
+    ("FX5U", [{"writes": {"D0": 65536}}], "invalid_device_value"),
+    ("FX5U", [{"writes": {"D0": True}}], "invalid_device_value"),
+    ("FX5U", [{"writes": {"X0": 2}}], "invalid_device_value"),
+    ("R04CPU", [{"writes": {"x0b": 1, "XB": 0}}], "invalid_devices"),
+    ("R04CPU", [{"reads": ["D0"], "expect": {"M0": 0}}], "invalid_scenario"),
+    ("RJ72GF15-T2", [{}], "unsupported_simulator_cpu"),
+])
+def test_scenario_validation_precedes_worker(fake_adapter, cpu, steps, code):
+    controller, requests = fake_adapter
+    with pytest.raises(adapter.GxWorks3Error) as error:
+        controller.simulate_scenario(b"compiled", steps, plc_model=cpu)
+    assert error.value.code == code
+    assert requests() == []
+
+
+def test_scenario_normalizes_values_and_keeps_mismatches(fake_adapter):
+    controller, requests = fake_adapter
+    result = controller.simulate_scenario(b"compiled", [
+        {"label": "on", "writes": {"xb": True, "D0": -7}, "reads": ["xb", "D0"], "expect": {"XB": 0, "d0": -7}},
+        {"wait_ms": 0},
+    ], plc_model="R04CPU")
+    assert result.code == "assertion_mismatch" and result.failed_step is None and result.simulation.stopped
+    first, second = result.steps
+    assert first.values == {"XB": 1, "D0": 65529}
+    assert first.label == "on" and not first.passed and second.passed
+    assert first.mismatches == {"XB": {"expected": 0, "actual": 1}}
+    assert result.completed_writes == ({"XB": 1, "D0": 65529}, {})
+    request, = requests()
+    assert request["operation"] == "simulate_scenario" and request["expected_cpu"] == "R04"
+    assert request["steps"][0] == dict(writes={"XB": 1, "D0": 65529}, reads=["K4X0", "D0"], wait_ms=150)
+
+
+@pytest.mark.parametrize(("cpu", "expected_cpu"), [
+    ("FX5UC", "FX5U"), ("FX5S", "FX5S"), ("FX5UJ", "FX5UJ"), ("R04ENCPU", "R04EN"), ("R08PCPU", "R08P"),
+])
+def test_scenario_uses_exact_native_cpu_and_readonly_diagnostic_addresses(fake_adapter, cpu, expected_cpu):
+    controller, requests = fake_adapter
+    controller.simulate_scenario(b"compiled", [{
+        "writes": {"X0": 1, "D0": 2}, "reads": ["SD0", "SD203", "SM403"],
+        "expect": {"SD0": 0, "SD203": 0, "SM403": 1},
+    }], plc_model=cpu)
+    request, = requests()
+    assert request["expected_cpu"] == expected_cpu
+    assert request["steps"][0]["reads"] == ["SD0", "SD203", "K4SM400"]
+
+
+def test_scenario_inventory_preserves_protected_and_parameter_only_targets():
+    from gx3.native_support import PROTECTED_DEFAULT_CPUS, SIMULATOR_CPUS
+
+    assert adapter._SCENARIO_CPUS == SIMULATOR_CPUS and len(SIMULATOR_CPUS) == 21
+    for cpu in PROTECTED_DEFAULT_CPUS.union(GX3_PARAMETER_ONLY):
+        with pytest.raises(adapter.GxWorks3Error) as error:
+            adapter._simulator_cpu(cpu, scenario=True)
+        assert error.value.code == ("GX3_PROTECTED" if cpu in PROTECTED_DEFAULT_CPUS else "unsupported_simulator_cpu")
+
+
+@pytest.mark.parametrize("mode", ["scenario_inactive", "scenario_external", "scenario_cpu_error"])
+def test_scenario_preserves_gate_and_runtime_failures(fake_adapter, monkeypatch, mode):
+    monkeypatch.setenv("GX3_FAKE_MODE", mode)
+    controller, _ = fake_adapter
+    result = controller.simulate_scenario(b"compiled", [{}, {"writes": {"D0": 1}}, {}], plc_model="FX5U")
+    assert result.status == "failed" and result.simulation.stopped
+    if mode == "scenario_cpu_error":
+        assert result.code == "simulator_cpu_error" and result.failed_step == 1
+        assert len(result.steps) == 2 and not result.steps[1].passed
+        assert (result.steps[1].diagnostics.sd0, result.steps[1].diagnostics.sd203) == (0x3400, 2)
+        assert result.completed_writes == ({},)
+    else:
+        assert result.code == "simulation_inactive" and result.worker.call("DeviceWriteOpen") is None
+        assert result.failed_step == (1 if mode == "scenario_external" else None)
+        assert result.completed_writes == (({},) if mode == "scenario_external" else ())
 
 
 @pytest.mark.parametrize("cpu, native_cpu", [("FX5U", "FX5U"), ("R04CPU", "R04")])
@@ -279,11 +467,12 @@ def test_evidence_does_not_cross_cpu_version_or_operation():
         return DEFAULT_TARGET_SUPPORT.target(cpu, software_version=version, **kwargs)["operations"]
 
     assert {op for op, data in operations("FX5U").items() if data["status"] == "verified"} == {
-        "create_ladder", "create_st", "create_fbd", "compile", "save", "cold_reopen", "xml_export", "simulation",
+        "create_ladder", "create_st", "create_fbd", "compile", "save", "cold_reopen", "xml_export",
+        "import_declarations", "simulation",
     }
     assert operations("R04")["cold_reopen"]["status"] == "verified"
-    assert operations("R08CPU")["cold_reopen"]["status"] == "unverified"
-    assert operations("FX5UC")["compile"]["status"] == "unverified"
+    assert operations("R08CPU")["cold_reopen"]["status"] == "verified"
+    assert operations("FX5UC")["compile"]["status"] == "verified"
     assert operations("FX5U", "1.129.0.1")["compile"]["status"] == "unverified"
     assert operations("FX5U", scope="other")["compile"]["status"] == "unverified"
     assert operations("FX5U")["create_unspecified"]["status"] == "unverified"
@@ -295,3 +484,29 @@ def test_evidence_does_not_cross_cpu_version_or_operation():
         assert {data["reason"] for data in operations(cpu).values()} == {"parameter_only_target"}
         with pytest.raises(ValueError, match="parameter-only"):
             TargetSupportRegistry([TargetEvidence(cpu, "compile", "verified", "test", GXWORKS3_NATIVE_VERSION, "test")])
+
+
+@pytest.mark.parametrize("cpu", GX3_PARAMETER_ONLY)
+def test_parameter_only_remote_head_rejected_by_public_authoring_and_simulator(tmp_path, cpu):
+    from application.gx3_authoring import GX3Authoring
+
+    output = tmp_path / "head.gx3"
+    creation = GX3Authoring(None).create_gx3_project(plc_model=cpu, language="ladder", output_path=str(output),
+                                                    initial_rungs=[])
+    assert creation["status"] == "failed" and creation["code"] == "parameter_only_target"
+    assert not output.exists()
+    with pytest.raises(adapter.GxWorks3Error) as failure:
+        adapter.simulator_device_plan(cpu, ["D0"])
+    assert failure.value.code == "parameter_only_target"
+
+
+@pytest.mark.parametrize("cpu", sorted(adapter.PROTECTED_DEFAULT_CPUS))
+def test_native_support_reports_protected_cpu_creation_and_program_boundary(cpu):
+    operations = DEFAULT_TARGET_SUPPORT.target(cpu, software_version=GXWORKS3_NATIVE_VERSION)["operations"]
+    assert all(operations[f"create_{language}"]["status"] == "verified" for language in ("ladder", "st", "fbd"))
+    for operation in ("compile", "cold_reopen", "import_declarations", "simulation"):
+        assert operations[operation]["status"] == "unsupported"
+        assert operations[operation]["reason"] == "GX3_PROTECTED"
+    with pytest.raises(adapter.GxWorks3Error) as failure:
+        adapter.simulator_device_plan(cpu, ["D0"])
+    assert failure.value.code == "GX3_PROTECTED"

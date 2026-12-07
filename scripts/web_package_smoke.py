@@ -3,32 +3,33 @@
 
 """Check a built Web package without creating a project or invoking GX/MX.
 
-This launches only the Web executable, in read-only mode against a temporary
-absent workspace. The bundled Simulator2 gateway is checked as a file only and
-the MCP product executable is invoked only with --help.
+Web starts read-only against an absent workspace. MCP runs separately against
+disposable project state. The Simulator2 gateway is checked as a file.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import secrets
 import socket
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
+from release_smoke import environment, package_profile, smoke_mcp
+from runtime_knowledge_resources import audit_packaged_knowledge
 
 
 def check_package(package, archive_path=None):
+    audit_packaged_knowledge(package, profile=package_profile(package))
     required = (
         "GXWorks-Agent-Web.exe", "GXWorks-Agent-Launcher.exe", "gxworks-agent-mcp.exe",
         "web/dist/index.html", "config.default.json",
-        "pattern_library.json", "plc_models.json", "resources/instructions/control_runtime.json", "knowledge/runtime/plc_facts.sqlite",
-        "knowledge/runtime/plc_facts_lsa.npz", "knowledge/runtime/manifest.json",
+        "pattern_library.json", "plc_models.json", "resources/instructions/control_runtime.json",
         "knowledge/THIRD_PARTY_NOTICES.md", "resources/locales/en.json",
         "resources/locales/ja.json", "simulator-gateway/PlcAi.GxSimulator2Gateway.exe",
         "README.md", "README.zh-CN.md", "LICENSE", "LICENSE-SCOPE.md", "THIRD_PARTY_NOTICES.md",
@@ -67,11 +68,21 @@ def smoke(package, archive_path=None):
     agent_token = secrets.token_urlsafe(32)
     with tempfile.TemporaryDirectory(prefix="gx-web-package-smoke-") as scratch:
         scratch = Path(scratch)
+        profile = package_profile(package)
+        mcp_state = scratch / 'mcp'
+        mcp_state.mkdir()
+        mcp = smoke_mcp(package / 'gxworks-agent-mcp.exe', mcp_state, profile=profile)
+        env = environment(scratch)
+        for flag in ('--self-test-st', '--self-test-knowledge'):
+            result = subprocess.run([str(package / "GXWorks-Agent-Web.exe"), flag], cwd=scratch,
+                                    env=env, capture_output=True, timeout=90, check=True)
+            if flag == '--self-test-knowledge' and json.loads(result.stdout)['mode'] != profile:
+                raise RuntimeError('Web knowledge profile differs from release.json')
         workspace = scratch / "absent-workspace"
         with (scratch / "server.log").open("w+", encoding="utf-8") as errors:
             process = subprocess.Popen(
                 [str(package / "GXWorks-Agent-Web.exe"), "--workspace", str(workspace), "--read-only", "--port", str(port)],
-                env={**os.environ, "PLC_WEB_AGENT_TOKEN": agent_token},
+                env={**env, "PLC_WEB_AGENT_TOKEN": agent_token},
                 stdout=subprocess.DEVNULL, stderr=errors,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
@@ -93,8 +104,9 @@ def smoke(package, archive_path=None):
                     errors.seek(0)
                     raise RuntimeError(errors.read().replace(agent_token, "[redacted]"))
                 html = opener.open(origin + "/", timeout=3).read().decode("utf-8")
-                assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
-                if not assets or not all(opener.open(origin + asset, timeout=3).status == 200 for asset in assets):
+                assets = re.findall(r'(?:src|href)="((?:[.]/|/)?assets/[^"]+)"', html)
+                if not assets or not all(opener.open(urllib.parse.urljoin(origin + "/", asset), timeout=3).status == 200
+                                         for asset in assets):
                     raise RuntimeError("Packaged static assets are missing.")
                 if not json.load(opener.open(origin + "/api/workspace", timeout=3))["read_only"]:
                     raise RuntimeError("Packaged workbench did not report read-only mode.")
@@ -108,6 +120,7 @@ def smoke(package, archive_path=None):
                     "workspace_ready": True, "read_only_workspace_unchanged": True,
                     "qt_modules_excluded": qt_excluded, "gateway_binary_bundled_not_started": True,
                     "mcp_launcher_bundled": True, "native_gx_not_tested": True,
+                    "mcp": mcp, "knowledge_profile": profile,
                 }
             finally:
                 process.terminate()

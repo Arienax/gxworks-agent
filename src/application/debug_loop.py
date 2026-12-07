@@ -394,17 +394,18 @@ def build_failure_evidence(
         )
     knowledge_query = "\n".join(item for item in query_parts if item)[:24_000]
     lookup = retriever or retrieve_fact_aware_knowledge
+    from knowledge.mode import is_references_only
+    manual_references = None
     try:
-        knowledge = list(
-            lookup(
-                knowledge_query,
-                plc_model=str(program.get("plc", {}).get("cpu") or "FX3U"),
-                task_type="debug",
-                top_k=top_k,
-                char_budget=8_000,
+        model = str(program.get("plc", {}).get("cpu") or "FX3U")
+        if retriever is None and is_references_only():
+            from knowledge.manual_locator import locate_manuals
+            knowledge = []
+            manual_references = locate_manuals(knowledge_query, plc_model=model, top_k=top_k)['references']
+        else:
+            knowledge = list(
+                lookup(knowledge_query, plc_model=model, task_type="debug", top_k=top_k, char_budget=8_000) or []
             )
-            or []
-        )
     except Exception:
         knowledge = []
     allowed_refs = [item["ref"] for item in failures]
@@ -454,6 +455,7 @@ def build_failure_evidence(
             )
         ],
         "knowledge": knowledge,
+        **({"manual_references": manual_references} if manual_references is not None else {}),
         "allowed_evidence_refs": list(dict.fromkeys(allowed_refs)),
     }
 

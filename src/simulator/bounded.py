@@ -85,6 +85,53 @@ def _leaf(value, memory, bits=16, signed=True, plc_model='FX3U'):
     return value
 
 
+_CORE_FORMS = frozenset({
+    'LD', 'LDI', 'AND', 'ANI', 'OR', 'ORI', 'ORB', 'ANB', 'MPS', 'MRD', 'MPP', 'END', 'NOP',
+    'OUT', 'SET', 'RST', 'PLS', 'PLF',
+})
+_CONTACT_FORM = re.compile(r'(LD|AND|OR)(I|P|F|=|==|<>|>=|<=|>|<)?')
+
+
+class LocalSimulatorInstructionNotBundled(UnknownInstructionSemantics):
+    code = 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED'
+
+    def __init__(self, opcode, plc_model, language):
+        super().__init__(self.code + ':' + opcode)
+        self.details = {
+            'code': self.code, 'opcode': opcode, 'plc_model': plc_model, 'language': language,
+            'message': 'This instruction has no executable behavior in the local simulator for the selected CPU.',
+            'next_actions': [
+                {'kind': 'native_simulation', 'options': [
+                    {'simulator': 'GX Simulator2', 'tools': ['connect_simulator', 'read_simulator_devices']},
+                    {'simulator': 'GX Simulator3', 'tools': ['compile_gx3_project', 'read_gx3_simulator_devices']},
+                ]},
+                {'kind': 'official_manual_lookup', 'tool': 'search_plc_manual',
+                 'arguments': {'query': opcode, 'plc_model': plc_model, 'language': language}},
+            ],
+        }
+
+
+def _local_reason(reason):
+    replacements = {
+        'cpu_control_form_unverified': 'cpu_control_form_not_bundled',
+        'repeated_timer_execution_unverified': 'multiple_timer_drives_in_one_scan',
+        'source_edge_history_unverified': 'previous_contact_state_required',
+        'counter_edge_history_unverified': 'previous_counter_enable_required',
+        'pulse_history_unverified': 'previous_pulse_enable_required',
+        'reset_range_unverified': 'reset_address_range_cannot_be_resolved',
+        'event_reference_unverified': 'event_history_missing',
+        'transition_effect_check_unverified': 'transition_effect_observation_missing',
+        'first_scan_condition_unverified': 'first_scan_conditions_missing',
+        'constraint_unverified': 'required_instruction_constraint_could_not_be_evaluated',
+    }
+    code, separator, detail = reason.partition(':')
+    if code in replacements:
+        return replacements[code] + separator + detail
+    if code.endswith('_unverified'):
+        return code.removesuffix('_unverified') + '_outside_local_execution_scope' + separator + detail
+    return reason
+
+
 class ScanMachine:
     """An explicit state for one finite trace; no default-zero memory."""
     def __init__(self, ladder, *, plc_model, initial, execution_context, previous_inputs=None,
@@ -96,6 +143,7 @@ class ScanMachine:
         self.previous = {canonical_reference_device(k): v for k, v in (previous_inputs or {}).items()}
         self.previous_enables = copy.deepcopy(previous_enables or {})
         self.facts = control_runtime_facts(plc_model)
+        self.has_owner_store = DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store
         self.first = first_scan_fact(plc_model, execution_context)
         self.gaps, self.writes = [], []
         self.constraint_violations = []
@@ -155,8 +203,11 @@ class ScanMachine:
             self.writes.append({'scan': self.scan_index, 'location': location, 'device': target,
                                 'before': prior, 'after': new})
 
-    def gap(self, reason, location):
-        row = {'scan': self.scan_index, 'reason': reason, 'location': location}
+    def gap(self, reason, location, *, error=None):
+        row = {'scan': self.scan_index, 'reason': reason if self.has_owner_store else _local_reason(reason),
+               'location': location}
+        if isinstance(error, LocalSimulatorInstructionNotBundled):
+            row.update(error.details)
         if row not in self.gaps:
             self.gaps.append(row)
 
@@ -168,8 +219,27 @@ class ScanMachine:
             self._forms[op] = form, types
         return self._forms[op]
 
+    def _transfer_bits(self, op):
+        return (self.facts.get('transfers', {}).get(op)
+                or (16 if op == 'MOV' and op in self.facts.get('control', {}).get('forms', ()) else None))
+
+    def _require_bundled_instruction(self, op, *, language='ladder'):
+        if self.has_owner_store:
+            return
+        forms = self.facts.get('control', {}).get('forms', ())
+        if ((language == 'ladder' and (op in _CORE_FORMS or op in forms or op.startswith('ST_')
+                                       or _CONTACT_FORM.fullmatch(op)))
+                or self._transfer_bits(op) or (op in {'PWM', 'DPWM'} and self.pwm.enabled)):
+            return
+        form, _ = self._instruction_metadata(op)
+        if form and form.spec.supports_cpu(self.model) and any(
+                group.dimension.startswith('effects.') and group.value.get('behavior')
+                for group in form.spec.definition_facts):
+            return
+        raise LocalSimulatorInstructionNotBundled(op, self.model, language)
+
     def _check_constraints(self, op, args, *, parameter_values=None, phase='input'):
-        from plc.instruction_constraints import check_instruction_constraints, require_constraints
+        from plc.instruction_constraints import require_simulator_constraints
         form, operand_types = self._instruction_metadata(op)
         values = {**dict(parameter_values or {}), '$OPERANDS': list(args)}
         if form:
@@ -195,7 +265,9 @@ class ScanMachine:
             if phase == 'result' and len(form.spec.write_indexes) == 1:
                 values['RESULT'] = values.get('$' + str(form.spec.write_indexes[0]))
         values.setdefault('EN', True)
-        require_constraints(check_instruction_constraints(op, values, plc_model=self.model,
+        require_simulator_constraints(op, values, plc_model=self.model, registry=DEFAULT_INSTRUCTION_REGISTRY,
+            bundled_core=bool(self._transfer_bits(op)),
+            bundled_facts=form.spec.definition_facts if form else (),
             language='st' if parameter_values is not None else 'ladder', phase=phase,
             signature_cache=self._signatures,
             version=self.execution_context.get('software_version'), context={**self.execution_context,
@@ -203,15 +275,16 @@ class ScanMachine:
                 'program_context': 'st' if parameter_values is not None else 'ladder',
                 'hardware': self.execution_context.get('hardware') or self.execution_context.get('hardware_profile', {}),
                 'consume_step': self.execution_budget.charge,
-                'memory_reader': lambda base, offset: _leaf(decimal_region_address(base, offset), self.memory, plc_model=self.model)}))
+                'memory_reader': lambda base, offset: _leaf(decimal_region_address(base, offset), self.memory, plc_model=self.model)})
 
     def _application(self, op, args, enabled, location, prior, *, parameter_values=None, writer=None):
+        self._require_bundled_instruction(op, language='st' if parameter_values is not None else 'ladder')
         if op in {'PWM', 'DPWM'} and self.pwm.enabled:
             return self.pwm.execute(op, args, enabled, location, parameter_values=parameter_values)
         if enabled is True:
             self._check_constraints(op, args, parameter_values=parameter_values)
         if parameter_values is not None:
-            transfer_bits = self.facts.get('transfers', {}).get(op) or (16 if op == 'MOV' and 'MOV' in self.facts.get('control', {}).get('forms', []) else None)
+            transfer_bits = self._transfer_bits(op)
             if transfer_bits:
                 behavior = {'behavior': 'expression_write', 'outputs': [{'target': {'parameter': 'D', 'offset': 0, 'kind': 'word'},
                     'expression': {'op': 'parameter', 'name': 'S', 'type': {'kind': 'int', 'bits': transfer_bits, 'signed': True}}}]}
@@ -283,6 +356,8 @@ class ScanMachine:
             self._check_constraints(op, args, parameter_values=parameter_values, phase='result')
             return
         self.applications[op] = 'effect_fact_unavailable:'+op
+        if not self.has_owner_store:
+            raise LocalSimulatorInstructionNotBundled(op, self.model, 'st' if parameter_values is not None else 'ladder')
         raise UnknownInstructionSemantics(self.applications[op])
 
     def scan(self, frame, *, first_scan=False):
@@ -341,6 +416,7 @@ class ScanMachine:
                         continue
                     if record_kind != 'instruction':
                         raise UnknownInstructionSemantics('source_record_' + record_kind + '_unverified')
+                    self._require_bundled_instruction(op)
                     if not self.facts.get('control') and not (op.startswith('ST_') or (op in {'PWM', 'DPWM'} and self.pwm.enabled) or op in
                             {'LD','LDI','AND','ANI','OR','ORI','ORB','ANB','MPS','MRD','MPP','END','NOP',*self.facts.get('transfers',{})}):
                         raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
@@ -361,7 +437,7 @@ class ScanMachine:
                             # output values and manufacture a behavior result.
                             for key in set(self.memory) | set(instruction.get('devices', [])):
                                 self.memory[key] = None
-                            self.gap(str(error), location)
+                            self.gap(str(error), location, error=error)
                         continue
                     if op.startswith('ST_'):
                         if op == 'ST_IF':
@@ -393,7 +469,7 @@ class ScanMachine:
                             value = _evaluate(expr, self.memory, self.model) if accumulator is True else None
                             self.write(instruction['target'], value, location, 'bit' if expr['type']['kind']=='bool' else 'word')
                         continue
-                    match = re.fullmatch(r'(LD|AND|OR)(I|P|F|=|==|<>|>=|<=|>|<)?', op)
+                    match = _CONTACT_FORM.fullmatch(op)
                     if op in {'ANI', 'ORI'}:
                         match = re.fullmatch(r'(AND|OR)(I)', 'ANDI' if op == 'ANI' else 'ORI')
                     if match:
@@ -556,10 +632,10 @@ class ScanMachine:
                                 if address.startswith('T') and timer_drives.get(address) is True and timestamp is not None:
                                     self.timer_starts[address] = timestamp
                         continue
-                    transfer_bits = self.facts.get('transfers', {}).get(op)
-                    if transfer_bits or op == 'MOV' and 'MOV' in self.facts.get('control', {}).get('forms', []):
+                    transfer_bits = self._transfer_bits(op)
+                    if transfer_bits:
                         self._check_constraints(op, args)
-                        bits = transfer_bits or 16
+                        bits = transfer_bits
                         # The same formal expression/effect interpreter is used
                         # for the shared source-scoped MOV control subset.
                         behavior = {'behavior': 'expression_write', 'outputs': [{'target': {'parameter': 'D', 'offset': 0, 'kind': 'word'},
@@ -574,8 +650,8 @@ class ScanMachine:
                     if constraint and constraint['status'] == 'failed':
                         self.constraint_violations.append({'location': location, 'scan': self.scan_index,
                                                           'constraint': constraint})
-                    self.gap(str(error), location)
-                    if instruction.get('kind') in {'opaque', 'label'}:
+                    self.gap(str(error), location, error=error)
+                    if isinstance(error, LocalSimulatorInstructionNotBundled) or instruction.get('kind') in {'opaque', 'label'}:
                         # The remaining control flow and write scope are not
                         # known. A suffix executed against unchanged memory
                         # would manufacture conclusions about this source.
@@ -706,7 +782,7 @@ def check_bounded_traces(program, spec, traces, *, version_binding=None, max_tra
     # The validated IR owns that identity; never replace it with an FX default.
     from plc.target_identity import execution_target_member
     model = execution_target_member(program_model, declared_model) or declared_model
-    st_instructions, st_reason = None, None
+    st_instructions, st_reason, st_error = None, None, None
     if isinstance(program.get('st_code'), str):
         from plc.st_validation import bounded_st_instructions
         try:
@@ -714,6 +790,7 @@ def check_bounded_traces(program, spec, traces, *, version_binding=None, max_tra
                                                      project_context=program.get('project_context'))
         except (ValueError, RecursionError) as error:
             st_reason = str(error)
+            st_error = error
         ladder = {'rungs':[{'rung_id':1,'branches':[]}]}
     model_reason = ('program_cpu_conflicts_with_specification' if program_model and declared_model and model != declared_model
                     else 'missing_cpu_control_facts' if not (control_runtime_facts(model).get('control') or control_runtime_facts(model).get('transfers')) else st_reason)
@@ -724,19 +801,33 @@ def check_bounded_traces(program, spec, traces, *, version_binding=None, max_tra
     rows = [r for r in normalize_behavior_constraints(spec.get('behavior_constraints', [])) if r['status'] == 'confirmed']
     context = (spec.get('selected_approach') or {}).get('construction_plan', {}).get('execution_context', {})
     first = first_scan_fact(model, context)
-    checks = {r['id']: {'requirement_id': r['id'], 'status': 'unverified', 'traces_tested': 0,
+    legacy_status = DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store
+    incomplete = 'unverified' if legacy_status else 'insufficient_trace_evidence'
+    if not legacy_status and 'unverified_conditions' in first:
+        first['required_conditions'] = first.pop('unverified_conditions')
+        if first['required_conditions']:
+            first['reason'] = 'execution_conditions_missing'
+    checks = {r['id']: {'requirement_id': r['id'], 'status': incomplete, 'traces_tested': 0,
                        'scans_tested': 0, 'unknown_observations': 0, 'violations': [], 'reasons': []} for r in rows}
     if model_reason:
+        missing_instruction = isinstance(st_error, LocalSimulatorInstructionNotBundled) and model_reason == st_reason
+        if not legacy_status:
+            model_reason = _local_reason(model_reason)
         for check in checks.values():
             check['reasons'].append(model_reason)
-        return {'schema_version': 1, 'stage': 'Core_bounded_scan_check', 'status': 'unverified', 'execution_status': 'unverified',
+        return {'schema_version': 1, 'stage': 'Core_bounded_scan_check',
+                'status': 'execution_blocked' if missing_instruction else incomplete,
+                'execution_status': ('unverified' if legacy_status else
+                                     'blocked_instruction_not_bundled' if missing_instruction else
+                                     'source_cannot_be_executed' if st_reason else 'cpu_scope_required'),
                 'program_version': binding, 'checks': list(checks.values()), 'violations': [],
                 'coverage': {'traces_tested': 0, 'maximum_scans': 0, 'automatic_trace_limit': min(max_traces, MAX_TRACES),
                              'scan_limit': min(max_scans, MAX_SCANS), 'budget_exhausted': False,
                              'frozen_time_traces': len(frozen_time_traces)},
                 'unsupported_or_missing': [{'reason': model_reason, 'program_cpu': program_model or None,
-                                            'specification_cpu': declared_model or None}],
-                'checker_exceptions': [], 'assumptions': ['execution not attempted without an unambiguous source-scoped CPU'],
+                                            'specification_cpu': declared_model or None,
+                                            **(st_error.details if missing_instruction else {})}],
+                'checker_exceptions': [], 'assumptions': ['execution requires a supported source and an unambiguous CPU'],
                 'first_scan_fact': first, 'activation_blocked': False}
     tested, truncated, maximum_scans, unsupported, exceptions = 0, False, 0, [], []
     instructions = [[(instruction, analyze_instruction_access(instruction['op'], instruction['args'], plc_model=model))
@@ -779,7 +870,7 @@ def check_bounded_traces(program, spec, traces, *, version_binding=None, max_tra
                         'provenance':{'source':'user_authored','evidence':['explicit independently frozen trace expectation']}}])[0]
                     identity = declared['id']
                     if identity not in checks:
-                        checks[identity] = {'requirement_id':identity,'status':'unverified','traces_tested':0,'scans_tested':0,
+                        checks[identity] = {'requirement_id':identity,'status':incomplete,'traces_tested':0,'scans_tested':0,
                             'unknown_observations':0,'violations':[],'reasons':[],'scope':'explicit_trace_expectation'}
                 for identity in {e['requirement_id'] for e in explicit}:
                     checks[identity]['traces_tested'] += 1
@@ -882,25 +973,34 @@ def check_bounded_traces(program, spec, traces, *, version_binding=None, max_tra
                 unsupported_index[key]['observations'] += 1
             constraint_violations.extend({**row, 'trace_id': trace.get('id', index), 'program_version': binding}
                                          for row in machine.constraint_violations)
+    application_blocked = any(row.get('code') == LocalSimulatorInstructionNotBundled.code for row in unsupported)
     for check in checks.values():
+        if not legacy_status:
+            check['reasons'] = list(dict.fromkeys(_local_reason(reason) for reason in check['reasons']))
         if check['violations']:
             check['status'] = 'violated'
-        elif check['unknown_observations'] or check['reasons'] or exceptions or truncated or not tested:
-            check['status'] = 'unverified'
+        elif check['unknown_observations'] or check['reasons'] or exceptions or truncated or not tested or application_blocked:
+            check['status'] = incomplete
             if truncated:
                 check['reasons'].append('trace_budget_exhausted')
     unknown_write_scope = any(r['reason'] == 'unknown_instruction_write_scope' for r in unsupported)
     if unknown_write_scope:
         for check in checks.values():
-            check['status'] = 'unverified'
+            check['status'] = incomplete
             check['reasons'].append('unknown_instruction_write_scope')
             if check['violations']:
-                check['unverified_witnesses'] = check['violations']
+                check['unverified_witnesses' if legacy_status else 'incomplete_observations'] = check['violations']
                 check['violations'] = []
     statuses = {c['status'] for c in checks.values()}
-    status = 'violated' if 'violated' in statuses or constraint_violations else 'unverified' if not checks or 'unverified' in statuses else 'no_violation_found_in_tested_scope'
+    status = ('violated' if 'violated' in statuses or constraint_violations else
+              'execution_blocked' if application_blocked else
+              incomplete if not checks or incomplete in statuses else 'no_violation_found_in_tested_scope')
+    execution_status = ('failed' if constraint_violations else
+                        'blocked_instruction_not_bundled' if application_blocked else
+                        ('unverified' if legacy_status else 'incomplete_execution')
+                        if unsupported or exceptions or truncated or not tested else 'executed_in_tested_scope')
     return {'schema_version': 1, 'stage': 'Core_bounded_scan_check', 'status': status, 'program_version': binding,
-            'execution_status': ('failed' if constraint_violations else 'unverified' if unsupported or exceptions or truncated or not tested else 'executed_in_tested_scope'),
+            'execution_status': execution_status,
             'checks': list(checks.values()), 'violations': [v for c in checks.values() for v in c['violations']],
             'constraint_violations': constraint_violations,
             'peripheral_observations': peripheral_traces,

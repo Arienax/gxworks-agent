@@ -17,7 +17,7 @@ import re
 import threading
 import unicodedata
 
-from shared.paths import resource_path
+from knowledge.mode import force_references_only, resolve_knowledge_resource
 
 
 _MODEL_RESOURCE = "knowledge/runtime/plc_facts_lsa.npz"
@@ -105,14 +105,15 @@ def dense_features(value):
 
 
 def _model_path(path=None):
+    if force_references_only():
+        return None
     if path is not None:
         path = Path(path)
         return path if path.is_file() else None
     try:
-        path = Path(resource_path(_MODEL_RESOURCE))
+        return resolve_knowledge_resource(_MODEL_RESOURCE)
     except (OSError, TypeError, ValueError):
         return None
-    return path if path.is_file() else None
 
 
 def _load_model(model_path=None):

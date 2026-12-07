@@ -1,5 +1,6 @@
 compare_native_compiled_code
 compile_project
+configure_native_environment
 confirm_design_plan
 confirm_project_spec
 connect_simulator
@@ -26,10 +27,12 @@ gxworks_read_context_unit
 import_current_program_to_gxworks2
 import_gxw_project
 inspect_gxw_project
+inspect_native_environment
 inspect_gx3_project
 read_gx3_source
 trace_gx3_device
 read_gx3_simulator_devices
+run_gx3_simulator_scenario
 lint_gx3_project
 validate_gx3_st
 validate_gx3_ladder
@@ -55,6 +58,7 @@ read_network
 read_sfc_project
 read_simulator_devices
 read_st_project
+read_official_manual_pages
 search_plc_manual
 select_project
 start_simulator_trace

@@ -33,6 +33,8 @@ def read_gx3_project(source: bytes | str | Path):
     labels = (_capture("LabelData.db", lambda: read_labels(labels_data, "LabelData.db"), states, {})
               if labels_data is not None else {})
     interfaces = st_interfaces(labels)
+    label_rows = {(group["LabelID"], row["RowID"]): row
+                  for group in labels.get("groups", {}).values() for row in group["rows"]}
     comments, non_native_comment_members = [], []
     for name in container.with_suffix("_DC.db"):
         rows = _capture(name, lambda: read_comments(container.members[name], name, cpu,
@@ -54,7 +56,8 @@ def read_gx3_project(source: bytes | str | Path):
 
     sources = []
     readers = {
-        "LD": ("_LDDB.db", lambda data, name: read_lddb(data, name, cpu, metadata, interfaces, container)),
+        "LD": ("_LDDB.db", lambda data, name: read_lddb(data, name, cpu, metadata, interfaces, container,
+                                                        labels=label_rows)),
         "ST": ("_STDB.db", lambda data, name: read_stdb(data, name, metadata, interfaces)),
         "FBD": ("_FBDDB.db", read_fbddb),
     }
@@ -70,7 +73,7 @@ def read_gx3_project(source: bytes | str | Path):
             else:
                 sources.append(dict(member=name, name=name, language=language, analysis_state=states[name]))
     for name in container.with_suffix("_SFCDB.db"):
-        states[name] = AnalysisState("unsupported", ("SFC source storage is unverified",))
+        states[name] = AnalysisState("unsupported", ("SFC source decoding is unavailable",))
         sources.append(dict(member=name, name=name, language="SFC", analysis_state=states[name]))
     if not sources:
         states["sources"] = AnalysisState("unsupported", ("No supported GX3 source member was identified",))

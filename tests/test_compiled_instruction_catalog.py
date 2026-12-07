@@ -36,6 +36,8 @@ def _select_sources(monkeypatch, directory):
     from shared import paths
 
     monkeypatch.delenv("GXW2_INSTRUCTION_OWNER_MANIFEST", raising=False)
+    monkeypatch.delenv("GXW2_KNOWLEDGE_RUNTIME_DIR", raising=False)
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     monkeypatch.setattr(instructions, "_candidate_catalog_directories", lambda: (directory,))
     monkeypatch.setattr(paths, "resource_path", lambda name: directory / "unavailable" / name)
 
@@ -43,8 +45,8 @@ def _select_sources(monkeypatch, directory):
 def test_compiled_catalog_reuses_checked_specs_and_loads_contracts_by_cpu(tmp_path, monkeypatch):
     _sources(tmp_path)
     _select_sources(monkeypatch, tmp_path)
-    raw = instructions.load_catalog_sources(tmp_path)
-    assert build_compiled_catalog(tmp_path) == tmp_path / CATALOG_FILENAME
+    raw = instructions.load_catalog_sources(tmp_path, include_family_knowledge=True)
+    assert build_compiled_catalog(tmp_path, include_family_knowledge=True) == tmp_path / CATALOG_FILENAME
 
     def fail(_directory):
         raise AssertionError("valid catalogue should not rebuild from JSON")
@@ -66,7 +68,7 @@ def test_copied_catalog_falls_back_when_an_authored_input_changes(tmp_path, monk
     original.mkdir()
     copied.mkdir()
     _sources(original)
-    build_compiled_catalog(original)
+    build_compiled_catalog(original, include_family_knowledge=True)
     for path in original.iterdir():
         target = copied / path.name
         shutil.copyfile(path, target)
@@ -81,5 +83,5 @@ def test_copied_catalog_falls_back_when_an_authored_input_changes(tmp_path, monk
     assert read_compiled_catalog(copied) is None
     _select_sources(monkeypatch, copied)
     assert instructions.load_default_instruction_registry().resolve_catalog_form("MATCH", cpu="Q03UDV") is not None
-    assert build_compiled_catalog(copied) == copied / CATALOG_FILENAME
+    assert build_compiled_catalog(copied, include_family_knowledge=True) == copied / CATALOG_FILENAME
     assert read_compiled_catalog(copied).resolve_catalog_form("MATCH", cpu="Q03UDV") is not None

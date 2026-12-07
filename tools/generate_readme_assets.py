@@ -6,9 +6,8 @@
 The figures use a flat engineering-software style (light panels, thin borders,
 square corners) and are drawn as SVG in three languages (zh-CN, en, ja), then
 rasterised with a headless Chromium-based browser (Microsoft Edge or Chrome).
-The banner is composed from two real assets instead of drawn interface parts:
-``resources/assets/logo.svg`` supplies the product mark, and the workbench
-window is the screenshot captured by ``tools/capture_readme_ui_shots.py``.
+The banner combines the product mark, the captured workbench navigation and
+chat, and a localized ladder example drawn by the product renderer.
 
     python tools/capture_readme_ui_shots.py [--gxw PROJECT.gxw]
     python tools/generate_readme_assets.py [--scale 2] [--keep-svg DIR]
@@ -70,10 +69,6 @@ class Canvas:
         family = MONO if mono else SANS[self.lang]
         self.add(f'<text x="{x}" y="{y}" font-family="{family}" font-size="{size}" font-weight="{weight}" '
                  f'fill="{fill}" text-anchor="{anchor}" xml:space="preserve">{escape(value)}</text>')
-
-    def code(self, x, y, segments, size=12.5):
-        spans = ''.join(f'<tspan fill="{color}">{escape(part)}</tspan>' for part, color in segments)
-        self.add(f'<text x="{x}" y="{y}" font-family="{MONO}" font-size="{size}" xml:space="preserve">{spans}</text>')
 
     def rect(self, x, y, w, h, fill='#ffffff', stroke=LINE, sw=1, r=0, dash=None, opacity=None):
         stroke_attr = f'stroke="{stroke}" stroke-width="{sw}"' if stroke else 'stroke="none"'
@@ -173,9 +168,9 @@ def ladder_markup(lang, width, height):
     return markup[markup.index('>', markup.index('<svg')) + 1:markup.rindex('</svg>')], natural
 
 
-def place_ladder(c, x, y, w, h, lang):
+def place_ladder(c, x, y, w, h, lang, source_width=1100):
     """Place the real ladder inside a slot, keeping the renderer's own aspect ratio."""
-    inner, (natural_w, natural_h) = ladder_markup(lang, 1100, 360)
+    inner, (natural_w, natural_h) = ladder_markup(lang, source_width, 360)
     scale = min(w / natural_w, h / natural_h)
     left = x + (w - natural_w * scale) / 2
     c.add(f'<svg x="{left:.1f}" y="{y}" width="{natural_w * scale:.1f}" '
@@ -191,16 +186,19 @@ def png_size(path):
     return struct.unpack('>II', header[16:24])
 
 
-def ui_shot(c, x, y, w, h):
-    """Place the captured workbench window in the banner, scaled to the slot."""
+def ui_shot(c, x, y, h):
+    """Keep the navigation and chat from the capture, omitting the sample project pane."""
     path = ASSETS / ('web-workbench' + SUFFIX[c.lang] + '.png')
     if not path.is_file():
         raise SystemExit(f'Missing {path.name}; run tools/capture_readme_ui_shots.py first.')
     width, height = png_size(path)
+    visible_width = width * 0.6
+    shown_width = visible_width * h / height
     data = base64.b64encode(path.read_bytes()).decode('ascii')
-    c.add(f'<svg x="{x}" y="{y}" width="{w}" height="{h}" viewBox="0 0 {width} {height}">'
+    c.add(f'<svg x="{x}" y="{y}" width="{shown_width}" height="{h}" viewBox="0 0 {visible_width} {height}">'
           f'<image x="0" y="0" width="{width}" height="{height}" '
           f'href="data:image/png;base64,{data}"/></svg>')
+    return shown_width
 
 
 LOGO = ASSETS / 'logo.svg'
@@ -222,30 +220,41 @@ def banner(lang):
     c.rect(0, 0, 1280, 4, BLUE, None)
     brand_mark(c, 64, 60, 52)
     c.text(132, 83, pick(('三菱 PLC 工程工具链', 'Mitsubishi PLC engineering toolchain', '三菱 PLC エンジニアリングツールチェーン'), lang), 14, MUTED, 600, maxw=460)
-    c.text(132, 105, 'MCP Server  ·  Web Workbench', 13, SOFT, 400, mono=True)
+    c.text(132, 105, pick(('MCP 服务 · Web 工作台', 'MCP server · Web workbench',
+                          'MCP サーバー · Web ワークベンチ'), lang), 13, SOFT)
     c.text(62, 196, 'GXWorks Agent', 46, INK, 600)
     c.text(64, 234, pick(('面向三菱 PLC 工程的 MCP 工具服务与 AI 工作台',
                           'MCP engineering tools and an AI workbench',
                           '三菱 PLC 向け MCP ツールサービスと AI ワークベンチ'), lang), 19, INK, 400, maxw=520)
     lines(c, 64, 261, pick((
-        ('读取工程上下文 · 生成与审阅程序 · 驱动 GX Works2 / GX Works3 本地工程与诊断',),
-        ('Read project context · generate and review programs', 'Run local engineering and diagnostics in GX Works2 / GX Works3'),
-        ('プロジェクト情報の読み取り · プログラムの生成とレビュー', 'GX Works2 / GX Works3 でのローカル操作と診断'),
+        ('68 个 MCP 工具 · GX Works2 四语言 · GX Works3 编写与编译', '21 款 iQ-F / iQ-R CPU 的本机 Simulator3 采样与激励'),
+        ('68 MCP tools · Four GX Works2 languages · Native GX Works3', 'Local Simulator3 sampling and stimuli on 21 iQ-F / iQ-R CPUs'),
+        ('MCP 68 ツール · GX Works2 の 4 言語 · GX Works3 作成・コンパイル', 'iQ-F / iQ-R 21 機種で Simulator3 のサンプリングと入力刺激'),
     ), lang), 14, 19, maxw=552)
     x = 64
-    for chip, w in (('Ladder / ST / FBD / SFC', 161),
-                    ('GX Works2 1.576A+ · GX Works3', 198),
-                    ('FX / Q / L / iQ-F / iQ-R', 162)):
+    for chip, w in (('GXWorks Agent 0.5.0', 143),
+                    ('GX Works2 1.576A+ / GX Works3', 198),
+                    (pick(('89 本官方手册目录', '89 official manual entries', '公式マニュアル 89 冊の目録'), lang), 184)):
         c.rect(x, 299, w, 26, '#ffffff', LINE, 1, 2)
         c.text(x + w / 2, 316.5, chip, 11.5, INK, 400, 'middle', maxw=w - 12)
         x += w + 8
     c.text(64, 380, 'AGPL-3.0  ·  Windows 10/11 x64  ·  github.com/Arienax/gxworks-agent', 12, SOFT, mono=True)
 
-    # the real workbench window, captured by tools/capture_readme_ui_shots.py
-    wx, wy, ww, wh = 632, 38, 584, 365
-    c.rect(wx + 4, wy + 5, ww, wh, '#000000', None, opacity=0.07)
-    ui_shot(c, wx, wy, ww, wh)
-    c.rect(wx, wy, ww, wh, 'none', '#9aa3ac')
+    wx, wy, right, wh = 632, 38, 1216, 365
+    c.rect(wx + 4, wy + 5, right - wx, wh, '#000000', None, opacity=0.07)
+    divider = wx + ui_shot(c, wx, wy, wh)
+    block(c, divider, wy, right - divider, wh,
+          pick(('梯形图示例', 'Ladder example', 'ラダー図の例'), lang), BLUE)
+    c.text(divider + 14, wy + 50, 'FX3U · MAIN', 13, MUTED, 600, mono=True)
+    place_ladder(c, divider + 7, wy + 64, right - divider - 14, 193, lang, source_width=420)
+    c.line(divider + 14, wy + 248, right - 14, wy + 248, LIGHT)
+    c.text(divider + 14, wy + 274,
+           pick(('软元件注释', 'Device comments', 'デバイスコメント'), lang), 12.5, INK, 600)
+    comments = pick(LADDER_COMMENTS, lang)
+    for index, (device, comment) in enumerate(comments.items()):
+        col, row = index % 2, index // 2
+        c.text(divider + 14 + col * 104, wy + 302 + row * 22, f'{device}  {comment}', 12, MUTED)
+    c.rect(wx, wy, right - wx, wh, 'none', '#9aa3ac')
     return c
 
 
@@ -253,9 +262,9 @@ def banner(lang):
 def feature_architecture(lang):
     c = Canvas(lang, 1200, 553, 'architecture')
     frame(c, *pick((
-        ('系统架构', 'GXWorks Agent · 按 CPU 组织的知识、静态校验与工程交付'),
-        ('System architecture', 'GXWorks Agent · CPU-scoped knowledge, static checks and project delivery'),
-        ('システム構成', 'GXWorks Agent · CPU 別の技術知識、静的検証、プロジェクトの納品'),
+        ('系统架构', 'GXWorks Agent 0.5.0 · 68 个 MCP 工具（含 11 个 GX3 工具）与 Web 工作台'),
+        ('System architecture', 'GXWorks Agent 0.5.0 · 68 MCP tools including 11 for GX3, plus the Web workbench'),
+        ('システム構成', 'GXWorks Agent 0.5.0 · MCP 68 ツール（GX3 用 11 ツールを含む）と Web ワークベンチ'),
     ), lang))
 
     client_top, client_height = 91, 82
@@ -263,9 +272,9 @@ def feature_architecture(lang):
     block(c, web, client_top, 324, client_height,
           pick(('Web 工作台', 'Web workbench', 'Web ワークベンチ'), lang), BLUE)
     lines(c, web + 15, client_top + 49, pick((
-        ('.gxw 工程与版本管理', '浏览器内生成、审阅、导出与实机只读监控'),
-        ('.gxw projects and versions', 'Generate, review, export · read-only PLC view'),
-        ('.gxw プロジェクトと版管理', '生成、レビュー、出力、実機の読み取り専用監視'),
+        ('统一 GXW 导入与跨语言差异审阅', '工程版本管理、导出及实机只读监控'),
+        ('Unified GXW import and cross-language diff', 'Version, export and monitor PLCs read-only'),
+        ('GXW の共通インポートと異言語差分', '版管理、出力、実機の読み取り専用監視'),
     ), lang), size=12, gap=17, maxw=294)
 
     mode_bottom = client_top + client_height
@@ -289,9 +298,9 @@ def feature_architecture(lang):
             (('离线 Core', '无需安装 GX Works2', 'Ladder / ST / FBD / SFC · 解析、编辑与静态校验'),
              ('Offline Core', 'No GX Works2 installation required', 'Ladder / ST / FBD / SFC · parse, edit and check'),
              ('オフライン Core', 'GX Works2 のインストール不要', 'Ladder / ST / FBD / SFC · 解析、編集、静的検証')),
-            (('本地 GX Works2 集成', '1.576A+ 本地集成 · 新建、编译、程序检查与保存', '支持 1.576A 及之后版本（实测版本横跨 2018–2026 年）'),
-             ('Local GX Works2 integration', '1.576A+ · create, compile, check and save projects', 'Supports 1.576A and later · tested releases span 2018–2026'),
-             ('GX Works2 とのローカル連携', '1.576A+ · プロジェクトの作成、コンパイル、チェック、保存', '1.576A 以降に対応（実測した版は 2018–2026 年にわたる）')),
+            (('本地 GX Works2 集成', '1.576A+ · 新建、编译、程序检查与保存', '三层 ABI 自动适配：工作区、编译诊断、可见编辑器'),
+             ('Local GX Works2 integration', '1.576A+ · create, compile, check and save projects', 'Three-layer ABI adaptation: workspace, compiler and live editor'),
+             ('GX Works2 とのローカル連携', '1.576A+ · プロジェクトの作成、コンパイル、チェック、保存', 'ワークスペース、コンパイラー、エディターの 3 層で ABI を自動検出')),
             (('持续可见会话', '1.635M · 交互式 ST / FBD', '按实际 CPU、界面语言和操作判定'),
              ('Persistent visible sessions', '1.635M · interactive ST / FBD', 'Availability depends on CPU, UI language and operation'),
              ('継続可視セッション', '1.635M · 対話型 ST / FBD', 'CPU、UI 言語、操作ごとに利用可否を判定')),
@@ -301,19 +310,19 @@ def feature_architecture(lang):
             ('登録済み CPU の実行中の信号を読み取り専用で採取', '波形タイムラインと再生'),
         )),
         (615, TEAL, 'GX Works3 · .gx3', 'GX Simulator3', (
-            (('离线读写与校验', 'LD / ST / Inline ST 读写 · FBD 局部连线读取', '结构化梯级 · FX3 → FX5 与 Q/L → iQ-R 的 ST 迁移检查'),
-             ('Offline editing and checks', 'LD / ST / Inline ST editing and partial FBD readback', 'Structured rungs and ST migration checks for FX3 → FX5 and Q/L → iQ-R'),
-             ('オフライン編集と検証', 'LD / ST / Inline ST の編集と FBD の部分接続の読み取り', '構造化ラングと FX3 → FX5、Q/L → iQ-R の ST 移行検証')),
-            (('本地编写与编译', '动态目录选型 · 编译、保存、冷重开与可选 XML', 'FX5U / R04CPU 支持结构体、标签与 ST Program / FB / Function'),
-             ('Local authoring and compilation', 'Dynamic CPU catalog · compile, save, cold reopen and optional XML', 'FX5U / R04CPU · structures, labels and ST Program / FB / Function'),
-             ('ローカルでの作成とコンパイル', '動的な CPU 一覧 · コンパイル、保存、コールド再オープン、任意の XML 出力', 'FX5U / R04CPU · 構造体、ラベル、ST Program / FB / Function')),
-            (('MCP 文件交付', '写入与编译使用 local 模式', '可发布为新的 .gx3 文件'),
-             ('MCP file delivery', 'File writing and compilation use local mode', 'Publish as a new .gx3 file'),
-             ('MCP でのファイル納品', '書き込みとコンパイルは local モードで実行', '新しい .gx3 ファイルとして出力可能')),
+            (('离线读写与校验', '基础梯级合成 · LD / ST / Inline ST 检查与 6 条安全 lint', 'FBD 局部连线读取 · FX3 → FX5 与 Q/L → iQ-R 的 ST 迁移检查'),
+             ('Offline editing and checks', 'Basic rung synthesis · LD / ST / Inline ST checks and 6 safety lint rules', 'Partial FBD readback · ST migration from FX3 to FX5 and Q/L to iQ-R'),
+             ('オフライン編集と検証', '基本ラング生成 · LD / ST / Inline ST 検証と安全 lint 6 ルール', 'FBD の部分接続参照 · FX3 → FX5、Q/L → iQ-R の ST 移行検証')),
+            (('本地编写与编译', 'PLCopen XML bodyMLD · 扩展梯级及 LD 调用 FB / FUN', '结构体、标签和 ST POU · 编译、保存、冷重开'),
+             ('Local authoring and compilation', 'PLCopen XML bodyMLD · extended rungs and LD calls to FBs / FUNs', 'Structures, labels and ST POUs · compile, save and cold-reopen'),
+             ('ローカルでの作成とコンパイル', 'PLCopen XML bodyMLD · 拡張ラングと LD からの FB / FUN 呼び出し', '構造体、ラベル、ST POU · コンパイル、保存、コールド再オープン')),
+            (('CPU 与交付范围', '21 款可编程非安全 CPU（iQ-F 4 款、iQ-R 17 款）', '8 款安全 CPU 需 GUI · 3 款远程头站仅参数'),
+             ('CPU coverage and delivery', '21 programmable non-safety targets (4 iQ-F and 17 iQ-R)', '8 safety CPUs require the GUI · 3 parameter-only remote heads'),
+             ('CPU と納品の対応範囲', 'プログラム可能な非安全系 CPU 21 機種（iQ-F 4、iQ-R 17）', '安全 CPU 8 機種は GUI が必要 · リモートヘッド 3 機種はパラメータ専用')),
         ), (
-            ('对已编译工程的隔离副本只读采样', 'FX5U / R04CPU · D 字、M / Y / SM 位'),
-            ('Read-only sampling from an isolated compiled copy', 'FX5U / R04CPU · D words, M / Y / SM bits'),
-            ('コンパイル済みプロジェクトの隔離コピーを読み取り専用で採取', 'FX5U / R04CPU · D ワード、M / Y / SM ビット'),
+            ('全部 21 款 CPU · 本机上电只读采样与隔离多步激励', 'I/O 覆盖率回执 · 写入前执行三重仿真隔离检查'),
+            ('All 21 CPUs · local power-on sampling and isolated multi-step stimuli', 'I/O coverage receipt · three isolation checks before writes'),
+            ('全 21 機種 · ローカル起動時の読み取りと隔離した多段入力', 'I/O カバレッジを報告 · 書き込み前に 3 段階の隔離確認'),
         )),
     )
 
@@ -344,17 +353,12 @@ def feature_architecture(lang):
 
 # ------------------------------------------------------------ four languages
 ST_SAMPLE = (
-    '(*lcd control*)',
     'useLcd := 1;',
     'backLight := 1;',
-    '(*live bit monitor*)',
-    'IF I_liveBit = 1 THEN;',
-    'END_IF;',
-    '(*Reset flag*)',
-    'IF Q_resetNewFlag = 1THEN;',
+    '',
+    'IF Q_resetNewFlag = 1 THEN',
     '    Q_resetNewFlag := 0;',
     'END_IF;',
-    '(*Authorisation statements*)',
 )
 
 
@@ -386,37 +390,76 @@ def pane(c, x, y, w, h, tab, kind, lang):
     return (x + 1, y + 27, w - 2, h - 28)
 
 
+def place_sfc(c, x, y, w, lang):
+    """Draw a short localized SFC with a selection branch and a return."""
+    center = x + w / 2
+    left, right = center - 126, center + 126
+    steps = pick((
+        ('待机', '自动运行', '手动运行', '复位'),
+        ('Idle', 'Automatic run', 'Manual run', 'Reset'),
+        ('待機', '自動運転', '手動運転', 'リセット'),
+    ), lang)
+    step_positions = ((center, y + 36), (left, y + 160), (right, y + 160), (center, y + 287))
+    for index, ((cx, top), label) in enumerate(zip(step_positions, steps)):
+        c.rect(cx - 55, top, 110, 41, PANEL, LINE, r=2)
+        if index == 0:
+            c.rect(cx - 51, top + 4, 102, 33, 'none', LINE, r=1)
+        c.text(cx, top + 17, f'S{index}', 12.5, INK, 600, 'middle', mono=True)
+        c.text(cx, top + 32, label, 11, MUTED, 400, 'middle', maxw=94)
+    c.line(center, y + 77, center, y + 106)
+    c.line(left, y + 106, right, y + 106)
+    for index, branch in enumerate((left, right)):
+        for offset, transition in ((130, index), (226, index + 2)):
+            c.line(branch - 16, y + offset, branch + 16, y + offset, WIRE, 2.5)
+            c.text(branch + 23, y + offset + 4, f'T{transition}', 11.5, MUTED, mono=True)
+        c.wire([(branch, y + 106), (branch, y + 160)])
+        c.line(branch, y + 201, branch, y + 262)
+    c.line(left, y + 262, right, y + 262)
+    c.wire([(center, y + 262), (center, y + 287)])
+    c.line(center - 16, y + 355, center + 16, y + 355, WIRE, 2.5)
+    c.text(center + 23, y + 350, 'T4', 11.5, MUTED, mono=True)
+    c.wire([(center, y + 328), (center, y + 355),
+            (x + 64, y + 355), (x + 64, y + 56), (center - 55, y + 56)])
+
+
 def feature_languages(lang):
     c = Canvas(lang, 1200, 920, 'languages')
     frame(c, *pick((('Ladder · ST · FBD · SFC 编辑能力',
-                     'GX Works2 · .gxw · 四种语言共用离线流程：读取 → 编辑 → 预览差异 → 保存版本'),
+                     'GX Works2 · .gxw · Web 统一导入 → 混合语言 POU 切换 → 跨语言差异审阅 → 保存版本'),
                     ('Ladder · ST · FBD · SFC editing',
-                     'GX Works2 · .gxw · One offline workflow: read → edit → preview diff → save a version'),
+                     'GX Works2 · .gxw · Unified Web import → mixed-language POU switching → cross-language diff → save'),
                     ('Ladder · ST · FBD · SFC の編集機能',
-                     'GX Works2 · .gxw · 4 言語共通のオフライン処理：読み取り → 編集 → 差分確認 → 版保存')), lang))
+                     'GX Works2 · .gxw · Web 共通インポート → 異なる言語の POU 切り替え → 差分確認 → 版保存')), lang))
     kinds = pick((('梯形图', '结构化文本', '功能块图', '顺序功能图'),
                   ('Ladder Diagram', 'Structured Text', 'Function Block Diagram', 'Sequential Function Chart'),
                   ('ラダー図', '構造化テキスト', 'ファンクションブロック図', 'シーケンシャルファンクションチャート')), lang)
     # Ladder: the product's own rendering of a real program
     ix, iy, iw, ih = pane(c, 30, 88, 560, 330, 'MAIN [PRG]', kinds[0], lang)
     place_ladder(c, ix + 8, iy + 8, iw - 16, ih - 16, lang)
-    # ST: real source text from an English sample project
+    # ST: a program excerpt with comments in the figure's language.
     ix, iy, iw, ih = pane(c, 610, 88, 560, 330, 'BoxID [PRG]', kinds[1], lang)
-    for index, line in enumerate(ST_SAMPLE):
+    lcd_comment, reset_comment = pick((
+        ('(* 液晶屏控制 *)', '(* 清除复位标志 *)'),
+        ('(* LCD control *)', '(* Clear reset flag *)'),
+        ('(* 液晶画面の制御 *)', '(* リセットフラグを解除 *)'),
+    ), lang)
+    code = (lcd_comment, *ST_SAMPLE[:3], reset_comment, *ST_SAMPLE[3:])
+    for index, line in enumerate(code):
         c.text(ix + 54, iy + 40 + index * 22, str(index + 1), 11, SOFT, 400, 'end', True)
-        c.code(ix + 66, iy + 40 + index * 22, ((line, BLUE if line.startswith('(*') else INK),), 12)
+        c.text(ix + 66, iy + 40 + index * 22, line, 12,
+               BLUE if line.startswith('(*') else INK, mono=not line.startswith('(*'))
     # FBD: two complete networks from the captured Q13UDV project.
     ix, iy, iw, ih = pane(c, 30, 430, 560, 460, 'ExFB [FBD]', kinds[2], lang)
     place_capture(c, ix + 12, iy + 12, iw - 24, ih - 24, 'language-fbd-fb-panel', (95, 505, 930, 785))
-    # SFC: keep the entire chart and its return branch in view.
+    # SFC: an example with a selection branch and a return, localized throughout.
     ix, iy, iw, ih = pane(c, 610, 430, 560, 460, 'Block [SFC]', kinds[3], lang)
-    place_capture(c, ix + 12, iy + 12, iw - 24, ih - 24, 'language-sfc2-panel', (470, 218, 345, 1342))
+    place_sfc(c, ix, iy, iw, lang)
     return c
 
 
 # ------------------------------------------------------------------ workflow
 def feature_workflow(lang):
-    c = Canvas(lang, 1200, 504, 'workflow')
+    c = Canvas(lang, 1200, 530, 'workflow')
     frame(c, *pick((
         ('工程流程', 'GXW 通过工程版本交付，GX3 在 MCP local 模式写入新文件'),
         ('Project workflows', 'Deliver GXW as a project version or write a new GX3 file in MCP local mode'),
@@ -436,9 +479,9 @@ def feature_workflow(lang):
               ('Review and save', 'Review diff and policy'),
               ('レビューと保存', '差分を確認して方針を選択')),
              ('save_policy="draft"', 'save_policy="checked"')),
-            ((('可选显式原生操作', 'compile → save → reopen'),
+            ((('可选显式原生操作', '编译 → 保存 → 重开'),
               ('Optional native run', 'compile → save → reopen'),
-              ('任意のネイティブ実行', 'compile → save → reopen')),
+              ('任意のネイティブ実行', 'コンパイル → 保存 → 再オープン')),
              ('execute_native_engineering', 'plan.mode="background"')),
             ((('核对版本与交付结果', '查看离线版本和各阶段状态'),
               ('Check version & delivery', 'Review version and outcomes'),
@@ -448,9 +491,9 @@ def feature_workflow(lang):
             ('保存符合条件时会自动尝试原生交付。可直接查看离线版本，或走虚线对已有版本执行原生操作（plan.schema_version=1）。',
              'Eligible saves attempt native delivery. Review the version directly or take the dashed native path (plan.schema_version=1).',
              '条件を満たすと保存時にネイティブ処理を試行します。版を直接確認するか、破線の処理へ進みます（plan.schema_version=1）。'),
-            ('本机环境检测与配置 · inspect_native_environment / configure_native_environment',
-             'Local setup tools · inspect_native_environment / configure_native_environment',
-             'ローカル環境の確認と設定 · inspect_native_environment / configure_native_environment'),
+            ('Web 统一导入并审阅跨语言差异 · 本机原生操作使用三层 ABI 自动适配',
+             'Web unifies import and cross-language diff review · local native operations use three-layer ABI adaptation',
+             'Web でインポートと異言語差分を確認 · ローカルのネイティブ操作では 3 層の ABI を自動検出'),
         ), 3),
         (294, TEAL, 'GX Works3 · .gx3', (
             ((('离线盘点', '从目录查看源码'),
@@ -461,30 +504,33 @@ def feature_workflow(lang):
               ('Validate source', 'Check rungs and ST migration'),
               ('静的検証', 'ラングと ST 移行を検証')),
              ('validate_gx3_ladder', 'validate_gx3_st')),
-            ((('新建或编辑', '梯级、ST、标签与 POU'),
-              ('Create or edit', 'Rungs, ST, labels and POUs'),
-              ('作成または編集', 'ラング、ST、ラベル、POU')),
+            ((('新建或编辑', '基础梯级与原生 bodyMLD'),
+              ('Create or edit', 'Basic rungs or bodyMLD'),
+              ('作成または編集', '基本ラングとネイティブ bodyMLD')),
              ('create_gx3_project', 'edit_gx3_project')),
             ((('原生编译', '可选发布与 XML 导出'),
               ('Compile natively', 'Optional save and XML export'),
               ('ネイティブコンパイル', 'ファイルと XML の出力は任意')),
              ('compile_gx3_project', 'save_output_path')),
-            ((('复核结果', '按返回的引用复核'),
-              ('Review result', 'Review returned reference'),
-              ('結果の確認', '返された参照で結果を確認')),
-             ('gx3_ref',)),
+            ((('本机 Simulator3', '激励、断言和 I/O 覆盖率'),
+              ('Local Simulator3', 'Stimuli and I/O coverage'),
+              ('ローカル Simulator3', '入力刺激と I/O カバレッジ')),
+             ('read_gx3_simulator_devices', 'run_gx3_simulator_scenario')),
         ), (
-            ('写文件与编译使用 MCP local。原生阶段需要本机 GX Works3 和单独构建的适配器。',
-             'File output and compilation use MCP local. Native stages require GX Works3 and a separately built adapter.',
-             'ファイル出力とコンパイルは MCP local を使用します。ネイティブ操作には GX Works3 と別途ビルドしたアダプターが必要です。'),
-            ('检查覆盖与设备追踪入口：lint_gx3_project / trace_gx3_device',
-             'Check coverage and trace device writes · lint_gx3_project / trace_gx3_device',
-             '検査範囲とデバイス書き込みの確認 · lint_gx3_project / trace_gx3_device'),
+            ('写文件与编译使用 MCP local。Windows 发行包内置适配器，原生操作需本机 GX Works3。',
+             'Use MCP local for edits and compilation. The Windows release bundles the adapter. Native operations require local GX Works3.',
+             '編集とコンパイルは MCP local で実行。Windows 版はアダプター同梱。ネイティブ操作にはローカルの GX Works3 が必要。'),
+            ('lint_gx3_project 检查 6 条工控安全规则。用返回的 gx3_ref 回读编译结果。',
+             'lint_gx3_project checks six industrial-control rules. Read back the compiled result with the returned gx3_ref.',
+             'lint_gx3_project で産業制御向け 6 ルールを確認。返された gx3_ref でコンパイル結果を読み戻す。'),
+            ('Simulator3 写入前核对当前进程持有会话、仿真已激活、模拟器在线 CPU 一致。',
+             'Before writing, check session ownership, active simulation, and the online simulator CPU identity.',
+             '書き込み前にセッション所有権、シミュレーション稼働状態、オンラインの模擬 CPU の一致を確認。'),
         ), None),
     )
 
     for y, color, platform, steps, notes, optional in workflows:
-        block(c, 30, y, 1140, 190, platform, color)
+        block(c, 30, y, 1140, 150 + 20 * len(notes), platform, color)
         step_left, step_top, step_width, step_pitch = 40, y + 45, 208, 228
         for index, (labels, tools) in enumerate(steps):
             x = step_left + index * step_pitch
@@ -506,66 +552,58 @@ def feature_workflow(lang):
     return c
 
 
-# ----------------------------------------------------------------------- RAG
+# ------------------------------------------------------------ official manuals
 def feature_rag(lang):
-    c = Canvas(lang, 1200, 500, 'rag')
-    frame(c, *pick((('GX Works2 · .gxw 知识检索与生成', '多路检索按 CPU 隔离并局部融合；检索结果先投影为紧凑上下文，生成的程序再经 Core 规则校验'),
-                    ('GX Works2 · .gxw knowledge retrieval and generation', 'Multi-route retrieval isolated per CPU and fused per domain; compact projections feed the model, Core rules check the output'),
-                    ('GX Works2 · .gxw の知識検索と生成', 'CPU ごとに分離した多経路検索とドメイン内融合。コンパクトな投影をモデルへ渡し、出力は Core 規則で検証')), lang))
-    block(c, 30, 96, 170, 196, pick(('查询', 'Query', 'クエリ'), lang), ORANGE)
-    lines(c, 44, 146, pick((('工程问题', '所选 CPU', 'FX / Q / L', '程序类型'), ('Engineering question', 'Selected CPU', 'FX / Q / L', 'Program type'),
-                            ('エンジニアリング質問', '選択した CPU', 'FX / Q / L', 'プログラム種別')), lang), 13, 30, INK, 145)
-    routes = pick(((('实体路由', '指令 / 软元件精确匹配'), ('BM25 全文检索', 'SQLite FTS5'), ('Dense / LSA 向量', '分词覆盖门控')),
-                   (('Entity routing', 'Exact instruction / device'), ('BM25 full-text', 'SQLite FTS5'), ('Dense / LSA vectors', 'Token-coverage gating')),
-                   (('実体ルーティング', '命令・デバイスの完全一致'), ('BM25 全文検索', 'SQLite FTS5'), ('Dense / LSA ベクトル', 'トークン被覆ゲート'))), lang)
-    for i, (title, sub) in enumerate(routes):
-        ry = 96 + i * 70
-        block(c, 250, ry, 230, 56, title, TEAL)
-        c.text(262, ry + 44, sub, 12.5, MUTED, mono=(i == 1), maxw=210)
-        c.wire([(200, 194), (225, 194), (225, ry + 28), (250, ry + 28)], WIRE, 1.3)
-        c.wire([(480, ry + 28), (530, ry + 28)], WIRE, 1.3)
-    block(c, 530, 96, 190, 196, pick(('域内局部 RRF', 'Domain-local RRF', 'ドメイン内 RRF'), lang), BLUE)
-    c.text(544, 150, 'k = 60.0', 16, INK, 600, mono=True)
-    lines(c, 544, 182, pick((('域命名空间隔离', '实体精确匹配优先', '域内相对得分', '确定性 ID 仲裁'),
-                             ('Domain namespaces', 'Exact entity first', 'Domain-relative score', 'Deterministic tie-break'),
-                             ('ドメイン名前空間', '完全一致を優先', 'ドメイン内の相対スコア', '決定的な ID 調停')), lang), 12.5, 26, MUTED, 170)
-    block(c, 770, 96, 180, 84, pick(('技术投影', 'Technical projection', '技術プロジェクション'), lang), BLUE)
-    c.text(782, 140, 'model_context', 12, BLUE, 600, mono=True)
-    c.text(782, 164, pick(('引脚规格 · 时序约束', 'Pins · timing limits', 'ピン仕様 · タイミング'), lang), 12.5, MUTED, maxw=160)
-    block(c, 990, 96, 180, 84, pick(('客户端模型', 'Client model', 'クライアントモデル'), lang), SOFT)
-    c.text(1002, 140, pick(('规划与生成候选', 'Plans and drafts', '計画と候補生成'), lang), 12.5, MUTED, maxw=160)
-    c.text(1002, 164, pick(('MCP / Direct', 'MCP / Direct', 'MCP / Direct'), lang), 12, MUTED, mono=True)
-    block(c, 770, 208, 180, 84, pick(('Core 规则校验', 'Core validation', 'Core 検証'), lang), GREEN)
-    c.text(782, 252, 'instruction_constraints', 11.5, GREEN, 600, mono=True, maxw=160)
-    c.text(782, 276, pick(('CPU 白名单 · 位宽 · 互斥', 'CPU list · bit width', 'CPU 可否 · ビット幅'), lang), 12.5, MUTED, maxw=160)
-    block(c, 990, 208, 180, 84, pick(('版本化产物', 'Versioned artifacts', '版付き成果物'), lang), ORANGE)
-    c.text(1002, 252, pick(('诊断 · 候选 · 版本', 'Diagnostics · versions', '診断 · 候補 · 版'), lang), 12.5, MUTED, maxw=160)
-    c.text(1002, 276, 'program.gxw', 12, MUTED, mono=True)
-    c.wire([(720, 138), (770, 138)], WIRE, 1.3)
-    c.wire([(950, 138), (990, 138)], WIRE, 1.3)
-    c.wire([(1080, 180), (1080, 194), (860, 194), (860, 208)], WIRE, 1.3)
-    c.wire([(950, 250), (990, 250)], WIRE, 1.3)
+    c = Canvas(lang, 1200, 406, 'rag')
+    frame(c, *pick((
+        ('官方手册定位与 PDF 读页', '内置 89 本三菱官方手册目录元数据 · 按需本地缓存并按页读取官方 PDF'),
+        ('Official manual lookup and PDF page reading', 'Built-in catalog metadata for 89 Mitsubishi official manuals · cache PDFs on demand and read selected pages'),
+        ('公式マニュアルの検索と PDF ページ参照', '三菱電機公式マニュアル 89 冊のカタログメタデータを内蔵 · 公式 PDF を必要時にキャッシュし、指定ページを参照'),
+    ), lang))
+    steps = (
+        (ORANGE, (
+            ('按 CPU 查询', ('工程问题、指令、软元件或模块', '结合 CPU 型号与程序语言')),
+            ('Query by CPU', ('Instruction, device or module', 'Include CPU model and language')),
+            ('CPU を指定して検索', ('質問、命令、デバイス、ユニット', 'CPU 型式とプログラム言語を指定')),
+        ), 'search_plc_manual'),
+        (BLUE, (
+            ('匹配目录元数据', ('BM25 · 中英术语 · 跨代桥接', '返回手册、章节与 PDF 页码')),
+            ('Match catalog metadata', ('BM25 · Chinese/English terms', 'Cross-generation matches and pages')),
+            ('カタログメタデータを照合', ('BM25 · 中国語・英語の用語', '世代間の対応 · 節と PDF ページ')),
+        ), ''),
+        (TEAL, (
+            ('按需缓存官方 PDF', ('从手册目录中的官方直链下载', '本地缓存命中后可离线读取')),
+            ('Cache official PDFs on demand', ('Download from the official link', 'Read the cached PDF offline')),
+            ('公式 PDF を必要時にキャッシュ', ('カタログの公式直リンクから取得', 'キャッシュ済み PDF はオフラインで参照')),
+        ), 'dl.mitsubishielectric.com'),
+        (GREEN, (
+            ('读取指定 PDF 页', ('提取指定页正文，可渲染 PNG', '一次读取 1–6 个 PDF 页码')),
+            ('Read selected PDF pages', ('Extract text or render PNGs', 'Read 1–6 PDF pages per request')),
+            ('指定した PDF ページを参照', ('本文を抽出、PNG 出力も可能', '1 回に PDF 1～6 ページ')),
+        ), 'read_official_manual_pages'),
+    )
+    x, y, width, pitch = 30, 103, 264, 292
+    for index, (color, labels, code) in enumerate(steps):
+        left = x + index * pitch
+        title, detail = pick(labels, lang)
+        block(c, left, y, width, 142, title, color)
+        if code:
+            c.text(left + 14, y + 53, code, 12.5, color, 600, mono=True, maxw=width - 28)
+        lines(c, left + 14, y + 85, detail, 12.5, 22, maxw=width - 28)
+        if index + 1 < len(steps):
+            c.wire([(left + width, y + 71), (left + pitch, y + 71)], WIRE, 1.4)
 
-    sy = 330
-    block(c, 30, sy, 1140, 146, pick(('知识存储（发布包不含厂商手册 PDF 原文及原始索引）', 'Knowledge storage (no vendor manual PDFs or raw indexes are shipped)',
-                                      'ナレッジストア（ベンダーマニュアル PDF と元インデックスは同梱しません）'), lang), SOFT)
-    stores = pick((
-        (('文本池', 'exact_search_storage', ('SHA-256 去重池化，按型号保留独立行', 'FTS5 视图挂接，BM25 统计与未压缩一致')),
-         ('事实库', 'OwnerDefinitionStore', ('owner-field-row-v3 · fact_field_codec', '启动只读身份头，命中后 hydrate_owner')),
-         ('检索器', 'knowledge.retriever', ('实体 · BM25 · Dense/LSA 统一入口', '跨库检索使用域命名空间'))),
-        (('Text pool', 'exact_search_storage', ('SHA-256 dedup, per-model binding rows', 'FTS5 views keep BM25 statistics identical')),
-         ('Fact store', 'OwnerDefinitionStore', ('owner-field-row-v3 · fact_field_codec', 'Identity headers first, hydrate on hit')),
-         ('Retriever', 'knowledge.retriever', ('One entry: entity · BM25 · Dense/LSA', 'Domain namespaces across stores'))),
-        (('テキストプール', 'exact_search_storage', ('SHA-256 重複排除、型式別の行を保持', 'FTS5 ビューで BM25 統計を維持')),
-         ('事実ストア', 'OwnerDefinitionStore', ('owner-field-row-v3 · fact_field_codec', '起動時は識別ヘッダのみ、命中時に展開')),
-         ('リトリーバ', 'knowledge.retriever', ('実体 · BM25 · Dense/LSA の統一入口', 'ストア横断はドメイン名前空間で分離')))), lang)
-    for i, (title, module, items) in enumerate(stores):
-        bx = 46 + i * 374
-        c.rect(bx, sy + 38, 358, 94, PANEL, LIGHT)
-        c.text(bx + 12, sy + 60, title, 13, INK, 600)
-        c.text(bx + 346, sy + 60, module, 11.5, BLUE, 400, 'end', True)
-        lines(c, bx + 12, sy + 86, items, 12.5, 22, MUTED, 334)
-    c.wire([(365, sy), (365, 292)], WIRE, 1.3)
+    block(c, 30, 278, 1140, 100, pick((
+        '发布包与本地缓存', 'Bundled resources and local cache', '同梱リソースとローカルキャッシュ',
+    ), lang), SOFT)
+    lines(c, 46, 328, pick((
+        ('随包提供 89 本官方手册的目录元数据与 pypdfium2 读页组件。厂商 PDF 原文与离线正文索引均不随包分发。',
+         '手册页码从 1 开始，按 PDF 文件中的实际页序读取。'),
+        ('The package ships catalog metadata for 89 official manuals and the pypdfium2 page reader. Vendor PDFs and offline full-text indexes are excluded.',
+         'Page numbers are 1-based and follow the order in the PDF file.'),
+        ('公式マニュアル 89 冊のカタログメタデータと pypdfium2 を同梱。メーカーの PDF 原本とオフライン本文索引は含まれません。',
+         'PDF ファイルの先頭ページを 1 とし、ファイル内の順序で指定します。'),
+    ), lang), 13, 22, maxw=1108)
     return c
 
 
@@ -583,10 +621,10 @@ def feature_functions(lang):
             ('GXW オフライン編集', '既存プロジェクトのソース、宣言、コメントを一括編集'),
         ), ('inspect_gxw_project · import_gxw_project', 'read_gxw_source · edit_gxw_project')),
         (BLUE, (
-            ('生成上下文与检索', '按 CPU 取得指令事实与工程范例'),
-            ('Context and retrieval', 'Retrieve CPU-scoped instruction facts and examples'),
-            ('生成コンテキストと検索', 'CPU に応じた命令知識とエンジニアリング事例を検索'),
-        ), ('get_generation_context · search_plc_manual',)),
+            ('官方手册定位与读页', '定位 89 本目录中的章节，缓存官方 PDF 并按页读取'),
+            ('Official manual lookup', 'Find sections in the 89-manual catalog and read PDF pages'),
+            ('公式マニュアルの参照', '89 冊のカタログで節を特定し、公式 PDF のページを参照'),
+        ), ('search_plc_manual · read_official_manual_pages',)),
         (BLUE, (
             ('GX Works2 只读快照', '发现正在运行的窗口并读取程序快照'),
             ('GX Works2 snapshots', 'Find open windows and read program snapshots'),
@@ -613,19 +651,19 @@ def feature_functions(lang):
             ('GXW のソース診断', 'ステップ位置と割付アドレスを確認し、コンパイル結果を比較'),
         ), ('locate_native_code_steps · compare_native_compiled_code', 'read_native_device_assignments')),
         (TEAL, (
-            ('GX3 盘点与 lint', '读取源码，追踪软元件写入并检查写冲突'),
-            ('GX3 inspection and lint', 'Read source, trace device writes and check for conflicts'),
-            ('GX3 の確認と lint', 'ソースを読み、デバイス書き込みと競合を確認'),
+            ('GX3 盘点与安全 lint', '读取源码、追踪软元件并执行 6 条工控安全检查'),
+            ('GX3 inspection and lint', 'Read sources, trace devices and run six safety lint rules'),
+            ('GX3 の確認と安全 lint', 'ソースとデバイスを確認し、産業制御向け 6 ルールを検査'),
         ), ('inspect_gx3_project · read_gx3_source', 'trace_gx3_device · lint_gx3_project')),
         (TEAL, (
-            ('GX3 校验与编辑', '校验 LD 与 ST 迁移，local 模式新建或编辑'),
-            ('GX3 validation and editing', 'Check LD and ST migration. Create or edit in local mode.'),
-            ('GX3 の検証と編集', 'LD と ST 移行を検証し、local モードで作成・編集'),
+            ('GX3 校验与编辑', '基础梯级离线合成，扩展指令由原生 bodyMLD 导入'),
+            ('GX3 validation and editing', 'Offline basic rungs and native bodyMLD extensions'),
+            ('GX3 の検証と編集', '基本ラングはオフライン生成、拡張命令は bodyMLD で取り込み'),
         ), ('validate_gx3_ladder · validate_gx3_st', 'create_gx3_project · edit_gx3_project')),
         (TEAL, (
-            ('GX3 声明与 ST POU', 'FX5U / R04CPU · 结构体、标签与 ST POU'),
-            ('GX3 declarations and POUs', 'FX5U / R04CPU · structures, labels and ST POUs'),
-            ('GX3 の宣言と ST POU', 'FX5U / R04CPU · 構造体、ラベル、ST POU'),
+            ('GX3 声明、POU 与注释', '结构体、标签、ST POU、梯级行声明与软元件注释'),
+            ('GX3 declarations and POUs', 'Structs, labels, ST POUs, row and device comments'),
+            ('GX3 の宣言、POU、コメント', '構造体、ラベル、ST POU、行ステートメント、デバイスコメント'),
         ), ('edit_gx3_project', 'structs · global_labels · local_labels · new_pous')),
         (TEAL, (
             ('GX3 编译交付', 'local 模式编译、冷重开，可选发布与 XML 导出'),
@@ -638,17 +676,22 @@ def feature_functions(lang):
             ('Simulator2 のライブ波形', '起動済みターゲットの型付き信号を読み取り専用で採取'),
         ), ('connect_simulator · start_simulator_trace',)),
         (GREEN, (
-            ('Simulator3 采样', '对已编译的 FX5U / R04CPU 隔离副本只读采样'),
-            ('Simulator3 sampling', 'Read an isolated compiled FX5U / R04CPU copy'),
-            ('Simulator3 のサンプリング', 'コンパイル済み FX5U / R04CPU の隔離コピーから読み取り'),
+            ('Simulator3 上电只读采样', '21 款 CPU · 隔离副本上电后采样 D 字与 M/Y/SM 位'),
+            ('Simulator3 power-on sampling', 'All 21 CPUs · D words and M/Y/SM bits on isolated copies'),
+            ('Simulator3 起動時サンプリング', '全 21 機種 · 隔離コピーの D ワードと M/Y/SM ビットを読み取り'),
         ), ('read_gx3_simulator_devices',)),
+        (GREEN, (
+            ('Simulator3 多步激励', '21 款 CPU · 本机仿真、断言与 X / Y 覆盖率'),
+            ('Simulator3 stimulus scenarios', 'All 21 CPUs · local simulation, assertions and X/Y coverage'),
+            ('Simulator3 多段入力シナリオ', '全 21 機種 · ローカルシミュレーション、期待値、X / Y カバレッジ'),
+        ), ('run_gx3_simulator_scenario',)),
     )
     left, table_width, top, row_height = 30, 1140, 120, 44
     c = Canvas(lang, 1200, top + row_height * len(rows) + 26, 'functions')
     frame(c, *pick((
-        ('功能一览', 'GX Works2 与 GX Works3 的常用 MCP 工具'),
-        ('Function overview', 'Common MCP tools for GX Works2 and GX Works3'),
-        ('機能一覧', 'GX Works2 と GX Works3 の主な MCP ツール'),
+        ('功能一览', '0.5.0 提供 68 个 MCP 工具（其中 11 个用于 GX Works3）· 常用入口'),
+        ('Function overview', 'Common tools in 0.5.0 · 68 MCP tools, including 11 for GX Works3'),
+        ('機能一覧', '0.5.0 の主なツール · MCP 68 ツール、うち GX Works3 専用は 11'),
     ), lang))
     columns = ((left, 233), (263, 425), (688, 482))
     headers = pick((

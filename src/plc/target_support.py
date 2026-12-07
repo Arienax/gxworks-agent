@@ -12,6 +12,9 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from gxworks2.project_profiles import GXWORKS2_NATIVE_VERSION, NATIVE_PROJECT_PROFILES, native_project_profile
+from plc.gx3_support import (
+    CREATE_LD_ST_FBD_CPUS, DECLARATION_CPUS, IQF_LD_CPUS, IQR_LD_CPUS, PROTECTED_DEFAULT_CPUS, SIMULATOR_CPUS,
+)
 from plc.runtime_semantics import control_runtime_facts
 from plc.target_identity import CORE_ONLY_TARGETS as CORE_TARGET_IDENTITIES
 from plc.target_identity import GX3_CPU_GROUPS, PLATFORM_GXWORKS3, gx3_target_identity, is_parameter_only
@@ -22,7 +25,7 @@ GXWORKS3_NATIVE_VERSION = "1.128.0.1"
 GXWORKS3_HEADLESS_SCOPE = "isolated_headless_project"
 GX3_OPERATIONS = (
     "create_ladder", "create_st", "create_fbd", "create_sfc", "create_unspecified",
-    "compile", "save", "cold_reopen", "xml_export", "simulation",
+    "compile", "save", "cold_reopen", "xml_export", "import_declarations", "simulation",
 )
 # Core identities only: these are not GX Works2 native menu options.
 # Operation capabilities remain gated by exact CPU source-scoped facts.
@@ -150,6 +153,9 @@ class TargetSupportRegistry:
         operations = {}
         for operation in GX3_OPERATIONS:
             reason = target_boundary or ("unsupported_headless_sfc" if operation == "create_sfc" else None)
+            if (reason is None and member in PROTECTED_DEFAULT_CPUS and not operation.startswith("create_")
+                    and software_version == GXWORKS3_NATIVE_VERSION and scope == GXWORKS3_HEADLESS_SCOPE):
+                reason = "GX3_PROTECTED"
             row = self._evidence.get((member, operation, software_version, scope, native_ui_language))
             if row is not None:
                 operations[operation] = {"status": row.status, "evidence": [vars(row).copy()]}
@@ -262,11 +268,22 @@ _GX3_HEADLESS_RECEIPTS = {
     "R16NCCPU": {"create_ladder": "create-r16nccpu-ld"},
 }
 
+_GX3_MATRIX_OPERATIONS = {
+    **dict.fromkeys(("create_ladder", "create_st", "create_fbd"), CREATE_LD_ST_FBD_CPUS),
+    **dict.fromkeys(("compile", "save", "cold_reopen", "xml_export"), IQF_LD_CPUS | IQR_LD_CPUS),
+    "import_declarations": DECLARATION_CPUS,
+    "simulation": SIMULATOR_CPUS,
+}
+
 DEFAULT_TARGET_SUPPORT = TargetSupportRegistry((
     *_default_live_evidence(),
     *(TargetEvidence(cpu, operation, "verified", "gxworks3-sprint-1.5/" + receipt,
                      GXWORKS3_NATIVE_VERSION, GXWORKS3_HEADLESS_SCOPE)
       for cpu, receipts in _GX3_HEADLESS_RECEIPTS.items() for operation, receipt in receipts.items()),
+    *(TargetEvidence(cpu, operation, "verified", f"gxworks3-1.128.0.1/{cpu}/{operation}",
+                     GXWORKS3_NATIVE_VERSION, GXWORKS3_HEADLESS_SCOPE)
+      for operation, cpus in _GX3_MATRIX_OPERATIONS.items() for cpu in sorted(cpus)
+      if operation not in _GX3_HEADLESS_RECEIPTS.get(cpu, {})),
 ))
 
 

@@ -17,7 +17,7 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.runtime import ToolRuntime, public_tool_result_data
 from agent_runtime.tool_policy import (
-    GX3_AUTHORING_TOOL_NAMES, GX3_FILE_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
+    GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_LOCAL_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
 )
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema
 from gxw.protection import GXWProtectionError
@@ -42,6 +42,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                                else output_schema(function["name"])),
                 annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES,
                     "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
+                    "read_official_manual_pages",
                     "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",
                     "inspect_gxworks2_csv_files", "get_generation_context", "get_fbd_catalog",
                     "read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps",
@@ -50,6 +51,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                     "get_simulator_status", "read_simulator_devices", "list_projects", "get_operation_status",
                     "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
                     "get_simulator_trace", "stop_simulator_trace"},
+                    **({"openWorldHint": True} if name == "read_official_manual_pages" else {}),
                     "destructiveHint": function["name"] in {
                         "import_current_program_to_gxworks2", "execute_native_engineering"}})
 
@@ -208,7 +210,7 @@ class MCPToolAdapter:
         for schema in self.runtime.list_tools():
             function = schema["function"]
             name = function["name"]
-            if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in GX3_FILE_TOOL_NAMES:
+            if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in GX3_LOCAL_TOOL_NAMES:
                 continue
             tools.append(mcp_tool(schema, read_budget_tokens=budget))
         return [*tools, mcp_tool(restore_tool_schema(), read_budget_tokens=budget)]

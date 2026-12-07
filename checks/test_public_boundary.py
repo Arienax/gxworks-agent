@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
+import gzip
 from io import BytesIO, StringIO
 import json
 import lzma
@@ -202,6 +203,18 @@ def test_private_paths_are_checked_in_text_and_supported_binary():
                 assert not any(content.decode() in problem for problem in problems)
 
 
+def test_compressed_manual_catalog_keeps_content_checks():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        name = boundary.MANUAL_CATALOG
+        write(root, name, gzip.compress(b'{"manuals": {}}'))
+        assert boundary.check_file(name, root=root) == []
+        write(root, name, gzip.compress(b'C:' + b'\\Users\\Example\\project'))
+        assert any('local user path' in problem for problem in boundary.check_file(name, root=root))
+        write(root, name, b'invalid gzip')
+        assert boundary.check_file(name, root=root) == [f'{name}: invalid gzip manual catalog']
+
+
 def test_unexpected_binary_invalid_encoding_and_lfs_are_rejected():
     cases = {
         'src/binary.py': b'normal\x00content',
@@ -285,6 +298,7 @@ CASES = (test_manual_review_tools_remain_private_without_banning_authored_tools,
     test_export_is_independent_of_git_ignores,
     test_private_inputs_are_rejected_without_local_ignore_rules,
     test_private_paths_are_checked_in_text_and_supported_binary,
+    test_compressed_manual_catalog_keeps_content_checks,
     test_unexpected_binary_invalid_encoding_and_lfs_are_rejected,
     test_template_archives_keep_structure_and_content_checks,
     test_required_delivery_files_are_checked_without_source_registration)

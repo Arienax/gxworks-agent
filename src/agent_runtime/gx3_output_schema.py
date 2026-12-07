@@ -32,8 +32,14 @@ _TRACE = {**_PAGE, "device": _TEXT, "comment": _NULLABLE_TEXT, "xref_counts_by_l
           "unresolved_path_count": _COUNT, "truncated": _FLAG}
 _LINT_FINDING = {"type": "object", "required": ["code", "device", "reference_count", "references"],
                  "properties": {"code": _TEXT, "device": _TEXT, "reference_count": _COUNT, "references": _OBJECTS,
-                                "severity": {"const": "warning"}, "first_read_pos": {"type": "number"},
-                                "first_write_pos": {"type": "number"}, "note": _TEXT},
+                                "severity": {"enum": ["info", "warning"]}, "first_read_pos": {"type": "number"},
+                                "first_write_pos": {"type": "number"}, "note": _TEXT, "message": _TEXT,
+                                "interlock": _TEXT, "comment": _TEXT, "rungs": _OBJECTS,
+                                "guarded_branches": {"type": "array", "items": _COUNT},
+                                "unguarded_branches": {"type": "array", "items": _COUNT},
+                                "states": {"type": "array", "items": {"type": "integer"}},
+                                "cleared_words": _TEXTS, "reset_latches": _TEXTS,
+                                "downstream_outputs": _TEXTS, "downstream_output_count": _COUNT},
                  "allOf": [{"if": {"properties": {"code": {"const": "read_before_write_scan_delay"}}},
                             "then": {"required": ["severity", "first_read_pos", "first_write_pos", "note"]}}]}
 _LINT = {**_PROJECT, **_PAGE, "absence_checks": {"enum": ["checked", "partial"]}, "finding_count": _COUNT,
@@ -57,9 +63,10 @@ _STATIC_CHECK = {**_DIAGNOSTICS, "plc_model": _TEXT, "status": _ST_STATUS, "synt
 _LD_DIAGNOSTIC = {"type": "object", "required": ["rung_index", "path", "code", "message", "suggestion"],
                   "properties": {"rung_index": _NULLABLE_COUNT, "path": _TEXT, "code": _TEXT,
                                  "message": _TEXT, "suggestion": _TEXT}}
-_LD_SUMMARY = {"type": "object", "required": ["rung_index", "width", "height", "output_count"],
+_LD_SUMMARY = {"type": "object", "required": ["rung_index", "output_count"],
                "properties": {key: _COUNT for key in ("rung_index", "width", "height", "output_count")} | {"comment": _TEXT}}
 _LD_CHECK = {"plc_model": _TEXT, "status": {"enum": ["passed", "failed"]},
+             "write_path": {"enum": ["lddb", "bodyMLD"]},
              "error_count": _COUNT, "warning_count": _COUNT, "rung_count": _COUNT, "truncated": _FLAG,
              "diagnostics": {"type": "array", "items": _LD_DIAGNOSTIC, "maxItems": 12},
              "rung_summaries": {"type": "array", "items": _LD_SUMMARY, "maxItems": 12},
@@ -69,9 +76,15 @@ _LD_CHECK_OBJECT = {"type": "object", "required": list(_LD_CHECK), "properties":
 _ARTIFACT = {"output_path": _NULLABLE_TEXT, "gx3_ref": _NULLABLE_TEXT, "compile_state": _NULLABLE_TEXT}
 _STAGE_STATUS = {"enum": ["passed", "failed", "skipped", "unsupported"]}
 _COMMENT_REGISTRATION = {"enum": ["native_registered", "existing_registered_dc"]}
+_COMMENT_COUNTS = {"rung_comment_count": _COUNT, "device_comment_count": _COUNT, "comment_warnings": _TEXTS}
 _COMMENT_VISIBILITY = {"type": "object", "required": ["status", "requested", "read", "matched"],
                        "properties": {"status": {"enum": ["skipped", "verified", "mismatch", "unverified"]},
                                       "requested": _COUNT, "read": _COUNT, "matched": _COUNT}}
+_POU_DOWNLOAD = {"type": "object", "properties": {
+    "status": _STAGE_STATUS, "code": _NULLABLE_TEXT, "missing": _TEXTS,
+    "missing_count": _COUNT, "required_count": _COUNT, "method": _NULLABLE_TEXT,
+    "hresult": {"type": ["integer", "null"]}, "return_code": {"type": ["integer", "null"]},
+}}
 _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
             "compile": {"type": "object", "required": ["status", "compiled_before", "compiled_after",
                                                        "errors", "warnings", "check_warnings", "check_program_enabled"],
@@ -82,22 +95,24 @@ _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
             "cold_reopen": {"type": "object", "required": ["status", "compiled", "cpu", "pous", "comment_visibility"],
                             "properties": {"status": _STAGE_STATUS, "compiled": _NULLABLE_FLAG, "cpu": _NULLABLE_TEXT,
                                            "pous": _TEXTS, "total_pous": _COUNT, "comment_visibility": _COMMENT_VISIBILITY}},
-            "xml_export": _OBJECT, "message": _TEXT}
+            "xml_export": _OBJECT, "xml_import": _OBJECT, "pou_download": _POU_DOWNLOAD,
+            "warm_pou_download": _OBJECT, "message": _TEXT}
 _AUTHORING = {
     "validate_gx3_st": ({**_STATIC_CHECK, "migration_findings": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 12},
                          "migration_finding_count": _COUNT}, list(_STATIC_CHECK)),
     "validate_gx3_ladder": (_LD_CHECK, list(_LD_CHECK)),
     "create_gx3_project": (
         {"status": _STAGE_STATUS, "code": _NULLABLE_TEXT, **_ARTIFACT, "cpu": _TEXT, "language": _TEXT,
-         "comment_registration": _COMMENT_REGISTRATION,
+         "comment_registration": _COMMENT_REGISTRATION, **_COMMENT_COUNTS,
          "st_member": _TEXT, "st_block_id": _TEXT, "ld_member": _TEXT, "ladder_static_check": _LD_CHECK_OBJECT,
          "static_check": {"type": "object", "required": list(_STATIC_CHECK), "properties": _STATIC_CHECK},
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE}},
         ["status", "code", *list(_ARTIFACT), "cpu", "language"]),
     "edit_gx3_project": (
         {"status": _STAGE_STATUS, "code": _NULLABLE_TEXT, **_ARTIFACT, "changed_members": _TEXTS,
-         "comment_registration": _COMMENT_REGISTRATION,
+         "comment_registration": _COMMENT_REGISTRATION, **_COMMENT_COUNTS,
          "ladder_static_check": _LD_CHECK_OBJECT,
+         "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE},
          "changed_member_count": _COUNT, "applied_edits": _COUNT, "static_check_count": _COUNT,
          "static_checks_truncated": _FLAG, "static_checks": {"type": "array", "items": {"type": "object",
              "required": [*list(_STATIC_CHECK), "source_id", "block_id"],
@@ -113,21 +128,49 @@ _AUTHORING = {
 }
 
 
+_CPU_DIAGNOSTICS = {**dict.fromkeys(("sd0", "sd203", "k4sm0", "k4sm400"), {"type": "integer", "minimum": 0, "maximum": 65535}),
+                    **dict.fromkeys(("sm0", "sm1", "sm403"), _FLAG)}
 _SIMULATION = {
     "cpu": _TEXT, "status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
     "values": {"type": "object", "maxProperties": 64, "additionalProperties": _COUNT},
     "device_details": {"type": "object", "maxProperties": 64, "additionalProperties": {
         "type": "object", "required": ["comment", "value_encoding"],
         "properties": {"comment": _NULLABLE_TEXT, "value_encoding": {"enum": ["uint16", "bit_0_or_1"]}}}},
-    "simulation": {"type": "object", "required": ["active", "already_running", "stopped"],
-                   "properties": {"active": _NULLABLE_FLAG, "already_running": _FLAG, "stopped": _FLAG}},
+    "simulation": {"type": "object", "required": ["active", "already_running", "stopped", "run_status", "error_code", "diagnostics"],
+                   "properties": {"active": _NULLABLE_FLAG, "already_running": _FLAG, "stopped": _FLAG,
+                                  "run_status": {"enum": ["RUN", "STOP", "PAUSE", "UNKNOWN", None]},
+                                  "error_code": _NULLABLE_TEXT,
+                                  "diagnostics": {"type": ["object", "null"], "required": list(_CPU_DIAGNOSTICS),
+                                                  "properties": _CPU_DIAGNOSTICS}}},
     "evidence_boundary": _TEXTS,
 }
+_SIMULATOR_NATIVE_DIAGNOSTIC = {"type": "object", "properties": {
+    "message": _NULLABLE_TEXT, "method": _NULLABLE_TEXT,
+    "hresult": {"type": ["integer", "null"]}, "return_code": {"type": ["integer", "null"]},
+}}
+_SCENARIO_STEP = {
+    "index": _COUNT, "label": _NULLABLE_TEXT, "passed": _FLAG, "values": _SIMULATION["values"],
+    "mismatches": {"type": "object", "maxProperties": 64, "additionalProperties": {
+        "type": "object", "required": ["expected", "actual"], "properties": {"expected": _COUNT, "actual": _COUNT}}},
+    "diagnostics": _SIMULATION["simulation"]["properties"]["diagnostics"],
+}
+_SCENARIO_COVERAGE = dict.fromkeys(("exercised_inputs", "constant_inputs", "unexercised_inputs",
+                                  "unexercised_outputs", "coverage_warnings"), _TEXTS)
 
 
 def gx3_output_schema(name):
     if name == "read_gx3_simulator_devices":
-        return _envelope(name, {"type": "object", "required": list(_SIMULATION), "properties": _SIMULATION})
+        return _envelope(name, {"type": "object", "required": list(_SIMULATION),
+                               "properties": {**_SIMULATION, "native_diagnostic": _SIMULATOR_NATIVE_DIAGNOSTIC}})
+    if name == "run_gx3_simulator_scenario":
+        detail = {key: _SIMULATION[key] for key in ("cpu", "status", "code", "simulation", "evidence_boundary")}
+        detail.update(passed=_FLAG, failed_step={"type": ["integer", "null"], "minimum": 0, "maximum": 31},
+                      coverage={"type": "object", "required": list(_SCENARIO_COVERAGE),
+                                "properties": _SCENARIO_COVERAGE},
+                      steps={"type": "array", "maxItems": 32, "items": {
+                          "type": "object", "required": list(_SCENARIO_STEP), "properties": _SCENARIO_STEP}})
+        return _envelope(name, {"type": "object", "required": list(detail),
+                               "properties": {**detail, "native_diagnostic": _SIMULATOR_NATIVE_DIAGNOSTIC}})
     if name in _AUTHORING:
         detail, required = _AUTHORING[name]
         return _envelope(name, {"type": "object", "required": [*required, *_AUTHORING_COMMON],

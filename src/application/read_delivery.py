@@ -38,6 +38,8 @@ READ_RESULT_SCHEMAS = {
     'get_design_context': {'type': 'object', 'required': ['analysis_id', 'analysis_instructions', 'knowledge'],
                            'properties': {'analysis_instructions': {'type': 'string'}, 'knowledge': {'type': 'array'}}},
     'search_plc_manual': {'type': 'object', 'properties': {
+        'mode': {'type': 'string', 'enum': ['references_only', 'full_facts']},
+        'references': {'type': 'array', 'items': {'type': 'object'}},
         'results': {'type': 'array', 'items': {'type': 'object'}},
         'coverage': {'type': 'object'},
     }},

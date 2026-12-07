@@ -70,14 +70,42 @@ def test_simulator_rejects_stale_and_protected_before_native_launch(tmp_path, mo
 
     async def exercise():
         async with Client(_server()) as client:
-            for path, code in ((stale, "GX3_SIMULATOR_REQUIRES_COMPILE"), (protected, "GX3_PROTECTED")):
-                error = await _call(client, "read_gx3_simulator_devices", path=str(path), devices=["D20"])
-                assert error["code"] == code and error["next_actions"][0]["tool"] == "compile_gx3_project"
+            error = await _call(client, "read_gx3_simulator_devices", path=str(stale), devices=["D20"])
+            assert error["code"] == "GX3_SIMULATOR_REQUIRES_COMPILE"
+            assert error["next_actions"][0]["tool"] == "compile_gx3_project"
+            error = await _call(client, "read_gx3_simulator_devices", path=str(protected), devices=["D20"])
+            assert error["code"] == "GX3_PROTECTED" and error["next_actions"] == []
             assert calls == []
             error = await _call(client, "read_gx3_simulator_devices", path=str(uncompiled), devices=["D20"])
             assert error["code"] == "GX3_SIMULATOR_REQUIRES_COMPILE"
             assert error["next_actions"][0]["tool"] == "compile_gx3_project"
             assert calls == [(uncompiled.read_bytes(), ("D20",), "FX5U", 90)]
+
+    anyio.run(exercise)
+
+
+def test_simulator_reports_cpu_error_and_withholds_values(tmp_path, monkeypatch):
+    from gxworks3.adapter import (CallReceipt, GxWorks3Adapter, SimulationReceipt, SimulatorDiagnostics,
+                                  SimulatorReadReceipt, WorkerReceipt)
+
+    path = tmp_path / "simulation.gx3"
+    path.write_bytes(blank_ladder(tmp_path))
+    diagnostic = CallReceipt("ReadDeviceRandom", 1, 0, 0, {"phase": "diagnostics"})
+    worker = WorkerReceipt("simulate_read", None, 1, 1, "simulator_cpu_error", "CPU error", (diagnostic,))
+    simulation = SimulationReceipt("failed", "simulator_cpu_error", active=True, stopped=True,
+                                   diagnostics=SimulatorDiagnostics(0x21A0, 2, 3, 1))
+    monkeypatch.setattr(GxWorks3Adapter, "read_simulator3_devices",
+                        lambda *a, **kw: SimulatorReadReceipt("failed", "simulator_cpu_error", simulation, worker))
+    monkeypatch.setattr("shared.paths.local_data_dir", lambda: tmp_path / "native-state")
+
+    async def exercise():
+        async with Client(_server()) as client:
+            reply = await _call(client, "read_gx3_simulator_devices", path=str(path), devices=["D20"])
+            assert (reply["status"], reply["code"], reply["values"]) == ("failed", "simulator_cpu_error", {})
+            assert reply["simulation"]["run_status"] == "STOP"
+            assert reply["simulation"]["error_code"] == "0x21A0"
+            assert reply["simulation"]["diagnostics"]["sm403"] is False
+            assert reply["native_diagnostic"]["method"] == "ReadDeviceRandom"
 
     anyio.run(exercise)
 
@@ -141,7 +169,7 @@ def test_gx3_mcp_source_and_format_routes(tmp_path):
             assert result["status"] == "protected" and result["archive_format"] == "7z"
             assert result["visible_member_count"] == 1 and result["cpu"] is result["gx3_ref"] is None
             assert result["compile_state"] == "unavailable" and result["sources"] == result["next_actions"] == []
-            assert "密码保护" in " ".join(result["evidence_boundary"])
+            assert "容器受保护" in " ".join(result["evidence_boundary"])
 
     anyio.run(exercise)
     assert source.read_bytes() == original

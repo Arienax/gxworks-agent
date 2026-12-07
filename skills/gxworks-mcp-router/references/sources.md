@@ -1,6 +1,6 @@
 # 来源与维护
 
-本次依据 `D:\gxworks-agent-public` 于 2026-11-09 的本地工作树整理，HEAD 为 `9ff788da877b375afd9e98f9b3b1ef18be863b3f`。工作树包含尚未提交的新 RAG 接入与 public 修复；这些能力不归于该旧提交，也不代表已发布或当前连接服务已经更新。`D:\gxworks-agent-integration` 是另一份中间版本，不应当作当前运行服务。
+本技能随 GXWorks Agent 源码提供。可用工具和参数以当前连接服务公布的工具列表和 schema 为准。
 
 ## 按问题查源码
 
@@ -13,8 +13,8 @@
 | `src/agent_runtime/specification_tools.py` | 规格读取、draft_revision、草稿修改和确认。 |
 | `src/agent_runtime/generation_tools.py` | 语言/版本对应的生成输入、output_contract 和 review 合同。 |
 | `src/application/read_delivery.py` | 文档分页、游标与引用交付。 |
-| `src/shared/model_context.py` | 默认模型技术投影、来源维护信息与调试视图。 |
-| `src/knowledge/structured_facts.py`, `retriever.py` | 当前型号结构化事实、检索与覆盖。 |
+| `src/shared/model_context.py` | 生成上下文中的手册引用与技术内容。 |
+| `src/knowledge/manual_locator.py` | 三菱官方手册定位、匹配调试与原文核对指引。 |
 | `src/plc/instruction_knowledge.py` | 指令族组合及编程通则的运行时读取。 |
 | `src/application/source_plan.py` | 用户显式实现约束与实际源码映射检查。 |
 | `src/application/gxw_delivery.py` | 四语言 GXW 优先交付、降级和原生结果。 |
@@ -26,6 +26,6 @@
 
 同步仓库 `skills/gxworks-mcp-router/` 与实际安装目录；仅修改文档不会重新加载 MCP 服务。新增或调整工具时从上述注册处核对，不在多份文件中复制完整 schema。`tool-names.txt` 为共享工具、local 扩展与 MCP 会话资料恢复工具名称的并集，实际连接仍可能是其中一部分。
 
-`SKILL.md` 的 `mitsubishi-programming-system:start/end` 标记区块会被 `programming_system_prompt()` 直接放入内置生成模型的 system prompt。路由、架构和操作说明放在标记外；改区块内的文字属于生成行为变更，需要单独考虑影响。本次保持该区块原文。
+`SKILL.md` 的 `mitsubishi-programming-system:start/end` 标记区块会被 `programming_system_prompt()` 直接放入内置生成模型的 system prompt。路由、架构和操作说明放在标记外。修改区块内文字会影响生成行为。
 
 维护后检查 frontmatter、相对链接、工具注册名称，以及运行时是否仍能提取编程通则。文档更新无需运行整个 PLC 测试集，更不能因此默认启动原生 IDE 或模拟器。

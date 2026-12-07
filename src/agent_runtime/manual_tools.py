@@ -10,6 +10,20 @@ from agent_runtime.tool_context import (
 )
 
 
+def _read_official_manual_pages(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    from agent_runtime.tool_errors import ToolPreconditionError
+    from knowledge.official_manual_pages import ManualReadError, read_official_manual_pages
+
+    try:
+        return read_official_manual_pages(
+            arguments["manual_id"], arguments["pdf_pages"],
+            render_images=arguments.get("render_images", False),
+            download_if_missing=arguments.get("download_if_missing", True),
+        )
+    except ManualReadError as error:
+        raise ToolPreconditionError(error.code, str(error), details=error.details) from error
+
+
 def _language_coverage(rows, languages, *, debug=False, explicit_query_langs=frozenset()):
     from knowledge.structured_facts import authored_packet
     matches = {language: set() for language in languages}
@@ -51,9 +65,7 @@ def _language_coverage(rows, languages, *, debug=False, explicit_query_langs=fro
 
 def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     import re
-    from knowledge.retriever import retrieve_fact_aware_knowledge
-    from knowledge.structured_facts import retrieval_coverage, authored_packet
-    from knowledge.evidence import evidence_record
+    from knowledge.mode import is_references_only
 
     query = str(arguments.get("query") or "").strip()
     if not query:
@@ -90,8 +102,28 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
         language = next(iter(explicit_query_langs)) if len(explicit_query_langs) == 1 else None
     languages = query_languages(query, language)
     top_k = int(arguments.get("top_k", 5))
+    debug = bool(arguments.get('debug', False))
+    scope = {'query': query, 'plc_model': context.plc_model, 'language': language, 'language_source': source}
+    if is_references_only():
+        from application.compact_bindings import CompactBindings
+        from knowledge.manual_locator import locate_manuals
+        from knowledge.analysis_router import route_analysis_request
+        from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+
+        located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
+                                 aspects=arguments.get('aspects'), debug=debug)
+        forms = []
+        if language in {None, 'ladder'} and located['references']:
+            route = route_analysis_request(query, resolve_opcode=lambda opcode:
+                DEFAULT_INSTRUCTION_REGISTRY.resolve_form(opcode, cpu=context.plc_model))
+            forms = CompactBindings(context.plc_model).instruction_forms(route.opcodes)
+        return {**scope, **located, 'mode': 'references_only', 'results': [],
+                'count': len(located['references']), **({'instruction_forms': forms} if forms else {})}
+
+    from knowledge.retriever import retrieve_fact_aware_knowledge
+    from knowledge.structured_facts import retrieval_coverage, authored_packet
+    from knowledge.evidence import evidence_record
     from knowledge.instruction_presentation import instruction_delivery_languages
-    debug = arguments.get('debug', False)
     delivery_languages = ([language] if debug else
         instruction_delivery_languages(query, language, project_language))
     rows = []
@@ -114,8 +146,7 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
     if languages:
         coverage['language'] = _language_coverage(
             rows, languages, debug=bool(debug), explicit_query_langs=explicit_query_langs)
-    scope = {'query': query, 'plc_model': context.plc_model, 'language': language,
-             'language_source': source, 'coverage': coverage}
+    scope.update(mode='full_facts', coverage=coverage)
     if not debug:
         from shared.model_context import technical_knowledge_results, model_knowledge_coverage
         origins = {}

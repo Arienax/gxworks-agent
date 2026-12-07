@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import threading
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import (SAFE_TOOL_NAMES, READ_ONLY_TOOL_NAMES, DISCOVERY_TOOL_NAMES,
                                      ToolDefinition, ToolRegistry, build_tool_context)
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS
-from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES
+from agent_runtime.tool_policy import GX3_LOCAL_TOOL_NAMES
 from agent_runtime.runtime import public_tool_result_data
 from application.workbench import WorkbenchService
 from application.design_session import DesignSession
@@ -163,7 +164,7 @@ class EngineeringSession:
     def list_tools(self, context=None):
         return self.registry.schemas() + [tool for tool in self.service.projects.runtime.list_tools()
             if tool['function']['name'] not in self.registry.names
-            and not (getattr(self, '_host_owned', False) and tool['function']['name'] in GX3_FILE_TOOL_NAMES)]
+            and not (getattr(self, '_host_owned', False) and tool['function']['name'] in GX3_LOCAL_TOOL_NAMES)]
 
     def check(self):
         """Read-only setup diagnostics; do not create state or inspect credentials."""
@@ -213,21 +214,24 @@ class EngineeringSession:
                                    defer_read=_context.defer_read)
 
     def finish_host_read(self, tool, document_id, accepted):
-        with self._call_lock, self.service.lock.thread_lock:
-            project_id = self._require_project()
-            registry = self.registry if tool == 'get_design_context' else self.service.projects.runtime.registry
-            store = registry._read_delivery
-            if store is None:
-                return False
-            completed = store.finish_host_read(tool, document_id, project_id, accepted=accepted)
-            if completed is None:
-                return False
-            if accepted and tool == 'get_design_context':
-                analysis_id = completed['receipt']
-                self.design.mark_read_complete(project_id, analysis_id, citations=store.design_citations(analysis_id))
-            if accepted and tool == 'search_plc_manual':
-                self._manual_reads.setdefault(project_id, set()).add(document_id)
-            return True
+        with self._call_lock:
+            # Manual lookup can be scoped to an explicit CPU without a project.
+            project_id = (self.project_id or '') if tool == 'search_plc_manual' else self._require_project()
+            workspace_lock = self.service.lock.thread_lock if project_id else nullcontext()
+            with workspace_lock:
+                registry = self.registry if tool == 'get_design_context' else self.service.projects.runtime.registry
+                store = registry._read_delivery
+                if store is None:
+                    return False
+                completed = store.finish_host_read(tool, document_id, project_id, accepted=accepted)
+                if completed is None:
+                    return False
+                if accepted and tool == 'get_design_context':
+                    analysis_id = completed['receipt']
+                    self.design.mark_read_complete(project_id, analysis_id, citations=store.design_citations(analysis_id))
+                if accepted and tool == 'search_plc_manual' and project_id:
+                    self._manual_reads.setdefault(project_id, set()).add(document_id)
+                return True
 
     def _design_proposal(self, _context, arguments):
         project_id = self._new_design_project()
@@ -347,10 +351,11 @@ class EngineeringSession:
                     return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
                 if call.name == 'configure_native_environment':
                     return self.service.projects.runtime.invoke(call, build_tool_context({}))
-                if call.name in GX3_FILE_TOOL_NAMES:
+                if call.name in GX3_LOCAL_TOOL_NAMES:
                     if getattr(self, '_host_owned', False):
-                        return self._error(call, 'PERMISSION_DENIED', 'GX3 file output requires MCP --mode local.')
-                    context = replace(build_tool_context({}), inspection=self.inspection, allow_gx3_file_output=True)
+                        return self._error(call, 'PERMISSION_DENIED', 'This GX3 operation requires MCP --mode local.')
+                    context = replace(build_tool_context({}), inspection=self.inspection, allow_gx3_file_output=True,
+                                      allow_gx3_scenario=True)
                     return self.service.projects.runtime.invoke(call, context)
                 if (self.project_id and not getattr(self, 'host_direct', False)
                         and (call.name == 'get_generation_context' or new_candidate(call.name, arguments))):

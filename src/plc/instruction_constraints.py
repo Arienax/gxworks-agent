@@ -1724,6 +1724,12 @@ def check_language_constraints(target, values, *, plc_model, version=None, conte
     for reference in entry.get('references', []):
         if plc_model not in reference.get('models', [plc_model]):
             continue
+        if (target == 'ST.OPERATOR.POWER' and reference['opcode'] == 'EXPT'
+                and not registry.has_selected_owner_store
+                and registry.definition_entry('EXPT', cpu=plc_model) is None):
+            # The bundled numeric profile and its own constraints execute **.
+            # The EXPT reference adds checks when its separate owner is installed.
+            continue
         bound = {name.upper(): values.get(source, UNKNOWN) for name, source in reference['parameters'].items()}
         child = check_instruction_constraints(reference['opcode'], bound, plc_model=plc_model, language=language,
             version=version, context=context, phase=phase, registry=registry)
@@ -1740,6 +1746,19 @@ def require_constraints(report):
         error = UnknownInstructionSemantics('constraint_' + report['status'] + ':' + report['target'])
         error.constraint_report = report
         raise error
+
+
+def require_simulator_constraints(opcode, values, *, registry, bundled_core=False, bundled_facts=(), **scope):
+    """Use the bundled execution contract when a Core instruction has no owner."""
+    if ((bundled_core or bundled_facts) and not registry.has_selected_owner_store
+            and registry.fact_bundle_current()
+            and registry.definition_entry(opcode, cpu=scope['plc_model']) is None):
+        if bundled_facts:
+            options = {key: value for key, value in scope.items() if key != 'signature_cache'}
+            require_constraints(check_fact_constraints(bundled_facts, values, target=opcode,
+                                                       registry=registry, **options))
+        return
+    require_constraints(check_instruction_constraints(opcode, values, registry=registry, **scope))
 
 
 def evaluate_language_numeric(target, left, right, *, plc_model, precision, version=None, registry=None, stage='stored'):

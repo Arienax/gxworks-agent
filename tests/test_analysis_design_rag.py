@@ -33,6 +33,7 @@ def test_analysis_prompt_has_meta_search_rules_only_in_design_delta():
     assert parsed["suggested_io"] == {}
 
 def test_analysis_retrieves_context_but_generic_generation_requires_fact_target(monkeypatch):
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     calls = []
 
     def fake_context(query, **kwargs):
@@ -49,6 +50,9 @@ def test_analysis_retrieves_context_but_generic_generation_requires_fact_target(
     assert calls and calls[-1][1]["task_type"] == "analysis"
 
     calls.clear()
+    monkeypatch.setattr(knowledge_retriever, "discover_capabilities", lambda *a, **k: {
+        "functions": [], "candidates": [], "queries": [], "gaps": [], "model_calls": 0,
+    })
     result = api._build_knowledge_context(
         "普通三工位顺序控制",
         plc_model="FX3U",
@@ -87,6 +91,7 @@ def design_index(tmp_path, monkeypatch):
                 'target': 'sequential', 'value': {'summary':
                     'FX3U 三个工位依次执行，多阶段顺序和延时。控制架构方案设计合成输入。'}}, ensure_ascii=False),
             '控制架构', 'curated_control_design', 'curated_design', 'design_pattern', 1, 'FX3U', 'analysis'))
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     monkeypatch.setattr(index_access, 'index_path', lambda: path)
     core._close_thread_connection()
     yield path
@@ -157,6 +162,7 @@ def test_haystack_is_the_real_router_and_keeps_business_text_out_of_rules():
 
 
 def test_design_only_does_not_backfill_with_debugging_or_unrelated_facts(monkeypatch):
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     monkeypatch.setattr(knowledge_retriever, "retrieve_knowledge", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no broad fact call")))
     monkeypatch.setattr(knowledge_retriever, "retrieve_design_knowledge", lambda *a, **k: [])
     context = knowledge_retriever.build_knowledge_context("FX3U 输送线工件跟踪方法设计", task_type="analysis", include_design=True)
@@ -272,6 +278,7 @@ def test_retrieval_exception_is_visible_in_receipt_and_operator_export_without_r
     from knowledge.evidence import context_manifest
     from plc.specification.provenance import seal_confirmation
     import shared.diagnostics as diagnostics
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     def unavailable(*args, **kwargs):
         raise ModuleNotFoundError("PRIVATE requirement and secret must not leak", name="haystack")
     monkeypatch.setattr(knowledge_retriever, "build_knowledge_context", unavailable)
@@ -297,6 +304,7 @@ def test_retrieval_exception_is_visible_in_receipt_and_operator_export_without_r
 
 def test_knowledge_runtime_health_is_nonblocking_and_reports_same_dependency(monkeypatch):
     import knowledge.scope as scope
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     def unavailable(*args, **kwargs):
         raise ModuleNotFoundError("do not echo this", name="haystack")
     monkeypatch.setattr(scope, "retrieval_plan", unavailable)
@@ -305,8 +313,13 @@ def test_knowledge_runtime_health_is_nonblocking_and_reports_same_dependency(mon
     assert "do not echo" not in json.dumps(status)
 
 
-def test_bundled_motion_facts_use_structured_direct_manual_evidence():
+def test_full_facts_motion_uses_structured_direct_manual_evidence(monkeypatch):
     from knowledge.evidence import KnowledgeQuery
+    from knowledge.index_access import index_path
+
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
+    if index_path() is None:
+        pytest.skip("requires the full_facts runtime database")
     context = api._build_knowledge_context(KnowledgeQuery(
         "ZRN DRVA M8029 operands completion", precompiled=True,
         metadata={"instruction_fact_mode":"targeted"}), plc_model="FX3U", task_type="generate")
@@ -319,6 +332,25 @@ def test_bundled_motion_facts_use_structured_direct_manual_evidence():
     assert structured["record_ids"]
     assert context.manifest["instruction_facts"]["retrieval_mode"] == "structured_direct"
     assert not context.manifest.get("failure")
+
+
+def test_public_motion_context_locates_official_manual_pages(monkeypatch):
+    from knowledge.evidence import KnowledgeQuery
+
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "references_only")
+    context = api._build_knowledge_context(KnowledgeQuery(
+        "ZRN DRVA M8029 operands completion", precompiled=True,
+        metadata={"instruction_fact_mode": "targeted", "target_mode": "ladder"}),
+        plc_model="FX3U", task_type="generate")
+    assert context.manifest["mode"] == "references_only"
+    assert context.manifest["status"] == "located"
+    assert context.manifest["records"] == []
+    references = context.manifest["manual_references"]
+    assert all(row["pdf_pages"] and row["lookup_state"] == "located_read_manual_to_verify" for row in references)
+    positioning_targets = {target for row in references if row["manual_id"] == "fx3_positioning_k"
+                           for target in row["matched_targets"]}
+    assert {"ZRN", "DRVA"} <= positioning_targets
+    assert any("M8029" in row["matched_targets"] for row in references)
 
 
 def test_flag_companion_packing_keeps_referenced_entity_not_an_unrelated_short_table():

@@ -49,8 +49,11 @@ def _source_knowledge(context, arguments, source, language, confirmed_spec, *, t
                 target_mode=language, confirmed_spec=confirmed_spec, selected_plan_query=selected_query)
         manifest = context_manifest(knowledge, stage='generate')
         handoff = handoff_snapshot(confirmed_spec, evidence=manifest)
-        handoff['capability_discovery'] = copy.deepcopy(manifest['capability_discovery'])
+        if 'capability_discovery' in manifest:
+            handoff['capability_discovery'] = copy.deepcopy(manifest['capability_discovery'])
         extra['generation_handoff'] = handoff
+    if 'manual_references' in getattr(knowledge, 'manifest', {}):
+        extra['manual_references'] = knowledge.manual_references
     origins = {}
     units = technical_context_units(knowledge, origins=origins)
     return {'knowledge': units, **({'_fact_origins': origins} if origins else {}),

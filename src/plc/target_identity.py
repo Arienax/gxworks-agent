@@ -250,7 +250,7 @@ def reference_target_identity(value: Any) -> Optional[str]:
         member = part.strip()
         if target_family(member) is None:
             member = re.sub(r"CPU(?:-T)?$", "", member).strip()
-            if member in _GX3_ALIASES or member in _GX3_IDENTITIES:
+            if member not in CORE_ONLY_TARGETS and (member in _GX3_ALIASES or member in _GX3_IDENTITIES):
                 return None
         if not member or target_family(member) is None:
             return None

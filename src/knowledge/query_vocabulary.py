@@ -3,14 +3,16 @@ import json
 import re
 from functools import lru_cache
 
-from shared.paths import resource_path
+from knowledge.mode import resolve_knowledge_resource
+
+
+def entries():
+    path = resolve_knowledge_resource('knowledge/retrieval_vocabulary.json')
+    return _read_entries(path) if path is not None else []
 
 
 @lru_cache(maxsize=1)
-def entries():
-    path = resource_path('knowledge/retrieval_vocabulary.json')
-    if not path.is_file():
-        return []
+def _read_entries(path):
     return json.loads(path.read_text(encoding='utf-8'))['entries']
 
 

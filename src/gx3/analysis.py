@@ -3,8 +3,10 @@
 
 """Cross-reference, trace, lint and compare offline GX3 evidence."""
 from collections import defaultdict
+from dataclasses import dataclass
 from difflib import unified_diff
 from math import isfinite
+import re
 
 from plc.device_profiles import SOURCE_DEVICE_PROFILES
 
@@ -59,9 +61,18 @@ def build_gx3_xref(project):
                                                    access=operand["access"], operator=cell["operator"],
                                                    address_uncertain=operand["address_uncertain"],
                                                    raw_address=operand["raw_address"]))
+                            if index := operand.get("index_device"):
+                                references.append(dict(scope, block=rung["id"], pos=cell["pos"],
+                                                       symbol=index, device=index, access="read", operator=cell["operator"]))
+                        elif operand["kind"] == "label":
+                            references.append(dict(scope, block=rung["id"], pos=cell["pos"],
+                                                   symbol=operand["symbol"], device=operand["device"],
+                                                   access=operand["access"], operator=cell["operator"],
+                                                   address_uncertain=operand["address_uncertain"]))
             scope["language"] = "Inline ST"
             for block in pou.get("inline_st", {}).values():
-                references.extend(_st_entries(project, aliases, dict(scope, rungs=block["rung_ids"]), block))
+                if block["rung_ids"]:
+                    references.extend(_st_entries(project, aliases, dict(scope, rungs=block["rung_ids"]), block))
         elif pou["language"] == "ST":
             references.extend(entry for block in pou.get("blocks", ())
                               for entry in _st_entries(project, aliases, scope, block, {
@@ -143,15 +154,16 @@ def _ld_conditions(rung, position, comments, cpu):
                 if any(operand.get("literal_uncertain") for operand in cell["operands"]):
                     unresolved.append(dict(position=cell["pos"], reason="unverified constant value"))
                     continue
-                if any(o["kind"] == "device" and (o["address_uncertain"] or o["device"] is None)
+                if any(o["kind"] in {"device", "label"} and (o["address_uncertain"] or o["device"] is None)
                        for o in cell["operands"]):
                     unresolved.append(dict(position=cell["pos"], reason="unverified contact address"))
                     continue
                 contact = dict(polarity=cell["polarity"], pos=cell["pos"])
                 if cell.get("comparison"):
-                    contact.update(device=None, comparison=cell["comparison"], operands=[
+                    contact.update(device=None, comparison=cell["comparison"],
+                                   comparison_data_type=cell.get("comparison_data_type"), operands=[
                         dict(device=o["device"], comment=next(iter(comments.get(o["device"], ())), None))
-                        if o["kind"] == "device" else dict(constant=o["value"]) for o in cell["operands"]])
+                        if o["kind"] in {"device", "label"} else dict(constant=o["value"]) for o in cell["operands"]])
                 else:
                     device = cell["operands"][0]["device"]
                     contact.update(device=device, comment=next(iter(comments.get(device, ())), None))
@@ -251,6 +263,256 @@ def trace_gx3_device(project, device, *, xref=None, max_depth=64, max_writers=No
 _TIMER_COUNTER = {"T", "ST", "LT", "C", "LC"}
 _TIMER_COUNTER_OUTPUTS = {"OUT__16", "OUTH__16", "OUTHS__16", "OUT__32"}
 _EXTERNAL_INPUTS = {"X", "DX", "FX"}
+_WRITES = {"write", "read_write"}
+_READS = {"read", "read_write"}
+_OPEN = "normally_open"
+_CLOSED = "normally_closed"
+_MODE_COMMENT = re.compile(
+    r"模式|自动\s*[/／]\s*手动|手动\s*[/／]\s*自动|\b(?:auto(?:matic)?|manual)\s+mode\b"
+    r"|\bmode\s+(?:switch|select(?:or|ion)?)\b|\b(?:auto|manual)\s*[/\\-]\s*(?:auto|manual)\b", re.I)
+_RESERVED_IO_COMMENT = re.compile(
+    r"^(?:未(?:使用|接线|接入)|不(?:使用|接线|接入)|保留(?:位|点)?|备用(?:位|点)?"
+    r"|reserved|unused|not used|spare|n/a)(?=$|[\s(:：,，（])", re.I)
+_WORD_PAIRS = {"DIV", "MUL", "DMOV", "/", "*"}
+
+
+@dataclass(frozen=True)
+class _LadderWrite:
+    ref: dict
+    rung_pos: float
+    cell: dict
+    paths: tuple
+
+    @property
+    def device(self):
+        return self.ref["device"]
+
+    @property
+    def rung(self):
+        return self.ref["member"], self.ref["block"]
+
+
+def _ladder_writes(project, xref, rungs, comments):
+    cells = {(member, block, cell["pos"]): cell for (member, block), rung in rungs.items()
+             for cell in rung["cells"]}
+    for ref in xref["references"]:
+        if ref["language"] != "LD" or ref["access"] not in _WRITES or ref.get("address_uncertain"):
+            continue
+        rung_key = ref["member"], ref["block"]
+        cell = cells.get((*rung_key, ref["pos"]))
+        if cell is None:
+            continue
+        rung = rungs[rung_key]
+        condition, unresolved = _ld_conditions(rung, ref["pos"], comments, project["cpu"])
+        paths = ()
+        if condition and not unresolved:
+            series = condition["paths"] if condition["operator"] == "parallel" else [condition]
+            paths = tuple(path["contacts"] for path in series)
+        yield _LadderWrite(ref, rung["pos"], cell, paths)
+
+
+def _path_devices(path):
+    return {address for contact in path
+            for address in ([contact["device"]] if contact["device"] else
+                            [operand.get("device") for operand in contact["operands"]])
+            if address}
+
+
+def _level_contacts(path, polarity):
+    return {contact["device"] for contact in path
+            if contact["device"] and not contact.get("edge") and contact["polarity"] == polarity}
+
+
+def _is_io(device, prefix):
+    # The xref already canonicalized the address (including the CPU's I/O radix).
+    return re.fullmatch(prefix + r"[0-9A-F]+", device) is not None
+
+
+def _safety_finding(code, device, message, *writes, **evidence):
+    rungs = {(write.rung, write.rung_pos): dict(member=write.rung[0], block=write.rung[1],
+                                               rung_pos=write.rung_pos) for write in writes}
+    return dict(code=code, severity="warning", device=device, message=message, rungs=list(rungs.values()),
+                references=[write.ref for write in writes], **evidence)
+
+
+def _asymmetric_interlocks(coils):
+    for write in coils:
+        if len(write.paths) < 2:
+            continue
+        mentioned = [_path_devices(path) for path in write.paths]
+        opens = [_level_contacts(path, _OPEN) for path in write.paths]
+        closes = set.union(*(_level_contacts(path, _CLOSED) for path in write.paths))
+        for device in sorted(set.union(*opens) - closes):
+            if not _is_io(device, "X"):
+                continue
+            present = [index for index, path in enumerate(opens, 1) if device in path]
+            missing = [index for index, path in enumerate(mentioned, 1) if device not in path]
+            if missing:
+                yield _safety_finding(
+                    "asymmetric_interlock_branch", write.device,
+                    f"{write.device} 的部分并联支路缺少常开输入 {device}。请核对各支路是否都应受此输入联锁。",
+                    write, interlock=device, guarded_branches=present, unguarded_branches=missing)
+
+
+def _dependents(writes, *, mandatory_open=False):
+    graph = defaultdict(list)
+    for write in writes:
+        if write.paths:
+            inputs = (set.intersection(*(_level_contacts(path, _OPEN) for path in write.paths))
+                      if mandatory_open else set.union(*map(_path_devices, write.paths)))
+            for address in sorted(inputs):
+                graph[write.rung[0], address].append(write)
+    return graph
+
+
+def _reachable_outputs(graph, member, start, *, first_rungs=None, blocked=()):
+    pending = [write for write in graph.get((member, start), ())
+               if first_rungs is None or write.rung in first_rungs]
+    visited, outputs = {start}, set()
+    while pending:
+        write = pending.pop()
+        device = write.device
+        if device in visited or device in blocked:
+            continue
+        visited.add(device)
+        if _is_io(device, "Y"):
+            outputs.add(device)
+        else:
+            pending.extend(graph.get((member, device), ()))
+    return outputs
+
+
+def _mode_interlocks(latches, resets, coils, comments):
+    # A latch is kept separate from the continuously evaluated coil graph.
+    dependents = _dependents(coils)
+    mandatory = _dependents(coils, mandatory_open=True)
+    for start in latches:
+        if not start.paths:
+            continue
+        start_paths = [{(contact["device"], contact["polarity"]) for contact in path
+                        if contact["device"] and not contact.get("edge")}
+                       for path in start.paths]
+        for mode, polarity in sorted(set.intersection(*start_paths)):
+            if not _is_io(mode, "X") or not any(_MODE_COMMENT.search(text) for text in comments.get(mode, ())):
+                continue
+            opposite = _CLOSED if polarity == _OPEN else _OPEN
+            if any(reset.device == start.device and reset.rung[0] == start.rung[0]
+                   and any(len(path) == 1 and mode in _level_contacts(path, opposite) for path in reset.paths)
+                   for reset in resets):
+                continue
+            member = start.rung[0]
+            checked = {write.device for write in dependents[member, mode]}
+            for enable in mandatory[member, start.device]:
+                if enable.device in checked:
+                    continue
+                outputs = ({enable.device} if _is_io(enable.device, "Y") else
+                           _reachable_outputs(mandatory, member, enable.device, blocked=checked))
+                if outputs:
+                    yield _safety_finding(
+                        "mode_interlock_start_only", enable.device,
+                        f"模式输入 {mode} 仅在 {start.device} 的启动条件检查，运行中切换模式可能无法关断下游输出。",
+                        start, enable, interlock=mode, downstream_outputs=sorted(outputs))
+
+
+def _constant_move(write):
+    if write.cell["operator"] in {"MOV", "MOVP"} and re.fullmatch(r"D\d+", write.device):
+        source = write.cell["operands"][0]
+        if source["kind"] == "constant" and not source.get("literal_uncertain"):
+            return source["value"]
+    return None
+
+
+def _unguarded_resets(moves, resets, latch_devices):
+    def buttons(write):
+        return {path[0]["device"] for path in write.paths if len(path) == 1
+                and path[0]["device"] and _is_io(path[0]["device"], "X")
+                and path[0]["polarity"] == _OPEN and path[0].get("edge") != "falling"}
+
+    resets_by_trigger = defaultdict(list)
+    for reset in resets:
+        if (reset.rung[0], reset.device) in latch_devices:
+            for button in sorted(buttons(reset)):
+                resets_by_trigger[reset.rung, button].append(reset)
+    moves_by_trigger = defaultdict(list)
+    for move, value in moves:
+        if value == 0:
+            for button in sorted(buttons(move)):
+                moves_by_trigger[move.rung, button].append(move)
+    for trigger, clears in moves_by_trigger.items():
+        if resets := resets_by_trigger.get(trigger):
+            _, button = trigger
+            yield _safety_finding(
+                "unguarded_reset_clears_run_state", clears[0].device,
+                f"{button} 可单独清零状态字并复位运行锁存，此支路未检查故障或安全联锁。",
+                *clears, *resets, interlock=button,
+                cleared_words=sorted({write.device for write in clears}),
+                reset_latches=sorted({write.device for write in resets}))
+
+
+def _state_equalities(path, device):
+    for contact in path:
+        if contact.get("comparison") == "=" and contact.get("comparison_data_type") not in {"float", "string"}:
+            left, right = contact["operands"]
+            if left.get("device") == device and "constant" in right:
+                yield right["constant"]
+            elif right.get("device") == device and "constant" in left:
+                yield left["constant"]
+
+
+def _same_scan_cascades(moves):
+    transitions = defaultdict(list)
+    for write, target in moves:
+        for path in write.paths:
+            states = set(_state_equalities(path, write.device))
+            if len(states) == 1 and target not in states:
+                old, = states
+                transitions[write.rung[0], write.device, old].append((write, target, path))
+    reported = set()
+    for (member, device, old), entries in transitions.items():
+        for first, intermediate, first_path in entries:
+            for later, final, later_path in transitions.get((member, device, intermediate), ()):
+                key = first.rung, later.rung, device, old, intermediate, final
+                if first.rung_pos >= later.rung_pos or key in reported:
+                    continue
+                opposite = ((_level_contacts(first_path, _OPEN) & _level_contacts(later_path, _CLOSED))
+                            | (_level_contacts(first_path, _CLOSED) & _level_contacts(later_path, _OPEN)))
+                if any(_is_io(address, "X") for address in opposite):
+                    continue
+                reported.add(key)
+                yield _safety_finding(
+                    "same_scan_step_cascade", device,
+                    f"{device} 的后续梯级直接读取前一梯级写入的状态 {intermediate}，可能在同一扫描再推进状态。",
+                    first, later, states=[old, intermediate, final])
+
+
+def _word_pair_overlaps(project, writes):
+    by_device = defaultdict(list)
+    for write in writes:
+        by_device[write.device].append(write)
+    for first in writes:
+        address = split_device(project["cpu"], first.device)
+        if first.cell["operator"] not in _WORD_PAIRS or not address or address[0] != "D" or address[2] is not None:
+            continue
+        second_word = format_device(project["cpu"], "D", address[1] + 1)
+        for later in by_device[second_word]:
+            yield _safety_finding(
+                "word_pair_overlap", second_word,
+                f"{first.cell['operator']} 的结果从 {first.device} 开始并占用 {second_word}，另有指令以该字为目的地址。"
+                "请核对这两处写入的生命周期。", first, later)
+
+
+def _unused_commented_io(project, xref, comments):
+    if (not project["sources"] or any(source["analysis_state"].status != "checked" for source in project["sources"])
+            or "LabelData.db" in project["section_states"]):
+        return
+    for device, texts in comments.items():
+        if not (_is_io(device, "X") or _is_io(device, "Y")):
+            continue
+        meaningful = [text.strip() for text in texts if text.strip() and not _RESERVED_IO_COMMENT.match(text.strip())]
+        if meaningful and not any(ref["language"] not in {"Label", "DM"} for ref in xref["devices"].get(device, ())):
+            yield dict(code="commented_io_unused", severity="info", device=device, rungs=[], references=[],
+                       message=f"{device} 有设备注释，但在已完整读取的 POU 中未找到引用。",
+                       comment=meaningful[0])
 
 
 def _paired_ld_writers(writes, prefix, bit, bit_prefixes):
@@ -264,7 +526,7 @@ def _paired_ld_writers(writes, prefix, bit, bit_prefixes):
             and operators <= {"SET", "RST", "ZRST"})
 
 
-def _scan_delay(device, reads, writes, rungs):
+def _scan_delay(device, reads, writes, rungs, graph):
     first_reads, first_writes = {}, {}
     for references, first, contact_only in ((reads, first_reads, True), (writes, first_writes, False)):
         for ref in references:
@@ -281,27 +543,46 @@ def _scan_delay(device, reads, writes, rungs):
         if member in first_writes:
             write_pos, write_ref = first_writes[member]
             if read_pos < write_pos:
+                early_rungs = {write.rung for write in graph.get((member, device), ()) if write.rung_pos < write_pos}
+                outputs = _reachable_outputs(graph, member, device, first_rungs=early_rungs)
                 yield dict(code="read_before_write_scan_delay", severity="warning", device=device,
                            first_read_pos=read_pos, first_write_pos=write_pos, references=[read_ref, write_ref],
+                           downstream_outputs=sorted(outputs),
                            note="该软元件在更早梯级被读取、在更晚梯级才首次写入，状态变化可能滞后 1 个扫描周期生效。")
 
 
 def lint_gx3_project(project, *, xref=None):
-    """Find observed conflicts and report absent references with their coverage."""
+    """Review decoded source for write conflicts, scan order and interlock patterns."""
     if xref is None:
         xref = build_gx3_xref(project)
     findings = []
     coverage = xref["analysis_state"]
     cpu = project["cpu"]
     bit_prefixes = SOURCE_DEVICE_PROFILES.get(cpu, {}).get("bit_prefixes", ())
-    rungs = {(pou["member"], rung["id"]): (rung["pos"], {cell["pos"] for cell in rung["cells"] if cell["kind"] == "contact"})
-             for pou in _sources(project, "LD") for rung in pou.get("blocks", ())
-             if rung["kind"] == "rung" and rung["analysis_state"].status == "checked"
-             and isinstance(rung["pos"], (int, float)) and isfinite(rung["pos"])}
+    ladder = {(pou["member"], rung["id"]): rung for pou in _sources(project, "LD") for rung in pou.get("blocks", ())
+              if rung["kind"] == "rung" and rung["analysis_state"].status == "checked"
+              and isinstance(rung["pos"], (int, float)) and isfinite(rung["pos"])}
+    rungs = {key: (rung["pos"], {cell["pos"] for cell in rung["cells"] if cell["kind"] == "contact"})
+             for key, rung in ladder.items()}
+    comments = _comments(project)
+    ladder_writes = list(_ladder_writes(project, xref, ladder, comments))
+    graph = _dependents(ladder_writes)
+    coils = [write for write in ladder_writes if write.cell["operator"] == "c"]
+    latches = [write for write in ladder_writes if write.cell["operator"] == "SET"
+               and re.fullmatch(r"M\d+", write.device)]
+    resets = [write for write in ladder_writes if write.cell["operator"] == "RST"
+              and re.fullmatch(r"M\d+", write.device)]
+    moves = [(write, value) for write in ladder_writes if (value := _constant_move(write)) is not None]
+    findings.extend(_asymmetric_interlocks(coils))
+    findings.extend(_mode_interlocks(latches, resets, coils, comments))
+    findings.extend(_unguarded_resets(moves, resets, {(write.rung[0], write.device) for write in latches}))
+    findings.extend(_same_scan_cascades(moves))
+    findings.extend(_word_pair_overlaps(project, ladder_writes))
+    findings.extend(_unused_commented_io(project, xref, comments))
     for device, references in xref["devices"].items():
         references = [ref for ref in references if not ref.get("address_uncertain")]
-        reads = [ref for ref in references if ref["access"] in {"read", "read_write"}]
-        writes = [ref for ref in references if ref["access"] in {"write", "read_write"}]
+        reads = [ref for ref in references if ref["access"] in _READS]
+        writes = [ref for ref in references if ref["access"] in _WRITES]
         coils = [ref for ref in writes if ref.get("operator") == "c" and ref["language"] == "LD"]
         origins = {(ref["language"], ref["member"], ref["block"], ref.get("pos")) for ref in writes}
         prefix, _, bit = split_device(cpu, device) or (None, None, None)
@@ -310,7 +591,7 @@ def lint_gx3_project(project, *, xref=None):
         if len(origins) > 1 and not _paired_ld_writers(writes, prefix, bit, bit_prefixes):
             findings.append(dict(code="multiple_writers", device=device, references=writes))
         if prefix is not None and prefix not in _EXTERNAL_INPUTS and reads and writes:
-            findings.extend(_scan_delay(device, reads, writes, rungs))
+            findings.extend(_scan_delay(device, reads, writes, rungs, graph))
         if coverage.status == "checked":
             if reads and not writes:
                 findings.append(dict(code="not_written", device=device, references=reads))
@@ -335,8 +616,14 @@ def _st_blocks(project, inline=False):
 
 
 def _operand_values(block):
-    return [(cell["pos"], index, (operand["device"] or (operand["symbol"], operand["raw_address"], operand["bit"]))
-             if operand["kind"] == "device" else operand["value"])
+    def value(operand):
+        if operand["kind"] == "device":
+            if address := operand["device"]:
+                return address + operand.get("index_device", "")
+            return operand["symbol"], operand["raw_address"], operand["bit"]
+        return operand["value"] if operand["kind"] == "constant" else operand["symbol"]
+
+    return [(cell["pos"], index, value(operand))
             for cell in block["cells"] for index, operand in enumerate(cell["operands"])]
 
 

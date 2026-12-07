@@ -14,6 +14,8 @@ from .models import AnalysisState, GX3FormatError
 
 _CONFIGS = ("!!Config.xml", "Config.xml")
 _PRM_PROGRAM = re.compile(rb"\x01\x00\x0e\x00(..)((?:[A-Za-z0-9_]\x00)+)\x00\x00", re.S)
+# The final byte of this record prefix varies by CPU family.
+_PRM_POU_FILES = re.compile(rb"\xff\xff....\x02\x37\x00.", re.S)
 _QPG_NAMES = re.compile(rb"(..)((?:[A-Za-z0-9_]\x00)+)\x00\x00", re.S)
 
 
@@ -102,6 +104,39 @@ def _compiled_members(container):
                 if int.from_bytes(length, "little") == len(value) + 2
             ))
     return paths, links
+
+
+def pou_parameter_entries(parameters: bytes) -> tuple[tuple[int, str], ...]:
+    """Read the file type codes and names from the CPU.PRM 0x3702 record."""
+    record = _PRM_POU_FILES.search(parameters)
+    if record is None:
+        return ()
+    offset = record.end()
+    count = int.from_bytes(parameters[offset:offset + 2], "little")
+    offset += 2
+    if offset > len(parameters) or count > (len(parameters) - offset) // 8:
+        raise GX3FormatError("Invalid CPU.PRM POU file count")
+    entries = []
+    for _ in range(count):
+        file_type = int.from_bytes(parameters[offset:offset + 2], "little")
+        length = int.from_bytes(parameters[offset + 2:offset + 4], "little")
+        start = offset + 4
+        offset = start + length * 2
+        if not 2 <= length <= 257 or offset > len(parameters) or parameters[offset - 2:offset] != b"\0\0":
+            raise GX3FormatError("Invalid CPU.PRM POU file entry")
+        try:
+            name = parameters[start:offset - 2].decode("utf-16-le")
+        except UnicodeDecodeError as error:
+            raise GX3FormatError("Invalid CPU.PRM POU file name") from error
+        if "\0" in name:
+            raise GX3FormatError("Invalid CPU.PRM POU file name")
+        entries.append((file_type, name))
+    return tuple(entries)
+
+
+def pou_parameter_files(parameters: bytes) -> tuple[str, ...]:
+    """Read the FB/FUN file names from the CPU.PRM 0x3702 record."""
+    return tuple(name for _, name in pou_parameter_entries(parameters))
 
 
 def read_metadata(container):

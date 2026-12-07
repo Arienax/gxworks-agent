@@ -156,18 +156,20 @@ def _register_gx3_tools(registry):
          {"path": path, "data_base64": {"type": "string", "minLength": 4, "maxLength": MAX_BASE64_LENGTH},
           "offset": offset, "limit": integer(12, 50),
           "include_declarations": {"type": "boolean", "default": False}}, (), ("path", "data_base64")),
-        ("read_gx3_source", "用 gx3_ref 或 path 和来源清单中的 source_id 读取 LD 梯级、ST/Inline ST 源码或 FBD 连线。用 next_offset 续读。若单个梯级或 worksheet 有 next_detail_offset，传 offset=item_offset 和 detail_offset=next_detail_offset 续读该条目。FBD 执行顺序未验证。",
+        ("read_gx3_source", "用 gx3_ref 或 path 和来源清单中的 source_id 读取 LD 梯级及行声明、ST/Inline ST 源码或 FBD 连线。用 next_offset 续读。条目有 next_detail_offset 时，传 offset=item_offset 和 detail_offset=next_detail_offset 续读该条目。FBD 执行顺序未验证。",
          {**handle, "source": text, "kind": {"enum": ["auto", "ld", "st", "inline_st", "fbd"], "default": "auto"},
           "offset": offset, "limit": integer(20, 50), "detail_offset": offset}, ("source",), ("gx3_ref", "path")),
         ("trace_gx3_device", "用 gx3_ref 或 path 追踪设备写入及已验证的 LD 条件、注释。读取 unresolved_path_count 和 evidence_boundary 判断覆盖范围。",
          {**handle, "device": {"type": "string", "minLength": 1, "maxLength": 128},
           "max_depth": integer(6, 16), "max_writers": integer(15, 30), "offset": offset}, ("device",), ("gx3_ref", "path")),
-        ("read_gx3_simulator_devices", "用 gx3_ref 或 path 在隔离 Simulator3 中只读采样。FX5U/R04CPU 使用 D 字、M/Y/SM 位地址，须先编译。",
+        ("read_gx3_simulator_devices", "用 gx3_ref 或 path 对支持 Simulator3 的已编译 GX3 工程进行隔离只读采样。"
+         "支持 D 字和 M/Y/SM 位。先核对 CPU 运行态和错误码，诊断见 simulation，停机或有 CPU 错误时采样失败。",
          {**handle, "devices": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": True,
                                 "items": {"type": "string", "minLength": 2, "maxLength": 16}},
           "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}},
          ("devices",), ("gx3_ref", "path")),
-        ("lint_gx3_project", "用 gx3_ref 或 path 查看双线圈、写入冲突、LD 扫描顺序滞后、缺失检查覆盖和 GX3 ST 静态校验。",
+        ("lint_gx3_project", "用 gx3_ref 或 path 只读检查 LD 联锁、运行模式、复位、状态级联、字对重叠和已注释 I/O 的引用，"
+         "同时报告双线圈、写入冲突、扫描顺序滞后和 GX3 ST 静态校验。交付前逐条处理或解释安全相关告警。",
          {**handle, "include_st_validation": {"type": "boolean", "default": True},
           "max_findings": integer(40, 100), "offset": offset}, (), ("gx3_ref", "path")),
     )
@@ -185,7 +187,7 @@ def _register_gx3_tools(registry):
 
 def _register_gx3_authoring_tools(registry):
     from agent_runtime.plc_tools import ToolDefinition
-    from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES
+    from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL
 
     text = {"type": "string", "minLength": 1, "maxLength": 512}
     path = {"type": "string", "minLength": 1, "maxLength": 4096}
@@ -197,14 +199,35 @@ def _register_gx3_authoring_tools(registry):
     comments = {"type": "object", "maxProperties": 512, "propertyNames": {
         "type": "string", "minLength": 1, "maxLength": 64},
         "additionalProperties": {"type": ["string", "null"], "maxLength": 8192}}
+    conditions = {"type": ["object", "array"], "description":
+        "触点 {kind:'no',device:'X0'}、比较 {kind:'compare',op:'>=',left:'D0',right:5}，"
+        "或 {op:'series'|'parallel',items:[...]} 递归组合。比较可用 data_type=int16/int32/float/string，"
+        "也可用 width=16/32/float/string，默认 16 位。JSON 浮点数转换为 E 常量，字符串常量保留三菱双引号。"}
+    outputs = {"type": "array", "items": {"type": "object"}, "description":
+        "多个输出并联。基础输出可用 device 或 args。扩展用 op 和 args，例如 {op:'SFTL',args:['M10','M100',8,1]}。"
+        "OUT_ST 可用 device/preset 或 args。FOR/NEXT、FEND、P0、I0、SRET、IRET 独占梯级并省略 conditions。"
+        "EI/DI 是普通条件输出。Inline ST 用 {op:'INLINE_ST',st_text:'D0 := 1;'}。"}
+    call_operand = {"type": ["string", "number"]}
+    call_pins = {"type": "object", "maxProperties": 64, "additionalProperties": call_operand}
     rungs = {"type": "array", "items": {"type": "object", "properties": {
-        "conditions": {"type": ["object", "array"], "description":
-                       "省略或 [] 表示无条件执行，自动使用 SM400。触点 {kind:'no',device:'X0'}、比较 {kind:'compare',op:'>=',left:'D0',right:5}，"
-                       "或 {op:'series'|'parallel',items:[...]} 递归组合。"},
-        "outputs": {"type": "array", "items": {"type": "object"}, "description":
-                    "例如 [{op:'OUT',device:'Y0'}]。多个输出自动并联。应用指令用 args，OUT_T/OUT_C 用 preset。"},
-        "comment": {"type": "string"},
-    }, "required": ["outputs"], "additionalProperties": False}}
+        "conditions": {**conditions, "description": "省略或 [] 由 SM400 提供无条件使能。 " + conditions["description"]},
+        "outputs": outputs,
+        "fb_call": {"type": "object", "description": "独占梯级调用局部或全局标签中声明的自定义 FB 实例。"
+                    "用 inputs/outputs 按引脚名绑定操作数。FB 启用 EN/ENO 时可用顶层 conditions 接 EN，"
+                    "用 eno 绑定 ENO 的位软元件或标签。", "properties": {
+                        "instance": text, "inputs": call_pins, "outputs": call_pins, "eno": text},
+                    "required": ["instance"], "additionalProperties": False},
+        "fun_call": {"type": "object", "description": "独占梯级调用无 EN/ENO 的自定义 Function。"
+                     "用 inputs 按引脚名绑定全部输入，用 result 指定返回值目标。省略顶层 conditions。",
+                     "properties": {"function": text, "inputs": call_pins, "result": text},
+                     "required": ["function", "result"], "additionalProperties": False},
+        "branches": {"type": "array", "minItems": 1, "description":
+                     "与梯级顶层 outputs 二选一。每个分支在共享 conditions 后串接本分支 conditions，再接 outputs。",
+                     "items": {"type": "object", "properties": {"conditions": conditions, "outputs": outputs},
+                               "required": ["outputs"], "additionalProperties": False}},
+        "comment": {"type": "string", "description": "梯级前的行声明，最多 1024 个 UTF-16 码元，换行占两个。"},
+    }, "oneOf": [{"required": [field]} for field in ("outputs", "branches", "fb_call", "fun_call")],
+        "additionalProperties": False}}
 
     def edits(properties, required):
         return {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object",
@@ -233,24 +256,46 @@ def _register_gx3_authoring_tools(registry):
         return {"type": "boolean", "default": default}
 
     source_choice = {"oneOf": [{"required": ["gx3_ref"]}, {"required": ["path"]}]}
+    device = {"type": "string", "minLength": 2, "maxLength": 14}
+    device_values = {"type": "object", "maxProperties": 64, "propertyNames": device,
+                     "additionalProperties": {"oneOf": [{"type": "boolean"},
+                         {"type": "integer", "minimum": -32768, "maximum": 65535}]}}
+    scenario_steps = {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+        "type": "object", "additionalProperties": False, "properties": {
+            "label": {"type": "string", "minLength": 1, "maxLength": 120},
+            "writes": device_values,
+            "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 150},
+            "reads": {"type": "array", "maxItems": 64, "uniqueItems": True, "items": device},
+            "expect": {**device_values, "description": "断言项必须在本步 reads 中。字值按 16 位模式比较。"},
+        }}}
     definitions = (
         ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。可传现有工程绑定标签和设备上下文，传 source_plc_model 检查迁移。读取 diagnostics 的位置、出处和修改建议。",
          {**handle, "plc_model": model, "st_text": st, "source_plc_model": model,
           "language": {"enum": ["st", "inline_st"], "default": "st"}, "device_points": {"type": "object",
               "maxProperties": 64, "additionalProperties": {"type": "integer", "minimum": 0}}},
          ["plc_model", "st_text"], {"not": {"required": ["gx3_ref", "path"]}}),
-        ("validate_gx3_ladder", "离线预检 FX5U/R04CPU 的梯形图 JSON。按 diagnostics 的 rung_index、path 和 suggestion 修正。"
-         "supported_ops 列出该型号实证支持的条件和输出。",
+        ("validate_gx3_ladder", "按 iQ-F/iQ-R 型号预检梯形图 JSON。supported_ops 列出离线网格合成能力。"
+         "write_path=bodyMLD 需要 GX Works3 原生导入及编译确认，包括浮点与字符串比较、中断指针、"
+         "带各自子条件的输出分支、扩展指令、变址、标签或 Inline ST。",
          {"plc_model": model, "rungs": rungs}, ["plc_model", "rungs"], {}),
         ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
          "梯形图用 language=ladder、initial_rungs=[{conditions:{kind:'no',device:'X0'},outputs:[{op:'OUT',device:'Y0'}]}]。"
-         "SFC 返回 unsupported_headless_sfc。",
+         "基础梯级用离线网格合成，扩展梯级自动用 GX Works3 1.128.0.1 原生 bodyMLD 导入并编译、冷重开。"
+         "交付 LD/ST 时请传 device_comments，为用到的 X/Y/M/D/T/C 等软元件填写中文短注释。"
+         "LD 还应填写 initial_rungs[i].comment 行声明。核对回执的注释计数和 comment_warnings。"
+         "LD、ST 和 FBD/LD 按本机型号菜单开放。无头 SFC 返回 unsupported_headless_sfc，参数专用远程头站返回 parameter_only_target。"
+         "SFCPU/PSFCPU 可新建受保护空工程并返回路径。写入源码、声明、注释或编译须在 GX Works3 中操作。",
          {"plc_model": model, "output_path": output, "language": {"enum": ["st", "ladder", "fbd", "sfc"], "default": "st"},
           "initial_st_text": st, "initial_rungs": rungs, "device_comments": comments, "compile_after_create": flag()},
          ["plc_model", "output_path"], {}),
         ("edit_gx3_project", "仅 local 模式。写入 ST、Inline ST、LD 梯级（ld_rungs.mode=replace/append）、LD 操作数和软元件注释到新 .gx3。"
-         "FX5U/R04CPU 可同时写入 structs、global_labels 和现有 ST Program 的 VAR local_labels，或通过 new_pous 添加 ST Program、FB、Function。Function 必须给 return_type。"
-         "单 LD 源可省略 ld_rungs.source。注释 null 表示删除。读取静态诊断，再编译新 gx3_ref。",
+         "交付 LD/ST 时请用 device_comments 补齐所用软元件的中文短注释，并为 LD 梯级填写 ld_rungs.rungs[i].comment 行声明。"
+         "核对回执的注释计数和 comment_warnings。"
+         "扩展梯级自动用原生 bodyMLD，append 保留旧梯级、行声明及 Inline ST，成功后已编译。"
+         "支持声明导入的 CPU 可同时写入 structs、global_labels 和现有 ST Program 的 VAR local_labels，"
+         "并通过 new_pous 添加 ST Program、FB、Function。Function 必须给 return_type。"
+         "LD 可用独占梯级 fb_call 调用已声明的 FB 实例并绑定引脚及 EN/ENO，也可用 fun_call 调用 Function。"
+         "bodyMLD 编辑可同时声明同一 LD Program 的局部 VAR。单 LD 源可省略 ld_rungs.source。注释 null 表示删除。",
          {**handle, **declarations, "output_path": output, "st_edits": edits(st_edit, ["st_text"]),
           "inline_st_edits": edits(st_edit, ["block_id", "st_text"]),
           "ld_operand_edits": edits({"source": text, "block_id": text, "position": {"type": "array", "minItems": 2,
@@ -266,9 +311,17 @@ def _register_gx3_authoring_tools(registry):
         ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
          {**handle, "save_output_path": output, "export_xml": flag(), "check_program": flag(True),
           "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [], source_choice),
+        (GX3_SCENARIO_TOOL, "仅 local 模式。用已编译的可编程非安全 iQ-F/iQ-R 工程 gx3_ref 或 path 启动独立 Simulator3，"
+         "按步骤写 X/M/Y/B/L 位或 D/W/R 字、等待、读取并断言。只在适配器自建的仿真会话写入，禁止写 SM/SD 或连接真实 PLC。"
+         "每步等待最多 15000 ms，累计最多 45000 ms。检查 steps、failed_step、simulation.stopped 和 coverage。"
+         "先验证正常流程，再依据覆盖缺口安排独立的联锁与故障响应场景。",
+         {**handle, "steps": scenario_steps, "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}},
+         ["steps"], source_choice),
     )
     for name, description, properties, required, constraints in definitions:
         def handler(context, arguments, name=name):
+            if name == GX3_SCENARIO_TOOL and not context.allow_gx3_scenario:
+                raise ToolPreconditionError("PERMISSION_DENIED", "Simulator3 场景需要 MCP --mode local。")
             if name in GX3_FILE_TOOL_NAMES and not context.allow_gx3_file_output:
                 raise ToolPreconditionError("PERMISSION_DENIED", "GX3 文件产出需要 MCP --mode local。")
             if context.inspection is None:
@@ -290,6 +343,15 @@ def output_schema(name):
             'write_backend': {'const': 'offline'}, 'native_required': {'const': False}},
         "get_current_project": {"selection_status": {"enum": ["none", "selected"]},
             "project": {"type": ["object", "null"]}, "next_actions": {"type": "array"}},
+        "read_official_manual_pages": {
+            "manual_id": {"type": "string"}, "manual_number": {"type": "string"}, "revision": {"type": "string"},
+            "official_url": {"type": "string"}, "cache_path": {"type": "string"},
+            "total_pages": {"type": "integer", "minimum": 1},
+            "pages": {"type": "array", "minItems": 1, "maxItems": 6, "items": {
+                "type": "object", "required": ["pdf_page", "text"], "properties": {
+                    "pdf_page": {"type": "integer", "minimum": 1}, "text": {"type": "string"},
+                    "text_truncated": {"type": "boolean"}, "image_path": {"type": "string"}}}},
+        },
         "list_gxworks2_sessions": {"gx_works2_installed": {"type": "boolean", "description": "后端是否找到了 GD2.exe。"},
             "gx_works2_executable": {"type": ["string", "null"], "description": "检测到的完整可执行文件路径，未找到时为 null。"},
             "sessions": {"type": "array", "items": {"type": "object", "properties": {
@@ -312,8 +374,8 @@ def output_schema(name):
             "program_correspondence": {"const": "unverified"}},
     }
     properties = data_properties.get(name, {})
-    from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES
-    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES):
+    from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_SCENARIO_TOOL
+    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL):
         from .gx3_output_schema import gx3_output_schema
         return gx3_output_schema(name)
     if name in {"prepare_simulator_scenario", "start_simulator_trace", "get_simulator_trace", "stop_simulator_trace"}:

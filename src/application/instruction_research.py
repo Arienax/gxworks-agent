@@ -126,6 +126,9 @@ def include_manual_facts(plan, context, language, *, stage="generate", supplied=
                ['purpose', 'arity', 'order', 'roles', 'devices', 'execution', 'constraints', 'effects'])
     manual = _search_plc_manual(context, {'query': ' '.join(names), 'language': language, 'aspects': aspects,
         'top_k': 1})
+    if manual.get('mode') == 'references_only':
+        return {**plan, 'manual': {key: manual[key] for key in
+                ('mode', 'plc_model', 'language', 'references', 'guidance')}}
     units = [unit for row in manual['results'] for unit in row['knowledge']]
     known_forms = {unit.get('form_ref') for unit in supplied}
     units.extend({'kind': 'ladder_instruction_form', **form} for form in manual.get('instruction_forms', [])

@@ -4,6 +4,8 @@
 """Source and database device spellings use the same CPU numbering profile."""
 from plc.device_profiles import SOURCE_DEVICE_PROFILES
 
+from .native_support import IQF_LD_CPUS
+
 # Verified DEVICE_DATA code/prefix pairs. LD additionally has its own symbol for LZ.
 DEV_CODES = {
     1: "M", 2: "SM", 16: "X", 17: "Y", 32: "D", 33: "SD", 39: "R",
@@ -11,7 +13,7 @@ DEV_CODES = {
     82: "LT", 86: "LC", 90: "LST",
 }
 
-DEVICE_PREFIXES = frozenset(DEV_CODES.values()) | {"LZ", "TC"}
+DEVICE_PREFIXES = frozenset(DEV_CODES.values()) | {"Z", "LZ", "TC"}
 _HEX_DIGITS = "0123456789ABCDEF"
 _MODEL_NUMBERED = {"X", "Y", "B", "SB", "W", "SW", "DX", "DY", "FX", "FY"}
 
@@ -33,9 +35,7 @@ def format_device(cpu, prefix, number, bit=None):
 
 
 def format_ld_device(cpu, prefix, number, bit=None):
-    # GX Works3 1.128.0.1 stores the displayed FX5U X/Y octal digits in
-    # hexadecimal nibbles in LDDB. Its DC table stores the octal ordinal.
-    if cpu == "FX5U" and prefix in {"X", "Y"}:
+    if cpu in IQF_LD_CPUS and prefix in {"X", "Y"}:
         if bit is not None:
             return None
         try:
@@ -46,7 +46,7 @@ def format_ld_device(cpu, prefix, number, bit=None):
 
 
 def ld_device_number(cpu, prefix, number):
-    if cpu == "FX5U" and prefix in {"X", "Y"}:
+    if cpu in IQF_LD_CPUS and prefix in {"X", "Y"}:
         return int(format(number, "o"), 16)
     return number
 

@@ -3118,6 +3118,3174 @@
       }
     }
   },
+  "R00CPU": {
+    "name": "R00CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 8191,
+        "Y": 8191,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 8192,
+        "Y": 8192,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 8192,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 2048,
+        "C": 1024,
+        "D": 12288
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R00CPU",
+          "covered_models": [
+            "R00CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R00CPU",
+          "covered_models": [
+            "R00CPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R01CPU": {
+    "name": "R01CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 8191,
+        "Y": 8191,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 8192,
+        "Y": 8192,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 8192,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 2048,
+        "C": 1024,
+        "D": 12288
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R01CPU",
+          "covered_models": [
+            "R01CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R01CPU",
+          "covered_models": [
+            "R01CPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R02CPU": {
+    "name": "R02CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 8191,
+        "Y": 8191,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 8192,
+        "Y": 8192,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 8192,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 2048,
+        "C": 1024,
+        "D": 12288
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R02CPU",
+          "covered_models": [
+            "R02CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R02CPU",
+          "covered_models": [
+            "R02CPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R16CPU": {
+    "name": "R16CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R16CPU",
+          "covered_models": [
+            "R16CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R16CPU",
+          "covered_models": [
+            "R16CPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R32CPU": {
+    "name": "R32CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R32CPU",
+          "covered_models": [
+            "R32CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R32CPU",
+          "covered_models": [
+            "R32CPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R120CPU": {
+    "name": "R120CPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R120CPU",
+          "covered_models": [
+            "R120CPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R120CPU",
+          "covered_models": [
+            "R120CPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R04ENCPU": {
+    "name": "R04ENCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R04ENCPU",
+          "covered_models": [
+            "R04ENCPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R04ENCPU",
+          "covered_models": [
+            "R04ENCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R08ENCPU": {
+    "name": "R08ENCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R08ENCPU",
+          "covered_models": [
+            "R08ENCPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R08ENCPU",
+          "covered_models": [
+            "R08ENCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R16ENCPU": {
+    "name": "R16ENCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R16ENCPU",
+          "covered_models": [
+            "R16ENCPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R16ENCPU",
+          "covered_models": [
+            "R16ENCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R32ENCPU": {
+    "name": "R32ENCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R32ENCPU",
+          "covered_models": [
+            "R32ENCPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R32ENCPU",
+          "covered_models": [
+            "R32ENCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R120ENCPU": {
+    "name": "R120ENCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 161882111,
+        "B": 161882111,
+        "SB": 161882111,
+        "W": 10117631,
+        "SW": 10117631,
+        "T": 8993439,
+        "C": 8993439,
+        "D": 10117631
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            379
+          ],
+          "target_model": "R120ENCPU",
+          "covered_models": [
+            "R120ENCPU"
+          ]
+        },
+        {
+          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual": "SH-082488ENG",
+          "revision": "J",
+          "pdf_page": 67,
+          "related_pdf_pages": [
+            68
+          ],
+          "target_model": "R120ENCPU",
+          "covered_models": [
+            "R120ENCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R08PCPU": {
+    "name": "R08PCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94773247,
+        "B": 94773247,
+        "SB": 94773247,
+        "W": 5923327,
+        "SW": 5923327,
+        "T": 5265151,
+        "C": 5265151,
+        "D": 5923327
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082493engg",
+          "manual": "SH-082493ENG",
+          "revision": "G",
+          "pdf_page": 462,
+          "related_pdf_pages": [
+            78,
+            79,
+            465
+          ],
+          "target_model": "R08PCPU",
+          "covered_models": [
+            "R08PCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R16PCPU": {
+    "name": "R16PCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94773247,
+        "B": 94773247,
+        "SB": 94773247,
+        "W": 5923327,
+        "SW": 5923327,
+        "T": 5265151,
+        "C": 5265151,
+        "D": 5923327
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082493engg",
+          "manual": "SH-082493ENG",
+          "revision": "G",
+          "pdf_page": 462,
+          "related_pdf_pages": [
+            78,
+            79,
+            465
+          ],
+          "target_model": "R16PCPU",
+          "covered_models": [
+            "R16PCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R32PCPU": {
+    "name": "R32PCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94773247,
+        "B": 94773247,
+        "SB": 94773247,
+        "W": 5923327,
+        "SW": 5923327,
+        "T": 5265151,
+        "C": 5265151,
+        "D": 5923327
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082493engg",
+          "manual": "SH-082493ENG",
+          "revision": "G",
+          "pdf_page": 462,
+          "related_pdf_pages": [
+            78,
+            79,
+            465
+          ],
+          "target_model": "R32PCPU",
+          "covered_models": [
+            "R32PCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R120PCPU": {
+    "name": "R120PCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94773247,
+        "B": 94773247,
+        "SB": 94773247,
+        "W": 5923327,
+        "SW": 5923327,
+        "T": 5265151,
+        "C": 5265151,
+        "D": 5923327
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082493engg",
+          "manual": "SH-082493ENG",
+          "revision": "G",
+          "pdf_page": 462,
+          "related_pdf_pages": [
+            78,
+            79,
+            465
+          ],
+          "target_model": "R120PCPU",
+          "covered_models": [
+            "R120PCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R08PSFCPU": {
+    "name": "R08PSFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94674943,
+        "B": 94674943,
+        "SB": 94674943,
+        "W": 5917183,
+        "SW": 5917183,
+        "T": 5259711,
+        "C": 5259711,
+        "D": 5917183
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082503engb",
+          "manual": "SH-082503ENG",
+          "revision": "B",
+          "pdf_page": 288,
+          "related_pdf_pages": [
+            68,
+            69,
+            291
+          ],
+          "target_model": "R08PSFCPU",
+          "covered_models": [
+            "R08PSFCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R16PSFCPU": {
+    "name": "R16PSFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94674943,
+        "B": 94674943,
+        "SB": 94674943,
+        "W": 5917183,
+        "SW": 5917183,
+        "T": 5259711,
+        "C": 5259711,
+        "D": 5917183
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082503engb",
+          "manual": "SH-082503ENG",
+          "revision": "B",
+          "pdf_page": 288,
+          "related_pdf_pages": [
+            68,
+            69,
+            291
+          ],
+          "target_model": "R16PSFCPU",
+          "covered_models": [
+            "R16PSFCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R32PSFCPU": {
+    "name": "R32PSFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94674943,
+        "B": 94674943,
+        "SB": 94674943,
+        "W": 5917183,
+        "SW": 5917183,
+        "T": 5259711,
+        "C": 5259711,
+        "D": 5917183
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082503engb",
+          "manual": "SH-082503ENG",
+          "revision": "B",
+          "pdf_page": 288,
+          "related_pdf_pages": [
+            68,
+            69,
+            291
+          ],
+          "target_model": "R32PSFCPU",
+          "covered_models": [
+            "R32PSFCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R120PSFCPU": {
+    "name": "R120PSFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 94674943,
+        "B": 94674943,
+        "SB": 94674943,
+        "W": 5917183,
+        "SW": 5917183,
+        "T": 5259711,
+        "C": 5259711,
+        "D": 5917183
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "series_outer_bound"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082503engb",
+          "manual": "SH-082503ENG",
+          "revision": "B",
+          "pdf_page": 288,
+          "related_pdf_pages": [
+            68,
+            69,
+            291
+          ],
+          "target_model": "R120PSFCPU",
+          "covered_models": [
+            "R120PSFCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R08SFCPU": {
+    "name": "R08SFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 12287,
+        "B": 8191,
+        "SB": 2047,
+        "W": 8191,
+        "SW": 2047,
+        "T": 1023,
+        "C": 511,
+        "D": 18431
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            610,
+            611
+          ],
+          "target_model": "R08SFCPU",
+          "covered_models": [
+            "R08SFCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R16SFCPU": {
+    "name": "R16SFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 12287,
+        "B": 8191,
+        "SB": 2047,
+        "W": 8191,
+        "SW": 2047,
+        "T": 1023,
+        "C": 511,
+        "D": 18431
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            610,
+            611
+          ],
+          "target_model": "R16SFCPU",
+          "covered_models": [
+            "R16SFCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R32SFCPU": {
+    "name": "R32SFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 12287,
+        "B": 8191,
+        "SB": 2047,
+        "W": 8191,
+        "SW": 2047,
+        "T": 1023,
+        "C": 511,
+        "D": 18431
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            610,
+            611
+          ],
+          "target_model": "R32SFCPU",
+          "covered_models": [
+            "R32SFCPU"
+          ]
+        }
+      ]
+    }
+  },
+  "R120SFCPU": {
+    "name": "R120SFCPU",
+    "family": "iQ-R",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "SD": 4095,
+        "M": 12287,
+        "B": 8191,
+        "SB": 2047,
+        "W": 8191,
+        "SW": 2047,
+        "T": 1023,
+        "C": 511,
+        "D": 18431
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "SB": 16,
+        "W": 16,
+        "SW": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "SB",
+        "T",
+        "C"
+      ],
+      "word_bit_prefixes": [
+        "D",
+        "W",
+        "SW",
+        "SD"
+      ],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SB": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "SW": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "documented_default_subset"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "SD": 4096,
+        "M": 12288,
+        "B": 8192,
+        "SB": 2048,
+        "W": 8192,
+        "SW": 2048,
+        "T": 1024,
+        "C": 512,
+        "D": 18432
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "iqr_cpu_application_ar",
+          "manual": "SH-081264ENG",
+          "revision": "AR",
+          "pdf_page": 376,
+          "related_pdf_pages": [
+            377,
+            610,
+            611
+          ],
+          "target_model": "R120SFCPU",
+          "covered_models": [
+            "R120SFCPU"
+          ]
+        }
+      ]
+    }
+  },
   "FX1N": {
     "family": "FX",
     "desc": "Source-scoped instruction and device profile; native acceptance and execution remain unverified.",

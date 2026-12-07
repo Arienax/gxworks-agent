@@ -142,6 +142,10 @@ class KnowledgeContext(str):
         result.manifest = copy.deepcopy(manifest or {})
         return result
 
+    @property
+    def manual_references(self):
+        return self.manifest.get("manual_references", [])
+
 
 def context_manifest(context, *, stage="generate", status=None):
     result = copy.deepcopy(getattr(context, "manifest", {}))

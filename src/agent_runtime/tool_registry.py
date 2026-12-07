@@ -98,7 +98,7 @@ class ToolRegistry:
                 'description': 'resolved 单页交付预算，不限制总资料量或检索范围。默认6000；仅在宿主能完整输出时增大。宿主输出预算至少取此值的2倍。超大完整对象返回所需预算和原查询重试参数。'}
             schema.setdefault('properties', {})['cursor'] = {
                 'type': 'string', 'minLength': 1, 'maxLength': 100,
-                'description': '分页游标。使用 delivery.next 的完整参数继续，直到 delivery.complete=true；查询或工程/事实库变化后重新读取。'}
+                'description': '分页游标。使用 delivery.next 的完整参数继续，直到 delivery.complete=true。查询、工程版本或资料更新后，从第一页重新读取。'}
             definition = replace(definition, description=definition.description +
                 ' 默认直接读取 data.document（context_schema_version=4）。仅在 delivery.next 存在时续读；'
                 ' 兼容分页格式（版本3）须合并 objects 后解析 document。')

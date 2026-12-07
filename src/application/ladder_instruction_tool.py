@@ -104,6 +104,18 @@ class LadderInstructionLookup:
 
     def _lookup(self, names, *, check_cpu_version=False):
         from application.conversation_model import _take_new
+        from knowledge.mode import is_references_only
+        if is_references_only():
+            from application.compact_bindings import instruction_form_units
+            from knowledge.manual_locator import locate_manuals
+            forms = instruction_form_units(self.plc_model, (), targets=names)
+            new = _take_new(forms, self._seen)
+            self.knowledge.extend(new)
+            located = locate_manuals(" ".join(names), plc_model=self.plc_model, language="ladder",
+                                     top_k=len(names), aspects=_ASPECTS)
+            return {"mode": "references_only", "plc_model": self.plc_model, "language": "ladder",
+                    "requested": names, **located, "knowledge": new,
+                    "unresolved_forms": sorted(set(names) - {form["opcode"] for form in forms})}
         from knowledge.instruction_facts import retrieve_instruction_facts
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
         from shared.model_context import technical_knowledge_results

@@ -112,9 +112,11 @@ def test_configure_and_reinspect_mark_a_replaced_module_stale(monkeypatch, tmp_p
 
 
 def test_cli_returns_failure_for_a_rejected_verification(monkeypatch, capsys):
+    from integrations.mcp.__main__ import main
+
     failed = {'status': 'inspected', 'verification': {'status': 'failed', 'reason': 'native_anchor_matches: CompilerContext=0'}}
     monkeypatch.setattr(native_environment, 'configure_native_environment', lambda *a, **k: failed)
-    assert native_environment.main(['configure_native_environment', '--verify-project', 'input.gxw']) == 1
+    assert main(['configure_native_environment', '--verify-project', 'input.gxw']) == 1
     assert json.loads(capsys.readouterr().out) == failed
 
 

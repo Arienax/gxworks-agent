@@ -18,17 +18,20 @@ from plc.instruction_owner_store import _digest, _identity
 
 
 CATALOG_FILENAME = "instruction_catalog.sqlite"
-CATALOG_VERSION = 1
+CATALOG_VERSION = 2
 _COMPILER_FILES = ("instruction_catalog_store.py", "instructions.py", "instruction_definition.py",
                    "instruction_knowledge.py", "instruction_relations.py")
 
 
-def _inputs(directory):
-    from plc.instructions import CATALOG_REQUIRED_FILES, CATALOG_OPTIONAL_FILES, CATALOG_OVERLAY_FILES
+def _inputs(directory, *, include_family_knowledge=False):
+    from plc.instructions import CATALOG_REQUIRED_FILES, CATALOG_OPTIONAL_FILES, CATALOG_OVERLAY_FILES, FAMILY_KNOWLEDGE_FILE
 
     paths = {name: directory / name for name in CATALOG_REQUIRED_FILES}
     paths.update((name, directory / name) for name in CATALOG_OPTIONAL_FILES + CATALOG_OVERLAY_FILES
                  if (directory / name).is_file())
+    family_path = directory / FAMILY_KNOWLEDGE_FILE
+    if include_family_knowledge and family_path.is_file():
+        paths[FAMILY_KNOWLEDGE_FILE] = family_path
     if not getattr(sys, "frozen", False):
         paths.update(("compiler/" + name, Path(__file__).with_name(name)) for name in _COMPILER_FILES)
     return paths
@@ -136,7 +139,7 @@ class _CpuContracts(MutableMapping):
         return key in self._keys
 
 
-def read_compiled_catalog(directory):
+def read_compiled_catalog(directory, *, include_family_knowledge=None):
     """Use the compiled snapshot only while its inputs and format still match."""
     from plc.instructions import InstructionRegistry
 
@@ -149,8 +152,14 @@ def read_compiled_catalog(directory):
         with store.connect() as connection:
             if connection.execute("PRAGMA user_version").fetchone() != (CATALOG_VERSION,):
                 return None
+            family = connection.execute("SELECT value FROM meta WHERE key='include_family_knowledge'").fetchone()
+            if family not in {("true",), ("false",)}:
+                return None
+            compiled_family = family == ("true",)
+            if include_family_knowledge is not None and include_family_knowledge != compiled_family:
+                return None
             row = connection.execute("SELECT value FROM meta WHERE key='inputs'").fetchone()
-            if row is None or not _matches_inputs(_inputs(directory), json.loads(row[0])):
+            if row is None or not _matches_inputs(_inputs(directory, include_family_knowledge=compiled_family), json.loads(row[0])):
                 return None
             registry = InstructionRegistry()
             registry._specs = _read_specs(connection, "base")
@@ -163,7 +172,7 @@ def read_compiled_catalog(directory):
         return None
 
 
-def _compiled_rows(registry):
+def _compiled_rows(registry, *, include_family_knowledge=False):
     adapter = _spec_adapter()
     for section, specs in (("base", registry._specs), ("source", registry._source_forms), ("cpu", registry._cpu_contracts)):
         for key, spec in specs.items():
@@ -171,22 +180,23 @@ def _compiled_rows(registry):
             if adapter.validate_json(payload, strict=True) != spec:
                 raise ValueError(f"Instruction catalogue would change a compiled spec: {key!r}")
             yield section, _json(key), key[2] if section == "cpu" else "", payload
-    for section, rows in (("family", registry._family_knowledge), ("profile", registry._knowledge_profiles)):
-        for index, row in enumerate(rows):
-            yield section, str(index), "", _json(row)
+    if include_family_knowledge:
+        for section, rows in (("family", registry._family_knowledge), ("profile", registry._knowledge_profiles)):
+            for index, row in enumerate(rows):
+                yield section, str(index), "", _json(row)
 
 
-def build_compiled_catalog(directory):
+def build_compiled_catalog(directory, *, include_family_knowledge=False):
     from plc.instructions import load_catalog_sources
 
     directory = Path(directory).resolve()
     target = directory / CATALOG_FILENAME
-    if read_compiled_catalog(directory) is not None:
+    if read_compiled_catalog(directory, include_family_knowledge=include_family_knowledge) is not None:
         return target
 
-    inputs = _inputs(directory)
+    inputs = _inputs(directory, include_family_knowledge=include_family_knowledge)
     recorded = {name: (*_stamp(path), _digest(path)) for name, path in inputs.items()}
-    registry = load_catalog_sources(directory)
+    registry = load_catalog_sources(directory, include_family_knowledge=include_family_knowledge)
     with TemporaryDirectory(prefix=".instruction-catalog-", dir=directory) as staging:
         database = Path(staging) / CATALOG_FILENAME
         with closing(sqlite3.connect(database)) as connection, connection:
@@ -198,8 +208,10 @@ def build_compiled_catalog(directory):
                 CREATE INDEX catalog_cpu ON catalog(section, cpu);
             """)
             connection.execute("INSERT INTO meta VALUES ('inputs', ?)", (_json(recorded),))
-            connection.executemany("INSERT INTO catalog VALUES (?, ?, ?, ?)", _compiled_rows(registry))
-        if not _matches_inputs(_inputs(directory), recorded):
+            connection.execute("INSERT INTO meta VALUES ('include_family_knowledge', ?)", (_json(include_family_knowledge),))
+            connection.executemany("INSERT INTO catalog VALUES (?, ?, ?, ?)",
+                                   _compiled_rows(registry, include_family_knowledge=include_family_knowledge))
+        if not _matches_inputs(_inputs(directory, include_family_knowledge=include_family_knowledge), recorded):
             raise ValueError("Instruction catalogue sources changed during compilation")
         os.replace(database, target)
     return target
@@ -210,4 +222,6 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Directory containing the authored Mitsubishi instruction catalogue")
-    print(build_compiled_catalog(parser.parse_args().directory))
+    parser.add_argument("--include-family-knowledge", action="store_true")
+    args = parser.parse_args()
+    print(build_compiled_catalog(args.directory, include_family_knowledge=args.include_family_knowledge))

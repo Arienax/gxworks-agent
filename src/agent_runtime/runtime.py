@@ -10,7 +10,7 @@ import json
 from typing import Any, List, Mapping, Protocol
 
 from agent_runtime.messages import ToolCall, ToolResult
-from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES
+from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_SCENARIO_TOOL
 from shared.i18n import tr
 from shared.public_results import public_result_field
 
@@ -49,7 +49,10 @@ _DEBUG_TOOLS = frozenset({
 def _model_tool_value(name, value):
     from shared.model_context import model_review_view
     from application.read_delivery import PreparedReadEnvelope
-    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES):
+    if name == "read_official_manual_pages":
+        # This tool returns an explicit public publication and its page data.
+        return _public_value(value)
+    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL):
         # These application views already project and size only source evidence.
         # Here sources and source_id refer to the supplied program, not citations.
         return _public_value(value)

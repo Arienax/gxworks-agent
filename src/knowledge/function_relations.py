@@ -14,15 +14,17 @@ from functools import lru_cache
 import json
 
 from knowledge.evidence import evidence_record
+from knowledge.mode import resolve_knowledge_resource
 from plc.composition import RELATION_KINDS
 
 
-@lru_cache(maxsize=1)
 def _annotations():
-    from shared.paths import resource_path
-    path = resource_path("knowledge/function_relations.json")
-    if not path.is_file():
-        return []
+    path = resolve_knowledge_resource("knowledge/function_relations.json")
+    return _read_annotations(path) if path is not None else []
+
+
+@lru_cache(maxsize=1)
+def _read_annotations(path):
     return json.loads(path.read_text(encoding="utf-8"))["annotations"]
 
 

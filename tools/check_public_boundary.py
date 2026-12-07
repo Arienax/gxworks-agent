@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import io
 import json
 import lzma
@@ -14,12 +15,15 @@ import re
 import subprocess
 import sys
 from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from publication.source_policy import CACHE_DIRECTORIES, exclusion_reason
 
+
+MANUAL_CATALOG = 'resources/manuals/catalog.json.gz'
 
 # Minimum delivery contents, not a list of permitted source files.
 REQUIRED = {
@@ -44,7 +48,7 @@ REQUIRED = {
     'resources/instructions/mitsubishi/fx3u_verified_opcodes.json',
     'resources/instructions/mitsubishi/modifier_rules.json',
     'resources/instructions/mitsubishi/instruction_capabilities.json',
-    'resources/instructions/mitsubishi/instruction_families.json',
+    MANUAL_CATALOG,
     'checks/source_smoke.py',
 }
 CFB_SIGNATURE = bytes.fromhex('d0cf11e0a1b11ae1')
@@ -138,6 +142,11 @@ def check_file(name: str, *, root: Path = ROOT) -> list[str]:
     if data.startswith(b'version https://git-lfs.github.com/spec/v1'):
         return [f'{name}: unresolved LFS pointer']
     value = name.replace('\\', '/').casefold()
+    if value == MANUAL_CATALOG:
+        try:
+            data = gzip.decompress(data)
+        except (OSError, EOFError, ZlibError):
+            return [f'{name}: invalid gzip manual catalog']
     if value.startswith('src/gxw/templates/') and value.endswith('.zip.xz'):
         expected = 57 if value.endswith('/blank-fbd-projects.zip.xz') else None
         return [f'{name}: {problem}' for problem in check_archive(data, expected)]

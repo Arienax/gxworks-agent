@@ -10,13 +10,17 @@ from plc.device_profiles import DEVICE_LIMITS
 from plc.validation import parse_device_reference
 
 from .devices import ld_device_number
-from .lddb import _COMPARISONS, _INPLACE_ARITHMETIC, _LD_OUTPUT_FORMS, parse_ladder, verify_lddb_roundtrip
+from .lddb import (_COMPARISONS, _INPLACE_ARITHMETIC, _LD_OUTPUT_FORMS, parse_ladder, statement_length,
+                   verify_lddb_roundtrip)
 from .models import GX3FormatError
+from .native_support import IQF_LD_CPUS, IQR_LD_CPUS, LD_M8000_UNAVAILABLE, PROTECTED_DEFAULT_CPUS
 
 
 MAX_RUNGS = 512
 MAX_COLUMNS = 32
 MAX_ROWS = 64
+MAX_COMMENT_UNITS = 1024
+_INVALID_COMMENT_CHAR = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _MAX_DEPTH = 16
 _CONTACTS = {"no": ("a", "a"), "nc": ("b", "a"), "rising": ("a", "p"), "falling": ("a", "f")}
 _BIT_READ = frozenset({"X", "Y", "M", "SM", "T", "C"})
@@ -50,6 +54,7 @@ class _Rung:
     data: str
     width: int
     height: int
+    comment: str
 
 
 class _InvalidRung(ValueError):
@@ -71,11 +76,11 @@ def _fields(value, keys, path):
 
 def _device(value, cpu, path, prefixes, *, span=1, word_bit=False):
     text = value.strip().upper() if isinstance(value, str) and len(value) <= 32 else ""
-    if cpu == "FX5U" and re.fullmatch(r"M0*8000", text):
-        raise _InvalidRung(path, "GX3_DEVICE_UNAVAILABLE", "FX5U 梯形图不可用 M8000。",
+    if cpu in LD_M8000_UNAVAILABLE and re.fullmatch(r"M0*8000", text):
+        raise _InvalidRung(path, "GX3_DEVICE_UNAVAILABLE", f"{cpu} 梯形图不可用 M8000。",
                            "常开运行条件请改用 SM400。")
-    if cpu == "FX5U" and re.fullmatch(r"[XY][0-9]+", text) and any(digit in text for digit in "89"):
-        raise _InvalidRung(path, "GX3_LD_DEVICE_RADIX", "FX5U 的 X/Y 地址只允许八进制数位 0–7。",
+    if cpu in IQF_LD_CPUS and re.fullmatch(r"[XY][0-9A-F]+", text) and any(digit not in "01234567" for digit in text[1:]):
+        raise _InvalidRung(path, "GX3_LD_DEVICE_RADIX", f"{cpu} 的 X/Y 地址只允许八进制数位 0–7。",
                            "X7/Y7 后的地址为 X10/Y10，请按实际 I/O 分配填写。")
     address = parse_device_reference(text, cpu)
     _require(address is not None, path, "GX3_LD_DEVICE_ADDRESS", "软元件地址无效或超出型号范围。",
@@ -130,14 +135,16 @@ def _contact(node, cpu, path):
 def _output(node, cpu, path):
     if isinstance(node, dict) and isinstance(node.get("op"), str) and node["op"].upper() == "INLINE_ST":
         raise _InvalidRung(path + ".op", "GX3_INLINE_ST_SYNTHESIS_UNSUPPORTED",
-                           "新增 Inline ST 框未通过 GX Works3 原生编译验证。",
+                           "结构化梯级无法新建 Inline ST 框。",
                            "如工程已包含 Inline ST 框，请用 inline_st_edits 编辑现有正文。")
     _fields(node, {"op", "device", "preset", "args"}, path)
     op = node.get("op")
     op = op.upper() if isinstance(op, str) else ""
     forms = _LD_OUTPUT_FORMS[cpu]
+    if cpu in IQR_LD_CPUS and op in {"ALT", "ALTP"}:
+        raise _InvalidRung(path + ".op", "GX3_LD_OUTPUT_OP", f"{cpu} 不支持 {op}。", "iQ-R 的位反转请使用 FF。")
     _require(op in forms and op != "RST_WORD", path + ".op", "GX3_LD_OUTPUT_OP",
-             "未知或当前型号尚未实证的输出指令。", "请从 supported_ops.outputs 选择。")
+             f"{cpu} 的梯级合成不支持输出形式 {op!r}。", "请从 supported_ops.outputs 选择。")
     form = forms[op]
     if op in _TIMER_OUTPUTS:
         _fields(node, {"op", "device", "preset"}, path)
@@ -255,13 +262,23 @@ class _Grid:
         return f"{header}:cb{{fg=fg{{dim={width}x{height}:es=[{':'.join(entries)}]{joins}}}}}"
 
 
+def _rung_comment(comment, path):
+    _require(isinstance(comment, str), path + ".comment", "GX3_LD_COMMENT",
+             "注释须为文本。", "请填写文本，或省略 comment。")
+    _require(not _INVALID_COMMENT_CHAR.search(comment), path + ".comment", "GX3_LD_COMMENT",
+             "行声明含无法导出到 XML 的字符。", "请删除非法控制字符或无效 Unicode 字符。")
+    comment = comment.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    _require(statement_length(comment) <= MAX_COMMENT_UNITS, path + ".comment", "GX3_LD_COMMENT",
+             "行声明超出长度限制。", f"请将注释缩短至 {MAX_COMMENT_UNITS} 个 UTF-16 码元以内（换行占两个）。")
+    return comment
+
+
 def _build_rung(rung, cpu, path):
     _fields(rung, {"conditions", "outputs", "comment"}, path)
     outputs = rung.get("outputs")
     _require(isinstance(outputs, list) and 1 <= len(outputs) <= MAX_ROWS, path + ".outputs", "GX3_LD_OUTPUTS",
              "每条梯级必须有输出。", f"请填写 1 到 {MAX_ROWS} 个输出。")
-    _require("comment" not in rung or isinstance(rung["comment"], str), path + ".comment", "GX3_LD_COMMENT",
-             "注释须为文本。", "请填写文本，或省略 comment。")
+    comment = _rung_comment(rung.get("comment", ""), path)
     conditions = rung.get("conditions", [])
     grid = _Grid(cpu)
     # A bare output and an explicit wire from the left rail are rejected by
@@ -284,7 +301,18 @@ def _build_rung(rung, cpu, path):
         passed = False
     _require(passed, path, "GX3_LD_ROUNDTRIP", "生成的梯级未通过 LDDB 回读。",
              "请拆分该梯级或换用已支持的操作数形式。")
-    return _Rung(raw, width, height)
+    return _Rung(raw, width, height, comment)
+
+
+def _visible_diagnostics(diagnostics):
+    visible = []
+    used = 0
+    for item in diagnostics[:12]:
+        used += len(json.dumps(item, ensure_ascii=False).encode("utf-8", errors="replace"))
+        if used > 2400:
+            break
+        visible.append(item)
+    return visible
 
 
 def build_ld_rungs(rungs, *, plc_model):
@@ -296,8 +324,10 @@ def build_ld_rungs(rungs, *, plc_model):
     diagnostics, summaries, built = [], [], []
     rung_count = len(rungs) if isinstance(rungs, list) else 0
     try:
-        _require(bool(forms), "plc_model", "GX3_LD_CPU_UNSUPPORTED", "此 CPU 未开放梯形图合成。",
-                 "当前支持 FX5U 和 R04CPU。")
+        if not forms:
+            suggestion = ("此 CPU 默认使用受保护工程，请在 GX Works3 中编辑。" if cpu in PROTECTED_DEFAULT_CPUS else
+                          "请选择支持梯形图合成的 iQ-F 或 iQ-R 型号：" + "、".join(sorted(_LD_OUTPUT_FORMS)) + "。")
+            raise _InvalidRung("plc_model", "GX3_LD_CPU_UNSUPPORTED", "此 CPU 未开放梯形图合成。", suggestion)
         _require(isinstance(rungs, list) and rung_count <= MAX_RUNGS, "rungs", "GX3_LD_RUNG_COUNT",
                  "梯级列表结构或数量无效。", f"请提交不超过 {MAX_RUNGS} 条梯级的数组。")
     except _InvalidRung as error:
@@ -312,17 +342,11 @@ def build_ld_rungs(rungs, *, plc_model):
             built.append(result)
             summary = dict(rung_index=index, width=result.width, height=result.height, output_count=len(rung["outputs"]))
             if "comment" in rung:
-                summary["comment"] = rung["comment"][:80]
+                summary["comment"] = result.comment.replace("\r\n", "\n")[:80]
             summaries.append(summary)
 
     # Keep MCP responses compact even for the maximum batch size.
-    visible_diagnostics = []
-    used = 0
-    for item in diagnostics[:12]:
-        used += len(json.dumps(item, ensure_ascii=False).encode("utf-8", errors="replace"))
-        if used > 2400:
-            break
-        visible_diagnostics.append(item)
+    visible_diagnostics = _visible_diagnostics(diagnostics)
     report = dict(plc_model=cpu, status="failed" if diagnostics else "passed", error_count=len(diagnostics),
                   warning_count=0, rung_count=rung_count, diagnostics=visible_diagnostics,
                   rung_summaries=summaries[:12], supported_ops=supported,

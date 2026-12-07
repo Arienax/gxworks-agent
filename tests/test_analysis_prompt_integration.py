@@ -88,6 +88,7 @@ def _design():
 @pytest.mark.parametrize("options", [{}, {"include_design": None}, {"include_design": False}])
 def test_direct_retrieval_never_calls_design_lane_or_leaks_design_as_fact(monkeypatch, options):
     import knowledge.structured_facts as structured_facts
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     monkeypatch.setattr(structured_facts, "structured_fact_targets", lambda *a, **k: {})
     def unexpected(*args, **kwargs):
         raise AssertionError("Pinned requests must not call design RAG")
@@ -102,6 +103,7 @@ def test_direct_retrieval_never_calls_design_lane_or_leaks_design_as_fact(monkey
 
 def test_open_retrieval_uses_separate_query_and_preserves_fact_lane(monkeypatch):
     import knowledge.structured_facts as structured_facts
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     monkeypatch.setattr(structured_facts, "structured_fact_targets", lambda *a, **k: {})
     seen = []
     def design(query, **kwargs):
@@ -119,6 +121,7 @@ def test_open_retrieval_uses_separate_query_and_preserves_fact_lane(monkeypatch)
 
 def test_generation_does_not_gain_design_retrieval(monkeypatch):
     import knowledge.structured_facts as structured_facts
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
 
     def unexpected(*args, **kwargs):
         raise AssertionError("Generation must not retrieve designs")
@@ -133,6 +136,7 @@ def test_generation_does_not_gain_design_retrieval(monkeypatch):
 
 
 def test_application_passes_analysis_policy_to_retriever(monkeypatch):
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     seen = []
     def capture(query, **kwargs):
         seen.append(kwargs)
@@ -147,6 +151,7 @@ def test_application_passes_analysis_policy_to_retriever(monkeypatch):
 
 @pytest.mark.parametrize("options", [{}, {"include_design": None}, {"include_design": False}])
 def test_analysis_knowledge_defaults_never_infer_design(monkeypatch, options):
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     seen = []
     def capture(query, **kwargs):
         seen.append(kwargs)

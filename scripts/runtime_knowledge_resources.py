@@ -12,24 +12,59 @@ import hashlib
 import os
 from urllib.parse import unquote, urlsplit
 
-FILES = (
+PUBLIC_FILES = (
+    ("resources/manuals/catalog.json.gz", "resources/manuals"),
+    ("resources/manuals/THIRD_PARTY_NOTICES.md", "knowledge"),
+    ("skills/gxworks-mcp-router/SKILL.md", "skills/gxworks-mcp-router"),
+)
+PRIVATE_FACT_FILES = (
     ("resources/knowledge/runtime/plc_facts.sqlite", "knowledge/runtime"),
     ("resources/knowledge/runtime/plc_facts_lsa.npz", "knowledge/runtime"),
     ("resources/knowledge/runtime/manifest.json", "knowledge/runtime"),
     ("resources/knowledge/runtime/original_cases.json", "knowledge/runtime"),
     ("resources/knowledge/runtime/diagnostic_facts.json", "knowledge/runtime"),
-    ("resources/knowledge/THIRD_PARTY_NOTICES.md", "knowledge"),
     ("resources/knowledge/function_relations.json", "knowledge"),
     ("resources/knowledge/retrieval_vocabulary.json", "knowledge"),
-    ("skills/gxworks-mcp-router/SKILL.md", "skills/gxworks-mcp-router"),
 )
-INSTRUCTION_FILES = (
+PUBLIC_INSTRUCTION_FILES = (
     'common.json', 'device_definitions.json', 'fx3u_contract_promotions.json', 'fx3u_instruction_quarantine.json',
     'fx3u_operand_semantic_promotions.json', 'fx3u_verified_opcodes.json', 'fx3u.json', 'fx5u.json',
-    'instruction_families.json', 'instruction_capabilities.json', 'instruction_definitions.json.gz',
+    'instruction_capabilities.json',
     'instruction_source_authority.json', 'modifier_rules.json',
-    'fx3u_step_widths.json', 'fbd_language_rules.json', 'st_language_rules.json',
+    'fx3u_step_widths.json', 'fbd_language_rules.json', 'st_language_rules.json', 'device_number_ranges.json',
 )
+PRIVATE_INSTRUCTION_FILES = ('instruction_families.json', 'instruction_definitions.json.gz')
+_PRIVATE_NAMES = {Path(relative).name for relative, _ in PRIVATE_FACT_FILES if relative !=
+                  'resources/knowledge/runtime/manifest.json'} | set(PRIVATE_INSTRUCTION_FILES) | {
+    'instruction_definitions.json', 'instruction_definitions.manifest.json',
+}
+
+
+def _full_facts(profile):
+    if profile not in {'references_only', 'full_facts'}:
+        raise ValueError('Unknown knowledge profile: ' + str(profile))
+    return profile == 'full_facts'
+
+
+def _private_path(root, relative):
+    path = Path(relative)
+    for candidate in (root / path, root / Path(*path.parts[1:]), root / path.name):
+        if candidate.is_file() or candidate.is_symlink():
+            return candidate
+    return root / path
+
+
+def _public_path(root, relative, public_root, *, destination=None):
+    candidates = [root / relative]
+    if destination is not None:
+        staged = Path(destination) / Path(relative).name
+        if staged.parts[0] not in {'resources', 'skills'}:
+            staged = Path('resources') / staged
+        candidates.append(root / staged)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return public_root / relative if public_root is not None else root / relative
 
 
 def runtime_viewer_data(root):
@@ -72,23 +107,36 @@ def _inspect_public_value(value):
             _inspect_public_value(child)
 
 
-def runtime_instruction_data(root, *, native_encoding_source=None, include_compiled_catalog=False):
+def runtime_instruction_data(root, *, profile='references_only', native_encoding_source=None,
+                             include_compiled_catalog=False, public_root=None):
     root = Path(root)
-    directory = root / 'resources/instructions/mitsubishi'
-    manifest = root / 'resources/knowledge/runtime/instruction_definitions.manifest.json'
+    prefix = 'resources/instructions/mitsubishi'
+    directory = root / prefix
+    full_facts = _full_facts(profile)
+    manifest = _private_path(root, 'resources/knowledge/runtime/instruction_definitions.manifest.json')
     local_manifest = directory / 'instruction_definitions.manifest.json'
     if local_manifest.exists() or local_manifest.is_symlink():
         manifest = local_manifest
-    use_store = manifest.exists() or manifest.is_symlink()
-    names = [name for name in INSTRUCTION_FILES if not (use_store and name == 'instruction_definitions.json.gz')]
+    use_store = full_facts and (manifest.exists() or manifest.is_symlink())
+    names = list(PUBLIC_INSTRUCTION_FILES)
     if include_compiled_catalog:
         from plc.instruction_catalog_store import CATALOG_FILENAME
 
         names.append(CATALOG_FILENAME)
-    result = [(str(Path(native_encoding_source) if native_encoding_source is not None and name == 'fx3u_step_widths.json' else directory / name), 'resources/instructions/mitsubishi') for name in names]
+    result = [(str(Path(native_encoding_source) if native_encoding_source is not None and name == 'fx3u_step_widths.json'
+                   else _public_path(root, f'{prefix}/{name}', public_root)), prefix) for name in names]
+    if full_facts:
+        family = _private_path(root, f'{prefix}/instruction_families.json')
+        if family.is_file():
+            result.append((str(family), prefix))
+        definitions = _private_path(root, f'{prefix}/instruction_definitions.json.gz')
+        if not use_store:
+            result.append((str(definitions), prefix))
     for source, _ in result:
         if not Path(source).is_file():
             raise FileNotFoundError(source)
+    if not full_facts:
+        return result
     if use_store:
         from plc.instruction_owner_store import OwnerDefinitionStore
         store = OwnerDefinitionStore(manifest, verify_integrity=True)
@@ -124,7 +172,7 @@ def runtime_instruction_data(root, *, native_encoding_source=None, include_compi
                 raise FileNotFoundError(sidecar)
             result.append((str(sidecar), destination))
         return result
-    with gzip.open(directory / 'instruction_definitions.json.gz', 'rt', encoding='utf-8') as stream:
+    with gzip.open(definitions, 'rt', encoding='utf-8') as stream:
         payload = json.load(stream)
     if payload.get('corpus_kind') != 'authored_plc_facts_v1' or payload.get('documents'):
         raise ValueError('Unreviewed compiled instruction definitions')
@@ -134,7 +182,12 @@ def runtime_instruction_data(root, *, native_encoding_source=None, include_compi
 
 def stage_original_cases(path):
     """Refresh project-authored cases in the staged release, keeping the installed input intact."""
-    from knowledge.original_cases import verified_timed_cases
+    try:
+        from knowledge.original_cases import verified_timed_cases
+    except ModuleNotFoundError as error:
+        if error.name != 'knowledge.original_cases':
+            raise
+        return
 
     path = Path(path)
     data = json.loads(path.read_text(encoding='utf-8'))
@@ -147,16 +200,23 @@ def stage_original_cases(path):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def runtime_knowledge_data(root, *, native_encoding_source=None):
+def runtime_knowledge_data(root, *, profile='references_only', native_encoding_source=None, public_root=None):
     root = Path(root)
-    for relative, _ in FILES:
-        if not (root / relative).is_file():
-            raise FileNotFoundError(relative)
-    assert_fact_database(root / FILES[0][0])
-    instruction_data = runtime_instruction_data(root, native_encoding_source=native_encoding_source)
-    result = [(str(root / relative), destination) for relative, destination in FILES]
-    manifest = root / 'resources/knowledge/runtime/instruction_definitions.manifest.json'
+    result = [(_public_path(root, relative, public_root, destination=destination), destination) for relative, destination in PUBLIC_FILES]
+    full_facts = _full_facts(profile)
+    if full_facts:
+        result.extend((_private_path(root, relative), destination) for relative, destination in PRIVATE_FACT_FILES)
+    for path, _ in result:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    result = [(str(path), destination) for path, destination in result]
+    if not full_facts:
+        return result
+    assert_fact_database(_private_path(root, PRIVATE_FACT_FILES[0][0]))
+    manifest = _private_path(root, 'resources/knowledge/runtime/instruction_definitions.manifest.json')
     if manifest.exists() or manifest.is_symlink():
+        instruction_data = runtime_instruction_data(root, profile=profile, native_encoding_source=native_encoding_source,
+                                                    public_root=public_root)
         result.extend((source, destination) for source, destination in instruction_data if destination == 'knowledge/runtime')
     return result
 
@@ -186,14 +246,29 @@ def assert_fact_database(path):
                 raise ValueError("Original document wrappers in runtime corpus")
 
 
-def audit_packaged_knowledge(package):
+def assert_public_knowledge_paths(paths):
+    forbidden = []
+    for path in paths:
+        name = path.name.casefold()
+        if (name in _PRIVATE_NAMES or name.endswith(('.npz', '.sqlite', '.sqlite3')) or
+                path.as_posix().casefold().endswith('knowledge/runtime/manifest.json')):
+            forbidden.append(str(path))
+    if forbidden:
+        raise ValueError('Excluded knowledge files in public package: ' + repr(sorted(forbidden)))
+
+
+def audit_packaged_knowledge(package, *, profile='references_only'):
     package = Path(package)
-    required = {destination + "/" + Path(relative).name for relative, destination in FILES}
+    full_facts = _full_facts(profile)
+    files = PUBLIC_FILES + PRIVATE_FACT_FILES if full_facts else PUBLIC_FILES
+    required = {destination + "/" + Path(relative).name for relative, destination in files}
     missing = {name for name in required if not (package / name).is_file()}
     if missing:
         raise ValueError('Missing runtime files: ' + repr(sorted(missing)))
     allowed = {name for name in required if name.startswith('knowledge/')}
-    if (package / 'knowledge/runtime/instruction_definitions.manifest.json').exists():
+    if not full_facts:
+        assert_public_knowledge_paths(path.relative_to(package) for path in package.rglob('*') if path.is_file())
+    if full_facts and (package / 'knowledge/runtime/instruction_definitions.manifest.json').exists():
         allowed.add('knowledge/runtime/instruction_definitions.manifest.json')
         from plc.instruction_owner_store import OwnerDefinitionStore
         store = OwnerDefinitionStore(package / 'knowledge/runtime/instruction_definitions.manifest.json')
@@ -204,7 +279,8 @@ def audit_packaged_knowledge(package):
     actual = {p.relative_to(package).as_posix() for p in (package / 'knowledge').rglob('*') if p.is_file()}
     if actual != allowed:
         raise ValueError("Knowledge package differs from allowlist: " + repr(sorted(actual ^ allowed)))
-    assert_fact_database(package / "knowledge/runtime/plc_facts.sqlite")
+    if full_facts:
+        assert_fact_database(package / "knowledge/runtime/plc_facts.sqlite")
 
 
 def unique_runtime_data(items):

@@ -392,6 +392,7 @@ class Scope:
 
     def native_call(self, node, *, want_result=True):
         form = DEFAULT_INSTRUCTION_REGISTRY.resolve_st_call(node[1], cpu=self.runtime.machine.model)
+        self.runtime.machine._require_bundled_instruction(form.opcode if form else node[1], language='st')
         if not form or not form.spec.st_call:
             raise UnknownInstructionSemantics('st_call_unverified:' + node[1])
         args = node[2]
@@ -554,6 +555,12 @@ def compile_st(source, *, plc_model, confirmed_spec=None, project_context=None):
                              'ST_NUMERIC_DOMAIN', 'ST_NUMERIC_RANGE'} and not f['code'].startswith('DEVICE_')
             and (f['code'], f['message']) != ('ST_NUMERIC_RESULT', 'constraint_dependency_unresolved')]
     if gaps:
+        if not DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store:
+            missing_call = next((row['opcode'] for row in gaps
+                                 if row['code'] == 'ST_CALL_COVERAGE' and row.get('opcode')), None)
+            if missing_call is not None:
+                from simulator.bounded import LocalSimulatorInstructionNotBundled
+                raise LocalSimulatorInstructionNotBundled(missing_call, plc_model, 'st')
         raise STUncovered(gaps[0]['code'] + ':' + gaps[0]['message'])
     if plc_model not in SUPPORTED_PLC_MODELS and any(inspector.partial_device_type(device) == 'unknown' for device in inspector.devices):
         raise STUncovered('st_unbound_expression_type')

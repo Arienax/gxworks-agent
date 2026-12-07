@@ -24,7 +24,7 @@ MAX_BASE64_LENGTH = 4 * ((MAX_FILE_BYTES + 2) // 3)
 # MCP delivers each result as both structured content and JSON text.
 _PAGE_BYTES = 5100
 _OFFLINE = "仅有离线静态证据。原生编译和 PLC 运行均未验证。"
-_PROTECTED = "工程受密码保护。CPU、程序内容和编译态均无可读证据。"
+_PROTECTED = "工程容器受保护。请在 GX Works3 中查看 CPU、程序及编译状态。"
 _FBD = "FBD 连线是局部存储拓扑，执行顺序与变量效果未验证。"
 _TRACE = "只报告已定位的写入和已验证条件。未知图元、未绑定标签或未解析路径可能影响完整逻辑。"
 _WRITES = {"write", "read_write"}
@@ -294,6 +294,9 @@ class _Snapshot:
         return messages
 
     def base(self, state, *extra):
+        if any(reason.startswith(("LD ", "Unsupported LD", "Unbound inline ST", "Missing inline ST"))
+               for reason in state.reasons):
+            extra += ("部分梯形图语义超出离线解码范围，具体限制见 analysis_state.reasons。",)
         return dict(gx3_ref=self.ref, status="inspected", cpu=_short(self.project["cpu"], 100),
                     analysis_state=_state(state), evidence_boundary=self.boundary(*extra))
 
@@ -520,9 +523,7 @@ class GX3Inspection:
         entry = self.load(gx3_ref=gx3_ref, path=path)
         if isinstance(entry, dict):
             if entry["status"] == "protected":
-                raise ToolPreconditionError("GX3_PROTECTED", "请先在 GX Works3 中保存可读副本，再编译该副本。",
-                                            next_actions=({"tool": "compile_gx3_project", "mode": "local", "arguments": {},
-                                                           "required_arguments": ["path", "save_output_path"]},))
+                raise ToolPreconditionError("GX3_PROTECTED", "工程容器受保护，请在 GX Works3 中查看该工程的 Simulator3 诊断。")
             raise ToolPreconditionError("GX3_UNREADABLE", "请提供可读的 .gx3 工程。")
         compile_action = _compile_action(entry)
         compile_action["mode"] = "local"
@@ -547,6 +548,7 @@ class GX3Inspection:
             raise ToolPreconditionError("GX3_SIMULATOR_REQUIRES_COMPILE", "GX Works3 确认该工程尚未编译。",
                                         next_actions=(compile_action,))
         sample = result.simulation
+        cpu_diagnostics = sample.diagnostics
         values = dict(zip(sample.devices, sample.values)) if sample.status == "passed" else {}
         details = {address: dict(comment=None, value_encoding="uint16" if plan[address][1] is None else "bit_0_or_1")
                    for address in values}
@@ -558,9 +560,27 @@ class GX3Inspection:
                     comment = _short(comment, max(1, len(comment) // 2))
                 detail["comment"] = comment
                 remaining -= _size(comment)
-        return dict(cpu=cpu, status=result.status, code=result.code, values=values, device_details=details,
-                    simulation=dict(active=sample.active, already_running=sample.already_running, stopped=sample.stopped),
+        reply = dict(cpu=cpu, status=result.status, code=result.code, values=values, device_details=details,
+                    simulation=dict(active=sample.active, already_running=sample.already_running, stopped=sample.stopped,
+                                    run_status=cpu_diagnostics.run_status if cpu_diagnostics else None,
+                                    error_code=cpu_diagnostics.error_code if cpu_diagnostics else None,
+                                    diagnostics=dict(sd0=cpu_diagnostics.sd0, sd203=cpu_diagnostics.sd203,
+                                                     k4sm0=cpu_diagnostics.k4sm0, k4sm400=cpu_diagnostics.k4sm400,
+                                                     sm0=bool(cpu_diagnostics.k4sm0 & 1), sm1=bool(cpu_diagnostics.k4sm0 & 2),
+                                                     sm403=cpu_diagnostics.sm403) if cpu_diagnostics else None),
                     evidence_boundary=["仅隔离 Simulator3 只读采样，未写入外部激励，不等同于现场物理 PLC 运行。"])
+        if result.status == "failed" and result.worker is not None:
+            worker = result.worker
+            failure = next((call for call in worker.calls if call.hresult < 0 or call.return_code not in {None, 0}), None)
+            if failure is None and cpu_diagnostics is not None:
+                failure = worker.call("ReadDeviceRandom", phase="diagnostics")
+            reply["native_diagnostic"] = dict(
+                message=_short(worker.message, 240) or None,
+                method=failure.method if failure else None,
+                hresult=failure.hresult if failure else None,
+                return_code=failure.return_code if failure else None,
+            )
+        return reply
 
     def lint_gx3_project(self, *, gx3_ref=None, path=None, include_st_validation=True, max_findings=40, offset=0):
         from gx3.analysis import lint_gx3_project
@@ -626,6 +646,10 @@ def _cell(entry, cell):
                     address_uncertain=uncertain)
         if operand["kind"] == "constant":
             item.update(constant=operand.get("value"), literal_uncertain=operand.get("literal_uncertain", False))
+        if operand["kind"] in {"pointer", "label"}:
+            item["symbol"] = _short(operand["symbol"], 100)
+        if index := operand.get("index_device"):
+            item["index_device"] = index
         operands.append(item)
     return dict(pos=cell["pos"], kind=cell["kind"], operator=_short(cell.get("operator"), 70),
                 polarity=cell.get("polarity"), edge=cell.get("edge"), operands=operands,
@@ -633,12 +657,22 @@ def _cell(entry, cell):
 
 
 def _rung(entry, rung, detail_offset=0):
+    if "comment" in rung:
+        text = rung["comment"]
+        end = len(text)
+        while end > detail_offset and _size(text[detail_offset:end]) > 3300:
+            end = (detail_offset + end) // 2
+        return dict(id=_short(rung["id"]), pos=rung["pos"], kind="statement", comment=text[detail_offset:end],
+                    statement_storage=rung["statement_storage"], compile_state=rung["compile_state"],
+                    analysis_state=_state(rung["analysis_state"], 2), detail_offset=detail_offset,
+                    next_detail_offset=end if end < len(text) else None, truncated=end < len(text))
     cells = rung["cells"]
     items = _part(cells[detail_offset:detail_offset + 24], 24, lambda cell: _cell(entry, cell), budget=2300)
     end = detail_offset + len(items)
     inline_ids = list(dict.fromkeys(cell["inline_id"] for cell in cells if cell.get("inline_id")))
     return dict(id=_short(rung["id"]), pos=rung["pos"], kind=rung["kind"], compile_state=rung["compile_state"],
                 dimensions=rung.get("dimensions"), cells=items, total_cells=len(cells), inline_st_ids=inline_ids[:8],
+                **({"pointer_labels": rung["pointer_labels"][:8]} if rung.get("pointer_labels") else {}),
                 total_inline_st_ids=len(inline_ids), analysis_state=_state(rung["analysis_state"], 2),
                 detail_offset=detail_offset, next_detail_offset=end if end < len(cells) else None,
                 truncated=end < len(cells) or len(inline_ids) > 8)
@@ -766,7 +800,7 @@ def _condition(tree, budget=1150, *, upstream=True):
 
     def contact(row):
         item = dict(device=row["device"], polarity=row["polarity"], pos=row["pos"], comment=_short(row.get("comment"), 90))
-        for name in ("edge", "comparison"):
+        for name in ("edge", "comparison", "comparison_data_type"):
             if name in row:
                 item[name] = row[name]
         if "operands" in row:
@@ -818,9 +852,20 @@ def _writer(row, budget=1550):
 
 def _lint_finding(finding):
     refs = finding["references"]
-    return dict(code=finding["code"], device=finding["device"], reference_count=len(refs),
-                references=_part(refs, 3, _reference, budget=630),
-                **{key: finding[key] for key in ("severity", "first_read_pos", "first_write_pos", "note") if key in finding})
+    result = dict(code=finding["code"], device=finding["device"], reference_count=len(refs),
+                  references=_part(refs, 3, _reference, budget=630))
+    for key in ("severity", "first_read_pos", "first_write_pos", "note", "message", "rungs", "interlock",
+                "guarded_branches", "unguarded_branches", "states"):
+        if key in finding:
+            result[key] = finding[key]
+    if "comment" in finding:
+        result["comment"] = _short(finding["comment"], 130)
+    if "downstream_outputs" in finding:
+        result["downstream_output_count"] = len(finding["downstream_outputs"])
+    for key in ("downstream_outputs", "cleared_words", "reset_latches"):
+        if key in finding:
+            result[key] = finding[key][:32]
+    return result
 
 
 def _lint_st(entry):
@@ -832,6 +877,8 @@ def _lint_st(entry):
         kind = "st" if source["language"] == "ST" else "inline_st"
         result = summary[kind]
         for block in _st_blocks(source, kind):
+            if kind == "inline_st" and not block["rung_ids"]:
+                continue
             check = entry.static_check(source, block, kind)
             result[check["status"]] += 1
             result["diagnostic_count"] += check["diagnostic_count"]

@@ -6,6 +6,7 @@ from __future__ import annotations
 from itertools import chain
 from agent_runtime.tool_policy import SAFE_TOOL_NAMES
 from agent_runtime.tool_registry import ToolDefinition
+from knowledge.manual_locator import PDF_READ_GUIDANCE
 from simulator.io_example import IO_EXAMPLE_SCHEMA
 from agent_runtime.engineering_schema import (
     _engineering_object,
@@ -30,6 +31,7 @@ from agent_runtime.program_tools import (
     _compile_project,
 )
 from agent_runtime.manual_tools import (
+    _read_official_manual_pages,
     _search_plc_manual,
 )
 from agent_runtime.native_tools import (
@@ -104,7 +106,10 @@ def program_definitions(generation):
     )
     yield ToolDefinition(
         "search_plc_manual",
-        "检索当前 PLC 型号的指令、语言及软元件事实。指令按已登记的族关系组装参数表、行为和适用条件，保留实际请求的助记符；共享修饰知识只返回一次。Ladder 的已知具名指令形式在 instruction_forms 中交付。精确地址规则区分编号范围、默认分配和参数条件，不表示当前已分配或原生访问许可；来源记录仅供显式 debug 查询。",
+        "查询三菱 PLC 指令、软元件或错误码时优先调用。按实际 CPU 和语言提供三菱官方在线 PDF 下载直链、章节与页码定位，"
+        "定位不依赖本地 RAG 或 web_search。"
+        + PDF_READ_GUIDANCE
+        + "仅抽取 pdf_pages 指定的页面核对原文与图示。已知的基础 Ladder 指令形式可在 instruction_forms 中返回。",
         {
             "type": "object",
             "properties": {
@@ -116,26 +121,44 @@ def program_definitions(generation):
                 },
                 "top_k": {
                     "type": "integer",
-                    "description": "补充相关资料条数，1 到 8；明确指令、地址、错误码及依赖额外完整返回。",
+                    "description": "返回的手册定位条数上限，1 到 8。",
                     "minimum": 1,
                     "maximum": 8,
                 },
                 "debug": {
                     "type": "boolean", "default": False,
-                    "description": "仅显式调试时设为 true，通过 fact_packet 返回完整结构化事实、来源和核验记录。普通生成与分析保持 false。",
+                    "description": "仅在显式调试手册定位时设为 true，返回匹配依据 match_trace。常规查询保持 false。",
                 },
                 "language": {'type': 'string', 'enum': ['ladder', 'st', 'fbd', 'sfc'],
-                    'description': '默认使用当前保存版本或工程语言，可显式查询另一种语言。无工程时从问题识别。coverage.language 给出本地匹配手册与缺项。'},
+                    'description': '默认继承当前保存版本或工程的编程语言，可显式指定其他语言。无工程时从问题识别。'},
                 "aspects": {'type': 'array', 'items': {'type': 'string', 'enum': [
                     'arity', 'order', 'roles', 'purpose', 'unit', 'encoding', 'devices', 'types',
                     'effects', 'execution', 'constraints', 'st_call', 'fbd_call', 'operand_range', 'operand_condition',
                     'timing_state', 'same_scan', 'first_execution', 'disabled', 'jump']},
-                    'description': '明确要回答的知识维度；省略时返回指令使用说明、参数表与适用条件，并保留缺失和未核实状态。'},
+                    'description': '指定需要重点核对的方面，用于生成相应的 check_items。'},
             },
             "required": ["query"],
             "additionalProperties": False,
         },
         _search_plc_manual,
+    )
+    yield ToolDefinition(
+        "read_official_manual_pages",
+        "读取已登记的三菱官方手册原文。传入 search_plc_manual 返回的 manual_id 和 1 至 6 个 PDF 页码。"
+        "自动复用本地缓存或下载官方 PDF。需要核对图表时设置 render_images=true，返回服务器本地 PNG 路径。",
+        {
+            "type": "object",
+            "properties": {
+                "manual_id": {"type": "string", "minLength": 1, "description": "公开目录登记的 manual_id。"},
+                "pdf_pages": {"type": "array", "minItems": 1, "items": {"type": "integer"},
+                              "description": "从 1 开始的 PDF 页码，去重排序后最多 6 页。"},
+                "render_images": {"type": "boolean", "default": False},
+                "download_if_missing": {"type": "boolean", "default": True},
+            },
+            "required": ["manual_id", "pdf_pages"],
+            "additionalProperties": False,
+        },
+        _read_official_manual_pages,
     )
     yield ToolDefinition(
         "get_diagnostics",

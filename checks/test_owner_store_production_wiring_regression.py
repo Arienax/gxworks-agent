@@ -478,16 +478,16 @@ class ReleaseMainStagingTests(unittest.TestCase):
                 # Exercise a non-default authenticated DB basename, not only plc_facts.sqlite.
                 renamed=db.with_name('selected-owner.sqlite');shutil.copyfile(db,renamed)
                 data=json.loads(manifest.read_text());data['database']['filename']=renamed.name;manifest.write_text(json.dumps(data))
-                for relative,_ in collector.FILES:
+                for relative,_ in (collector.PUBLIC_FILES + collector.PRIVATE_FACT_FILES):
                     p=resources/relative
                     if not p.exists():p.parent.mkdir(parents=True,exist_ok=True);p.write_text('{}')
                 catalog=resources/'resources/instructions/mitsubishi';catalog.mkdir(parents=True,exist_ok=True)
-                for name in collector.INSTRUCTION_FILES:
+                for name in collector.PUBLIC_INSTRUCTION_FILES:
                     if name!='instruction_definitions.json.gz':
                         original=ROOT/'resources/instructions/mitsubishi'/name
                         if original.is_file():shutil.copyfile(original,catalog/name)
                         else:(catalog/name).write_text('{}')
-                argv=['build_release','--output',str(output),'--resource-root',str(resources),'--skip-frontend','--component','mcp']
+                argv=['build_release','--output',str(output),'--resource-root',str(resources),'--knowledge-profile','full_facts','--skip-frontend','--component','mcp']
                 with patch.object(sys,'argv',argv),patch.object(build_release.subprocess,'run',side_effect=StopBeforeExternalBuild) as run:
                     with self.assertRaises(StopBeforeExternalBuild):build_release.main()
                 self.assertEqual(run.call_count,1)
