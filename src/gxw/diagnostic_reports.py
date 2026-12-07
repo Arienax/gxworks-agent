@@ -4,10 +4,6 @@
 """Project original public diagnostic reports without promoting completion."""
 from __future__ import annotations
 from .diagnostic_events import EventIndex
-from gxworks2.workspace_observations import (native_code_reader_scope, check_input_kind,
-    check_input_layout_bound, check_input_framing_bound, workspace_code_read_origin,
-    source_reference_modules_bound, structured_input_reader_bound, public_report_converter_bound,
-    source_named_check_diagnostics, check_input_versions, workspace_read_scope_verified)
 from gxw.diagnostic_scope import (
     _id,
     PUBLIC_CHECK_REPORT_CONVERSION_CPUS,
@@ -197,18 +193,8 @@ def _public_diagnostic_identity(observation, *, events=None):
             or observation.get('native_version') != '1.635.0.1'):
         return None
     events = EventIndex.of(observation.get('validation', {}).get('events', []) if events is None else events)
-    resources, iec_targets = {}, set()
-    for row in events.rows('OwnedCheckInput', 'NativeTaskSelection'):
-        if (row.get('operation') == 'OwnedCheckInput' and row.get('check_pass') in (None, 'public')
-                and row.get('stage') == 'submitted'):
-            target = _id(row.get('target'))
-            inputs = row.get('rows')
-            if (target is not None and all(type(word) is int and 0 <= word <= 0xffffffff for word in target)
-                    and isinstance(inputs, list) and inputs
-                    and all(structured_input_reader_bound(item) for item in inputs)):
-                iec_targets.add(target)
-        if row.get('operation') != 'NativeTaskSelection':
-            continue
+    resources = {}
+    for row in events.rows('NativeTaskSelection'):
         facts = row.get('resource') or {}
         name = facts.get('read_name') or {}
         target = _id(facts.get('id'))
@@ -221,7 +207,7 @@ def _public_diagnostic_identity(observation, *, events=None):
         if row.get('operation') != 'ProgramCheckOriginalReports' or row.get('check_pass') not in (None, 'public'):
             continue
         target = _id(row.get('target'))
-        if target is None or any(type(word) is not int or not 0 <= word <= 0xffffffff for word in target) or target not in iec_targets:
+        if target is None or any(type(word) is not int or not 0 <= word <= 0xffffffff for word in target) or target not in resources:
             continue
         name = resources.get(target)
         for report in row.get('reports', []):

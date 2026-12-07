@@ -74,6 +74,8 @@ def validate_native_snapshot(raw, *, project_id, version_id, program=None, expec
             result = NativeWorkspaceValidation().validate(raw, timeout=None, **options)
     except ExecutionUnavailableError as error:
         raise ConflictError('GX 原生资源正被其他操作占用，本次未启动检查。') from error
+    if result.get('status') == 'unsupported':
+        return result
     if target_mode == 'sfc' and sfc_graph is not None:
         from gxw.native_diagnostics import project_native_sfc_graph_diagnostics
         result = project_native_sfc_graph_diagnostics(raw, result, sfc_graph)

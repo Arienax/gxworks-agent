@@ -342,12 +342,17 @@ def _validate_project(
         snapshot = context.native_snapshot if context.native_snapshot is not None else context.fbd_baseline
         if snapshot is None or not context.version_id:
             raise ValueError('原生检查需要绑定当前版本已保存的 GXW 快照；仅有源码或 CSV 不足以启动原生检查。')
-        return validate_native_snapshot(snapshot,
+        result = validate_native_snapshot(snapshot,
             project_id=context.project_id, version_id=context.version_id,
             program=arguments.get('program') or (context.version or {}).get('program_name'),
             expected_cpu=context.plc_model if (context.version or {}).get('target_mode') in {'ladder','st','sfc'} else None,
             target_mode=(context.version or {}).get('target_mode'), st_text=context.st_text,
             program_ir=context.program_ir, sfc_graph=context.sfc_graph)
+        if result.get('status') == 'unsupported':
+            from agent_runtime.tool_errors import ToolPreconditionError
+            raise ToolPreconditionError(result['code'], result['message'],
+                                        details={'status': result['status'], 'capability': result['capability']})
+        return result
     if 'program' in arguments:
         raise ValueError('program 仅用于 native=true 的原生检查上下文。')
     if context.st_text is not None or ((context.version or {}).get('target_mode')

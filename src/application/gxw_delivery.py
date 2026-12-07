@@ -106,32 +106,19 @@ def gxw_delivery_capability(cpu: str) -> dict:
 
 
 def create_blank(output, language, cpu, *, block=None):
-    """Admit only proven headless creation, with an explicit source fallback."""
-    from gxworks2.project_profiles import native_project_profile
-    profile = native_project_profile(cpu)
-    if profile is None or not profile.program_supported:
-        raise DeliveryUnavailable(f'GX Works2 has no supported Program project for {cpu}.')
-    if installation() is None:
-        raise DeliveryUnavailable('GX Works2 was not found; configure GXWORKS2_EXE or install GX Works2.')
-    from gxworks2.workspace_adapter import NativeWorkspaceSourceSave, WorkspaceSaveError
-    from application.execution import DesktopResourceLock
-    notify('gxw_create', '正在无窗口创建 GXW 工程')
-    adapter = NativeWorkspaceSourceSave()
+    """Use a supported offline template for a new project."""
+    from gxw.models import GXWFormatError
+    from gxw.project_templates import blank_fbd_baseline, blank_ladder_baseline
+    from gxworks2.workspace_adapter import HEADLESS_REASON
+
+    templates = {'ladder': blank_ladder_baseline, 'fbd': blank_fbd_baseline}
+    template = templates.get(language)
+    if template is None:
+        raise DeliveryUnavailable(HEADLESS_REASON)
     try:
-        with DesktopResourceLock():
-            return adapter.create_project(cpu, language, block=block)
-    except WorkspaceSaveError as error:
-        from application.fbd import json_bytes
-        diagnostic = {'phase': 'create_project', 'message': str(error), 'cpu': cpu,
-                      'language': language, 'adapter': str(adapter.executable),
-                      'installation': str(adapter.installation) if adapter.installation else None,
-                      'observation': error.observation}
-        output = Path(output)
-        output.mkdir(parents=True, exist_ok=True)
-        (output / 'native_diagnostics.json').write_bytes(json_bytes(diagnostic))
-        if getattr(error, 'preserve_delivery', False):
-            raise
-        raise DeliveryUnavailable('Headless project creation: ' + str(error)) from error
+        return template(cpu)
+    except GXWFormatError as error:
+        raise DeliveryUnavailable(str(error)) from error
 
 
 def fallback(output, mode, cpu, candidate, reason):
@@ -492,6 +479,10 @@ def finalize_saved(output, metadata):
         with DesktopResourceLock():
             result = NativeWorkspaceSourceSave().compile_project((output / artifacts['gxw']).read_bytes())
     except (WorkspaceAdapterError, GXWFormatError, ExecutionUnavailableError) as error:
+        observation = getattr(error, 'observation', None) or {}
+        if observation.get('status') == 'unsupported':
+            validation.update(gx_compile='not_run', native_compile='not_run', native_compile_reason=str(error))
+            return
         if getattr(error, 'preserve_delivery', False) or 'timeout' in str(error).lower() or '超时' in str(error):
             error.preserve_delivery = True
             raise  # An uncertain operation must retain the coordinator's recovery boundary.

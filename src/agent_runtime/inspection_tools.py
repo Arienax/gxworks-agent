@@ -128,10 +128,14 @@ def register_inspection_tools(registry):
                 inspection = native_inspection_queries(snapshot, inspection)
             except GXWFormatError as error:
                 raise ToolPreconditionError("INVALID_ARGUMENTS", str(error)) from error
-            return validate_native_snapshot(snapshot, project_id=context.project_id, version_id=context.version_id,
+            result = validate_native_snapshot(snapshot, project_id=context.project_id, version_id=context.version_id,
                 program=arguments.get('program') or (context.version or {}).get('program_name'), expected_cpu=context.plc_model,
                 target_mode=(context.version or {}).get('target_mode'), st_text=context.st_text, program_ir=context.program_ir,
                 sfc_graph=context.sfc_graph, inspection=inspection)
+            if result.get('status') == 'unsupported':
+                raise ToolPreconditionError(result['code'], result['message'],
+                                            details={'status': result['status'], 'capability': result['capability']})
+            return result
         registry.register(ToolDefinition(name, description, {"type": "object", "properties": properties,
             "required": list(required), "additionalProperties": False}, handler))
 

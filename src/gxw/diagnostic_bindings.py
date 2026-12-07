@@ -5,10 +5,7 @@
 from __future__ import annotations
 from .diagnostic_events import EventIndex
 from gxworks2.workspace_observations import EvidenceOrigin, evidence_origin_bound
-from gxworks2.workspace_observations import (native_code_reader_scope, check_input_kind,
-    check_input_layout_bound, check_input_framing_bound, workspace_code_read_origin,
-    source_reference_modules_bound, structured_input_reader_bound, public_report_converter_bound,
-    source_named_check_diagnostics, check_input_versions, workspace_read_scope_verified)
+from gxworks2.workspace_observations import native_code_reader_scope
 from gxw.diagnostic_sources import (
     _native_validation_source_body,
 )

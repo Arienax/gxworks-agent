@@ -129,7 +129,6 @@ def _build(args, output, parser):
             env={**os.environ, 'PYTHONPATH': str(ROOT / 'src')})
     helpers = output / 'helpers'
     for label, script, directory in (
-        ('workspace-helper', 'build_workspace_adapter.ps1', 'workspace-adapter'),
         ('hardware-helper', 'build_hardware_reader.ps1', 'hardware-reader'),
         ('simulator-helper', 'build_simulator_gateway.ps1', 'simulator-gateway'),
         ('gxworks3-helper', 'build_gxworks3_adapter.ps1', 'gxworks3-adapter'),

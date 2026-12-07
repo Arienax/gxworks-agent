@@ -146,6 +146,9 @@ def background_native_diagnostics(validation, *, phase='compile'):
 
 def background_engineering_failure(error):
     """A rejected check is a completed diagnostic result, never a saved version."""
+    observation = getattr(error, 'observation', None) or {}
+    if observation.get('status') == 'unsupported':
+        return {**observation, 'passed': False, 'mode': 'background', 'operation': 'native_engineering'}
     validation = getattr(error, 'validation', None) or {}
     phase = 'reopen' if getattr(error, 'phase', None) == 'reopen' else 'compile'
     diagnostics = background_native_diagnostics(validation, phase=phase)

@@ -65,28 +65,6 @@ def native_code_reader_scope(cpu):
     return None
 
 
-# Historical project observations may still be decoded offline. Removed
-# private collector events cannot establish a current source binding.
-def check_input_kind(event, *, native_version, checker_version):
-    return None
-
-
-def check_input_layout_bound(event, *, sfc):
-    return False
-
-
-def check_input_framing_bound(framing, *, sfc):
-    return False
-
-
-def workspace_read_scope_verified(events):
-    return False
-
-
-def workspace_code_read_origin(row, *, scope_verified, publication_target):
-    return None
-
-
 def task_configuration_values(configuration):
     values = {}
     for field, offset in (('event_name', 1584), ('interval', 1592), ('priority', 1600)):
@@ -102,24 +80,6 @@ def task_configuration_values(configuration):
 
 def source_reference_modules_bound(events):
     names = ('DZDataABS_CompilerAdapter.dll', 'DZDataABS_Compiler_IEC.dll')
-    if _bound_modules(events, names):
-        return True
     return all({row.get('version') for row in events if row.get('operation') == 'OwnedBackendModule'
                 and row.get('name') == name} == {'1.635.0.1'}
                for name in names)
-
-
-def structured_input_reader_bound(item):
-    return False
-
-
-def public_report_converter_bound(row):
-    return False
-
-
-def source_named_check_diagnostics(row, *, resource=None, reports=()):
-    return False
-
-
-def check_input_versions(events, first_copy):
-    return None, None

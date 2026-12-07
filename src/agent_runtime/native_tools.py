@@ -48,11 +48,11 @@ def _request_native_engineering(context: ToolContext, arguments: Mapping[str, An
     except ValueError as error:
         raise ToolPreconditionError('INVALID_ARGUMENTS', str(error)) from error
     if background:
-        from application.native_engineering import validate_background_source
-        validate_background_source(baseline, plc_model=selected_cpu,
-            target_mode=context.version['target_mode'], program_name=context.version.get('program_name'))
-    else:
-        validate_native_baseline(baseline, plc_model=selected_cpu, live=plan.get('mode') == 'live')
+        from gxworks2.workspace_adapter import workspace_unsupported
+        result = workspace_unsupported()
+        raise ToolPreconditionError(result['code'], result['message'],
+                                    details={'status': result['status'], 'capability': result['capability']})
+    validate_native_baseline(baseline, plc_model=selected_cpu, live=plan.get('mode') == 'live')
     if not background and context.version['target_mode'] == 'st':
         from gxw.fb_authoring import st_program_snapshot
         from gxw.visible_engineering import normalized_st

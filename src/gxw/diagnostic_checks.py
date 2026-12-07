@@ -5,56 +5,23 @@
 from __future__ import annotations
 from .diagnostic_events import EventIndex
 from collections import defaultdict
-from gxworks2.workspace_observations import (native_code_reader_scope, check_input_kind,
-    check_input_layout_bound, check_input_framing_bound, workspace_code_read_origin,
-    source_reference_modules_bound, structured_input_reader_bound, public_report_converter_bound,
-    source_named_check_diagnostics, check_input_versions, workspace_read_scope_verified)
 from gxw.diagnostic_scope import (
     NATIVE_COMPILATION_OPERATIONS,
     _id,
 )
 from gxw.diagnostic_bindings import (
-    bind_native_check_input,
     _public_source_audit_binding,
 )
 
 
-def _owned_input_evidence(events, check_sessions, generated, owned_snapshots, planned):
-    owned_inputs = []
-    modules = tuple(events.rows('OwnedBackendModule'))
-    versions = {}
-    for session in check_sessions:
-        copies = session['owned_inputs']
-        if not copies:
-            continue
-        backend = copies[0].get('input_backend')
-        sfc = isinstance(backend, dict) and backend.get('module') == 'DZDataABS_Compiler.dll'
-        if sfc not in versions:
-            versions[sfc] = check_input_versions(modules, copies[0])
-        owner_version, checker_version = versions[sfc]
-        submitted = [row for row in copies if row.get('stage') == 'submitted']
-        completed = [row for row in copies if row.get('stage') == 'completed']
-        code = generated.get(session['target'])
-        proof = bind_native_check_input(submitted[0] if len(submitted) == 1 else None,
-            completed[0] if len(completed) == 1 else None,
-            generated={session['name']: code[0]} if session['name'] and code is not None else {},
-            snapshots=owned_snapshots or {}, native_version=owner_version, checker_version=checker_version)
-        if not session['started'] or any(_id(row.get('target')) != session['target'] for row in copies):
-            proof = {'status': 'unresolved', 'reason': 'owned input is not bound to this original check start',
-                     'public_check_promoted': False}
-        if session['public'] and (len(copies) != 2 or [row.get('stage') for row in copies] != ['submitted', 'completed']
-                or len(session['terminal_indices']) != 1
-                or not session['context_index'] < session['copy_indices'][0]
-                    < session['poll_indices'][0]
-                or not session['terminal_indices'][0] < session['copy_indices'][-1]):
-            proof = {'status': 'unresolved', 'reason': 'owned copies do not bracket the original public check',
-                     'public_check_promoted': False}
-        owned_inputs.append({'target': list(session['target']) if session['target'] else None, **proof})
-    owned_correspondence = ('not_observed' if not owned_inputs else
-        'unresolved' if any(row['status'] == 'unresolved' for row in owned_inputs) else
-        'stale' if any(row['status'] == 'stale' for row in owned_inputs) else
-        'partial_targets' if {tuple(row['target']) for row in owned_inputs} != set(planned) else 'current')
-    return owned_inputs, owned_correspondence
+def _owned_input_evidence(check_sessions):
+    historical = [
+        {'target': list(session['target']) if session['target'] else None,
+         'status': 'unresolved', 'reason': 'original private checker input is unavailable in the public release',
+         'public_check_promoted': False}
+        for session in check_sessions if session['owned_inputs']
+    ]
+    return historical, 'unresolved' if historical else 'not_observed'
 
 
 def _session_outcomes(check_sessions):
@@ -71,11 +38,9 @@ def _session_outcomes(check_sessions):
             if (len(arguments) == 2 and all(isinstance(value, str) and value.isascii() and value.isdigit()
                     and len(value) <= 10 for value in arguments)):
                 expected_counts = [int(value) for value in arguments]
-        # Original compilers can name POUs or SFC children in a resource's
-        # report stream. Its resource end marker counts all of those rows.
-        source_named_diagnostics = session['public'] and any(
-            source_named_check_diagnostics(row, resource=session['name'], reports=session['reports'])
-            for row in session['owned_inputs'])
+        # Public report batches bind their target and poll independently.
+        # The resource's end marker counts POU and SFC child messages too.
+        source_named_diagnostics = session['public']
         observed_counts = [sum(row.get('kind') == kind and (source_named_diagnostics
             or row.get('name', {}).get('text') == session['name'])
             for row in session['reports']) for kind in (2, 3)]
@@ -100,7 +65,7 @@ def _session_outcomes(check_sessions):
 def _check_sessions(events):
     check_sessions, active, pending_target, check_started = [], None, None, False
     native_names = {}
-    for index, row in events.numbered('NativeObject', 'ProgramCheckTarget', 'Compiler.ProgramCheck',
+    for row in events.rows('NativeObject', 'ProgramCheckTarget', 'Compiler.ProgramCheck',
             'ProgramCheckReportContext', 'OwnedCheckInput', 'ProgramCheckOriginalProgress',
             'ProgramCheckRawProgress', 'ProgramCheckOriginalReports', 'ProgramCheckRawReports',
             'ProgramCheckTargetOutcome'):
@@ -120,8 +85,7 @@ def _check_sessions(events):
                 active = {'target': identity, 'name': native_names.get(identity), 'public': public,
                     'started': identity is not None and identity == pending_target and check_started,
                     'polls': {}, 'report_polls': set(), 'reports': [], 'valid': True,
-                    'poll_failed': False, 'reported_status': None, 'owned_inputs': [],
-                    'context_index': index, 'poll_indices': [], 'terminal_indices': [], 'copy_indices': []}
+                    'poll_failed': False, 'reported_status': None, 'owned_inputs': []}
                 check_sessions.append(active)
         elif active is not None:
             progress_operation = 'ProgramCheckOriginalProgress' if active['public'] else 'ProgramCheckRawProgress'
@@ -129,15 +93,11 @@ def _check_sessions(events):
             outcome_key = 'public_check' if active['public'] else 'backend_check'
             if operation == 'OwnedCheckInput':
                 active['owned_inputs'].append(row)
-                active['copy_indices'].append(index)
             elif operation == progress_operation:
-                active['poll_indices'].append(index)
                 active['valid'] &= row.get('poll') not in active['polls']
                 active['polls'][row.get('poll')] = row
                 active['valid'] &= row.get('hresult') == row.get('code') == 0
                 active['poll_failed'] |= row.get('hresult') != 0 or row.get('code') != 0
-                if row.get('percent') == 100:
-                    active['terminal_indices'].append(index)
                 if active['public']:
                     active['valid'] &= (row.get('target') == list(active['target'] or ())
                         and row.get('report_interface') == 'public-compiler'
@@ -243,27 +203,18 @@ def _compilation_evidence(events):
     return compile_completed, compile_diagnostics, compile_failures, compile_polls, compile_reports_complete, compile_conversion, compile_acceptance
 
 
-def _checker_reads(trace, generated, planned, started, read_scope_verified, publication_targets):
-    reads, queries, query_reads, check_starts = [], [], [], {}
+def _checker_reads(trace, generated):
+    reads, queries, query_reads = [], [], []
     for row in trace:
-        if row.get('event') == 'check-start':
-            index = row.get('check_index')
-            if type(index) is int and index >= 0:
-                check_starts.setdefault(index, []).append(_id(row.get('target')))
-            continue
         if row.get('event') != 'workspace-pcode-read' or row.get('phase') != 'check':
             continue
         caller, stack = row.get('caller') or {}, row.get('stack') or []
         identity = _id(row.get('target'))
-        origin = workspace_code_read_origin(row, scope_verified=read_scope_verified, publication_target=identity in publication_targets)
         index = row.get('check_index')
-        bound = (origin == 'native-checker' and identity is not None
-            and identity == _id(row.get('check_target')) and identity in planned and identity in started
-            and type(index) is int and check_starts.get(index) == [identity])
         buffers = row.get('buffers', [])
         record = {'serial': row.get('serial'), 'check_index': index, 'check_target': row.get('check_target'),
                   'resource': row.get('target'), 'channel_sizes': [b.get('size') for b in buffers],
-                  'origin': origin, 'native_check_target_bound': bound, 'caller': caller, 'stack': stack}
+                  'origin': 'unknown', 'native_check_target_bound': False, 'caller': caller, 'stack': stack}
         query = (row.get('hresult') == row.get('code') == 0 and len(buffers) == 3
                  and row.get('requested_sizes') == [0, 0, 0]
                  and any(b.get('size') and b.get('raw_hex') is None for b in buffers))
@@ -321,13 +272,7 @@ def analyze_native_check(events, observations, generated, *, selection=None, reo
     observation_errors = [row for row in observations if row.get('type') == 'error']
     observation_errors += [row for row in trace if row.get('event') == 'observation-error']
     planned, started = _planned_checks(events)
-    # The observer's phase and last check target survive a completed call.
-    # Later managed publication guards can therefore still be tagged 'check'.
-    # Only the measured native caller path can establish checker input bytes.
-    read_scope_verified = workspace_read_scope_verified(events.rows('OwnedBackendModule'))
-    publication_targets = {_id(row.get('target')) for row in events.rows('PublishedResourceCodeCorrespondence')
-        if row.get('operation') == 'PublishedResourceCodeCorrespondence' and _id(row.get('target')) is not None}
-    reads, queries, query_reads = _checker_reads(trace, generated, planned, started, read_scope_verified, publication_targets)
+    reads, queries, query_reads = _checker_reads(trace, generated)
     completed_backend = list(dict.fromkeys(_id(row.get('target')) for row in trace
         if row.get('event') == 'backend-check-progress' and row.get('percent') == 100
         and row.get('hresult') == row.get('code') == 0))
@@ -365,22 +310,7 @@ def analyze_native_check(events, observations, generated, *, selection=None, reo
                          for row in events.rows('ProgramCheckNotApplicable')) and not planned and not generated
     if not_applicable:
         public_status = 'not_applicable'
-    observed_reads = reads + query_reads
-    checker_reads = [row for row in reads if row['origin'] == 'native-checker']
-    if not observed_reads or all(row['origin'] == 'auxiliary-publication' for row in observed_reads):
-        correspondence = 'not_observed'
-    elif (observation_errors or any(row['origin'] == 'unknown' or
-            (row['origin'] == 'native-checker' and not row['native_check_target_bound']) for row in observed_reads)
-            or not checker_reads or any(row['status'] not in ('current', 'stale') for row in checker_reads)):
-        correspondence = 'not_established'
-    elif any(row['status'] == 'stale' for row in checker_reads):
-        correspondence = 'stale'
-    elif (not planned or set(started) != set(planned)
-            or events.has('ProgramCheckTargetSkipped')
-            or any(not any(_id(row['check_target']) == target for row in checker_reads) for target in planned)):
-        correspondence = 'partial_targets'
-    else:
-        correspondence = 'current'
+    correspondence = 'not_established' if reads or query_reads else 'not_observed'
     compile_completed, compile_diagnostics, compile_failures, compile_polls, compile_reports_complete, compile_conversion, compile_acceptance = _compilation_evidence(events)
     published_reads, published_correspondence = _publication_evidence(events, generated, published, planned)
     skipped_targets = [row for row in events.rows('ProgramCheckTargetSkipped') if row.get('operation') == 'ProgramCheckTargetSkipped']
@@ -398,7 +328,7 @@ def analyze_native_check(events, observations, generated, *, selection=None, reo
             and len(public_outcomes) == len({tuple(row['target']) if row['target'] else None for row in public_outcomes}))
         if not whole_completed:
             public_status = 'incomplete'
-    owned_inputs, owned_correspondence = _owned_input_evidence(events, check_sessions, generated, owned_snapshots, planned)
+    owned_inputs, owned_correspondence = _owned_input_evidence(check_sessions)
     selected = selection or {'status': 'not_observed'}
     result = {
         'selection': selected,
@@ -410,10 +340,10 @@ def analyze_native_check(events, observations, generated, *, selection=None, reo
         'publication': {'completed': any(row.get('operation') == 'Workspace.UpdatePCodeBeforeProgramCheck'
             and row.get('hresult') == row.get('code') == 0 for row in events.rows('Workspace.UpdatePCodeBeforeProgramCheck'))},
         'checker_resources': {'correspondence': correspondence, 'reads': reads, 'size_queries': queries,
-                              'size_query_reads': query_reads, 'scope_verified': read_scope_verified,
+                              'size_query_reads': query_reads, 'scope_verified': False,
                               'observation_errors': observation_errors},
         'owned_check_inputs': {'correspondence': owned_correspondence, 'targets': owned_inputs,
-            'provenance': 'original retained task code and original envelope reader; no interception'},
+            'provenance': 'historical private checker evidence is unverified'},
         'published_resources': {'correspondence': published_correspondence, 'reads': published_reads,
             'provenance': 'original workspace read-back before checking; not an observed checker input'},
         'raw_backend_check': {'status': raw_status, 'completed': raw_completed,

@@ -347,8 +347,7 @@ def native_definitions(generation):
     )
     yield ToolDefinition('execute_native_engineering',
     (
-        '对已保存的 Ladder/ST/FBD/SFC GXW，优先使用 plan.mode="background"，commands 依次为 compile、save、reopen。'
-        '在隔离后台原生工作区编译、保存并重开核对，成功后交付同语言的新版本；不打开可见编辑会话，不写 PLC。'
+        '公开发行版的 GX Works2 后台编译、保存与重开已停用。'
         '需要可见编辑时才使用旧批次或 mode="live"，两者仅支持 FBD/ST。持续会话接受原生 FX/Q/L 可编程 CPU 菜单，实际操作按具体 CPU、软件版本和中'
         '英日界面的已验证能力执行；仅参数型号不能执行程序操作。旧可见批次仍限已验证 FX3U。标签、ST FB、普通 ST Program、FBD 调用与改接、分配、编译'
         '、当前地址、保存和重开共用现有审批；新 Program 需明确已有资源和任务。图形动作使用当前源码节点和连线标识，连接显式给出端口及正交路径。不接受路径、PID'

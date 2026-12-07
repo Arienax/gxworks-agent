@@ -55,8 +55,7 @@ def audit(package, component):
             assert not path.is_symlink(), path
             assert path.suffix.lower() not in {".pdf", ".pdb", ".map", ".cs", ".ipynb"}, path
             assert not {"research", "reports", "evidence", ".git"} & set(path.relative_to(package).parts), path
-    for directory, name in (("workspace-adapter", "PlcAi.WorkspaceSourceSave.exe"),
-                            ("hardware-reader", "PlcAi.HardwareReader.exe"),
+    for directory, name in (("hardware-reader", "PlcAi.HardwareReader.exe"),
                             ("simulator-gateway", "PlcAi.GxSimulator2Gateway.exe"),
                             ("gxworks3-adapter", "PlcAi.GxWorks3Adapter.exe")):
         assert (package / directory / name).is_file()
