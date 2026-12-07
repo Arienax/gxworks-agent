@@ -32,8 +32,7 @@ metadata:
 | 编写与交付 GX Works3 工程 | 用 `validate_gx3_ladder` 按 iQ-F/iQ-R 型号预检梯形图 JSON，ST 则用 `validate_gx3_st`。在 local 模式新建或编辑。回执为 `stale` 时调用 `compile_gx3_project`，原生 `bodyMLD` 写入成功会直接返回 `compiled`。用新的 `gx3_ref` 检查源码。输出传尚不存在的 `.gx3` 绝对路径。 |
 | 导入外部 GXW 后编辑 | `import_gxw_project` 创建源码版本；多程序文件明确选择 `program`，按文件实际 CPU/语言处理。 |
 | 查询指令、软元件或诊断码 | `search_plc_manual` 带实际 CPU、目标 `language` 和所需 `aspects` → `read_official_manual_pages` 读取定位到的原文。 |
-| 原生编译/保存/冷重开 | 已保存 GXW 的检查用 `validate_project(native=true)`；需要执行编译、保存、重开等步骤时用 `execute_native_engineering` 的后台计划。 |
-| 持续可见编辑 | 用户要求时用 `execute_native_engineering` 的 live 会话；复用返回的会话和工程，按修订继续。 |
+| GX Works2 编译 | 在已绑定的可见 GX Works2 工程中使用 CompileInspector。旧无头检查及持续活体会话返回 CAPABILITY_UNSUPPORTED。 |
 | 模拟器设备/波形观察 | `list_simulator_targets` → 连接或选择实际目标 → 读取设备或启动 trace。连接和观察不包含下载、RUN 或写 PLC。 |
 
 `validate_gx3_ladder` 的 `supported_ops` 给出所选 CPU 的离线网格指令，`body_mld_capabilities` 列出原生 `bodyMLD` 路径的扩展能力。FX5U、R04CPU 的实数比较和 `EMOV` 实数源可直接填写 JSON 数值，例如 `60` 和 `75.5`，或填写三菱 `E` 常量。查看 `write_path` 和原生回执确认适用性。iQ-F 的 X/Y 使用八进制，iQ-R 的 X/Y 使用十六进制。两系列的 B/W 均使用十六进制。`FX5UC` 在原生新建菜单中映射到 `FX5U`，后续按保存的 CPU 处理。三种 `RJ72GF15-T2` 为参数专用头站。iQ-R 的 `*SFCPU` 和 `*PSFCPU` 返回受保护空工程路径及 `gx3_ref=null`。无头编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`，请在 GX Works3 中打开工程。
@@ -106,7 +105,7 @@ P 仅规定调用触发：执行条件 OFF→ON 时调用一次，持续 ON 保�
 
 ## 按需参考
 
-- [工作流](references/workflows.md)：Direct/Design、规格编辑、四语言源码操作、后台/live、模型用量统计。
+- [工作流](references/workflows.md)：Direct/Design、规格编辑、四语言源码操作、可见编译、模型用量统计。
 - [结果处理](references/result-handling.md)涵盖分页还原、手册定位与生成上下文、保存状态、失败恢复和验证范围。
 - [工具目录](references/tool-catalog.md)：按职责找工具；复杂参数读取当前工具 schema。
 - [来源与维护](references/sources.md)：当前代码入口及运行时读取的编程通则区块。

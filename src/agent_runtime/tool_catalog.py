@@ -169,12 +169,10 @@ def program_definitions(generation):
     yield ToolDefinition(
         "validate_project",
         (
-            '默认运行当前语言的本地检查；native=true 在隔离后台工作区编译和检查当前保存版本的 Ladder/ST/FBD/SFC GXW。'
-            '返回 compilation、public_check、诊断及源码对应状态；program 指定请求的 POU，实际范围见 selection/targets。'
-            '本工具用于检查，保留当前工程版本。候选确认保存发现可用 GX Works2 后会自动编译；需单独编译保存为新版本时用 execute_native_engineering 的 background 模式。'
+            '默认运行当前语言的本地检查。旧 native=true 后台检查返回 CAPABILITY_UNSUPPORTED。需要厂商编译结果时使用可见 GX Works2 编译。'
         ),
         {"type": "object", "properties": {
-            "native": {"type": "boolean", "description": "显式启动已保存 GXW 的离线原生检查；默认 false。"},
+            "native": {"type": "boolean", "description": "兼容旧参数。公开版后台原生检查已停用，默认 false。"},
             "program": {"type": "string", "minLength": 1, "maxLength": 256,
                         "description": "native=true 时的请求 POU；默认使用版本所选 Program。"},
         }, "additionalProperties": False},
@@ -182,13 +180,13 @@ def program_definitions(generation):
     )
     yield ToolDefinition(
         "compile_project",
-        "运行 Core 本地管线：Ladder IR 可生成 JSON、SVG、衍生 ST 和 CSV 等临时产物，其他源码形式按当前实现返回静态检查或未编译状态。以 compiled/status/validation 为准；此工具不保存版本。GXW 交付和自动原生编译由候选确认保存流程完成。",
+        "运行 Core 本地管线：Ladder IR 可生成 JSON、SVG、衍生 ST 和 CSV 等临时产物，其他源码形式按当前实现返回静态检查或未编译状态。以 compiled/status/validation 为准；此工具不保存版本。兼容的 GXW 交付由候选确认保存流程完成。",
         _EMPTY_OBJECT_SCHEMA,
         _compile_project,
     )
     yield ToolDefinition(
         "validate_current_program",
-        "按当前语言运行本地检查：Ladder 校验网络或有序指令；ST 结合声明、类型与调用上下文检查正文；FBD/SFC 返回结构、接口及 issues。返回静态检查与语义覆盖状态，原生编译结果由保存流程或 validate_project(native=true) 提供。",
+        "按当前语言运行本地检查：Ladder 校验网络或有序指令；ST 结合声明、类型与调用上下文检查正文；FBD/SFC 返回结构、接口及 issues。返回静态检查与语义覆盖状态。",
         _EMPTY_OBJECT_SCHEMA,
         _validate_current_program,
     )
@@ -347,11 +345,9 @@ def native_definitions(generation):
     )
     yield ToolDefinition('execute_native_engineering',
     (
-        '公开发行版的 GX Works2 后台编译、保存与重开已停用。'
-        '需要可见编辑时才使用旧批次或 mode="live"，两者仅支持 FBD/ST。持续会话接受原生 FX/Q/L 可编程 CPU 菜单，实际操作按具体 CPU、软件版本和中'
-        '英日界面的已验证能力执行；仅参数型号不能执行程序操作。旧可见批次仍限已验证 FX3U。标签、ST FB、普通 ST Program、FBD 调用与改接、分配、编译'
-        '、当前地址、保存和重开共用现有审批；新 Program 需明确已有资源和任务。图形动作使用当前源码节点和连线标识，连接显式给出端口及正交路径。不接受路径、PID'
-        ' 或原生驱动参数。'
+        '在已保存的 FX3U FBD/ST 工程上请求可见批次，按当前桌面和命令支持范围执行。'
+        '原 background 和依赖进程内存的 live 请求返回 CAPABILITY_UNSUPPORTED。'
+        '计划绑定当前版本，原生操作仍需要用户确认。'
     ),
     _engineering_native_schema(),
     _request_native_engineering, confirmation_required=True)
@@ -381,7 +377,7 @@ def native_definitions(generation):
     yield ToolDefinition('create_fbd_candidate',
     (
         '复杂工程用职责清晰的 ST 功能块组装，独立状态用独立实例；缺少实现时先 create_st_fb，再读取接口并连接，避免将完整工序展开为大量逻辑门。'
-        '尚无保存版本的 FBD 工程可先 create_st_fb，后台工厂按所选 CPU 无基底新建并写入首个定义；后续定义及主图使用该实际版本。'
+        '新工程可使用兼容的离线 FBD 模板。已有定义和主图的修改以当前保存的 GXW 为准。'
         '先读取 get_generation_context，按其中 FBD 语言、地址和接口规则编写工程副本。ST 接口/正文与受影响 FBD 调用者联合修改用 edit_gxw_project。generate/edit 的 model 可只填 networks：calls 用 id/type/instance/argum'
         'ents，组合逻辑用 nodes 和 from/to 端口连接。Core 从当前定义生成接口、IN_OUT、分块和布线，不需要坐标；参数 schema 见 ge'
         't_fbd_catalog.parameter_schema。原有 v2 对象编辑仍支持。create_structure 用 source_name/memb'

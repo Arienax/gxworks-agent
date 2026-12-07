@@ -20,6 +20,7 @@ from zlib import error as ZlibError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from publication.native_boundary import DOCUMENTS, check_native_compliance
 from publication.source_policy import CACHE_DIRECTORIES, exclusion_reason
 
 
@@ -27,6 +28,7 @@ MANUAL_CATALOG = 'resources/manuals/catalog.json.gz'
 
 # Minimum delivery contents, not a list of permitted source files.
 REQUIRED = {
+    *DOCUMENTS,
     'LICENSE', 'NOTICE', 'LICENSE-SCOPE.md', 'README.md', 'README.zh-CN.md',
     'README.ja.md', 'publication/README.md', 'publication/source_policy.py',
     'src/gxw/project_templates.py',
@@ -181,6 +183,7 @@ def main() -> int:
     names = names_on_disk(root=ROOT) if args.disk else names_in_index(root=ROOT)
     problems = [f'missing required source/template: {name}' for name in sorted(REQUIRED - names)]
     problems.extend(problem for name in sorted(names) for problem in check_file(name, root=ROOT))
+    problems.extend(check_native_compliance(ROOT, names, require_documents=DOCUMENTS.keys() <= REQUIRED))
     if problems:
         print('\n'.join(problems), file=sys.stderr)
         return 1

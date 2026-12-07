@@ -106,33 +106,12 @@ def test_reader_failure_does_not_escape_to_native_validation(monkeypatch):
     assert reports._installed_diagnostic_messages('selected-installation', {1})['status'] == 'unavailable'
 
 
-def test_validation_tool_attaches_messages_after_projection_without_a_new_native_check(monkeypatch, tmp_path):
-    from gxworks2 import workspace_adapter
-    from gxw import project_metadata
+def test_retired_validation_does_not_query_installed_messages(monkeypatch, tmp_path):
+    from gxworks2.workspace_adapter import NativeWorkspaceValidation
 
-    executable = tmp_path / 'existing-adapter.exe'
-    executable.write_bytes(b'')
-    adapter = object.__new__(workspace_adapter.NativeWorkspaceValidation)
-    adapter.executable, adapter.installation = executable, tmp_path / 'selected-installation'
-    observation = {'status': 'failed', 'validation': {'events': []}}
-    diagnostic = _diagnostic(0x050f1034)
-    projected = {'adapter': {}, 'compilation': {'status': 'rejected', 'source_diagnostics': [diagnostic]}}
-    native_calls = []
+    def reject_lookup(*args):
+        pytest.fail('The retired workspace cannot request project diagnostics')
 
-    def native(*args):
-        native_calls.append(args)
-        return 1, observation
-
-    monkeypatch.setattr(workspace_adapter, 'native_validation_source_plan', lambda raw: {})
-    monkeypatch.setattr(workspace_adapter, '_run_native_adapter', native)
-    monkeypatch.setattr(workspace_adapter, '_validation_snapshots', lambda *_: {})
-    monkeypatch.setattr(workspace_adapter, 'project_native_validation', lambda *_: projected)
-    monkeypatch.setattr(project_metadata, 'project_gui_configuration', lambda _: {})
-    monkeypatch.setattr(reports, '_installed_diagnostic_messages',
-                        lambda installation, codes: _lookup([_message(0x050f1034)]))
-    result = adapter.validate(b'current project')
-    assert len(native_calls) == 1
-    assert native_calls[0][1]['installation'] == str(adapter.installation)
-    assert result['compilation']['status'] == 'rejected'
-    assert result['compilation']['source_diagnostics'][0]['message'] == 'Installed resource message'
-    assert result['adapter']['exit_code'] == 1
+    monkeypatch.setattr(reports, '_installed_diagnostic_messages', reject_lookup)
+    result = NativeWorkspaceValidation(installation=tmp_path).validate(b'current project')
+    assert result['code'] == 'CAPABILITY_UNSUPPORTED'

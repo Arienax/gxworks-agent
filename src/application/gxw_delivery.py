@@ -99,7 +99,7 @@ def gxw_delivery_capability(cpu: str) -> dict:
     return {
         'cpu': cpu,
         'cpu_supported': supported,
-        'requires_gxworks2': True,
+        'requires_gxworks2': False,
         'reason': (None if supported else
                    f'GX Works2 has no supported Program project for {cpu}; saving falls back to source exports.'),
     }
@@ -343,10 +343,9 @@ def new_generation_context(context, arguments):
             'has_confirmed_spec': isinstance(confirmed, dict),
             'current_version_id': context.version_id or None, 'generation_request': arguments.get('user_requirement', ''),
             'generation_instructions': 'Create a complete new ' + mode.upper() + ' program for the exact CPU. '
-                'Submit the returned generate contract. Delivery prefers GXW and automatically compiles when GX Works2 is found. '
-                'Headless creation resolves the selected CPU through the installed workspace component. '
-                'Respect the selected CPU, project type and language; report the actual creation or verification failure. '
-                'Do not use IDE New, live editing or captured projects as a workaround. '
+                'Submit the returned generate contract. Delivery uses a supported offline GXW template where available. '
+                'For a new ST or SFC without a saved GXW, deliver source artifacts. '
+                'Respect the selected CPU, project type and language. Report the actual artifacts and verification status. '
                 'For SFC provide a complete graph_edits rebuild and all required action/transition child_edits. '
                 'For ST provide the implementation body and its complete declarations. '
                 'For a complex FBD machine, assemble cohesive ST function blocks with named ports and signals; '
@@ -474,7 +473,7 @@ def finalize_saved(output, metadata):
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave, WorkspaceAdapterError
     from application.execution import DesktopResourceLock, ExecutionUnavailableError
     from gxw.models import GXWFormatError
-    notify('native_compile', '正在进行原生编译、保存及冷重开检查')
+    notify('native_compile', '正在检查本机 GX Works2 编译能力')
     try:
         with DesktopResourceLock():
             result = NativeWorkspaceSourceSave().compile_project((output / artifacts['gxw']).read_bytes())

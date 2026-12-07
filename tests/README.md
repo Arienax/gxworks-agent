@@ -468,14 +468,16 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 | `tests/test_gxworks2_comment_export.py` | focused coverage for gxworks2 comment export |
 | `tests/test_gxworks2_csv_native_regressions.py` | focused coverage for gxworks2 csv native regressions |
 | `tests/test_gxworks2_import.py` | GX Works2 import semantics and compatibility edge cases |
-| `tests/test_gxworks2_active_document.py` | process-bound active graph transport, verified selection, edit-mode waiting and pending native child ownership |
+| `tests/test_gxworks2_active_document.py` | retired active-document transport and explicit GUI label CSV operations |
 | `tests/test_gxworks2_live_boundaries.py` | focused coverage for gxworks2 live boundaries |
 | `tests/test_live_engineering_session.py` | persistent native source revisions, paused steps, interrupted-operation reconciliation and stage-save delivery |
 | `tests/test_gxworks2_sftl_native_steps.py` | focused coverage for gxworks2 sftl native steps |
 | `tests/test_gxworks2_simulation.py` | focused coverage for gxworks2 simulation |
 | `tests/test_gxworks2_sync.py` | GX Works2 synchronization state, scope and preservation |
 | `tests/test_io_protocol_and_gx_fastpath.py` | focused coverage for io protocol and gx fastpath |
-| `tests/test_native_environment.py` | native installation inspection, adaptation profiles and CLI commands |
+| `tests/test_native_environment.py` | read-only GX Works installation compatibility and per-user reports |
+| `tests/test_native_compliance_boundary.py` | public native source and packaging restrictions |
+| `tests/test_native_providers.py` | native Provider provenance, availability and unsupported capability reporting |
 
 ### GX Works3 native adapter
 

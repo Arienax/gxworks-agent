@@ -37,12 +37,12 @@
 | --- | --- |
 | `get_diagnostics`, `validate_current_program` | 当前程序的静态诊断/验证；不代表真实 PLC 行为。 |
 | `compile_project` | Core 编译及产物构建，不能用来证明 GX Works2 原生编译。 |
-| `validate_project` | 保存工程或受支持来源的检查；native 模式检查实际 GXW。 |
-| `inspect_native_environment` | 只读查看本机 GX Works2 安装、实际 COM 模块和原生能力。可传 `installation`，省略时自动发现。无需选择工程。 |
-| `configure_native_environment` | 保存当前用户的 GX Works2 适配配置。可传 `installation` 与 `verify_project`，后者使用已保存 GXW 的隔离副本进行原生验真。 |
+| `validate_project` | 默认执行本地检查。旧 native=true 返回 CAPABILITY_UNSUPPORTED。 |
+| `inspect_native_environment` | 只读检查 GX Works2/3 安装、文件签名、COM 注册与当前 Provider 能力。 |
+| `configure_native_environment` | 保存当前用户的兼容性报告。旧 verify_project 参数返回不支持的校验状态。 |
 | `import_current_program_to_gxworks2` | 按已有执行策略导入当前程序；pending 不是导入成功。 |
-| `execute_native_engineering` | 后台或 live 原生工程计划，执行范围服从支持的命令和用户授权。 |
-| `get_native_engineering_session`, `pause_native_engineering_session` | live 持续会话状态、revision 和步骤间暂停。 |
+| `execute_native_engineering` | 可见工程批次。公开版对旧 background 和依赖进程内存的 live 请求返回 CAPABILITY_UNSUPPORTED。 |
+| `get_native_engineering_session`, `pause_native_engineering_session` | 历史持续会话使用的状态与暂停入口。 |
 | `inspect_gxw_project`, `inspect_gxworks2_csv_files` | 外部 GXW/CSV 只读检查并获得来源引用。 |
 | `inspect_gx3_project` | 盘点外部 .gx3。传 `path` 或 `data_base64`，可读时获得会话 `gx3_ref`。`include_declarations` 可分页读标签和结构字段。 |
 | `read_gx3_source` | 用 `source_id` 分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。 |
@@ -56,8 +56,8 @@
 | `edit_gx3_project` | local 模式编辑源码、声明和注释。ST 或 LD Program 的局部 `VAR` 可独立用 `local_labels` 修改。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。新增 FB/FUN 必须在编译前由扫描程序调用。 |
 | `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 发布通过的成品。若新增 FB/FUN 未被扫描程序调用，导致下载文件缺失或为 0 字节，返回 `incomplete_pou_download` 并拒绝发布。 |
 | `list_gxworks2_sessions`, `read_gxworks2_snapshot` | 窗口发现及绑定快照；不等同于持续编辑会话。 |
-| `read_native_device_assignments` | 实际编译后的声明分配地址。 |
-| `compare_native_compiled_code`, `locate_native_code_steps` | 已有原生编译产物的差异与步号定位。 |
+| `read_native_device_assignments` | 旧后台地址分配查询，公开版返回 CAPABILITY_UNSUPPORTED。 |
+| `compare_native_compiled_code`, `locate_native_code_steps` | 旧后台代码比较与步号定位，公开版返回 CAPABILITY_UNSUPPORTED。 |
 
 ## Simulator2
 

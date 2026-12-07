@@ -59,7 +59,7 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 
 | プラットフォームと CPU | オフライン読み書きと検証 | ネイティブ操作 | シミュレーション・監視 |
 | --- | --- | --- | --- |
-| GX Works2 `.gxw` · プログラマブル FX / Q / L | Ladder、ST、FBD、SFC のオフライン解析・編集・検証 | GX Works2 `1.576A+` とのローカル連携。継続可視 ST/FBD セッションは `1.635M` のデスクトップが対象。 | バージョン別 Ladder テストと登録済み CPU の Simulator2 読み取り専用波形 |
+| GX Works2 `.gxw` · プログラマブル FX / Q / L | Ladder、ST、FBD、SFC のオフライン解析・編集・検証 | Windows の画面操作で CSV 交換とコンパイルが可能。ソース編集と検証はオフラインでも実行可能。 | バージョン別 Ladder テストと登録済み CPU の Simulator2 読み取り専用波形 |
 | GX Works3 `.gx3` · プログラム可能な非安全系 iQ-F / iQ-R CPU 21 機種 | LD ラングの基本生成、LD・ST・Inline ST の読み取りと編集、FBD の部分接続の読み取り、静的検証 | PLCopen XML による拡張 LD、ST、構造体、ラベル、POU の編集。コンパイル、保存、コールド再オープン | 全 21 機種でローカル Simulator3 の起動時サンプリングと、I/O カバレッジ付きの多段入力シナリオ |
 
 <a name="gxworks2"></a>
@@ -70,7 +70,7 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 
 ### 既存プロジェクトのオフライン処理
 
-プロジェクト解析、ソース編集、コード生成、意味解析は GX Works2 未インストール環境でも動作します。オフライン編集では未知のレコードを保持し、ソースごとの編集可能範囲を返します。新規ネイティブ `.gxw` の作成には互換性のあるローカルインストールが必要です。
+プロジェクト解析、ソース編集、コード生成、意味解析は GX Works2 未インストール環境でも動作します。 オフライン編集は未知のレコードを保持し、編集可能な範囲を返します。互換性のある Ladder と FBD テンプレートで新規プロジェクトを作成できます。
 
 Web ワークベンチでは GXW のインポート手順が共通化され、異なる言語の POU の切り替えと差分確認ができます。
 
@@ -91,50 +91,30 @@ Web ワークベンチでは GXW のインポート手順が共通化され、�
 
 ![GX Works2 の GXW 編集例。ラダー図、ST ソース、FBD ネットワーク、SFC チャートを表示](resources/assets/feature-languages-ja.png)
 
-新規 `.gxw` 作成時、Ladder/SFC はシンプルプロジェクト、ST/FBD は構造化プロジェクトが既定です。メニュー構成は機種により異なり、FX1 はシンプル Ladder/SFC、他のプログラマブル FX は構造化 ST/FBD、Q/L はプロジェクト種別に応じてシンプル ST・構造化 Ladder にも対応します（パラメーター専用機種にはプログラム操作がありません）。詳細は[4 言語ワークフロー](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改)を参照してください。
+新規 Ladder や FBD は対応テンプレートから作成できます。新規 ST や SFC は GX Works2 で作成して保存した GXW を取り込むか、生成したソースを使用します。[4 言語ワークフロー](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改)
 
 <a name="native-session"></a>
 
 ### GX Works2 とのローカル連携
 
-オフライン解析、編集、コード生成、検証には GX Works2 のインストールが不要です。ローカルでの `.gxw` の新規作成、コンパイル、プログラムチェック、保存は **GX Works2 1.576A 以降（`1.576A+`）** が対象です。これらの操作は **1.576A**、**1.615R**、**1.635M** で実測済みです。継続可視 ST/FBD セッションは現在、**1.635M** の対話可能な Windows デスクトップを対象とします。
+オフライン編集、生成、検証には GX Works2 のインストールが不要です。ライセンス済みの GX Works2 では、Windows の画面を通じた CSV 交換と CompileInspector によるコンパイルが可能です。廃止したバックグラウンド COM とプロセスメモリ操作は CAPABILITY_UNSUPPORTED を返します。
 
-ローカル ABI を、ワークスペースの COM 仕様、コンパイラーと診断インターフェース、対話型エディターの接続情報の 3 層で自動検出します。高度な診断にはローカルプロジェクトでの確認が必要な場合があります。選択した環境で利用できる機能は検出結果で確認できます。
-
-`1.635.0.1` では、57 個のプログラマブルメニュー（Q 42、L 5、FX 10、計 69 機種）の既定で有効な CPU と言語の組み合わせ **226 件**で、新規作成、ソース作成・編集、コンパイル、プログラムチェック、保存、コールド再オープンを確認しました。[リリースノート](CHANGELOG.md)
+互換性レポートはインストール、署名、COM 登録、利用可能なプロバイダーを示します。同名の MCP ツールも使用できます。
 
 ```powershell
 .\gxworks-agent-mcp.exe inspect_native_environment
-.\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2' --verify-project 'D:\Projects\Sample.gxw'
+.\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2'
 ```
 
-MCP にも同名のツールがあります。`inspect_native_environment` はローカル環境を確認し、オプションで `installation` を指定できます。`configure_native_environment` は環境を設定し、`verify_project` もオプションで受け付けます。
-
-候補保存時に条件を満たし互換ネイティブ経路が利用可能な場合、ネイティブコンパイル、公開プログラム検査、保存、コールド再オープンを自動で試みます。結果は `compilation.acceptance`（または `gx_compile`）、`public_check`、`native_save`、`cold_reopen` を個別に確認してください。参考レベルの公開検査所見のみで収まる場合は保存・再オープンを `not_run` としてオフライン `.gxw` を納品でき、コンパイル失敗時は診断付き候補を保持しつつ有効バージョンを維持します。ネイティブ `.gxw` 新規作成が利用できない環境では、Ladder CSV、ST テキストとラベル、または FBD/SFC 構造化候補を出力します。
-
-`compile_project` は Core 成果物を生成し、`validate_project(native=true)` は保存済み `.gxw` の隔離コピーを検査して元の成果物を維持します。既存バージョンを明示的にバックグラウンドでコンパイル・保存・コールド再オープンして新バージョンとして納品するには、`execute_native_engineering` に以下を渡します。
-
-```json
-{
-  "plan": {
-    "schema_version": 1,
-    "mode": "background",
-    "commands": [
-      {"operation": "compile"},
-      {"operation": "save"},
-      {"operation": "reopen"}
-    ]
-  }
-}
-```
-
-継続可視セッションでは `plan.mode="live"`、`plan.schema_version=1`、`plan.commands` を使い、`plan.session_action`（`start` / `continue` / `end` / `rebind`）と `plan.session_id` でライフサイクルを管理します。間隔・リビジョン制御は `plan.controls` に指定し、状態確認には `get_native_engineering_session` を使用します。詳細は[バックグラウンド処理と可視セッションの手順](skills/gxworks-mcp-router/references/workflows.md#gxw-后台编译与持续可见编辑)を参照してください。
+[NATIVE-CAPABILITIES.md](NATIVE-CAPABILITIES.md) · [INTERFACE-PROVENANCE.md](INTERFACE-PROVENANCE.md)
 
 <a name="gxworks3"></a>
 
 ## GX Works3 · `.gx3`
 
 GX Works3 は専用の MCP ファイル処理を使います。`local` モードの 68 ツールのうち 11 が GX Works3 専用です。Web の通常のプロジェクト作成には GX Works2 を使います。オフラインの確認は 7z 形式の `.gx3` にも対応します。ネイティブ操作には Windows とローカルの GX Works3 が必要です。Windows リリースには `PlcAi.GxWorks3Adapter.exe` が同梱されています。ソース版では[アダプターのビルドスクリプト](tools/build_gxworks3_adapter.ps1)を使うか、`GXWORKS3_ADAPTER_EXE` でアダプターを指定します。
+
+GX Works3 COM はローカルに登録された TypeLib を使用します。許諾、署名、ダウンロード記録の詳細は[インターフェースの来歴](INTERFACE-PROVENANCE.md)を参照してください。
 
 **CPU の対応範囲。** GX Works3 `1.128.0.1` では、**プログラム可能な非安全系 CPU 21 機種**で作成、コンパイル、コールド再オープン、Simulator3 に対応します。iQ-F は FX5S、FX5U、FX5UC、FX5UJ の 4 機種です。FX5UC は作成メニュー、保存後、オンラインのいずれも FX5U として扱われます。iQ-R は標準型 8 機種、Ethernet 内蔵型 5 機種、プロセス型 4 機種の計 17 機種です。[対応機種一覧と手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
@@ -154,7 +134,7 @@ GX Works3 は専用の MCP ファイル処理を使います。`local` モード
 | 用途 | 内容 |
 | --- | --- |
 | GX Works2 スナップショットと CSV | `list_gxworks2_sessions` で開いているウィンドウを検出し、`read_gxworks2_snapshot` で読み取り専用コピーを取得。`inspect_gxworks2_csv_files` は指定 CPU で出力 CSV を読み取ります。いずれも Agent プロジェクト未選択のまま `source_ref` を取得可能です。 |
-| GX Works2 ネイティブソース診断 | `read_native_device_assignments` でコンパイラー割付アドレスを取得、`compare_native_compiled_code` で保存済みコードと再コンパイル結果を比較、`locate_native_code_steps` でステップ位置をソース候補へ対応付けます（特定不能箇所は `unresolved`）。 |
+| GX Works2 ネイティブソース診断 | 画面で開いた GX Works2 プロジェクトのコンパイル結果は CompileInspector で確認できます。旧バックグラウンドのアドレス割付・コード比較・位置照会は CAPABILITY_UNSUPPORTED を返します。 |
 | Ladder バージョンテスト | 設定済みシミュレーションバックエンド上で、バージョン紐づくテスト計画・刺激・アサーションを実行します。 |
 | Simulator2 ライブ波形 | `connect_simulator` と `start_simulator_trace` で起動中ターゲットから型付き信号を読み取り専用でサンプリングし、同梱タイムラインで表示します（シナリオ入力は計画用途で、サンプリング自体は読み取り専用）。 |
 | Simulator3 起動時の読み取り専用サンプリング | `read_gx3_simulator_devices` で全 21 機種のコンパイル済み隔離コピーを起動時にサンプリングします。1 回に重複しない 1～64 アドレスを読み取り、D は符号なし 16 ビットワード、M/Y/SM はビットです。`simulation.stopped` と `native_diagnostic` を確認します。 |

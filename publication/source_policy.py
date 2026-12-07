@@ -22,7 +22,26 @@ PRIVATE_PREFIXES = (
     'web/dist/', 'tests/tmp/', 'checks/tmp/',
     'resources/instructions/mitsubishi/instruction_definitions',
 )
-PRIVATE_FILES = frozenset({
+RETIRED_NATIVE_FILES = frozenset({
+    'native_adapters/nativeanchorresolvers.cs',
+    'native_adapters/activedocument.cs',
+    'native_adapters/nativeuilease.cs',
+    'native_adapters/legacynavigatorcontract.cs',
+    'native_adapters/nativeexceptiontrace.cs',
+    'native_adapters/nativeabiinventory.cs',
+    'native_adapters/workspacesourcesave.cs',
+    'native_adapters/workspacesourcesave.manifest',
+    'native_adapters/workspaceprojectcreation.cs',
+    'native_adapters/workspacevalidation.cs',
+    'native_adapters/workspacetasks.cs',
+    'native_adapters/workspacesfcgraph.cs',
+    'native_adapters/workspacebusinessprotocol.cs',
+    'native_adapters/nativecomcontracts.cs',
+    'native_adapters/nativeruntimecontext.cs',
+    'tools/build_active_document.ps1',
+    'tools/build_workspace_adapter.ps1',
+})
+PRIVATE_FILES = RETIRED_NATIVE_FILES | frozenset({
     'config.json', 'src/config.json', 'publication/public-files.json',
     'tools/download_mitsubishi_manuals.py',
 

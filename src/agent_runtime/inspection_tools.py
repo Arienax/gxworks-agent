@@ -95,13 +95,13 @@ def register_inspection_tools(registry):
     text = {"type": "string", "minLength": 1, "maxLength": 512}
     program = {"type": "string", "minLength": 1, "maxLength": 512}
     native_tools = (
-        ("read_native_device_assignments", "在隔离工作区编译当前已保存 GXW，查询声明或 FB 实例的原生软元件分配。queries 默认使用局部 POU 名称及声明名；全局变量指定 scope=global、source=全局声明表名。最多 128 项。编译、检查、诊断和分配分别返回。",
+        ("read_native_device_assignments", "该后台 GXW 检查入口已停用，公开版返回 CAPABILITY_UNSUPPORTED。",
          {"queries": {"type": "array", "minItems": 1, "maxItems": 128, "items": {
              "type": "object", "properties": {"source": text, "name": text, "scope": {"enum": ["local", "global"]}}, "required": ["source", "name"], "additionalProperties": False}},
           "program": program, "compare_saved_code": {"type": "boolean"}}, ("queries",)),
-        ("compare_native_compiled_code", "比较当前 GXW 已保存的三个原生代码通道与本次独立编译输出；分别返回资源和通道的差异、源码绑定及检查状态。差异是观测结果，不阻止保存；相同也不证明模拟器或 PLC 执行了该代码。",
+        ("compare_native_compiled_code", "该后台 GXW 检查入口已停用，公开版返回 CAPABILITY_UNSUPPORTED。",
          {"program": program}, ()),
-        ("locate_native_code_steps", "将明确资源和非负代码步号定位到当前 GXW 的源码与实例候选。最多 64 项，共用本次隔离编译的源码、声明和引用；映射不唯一时保留未解析及候选。步号可来自运行错误监控，但本工具不读取设备或推断执行对应关系。",
+        ("locate_native_code_steps", "该后台 GXW 检查入口已停用，公开版返回 CAPABILITY_UNSUPPORTED。",
          {"queries": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
              "type": "object", "properties": {"resource": text, "step": {"type": "integer", "minimum": 0, "maximum": 2147483647}},
              "required": ["resource", "step"], "additionalProperties": False}},

@@ -75,7 +75,7 @@ class ReleaseStagingTests(unittest.TestCase):
                 with self.assertRaises(StopBeforeHelpers):
                     build_release.main()
                 stage_cases.assert_not_called()
-                self.assertIn(str(root / 'tools/build_workspace_adapter.ps1'), run.call_args.args[0])
+                self.assertIn(str(root / 'tools/build_hardware_reader.ps1'), run.call_args.args[0])
             inputs = output / 'inputs'
             self.assertTrue((inputs / 'resources/manuals/catalog.json.gz').is_file())
             collector.assert_public_knowledge_paths(path.relative_to(inputs) for path in inputs.rglob('*') if path.is_file())

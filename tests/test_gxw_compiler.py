@@ -3930,61 +3930,10 @@ def test_native_st_call_chain_uses_explicit_calls_and_current_caller_offsets():
     check()
 
 
-@pytest.mark.parametrize('damage', [None, 'protocol', 'version', 'missing-create-call'])
-def test_native_source_creation_transport_uses_the_current_project_and_checks_readback(tmp_path, monkeypatch, damage):
-    import types
-    from copy import deepcopy
-    import gxworks2.workspace_adapter as adapter
-    from tests.test_gxw_object_model import source_creation_witness
-    raw, saved, case = source_creation_witness()
-    observation = deepcopy(case['native_creation'])
-    observation['protocol_version'] = adapter.WORKSPACE_PROTOCOL
-    if damage == 'protocol':
-        observation['protocol_version'] = True
-    elif damage == 'version':
-        observation['native_version'] = '1.636.0.1'
-    elif damage == 'missing-create-call':
-        observation['calls'] = [row for row in observation['calls'] if row['operation'] != 'Workspace.CreateData']
-    executable = tmp_path / 'adapter.exe'; executable.write_bytes(b'transport double')
-    roots, cleaned = [], []
-    class Process:
-        pid, returncode = 123, 0
-        def __init__(self, arguments, **kwargs):
-            assert arguments == [str(executable.resolve())]
-            roots.append(Path(kwargs['cwd']))
-        def communicate(self, payload, timeout):
-            assert 0 < timeout <= 300
-            request = load_frozen_native_json(payload)
-            assert request['action'] == 'add_program_unit' and request['schema_version'] == adapter.WORKSPACE_PROTOCOL
-            assert (roots[-1] / 'input.gxw').read_bytes() == raw
-            assert (request['change']['program_name'], request['change']['kind'], request['change']['language']) == (
-                case['created_name'], 'function_block', 'fbd')
-            assert [row['name'] for row in request['change']['programs']] == ['1']
-            (roots[-1] / 'candidate.gxw').write_bytes(saved)
-            return json.dumps(observation), ''
-        def poll(self):
-            return self.returncode
-    monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-    monkeypatch.setattr(adapter.subprocess, 'Popen', Process)
-    monkeypatch.setattr(adapter, '_clean_native_temp', lambda pid, token: cleaned.append((pid, token)))
-    service = adapter.NativeWorkspaceSourceSave(executable, tmp_path)
-    if damage:
-        with pytest.raises(adapter.WorkspaceSaveError):
-            service.create(raw, case['created_name'])
-    else:
-        result = service.create(raw, case['created_name'])
-        assert result.data == saved and result.report['created_program'] == case['created_program']
-        assert result.report['validation']['gxworks_compile'] == 'not_run'
-    assert cleaned and cleaned[0][0] == 123 and len(cleaned[0][1]) == 32
-    assert not roots[0].exists()
-
-
-@pytest.mark.parametrize('control', ['current', 'missing-setter', 'foreign-version', 'old-source', 'no-op'])
-def test_native_sfc_save_transport_keeps_current_children_and_separate_compile_status(tmp_path, monkeypatch, control):
-    import types
-    import gxworks2.workspace_adapter as adapter
+@pytest.mark.parametrize('control', ['current', 'missing-setter', 'old-source', 'no-op'])
+def test_offline_sfc_save_receipt_keeps_current_children_and_separate_compile_status(control):
+    from gxw.native_write import verify_native_save
     from gxw.lossless import inspect_project
-    from gxw.native_write import native_source_plan
     from gxw.project_writer import prepare_sfc_project_write
     from gxw.sfc_pou import parse_sfc_pou
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-sfc-object-edit-20261013.zip')) as archive:
@@ -3996,97 +3945,56 @@ def test_native_sfc_save_transport_keeps_current_children_and_separate_compile_s
     child = source.layout['children'][0]
     edits = {} if control == 'no-op' else {(child['kind'], child['name']): bytes.fromhex('030103049c0f04' + child['token_hex'])}
     prepared = prepare_sfc_project_write(raw, logical, source, edits)
-    plan = native_source_plan(prepared)
     if control in ('missing-setter', 'no-op'):
         observation['calls'] = [c for c in observation['calls'] if c['operation'] != 'Workspace.SetPOUBodyData']
-    if control == 'foreign-version':
-        observation['native_version'] = '1.999.0.1'
     if control in ('old-source', 'no-op'):
         output = raw
-    executable = tmp_path / 'adapter.exe'
-    executable.write_bytes(b'transport double; never executed')
-    roots = []
 
-    def collect(executable_arg, request, root, timeout, error_type):
-        assert executable_arg == executable.resolve() and timeout == 50
-        assert request['operation'] == 'save_source' and request['source'] == plan
-        assert (root / 'input.gxw').read_bytes() == raw
-        (root / 'candidate.gxw').write_bytes(output)
-        roots.append(root)
-        return 0, observation
+    def verify():
+        return verify_native_save(prepared, output, observation)
 
-    monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-    monkeypatch.setattr(adapter, '_run_native_adapter', collect)
-    service = adapter.NativeWorkspaceSourceSave(executable, tmp_path)
-    if control in ('missing-setter', 'foreign-version', 'old-source'):
-        with pytest.raises(adapter.WorkspaceSaveError):
-            service.save(prepared, timeout=50)
-    else:
-        result = service.save(prepared, timeout=50)
-        assert result.data == output
-        assert result.report['validation']['source_body'] == 'exact'
-        assert result.report['validation']['gxworks_compile'] == result.report['validation']['gxworks_check'] == 'not_run'
-    assert len(roots) == 1 and not roots[0].exists()
+    if control == 'old-source':
+        with pytest.raises(GXWFormatError):
+            verify()
+        return
+    result = verify()
+    assert result.data == output
+    assert result.report['validation']['source_body'] == 'exact'
+    assert result.report['validation']['gxworks_compile'] == result.report['validation']['gxworks_check'] == 'not_run'
 
 
-@pytest.mark.parametrize('damage', [None, 'protocol', 'missing-getter-call', 'missing-getter-facts', 'failed-call'])
-def test_native_program_task_transport_keeps_current_input_and_requires_configuration(tmp_path, monkeypatch, damage):
-    import types
-    import gxworks2.workspace_adapter as adapter
+@pytest.mark.parametrize('damage', [None, 'invalid-getter-result'])
+def test_offline_task_binding_receipt_requires_configuration(damage):
+    from gxw.native_write import verify_native_program_task_binding
     from tests.test_gxw_object_model import task_binding_witness
     raw, saved, program, expected, observation = task_binding_witness()
-    # Transport double: source/append/configuration facts are frozen original
-    # observations. Required collector call names use the current adapter ABI.
+    # Source and task configuration come from the archived observation.
     observation['calls'] = [{'operation': name, 'hresult': 0, 'code': 0} for name in (
         'OpenProjectEX2', 'Workspace.GetTaskEventName', 'Workspace.GetTaskInterval', 'Workspace.GetTaskPriority',
         'Workspace.CreateTaskElement', 'Workspace.SetTaskElementName', 'Workspace.SetTaskElementLine',
         'SaveProject', 'ExportOneFileProject')]
-    if damage == 'protocol':
-        observation['protocol_version'] = True
-    elif damage == 'missing-getter-call':
-        observation['calls'].pop(1)
-    elif damage == 'missing-getter-facts':
-        for phase in ('before_tasks', 'after_tasks'):
-            for row in observation['creation'][phase]:
-                row.pop('configuration')
-    elif damage == 'failed-call':
-        observation['calls'][1].update(hresult=-1, code=0x2d010025)
-    executable = tmp_path / 'adapter.exe'; executable.write_bytes(b'transport double')
-    roots = []
+    if damage == 'invalid-getter-result':
+        observation['creation']['before_tasks'][0]['configuration']['priority']['hresult'] = -1
 
-    def collect(executable_arg, request, root, timeout, error_type):
-        assert executable_arg == executable.resolve() and timeout is None
-        assert request['operation'] == 'bind_program_task' and request['protocol_version'] == 1
-        assert (root / 'input.gxw').read_bytes() == raw and len(request['owner_token']) == 32
-        assert {key: value for key, value in request['source'].items() if key != 'tasks'} == expected
-        assert request['source']['tasks']
-        roots.append(root)
-        (root / 'candidate.gxw').write_bytes(saved)
-        return 0, observation
+    def verify():
+        return verify_native_program_task_binding(raw, program, saved, observation, resource=expected['resource'], task=expected['task'])
 
-    monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-    monkeypatch.setattr(adapter, '_run_native_adapter', collect)
-    service = adapter.NativeWorkspaceSourceSave(executable, tmp_path)
     if damage:
-        with pytest.raises(adapter.WorkspaceSaveError):
-            service.bind_program(raw, program, resource=expected['resource'], task=expected['task'])
-    else:
-        result = service.bind_program(raw, program, resource=expected['resource'], task=expected['task'])
-        assert result.data == saved and result.report['native_task_configuration'] == 'current'
-        assert result.report['validation']['gxworks_compile'] == result.report['validation']['gxworks_check'] == 'not_run'
-    assert roots and not roots[0].exists()
+        with pytest.raises(GXWFormatError):
+            verify()
+        return
+    result = verify()
+    assert result.data == saved and result.report['native_task_configuration'] == 'current'
+    assert result.report['validation']['gxworks_compile'] == result.report['validation']['gxworks_check'] == 'not_run'
 
 
 @pytest.mark.parametrize('scope_kind', ['resource', 'task'])
-@pytest.mark.parametrize('damage', [None, 'protocol', 'version', 'cpu', 'missing-create-call',
-    'missing-getter-call', 'missing-getter-facts', 'failed-call'])
-def test_native_scope_transport_keeps_current_input_and_requires_original_configuration(tmp_path, monkeypatch, scope_kind, damage):
-    import types
-    import gxworks2.workspace_adapter as adapter
+@pytest.mark.parametrize('damage', [None, 'invalid-getter-result'])
+def test_offline_scope_receipt_requires_original_configuration(scope_kind, damage):
+    from gxw.native_write import verify_native_scope_creation
     from tests.test_gxw_object_model import scope_creation_witness
     raw, saved, expected, observation = scope_creation_witness(2, scope_kind)
-    # Original source, constructor and configuration facts are frozen. Only
-    # collector operation names use the current transport ABI in this double.
+    # Source, constructor and configuration come from the archived observation.
     constructor = 'Workspace.CreateTaskScopeData' if scope_kind == 'task' else 'Workspace.CreateResourceScopeData'
     operations = ['OpenProjectEX2', 'Workspace.GetPOUCollection', 'Workspace.GetResourceCollection',
         constructor, 'Workspace.GetTaskEventName', 'Workspace.GetTaskInterval', 'Workspace.GetTaskPriority',
@@ -4094,276 +4002,33 @@ def test_native_scope_transport_keeps_current_input_and_requires_original_config
     if scope_kind == 'task':
         operations.extend(('Workspace.GetTaskCollection', 'Workspace.SetTaskScopeName'))
     observation['calls'] = [{'operation': name, 'hresult': 0, 'code': 0} for name in operations]
-    if damage == 'protocol':
-        observation['protocol_version'] = True
-    elif damage == 'version':
-        observation['native_version'] = '1.636.0.1'
-    elif damage == 'cpu':
-        observation['cpu'] = 'unselected_cpu'
-    elif damage in ('missing-create-call', 'missing-getter-call'):
-        missing = constructor if damage == 'missing-create-call' else 'Workspace.GetTaskEventName'
-        observation['calls'] = [row for row in observation['calls'] if row['operation'] != missing]
-    elif damage == 'missing-getter-facts':
-        for phase in ('before_tasks', 'after_tasks'):
-            for row in observation['creation'][phase]:
-                row.pop('configuration')
-    elif damage == 'failed-call':
-        observation['calls'][0].update(hresult=-1, code=0x2d010025)
-    executable = tmp_path / 'adapter.exe'; executable.write_bytes(b'transport double')
-    roots = []
+    if damage == 'invalid-getter-result':
+        observation['creation']['before_tasks'][0]['configuration']['priority']['hresult'] = -1
 
-    def collect(executable_arg, request, root, timeout, error_type):
-        assert executable_arg == executable.resolve() and timeout is None
-        assert request['operation'] == 'create_' + scope_kind + '_scope'
-        assert request['protocol_version'] == 1 and len(request['owner_token']) == 32
-        assert (root / 'input.gxw').read_bytes() == raw
-        source = request['source']
-        assert {key: value for key, value in source.items() if key not in ('resources', 'tasks')} == expected
-        assert source['resources'] and source['tasks']
-        assert any(row['event_name'] == 'I750' for row in source['tasks'])
-        assert {'T#100ms', 'T#20ms'} <= {row['interval'] for row in source['tasks']}
-        roots.append(root)
-        (root / 'candidate.gxw').write_bytes(saved)
-        return 0, observation
+    def verify():
+        return verify_native_scope_creation(raw, expected[scope_kind], saved, observation,
+                                            scope_kind=scope_kind,
+                                            resource=expected['resource'] if scope_kind == 'task' else None)
 
-    monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-    monkeypatch.setattr(adapter, '_run_native_adapter', collect)
-    service = adapter.NativeWorkspaceSourceSave(executable, tmp_path)
-    arguments = {'resource': expected['resource']} if scope_kind == 'task' else {}
-    create = service.create_task if scope_kind == 'task' else service.create_resource
     if damage:
-        with pytest.raises(adapter.WorkspaceSaveError):
-            create(raw, expected[scope_kind], **arguments)
-    else:
-        result = create(raw, expected[scope_kind], **arguments)
-        assert result.data == saved and result.report['native_task_configuration'] == 'current'
-        assert result.report['validation']['gxworks_compile'] == result.report['validation']['gxworks_check'] == 'not_run'
-    assert roots and not roots[0].exists()
+        with pytest.raises(GXWFormatError):
+            verify()
+        return
+    result = verify()
+    assert result.data == saved and result.report['native_task_configuration'] == 'current'
+    assert result.report['validation']['gxworks_compile'] == result.report['validation']['gxworks_check'] == 'not_run'
 
 
-@pytest.mark.parametrize('partial', [False, True])
-@pytest.mark.parametrize('cleanup_failure', [None, 'child', 'workspace'])
-def test_native_validation_transport_reads_copies_before_removing_its_workspace(tmp_path, monkeypatch, partial, cleanup_failure, caplog):
-    import types
-    import gxworks2.workspace_adapter as adapter
-    import gxw.diagnostic_reports as diagnostic_reports
-    raw, observation, snapshots = native_validation_observation()
-    observation['protocol_version'] = adapter.WORKSPACE_PROTOCOL
-    if partial:
-        observation['status'] = 'failed'
-        observation['message'] = 'native_check_incomplete_timeout'
-        observation['validation']['events'] = [row for row in observation['validation']['events']
-            if row.get('operation') not in ('ProgramCheckRawReports', 'ProgramCheckPollingFinished')]
-    executable = tmp_path / 'adapter.exe'; executable.write_bytes(b'transport double')
-    roots, cleaned = [], []
-    class Process:
-        pid = 123
-        returncode = 1 if partial else 0
-        def __init__(self, arguments, **kwargs):
-            assert arguments == [str(executable.resolve())]
-            roots.append(Path(kwargs['cwd']))
-        def communicate(self, payload, timeout):
-            request = load_frozen_native_json(payload)
-            assert request['action'] == 'check_project' and request['schema_version'] == adapter.WORKSPACE_PROTOCOL
-            assert (roots[-1] / 'input.gxw').read_bytes() == raw
-            assert request['change']['programs'][0]['name'] == '1'
-            for name, data in snapshots.items():
-                (roots[-1] / name).write_bytes(data)
-            return json.dumps(observation), ''
-        def poll(self):
-            return self.returncode
-    monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-    monkeypatch.setattr(adapter.subprocess, 'Popen', Process)
-    monkeypatch.setattr(diagnostic_reports, '_installed_diagnostic_messages', lambda *_: {})
-    def clean(pid, token):
-        cleaned.append((pid, token))
-        if cleanup_failure == 'child':
-            raise PermissionError('native temporary directory is still in use')
-    monkeypatch.setattr(adapter, '_clean_native_temp', clean)
-    if cleanup_failure == 'workspace':
-        original_remove = adapter.shutil.rmtree
-        def remove(directory):
-            original_remove(directory)
-            raise PermissionError('temporary workspace is still in use')
-        monkeypatch.setattr(adapter.shutil, 'rmtree', remove)
-    result = adapter.NativeWorkspaceValidation(executable, tmp_path).validate(raw)
-    assert cleaned and cleaned[0][0] == 123 and len(cleaned[0][1]) == 32
-    assert not roots[0].exists()
-    assert result['adapter']['exit_code'] == (1 if partial else 0)
-    assert result['compilation']['acceptance'] == 'accepted'
-    assert result['raw_backend_check']['completed'] is not partial
-    assert result['current_raw_source_check'] == ('not_established' if partial else 'established')
-    if cleanup_failure:
-        assert 'cleanup failed' in caplog.text
-
-
-def test_compile_save_retains_cold_failure_observation_and_original_cause(tmp_path, monkeypatch):
-    import gxworks2.workspace_adapter as adapter
-    import gxw.native_write as native_write
-    executable = tmp_path / 'adapter.exe'; executable.write_bytes(b'transport double')
-    original, cold_observation = {'stage': 'save'}, {'stage': 'cold', 'diagnostics': ['original failure']}
-    first, cold = {'phase': 'save'}, {'phase': 'cold', 'public_check': {'status': 'incomplete'}}
-    def validate(_self, raw, *, _save_output=False, _evidence=None, **kwargs):
-        if _save_output:
-            assert raw == b'original'
-            return b'saved', first, original, {}
-        assert raw == b'saved' and kwargs['inspection']['saved_code']
-        _evidence['observation'] = cold_observation
-        return cold
-    cause = GXWFormatError('native compile save requires current completed compilation and public check: cold_reopen')
-    def verify(before, saved, validation, rechecked, observed):
-        assert validation is first and rechecked is cold and observed is original
-        raise cause
-    monkeypatch.setattr(adapter.NativeWorkspaceValidation, 'validate', validate)
-    monkeypatch.setattr(native_write, 'verify_native_compilation_save', verify)
-    with pytest.raises(adapter.WorkspaceSaveError, match='cold_reopen') as failure:
-        adapter.NativeWorkspaceSourceSave(executable, tmp_path).compile_project(b'original')
-    assert failure.value.observation is cold_observation and failure.value.validation is cold
-    assert failure.value.__cause__ is cause
-
-
-def test_compile_save_missing_output_keeps_the_native_result_without_dumping_it_in_the_message(tmp_path, monkeypatch):
-    import types
-    import gxworks2.workspace_adapter as adapter
-    raw, observation, snapshots = native_validation_observation()
-    executable = tmp_path / 'adapter.exe'; executable.write_bytes(b'transport double')
-    monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-    monkeypatch.setattr(adapter, '_run_native_adapter', lambda *args: (0, observation))
-    monkeypatch.setattr(adapter, '_validation_snapshots', lambda *args: snapshots)
-    with pytest.raises(adapter.WorkspaceSaveError, match='compilation=accepted') as failure:
-        adapter.NativeWorkspaceValidation(executable, tmp_path).validate(raw, _save_output=True)
-    assert failure.value.observation is observation
-    assert failure.value.validation['compilation']['acceptance'] == 'accepted'
-    assert len(str(failure.value)) < 400 and '无法绑定' not in str(failure.value)
-
-
-@pytest.mark.parametrize('timeout', [None, 1])
-@pytest.mark.parametrize('cleanup_failure', [False, True])
-def test_native_validation_transport_stops_timed_out_child_before_native_cleanup(tmp_path, monkeypatch, timeout, cleanup_failure):
-    import types
-    import gxworks2.workspace_adapter as adapter
-    from gxw.object_model import default_baseline
-    executable = tmp_path / 'adapter.exe'; executable.write_bytes(b'transport double')
-    lifecycle = []
-    class Process:
-        pid = 456
-        returncode = None
-        def __init__(self, *args, **kwargs):
-            pass
-        def communicate(self, *args, **kwargs):
-            if self.returncode is None:
-                assert 0 < kwargs['timeout'] <= (timeout or 300)
-                raise adapter.subprocess.TimeoutExpired('isolated child', 1)
-            lifecycle.append('drained')
-            return '', ''
-        def kill(self):
-            lifecycle.append('stopped')
-            self.returncode = 1
-        def poll(self):
-            return self.returncode
-    monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-    monkeypatch.setattr(adapter.subprocess, 'Popen', Process)
-    def clean(pid, token):
-        lifecycle.append('owned-cleanup')
-        if cleanup_failure:
-            raise PermissionError('native temporary directory is still in use')
-    monkeypatch.setattr(adapter, '_clean_native_temp', clean)
-    with pytest.raises(adapter.WorkspaceValidationError, match='超时'):
-        adapter.NativeWorkspaceValidation(executable, tmp_path).validate(default_baseline(), timeout=timeout)
-    assert lifecycle == ['stopped', 'drained', 'owned-cleanup']
-
-
-@pytest.mark.parametrize('damage', ['missing-copy', 'different-target', 'different-resource',
-                                  'different-framing', 'different-version', 'different-header',
-                                  'different-mask', 'unsupported-mask', 'boolean-mask', 'different-contract'])
-@pytest.mark.parametrize('contract', ['legacy', 'named'])
-def test_native_check_input_binding_refuses_missing_or_unbound_task_copies(damage, contract):
+@pytest.mark.parametrize('complete', [False, True])
+def test_historical_private_checker_copy_never_establishes_current_evidence(complete):
     from gxw.native_diagnostics import bind_native_check_input
+
     submitted, completed, evidence = native_check_input_snapshots(b'original code')
-    if contract == 'named':
-        submitted['input_contract'] = completed['input_contract'] = {
-            'schema_version': 1, 'kind': 'structured', 'status': 'verified'}
-    assert bind_native_check_input(submitted, completed, **evidence)['status'] == 'current'
-    if damage == 'missing-copy':
-        del evidence['snapshots']['completed.bin']
-    elif damage == 'different-target':
-        completed['target'][0] = 2
-    elif damage == 'different-resource':
-        completed['rows'][0]['resource'] = 'OTHER'
-    elif damage == 'different-framing':
-        completed['rows'][0]['framing']['body_offset'] = 69
-    elif damage == 'different-version':
-        evidence['checker_version'] = '15.51'
-    elif damage == 'different-mask':
-        completed['mask'] = -1
-    elif damage == 'unsupported-mask':
-        submitted['mask'] = completed['mask'] = -2
-    elif damage == 'boolean-mask':
-        submitted['mask'] = completed['mask'] = True
-    elif damage == 'different-contract':
-        completed['input_contract'] = {'schema_version': 1, 'kind': 'sfc', 'status': 'verified'}
-    else:
-        full = bytearray(evidence['snapshots']['completed.bin'])
-        full[4] ^= 1
-        evidence['snapshots']['completed.bin'] = bytes(full)
-    assert bind_native_check_input(submitted, completed, **evidence)['status'] == 'unresolved'
-
-
-def test_native_check_input_binding_never_promotes_changed_generated_or_task_bytes():
-    from hypothesis import example, given, settings, strategies as st
-    from gxw.native_diagnostics import bind_native_check_input
-
-    @settings(max_examples=80, deadline=None, derandomize=True)
-    @given(st.binary(min_size=1, max_size=128), st.integers(min_value=0, max_value=127),
-           st.binary(max_size=32), st.sampled_from([-1, 0x7fffffff]))
-    @example(b'\0', 0, b'', -1)
-    def check(body, index, padding, mask):
-        submitted, completed, evidence = native_check_input_snapshots(body, padding)
-        submitted['mask'] = completed['mask'] = mask
-        assert bind_native_check_input(submitted, completed, **evidence)['status'] == 'current'
-        position = index % len(body)
-        changed = bytearray(body)
-        changed[position] ^= 1
-        evidence['generated']['MAIN'] = bytes(changed)
-        stale = bind_native_check_input(submitted, completed, **evidence)
-        assert stale['status'] == 'stale' and stale['task_copy_stable']
-        assert not stale['public_check_promoted']
-        evidence['generated']['MAIN'] = body
-        full = bytearray(evidence['snapshots']['completed.bin'])
-        full[completed['rows'][0]['framing']['body_offset'] + position] ^= 1
-        evidence['snapshots']['completed.bin'] = bytes(full)
-        unstable = bind_native_check_input(submitted, completed, **evidence)
-        assert unstable['status'] == 'unresolved' and not unstable['task_copy_stable']
-
-    check()
-
-
-@pytest.mark.parametrize('damage', [None, 'wrong-codepage', 'missing-codepage', 'wrong-text',
-                                  'odd-hex', 'invalid-bytes', 'embedded-nul'])
-def test_native_task_name_preserves_the_original_cp932_resource_identity(damage):
-    from copy import deepcopy
-    from gxw.native_diagnostics import bind_native_check_input
-    witness = native_library_diagnostic_witness()['retained_task_context']
-    submitted, completed, evidence = native_check_input_snapshots(b'current code')
-    name = witness['resource_name']['text']
-    evidence['generated'] = {name: evidence['generated']['MAIN']}
-    for event in (submitted, completed):
-        event['mask'] = witness['mask']
-        event['rows'][0].update(resource=name, resource_name={key: value for key, value in witness['resource_name'].items() if key != 'text'})
-    original_name = deepcopy(completed['rows'][0]['resource_name'])
-    current = completed['rows'][0]['resource_name']
-    if damage == 'wrong-codepage': current['codepage'] = 936
-    elif damage == 'missing-codepage': del current['codepage']
-    elif damage == 'wrong-text': completed['rows'][0]['resource'] = 'UNRELATED'
-    elif damage == 'odd-hex': current['raw_hex'] += '0'
-    elif damage == 'invalid-bytes': current['raw_hex'] = '81'
-    elif damage == 'embedded-nul': current['raw_hex'] += '00'
-    actual = bind_native_check_input(submitted, completed, **evidence)
-    assert actual['status'] == ('current' if damage is None else 'unresolved')
-    assert not actual['public_check_promoted']
-    assert submitted['rows'][0]['resource_name'] == original_name
-    if damage is None:
-        assert actual['resources'] == [{'resource': name, 'body_bytes': 12, 'status': 'current'}]
+    if not complete:
+        evidence['snapshots'].pop('completed.bin')
+    result = bind_native_check_input(submitted, completed, **evidence)
+    assert result['status'] == 'unresolved'
+    assert result['public_check_promoted'] is False
 
 
 def test_native_source_snapshot_requires_the_last_original_read_buffer(monkeypatch):
@@ -6252,52 +5917,6 @@ def test_public_identity_recheck_still_requires_the_same_current_completed_task(
     assert result['current_source_check'] == 'not_established'
     assert result['diagnostic_recheck']['status'] == 'incomplete'
     assert not result['public_diagnostic_conversion']['completed']
-@pytest.mark.parametrize('failure', [None, 'source_project_saved', 'import_incomplete'])
-def test_library_adapter_uses_isolated_two_stage_protocol_and_rejects_incomplete_results(tmp_path, monkeypatch, failure):
-    import gxworks2.workspace_adapter as adapter
-    from tests.test_gxw_object_model import library_transfer_witness
-    raw, donor, saved = library_transfer_witness()
-    executable = tmp_path / 'adapter.exe'
-    executable.write_bytes(b'isolated-test-placeholder')
-    calls = []
-
-    def run(_executable, request, root, timeout, error_type):
-        operation = request['operation']
-        calls.append(operation)
-        assert (root / 'input.gxw').read_bytes() == (donor if operation == 'export_library' else raw)
-        wire = adapter.workspace_business_request(request)
-        assert wire['action'] == ('export_user_library' if operation == 'export_library' else 'import_user_library')
-        native = ['OpenProjectEX2']
-        if operation == 'export_library':
-            (root / 'library.sul').write_bytes(b'frozen-native-library')
-            native += ['Library.SetOwnedLibPath', 'Library.SaveUserLibrary']
-            if failure == 'source_project_saved':
-                native += ['SaveProject']
-        else:
-            assert (root / 'library.sul').read_bytes() == b'frozen-native-library'
-            (root / 'candidate.gxw').write_bytes(saved)
-            native += ['Library.CreateUserLibrary', 'SaveProject', 'ExportOneFileProject']
-        observation = {'status': 'exported' if operation == 'export_library' else 'saved',
-            'protocol_version': 1, 'native_version': '1.635.0.1', 'cpu': request['source']['cpu'],
-            'compile': 'not_requested', 'check': 'not_requested',
-            'calls': [dict(operation=name, hresult=0, code=0) for name in native]}
-        if failure == 'import_incomplete' and operation == 'import_library':
-            observation['status'] = 'failed'
-        return 0, observation
-
-    monkeypatch.setattr(adapter, '_run_native_adapter', run)
-    workspace = adapter.NativeWorkspaceSourceSave(executable, tmp_path)
-    if failure:
-        with pytest.raises(adapter.WorkspaceSaveError):
-            workspace.import_library(raw, donor, 'MotionControl_JEC_V100A')
-        assert calls == (['export_library'] if failure == 'source_project_saved' else ['export_library', 'import_library'])
-    else:
-        result = workspace.import_library(raw, donor, 'MotionControl_JEC_V100A')
-        assert result.data == saved
-        assert len(result.report['native_workspace']['stages']) == 2
-        assert result.report['validation']['gx_compile'] == 'not_run'
-
-
 def test_authored_fb_mcp_retains_current_source_rejections_and_complete_final_check(archived_native_requests):
     from research.freeze_gxw_fb_authoring_mcp import replay
     result = archived_native_requests(replay)

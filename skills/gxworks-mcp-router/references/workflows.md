@@ -79,13 +79,9 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
 
 多程序文件用读取结果选程序；用户已经给了明确程序时不再提问。仅在真实歧义会改变修改对象时确认。失败或身份未知时保留原文件，不创建另一个同名工程来假装接管成功。
 
-## GXW 后台编译与持续可见编辑
+## GXW 离线交付与可见编译
 
-普通交付优先复用共享保存后的 GXW 和已有结果。仅需检查保存版本时使用 `validate_project(native=true)`；需要显式原生步骤时按 `execute_native_engineering` schema 构建后台计划，绑定真实版本。编译、保存、重开分别看执行回执。`compile_project` 只构建 Core 产物。
-
-用户要求持续可见编辑时才启动 live：首次保存返回的 `session_id`，后续读取 `get_native_engineering_session`，按当前 revision 使用 continue。重复 start 会返回已有会话，不代表执行了新 commands。暂停用 `pause_native_engineering_session`；续做未完成步骤用合同指定的 resume_pending，不能重放已经执行的修改。
-
-会话恢复要验证原工作路径和窗口身份；MCP 重启不应创建第二份工作副本。保存是明确阶段，产生新版本以实际回执为准。原生编译后的地址可用 `read_native_device_assignments` 读取；任何源码编辑都会使旧编译与地址失效。声明的地址与编译器分配结果分别描述。
+使用支持的离线 GXW 读写流程保存工程。compile_project 构建 Core 产物。需要厂商编译结果时在已绑定的可见 GX Works2 工程中使用 CompileInspector。旧 validate_project(native=true) 与 execute_native_engineering 的 background/live 计划返回 CAPABILITY_UNSUPPORTED。授权与可用范围见[原生能力](../../../NATIVE-CAPABILITIES.md)。
 
 ## Simulator2 观察
 

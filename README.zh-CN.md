@@ -59,7 +59,7 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 
 | 平台与 CPU | 离线读写与校验 | 原生工程 | 仿真与监控 |
 | --- | --- | --- | --- |
-| GX Works2 `.gxw` · 可编程 FX / Q / L | Ladder、ST、FBD、SFC 的离线解析、编辑与校验 | 本地集成面向 GX Works2 `1.576A+`。持续可见的 ST/FBD 会话面向 `1.635M` 桌面。 | Ladder 版本测试与已登记 CPU 的 Simulator2 只读波形 |
+| GX Works2 `.gxw` · 可编程 FX / Q / L | Ladder、ST、FBD、SFC 的离线解析、编辑与校验 | Windows 界面支持显式 CSV 交换与可见编译。源码编辑与校验可离线完成。 | Ladder 版本测试与已登记 CPU 的 Simulator2 只读波形 |
 | GX Works3 `.gx3` · 21 款可编程非安全 iQ-F / iQ-R CPU | 基础梯级合成，LD、ST、Inline ST 读取与编辑，FBD 局部连线读取和静态校验 | PLCopen XML 扩展 LD，支持 ST、结构体、标签和 POU，支持编译、保存和冷重开 | 21 款均支持本机 Simulator3 上电只读采样与多步激励，回报 I/O 覆盖率 |
 
 <a name="gxworks2"></a>
@@ -70,7 +70,7 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 
 ### 离线处理已有工程
 
-工程解析、源码编辑、代码生成与语义分析均无需安装 GX Works2。离线编辑会自动保留文件中的未知记录，并逐个源码报告可执行的修改范围；新建原生 `.gxw` 工程则需要兼容的本机安装。
+工程解析、源码编辑、代码生成与语义分析均无需安装 GX Works2。离线编辑保留未知记录并逐个源码报告可修改范围。可以用兼容的 Ladder 和 FBD 模板离线新建工程。
 
 Web 工作台统一 GXW 导入入口，支持混合语言 POU 切换和跨语言差异审阅。
 
@@ -91,50 +91,30 @@ Web 工作台统一 GXW 导入入口，支持混合语言 POU 切换和跨语言
 
 ![GX Works2 的 GXW 四语言编辑示例，展示梯形图、ST 源码、FBD 网络和 SFC 流程图](resources/assets/feature-languages.png)
 
-新建 `.gxw` 工程时，Ladder 与 SFC 默认使用简单工程，ST 与 FBD 默认使用结构化工程。具体菜单组合随 CPU 而定：FX1 提供简单 Ladder/SFC；其余可编程 FX 提供结构化 ST/FBD；Q/L 在项目类型允许时同时支持简单 ST 与结构化 Ladder（纯参数型目标不提供程序编辑）。详见[四语言工作流](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改)。
+新建 Ladder 或 FBD 工程可使用兼容的离线模板。新建 ST 或 SFC 可先在 GX Works2 创建并导入保存的 GXW，也可先交付源码产物。[四语言工作流](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改)
 
 <a name="native-session"></a>
 
 ### 本地 GX Works2 集成
 
-离线解析、编辑、代码生成和校验无需安装 GX Works2。本地新建 `.gxw`、编译、程序检查和保存面向 **GX Works2 1.576A 及之后版本（`1.576A+`）**，已在 **1.576A**、**1.615R** 和 **1.635M** 实测这些流程。持续可见的 ST/FBD 会话目前面向 **1.635M** 的 Windows 交互桌面。
+离线编辑、生成和校验无需安装 GX Works2。Windows 上可通过已授权的本机安装执行官方 CSV 导入导出，或用 CompileInspector 在可见工程中编译。原 GX Works2 无头内部 COM 和编辑器进程内存入口返回 CAPABILITY_UNSUPPORTED。
 
-三层本地 ABI 自动适配分别识别工作区 COM 契约、编译与诊断接口、可见编辑器绑定。高级诊断还可能需要用本机工程验证。实际可用功能以所选安装的检测结果为准。
-
-在 `1.635.0.1` 上，已验证 57 个可编程菜单（Q 42、L 5、FX 10，共 69 个具体型号）的 **226** 个默认合法 CPU/语言组合，覆盖工程新建、编写和编辑、编译、程序检查、保存与冷重开。[发布记录](CHANGELOG.md)
+兼容性报告显示本机安装、签名、COM 注册与可用 Provider。MCP 提供同名工具。
 
 ```powershell
 .\gxworks-agent-mcp.exe inspect_native_environment
-.\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2' --verify-project 'D:\Projects\Sample.gxw'
+.\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2'
 ```
 
-MCP 提供同名工具。用 `inspect_native_environment` 检测本机环境，可选填 `installation`。用 `configure_native_environment` 配置本机环境，还可选填 `verify_project`。
-
-当候选版本符合条件且本机具备兼容原生路径时，交付流程会自动尝试原生编译、公开程序检查、保存与冷重开，可按 `compilation.acceptance`（或版本 `gx_compile`）、`public_check`、`native_save` 与 `cold_reopen` 四项分别核对结果：仅产生提示性公开检查结果时仍可交付离线 `.gxw`（原生保存与冷重开标记为 `not_run`）；编译失败时保留带诊断的候选供下载，不影响当前有效版本；无原生新建路径时自动回退交付 Ladder CSV、ST 文本与标签，或 FBD/SFC 结构化候选。
-
-`compile_project` 用于构建 Core 产物，`validate_project(native=true)` 仅在隔离副本上校验已保存 `.gxw` 而不改写原版本。如需对已有版本显式执行后台编译、保存与冷重开并交付新版本，可向 `execute_native_engineering` 传入：
-
-```json
-{
-  "plan": {
-    "schema_version": 1,
-    "mode": "background",
-    "commands": [
-      {"operation": "compile"},
-      {"operation": "save"},
-      {"operation": "reopen"}
-    ]
-  }
-}
-```
-
-持续可见会话使用 `plan.mode="live"`、`plan.schema_version=1` 与 `plan.commands`，通过 `plan.session_action`（`start` / `continue` / `end` / `rebind`）和 `plan.session_id` 管理会话生命周期，节奏与修订控制放在 `plan.controls`，并用 `get_native_engineering_session` 查询当前状态与修订号。详见[后台编译与持续可见编辑](skills/gxworks-mcp-router/references/workflows.md#gxw-后台编译与持续可见编辑)。
+[NATIVE-CAPABILITIES.md](NATIVE-CAPABILITIES.md) · [INTERFACE-PROVENANCE.md](INTERFACE-PROVENANCE.md)
 
 <a name="gxworks3"></a>
 
 ## GX Works3 · `.gx3`
 
 GX Works3 使用独立的 MCP 文件工作流，占 `local` 模式 68 个 MCP 工具中的 11 个。Web 常规建工程使用 GX Works2。离线盘点支持 7z 封装的 `.gx3`。原生操作需使用 Windows 和本机 GX Works3。Windows 发行包已内置 `PlcAi.GxWorks3Adapter.exe`。从源码运行时可使用[适配器构建脚本](tools/build_gxworks3_adapter.ps1)，或用 `GXWORKS3_ADAPTER_EXE` 指定适配器。
+
+GX Works3 COM 通过本机注册 TypeLib 绑定。授权状态、签名校验和下载记录布局见[接口来源](INTERFACE-PROVENANCE.md)。
 
 **型号范围。** GX Works3 `1.128.0.1` 下，**21 款可编程非安全 CPU** 支持编写、编译、冷重开与 Simulator3 仿真。iQ-F 共 4 款（FX5S、FX5U、FX5UC、FX5UJ），其中 FX5UC 使用 FX5U 新建菜单，保存及在线识别均为 FX5U。iQ-R 共 17 款（8 款标准型、5 款内置以太网型、4 款过程控制型）。[完整型号与工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
@@ -154,7 +134,7 @@ GX Works3 使用独立的 MCP 文件工作流，占 `local` 模式 68 个 MCP �
 | 场景 | 能力说明 |
 | --- | --- |
 | GX Works2 快照与 CSV | `list_gxworks2_sessions` 发现已打开窗口、`read_gxworks2_snapshot` 读取只读快照；`inspect_gxworks2_csv_files` 按指定 CPU 读取导出的程序与注释 CSV。两条路径均无需先选 Agent 工程即可返回 `source_ref`。 |
-| GX Works2 原生源码诊断 | `read_native_device_assignments` 查询编译器分配的软元件地址；`compare_native_compiled_code` 对比已保存代码与重新编译结果；`locate_native_code_steps` 将步号映射回源码位置（歧义位置保持 `unresolved`）。 |
+| GX Works2 原生源码诊断 | 用 CompileInspector 获取已绑定可见工程的编译结果。旧后台地址分配、代码对比和位置查询返回 CAPABILITY_UNSUPPORTED。 |
 | Ladder 版本测试 | 在配置的仿真后端上执行版本绑定的测试计划、激励与断言。 |
 | Simulator2 实时波形 | 通过 `connect_simulator` 与 `start_simulator_trace` 从已运行目标只读采样，并在内置时间轴查看器中展示（场景输入仅作计划参考，采样全程只读）。 |
 | Simulator3 上电只读采样 | `read_gx3_simulator_devices` 对全部 21 款 CPU 的已编译隔离副本上电采样。单次 1–64 个不同地址，D 为无符号 16 位字，M/Y/SM 为位。检查 `simulation.stopped` 和 `native_diagnostic`。 |

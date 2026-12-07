@@ -1958,13 +1958,11 @@ def test_menu_completion_application_uses_native_preview_and_save_then_reopens_c
     ('L06', 'L06/L06-P'), ('L26', 'L26/L26-P'), ('L26-BT', 'L26-BT/L26-PBT'), ('FX3G', 'FX3G/FX3GC'),
 ])
 def test_fxu_application_edit_save_reopen_and_check_use_the_same_source_snapshot(service, tmp_path, monkeypatch, cpu, menu_cpu):
-    import types
     import gxworks2.workspace_adapter as adapter
     from gxw.native_write import verify_native_save, verify_native_source_creation
-    from tests.test_gxw_compiler import fxu_application_witness, merged_menu_application_witness, native_request_semantics
-    entries, observation, snapshots = (fxu_application_witness() if cpu == 'FXU/FX2C'
+    from tests.test_gxw_compiler import fxu_application_witness, merged_menu_application_witness
+    entries, _, _ = (fxu_application_witness() if cpu == 'FXU/FX2C'
                                        else merged_menu_application_witness(cpu))
-    check_stage = 'check-fx-grammar' if cpu == 'FXU/FX2C' else 'check-fx3g-lexical' if cpu == 'FX3G' else 'check'
     calls = []
 
     def create(_self, baseline, name, *, pou_kind='function_block', timeout=None):
@@ -2025,47 +2023,12 @@ def test_fxu_application_edit_save_reopen_and_check_use_the_same_source_snapshot
     try:
         assert restarted.fbd.editor(project['id'], version_id=final)['model'] == wanted
         assert restarted.projects.artifact(project['id'], final, 'gxw').read_bytes() == entries['candidate.gxw']
-        executable = tmp_path / 'collector-replay.exe'
-        executable.write_bytes(b'process transport double; never executed')
-        original_init = adapter.NativeWorkspaceValidation.__init__
-        monkeypatch.setattr(adapter.NativeWorkspaceValidation, '__init__', lambda self: original_init(self, executable, tmp_path))
-        monkeypatch.setattr(adapter, 'os', types.SimpleNamespace(name='nt', environ=adapter.os.environ))
-
-        def collect(exe, request, root, timeout, error_type):
-            assert exe == executable.resolve() and timeout is None
-            assert (root / 'input.gxw').read_bytes() == entries['candidate.gxw']
-            assert request['source'] == native_request_semantics(json.loads(entries[check_stage + '-request.json'])['source'])
-            calls.append('check')
-            for name, data in snapshots.items():
-                (root / name).write_bytes(data)
-            return 0, deepcopy(observation)
-        monkeypatch.setattr(adapter, '_run_native_adapter', collect)
         response = restarted.agent_call(dict(project_id=project['id'], version_id=final, name='validate_project',
             arguments={'native': True, 'program': 'POU_01.Program.pou'}, call_id='fxu-current-check'))
-        assert not response['is_error'], response
-        result = response['data']['data']
-        assert result['snapshot'] == {'project_id': project['id'], 'version_id': final,
-            'requested_program': 'POU_01.Program.pou', 'cpu': cpu}
-        assert result['compilation']['source_context']['status'] == 'current', result['compilation']['source_context']
-        if cpu in ('FXU/FX2C', 'FX3G'):
-            assert result['compilation']['acceptance'] == 'accepted'
-            assert result['public_check'] == {'status': 'incomplete', 'completed': False}
-            assert result['raw_backend_check']['status'] == 'completed-rejected'
-            assert result['current_raw_source_check'] == 'established'
-            assert {r['graph_projection']['instance'] for r in result['diagnostic_projection']['source_diagnostics']} == {
-                'POU_01.APP_SOURCE_ALPHA', 'POU_01.MODEL_STAGE_BETA'}
-            assert all(r['graph_projection']['status'] == 'uniquely_correlated'
-                       for r in result['diagnostic_projection']['source_diagnostics'])
-            assert {(r['graph_projection']['source']['symbol'], r['graph_projection']['caller']['symbol'],
-                     r['graph_projection']['caller']['network']) for r in result['diagnostic_projection']['source_diagnostics']} == {
-                ('Y1', 'APP_SOURCE_ALPHA', 1), ('Y1', 'MODEL_STAGE_BETA', 3)}
-        else:
-            assert result['compilation']['acceptance'] == 'rejected'
-            assert result['public_check'] == {'status': 'not_requested', 'completed': False}
-            assert result['raw_backend_check']['status'] == 'not_observed'
-            assert result['current_raw_source_check'] == 'not_established'
-            assert not result['diagnostic_projection']['source_diagnostics']
-        assert calls[-1] == 'check'
+        assert response['is_error'], response
+        assert response['data']['error']['code'] == 'CAPABILITY_UNSUPPORTED'
+        assert restarted.projects.artifact(project['id'], final, 'gxw').read_bytes() == entries['candidate.gxw']
+        assert calls == ['create', 'fb-save', 'preview']
     finally:
         restarted.close()
 
