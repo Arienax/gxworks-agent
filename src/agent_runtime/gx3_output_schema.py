@@ -72,7 +72,9 @@ _LD_CHECK = {"plc_model": _TEXT, "status": {"enum": ["passed", "failed"]},
              "rung_summaries": {"type": "array", "items": _LD_SUMMARY, "maxItems": 12},
              "supported_ops": {"type": "object", "required": ["conditions", "outputs"],
                                "properties": {"conditions": _TEXTS, "outputs": _TEXTS}}}
-_LD_CHECK_OBJECT = {"type": "object", "required": list(_LD_CHECK), "properties": {**_LD_CHECK, "source_id": _TEXT}}
+_LD_CHECK_PROPERTIES = {**_LD_CHECK, "body_mld_capabilities": {**_TEXTS, "maxItems": 8}}
+_LD_CHECK_OBJECT = {"type": "object", "required": list(_LD_CHECK),
+                    "properties": {**_LD_CHECK_PROPERTIES, "source_id": _TEXT}}
 _ARTIFACT = {"output_path": _NULLABLE_TEXT, "gx3_ref": _NULLABLE_TEXT, "compile_state": _NULLABLE_TEXT}
 _STAGE_STATUS = {"enum": ["passed", "failed", "skipped", "unsupported"]}
 _COMMENT_REGISTRATION = {"enum": ["native_registered", "existing_registered_dc"]}
@@ -85,6 +87,18 @@ _POU_DOWNLOAD = {"type": "object", "properties": {
     "missing_count": _COUNT, "required_count": _COUNT, "method": _NULLABLE_TEXT,
     "hresult": {"type": ["integer", "null"]}, "return_code": {"type": ["integer", "null"]},
 }}
+_LD_READBACK_DIFF = {"type": "object", "required": ["index", "comparison", "expected", "actual", "warm_equals_cold"],
+                     "properties": {"index": _COUNT, "comparison": {"enum": ["expected_vs_cold", "warm_vs_cold"]},
+                                    "expected": {**_NULLABLE_TEXT, "maxLength": 120},
+                                    "actual": {**_NULLABLE_TEXT, "maxLength": 120},
+                                    "warm_equals_cold": _FLAG}}
+_LD_IMPORT_DIAGNOSTIC = {"type": "object", "required": ["instruction_count", "native_message", "sample"],
+                         "properties": {"instruction_count": _COUNT,
+                                        "native_message": {**_NULLABLE_TEXT, "maxLength": 160},
+                                        "sample": {"type": "array", "maxItems": 4, "items": {
+                                            "type": "object", "required": ["index", "instruction"],
+                                            "properties": {"index": _COUNT,
+                                                           "instruction": {**_TEXT, "maxLength": 80}}}}}}
 _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
             "compile": {"type": "object", "required": ["status", "compiled_before", "compiled_after",
                                                        "errors", "warnings", "check_warnings", "check_program_enabled"],
@@ -96,11 +110,12 @@ _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
                             "properties": {"status": _STAGE_STATUS, "compiled": _NULLABLE_FLAG, "cpu": _NULLABLE_TEXT,
                                            "pous": _TEXTS, "total_pous": _COUNT, "comment_visibility": _COMMENT_VISIBILITY}},
             "xml_export": _OBJECT, "xml_import": _OBJECT, "pou_download": _POU_DOWNLOAD,
-            "warm_pou_download": _OBJECT, "message": _TEXT}
+            "warm_pou_download": _OBJECT, "message": _TEXT,
+            "readback_diff": _LD_READBACK_DIFF, "ladder_import_diagnostic": _LD_IMPORT_DIAGNOSTIC}
 _AUTHORING = {
     "validate_gx3_st": ({**_STATIC_CHECK, "migration_findings": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 12},
                          "migration_finding_count": _COUNT}, list(_STATIC_CHECK)),
-    "validate_gx3_ladder": (_LD_CHECK, list(_LD_CHECK)),
+    "validate_gx3_ladder": (_LD_CHECK_PROPERTIES, list(_LD_CHECK)),
     "create_gx3_project": (
         {"status": _STAGE_STATUS, "code": _NULLABLE_TEXT, **_ARTIFACT, "cpu": _TEXT, "language": _TEXT,
          "comment_registration": _COMMENT_REGISTRATION, **_COMMENT_COUNTS,

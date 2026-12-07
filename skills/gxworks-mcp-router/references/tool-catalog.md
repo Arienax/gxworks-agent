@@ -48,12 +48,12 @@
 | `read_gx3_source` | 用 `source_id` 分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。 |
 | `trace_gx3_device` | 查看指定软元件的写入、已验证 LD 条件和软元件注释。 |
 | `read_gx3_simulator_devices` | 读取隔离 Simulator3 的上电快照，采样 D 字和 M/Y/SM 位。CPU 故障或停机时，查看 `simulation` 中的诊断。 |
-| `run_gx3_simulator_scenario` | 仅 local 模式。用编译后的可编程非安全 iQ-F/iQ-R 工程 `gx3_ref` 或 `path`，在同一个隔离 Simulator3 中顺序执行 1–32 步。每步可包含 `label`、`writes`、`wait_ms`、`reads`、`expect`。`coverage` 回报程序 X 输入激励与 Y 输出观测。只写仿真 CPU 的 X/M/Y/B/L 位和 D/W/R 字。SM/SD 只读，R 取决于工程的文件寄存器配置。 |
+| `run_gx3_simulator_scenario` | 仅 local 模式。用编译后的可编程非安全 iQ-F/iQ-R 工程 `gx3_ref` 或 `path`，在同一个隔离 Simulator3 中顺序执行 1–32 步。`timeout` 默认 180 秒，范围 15–300 秒。每步可包含 `label`、`writes`、`wait_ms`、`reads`、`expect`。`coverage` 回报程序 X 输入激励与 Y 输出观测。只写仿真 CPU 的 X/M/Y/B/L 位和 D/W/R 字。SM/SD 只读，R 取决于工程的文件寄存器配置。 |
 | `lint_gx3_project` | 只读检查 LD 联锁、模式、复位、状态级联、字对重叠、未用 I/O、写入冲突和扫描顺序，以及 GX3 ST 静态检查摘要。 |
 | `validate_gx3_st` | 按目标 CPU 预检 ST/Inline ST。有 `source_plc_model` 时提供迁移建议。 |
-| `validate_gx3_ladder` | 按 iQ-F/iQ-R 型号预检梯形图 JSON，返回离线网格或原生 `bodyMLD` 的 `write_path` 与静态诊断。两系列都支持位反转 `FF`，`ALT` 仅用于 iQ-F。 |
+| `validate_gx3_ladder` | 按 iQ-F/iQ-R 型号预检梯形图 JSON。查看 `write_path`、离线 `supported_ops` 或原生 `body_mld_capabilities`。FX5U、R04CPU 的浮点比较及 `EMOV` 实数源接受 JSON `60`、`75.5` 或 `E60`、`E75.5` 字符串。 |
 | `create_gx3_project` | local 模式按本机 CPU 和语言菜单新建 GX3。交付 LD/ST 时传 `device_comments`，LD 的 `initial_rungs` 还应填写梯级 `comment`。SFCPU/PSFCPU 返回受保护空工程路径。 |
-| `edit_gx3_project` | local 模式编辑源码、声明和注释。`ld_rungs` 的扩展指令经原生 `bodyMLD` 替换或追加，返回编译及冷重开结果。LD 用 `fb_call` 调用已声明的 FB 实例，用 `fun_call` 调用 Function。离线编辑返回 `stale`。新增 FB/FUN 必须在编译前由扫描程序调用。 |
+| `edit_gx3_project` | local 模式编辑源码、声明和注释。ST 或 LD Program 的局部 `VAR` 可独立用 `local_labels` 修改。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。新增 FB/FUN 必须在编译前由扫描程序调用。 |
 | `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 发布通过的成品。若新增 FB/FUN 未被扫描程序调用，导致下载文件缺失或为 0 字节，返回 `incomplete_pou_download` 并拒绝发布。 |
 | `list_gxworks2_sessions`, `read_gxworks2_snapshot` | 窗口发现及绑定快照；不等同于持续编辑会话。 |
 | `read_native_device_assignments` | 实际编译后的声明分配地址。 |

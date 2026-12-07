@@ -1,5 +1,13 @@
 # Release changes
 
+## 0.5.1
+
+- GX Works3 ladder calls now drive EN with SM400 when an EN/ENO-enabled FB is called without conditions. ST and Inline ST callers can enable these FBs with `EN := TRUE`.
+- GX Works3 ladder preflight emits REAL literals such as `E60` from JSON integers in REAL source operands and identifies incorrect literal forms before native import.
+- GX Works3 declaration validation reports names that collide with Mitsubishi instructions or reserved words and suggests a type-prefixed name before native compilation.
+- Native ladder readback recognizes equivalent device addresses and literal spellings. Import and readback failures include bounded instruction context, and custom POU binding errors identify the affected pins.
+- Existing LD Programs support independent local VAR declaration edits while preserving their ladder body. Simulator3 scenarios default to 180 seconds and accept 15–300 seconds.
+
 ## 0.5.0 — 2026-12-07
 
 Changes since `v0.4.4-20261129` through runtime source `2fdf92b`.

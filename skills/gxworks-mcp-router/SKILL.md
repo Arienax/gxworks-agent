@@ -36,11 +36,11 @@ metadata:
 | 持续可见编辑 | 用户要求时用 `execute_native_engineering` 的 live 会话；复用返回的会话和工程，按修订继续。 |
 | 模拟器设备/波形观察 | `list_simulator_targets` → 连接或选择实际目标 → 读取设备或启动 trace。连接和观察不包含下载、RUN 或写 PLC。 |
 
-`validate_gx3_ladder` 的 `supported_ops` 给出所选 CPU 可用离线网格合成的指令。浮点和字符串比较、带子条件的输出分支、`I` 中断入口标签、扩展移位、脉冲定位、积算定时、流程控制、变址、标签操作数和新建 Inline ST 走 GX Works3 1.128.0.1 原生 `bodyMLD` 导入。查看 `write_path` 和原生回执确认适用性。iQ-F 的 X/Y 使用八进制，iQ-R 的 X/Y 使用十六进制。两系列的 B/W 均使用十六进制。`FX5UC` 在原生新建菜单中映射到 `FX5U`，后续按保存的 CPU 处理。三种 `RJ72GF15-T2` 为参数专用头站。iQ-R 的 `*SFCPU` 和 `*PSFCPU` 返回受保护空工程路径及 `gx3_ref=null`。无头编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`，请在 GX Works3 中打开工程。
+`validate_gx3_ladder` 的 `supported_ops` 给出所选 CPU 的离线网格指令，`body_mld_capabilities` 列出原生 `bodyMLD` 路径的扩展能力。FX5U、R04CPU 的实数比较和 `EMOV` 实数源可直接填写 JSON 数值，例如 `60` 和 `75.5`，或填写三菱 `E` 常量。查看 `write_path` 和原生回执确认适用性。iQ-F 的 X/Y 使用八进制，iQ-R 的 X/Y 使用十六进制。两系列的 B/W 均使用十六进制。`FX5UC` 在原生新建菜单中映射到 `FX5U`，后续按保存的 CPU 处理。三种 `RJ72GF15-T2` 为参数专用头站。iQ-R 的 `*SFCPU` 和 `*PSFCPU` 返回受保护空工程路径及 `gx3_ref=null`。无头编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`，请在 GX Works3 中打开工程。
 
 交付 GX Works3 梯形图或 ST 时，在新建和编辑调用中传入 `device_comments`，为实际用到的 X/Y/M/D/T/C 等软元件填写中文短注释。梯形图还应填写各梯级的 `comment` 行声明。检查回执中的 `rung_comment_count`、`device_comment_count` 和 `comment_warnings`，用 `read_gx3_source` 回读行声明，用 `trace_gx3_device` 核对软元件注释。
 
-支持声明导入的 CPU 可用 `edit_gx3_project` 同时导入结构体、全局标签和现有 ST Program 的 `VAR`，并添加 ST Program、FB 或 Function。用 `bodyMLD` 修改 LD Program 时也可声明同一 POU 的局部 `VAR`。LD 的 `fb_call` 调用已声明的 FB 实例，`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
+支持声明导入的 CPU 可用 `edit_gx3_project` 添加结构体、全局标签和 ST Program、FB 或 Function。现有 ST 或 LD Program 的局部 `VAR` 可通过 `local_labels` 单独编辑，也可随梯级一起编辑。由 `new_pous` 创建的 FB 默认启用 EN/ENO，LD 的 `fb_call` 省略条件时自动用 `SM400` 接 EN，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
 
 GX3 编写后用 `lint_gx3_project` 检查并联联锁、模式切换、复位、同扫描状态推进、字对重叠、未用 I/O、写入冲突和扫描顺序滞后。交付前逐条处理或解释安全相关发现。`compile_gx3_project` 默认开启 `check_program=true`。随后用两场独立的 Simulator3 场景验证正常流程与联锁响应，按[结果处理](references/result-handling.md)判读覆盖。
 

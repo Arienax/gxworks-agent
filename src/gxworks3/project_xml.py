@@ -25,6 +25,8 @@ _RESERVED = _PRIMITIVES | frozenset(
      "IF THEN ELSE ELSIF END_IF CASE END_CASE FOR TO BY DO END_FOR WHILE END_WHILE REPEAT UNTIL END_REPEAT "
      "RETURN EXIT CONTINUE AND OR XOR NOT MOD").split()
 )
+# These IEC functions are reserved by GX Works3 and absent from the catalog.
+_IEC_FUNCTIONS = frozenset({"MAX", "MIN"})
 _CLASSES = {"VAR": "localVars", "VAR_INPUT": "inputVars", "VAR_OUTPUT": "outputVars", "VAR_IN_OUT": "inOutVars"}
 _POU_TYPES = {"program": "program", "function_block": "functionBlock", "function": "function"}
 _PIN_MOVE = {"INT": "MOV", "WORD": "MOV", "DINT": "DMOV", "DWORD": "DMOV", "REAL": "EMOV"}
@@ -61,10 +63,46 @@ def _by_name(parent, tag):
 
 
 def _identifier(value, cpu):
-    if (not isinstance(value, str) or not _IDENTIFIER.fullmatch(value) or value == "_"
-            or value.upper() in _RESERVED or parse_device_reference(value, cpu) is not None):
+    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value) or value == "_":
         raise ValueError(f"Invalid GX Works3 identifier: {value!r}.")
-    return value
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+
+    token = value.upper()
+    if token in _RESERVED:
+        conflict = "reserved word"
+    elif token in _IEC_FUNCTIONS:
+        conflict = "built-in GX Works3 function"
+    elif DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(token, cpu=cpu) is not None:
+        # The catalog's CPU support covers instruction execution. GX Works3
+        # can reserve a mnemonic even when the catalog has no contract for this CPU.
+        conflict = "built-in Mitsubishi instruction"
+    else:
+        if parse_device_reference(value, cpu) is not None:
+            raise ValueError(f"Invalid GX Works3 identifier: {value!r}.")
+        return value
+    suggestion = f"i{value[0].upper()}{value[1:]}"
+    raise ValueError(f"GX Works3 identifier {value!r} conflicts with {conflict} {token}. "
+                     f"Use a name with a type prefix, such as {suggestion!r}.")
+
+
+def _require_function_input(spec):
+    if not any(row.get("class") == "VAR_INPUT" for row in spec.get("local_labels") or ()):
+        raise ValueError(f"GX Works3 Function {spec['name']!r} requires at least one VAR_INPUT. "
+                         "Declare an input in local_labels before calling the function.")
+
+
+def preflight_declarations(cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=()):
+    """Check submitted names and required FUN inputs before native editing."""
+    for spec in (*structs, *new_pous):
+        _identifier(spec["name"], cpu)
+    for rows in (global_labels, *(spec["fields"] for spec in structs),
+                 *(group["declarations"] for group in local_labels),
+                 *(pou.get("local_labels") or () for pou in new_pous)):
+        for spec in rows:
+            _identifier(spec.get("name"), cpu)
+    for spec in new_pous:
+        if spec["pou_type"] == "function":
+            _require_function_input(spec)
 
 
 def _text(value, label, limit):
@@ -148,7 +186,7 @@ def _set_device(row, value, cpu, data_type):
 
 
 def _variable(spec, *, parent, cpu, type_names, position, existing=None, allow_device=False):
-    name = _identifier(spec.get("name"), cpu)
+    name = spec["name"]
     dtype = spec.get("data_type")
     node = _data_type(dtype, type_names)
     row = deepcopy(existing) if existing is not None else ET.Element(_tag("variable"), name=name)
@@ -244,6 +282,7 @@ def _new_pou(target, spec, *, cpu, type_names, folders):
     pou = _add(target, "pou", name=name, pouType=_POU_TYPES[kind])
     allowed = {"VAR"}
     if kind == "function":
+        _require_function_input(spec)
         dtype = spec.get("return_type")
         if not isinstance(dtype, str) or dtype.upper() not in _PRIMITIVES:
             raise ValueError(f"{name} needs a primitive return_type.")
@@ -377,13 +416,36 @@ def _ld_transfer(kind, source, target):
     return "LD TRUE", f"{_PIN_MOVE[kind]} {source} {target}"
 
 
+def _ld_pin_names(names):
+    names = list(names)
+    shown, remaining = [], 140
+    for name in names[:6]:
+        if remaining < 12:
+            break
+        display = name if len(name) <= remaining else name[:remaining - 1] + "…"
+        shown.append(display)
+        remaining -= len(display) + 4
+    suffix = f" (+{len(names) - len(shown)} more)" if len(names) > len(shown) else ""
+    return f"{shown}{suffix}"
+
+
 def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False):
     known = {name.casefold() for name in pins}
-    actual = {name.casefold(): value for name, value in bindings}
-    if len(actual) != len(bindings) or actual.keys() - known:
-        raise ValueError(f"{owner} has duplicate or unknown LD pin bindings.")
-    if instance is None and actual.keys() != known:
-        raise ValueError(f"Bind all input pins of {owner}.")
+    direction = "output" if reading else "input"
+    actual, duplicates, unknown = {}, [], []
+    for name, value in bindings:
+        key = name.casefold()
+        if key in actual:
+            duplicates.append(name)
+        actual[key] = value
+        if key not in known:
+            unknown.append(name)
+    missing = [name for name in pins if name.casefold() not in actual] if instance is None else ()
+    problems = ", ".join(f"{issue} {_ld_pin_names(names)}" for issue, names in (
+        ("unknown", unknown), ("duplicate", duplicates), ("missing", missing)) if names)
+    if problems:
+        raise ValueError(f"{owner} {direction} pin bindings: {problems}. "
+                         f"Declared {direction} pins: {_ld_pin_names(pins)}.")
     for name, kind in pins.items():
         if name.casefold() not in actual:
             continue
@@ -395,6 +457,7 @@ def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False):
 
 def _ld_fb_call(original, program, call):
     instance, pou = _ld_fb_instance(original, program, call.instance)
+    owner = f"{instance} ({pou.get('name')})"
     if pou.findall("./{*}interface/{*}inOutVars/{*}variable"):
         raise ValueError("LD calls with VAR_IN_OUT pins are unavailable.")
     enabled = pou.find("./{*}addData/{*}data/{*}pouProperties[@isEnEno='true']") is not None
@@ -403,10 +466,10 @@ def _ld_fb_call(original, program, call):
     inputs = _ld_pou_pins(pou, "inputVars")
     outputs = _ld_pou_pins(pou, "outputVars")
     yield ";*;FB BLK START"
-    if call.enable:
-        yield from call.enable
+    if enabled:
+        yield from call.enable or ("LD SM400",)
         yield f"OUT {instance}.EN"
-    yield from _ld_pin_moves(call.inputs, inputs, instance, instance=instance)
+    yield from _ld_pin_moves(call.inputs, inputs, owner, instance=instance)
     yield f"FBCALL {pou.get('name')} ({instance})"
     if enabled:
         yield "EN IN:BOOL"
@@ -417,7 +480,7 @@ def _ld_fb_call(original, program, call):
     if call.eno is not None:
         yield f"LD {instance}.ENO"
         yield f"OUT {call.eno}"
-    yield from _ld_pin_moves(call.outputs, outputs, instance, instance=instance, reading=True)
+    yield from _ld_pin_moves(call.outputs, outputs, owner, instance=instance, reading=True)
     yield ";*;FB BLK END"
 
 
@@ -458,9 +521,9 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
     if len(programs) != 1:
         raise ValueError("Select a unique native LD Program for bodyMLD import.")
     selected = deepcopy(programs[0])
-    old = ladder_mld_contents(selected)
-    end_index = old.index("END")
     if mode == "append":
+        old = ladder_mld_contents(selected)
+        end_index = old.index("END")
         main, inline = list(old[:end_index]), list(old[end_index + 1:])
         ids = [int(match[1]) for line in old if (match := re.fullmatch(r"(?:<\/?)?STB(\d+)>?", line))]
         first_id = max(ids, default=0)
@@ -561,11 +624,13 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
     local_owners = set()
     local_edits = []
     for record in local_labels:
-        name = _identifier(record["pou"], cpu).casefold()
+        owner_name = record["pou"]
+        name = owner_name.casefold() if isinstance(owner_name, str) else ""
         owner = old_pous.get(name)
         if (owner is None or owner.get("pouType") != "program" or
-                owner.find("./{*}body/{*}ST/{*}html") is None or name in local_owners):
-            raise ValueError(f"local_labels requires a unique existing ST Program: {record['pou']}.")
+                name in local_owners or (owner.find("./{*}body/{*}ST/{*}html") is None
+                                         and owner.find("./{*}body/{*}LD") is None)):
+            raise ValueError(f"local_labels requires a unique existing ST or LD Program: {record['pou']}.")
         local_owners.add(name)
         candidate = deepcopy(owner)
         _local_rows(candidate, record["declarations"], cpu, available_types, {"VAR"})

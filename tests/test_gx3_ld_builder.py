@@ -259,6 +259,54 @@ def test_bodymld_append_preserves_statements_and_inline_blocks():
     )
 
 
+def test_local_ld_declarations_preserve_body_and_enable_fb_calls():
+    from xml.etree import ElementTree as ET
+
+    from gx3.ld_mld import plan_ladder_rungs
+    from gxworks3.project_xml import declaration_import_xml, ladder_mld_contents, ladder_mld_import_xml
+
+    original = ET.fromstring("""<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+        <fileHeader/><contentHeader/><types><pous><pou name="ProgPou" pouType="program">
+        <body><LD/><addData><data><bodyMLD>
+        <instruction content=";*保留行声明"/><instruction content="LD X0"/>
+        <instruction content="OUT Y0"/><instruction content="END"/>
+        </bodyMLD></data></addData></body></pou></pous></types></project>""")
+    definitions = [
+        dict(name="MotorFB", pou_type="function_block", st_text="Running := Request;",
+             local_labels=[dict(name="Request", data_type="BOOL", **{"class": "VAR_INPUT"}),
+                           dict(name="Running", data_type="BOOL", **{"class": "VAR_OUTPUT"})]),
+        dict(name="AddOne", pou_type="function", return_type="INT", st_text="AddOne := InputValue + 1;",
+             local_labels=[dict(name="InputValue", data_type="INT", **{"class": "VAR_INPUT"})]),
+    ]
+    imported = ET.fromstring(declaration_import_xml(
+        original, "R04CPU", new_pous=definitions,
+        local_labels=[dict(pou="ProgPou", declarations=[dict(name="motor", data_type="MotorFB")])]))
+    program = imported.find(".//{*}pou[@name='ProgPou']")
+    assert ladder_mld_contents(program) == ladder_mld_contents(original.find(".//{*}pou"))
+    assert program.find(".//{*}variable[@name='motor']/{*}type/{*}derived").get("name") == "MotorFB"
+    assert imported.find(".//{*}pou[@name='MotorFB']//{*}pouProperties").get("isEnEno") == "true"
+    program.find(".//{*}bodyMLD").clear()  # Immediately after declaration import, the LD is unconverted.
+    good = dict(instance="motor", inputs={"Request": "M0"}, outputs={"Running": "M1"})
+    rows = [{"fb_call": good}, {"conditions": contact("X0"), "fb_call": dict(good, eno="M2")}]
+
+    def generate(rungs):
+        report, body = plan_ladder_rungs(rungs, plc_model="R04CPU")
+        assert report["status"] == "passed"
+        return ladder_mld_import_xml(imported, body, cpu="R04CPU")[2]
+
+    lines = generate(rows)
+    first, second = [i for i, line in enumerate(lines) if line == "OUT motor.EN"]
+    assert (lines[first - 1], lines[second - 1]) == ("LD SM400", "LD X0")
+    assert "LD motor.ENO" in lines and "OUT M2" in lines
+
+    with pytest.raises(ValueError, match=r"motor \(MotorFB\) input.*unknown.*BadIn.*duplicate.*request.*Declared input pins.*Request"):
+        generate([{"fb_call": dict(good, inputs={"BadIn": "M0", "Request": "M0", "request": "X0"})}])
+    with pytest.raises(ValueError, match=r"output.*unknown.*BadOut.*Declared output pins.*Running"):
+        generate([{"fb_call": dict(good, outputs={"BadOut": "M0"})}])
+    with pytest.raises(ValueError, match=r"AddOne input.*unknown.*Wrong.*missing.*InputValue.*Declared input pins"):
+        generate([{"fun_call": dict(function="AddOne", inputs={"Wrong": "D0"}, result="D1")}])
+
+
 @pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
 def test_bodymld_typed_comparisons_branches_and_interrupt_pointer(cpu):
     from gx3.ld_mld import plan_ladder_rungs
@@ -276,6 +324,8 @@ def test_bodymld_typed_comparisons_branches_and_interrupt_pointer(cpu):
     ]
     report, body = plan_ladder_rungs(rows, plc_model=cpu)
     assert report["status"] == "passed" and report["write_path"] == "bodyMLD"
+    assert set(report["body_mld_capabilities"]) == {"float_compare", "string_compare", "extended_outputs", "branches",
+                                                    "INLINE_ST", "fb_call", "fun_call", "I[n]"}
     assert report["rung_summaries"][0]["output_count"] == 3
     assert body.instructions == ("LD M0", "MPS", "ANDE> E2 E1.5", "OUT Y0", "MRD",
                                  'AND$<> "a b" "A b"', "OUT Y1", "MPP", "EMOV E-1.5 D0", "I50", "IRET")
@@ -283,9 +333,51 @@ def test_bodymld_typed_comparisons_branches_and_interrupt_pointer(cpu):
         legacy = dict(kind="compare", op="=", left="D0", right=1, width=width)
         report, body = plan_ladder_rungs([rung(legacy, output("OUT", "Y0"))], plc_model=cpu)
         assert report["status"] == "passed" and report["write_path"] == "lddb" and body is None
+        assert "body_mld_capabilities" not in report
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e39, 1e-100])
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_bodymld_real_literals_use_instruction_operand_roles(cpu):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    rows = [
+        rung(dict(kind="compare", op="<", left=60, right="D20", data_type="float"), output("OUT", "Y0")),
+        rung(dict(kind="compare", op=">=", left="D20", right=75.5, width="float"), output("OUT", "Y1")),
+        rung([], output("EMOV", 60, "D28"), output("EMOVP", "E60.0", "D30"), output("DEMOVP", 60, "D32")),
+        rung([], output("ECMP", 60, 75.5, "M0"), output("EZCP", 50, 60, "gTemp", "M3")),
+        rung([], output("EBCD", 60, "D40"), output("EBIN", "D40", "D42")),
+        rung([], output("E+", "gReal", 60, "D0"), output("E-P", 60, "D2"),
+             output("E*P", 60, 2, "D4"), output("E/P", "D6", 2, "D8")),
+        rung([], output("MOV", 60, "D20")),
+    ]
+    report, body = plan_ladder_rungs(rows, plc_model=cpu)
+    assert report["status"] == "passed", report
+    assert body.instructions == (
+        "LDE< E60 D20", "OUT Y0", "LDE>= D20 E75.5", "OUT Y1",
+        "LD SM400", "EMOV E60 D28", "EMOVP E60 D30", "DEMOVP E60 D32",
+        "LD SM400", "ECMP E60 E75.5 M0", "EZCP E50 E60 gTemp M3",
+        "LD SM400", "EBCD E60 D40", "EBIN D40 D42",
+        "LD SM400", "E+ gReal E60 D0", "E-P E60 D2", "E*P E60 E2 D4", "E/P D6 E2 D8",
+        "LD SM400", "MOV K60 D20",
+    )
+
+
+@pytest.mark.parametrize("value", ["K60", "H42700000", "60", "E60.0.1", '"ABC"', True, "TRUE"])
+def test_bodymld_rejects_non_real_literals_at_source_operands(value):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    condition = dict(kind="compare", op="=", left=value, right="D20", data_type="float")
+    report, body = plan_ladder_rungs([rung(condition, output("OUT", "Y0")),
+                                     rung([], output("EMOV", value, "D0"))], plc_model="R04CPU")
+    assert body is None
+    assert [(d["code"], d["path"]) for d in report["diagnostics"]] == [
+        ("GX3_LD_REAL_OPERAND", "rungs[0].conditions.left"), ("GX3_LD_REAL_OPERAND", "rungs[1].outputs[0].args[0]"),
+    ]
+    assert all("E60" in d["suggestion"] for d in report["diagnostics"])
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e39, 1e-100,
+                                   10**50, "E1E39", "E1E-500", "E1E99999999999999999999"])
 def test_bodymld_rejects_values_outside_finite_single_precision(value):
     from gx3.ld_mld import plan_ladder_rungs
 

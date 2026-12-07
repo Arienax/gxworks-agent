@@ -63,8 +63,8 @@ Simulator3 场景分两次执行。第一场核对正常顺控、计时、轮换
 
 `lint_gx3_project` 报告的是可回溯到源码的静态线索。并联支路编号从 1 开始，`rungs[].rung_pos` 采用 LDDB 的位置值。模式规则依赖设备注释明确标记模式信号，并检查同一 LD POU 内的线圈依赖。`downstream_outputs` 表示已识别的梯形图依赖。运行时的实际输出和时序通过编译后的 Simulator3 场景核对。未解码的连线和不完整的源码会限制静态判断。
 
-扩展梯级通过 `bodyMLD` 导入时，`compile.xml_import` 返回 HRESULT、原生返回码及导入错误值。导入成功后检查重编译、冷重开和 XML 回读。离线追踪可保留扩展指令的已识别软元件、固定地址标签及变址寄存器。移位范围、动态目标和控制流的限制见 `evidence_boundary`。
+扩展梯级通过 `bodyMLD` 导入时，`compile.xml_import` 返回 HRESULT、原生返回码及导入错误值。`ladder_import_failed` 同时返回 `compile.ladder_import_diagnostic`，含指令计数、原生消息和少量带索引的样本。`ladder_readback_mismatch` 的 `compile.readback_diff` 给出从 0 开始的首处差异索引、比较来源、预期和实际文本，以及编译会话与冷重开的回读是否等价。R04CPU 的 `XB` 与 `X0B`、实数 `E60.0` 与 `E60` 按等价处理。离线追踪可保留扩展指令的已识别软元件、固定地址标签及变址寄存器。移位范围、动态目标和控制流的限制见 `evidence_boundary`。
 
-LD 自定义 FB/FUN 的 `warm_pou_download` 来自导入后同会话，`pou_download` 来自冷重开。离线列表可识别调用块，尚未解码框内引脚连线。按实际输入、返回值及适用的 EN/ENO 写 Simulator3 断言。
+LD 自定义 FB/FUN 的 `warm_pou_download` 来自导入后同会话，`pou_download` 来自冷重开。引脚绑定报错会指出输入或输出方向、问题名称及该方向的声明引脚。离线列表可识别调用块，尚未解码框内引脚连线。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 的 `fb_call` 省略 `conditions` 时自动以 `SM400` 使能，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。用 Simulator3 对 FB 的输出设备写断言，确认块体执行并写回。
 
 操作中断或持续会话恢复，读取服务器持久化状态、会话 ID 和 revision；只有下一步动作明确后才继续。不通过调试注入、进程内存改写或模拟点击冒充工具完成的原生检查。

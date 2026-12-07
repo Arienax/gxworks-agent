@@ -48,6 +48,37 @@ def test_windows_paths_are_absolute_and_use_backslashes():
     assert adapter._windows_path("//server/share/folder/output.xml") == r"\\server\share\folder\output.xml"
 
 
+def test_bodymld_readback_accepts_native_spellings_without_masking_changes():
+    expected = (";*原文", "LD XB", "ANI XA", "OUT YC", "LDE< D020 E60.0",
+                "MOV K+0001 D00", 'LD$= "Case  ""Sensitive""" "case"', "END", "<STB1>", "D0 := 1;", "</STB1>")
+    cold = (";*原文", " ld  X0B ", "ANI x00a", "OUT Y0c", "LDE< D20 E60",
+            "MOV K1 D0", 'LD$= "Case  ""Sensitive""" "case"', "END", "<STB1>", "D0 := 1;", "</STB1>")
+    assert adapter._ladder_readback_diff(expected, expected, cold, "R04CPU") is None
+    assert adapter._ladder_readback_diff(("LD X010", "END"), ("LD X10", "END"), ("LD X10", "END"), "FX5U") is None
+    changed = (*cold[:6], 'LD$= "CASE  ""Sensitive""" "case"', *cold[7:])
+    assert adapter._ladder_readback_diff(expected, changed, changed, "R04CPU") == {
+        "index": 6, "comparison": "expected_vs_cold", "warm_equals_cold": True,
+        "expected": expected[6], "actual": changed[6],
+    }
+    warm = (*cold[:9], "D0 := 2;", cold[-1])
+    assert adapter._ladder_readback_diff(expected, warm, cold, "R04CPU") == {
+        "index": 9, "comparison": "warm_vs_cold", "warm_equals_cold": False,
+        "expected": "D0 := 2;", "actual": "D0 := 1;",
+    }
+
+
+def test_ladder_import_diagnostic_is_bounded_and_indexes_submitted_lines():
+    worker = adapter.WorkerReceipt("compile_and_verify", None, 1, 0, "declaration_import_failed", "e" * 300)
+    lines = (";*行声明", "LD SM400", "EMOV E60 D0", "MOV " + "a" * 150, "LD X0", "OUT Y0",
+             "LD X1", "END", "<STB1>", "UnrelatedInlineST := 1;", "</STB1>")
+    result = adapter._ladder_import_diagnostic(lines, worker)
+    assert result["instruction_count"] == 7
+    assert result["native_message"] == "e" * 159 + "…"
+    assert [row["index"] for row in result["sample"]] == [2, 3, 4, 5]
+    assert result["sample"][0]["instruction"] == "EMOV E60 D0"
+    assert len(result["sample"][1]["instruction"]) == 80
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows installation discovery")
 def test_finder_requires_both_versioned_files_and_supports_overrides(tmp_path, monkeypatch):
     root = tmp_path / "GPPW3"
@@ -361,8 +392,16 @@ def test_scenario_validation_precedes_worker(fake_adapter, cpu, steps, code):
     assert requests() == []
 
 
-def test_scenario_normalizes_values_and_keeps_mismatches(fake_adapter):
+def test_scenario_normalizes_values_and_keeps_mismatches(fake_adapter, monkeypatch):
     controller, requests = fake_adapter
+    original_run = controller._run
+    timeouts = []
+
+    def run(installation, directory, operation, timeout, **kwargs):
+        timeouts.append(timeout)
+        return original_run(installation, directory, operation, timeout, **kwargs)
+
+    monkeypatch.setattr(controller, "_run", run)
     result = controller.simulate_scenario(b"compiled", [
         {"label": "on", "writes": {"xb": True, "D0": -7}, "reads": ["xb", "D0"], "expect": {"XB": 0, "d0": -7}},
         {"wait_ms": 0},
@@ -374,6 +413,7 @@ def test_scenario_normalizes_values_and_keeps_mismatches(fake_adapter):
     assert first.mismatches == {"XB": {"expected": 0, "actual": 1}}
     assert result.completed_writes == ({"XB": 1, "D0": 65529}, {})
     request, = requests()
+    assert timeouts == [180]
     assert request["operation"] == "simulate_scenario" and request["expected_cpu"] == "R04"
     assert request["steps"][0] == dict(writes={"XB": 1, "D0": 65529}, reads=["K4X0", "D0"], wait_ms=150)
 
