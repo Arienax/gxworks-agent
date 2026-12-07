@@ -3,15 +3,292 @@
 
 """Opt-in GX3 edits, isolated native rebuild and independently reopened output."""
 import os
+from shutil import rmtree
+from time import monotonic, sleep
+from xml.etree import ElementTree
 
 import pytest
 
+from gx3.native_support import SIMULATOR_CPUS
 from gx3.offline_project import read_gx3_project
 from gx3.writer import edit_device_comments, edit_inline_st_source, edit_st_source
 from gxworks3.adapter import GxWorks3Adapter, compile_and_reopen_gx3
 from gxworks3.finder import find_gxworks3
 from tests.test_gxworks3_native import _gxworks3_processes
 from tools.offline_inputs import private_path
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_native_bodymld_types_branches_and_interrupts(tmp_path, cpu):
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+
+    installation = find_gxworks3()
+    if installation is None or installation.executable_version != "1.128.0.1":
+        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    assert not _gxworks3_processes(installation)
+    authoring = GX3Authoring(GX3Inspection(monotonic, 60))
+    project = tmp_path / "extended.gx3"
+
+    def contact(device, kind="no"):
+        return dict(kind=kind, device=device)
+
+    def compare(op, left, right, data_type="float"):
+        return dict(kind="compare", op=op, left=left, right=right, data_type=data_type)
+
+    def rung(conditions, op, *args):
+        return dict(conditions=conditions, outputs=[dict(op=op, args=list(args))])
+
+    def group(op, *items):
+        return dict(op=op, items=list(items))
+
+    rungs = [
+        rung(group("parallel", group("series", compare("=", 1.5, "E1.5"), compare(">", 2.0, 1.0)),
+                   compare("<", 0.0, 1.0)), "OUT", "M30"),
+        rung(group("series", compare("<>", 0.0, 1.0), compare(">=", 1.0, 1.0), compare("<=", 1.0, 1.0)),
+             "OUT", "M31"),
+        rung(compare("=", 1.25e-5, "E0.0000125"), "OUT", "M38"),
+        {"conditions": contact("M10"), "branches": [
+            rung(contact("X0"), "OUT", "Y0"),
+            rung(contact("X1", "nc"), "OUT", "Y1"),
+            rung(contact("X1"), "OUT", "Y2"),
+        ]},
+        rung([], "EI"), rung(contact("M10"), "DI"), rung([], "FEND"),
+        rung([], "I0"), rung([], "SET", "M40"), rung([], "IRET"),
+        rung([], "I50"), rung([], "SET", "M41"), rung([], "IRET"),
+    ]
+    for bit, op, left, right in [(32, "=", "abc", "abc"), (33, "<>", "abc", "ABC"), (34, ">", "B", "A"),
+                                 (35, ">=", "A", "A"), (36, "<", "A", "B"), (37, "<=", "a", "a")]:
+        rungs.insert(bit - 29, rung(compare(op, f'"{left}"', f'"{right}"', "string"), "OUT", f"M{bit}"))
+    try:
+        created = authoring.create_gx3_project(plc_model=cpu, language="ladder", output_path=str(project),
+                                               initial_rungs=rungs, compile_after_create=True)
+        assert created["status"] == "passed", created
+        compiled = created["compile"]
+        assert compiled["xml_import"] == dict(hresult=0, return_code=0, errors=0), compiled
+        assert compiled["cold_reopen"]["status"] == "passed", compiled
+        native = compiled["compile"]
+        assert (native["errors"], native["warnings"], native["check_warnings"]) == (0, 0, 0), compiled
+        reopened = read_gx3_project(project)
+        blocks = reopened["sources"][0]["blocks"]
+        assert {label for block in blocks for label in block.get("pointer_labels", ())} == {"I0", "I50"}
+        assert {cell["comparison_data_type"] for block in blocks for cell in block["cells"]
+                if "comparison_data_type" in cell} == {"float", "string"}
+        values = {f"M{i}": 1 for i in range(30, 39)} | dict(SD0=0, SD203=0, SM403=1)
+        changes = [(dict(M10=0, X0=1, X1=0), dict(Y0=0, Y1=0, Y2=0)),
+                   (dict(M10=1), dict(Y0=1, Y1=1, Y2=0)),
+                   (dict(X0=0, X1=1), dict(Y0=0, Y1=0, Y2=1))]
+        steps = [dict(writes=stimulus, reads=list(values | outputs), expect=values | outputs)
+                 for stimulus, outputs in changes]
+        observed = authoring.run_gx3_simulator_scenario(path=str(project), steps=steps)
+        assert observed["status"] == "passed" and observed["simulation"]["stopped"], observed
+        print(f"{cpu} bodyMLD: 0/0/0, cold reopen, {[(step['values']) for step in observed['steps']]}")
+    finally:
+        assert not _gxworks3_processes(installation)
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+@pytest.mark.parametrize(("cpu", "scope"), [("FX5U", "local"), ("R04CPU", "global")])
+def test_native_bodymld_calls_fb_and_fun(tmp_path, cpu, scope):
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+
+    installation = find_gxworks3()
+    if installation is None or installation.executable_version != "1.128.0.1":
+        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    assert not _gxworks3_processes(installation)
+    authoring = GX3Authoring(GX3Inspection(monotonic, 60))
+    source, project = tmp_path / "source.gx3", tmp_path / "fb.gx3"
+    instance = {"name": "calcInstance", "data_type": "CalcFB"}
+    labels = {
+        "local_labels": [{"pou": "ProgPou", "declarations": [instance]}],
+    } if scope == "local" else {"global_labels": [instance]}
+    pins = [{"name": name, "data_type": kind, "class": direction} for name, kind, direction in (
+        ("BitIn", "BOOL", "VAR_INPUT"), ("WordIn", "INT", "VAR_INPUT"),
+        ("BitOut", "BOOL", "VAR_OUTPUT"), ("WordOut", "INT", "VAR_OUTPUT"),
+    )]
+    try:
+        created = authoring.create_gx3_project(plc_model=cpu, language="ladder", output_path=str(source))
+        assert created["status"] == "passed", created
+        edited = authoring.edit_gx3_project(
+            path=str(source), output_path=str(project), **labels,
+            new_pous=[
+                dict(name="CalcFB", pou_type="function_block", local_labels=pins,
+                     st_text="BitOut := BitIn; WordOut := WordIn + 3;"),
+                dict(name="CalcFun", pou_type="function", return_type="INT",
+                     local_labels=[pins[1]], st_text="CalcFun := WordIn + 17;"),
+                dict(name="BitFun", pou_type="function", return_type="BOOL",
+                     local_labels=[pins[0]], st_text="BitFun := BitIn;"),
+            ],
+            ld_rungs=dict(rungs=[
+                dict(conditions=dict(kind="no", device="X2"),
+                     fb_call=dict(instance="calcInstance", inputs={"BitIn": "X0", "WordIn": "D0"},
+                                  outputs={"BitOut": "Y0", "WordOut": "D10"}, eno="Y1")),
+                dict(fun_call=dict(function="CalcFun", inputs={"WordIn": "D0"}, result="D11")),
+                dict(fun_call=dict(function="BitFun", inputs={"BitIn": "X0"}, result="Y2")),
+            ]),
+        )
+        assert edited["status"] == "passed", edited
+        compiled = edited["compile"]
+        assert compiled["xml_import"] == dict(hresult=0, return_code=0, errors=0), compiled
+        native = compiled["compile"]
+        assert (native["errors"], native["warnings"], native["check_warnings"]) == (0, 0, 0), compiled
+        assert compiled["cold_reopen"]["status"] == compiled["pou_download"]["status"] == "passed", compiled
+        download = compiled["warm_pou_download"]
+        assert download["hresult"] == download["return_code"] == 0, download
+        assert {row["name"] for row in download["files"] if row["bytes"] > 0} == {"FBFILE", "FUNFILE"}, download
+        source = read_gx3_project(project)["sources"][0]
+        assert source["analysis_state"].status == "partial"
+        operators = {cell["operator"] for block in source["blocks"] for cell in block["cells"] if cell["kind"] == "opaque"}
+        assert {"CalcFB", "CalcFun", "BitFun"} <= operators
+        cases = [(dict(X0=1, X2=0, D0=10), dict(Y0=0, Y1=0, Y2=1, D10=0, D11=27)),
+                 (dict(X2=1), dict(Y0=1, Y1=1, Y2=1, D10=13, D11=27)),
+                 (dict(X0=0, D0=21), dict(Y0=0, Y1=1, Y2=0, D10=24, D11=38))]
+        steps = [dict(writes=writes, reads=list(values), expect=values) for writes, values in cases]
+        result = authoring.run_gx3_simulator_scenario(path=str(project), steps=steps)
+        assert result["status"] == "passed" and result["simulation"]["stopped"], result
+        print(f"{cpu} {scope} FB/FUN: 0/0/0, warm download {download['files']}, {result['steps']}")
+    finally:
+        assert not _gxworks3_processes(installation)
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+@pytest.mark.parametrize("cpu", sorted(SIMULATOR_CPUS))
+def test_native_simulator_cpu_matrix(tmp_path, cpu, monkeypatch):
+    from contextlib import nullcontext
+
+    from application import gx3_authoring
+    from application.gx3_inspection import GX3Inspection
+    from plc.target_identity import gx3_native_menu_alias
+
+    installation = find_gxworks3()
+    if installation is None or installation.executable_version != "1.128.0.1":
+        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    assert not _gxworks3_processes(installation)
+    adapter = GxWorks3Adapter(installation=installation)
+    observed = []
+    simulate = adapter.simulate_scenario
+
+    def capture(*args, **kwargs):
+        result = simulate(*args, **kwargs)
+        observed.append(result.worker)
+        return result
+
+    monkeypatch.setattr(adapter, "simulate_scenario", capture)
+    monkeypatch.setattr(gx3_authoring, "_native_adapter", lambda: nullcontext(adapter))
+    authoring = gx3_authoring.GX3Authoring(GX3Inspection(monotonic, 60))
+    project = tmp_path / "simulator.gx3"
+    rungs = [dict(conditions=dict(kind="no", device=in_), outputs=[dict(op="OUT", device=out)])
+             for in_, out in (("X0", "Y0"), ("X1", "Y1"), ("M10", "M20"))]
+    try:
+        created = authoring.create_gx3_project(plc_model=cpu, language="ladder", output_path=str(project),
+                                               initial_rungs=rungs, compile_after_create=True)
+        assert created["status"] == "passed", created
+        steps = []
+        for on, word in ((1, 123), (0, 456)):
+            expected = dict(Y0=on, Y1=1 - on, M20=on, D0=word, SD0=0, SD203=0, SM403=1)
+            steps.append(dict(writes=dict(X0=on, X1=1 - on, M10=on, D0=word), reads=list(expected),
+                              expect=expected, wait_ms=120))
+        result = authoring.run_gx3_simulator_scenario(path=str(project), steps=steps)
+        assert result["status"] == "passed" and result["simulation"]["stopped"], result
+        worker, = observed
+        alias = gx3_native_menu_alias(cpu)
+        expected_cpu = alias.name if alias else cpu.removesuffix("CPU")
+        online = [call for call in worker.calls if call.method == "IsPlcOnline"]
+        assert len(online) == len(steps) and all(call.succeeded() and call.data == {
+            "online": 1, "simulation": 1, "cpu": expected_cpu,
+        } for call in online), online
+        assert worker.call("StopSimulator").succeeded()
+        print(f"{cpu}: IsPlcOnline={expected_cpu}, {len(steps)} steps passed, stopped")
+    finally:
+        assert not _gxworks3_processes(installation)
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+@pytest.mark.parametrize(("cpu", "inputs", "outputs", "spare_output"), [
+    ("FX5U", ("X10", "X11"), ("Y10", "Y11"), "Y20"),
+    ("R04CPU", ("XA", "XB"), ("Y8", "Y9"), "YA"),
+])
+def test_native_simulator_scenario(tmp_path, cpu, inputs, outputs, spare_output):
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+
+    installation = find_gxworks3()
+    if installation is None or installation.executable_version != "1.128.0.1":
+        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    assert not _gxworks3_processes(installation)
+    authoring = GX3Authoring(GX3Inspection(monotonic, 60))
+    adapter = GxWorks3Adapter(installation=installation)
+    project = tmp_path / "scenario.gx3"
+
+    def rung(conditions, output):
+        return dict(conditions=conditions, outputs=[output])
+
+    def contact(device):
+        return dict(kind="no", device=device)
+
+    rungs = [rung(contact(x), dict(op="OUT", device=y)) for x, y in zip(inputs, outputs)]
+    rungs.extend([
+        rung(dict(op="series", items=[contact("M10"), dict(kind="compare", op=">=", left="D0", right=10)]),
+             dict(op="OUT", device="M20")),
+        rung(contact("M20"), dict(op="OUT_T", device="T0", preset=3)),
+        rung(contact("T0"), dict(op="OUT", device="M21")),
+    ])
+    created = authoring.create_gx3_project(plc_model=cpu, language="ladder", output_path=str(project),
+                                           initial_rungs=rungs, compile_after_create=True)
+    assert created["status"] == "passed", created
+    original = project.read_bytes()
+    x1, x2 = inputs
+    y1, y2 = outputs
+    try:
+        invalid = tmp_path / "invalid"
+        invalid.mkdir()
+        invalid_copy = invalid / "input.gx3"
+        invalid_copy.write_bytes(original)
+        rejected = adapter._run(installation, invalid, "simulate_scenario", 15, project_path=str(invalid_copy),
+                                expected_cpu=cpu.removesuffix("CPU"), steps=[{"writes": {"SM400": 1}}])
+        assert rejected.code == "invalid_devices" and not rejected.calls, rejected
+
+        stimulus = {x1: 1, x2: 0, "M10": True, "D0": 123, "D1": -7,
+                    "L0": 1, "B0": 1, "W0": 4321, spare_output: 1}
+        expected = dict(stimulus, M20=1)
+        expected.update({y1: 1, y2: 0})
+        if cpu == "FX5U":
+            stimulus["R0"] = expected["R0"] = 1234
+        steps = [
+            dict(label="idle", reads=[y1, y2, "M20", "M21"], expect={y1: 0, y2: 0, "M20": 0, "M21": 0}),
+            dict(label="set", wait_ms=100, writes=stimulus, reads=list(expected), expect=expected),
+            dict(label="hold", wait_ms=900, reads=[x1, y1, "M21"], expect={x1: 1, y1: 1, "M21": 1}),
+            dict(label="switch", writes={x1: 0, x2: 1, "D0": 0},
+                 reads=[x1, x2, y1, y2, "M20", "M21"], expect={x1: 0, x2: 1, y1: 0, y2: 1, "M20": 0, "M21": 0}),
+        ]
+        result = adapter.simulate_scenario(project, steps, plc_model=cpu)
+        assert result.status == "passed" and result.simulation.stopped, (result.code, result.steps)
+        print(f"{cpu} steps: {[step.values for step in result.steps]}")
+        worker = result.worker
+        online = worker.call("IsPlcOnline")
+        assert online.succeeded() and online.data["online"] == online.data["simulation"] == 1
+        assert worker.call("StartSimulator").succeeded() and worker.call("StopSimulator").succeeded()
+        assert all(worker.call(name).succeeded() for name in ("DeviceWriteOpen", "DeviceWriteRun", "DeviceWriteClose"))
+
+        mismatch = adapter.simulate_scenario(project, [
+            dict(label="incorrect expectation", reads=[y1], expect={y1: 1}),
+            dict(label="still sampled", reads=[y1], expect={y1: 0}),
+        ], plc_model=cpu)
+        assert mismatch.code == "assertion_mismatch" and mismatch.simulation.stopped, mismatch
+        assert mismatch.steps[0].mismatches == {y1: {"expected": 1, "actual": 0}} and mismatch.steps[1].passed
+        print(f"{cpu} mismatch: {mismatch.steps[0].mismatches}, stopped={mismatch.simulation.stopped}")
+    finally:
+        assert project.read_bytes() == original
+        deadline = monotonic() + 10
+        while (remaining := _gxworks3_processes(installation)) and monotonic() < deadline:
+            sleep(0.2)
+        assert not remaining, remaining
 
 
 @pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
@@ -66,3 +343,92 @@ def test_edit_compile_cold_reopen(tmp_path, fixture):
         assert source.read_bytes() == original
         assert input_path.read_bytes() == edited.raw
         assert not _gxworks3_processes(installation)
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_native_line_statements_and_device_comments(tmp_path, cpu):
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+
+    installation = find_gxworks3()
+    if installation is None:
+        pytest.skip("local GX Works3 is unavailable")
+    assert installation.executable_version == "1.128.0.1"
+    assert not _gxworks3_processes(installation)
+    authoring = GX3Authoring(GX3Inspection(monotonic, 60))
+    devices = {"X0": "启动按钮", "Y0": "运行指示", "X1": "就绪信号", "Y1": "就绪指示"}
+
+    def rung(channel, comment):
+        return dict(conditions=dict(kind="no", device=f"X{channel}"),
+                    outputs=[dict(op="OUT", device=f"Y{channel}")], comment=comment)
+
+    def read(path, expected, check_devices):
+        # Use a fresh inspection session to read the output from disk.
+        inspection = GX3Inspection(monotonic, 60)
+        inventory = inspection.inspect_gx3_project(path=str(path))
+        items, offset = [], 0
+        while offset is not None:
+            source = inspection.read_gx3_source(path=str(path), source=inventory["sources"][0]["source_id"], offset=offset)
+            assert source["analysis_state"]["status"] == "checked", source["analysis_state"]
+            items.extend(source["items"])
+            offset = source["next_offset"]
+        assert [row["kind"] for row in items] == ["statement", "rung"] * len(expected)
+        assert [row["comment"] for row in items[::2]] == expected
+        observed = {operand["device"]: operand["comment"] for row in items[1::2]
+                    for cell in row["cells"] for operand in cell["operands"]}
+        assert observed == {device: devices[device] for device in check_devices}
+        lint = inspection.lint_gx3_project(path=str(path))
+        assert lint["finding_count"] == 0
+        assert not any("LD block" in reason for reason in lint["analysis_state"]["reasons"])
+
+    initial = '启动联锁：检查 :st{#} <>&"\\😀\n确认输出'
+    created = tmp_path / "created.gx3"
+    result = authoring.create_gx3_project(plc_model=cpu, language="ladder", output_path=str(created),
+                                          initial_rungs=[rung(0, initial.replace("\n", "\r\n"))],
+                                          device_comments=devices, compile_after_create=True)
+    assert result["status"] == "passed", result
+    assert (result["rung_comment_count"], result["device_comment_count"]) == (1, 4)
+    assert [result["compile"]["compile"][key] for key in ("errors", "warnings", "check_warnings")] == [0, 0, 0]
+    assert result["compile"]["cold_reopen"]["comment_visibility"]["matched"] == len(devices)
+    read(created, [initial], ["X0", "Y0"])
+
+    replaced = tmp_path / "replaced.gx3"
+    replacement = "运行条件：更换行声明"
+    result = authoring.edit_gx3_project(path=str(created), output_path=str(replaced),
+                                        ld_rungs=dict(mode="replace", rungs=[rung(0, replacement)]))
+    assert (result["rung_comment_count"], result["device_comment_count"]) == (1, 4)
+    read(replaced, [replacement], ["X0", "Y0"])
+    appended = tmp_path / "appended.gx3"
+    extra = '追加就绪 <>&"\n' + "中" * 1013
+    result = authoring.edit_gx3_project(path=str(replaced), output_path=str(appended),
+                                        ld_rungs=dict(mode="append", rungs=[rung(1, extra)]))
+    assert (result["rung_comment_count"], result["device_comment_count"]) == (1, 4)
+
+    compiled = tmp_path / "compiled.gx3"
+    native = GxWorks3Adapter(installation=installation).compile_and_reopen_gx3(
+        appended, save_output_path=compiled, export_xml=True, check_program=True,
+        expected_comments=devices, keep_diagnostics=True,
+    )
+    try:
+        assert native.status == "passed", native
+        assert (native.compile.errors, native.compile.warnings, native.compile.check_warnings) == (0, 0, 0)
+        assert native.cold_reopen.status == "passed" and native.cold_reopen.compiled
+        assert native.cold_reopen.worker.pid != native.worker.pid
+        assert native.cold_reopen.comment_visibility.matched == len(devices)
+        # The statements may occupy more than one source page.
+        read(compiled, [replacement, extra], list(devices))
+        for export in (native.xml_export.compile, native.xml_export.cold_reopen):
+            assert export.status == "passed" and export.path is not None
+            xml = ElementTree.parse(export.path)
+            instructions = [row.get("content") for row in xml.iter() if row.tag.endswith("}instruction")]
+            assert instructions == [
+                ";*" + replacement, "LD X0", "OUT Y0",
+                ";*" + extra.replace("\n", r"\r\n"), "LD X1", "OUT Y1", "END",
+            ]
+            assert set(devices.values()) <= {node.text for node in xml.iter()}
+        print(f"{cpu}: create and edit 0/0/0, cold reopen and warm/cold XML passed, device comments 4/4")
+    finally:
+        if native.diagnostics_directory:
+            rmtree(native.diagnostics_directory)

@@ -1168,7 +1168,7 @@ def compose_fbd_context(*, request, plc_model, catalog, confirmed_spec=None, pre
                         instances_model=None,
                         discovery=None, model_profile=None, catalog_scope=None,
                         templates=None, instructions_extra="", images=(), image_count=None,
-                        knowledge_units=(), knowledge_coverage=None,
+                        knowledge_units=(), knowledge_coverage=None, manual_references=None,
                         device_comments=None,
                         comment_tables=None, source_baseline=None, source_context=None,
                         task_type="generate"):
@@ -1325,6 +1325,10 @@ def compose_fbd_context(*, request, plc_model, catalog, confirmed_spec=None, pre
         FBDUnit("project_options", "project_gui", "project_options", common["project_options"],
                 reason="工程条件（编译选项/GUI 映射）不可裁剪"),
     ]
+    if manual_references is not None:
+        from knowledge.manual_locator import GUIDANCE
+        instructions += "\n\n# Official manual lookup scope\n" + GUIDANCE
+        units.append(FBDUnit("manual_references", "manual_locations", "manual_references", manual_references))
     optional_templates = set(selection.get('optional_templates') or ())
     for node in catalog_nodes:
         template = node['template']

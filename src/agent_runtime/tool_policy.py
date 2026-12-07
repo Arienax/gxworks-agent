@@ -10,6 +10,8 @@ GX3_INSPECTION_TOOL_NAMES = (
     "inspect_gx3_project", "read_gx3_source", "trace_gx3_device", "read_gx3_simulator_devices", "lint_gx3_project",
 )
 GX3_FILE_TOOL_NAMES = ("create_gx3_project", "edit_gx3_project", "compile_gx3_project")
+GX3_SCENARIO_TOOL = "run_gx3_simulator_scenario"
+GX3_LOCAL_TOOL_NAMES = (*GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL)
 GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder")
 GX3_AUTHORING_TOOL_NAMES = (*GX3_VALIDATION_TOOL_NAMES, *GX3_FILE_TOOL_NAMES)
 
@@ -27,6 +29,7 @@ SAFE_TOOL_NAMES = (
     "get_current_program_info",
     "read_network",
     "search_plc_manual",
+    "read_official_manual_pages",
     "get_diagnostics",
     "validate_project",
     "compile_project",
@@ -64,13 +67,14 @@ SAFE_TOOL_NAMES = (
     "locate_native_code_steps",
     *GX3_INSPECTION_TOOL_NAMES,
     *GX3_AUTHORING_TOOL_NAMES,
+    GX3_SCENARIO_TOOL,
 )
 
 
 READ_ONLY_TOOL_NAMES = frozenset({
     'read_gxw_source', 'get_project_spec',
     "get_current_project", "get_operation_status", "get_native_engineering_session", "get_current_program_info", "read_network",
-    "search_plc_manual", "get_diagnostics", "validate_project",
+    "search_plc_manual", "read_official_manual_pages", "get_diagnostics", "validate_project",
     "read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps",
     "compile_project", "validate_current_program", "get_fbd_catalog",
     "read_fbd_project",
@@ -94,13 +98,14 @@ SOURCE_TOOL_NAMES = frozenset({"get_current_program_info", "read_network", "get_
 
 
 DISCOVERY_TOOL_NAMES = frozenset({"get_current_project", "list_gxworks2_sessions",
+                                "read_official_manual_pages",
                                 "inspect_native_environment", "configure_native_environment",
                                 "inspect_gxw_project", "inspect_gxworks2_csv_files",
                                 "read_gxworks2_snapshot", "list_simulator_targets",
                                 "get_simulator_status", "read_simulator_devices",
                                 "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
                                 "get_simulator_trace", "stop_simulator_trace", *GX3_INSPECTION_TOOL_NAMES,
-                                *GX3_AUTHORING_TOOL_NAMES})
+                                *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL})
 
 
 NATIVE_INSPECTION_TOOL_NAMES = frozenset({"read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps"})

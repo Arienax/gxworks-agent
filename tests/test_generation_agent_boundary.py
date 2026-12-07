@@ -390,6 +390,7 @@ def test_operand_usage_and_execution_form_reach_actual_agent_b_messages(tmp_path
 
 
 def test_conflicting_usage_candidates_reach_agent_b_only_as_an_unresolved_facet(tmp_path, monkeypatch):
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     import knowledge.structured_facts as structured
     from tests.test_instruction_fact_context import _usage_source, _fixture_definition
 
@@ -1299,6 +1300,7 @@ def test_direct_instruction_lookup_preserves_tool_and_cache_prefix(monkeypatch, 
     from application.conversation_model import ModelTurn, model_turn_scope
     from model_runtime.provider import ToolCallEnd, _ProviderState, _chat_message
 
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "references_only")
     monkeypatch.setattr(agent, "_build_knowledge_context", lambda *args, **kwargs: "")
     profile = _profile_declaring_structured_output(["json_object"])
     profile["capabilityContract"]["capabilities"]["tools"] = {"status": "supported", "source": "manual"}
@@ -1321,11 +1323,13 @@ def test_direct_instruction_lookup_preserves_tool_and_cache_prefix(monkeypatch, 
             tool = request.messages[-1]
             assert isinstance(tool, ToolResult)
             assert tool.call_id == "lookup1"
-            assert tool.data["missing_operand_tables"] == ["UNKNOWN_FORM"]
-            add = next(item for item in tool.data["knowledge"] if item.get("target") == "ADD")
-            assert add["scope"]["models"] == ["FX3U"]
-            parameters = add["value"]["parameter_tables"][0]["parameters"]
-            assert [item["name"] for item in parameters] == ["S1", "S2", "D"]
+            assert tool.data["mode"] == "references_only"
+            assert tool.data["unresolved_forms"] == ["UNKNOWN_FORM"]
+            add, = tool.data["knowledge"]
+            assert add["kind"] == "ladder_instruction_form"
+            assert add["form_ref"] == "FX3U:ADD:3"
+            assert [item["name"] for item in add["parameters"]] == ["S1", "S2", "D"]
+            assert any(ref["pdf_pages"] and "ADD" in ref["matched_targets"] for ref in tool.data["references"])
             yield TextDelta(json.dumps({"result": {"decisions": [], "open_items": [],
                 "program": {"r": [{"c": ["NO X0"], "b": [{"i": [], "o": ["ADD D0 D1 D2"]}]}],
                             "device_comments": []}}}))

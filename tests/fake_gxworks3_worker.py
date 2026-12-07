@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import sys
 import time
+from xml.etree import ElementTree
 
 
 def local_path(value):
@@ -55,6 +56,11 @@ def main():
             if data.get("xml_path"):
                 path = local_path(data["xml_path"])
                 xml = "<project><pou/>" if mode == "invalid_xml" and operation == "compile_and_verify" else "<project><pou/></project>"
+                if mode == "refresh_pou_download" and Path.cwd().name == "function-export":
+                    xml = ('<project xmlns="http://www.plcopen.org/xml/tc6_0201"><fileHeader/><contentHeader/>'
+                           '<types><pous><pou name="Scan" pouType="program"/><pou name="MyFun" pouType="function">'
+                           '<body><ST/></body><addData><data><pouFolder name="FUNFILE"/></data></addData>'
+                           '</pou></pous></types></project>')
                 path.write_text(xml, encoding="utf-8")
                 call("ExportProjectXml", 0x1901, path=str(path), errors=1)
 
@@ -84,6 +90,12 @@ def main():
             if operation == "compile_and_verify":
                 assert opened == b"uncompiled"
                 compiled("open", False)
+                if data.get("declaration_import_path"):
+                    xml_path = local_path(data["declaration_import_path"])
+                    assert xml_path.parent == project.parent
+                    xml = ElementTree.parse(xml_path)
+                    assert [row.get("name") for row in xml.findall(".//{*}pou")] == ["MyFun"]
+                    call("ImportProjectXml", errors=0)
                 check_program = data.get("check_program", True)
                 observed = {} if mode == "legacy_check_receipt" else {"check_program": int(check_program)}
                 call("RebuildProject", errors=0, warnings=1, checkWarnings=2 if check_program else 0, **observed)
@@ -95,13 +107,54 @@ def main():
                 call("SaveAsProject", path=str(saved))
                 export()
             elif operation == "inspect_cold":
-                assert opened == b"compiled"
-                compiled("open", mode != "cold_uncompiled")
+                assert opened in (b"compiled", b"uncompiled")
+                compiled("open", opened == b"compiled" and mode != "cold_uncompiled")
                 describe()
+                if data.get("include_download_files"):
+                    missing_fun = mode == "missing_pou_download" or (
+                        mode == "refresh_pou_download" and not (Path.cwd().parent / "compile" / "functions.xml").is_file()
+                    )
+                    files = [{"name": "FBFILE", "type": 16, "bytes": 0 if mode == "missing_fb_download" else 3596},
+                             {"name": "FUNFILE", "type": 36, "bytes": 0 if missing_fun else 3760}]
+                    call("GetFileListForDownload", count=12, valid=True, files=files)
                 export()
                 for device in data.get("devices") or ():
                     text = "visible" if device == "M0" else None
                     call("GetLabelDeviceComment", device=device, context=data["comment_context"], text=text)
+            elif operation == "import_project_declarations":
+                call("ImportProjectXml", errors=0)
+                call("SaveProject")
+            elif operation == "simulate_scenario":
+                compiled("open", opened == b"compiled")
+                call("StartSimulator", already_running=False)
+                blocked = mode == "scenario_inactive"
+                call("IsSimulation", active=not blocked)
+                if not blocked:
+                    diagnostics = ["SD0", "SD203", "K4SM0", "K4SM400"]
+                    call("ReadDeviceRandom", phase="diagnostics", devices=diagnostics, values=[0, 0, 0, 9])
+                    for index, step in enumerate(data["steps"]):
+                        failed = mode in {"scenario_external", "scenario_cpu_error"} and index == 1
+                        if step["writes"]:
+                            call("IsSimulation", active=True)
+                            call("IsPlcOnline", online=1, simulation=int(mode != "scenario_external"),
+                                 cpu=data["expected_cpu"])
+                            if mode == "scenario_external":
+                                call("ScenarioStep", index=index, completed=False)
+                                break
+                            for name in ("DeviceWriteOpen", "DeviceWriteRun", "DeviceWriteClose"):
+                                call(name)
+                        call("ReadDeviceRandom", phase=f"diagnostics:{index}", devices=diagnostics,
+                             values=[0x3400, 2, 1, 1] if failed else [0, 0, 0, 9])
+                        if step["reads"] and not failed:
+                            call("ReadDeviceRandom", phase=f"sample:{index}", devices=step["reads"],
+                                 values=[{"D0": 65529, "K4X0": 2048}.get(device, 0) for device in step["reads"]])
+                        call("ScenarioStep", index=index, completed=not failed)
+                        if failed:
+                            break
+                call("StopSimulator")
+                if mode in {"scenario_inactive", "scenario_external", "scenario_cpu_error"}:
+                    call("CloseProject")
+                    return finish("simulator_cpu_error" if mode == "scenario_cpu_error" else "simulation_inactive")
             elif operation == "simulate_read":
                 compiled("open", opened == b"compiled")
                 if opened != b"compiled":
@@ -113,8 +166,21 @@ def main():
                     return finish("simulator_already_running")
                 call("StartSimulator", already_running=False)
                 call("IsSimulation", active=True)
+                diagnostics = {"cpu_error": (8608, 2, 3, 1), "stopped": (0, 2, 0, 1),
+                               "paused": (0, 3, 0, 1), "sm0_error": (0, 0, 1, 9),
+                               "still_starting": (0, 0, 0, 1)}
+                if mode in {"first_scan", "still_starting"}:
+                    call("ReadDeviceRandom", phase="diagnostics", devices=["SD0", "SD203", "K4SM0", "K4SM400"],
+                         values=(0, 0, 0, 5))
+                if mode != "missing_diagnostics":
+                    call("ReadDeviceRandom", phase="diagnostics", devices=["SD0", "SD203", "K4SM0", "K4SM400"],
+                         values=diagnostics.get(mode, (0, 0, 0, 9)))
+                if mode in diagnostics:
+                    call("StopSimulator")
+                    call("CloseProject")
+                    return finish("simulator_cpu_error" if mode in {"cpu_error", "sm0_error"} else "simulator_plc_stopped")
                 values = {"D20": 100, "K4M0": 5120, "K4Y0": 5, "K4SM400": 46601}
-                call("ReadDeviceRandom", values=[values.get(address, 0) for address in data["devices"]],
+                call("ReadDeviceRandom", phase="sample", values=[values.get(address, 0) for address in data["devices"]],
                      devices=data["devices"])
                 call("StopSimulator")
             else:

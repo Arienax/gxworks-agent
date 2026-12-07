@@ -17,18 +17,18 @@ Codex 的 `functions.exec` 读取资料时，每次只输出一页，设置 `max
 
 `implementation_review.context_document` 使用文档 ID，不能填 `generation_context_id`。手册引用必须与实际查询及使用相符；完整交付也不等于手册包含了所有想知道的知识。
 
-## 新版 RAG 的判读
+## 判读官方手册定位与生成上下文
 
-当前结构化知识优先使用匹配 CPU 与完整 opcode 的编译语义 owner，并组合适用的指令族、修饰规则及操作数条件。不要绕过工具直接读取旧单文件事实或跨型号拼规则，也不要把 D/P 字母解释当成所有指令的统一执行效果。
+`search_plc_manual` 和生成输入中的 `manual_references` 返回待核对的官方手册位置。用 `manual_id` 和 `pdf_pages` 调用 `read_official_manual_pages`，在 `data.pages` 读取 `text`，需要图表时用 `render_images=true` 取得 `image_path`。服务端缓存 PDF，`download_if_missing=false` 可限制为只读缓存。`text_truncated` 表示该页文本达到上限，可用渲染图核对剩余内容。遇到 `legacy_fallback_from` 时，以目标手册确认原生名称和适用条件。[手册流程](../SKILL.md#官方手册定位与生成上下文)
 
-检索结果依照 CPU、语言、工程模式、形式及适用条件裁剪。明确指令、地址、错误码及其依赖解析不受补充检索 `top_k` 的简单截断影响；`top_k` 主要限制补充材料。需要时通过 `aspects` 指定执行、效果、类型、时序或语言调用等维度。默认结果是模型所需技术内容；调试模式才展开额外来源/覆盖维护信息。不可要求默认结果必须携带调试字段才能使用。
+`top_k` 限制返回的定位条数。通过 `aspects` 指定需要核对的执行行为、效果、类型、时序或调用形式，并查看相应的 `check_items`。排查手册匹配时可用 `debug=true` 查看 `match_trace`。
 
 区分以下事实：
 
 | 信息 | 可说明什么 |
 | --- | --- |
-| 手册知识与 coverage | 当前问题、型号、形式的知识覆盖和已知缺项。 |
-| 有效参数表/调用准入 | 本形式接受的参数、设备、类型和必要条件。 |
+| 手册定位与官方原文 | 定位结果给出待查位置。核对后的原文说明该手册修订和 CPU 下适用的参数、设备、类型及执行条件。 |
+| 生成上下文 | 当前版本或任务的输入、调用要求和候选输出合同。 |
 | Core 语义与执行覆盖 | 本地软件是否能执行/验证该行为；未知不等于 PLC 不支持。 |
 | native validation | GX Works2 实际编译或检查结果。 |
 | Simulator2/PLC 记录 | 在明确目标、输入和条件下实际观测的运行结果。 |
@@ -50,5 +50,21 @@ GXW 原生失败可能保留诊断候选并阻止激活。GXW 存在、SVG 可�
 窗口标题或同名文件不能单独确立工程身份。`PROJECT_PATH_UNKNOWN`、`UNBOUND` 或路径/CPU/窗口身份不匹配时先解决绑定；没有保存版本可检查时，不创建无关版本来满足前置条件。
 
 按实际返回分别报告结构/类型检查、Core 编译、原生 compiler/public check、保存、冷重开和行为测试。warnings 不自动等于编译失败；编译失败也不能被“成功保存文件”覆盖。源码未改或某路径未请求交付时，不能推断共享保存必然重新编译、冷重开。
+
+`edit_gx3_project` 可分步保存新增的 FB/FUN，保存后编译态为 `stale`。编译前须由扫描程序调用新增 FB/FUN。`compile_gx3_project` 遇到缺失或 0 字节的必需下载文件会返回 `incomplete_pou_download` 并拒绝发布，避免 PLC 启动时因 `21A0H` 停机。补齐调用后重新编译，并核对 `pou_download`。
+
+`read_gx3_simulator_devices` 在模拟 CPU 故障或停机时返回 `simulator_cpu_error` 或 `simulator_plc_stopped`，此时 `values` 为空。查看 `simulation.run_status`、`simulation.error_code`、`simulation.diagnostics` 和 `native_diagnostic` 定位原因。
+
+`run_gx3_simulator_scenario` 的 `steps[].index` 从 0 开始。断言未命中时返回 `assertion_mismatch`，对应步骤的 `mismatches` 包含期望和实际值，后续步骤仍继续执行。CPU 停机、报错或写入失败时停止场景，检查 `failed_step`、该步诊断的 `sd0` 和 `sd203`，以及 `simulation.stopped`。已在运行的 Simulator3 不接管。R04CPU 默认无文件寄存器的工程可能拒绝写 R，定位时查看 `native_diagnostic` 和工程参数。
+
+`coverage.exercised_inputs` 列出在已完成步骤中写过 0 和 1 的程序输入。`constant_inputs` 列出只写过一个电平的输入，`unexercised_inputs` 列出未写入的程序输入，`unexercised_outputs` 列出未采样的程序输出。统计以可确认读写方向的 X/Y 引用为准，断言失配的已完成步骤仍计入。只写未采样的输出仍在 `unexercised_outputs`，`coverage_warnings` 提示激励缺口和源码读取范围。
+
+Simulator3 场景分两次执行。第一场核对正常顺控、计时、轮换、暂停恢复和指示灯。第二场把覆盖缺口与工程规定的联锁和故障响应逐项对照，验证适用的单一和多重故障、模式切换、报警复位和配方边界。每个用例在隔离仿真中断言预期的安全状态，再核对实际输出采样。
+
+`lint_gx3_project` 报告的是可回溯到源码的静态线索。并联支路编号从 1 开始，`rungs[].rung_pos` 采用 LDDB 的位置值。模式规则依赖设备注释明确标记模式信号，并检查同一 LD POU 内的线圈依赖。`downstream_outputs` 表示已识别的梯形图依赖。运行时的实际输出和时序通过编译后的 Simulator3 场景核对。未解码的连线和不完整的源码会限制静态判断。
+
+扩展梯级通过 `bodyMLD` 导入时，`compile.xml_import` 返回 HRESULT、原生返回码及导入错误值。导入成功后检查重编译、冷重开和 XML 回读。离线追踪可保留扩展指令的已识别软元件、固定地址标签及变址寄存器。移位范围、动态目标和控制流的限制见 `evidence_boundary`。
+
+LD 自定义 FB/FUN 的 `warm_pou_download` 来自导入后同会话，`pou_download` 来自冷重开。离线列表可识别调用块，尚未解码框内引脚连线。按实际输入、返回值及适用的 EN/ENO 写 Simulator3 断言。
 
 操作中断或持续会话恢复，读取服务器持久化状态、会话 ID 和 revision；只有下一步动作明确后才继续。不通过调试注入、进程内存改写或模拟点击冒充工具完成的原生检查。

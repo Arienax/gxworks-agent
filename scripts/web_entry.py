@@ -3,7 +3,12 @@
 
 """Frozen Web entry and side-effect-free runtime diagnostics."""
 import json
+from pathlib import Path
 import sys
+
+SRC = Path(__file__).resolve().parents[1] / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
 
 def run():
@@ -48,7 +53,6 @@ def run():
         print(json.dumps(status, ensure_ascii=True))
         return 0 if status["status"] == "available" else 1
     if sys.argv[1:] == ["--settings-path-info"]:
-        from pathlib import Path
         from storage.config import get_config_path
         config = Path(get_config_path())
         print(json.dumps({"config": str(config), "observations": str(config.parent / "model-observations.sqlite"),

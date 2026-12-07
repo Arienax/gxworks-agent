@@ -17,17 +17,19 @@ from mcp import Client
 from agent_runtime.messages import ToolCall
 from agent_runtime.plc_tools import DISCOVERY_TOOL_NAMES, READ_ONLY_TOOL_NAMES, SAFE_TOOL_NAMES, build_tool_context
 from agent_runtime.runtime import build_default_tool_runtime
-from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_FILE_TOOL_NAMES
+from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_LOCAL_TOOL_NAMES, GX3_SCENARIO_TOOL
 from application.engineering_session import EngineeringSession
 from gx3.container import read_container, read_database
+from gx3.ld_builder import build_ld_rungs
 from gx3.models import GX3FormatError
+from gx3.native_support import PROTECTED_DEFAULT_CPUS
 from gx3.offline_project import read_gx3_project
 from gx3.writer import edit_device_comments, seed_empty_st_block
 from gxworks3.adapter import (ColdReopenReceipt, CommentVisibilityReceipt, CompileAndReopenReceipt,
                               CompileReceipt, CreateReceipt, GxWorks3Adapter, GxWorks3Error)
 from integrations.mcp.server import create_local_server
 from integrations.mcp.service_client import ServiceMCPToolAdapter
-from tests.test_gx3_ld_builder import blank_ladder
+from tests.test_gx3_ld_builder import blank_ladder, contact, group, output, rung
 from tests.test_gx3_mcp import _server
 from tests.test_gx3_offline import COMMENT_MEMBER, COMMENT_SCHEMA, INLINE, LD_MEMBER, RUNG, ST, ST_MEMBER, archive, db, synthetic
 
@@ -41,6 +43,36 @@ def _raw(tmp_path, *, empty=False, fx5=False):
     del members[COMMENT_MEMBER]
     members[ST_MEMBER] = db(tmp_path, "empty-st", "CREATE TABLE StBlocks(id TEXT PRIMARY KEY, pos REAL, data TEXT)", [])
     return archive(members)
+
+
+@pytest.mark.parametrize("cpu", sorted(PROTECTED_DEFAULT_CPUS))
+def test_create_native_protected_blank_preserves_the_container(tmp_path, monkeypatch, cpu):
+    from time import monotonic
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+
+    data = bytearray(archive({"Config.xml": b"protected GX3 member"}))
+    data[6] |= 1
+    inspection = GX3Inspection(monotonic, 60)
+    authoring = GX3Authoring(inspection)
+    calls = []
+
+    def create(self, plc_model, language, destination):
+        calls.append(language)
+        destination.write_bytes(data)
+        return CreateReceipt("passed", None, plc_model, language)
+
+    monkeypatch.setattr(GxWorks3Adapter, "create_gx3_project", create)
+    for language in ("ladder", "st", "fbd"):
+        path = tmp_path / f"{language}.gx3"
+        reply = authoring.create_gx3_project(plc_model=cpu, language=language, output_path=str(path))
+        assert reply["status"] == "passed" and reply["gx3_ref"] is None
+        assert reply["compile_state"] == "unavailable" and path.read_bytes() == data
+        assert inspection.inspect_gx3_project(path=str(path))["status"] == "protected"
+    denied = tmp_path / "with_st.gx3"
+    result = authoring.create_gx3_project(plc_model=cpu, output_path=str(denied), initial_st_text="M0 := TRUE;")
+    assert result["code"] == "GX3_PROTECTED" and not denied.exists()
+    assert calls == ["ladder", "st", "fbd"]
 
 
 def _run(tmp_path, exercise):
@@ -150,7 +182,7 @@ END_PROGRAM""")
         assert bound["status"] == "passed", bound
         async with Client(_server()) as restricted:
             listed = {tool.name for tool in (await restricted.list_tools()).tools}
-            assert read_tools <= listed and not listed.intersection(GX3_FILE_TOOL_NAMES)
+            assert read_tools <= listed and not listed.intersection(GX3_LOCAL_TOOL_NAMES)
 
     _run(tmp_path, exercise)
     runtime = build_default_tool_runtime()
@@ -160,8 +192,73 @@ END_PROGRAM""")
     assert result.data["error"]["code"] == "PERMISSION_DENIED"
     fake_service = SimpleNamespace(list_tools=runtime.list_tools)
     service = ServiceMCPToolAdapter(fake_service, "test-project")
-    assert not {tool.name for tool in service.list_tools()}.intersection(GX3_FILE_TOOL_NAMES)
+    assert not {tool.name for tool in service.list_tools()}.intersection(GX3_LOCAL_TOOL_NAMES)
     assert service.call_tool("create_gx3_project", {}, "service").is_error
+
+
+def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
+    from gxworks3.adapter import SimulatorDiagnostics, SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    path = tmp_path / "simulation.gx3"
+    _, built = build_ld_rungs([
+        rung(group("series", contact("XB"), contact("X1")), output("OUT", "Y9")),
+        rung(contact("X2"), output("OUT", "YA")),
+    ], plc_model="R04CPU")
+    members = dict(read_container(blank_ladder(tmp_path, cpu="R04CPU")).members)
+    members[LD_MEMBER] = db(tmp_path, "translated-ld",
+        "CREATE TABLE LadderBlocks(id TEXT, pos REAL, blocktype INTEGER, data TEXT, "
+        "rowsize INTEGER, translated INTEGER, ConvTarget INTEGER)", [
+        ("INSERT INTO LadderBlocks VALUES (?, ?, 0, ?, 1, 1, 0)",
+         [(f"_guid/{UUID(int=index)}", index, item.data) for index, item in enumerate(built, 1)])])
+    path.write_bytes(archive(members))
+    original = path.read_bytes()
+    steps = [{"label": "observe", "writes": {"xb": True, "X001": 1}, "reads": ["Y9"], "expect": {"Y9": True}},
+             {"writes": {"XB": False}}]
+    diagnostics = SimulatorDiagnostics(0, 0, 0, 8)
+    result = SimulatorScenarioReceipt("failed", "assertion_mismatch",
+        SimulationReceipt("failed", "assertion_mismatch", active=True, stopped=True, diagnostics=diagnostics),
+        steps=(SimulatorScenarioStepReceipt(0, "observe", False, {"Y9": 0},
+               {"Y9": {"expected": 1, "actual": 0}}, diagnostics),
+               SimulatorScenarioStepReceipt(1, None, True, {}, {}, diagnostics)),
+        completed_writes=({"XB": 1, "X1": 1}, {"XB": 0}))
+    seen = []
+
+    def scenario(self, source, inputs, *, plc_model, timeout):
+        seen.append((source, inputs, plc_model, timeout))
+        return result
+
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", scenario)
+
+    async def exercise(client, call, tools):
+        tool = tools[GX3_SCENARIO_TOOL]
+        Draft202012Validator.check_schema(tool.input_schema)
+        Draft202012Validator.check_schema(tool.output_schema)
+        assert not tool.annotations.read_only_hint and not tool.annotations.destructive_hint
+        assert len(tools) == 68
+        project = await call("inspect_gx3_project", path=str(path))
+        reply = await call(GX3_SCENARIO_TOOL, gx3_ref=project["gx3_ref"], steps=steps, timeout=45)
+        assert reply["code"] == "assertion_mismatch" and reply["passed"] is False
+        assert reply["simulation"]["stopped"] and reply["failed_step"] is None
+        assert reply["steps"][0]["mismatches"] == {"Y9": {"expected": 1, "actual": 0}}
+        coverage = reply["coverage"]
+        assert {key: value for key, value in coverage.items() if key != "coverage_warnings"} == {
+            "exercised_inputs": ["XB"], "constant_inputs": ["X1"],
+            "unexercised_inputs": ["X2"], "unexercised_outputs": ["YA"],
+        }
+        assert any("X1" in warning for warning in coverage["coverage_warnings"])
+        assert any("X2" in warning for warning in coverage["coverage_warnings"])
+        async with Client(_server()) as restricted:
+            assert GX3_SCENARIO_TOOL not in {tool.name for tool in (await restricted.list_tools()).tools}
+
+    _run(tmp_path, exercise)
+    assert seen == [(original, steps, "R04CPU", 45)] and path.read_bytes() == original
+    runtime = build_default_tool_runtime()
+    denied = runtime.invoke(ToolCall("service", GX3_SCENARIO_TOOL, dict(path=str(path), steps=steps)),
+                            build_tool_context({}))
+    assert denied.data["error"]["code"] == "PERMISSION_DENIED"
+    service = ServiceMCPToolAdapter(SimpleNamespace(list_tools=runtime.list_tools), "test-project")
+    assert GX3_SCENARIO_TOOL not in {tool.name for tool in service.list_tools()}
+    assert service.call_tool(GX3_SCENARIO_TOOL, {}, "service").is_error
 
 
 def test_seed_inserts_only_the_empty_layout(tmp_path):
@@ -193,6 +290,7 @@ def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch)
                              device_comments={"M0": "启动"}, compile_after_create=True)
         assert created["status"] == "passed" and created["compile_state"] == "compiled"
         assert created["comment_registration"] == "native_registered"
+        assert (created["rung_comment_count"], created["device_comment_count"]) == (0, 1)
         assert created["compile"]["compile"]["check_program_enabled"] is True
         assert any("1 条 check_warnings" in item for item in created["evidence_boundary"])
         assert created["compile"]["cold_reopen"]["comment_visibility"] == dict(status="verified", requested=1, read=1, matched=1)
@@ -232,6 +330,8 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
                              compile_after_create=True)
         assert created["compile_state"] == "compiled" and created["ld_member"] == LD_MEMBER
         assert created["ladder_static_check"]["status"] == "passed"
+        assert (created["rung_comment_count"], created["device_comment_count"]) == (0, 5)
+        assert "comment_warnings" not in created
         original = initial.read_bytes()
         denied = await call("edit_gx3_project", gx3_ref=created["gx3_ref"], output_path=str(edited),
                             ld_rungs=dict(rungs=[bad]), allow_static_errors=True)
@@ -240,6 +340,7 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
                              ld_rungs=dict(mode="append", rungs=[extra]), device_comments={"D0": "初始值"})
         assert changed["applied_edits"] == 2 and changed["compile_state"] == "stale"
         assert changed["comment_registration"] == "existing_registered_dc"
+        assert (changed["rung_comment_count"], changed["device_comment_count"]) == (1, 6)
         assert changed["next_actions"][0]["tool"] == "compile_gx3_project"
         assert changed["ladder_static_check"]["rung_summaries"][0]["comment"] == "初始化"
         result = await call("compile_gx3_project", gx3_ref=changed["gx3_ref"], save_output_path=str(compiled))
@@ -251,8 +352,27 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
         assert [[c["comment"] for c in path["contacts"]] for path in paths] == [
             ["停止按钮", "急停反馈", "启动"], ["停止按钮", "急停反馈", "运行自锁"]]
         parsed = read_gx3_project(compiled)
-        assert [row["kind"] for row in parsed["sources"][0]["blocks"]] == ["rung", "rung", "end"]
+        assert [row["kind"] for row in parsed["sources"][0]["blocks"]] == ["rung", "statement", "rung", "end"]
+        read = await call("read_gx3_source", gx3_ref=result["gx3_ref"], source=LD_MEMBER)
+        assert read["items"][1]["comment"] == "初始化"
         assert initial.read_bytes() == original
+
+    _run(tmp_path, exercise)
+
+
+def test_comment_warning_on_gx3_source_write_without_device_comments(tmp_path, monkeypatch):
+    _mock_create(monkeypatch, blank_ladder(tmp_path))
+    rung = dict(outputs=[dict(op="OUT", device="Y0")], comment="设备就绪")
+
+    async def exercise(client, call, tools):
+        created = await call("create_gx3_project", plc_model="FX5U", language="ladder",
+                             output_path=str(tmp_path / "created.gx3"), initial_rungs=[rung])
+        edited = await call("edit_gx3_project", gx3_ref=created["gx3_ref"],
+                            output_path=str(tmp_path / "edited.gx3"), ld_rungs=dict(mode="append", rungs=[rung]))
+        for reply in (created, edited):
+            assert reply["status"] == "passed"
+            assert (reply["rung_comment_count"], reply["device_comment_count"]) == (1, 0)
+            assert "device_comments" in reply["comment_warnings"][0]
 
     _run(tmp_path, exercise)
 
@@ -427,14 +547,15 @@ def _project_xml():
     </project>""")
 
 
-def test_declaration_xml_preserves_existing_labels_and_body():
+@pytest.mark.parametrize("cpu", ["FX5U", "FX5UC"])
+def test_declaration_xml_preserves_existing_labels_and_body(cpu):
     from xml.etree import ElementTree as ET
 
     from gxworks3.project_xml import declaration_import_xml
 
     original = _project_xml()
     xml = ET.fromstring(declaration_import_xml(
-        original, "FX5U",
+        original, cpu,
         structs=[{"name": "ST_MotorCfg", "fields": [{"name": "DelaySec", "data_type": "INT"}]}],
         global_labels=[{"name": "gMotorCfg", "data_type": "ST_MotorCfg"},
                        {"name": "gBuffer", "data_type": "ARRAY[0..2] OF INT"},
@@ -445,6 +566,7 @@ def test_declaration_xml_preserves_existing_labels_and_body():
                    "st_text": "FN_Inc := InVal + 1;",
                    "local_labels": [{"name": "InVal", "class": "VAR_INPUT", "data_type": "INT"}]}],
     ))
+    assert xml.find(".//{*}projectPlcType").get("name") == "FX5U"
     existing = xml.find(".//{*}variable[@name='existing']")
     assert existing.get("address") == "D0"
     assert existing.find("./{*}documentation").text == "preserve me"

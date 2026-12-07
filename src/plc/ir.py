@@ -181,6 +181,8 @@ def _plc_descriptor(plc_model: str) -> Dict[str, str]:
 
 
 def _element_operands(element: Mapping[str, Any]) -> List[str]:
+    if "comparison_operands" in element:
+        return list(element["comparison_operands"])
     expression = str(element.get("expression", "") or "").strip()
     element_type = str(element.get("type", "") or "").upper()
     if element_type in {"COMPARE", "BLOCK_INPUT"} or re.search(r"[<=>]", expression):
@@ -202,7 +204,11 @@ def _input_opcode(element: Mapping[str, Any], *, first: bool, parallel: bool = F
     if element_type in {"COMPARE", "BLOCK_INPUT"} or re.search(r"[<=>]", expression):
         match = re.search(r"([<=>]+)", expression)
         symbol = match.group(1) if match else "="
-        return ("LD" if first else "OR" if parallel else "AND") + symbol
+        comparison_type = element.get("comparison_data_type")
+        modifier = {"int16": "", "int32": "D", "float": "E", "string": "$"}.get(comparison_type)
+        if modifier is None:
+            modifier = "D" if element.get("comparison_width") == 32 else ""
+        return ("LD" if first else "OR" if parallel else "AND") + modifier + symbol
     if first:
         return {
             "NC": "LDI",
@@ -228,7 +234,7 @@ def _input_opcode(element: Mapping[str, Any], *, first: bool, parallel: bool = F
     }.get(element_type, "AND")
 
 
-def lower_rung_instructions(rung: Mapping[str, Any]) -> List[Dict[str, Any]]:
+def lower_rung_instructions(rung: Mapping[str, Any], *, preserve_operand_case=False) -> List[Dict[str, Any]]:
     """Lower one graphical rung to deterministic GX-style instructions."""
 
     if 'ordered_instructions' in rung:
@@ -238,9 +244,10 @@ def lower_rung_instructions(rung: Mapping[str, Any]) -> List[Dict[str, Any]]:
     instructions: List[Dict[str, Any]] = []
 
     def emit(op: str, args: Sequence[Any] = (), path: str = "") -> None:
+        operands = [str(value).strip() for value in args if str(value).strip()]
         item: Dict[str, Any] = {
             "op": str(op or "").strip().upper(),
-            "args": [str(value).strip().upper() for value in args if str(value).strip()],
+            "args": operands if preserve_operand_case else [value.upper() for value in operands],
         }
         if path:
             item["path"] = path
@@ -257,15 +264,11 @@ def lower_rung_instructions(rung: Mapping[str, Any]) -> List[Dict[str, Any]]:
             if not branches:
                 continue
             if len(branches) == 1:
-                for child_index, child in enumerate(branches[0]):
-                    emit(
-                        _input_opcode(child, first=first and child_index == 0),
-                        _element_operands(child),
-                        f"{path}.branches[0][{child_index}]",
-                    )
+                parse_inputs(branches[0], first, f"{path}.branches[0]")
                 continue
             for branch_index, branch in enumerate(branches):
-                if len(branch) == 1:
+                branch_path = f"{path}.branches[{branch_index}]"
+                if len(branch) == 1 and branch[0].get("type") != "parallel_block":
                     child = branch[0]
                     emit(
                         _input_opcode(
@@ -274,17 +277,12 @@ def lower_rung_instructions(rung: Mapping[str, Any]) -> List[Dict[str, Any]]:
                             parallel=branch_index > 0,
                         ),
                         _element_operands(child),
-                        f"{path}.branches[{branch_index}][0]",
+                        f"{branch_path}[0]",
                     )
                     continue
-                for child_index, child in enumerate(branch):
-                    emit(
-                        _input_opcode(child, first=child_index == 0),
-                        _element_operands(child),
-                        f"{path}.branches[{branch_index}][{child_index}]",
-                    )
+                parse_inputs(branch, True, branch_path)
                 if branch_index > 0:
-                    emit("ORB", path=f"{path}.branches[{branch_index}]")
+                    emit("ORB", path=branch_path)
             if not first:
                 emit("ANB", path=path)
 

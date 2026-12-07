@@ -37,12 +37,21 @@ def windows(text):
 
 
 def main():
+    from knowledge.index_access import index_path
+    from knowledge.mode import resolve_knowledge_resource
     from plc.instruction_definition_storage import expand_definitions
-    from scripts.runtime_knowledge_resources import INSTRUCTION_FILES, FILES
+    from scripts.runtime_knowledge_resources import (
+        PUBLIC_INSTRUCTION_FILES, PRIVATE_INSTRUCTION_FILES, PUBLIC_FILES, PRIVATE_FACT_FILES,
+    )
     migration = json.loads((private_path('research/results/rag-fact-migration-20261016.json')).read_text(encoding='utf-8'))
     with zipfile.ZipFile(private_path('research/' + 'evidence/rag-source-definitions-20261016.zip')) as archive:
         original = expand_definitions(json.loads(gzip.decompress(archive.read('instruction_definitions.json.gz'))))
-    current = expand_definitions(json.loads(gzip.decompress((ROOT / 'resources/instructions/mitsubishi/instruction_definitions.json.gz').read_bytes())))
+    instruction_root = 'instructions/mitsubishi/'
+    definitions = resolve_knowledge_resource(instruction_root + 'instruction_definitions.json.gz')
+    runtime_index = index_path()
+    if definitions is None or runtime_index is None:
+        raise FileNotFoundError('Mount the full_facts runtime index and legacy definition input for this audit.')
+    current = expand_definitions(json.loads(gzip.decompress(definitions.read_bytes())))
     after = {(e['target_model'], e['opcode']): e for e in current['entries']}
     coverage = defaultdict(Counter)
     missing = defaultdict(Counter)
@@ -68,7 +77,7 @@ def main():
             if not owner['facts']:
                 missing[source]['owners_without_formalized_facts'] += 1
 
-    db = sqlite3.connect((ROOT / 'resources/knowledge/runtime/plc_facts.sqlite').as_uri() + '?mode=ro&immutable=1', uri=True)
+    db = sqlite3.connect(runtime_index.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)
     db.row_factory = sqlite3.Row
     records = list(db.execute('SELECT id,manual_id,fact_kind,metadata_json,text FROM chunks'))
     runtime = defaultdict(Counter)
@@ -86,13 +95,22 @@ def main():
         targets.append(('database:chunk:' + str(record['id']), record['text']))
     # Inspect shipped sidecars, derived JSON, and string constants in the actual
     # application source used to build the packages.
-    paths = {ROOT / relative for relative, _ in FILES if Path(relative).suffix in {'.json', '.md'}}
-    paths.update(ROOT / 'resources/instructions/mitsubishi' / name for name in INSTRUCTION_FILES)
-    for path in sorted(paths):
+    paths = {relative: ROOT / relative for relative, _ in PUBLIC_FILES
+             if Path(relative).suffix in {'.json', '.md'}}
+    paths.update(('resources/' + instruction_root + name, ROOT / 'resources' / instruction_root / name)
+                 for name in PUBLIC_INSTRUCTION_FILES)
+    private_names = [relative.removeprefix('resources/') for relative, _ in PRIVATE_FACT_FILES
+                     if Path(relative).suffix in {'.json', '.md'}]
+    private_names.extend(instruction_root + name for name in PRIVATE_INSTRUCTION_FILES)
+    for relative in private_names:
+        path = resolve_knowledge_resource(relative)
+        if path is not None:
+            paths['resources/' + relative] = path
+    for label, path in sorted(paths.items()):
         content = path.read_bytes()
         if path.suffix == '.gz':
             content = gzip.decompress(content)
-        targets.append((path.relative_to(ROOT).as_posix(), content.decode('utf-8')))
+        targets.append((label, content.decode('utf-8')))
     snapshots = ROOT / 'src'
     snapshot_paths = sorted(snapshots.rglob('*.py'))
     assert snapshot_paths, 'Application source is required for constant review'

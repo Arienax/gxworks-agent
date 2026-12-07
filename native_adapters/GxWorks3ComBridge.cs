@@ -5,8 +5,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32;
 
 internal sealed unsafe class GxWorks3ComBridge
@@ -15,6 +17,15 @@ internal sealed unsafe class GxWorks3ComBridge
     private const int Hidden = 2;
     internal const int PartialXml = 0x1901;
     private const int AlreadySimulating = 0x1026;
+    private static readonly string[] SimulatorDiagnostics = { "SD0", "SD203", "K4SM0", "K4SM400" };
+    // The FX5UC menu alias saves and reports FX5U. iQ-R reports the exact model
+    // including EN/P where applicable, with the CPU suffix removed.
+    private static readonly HashSet<string> ScenarioCpuNames = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "FX5S", "FX5U", "FX5UJ",
+        "R00", "R01", "R02", "R04", "R08", "R16", "R32", "R120",
+        "R04EN", "R08EN", "R16EN", "R32EN", "R120EN", "R08P", "R16P", "R32P", "R120P",
+    };
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct ProjectId { public fixed byte Bytes[32]; }
@@ -51,6 +62,8 @@ internal sealed unsafe class GxWorks3ComBridge
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetNames(IntPtr self, ProjectId* id, int filter, out uint count, out IntPtr rows, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetDownloadFiles(IntPtr self, ProjectId* id, out uint count, out IntPtr rows, out int code);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int Export(IntPtr self, ProjectId* id, IntPtr path, int format, out int errors, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetDeviceComment(IntPtr self, ProjectId* id, IntPtr device, IntPtr context,
@@ -60,6 +73,12 @@ internal sealed unsafe class GxWorks3ComBridge
         IntPtr reserved, out int errors, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ReadRandom(IntPtr self, ProjectId* id, IntPtr* addresses, uint count, ushort* values, out int code);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int OnlineState(IntPtr self, ProjectId* id, out int online, out int simulation, out IntPtr cpu, out int code);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int WriteRandom(IntPtr self, ProjectId* id, uint bits, uint words, uint doubleWords, uint quadWords,
+        char* bitDevices, char* wordDevices, char* doubleWordDevices, char* quadWordDevices,
+        ushort* bitValues, ushort* wordValues, uint* doubleWordValues, ulong* quadWordValues, out int code);
 
     private static readonly Interface Product = new Interface("Product", "8da501e2-a5c2-48f5-9e18-b396fe88c5dc", "7ad9a457-0428-4b0d-9bb0-7dd3267821f6", 14);
     private static readonly Interface Project = new Interface("Project", "b8fb0f14-3102-4c45-bc50-ddd931402475", "e08d3c60-12e5-4f3c-9a79-315cfbfe3389", 23);
@@ -265,15 +284,24 @@ internal sealed unsafe class GxWorks3ComBridge
                 bool compiled = IsCompiled(com, id, "open");
                 string cpu = ReadCpu(com, id);
                 if (cpu.StartsWith("RJ72GF15-T2", StringComparison.OrdinalIgnoreCase))
-                    throw new GxWorks3Failure("parameter_only_target", "This target only supports parameter operations.");
+                    throw new GxWorks3Failure(request.operation == "simulate_scenario" ? "unsupported_simulator_cpu" : "parameter_only_target",
+                        "This target only supports parameter operations.");
 
                 switch (request.operation)
                 {
                     case "compile_and_verify":
+                        if (request.declaration_import_path != null)
+                        {
+                            if (readOnly != 0)
+                                throw new GxWorks3Failure("read_only_project", "GX Works3 opened the project read-only.");
+                            ImportProjectXml(com, id, request.declaration_import_path, 0, "function_reimport_failed");
+                        }
                         RebuildAndSave(com, id, request, title);
                         break;
                     case "inspect_cold":
                         ReadPous(com, id);
+                        if (request.include_download_files && compiled)
+                            ReadPouDownloadFiles(com, id);
                         ExportIfRequested(com, id, request.xml_path);
                         if (request.devices != null && request.devices.Length > 0)
                             ReadDeviceComments(com, id, request.comment_context, request.devices);
@@ -294,11 +322,15 @@ internal sealed unsafe class GxWorks3ComBridge
                         SaveProject(com, id, request.project_path);
                         break;
                     case "simulate_read":
+                    case "simulate_scenario":
+                        if (request.operation == "simulate_scenario" &&
+                            Regex.IsMatch(cpu, @"(?:P?SF)(?:CPU)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                            throw new GxWorks3Failure("GX3_PROTECTED", "The safety CPU's native project is protected.");
                         if (request.expected_cpu != null && !String.Equals(cpu, request.expected_cpu, StringComparison.OrdinalIgnoreCase))
                             throw new GxWorks3Failure("simulator_cpu_mismatch", "The opened CPU did not match the sampling request.");
                         if (!compiled)
                             throw new GxWorks3Failure("uncompiled_project", "Simulator3 requires a compiled project.");
-                        Simulate(id, request.devices);
+                        Simulate(id, cpu, request.devices, request.operation == "simulate_scenario" ? request.steps : null);
                         break;
                 }
             }
@@ -383,6 +415,8 @@ internal sealed unsafe class GxWorks3ComBridge
         if (errors != 0 || !compiled)
             throw new GxWorks3Failure("compile_failed", "The project did not compile successfully.");
         ReadPous(com, id);
+        if (request.include_download_files)
+            ReadPouDownloadFiles(com, id);
         using (var path = new TextArgument(request.save_path))
         {
             clock = worker.Begin();
@@ -391,6 +425,47 @@ internal sealed unsafe class GxWorks3ComBridge
             Require(hr, code, "SaveAsProject");
         }
         ExportIfRequested(com, id, request.xml_path);
+    }
+
+    private void ReadPouDownloadFiles(ComPtr com, ProjectId* id)
+    {
+        // GXW3Call 1.28.5.1 returns packed records, including an unaligned size field.
+        const int stride = 561, nameOffset = 2, nameCapacity = 257, sizeOffset = 553;
+        var clock = worker.Begin();
+        uint count;
+        IntPtr rows;
+        int code;
+        int hr = com.Method<GetDownloadFiles>(76)(com.Value, id, out count, out rows, out code);
+        var files = new List<object>();
+        bool valid = count <= 4096 && (count == 0 || rows != IntPtr.Zero);
+        try
+        {
+            if (Succeeded(hr, code) && valid)
+            {
+                for (int index = 0; index < count; index++)
+                {
+                    IntPtr row = IntPtr.Add(rows, index * stride);
+                    ushort type = unchecked((ushort)Marshal.ReadInt16(row));
+                    if (type != 16 && type != 36) continue; // FB and FUN files
+                    string name = ReadName((char*)IntPtr.Add(row, nameOffset), nameCapacity);
+                    long bytes = Marshal.ReadInt64(row, sizeOffset);
+                    if (name.Length == 0 || name.Length == nameCapacity || bytes < 0)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    files.Add(new { name, type, bytes });
+                }
+            }
+        }
+        finally
+        {
+            if (rows != IntPtr.Zero) Marshal.FreeCoTaskMem(rows);
+        }
+        worker.Record("GetFileListForDownload", clock, hr, code, new { count, valid, files });
+        Require(hr, code, "GetFileListForDownload");
+        if (!valid)
+            throw new GxWorks3Failure("invalid_download_file_list", "GX Works3 returned an invalid download file list.");
     }
 
     private void ExportIfRequested(ComPtr com, ProjectId* id, string xmlPath)
@@ -459,7 +534,57 @@ internal sealed unsafe class GxWorks3ComBridge
         Require(hr, code, "SaveProject");
     }
 
-    private void Simulate(ProjectId* id, string[] devices)
+    internal static void ValidateScenario(GxWorks3Request request)
+    {
+        if (!ScenarioCpuNames.Contains(request.expected_cpu))
+            throw new GxWorks3Failure("unsupported_simulator_cpu", "Scenario writes require a verified iQ-F or iQ-R CPU.");
+        if (request.steps == null || request.steps.Length < 1 || request.steps.Length > 32)
+            throw new GxWorks3Failure("invalid_scenario", "Provide 1 to 32 scenario steps.");
+        string io = request.expected_cpu.StartsWith("FX5", StringComparison.Ordinal) ? "[0-7]" : "[0-9A-F]";
+        string bit = "(?:[XY]" + io + "{1,8}|[ML][0-9]{1,8}|B[0-9A-F]{1,8})";
+        string word = "(?:[DR][0-9]{1,8}|W[0-9A-F]{1,8})";
+        var bitAddress = new Regex(@"\A" + bit + @"\z", RegexOptions.CultureInvariant);
+        var wordAddress = new Regex(@"\A" + word + @"\z", RegexOptions.CultureInvariant);
+        var readAddress = new Regex(@"\A(?:" + word + @"|SD[0-9]{1,8}|K4(?:" + bit + @"|SM[0-9]{1,8}))\z",
+            RegexOptions.CultureInvariant);
+        int totalWait = 0;
+        foreach (var step in request.steps)
+        {
+            if (step == null || (step.wait_ms != null && !(step.wait_ms is int)))
+                throw new GxWorks3Failure("invalid_scenario", "Each step requires an integer wait_ms when supplied.");
+            int wait = (int)(step.wait_ms ?? 150);
+            totalWait += wait;
+            if (wait < 0 || wait > 15000 || totalWait > 45000)
+                throw new GxWorks3Failure("invalid_scenario", "Waits must be 0 to 15000 ms per step and at most 45000 ms total.");
+            if (step.reads != null && (step.reads.Length > 64 || step.reads.Any(d => d == null || !readAddress.IsMatch(d))))
+                throw new GxWorks3Failure("invalid_devices", "Expected up to 64 native scenario read addresses.");
+            if (step.writes == null) continue;
+            if (step.writes.Count > 64)
+                throw new GxWorks3Failure("invalid_devices", "Write at most 64 scenario devices per step.");
+            foreach (var write in step.writes)
+            {
+                bool isBit = bitAddress.IsMatch(write.Key);
+                if (!isBit && !wordAddress.IsMatch(write.Key))
+                    throw new GxWorks3Failure("invalid_devices", "Invalid scenario write address " + write.Key + ". SM/SD are read-only.");
+                var value = write.Value;
+                if (!(isBit && value is bool) && (!(value is int) ||
+                    (isBit ? (int)value < 0 || (int)value > 1 : (int)value < -32768 || (int)value > 65535)))
+                    throw new GxWorks3Failure("invalid_device_value", "Invalid scenario value for " + write.Key + ".");
+            }
+        }
+    }
+
+    private bool IsSimulation(ComPtr session, ProjectId* id)
+    {
+        var clock = worker.Begin();
+        int raw, code;
+        int hr = session.Method<GetFlag>(11)(session.Value, id, out raw, out code);
+        worker.Record("IsSimulation", clock, hr, code, new { active = Succeeded(hr, code) && raw != 0 });
+        Require(hr, code, "IsSimulation");
+        return raw != 0;
+    }
+
+    private void Simulate(ProjectId* id, string cpu, string[] devices, GxWorks3ScenarioStep[] steps)
     {
         using (var view = Activate(View))
         using (var session = Activate(Session))
@@ -476,14 +601,16 @@ internal sealed unsafe class GxWorks3ComBridge
                 Require(hr, code, "StartSimulator");
                 ownsSimulator = true;
 
-                clock = worker.Begin();
-                int raw;
-                hr = session.Method<GetFlag>(11)(session.Value, id, out raw, out code);
-                worker.Record("IsSimulation", clock, hr, code, new { active = Succeeded(hr, code) && raw != 0 });
-                Require(hr, code, "IsSimulation");
-                if (raw == 0)
+                if (!IsSimulation(session, id))
                     throw new GxWorks3Failure("simulation_inactive", "The project did not enter Simulator3.");
-                SampleDevices(id, devices);
+                using (var communication = Activate(Communication))
+                {
+                    CheckSimulatorCpu(communication, id);
+                    if (steps == null)
+                        ReadDeviceWords(communication, id, devices, "sample");
+                    else
+                        RunScenario(communication, session, id, cpu, ownsSimulator, steps);
+                }
             }
             finally
             {
@@ -497,9 +624,126 @@ internal sealed unsafe class GxWorks3ComBridge
         }
     }
 
-    private void SampleDevices(ProjectId* id, string[] devices)
+    private void RequireIsolatedSimulator(ComPtr com, ComPtr session, ProjectId* id, string cpu, bool ownsSimulator)
     {
-        using (var com = Activate(Communication))
+        if (!ownsSimulator || !IsSimulation(session, id))
+            throw new GxWorks3Failure("simulation_inactive", "Scenario writes require a Simulator3 session started by this worker.");
+        var clock = worker.Begin();
+        int online, simulation, code;
+        IntPtr onlineCpu;
+        int hr = com.Method<OnlineState>(62)(com.Value, id, out online, out simulation, out onlineCpu, out code);
+        string target;
+        try { target = Marshal.PtrToStringBSTR(onlineCpu); }
+        finally { Marshal.FreeBSTR(onlineCpu); }
+        worker.Record("IsPlcOnline", clock, hr, code, new { online, simulation, cpu = target });
+        Require(hr, code, "IsPlcOnline");
+        if (online == 0 || simulation == 0 || !String.Equals(target, cpu, StringComparison.OrdinalIgnoreCase))
+            throw new GxWorks3Failure("simulation_inactive", "The communication endpoint did not confirm the owned Simulator3 CPU.");
+    }
+
+    private void WriteSimulatorDevices(ComPtr com, ComPtr session, ProjectId* id, string cpu, bool ownsSimulator,
+        Dictionary<string, object> writes)
+    {
+        var bitDevices = new List<string>();
+        var wordDevices = new List<string>();
+        var bitValues = new List<ushort>();
+        var wordValues = new List<ushort>();
+        foreach (var write in writes)
+        {
+            ushort value = unchecked((ushort)Convert.ToInt32(write.Value));
+            if ("XMYBL".IndexOf(write.Key[0]) >= 0)
+            {
+                bitDevices.Add(write.Key);
+                bitValues.Add(value);
+            }
+            else
+            {
+                wordDevices.Add(write.Key);
+                wordValues.Add(value);
+            }
+        }
+        // Each group is a sequence of NUL-terminated UTF-16 addresses, one ushort value per point.
+        string bits = String.Join("\0", bitDevices) + "\0", words = String.Join("\0", wordDevices) + "\0";
+        ushort[] bitArray = bitValues.ToArray(), wordArray = wordValues.ToArray();
+        RequireIsolatedSimulator(com, session, id, cpu, ownsSimulator);
+        var clock = worker.Begin();
+        int code;
+        int hr = com.Method<ProjectAction>(88)(com.Value, id, out code);
+        worker.Record("DeviceWriteOpen", clock, hr, code, null);
+        Require(hr, code, "DeviceWriteOpen");
+        bool written = false;
+        try
+        {
+            clock = worker.Begin();
+            fixed (char* bitNames = bits, wordNames = words)
+            fixed (ushort* bitData = bitArray, wordData = wordArray)
+                hr = com.Method<WriteRandom>(89)(com.Value, id, (uint)bitArray.Length, (uint)wordArray.Length, 0, 0,
+                    bitNames, wordNames, null, null, bitData, wordData, null, null, out code);
+            worker.Record("DeviceWriteRun", clock, hr, code, new { bit_devices = bitDevices, word_devices = wordDevices });
+            if (!Succeeded(hr, code))
+                throw new GxWorks3Failure("simulator_write_failed",
+                    "Simulator3 rejected the write. Check the listed devices and the CPU's parameters, including file register allocation for R.");
+            written = true;
+        }
+        finally
+        {
+            clock = Stopwatch.StartNew();
+            hr = com.Method<ProjectAction>(90)(com.Value, id, out code);
+            worker.Record("DeviceWriteClose", clock, hr, code, null);
+            if (written) Require(hr, code, "DeviceWriteClose");
+        }
+    }
+
+    private void RunScenario(ComPtr com, ComPtr session, ProjectId* id, string cpu, bool ownsSimulator,
+        GxWorks3ScenarioStep[] steps)
+    {
+        for (int index = 0; index < steps.Length; index++)
+        {
+            var step = steps[index];
+            var clock = worker.Begin();
+            bool completed = false;
+            try
+            {
+                if (step.writes != null && step.writes.Count > 0)
+                    WriteSimulatorDevices(com, session, id, cpu, ownsSimulator, step.writes);
+                int wait = (int)(step.wait_ms ?? 150);
+                var elapsed = Stopwatch.StartNew();
+                while (elapsed.ElapsedMilliseconds < wait)
+                {
+                    worker.CheckCancellation();
+                    int remaining = wait - (int)elapsed.ElapsedMilliseconds;
+                    if (remaining > 0) Thread.Sleep(Math.Min(remaining, 100));
+                }
+                CheckSimulatorCpu(com, id, "diagnostics:" + index, false);
+                if (step.reads != null && step.reads.Length > 0)
+                    ReadDeviceWords(com, id, step.reads, "sample:" + index);
+                completed = true;
+            }
+            finally
+            {
+                worker.Record("ScenarioStep", clock, 0, null, new { index, completed });
+            }
+        }
+    }
+
+    private void CheckSimulatorCpu(ComPtr com, ProjectId* id, string phase = "diagnostics", bool starting = true)
+    {
+        ushort[] words = ReadDeviceWords(com, id, SimulatorDiagnostics, phase);
+        // SM403 can still be off during the first scan after Simulator3 starts.
+        for (int retry = 0; starting && retry < 2 && words[0] == 0 && (words[2] & 1) == 0
+             && (words[1] & 0xF) == 0 && (words[3] & 8) == 0; retry++)
+        {
+            Thread.Sleep(150);
+            words = ReadDeviceWords(com, id, SimulatorDiagnostics, phase);
+        }
+        if (words[0] != 0 || (words[2] & 1) != 0)
+            throw new GxWorks3Failure("simulator_cpu_error", String.Format("Simulator3 reported a CPU error (SD0=0x{0:X4}).", words[0]));
+        if ((words[1] & 0xF) != 0 || (words[3] & 8) == 0)
+            throw new GxWorks3Failure("simulator_plc_stopped", "The simulated PLC is not in RUN.");
+    }
+
+    private ushort[] ReadDeviceWords(ComPtr com, ProjectId* id, string[] devices, string phase)
+    {
         using (var output = new NativeOutput(devices.Length * sizeof(ushort)))
         {
             var arguments = new IntPtr[devices.Length];
@@ -517,8 +761,9 @@ internal sealed unsafe class GxWorks3ComBridge
                     values = new ushort[devices.Length];
                     for (int index = 0; index < values.Length; index++) values[index] = ((ushort*)output.Value)[index];
                 }
-                worker.Record("ReadDeviceRandom", clock, hr, code, new { devices, values });
+                worker.Record("ReadDeviceRandom", clock, hr, code, new { phase, devices, values });
                 Require(hr, code, "ReadDeviceRandom");
+                return values;
             }
             finally
             {

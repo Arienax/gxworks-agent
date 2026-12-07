@@ -164,6 +164,7 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
                              confirmed_context=None, evidence=None,
                              include_design=False, design_query=None):
     from knowledge.evidence import KnowledgeContext, context_manifest, text_sha256
+    from knowledge.mode import is_references_only
     from plc.specification.provenance import retrieval_projection
 
     normalized_task = str(task_type or "generate").strip().casefold()
@@ -193,17 +194,15 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
     # Retrieval executes the caller's choice. Omitted/None never means "infer".
     def absent(status, reason, **metadata):
         audit_section("manual_context", status=status, reason=reason, source="manual_retriever")
-        return finish(KnowledgeContext("", {"stage": normalized_task, "status": status,
-                                     "reason": reason, "records": [], "plc_model": plc_model, **metadata}))
+        context = KnowledgeContext("", {"stage": normalized_task, "status": status,
+                                        "reason": reason, "records": [], "plc_model": plc_model, **metadata})
+        if reason == "no_specific_fact_target" and is_references_only():
+            return context
+        return finish(context)
+
     if normalized_task in {"contract_repair", "format_repair"}:
         return absent("excluded", "repair_scope_only")
-    base_top_k = _KNOWLEDGE_TASK_TOP_K.get(
-        normalized_task, _KNOWLEDGE_TASK_TOP_K["generate"]
-    )
-    if selected_plan_query is not None:
-        # Exact facts survive top_k=0. Supplement them through the chosen
-        # plan's functional lanes instead of replaying generic examples.
-        base_top_k = 0
+
     engineering = retrieval_projection(confirmed_context)
     if getattr(primary_query, "precompiled", False):
         query = primary_query
@@ -237,6 +236,24 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
         )
     if not should_lookup:
         return absent("excluded", lookup_reason)
+
+    if is_references_only():
+        from knowledge.manual_locator import manual_reference_context
+        locator_query = _build_knowledge_query(primary_query, metadata.get("capability_requirement"),
+                                               engineering, evidence)
+        context = manual_reference_context(locator_query, plc_model=plc_model, language=metadata.get("target_mode"),
+                                           top_k=_KNOWLEDGE_TASK_TOP_K.get(normalized_task, 5))
+        context.manifest["stage"] = normalized_task
+        audit_section("manual_context", str(context), status=context.manifest["status"], source="manual_locator")
+        return context
+
+    base_top_k = _KNOWLEDGE_TASK_TOP_K.get(
+        normalized_task, _KNOWLEDGE_TASK_TOP_K["generate"]
+    )
+    if selected_plan_query is not None:
+        # Exact facts survive top_k=0. Supplement them through the chosen
+        # plan's functional lanes instead of replaying generic examples.
+        base_top_k = 0
     try:
         from knowledge.retriever import build_knowledge_context as retrieve_context
         from knowledge.structured_facts import generation_aspects
@@ -495,6 +512,8 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
                 'current_program': retrieval_evidence,
                 'historical_context': render_context_checkpoint(context_checkpoint),
             }
+            if 'manual_references' in getattr(evidence_text, 'manifest', {}):
+                payload['manual_references'] = evidence_text.manual_references
             if compact_edit:
                 from application.compact_bindings import CompactBindings, instruction_form_units
                 payload['input_conditions'] = CompactBindings(plc_model, runtime_spec).conditions
@@ -506,6 +525,9 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
                     generation_output_contract(allow_partial=is_edit_mode, plc_model=plc_model, target_mode=target_mode)['schema'])
             system = selected.rstrip() + "\n\n" + SOURCE_PRECEDENCE + generation_execution_prompt(
                 runtime_spec, evidence_text=evidence_text, task_type=normalized_task, plc_model=plc_model) + additional_rules
+            if 'manual_references' in payload:
+                from knowledge.manual_locator import GUIDANCE
+                system += "\n\n# Official manual lookup scope\n" + GUIDANCE
             message_history = (runtime_history if isinstance(runtime_history, list) and runtime_history
                 else history if history is not None else [{'role': 'user', 'content': generation_request}])
             return {'messages': render_wire_messages(system, [
@@ -605,6 +627,10 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
         'knowledge_coverage': technical_knowledge_coverage(knowledge_ctx),
         'current_program': retrieval_evidence,
     }
+    if 'manual_references' in getattr(knowledge_ctx, 'manifest', {}):
+        from knowledge.manual_locator import GUIDANCE
+        payload['manual_references'] = knowledge_ctx.manual_references
+        system_prompt += "\n\n# Official manual lookup scope\n" + GUIDANCE
     if compact_edit:
         from application.compact_bindings import CompactBindings, instruction_form_units
         payload['input_conditions'] = CompactBindings(plc_model, confirmed_context).conditions

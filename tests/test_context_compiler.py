@@ -36,6 +36,7 @@ def wire_context(messages):
 
 
 def test_discovery_deduplicates_atomic_units_without_budget_omissions(monkeypatch):
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     from application.capability_context import augment_generation_knowledge, reconcile_discovery
     from knowledge.evidence import KnowledgeContext
     import knowledge.retriever as retriever

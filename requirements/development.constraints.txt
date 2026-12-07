@@ -61,6 +61,7 @@ pygments==2.21.0
 pyinstaller==6.21.0
 pyinstaller-hooks-contrib==2026.8
 pyjwt==2.14.0
+# Shared by the official manual reader and offline PDF tooling.
 pypdfium2==5.14.0
 pytest==9.1.1
 python-dateutil==2.9.0.post0

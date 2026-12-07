@@ -2,6 +2,7 @@
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -22,6 +23,7 @@ internal sealed class GxWorks3Request
     public string save_path { get; set; }
     public string xml_path { get; set; }
     public bool? check_program { get; set; }
+    public bool include_download_files { get; set; }
     public uint series { get; set; }
     public uint cpu { get; set; }
     public uint language { get; set; }
@@ -32,6 +34,14 @@ internal sealed class GxWorks3Request
     public string comment_import_path { get; set; }
     public string declaration_import_path { get; set; }
     public string expected_cpu { get; set; }
+    public GxWorks3ScenarioStep[] steps { get; set; }
+}
+
+internal sealed class GxWorks3ScenarioStep
+{
+    public Dictionary<string, object> writes { get; set; }
+    public object wait_ms { get; set; }
+    public string[] reads { get; set; }
 }
 
 internal sealed class GxWorks3Failure : Exception
@@ -57,9 +67,14 @@ internal sealed class GxWorks3Adapter
 
     internal Stopwatch Begin()
     {
+        CheckCancellation();
+        return Stopwatch.StartNew();
+    }
+
+    internal void CheckCancellation()
+    {
         if (File.Exists(cancellation))
             throw new GxWorks3Failure("cancelled", "The caller requested cancellation.");
-        return Stopwatch.StartNew();
     }
 
     internal void Record(string method, Stopwatch clock, int hr, int? code, object data)
@@ -156,6 +171,8 @@ internal sealed class GxWorks3Adapter
             case "compile_and_verify":
                 ProjectFile(request.project_path, ".gx3", true);
                 ProjectFile(request.save_path, ".gx3", false);
+                if (request.declaration_import_path != null)
+                    ProjectFile(request.declaration_import_path, ".xml", true);
                 break;
             case "import_project_declarations":
                 ProjectFile(request.project_path, ".gx3", true);
@@ -177,6 +194,10 @@ internal sealed class GxWorks3Adapter
                     request.devices.Any(device => device == null || !GxWorks3ComBridge.DeviceAddress.IsMatch(device)))
                     throw new GxWorks3Failure("invalid_devices", "Use 1 to 512 unqualified simulator device addresses.");
                 break;
+            case "simulate_scenario":
+                ProjectFile(request.project_path, ".gx3", true);
+                GxWorks3ComBridge.ValidateScenario(request);
+                break;
             default:
                 throw new GxWorks3Failure("unsupported_operation", "Unknown GX Works3 adapter operation.");
         }
@@ -187,6 +208,9 @@ internal sealed class GxWorks3Adapter
         string dll = Path.Combine(installation, "GXW3Call.dll");
         if (!File.Exists(dll) || !File.Exists(Path.Combine(installation, "GXW3.exe")))
             throw new GxWorks3Failure("installation_unavailable", "GXW3.exe and GXW3Call.dll are required.");
+        if (request.operation == "simulate_scenario" &&
+            FileVersionInfo.GetVersionInfo(dll).FileVersion != "1.28.5.1")
+            throw new GxWorks3Failure("unsupported_simulator_version", "Scenario writes require GXW3Call.dll 1.28.5.1.");
         ContainProcessTree();
         using (var mutex = new Mutex(false, @"Local\PlcAi.GxWorks3Adapter.Native"))
         {

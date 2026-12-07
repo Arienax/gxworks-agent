@@ -1,18 +1,16 @@
 ---
 name: gxworks-mcp-router
 description: >-
-  为 GXWorks Agent 的三菱 PLC 工程任务选择 MCP 工具和工作流。
-  用于 Ladder/ST/FBD/SFC 生成与修改、GXW/CSV/已打开工程读取、
-  当前型号 RAG 查询、GX Works2 后台编译保存、原生地址查询和 Simulator2 观察。
+  为 GXWorks Agent 的 GX Works2 / GX Works3 工程任务选择 MCP 工具与工作流，
+  覆盖 FX / FX3U / iQ-F FX5U / iQ-R / Q / L 和 Simulator2 / Simulator3。
+  用于 Ladder/ST/FBD/SFC 生成与修改、工程读取与原生编译、模拟器观察，
+  以及三菱官方 PDF 手册定位与原文逐页读取。
 metadata:
   compatibility: >-
     需要已连接 GXWorks Agent MCP；原生工程能力依赖服务端 Windows 与 Mitsubishi 安装。
     以实际连接服务的工具 schema、instructions 和 output_contract 为准。
   source-repository: Arienax/gxworks-agent
-  source-ref: local-working-tree
-  source-base-commit: 9ff788da877b375afd9e98f9b3b1ef18be863b3f
-  reviewed-on: '2026-11-09'
-  version: '2.0.0'
+  version: '2.2.0'
 ---
 
 # GXWorks MCP 任务路由
@@ -29,17 +27,22 @@ metadata:
 | 修改或确认需求规格 | `get_project_spec` → `update_project_spec`；用户明确确认展示的草稿后才用 `confirm_project_spec`。普通 Direct 生成不额外插入规格确认流程。 |
 | 只读分析外部文件/已打开工程 | `.gxw` 用 `inspect_gxw_project`；CSV 用 `inspect_gxworks2_csv_files`；窗口用 `list_gxworks2_sessions` → `read_gxworks2_snapshot`。不为只读分析创建无关工程。 |
 | 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，再用 `gx3_ref` 调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读；受保护时报告证据边界。 |
-| 在 Simulator3 观察 GX3 软元件 | FX5U/R04CPU 先编译，再调用 `read_gx3_simulator_devices`。D 返回无符号 16 位字，M/Y/SM 返回 0 或 1。 |
-| 编写与交付 GX Works3 工程 | 用 `validate_gx3_ladder` 预检 FX5U/R04CPU 梯形图 JSON，ST 则用 `validate_gx3_st`。在 `--mode local` 下新建或编辑对应语言 → `compile_gx3_project` → `inspect_gx3_project` 或 `trace_gx3_device`。沿用新 `gx3_ref` 与 `next_actions`，输出传尚不存在的 `.gx3` 绝对路径。 |
+| 在 Simulator3 读取 GX3 上电快照 | 支持采样的 CPU 先编译，再调用 `read_gx3_simulator_devices`。D 返回无符号 16 位字，M/Y/SM 返回 0 或 1。检查 `simulation.stopped`。 |
+| 在 Simulator3 验证顺控和联锁 | 仅 local 模式对已编译的可编程非安全 iQ-F/iQ-R 工程调用 `run_gx3_simulator_scenario`。先验证正常流程，再根据 `coverage` 检查联锁和故障响应。逐步采样并断言，核对 `steps`、`failed_step` 和 `simulation.stopped`。写入只发生于本次启动的隔离 Simulator3。 |
+| 编写与交付 GX Works3 工程 | 用 `validate_gx3_ladder` 按 iQ-F/iQ-R 型号预检梯形图 JSON，ST 则用 `validate_gx3_st`。在 local 模式新建或编辑。回执为 `stale` 时调用 `compile_gx3_project`，原生 `bodyMLD` 写入成功会直接返回 `compiled`。用新的 `gx3_ref` 检查源码。输出传尚不存在的 `.gx3` 绝对路径。 |
 | 导入外部 GXW 后编辑 | `import_gxw_project` 创建源码版本；多程序文件明确选择 `program`，按文件实际 CPU/语言处理。 |
-| 查询指令、软元件或诊断码 | `search_plc_manual`，带实际 CPU、目标 `language` 和所需 `aspects`，可一次补查多个实际用到的指令。 |
+| 查询指令、软元件或诊断码 | `search_plc_manual` 带实际 CPU、目标 `language` 和所需 `aspects` → `read_official_manual_pages` 读取定位到的原文。 |
 | 原生编译/保存/冷重开 | 已保存 GXW 的检查用 `validate_project(native=true)`；需要执行编译、保存、重开等步骤时用 `execute_native_engineering` 的后台计划。 |
 | 持续可见编辑 | 用户要求时用 `execute_native_engineering` 的 live 会话；复用返回的会话和工程，按修订继续。 |
 | 模拟器设备/波形观察 | `list_simulator_targets` → 连接或选择实际目标 → 读取设备或启动 trace。连接和观察不包含下载、RUN 或写 PLC。 |
 
-FX5U/R04CPU 上的 `edit_gx3_project` 可同时导入结构体、全局标签和现有 ST Program 的 `VAR`，并添加 ST Program、FB 或 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
+`validate_gx3_ladder` 的 `supported_ops` 给出所选 CPU 可用离线网格合成的指令。浮点和字符串比较、带子条件的输出分支、`I` 中断入口标签、扩展移位、脉冲定位、积算定时、流程控制、变址、标签操作数和新建 Inline ST 走 GX Works3 1.128.0.1 原生 `bodyMLD` 导入。查看 `write_path` 和原生回执确认适用性。iQ-F 的 X/Y 使用八进制，iQ-R 的 X/Y 使用十六进制。两系列的 B/W 均使用十六进制。`FX5UC` 在原生新建菜单中映射到 `FX5U`，后续按保存的 CPU 处理。三种 `RJ72GF15-T2` 为参数专用头站。iQ-R 的 `*SFCPU` 和 `*PSFCPU` 返回受保护空工程路径及 `gx3_ref=null`。无头编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`，请在 GX Works3 中打开工程。
 
-GX3 编写后用 `lint_gx3_project` 检查双线圈、冲突写入和 `read_before_write_scan_delay`（扫描顺序滞后）。`compile_gx3_project` 默认开启 `check_program=true`。
+交付 GX Works3 梯形图或 ST 时，在新建和编辑调用中传入 `device_comments`，为实际用到的 X/Y/M/D/T/C 等软元件填写中文短注释。梯形图还应填写各梯级的 `comment` 行声明。检查回执中的 `rung_comment_count`、`device_comment_count` 和 `comment_warnings`，用 `read_gx3_source` 回读行声明，用 `trace_gx3_device` 核对软元件注释。
+
+支持声明导入的 CPU 可用 `edit_gx3_project` 同时导入结构体、全局标签和现有 ST Program 的 `VAR`，并添加 ST Program、FB 或 Function。用 `bodyMLD` 修改 LD Program 时也可声明同一 POU 的局部 `VAR`。LD 的 `fb_call` 调用已声明的 FB 实例，`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
+
+GX3 编写后用 `lint_gx3_project` 检查并联联锁、模式切换、复位、同扫描状态推进、字对重叠、未用 I/O、写入冲突和扫描顺序滞后。交付前逐条处理或解释安全相关发现。`compile_gx3_project` 默认开启 `check_program=true`。随后用两场独立的 Simulator3 场景验证正常流程与联锁响应，按[结果处理](references/result-handling.md)判读覆盖。
 
 工具名可能带宿主前缀。参数以运行时 schema 为准，不照搬不同版本示例。创建工程使用工具支持的 CPU 名称（例如 `FX3U`），完整订货型号的点数/输出类型另外保留；不猜型号支持的语言或工程类型。
 
@@ -47,22 +50,25 @@ GX3 编写后用 `lint_gx3_project` 检查双线圈、冲突写入和 `read_befo
 
 宿主若提供 `gxworks_generate_ladder`，可按该包装器合同执行新建 Direct 或已确认的 Design。没有包装器时使用上述 MCP 工具链。用户指定本地 ModelScope 等模型配置时，走指定安装的内置模型运行入口；MCP 上下文/候选工具本身不会自动调用 Web 保存的模型配置。详见[工作流](references/workflows.md)。
 
-## 读取新版 RAG 与生成上下文
+## 官方手册定位与生成上下文
 
 将相关完整用户需求传给 `get_generation_context.user_requirement`；不要用自己的算法摘要替换用户的时序、I/O 和约束。保留已有确认规格和正在编辑的版本身份。
 
 资料工具默认返回 `context_schema_version=4`，直接读取 `data.document`。已知宿主工具输出容量时，由启动配置 `--read-budget-tokens` 或 `GXWORKS_MCP_READ_BUDGET_TOKENS` 设置交付上限，宿主负责读取和组装。前文资料标记 `$conversation_ref` 时，可用 `gxworks_read_context_unit(ids=[...])` 批量恢复。未配置容量的客户端沿用 `delivery.next` 正文续读，显式 `read_format="paged"` 可请求版本 3 兼容格式。
 
-新 RAG 按实际 CPU、完整指令形式、语言和工程条件组合语义；共享族规则、D/P 修饰、具体操作数条件都要沿用当前返回结果。默认模型上下文会去掉来源维护信息，缺少来源字段不等于缺少技术规则；需要追溯原文时再显式查询调试信息。
+1. 调用 `search_plc_manual`，传入实际 CPU、编程语言和完整指令形式，取得 `manual_id`、`pdf_pages` 和 `check_items`。定位无需本地 RAG。`get_generation_context` 返回 `manual_references` 时可直接使用其中的定位结果。`legacy_fallback_from` 表示跨代概念定位，需要核对目标 CPU 的原生指令名、软元件号及适用条件。
+2. 调用 `read_official_manual_pages` 并传入 `manual_id` 和 `pdf_pages`，每批最多 6 个 PDF 页码。需要核对操作数表、方向图或时序图时设 `render_images=true`，通过返回的服务器本地 PNG 查看。服务端自行复用缓存或下载官方 PDF。禁止用 `web_fetch` 抓二进制 PDF、现场 `pip install` 或手写 Python/Node PDF 解密脚本。
 
-多个任务并行时，Design 提交按 `analysis_id` 或 `repair_id` 绑定，确认按用户选中的 `draft_id`。生成按本次 `generation_context_id` 或 `implementation_review.context_document` 绑定。若提供 `manual_documents`，只列实际使用且已完整交付的手册文档。召回族用于选型建议，按实际采用的指令补查缺项。Design 确认后实施已选方案，记录新增的行为取舍即可。FRAG 只使用该上下文实际交付的模板。
+若下载或读取失败，报告手册号、修订版、章节、PDF 页码和 `check_items`，指出仍待核实的行为。若没有定位结果，按 `coverage` 状态报告型号或查询覆盖范围。
+
+多个任务并行时，Design 提交按 `analysis_id` 或 `repair_id` 绑定，确认按用户选中的 `draft_id`。生成按本次 `generation_context_id` 或 `implementation_review.context_document` 绑定。若提供 `manual_documents`，只列实际使用且已完整交付的工具文档。按实际采用的指令补查缺项。Design 确认后实施已选方案，记录新增的行为取舍即可。FRAG 只使用该上下文实际交付的模板。
 
 检索覆盖、调用准入、Core 可执行语义、GX Works2 编译和 PLC 实际行为是不同结果。可选行为验证未知时说明边界，不擅自阻断正常生成或删改明确需求；也不添加步数上限。分页、错误码与回执判读见[结果处理](references/result-handling.md)。
 
 保存后修正生成的梯形图时，读取当前版本的编辑上下文，只传本次修改；沿用 compact 局部梯级表达和原 `rung_id`，未修改部分由服务端保留。不要复用保存前的生成回执，也不需要重新选型或重查全部手册。手册按 CPU、语言、资料版本复用；程序保存不会使其失效。原生导入的有序指令源码仍沿用来源绑定的补丁合同。
 
 
-Codex 的 `functions.exec` 应逐个 `text(block.text)` 输出 MCP 文本，输出预算覆盖宿主配置的返回容量。已配置宿主容量时，收到 `HOST_CONTEXT_TOO_LARGE` 可按具体技术缺项查询，或由宿主调整容量。兼容客户端若收到 `delivery.next`，按顺序续读；遇到宿主截断时，先完整重读当前页。工程接口或事实库规模不会被交付容量裁减。
+Codex 的 `functions.exec` 应逐个 `text(block.text)` 输出 MCP 文本，输出预算覆盖宿主配置的返回容量。已配置宿主容量时，收到 `HOST_CONTEXT_TOO_LARGE` 可按具体技术缺项查询，或由宿主调整容量。兼容客户端若收到 `delivery.next`，按顺序续读；遇到宿主截断时，先完整重读当前页。交付容量只影响返回的分页方式。
 
 模板、示例的适用限制只约束该具体构造，不能用于淘汰整个指令族。资料规则与现场是否满足前提分开记录；周期、容量等实现选择不得冒充用户条件。取舍依赖的未确认条件写入 `applicability_conditions` 并保留 conditional，不能借引用一条真实规则升级成 known/excluded。
 
@@ -101,6 +107,6 @@ P 仅规定调用触发：执行条件 OFF→ON 时调用一次，持续 ON 保�
 ## 按需参考
 
 - [工作流](references/workflows.md)：Direct/Design、规格编辑、四语言源码操作、后台/live、模型用量统计。
-- [结果处理](references/result-handling.md)：分页还原、RAG 语义、保存状态、失败恢复与验证边界。
+- [结果处理](references/result-handling.md)涵盖分页还原、手册定位与生成上下文、保存状态、失败恢复和验证范围。
 - [工具目录](references/tool-catalog.md)：按职责找工具；复杂参数读取当前工具 schema。
 - [来源与维护](references/sources.md)：当前代码入口及运行时读取的编程通则区块。

@@ -398,13 +398,21 @@ def test_query_excludes_form_options_and_paths_but_generation_keeps_confirmed_fa
     assert output.generation_packet["confirmed_spec"] == spec
 
 
-def test_resolved_self_hold_does_not_query_unrelated_manuals(monkeypatch):
+@pytest.mark.parametrize("mode", ["references_only", "full_facts"])
+def test_resolved_self_hold_does_not_query_unrelated_manuals(monkeypatch, mode):
+    import knowledge.manual_locator as manual_locator
     import knowledge.retriever as retriever
-    monkeypatch.setattr(retriever, "build_knowledge_context", lambda *a, **k: pytest.fail("No specific fact target"))
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", mode)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No specific fact target")
+
+    monkeypatch.setattr(retriever, "build_knowledge_context", unexpected)
+    monkeypatch.setattr(manual_locator, "manual_reference_context", unexpected)
     context = build_confirmed_generation_context(old_confirmed_spec(), "FX3U")
     assert not str(context.knowledge_context).strip()
     assert context.handoff["generation_evidence"]["records"] == []
-    assert context.handoff["capability_discovery"]["included_candidates"] == []
+    assert context.handoff.get("capability_discovery", {}).get("included_candidates", []) == []
     assert {r["address"] for r in context.io_bindings} == {"X0", "X1", "Y0"}
 
 
@@ -515,6 +523,7 @@ def test_edit_request_contributes_new_fact_target():
 
 
 def test_legacy_model_budget_does_not_limit_retrieval(monkeypatch):
+    monkeypatch.setenv("GXW2_KNOWLEDGE_MODE", "full_facts")
     import knowledge.retriever as retriever
     from application.generation_context import _build_knowledge_context
     from knowledge.evidence import KnowledgeQuery

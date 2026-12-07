@@ -177,12 +177,14 @@ def assemble_analysis_prompt(user_request, *, plc_model, confirmed_context=None,
     from shared.model_context import technical_value, project_knowledge_context, technical_context_units, technical_block
     from plc.specification.fact_citations import cite_units, fact_version
     knowledge = project_knowledge_context(knowledge)
-    origins = {}
-    projected = technical_context_units(knowledge, origins=origins)
-    units, citations = cite_units(projected, model=plc_model,
-                                 language=target_mode, version=fact_version(), origins=origins)
-    if units:
-        knowledge = KnowledgeContext("\n".join(technical_block(unit) for unit in units), knowledge.manifest)
+    citations = {}
+    if "manual_references" not in knowledge.manifest:
+        origins = {}
+        projected = technical_context_units(knowledge, origins=origins)
+        units, citations = cite_units(projected, model=plc_model,
+                                     language=target_mode, version=fact_version(), origins=origins)
+        if units:
+            knowledge = KnowledgeContext("\n".join(technical_block(unit) for unit in units), knowledge.manifest)
     model_context = "# Relevant PLC model facts\n" + json.dumps(technical_value(profile), ensure_ascii=False, separators=(",", ":"))
     baseline = _baseline_for_analysis(confirmed_context)
     stage = analysis_contract_stage(user_request, confirmed_context)

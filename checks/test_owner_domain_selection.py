@@ -2,6 +2,7 @@
 from contextlib import closing
 import copy
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -46,11 +47,14 @@ class OwnerDomainSelectionTests(unittest.TestCase):
         self.new,self.manifest=build(self.root/'new',True)
         self.registry=InstructionRegistry();self.registry.load_instruction_owner_store(self.manifest)
         self.registry_patch=patch('plc.instructions.DEFAULT_INSTRUCTION_REGISTRY',self.registry)
-        self.resource_patch=patch('knowledge.index_access.resource_path',return_value=self.old)
+        self.environment_patch=patch.dict(os.environ,{'GXW2_KNOWLEDGE_MODE':'full_facts','GXW2_KNOWLEDGE_RUNTIME_DIR':''})
+        self.environment_patch.start()
+        self.resource_patch=patch('knowledge.index_access.resolve_knowledge_resource',return_value=self.old)
         self.registry_patch.start();self.resource_patch.start()
     def tearDown(self):
         index_access.close_thread_connection();self.registry._definition_owner_store.close()
         self.resource_patch.stop();self.registry_patch.stop();self.tmp.cleanup()
+        self.environment_patch.stop()
     def test_selected_owner_domain_and_installed_other_domains(self):
         self.assertEqual(index_access.index_path(),self.old)
         for kind in ('instruction','language'):
@@ -70,7 +74,7 @@ class OwnerDomainSelectionTests(unittest.TestCase):
 
     def test_same_database_selection_does_not_exclude_its_owners(self):
         from knowledge.core import retrieve_broad_knowledge
-        with patch('knowledge.index_access.resource_path',return_value=self.new):
+        with patch('knowledge.index_access.resolve_knowledge_resource',return_value=self.new):
             rows=retrieve_broad_knowledge('PLC flag',plc_model='FX3U',task_type='analysis')
         self.assertTrue(rows);self.assertEqual(rows[0]['fact_target'],'MOV')
 
@@ -183,6 +187,7 @@ def test_thread_connections_and_derived_state_survive_domain_switches(tmp_path):
 @pytest.mark.parametrize('alias_table', ['fact_aliases', 'instruction_aliases'])
 def test_selected_owner_aliases_use_installed_alias_metadata_without_old_facts(
         tmp_path, monkeypatch, owner_model, query_model, alias_table):
+    monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', 'full_facts')
     selected, manifest = build(tmp_path / 'selected', True, cpu=owner_model)
     installed, _ = build(tmp_path / 'installed', False)
     with closing(sqlite3.connect(installed)) as db, db:
@@ -201,7 +206,7 @@ def test_selected_owner_aliases_use_installed_alias_metadata_without_old_facts(
     registry = InstructionRegistry()
     registry.load_instruction_owner_store(manifest)
     monkeypatch.setattr('plc.instructions.DEFAULT_INSTRUCTION_REGISTRY', registry)
-    monkeypatch.setattr(index_access, 'resource_path', lambda _: installed)
+    monkeypatch.setattr(index_access, 'resolve_knowledge_resource', lambda _: installed)
     from knowledge.structured_facts import _declared_instruction_alias_targets
     try:
         found = _declared_instruction_alias_targets('synthetic transfer synthetic absent', plc_model=query_model)
@@ -224,7 +229,7 @@ def test_selected_payload_read_failure_closes_connections_and_reports_failure(
     registry = InstructionRegistry()
     registry.load_instruction_owner_store(manifest)
     monkeypatch.setattr('plc.instructions.DEFAULT_INSTRUCTION_REGISTRY', registry)
-    monkeypatch.setattr(index_access, 'resource_path', lambda _: installed)
+    monkeypatch.setattr(index_access, 'resolve_knowledge_resource', lambda _: installed)
     error = error_type('synthetic payload read failure')
     def unreadable(*args, **kwargs):
         raise error
@@ -259,7 +264,7 @@ def test_broad_hydrates_only_selected_owner_packets(tmp_path, monkeypatch):
     writer.finalize(manifest)
     registry=InstructionRegistry();registry.load_instruction_owner_store(manifest)
     monkeypatch.setattr('plc.instructions.DEFAULT_INSTRUCTION_REGISTRY',registry)
-    monkeypatch.setattr(index_access,'resource_path',lambda _:database)
+    monkeypatch.setattr(index_access,'resolve_knowledge_resource',lambda _:database)
     real=publication.hydrate_owner_packet;calls=[]
     def hydrate(db, owner):
         calls.append(owner)

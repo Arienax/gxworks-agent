@@ -2,31 +2,68 @@
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 """Decode sampled LD grid records with operand spans for lossless edits."""
+import math
 import re
+import struct
 from dataclasses import dataclass
 
+from plc.device_profiles import SOURCE_DEVICE_PROFILES
+
 from .container import has_table, read_database
-from .devices import DEVICE_PREFIXES, device_radix, format_ld_device
+from .devices import DEVICE_PREFIXES, canonical_device, device_radix, format_ld_device
 from .metadata import normalize_guid, pou_names
 from .models import AnalysisState, GX3FormatError, project_coverage
+from .native_support import IQF_LD_CPUS, IQR_LD_CPUS, IQR_PLAIN_PULSE_CPUS
 from .stdb import parse_st
 
 _DEVICE = re.compile(r"d\{s=#:a=(-?\d+):vt=nn\}")
 _LITERAL = re.compile(r"c\{s=#:v=(-?\d+)(?::t=(#))?(?::si=s)?\}")
+_REAL_LITERAL = re.compile(r"c\{s=#:v=([0-9A-F]{1,8})\}")
+_STRING_LITERAL = "c{s=#:v=#:t=#}"
 _BIT = re.compile(r"M\{b=(d\{[^{}]+\}):m=(c\{[^{}]+\})\}")
+_INDEXED = re.compile(r"M\{b=(d\{[^{}]+\}):m=(d\{s=#:a=(\d+):vt=nn\})\}")
+_LABEL_ID = re.compile(r"_lid/(\d+)/(\d+)")
+_LABEL = "l{id=#}"
 _DIMENSIONS = re.compile(r"(\d+)x(\d+)")
 _POSITION = re.compile(r"(\d+),(\d+)")
-_ARG_TYPES = {"Abl", "A16", "A32"}
 _EDGES = {"p": "rising", "f": "falling"}
 # GX Works3 1.128.0.1 compiled NC, edge, parallel and parallel-coil controls.
-_TESTED_GRID_CPUS = frozenset({"FX5U", "R04CPU"})
+_TESTED_GRID_CPUS = IQF_LD_CPUS | IQR_LD_CPUS
 _INLINE = re.compile(r"\.I\+ST([0-9a-fA-F]{32})")
 _INLINE_CELL = re.compile(r"ist\{st=#:t=#:dim=(\d+)x(\d+)\}")
 _APP_OPERANDS = {"MOV": ("read", "write"), "DMOV": ("read", "write"),
                  "OUT__16": ("write", "read"), "OUTH__16": ("write", "read"),
-                 "OUTHS__16": ("write", "read"), "OUT__32": ("write", "read")}
-_BIT_APP_WRITERS = {"FX5U": {"SET", "RST", "PLS", "PLF"}, "R04CPU": {"SET", "RST"}}
+                 "OUTHS__16": ("write", "read"), "OUT__32": ("write", "read"),
+                 "PLSY": ("read", "read", "write"), "PWM": ("read", "read", "write"),
+                 "DRVI": ("read", "read", "write", "write"),
+                 "SFTL": ("read", "read_write", "read", "read"), "WSFL": ("read", "read_write", "read", "read"),
+                 "BSFL": ("read_write", "read"), "DSFL": ("read_write", "read"),
+                 "SFL": ("read_write", "read"), "FOR": ("read",), "CALL": ("reference",),
+                 "NEXT": (), "FEND": (), "SRET": (), "EI": (), "DI": (), "IRET": ()}
+_RANGE_SHIFTS = {"SFTL", "WSFL", "BSFL", "DSFL"}
+_FLOW = {"FOR", "NEXT", "FEND", "CALL", "SRET", "EI", "DI", "IRET"}
 _COMPARISONS = ("=", "<>", ">", ">=", "<", "<=")
+_COMPARISON_ARG_TYPES = {"A16s": "int16", "A32s": "int32", "Ar32": "float", "Ass": "string"}
+# GX Works3 1.128J uses type 2 for line statements shown in the Navigation tree.
+LINE_STATEMENT_TYPES = (1, 2)
+_STATEMENT = re.compile(r"V1:1:([0-9]{1,9}):(.*):st\{st=c\{t=#:st=([is])\}:dim=(?:0|14)x1\}", re.S)
+
+
+def statement_length(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def encode_line_statement(text):
+    """Serialize a peripheral statement preceding its ladder grid."""
+    return f"V1:1:{statement_length(text)}:{text}:st{{st=c{{t=#:st=s}}:dim=0x1}}"
+
+
+def _decode_line_statement(raw):
+    match = _STATEMENT.fullmatch(raw) if isinstance(raw, str) else None
+    if match is None or int(match[1]) != statement_length(match[2]):
+        raise GX3FormatError("Invalid LD line statement record")
+    return dict(comment=match[2].replace("\r\n", "\n"),
+                statement_storage="peripheral" if match[3] == "s" else "plc")
 
 
 @dataclass(frozen=True)
@@ -50,8 +87,9 @@ _COMMON_OUTPUTS = {
     "OUT": _output_form("c", 1, "Abl", "write"),
     "SET": _output_form("SET", 3, "Abl", "write"),
     "RST": _output_form("RST", 3, "Abl", "write"),
+    "FF": _output_form("FF", 2, "Abl", "read_write"),
 }
-_FX5U_OUTPUTS = {
+_IQF_OUTPUTS = {
     **_COMMON_OUTPUTS,
     "PLS": _output_form("PLS", 3, "Abl", "write"),
     "PLF": _output_form("PLF", 3, "Abl", "write"),
@@ -72,14 +110,15 @@ _FX5U_OUTPUTS = {
        for op, dest in (("ADD", "A16s"), ("SUB", "A16s"), ("MUL", "A32s"), ("DIV", "A32s"),
                         ("+", "A16s"), ("-", "A16s"), ("*", "A32s"), ("/", "A32s"))},
 }
-_LD_OUTPUT_FORMS = {"FX5U": _FX5U_OUTPUTS, "R04CPU": {
+_IQR_OUTPUTS = {
     **_COMMON_OUTPUTS,
-    **{op: _FX5U_OUTPUTS[op] for op in ("RST_WORD", "OUT_T", "OUT_C", "OUTH", "MOV", "MOVP", "DMOV", "BMOV", "FMOV",
+    **{op: _IQF_OUTPUTS[op] for op in ("RST_WORD", "OUT_T", "OUT_C", "OUTH", "MOV", "MOVP", "DMOV", "BMOV", "FMOV",
                                        "INC", "INCP", "DEC", "DECP", "+", "-", "*", "/")},
-    **{op: _FX5U_OUTPUTS[symbol] for op, symbol in zip(("ADD", "SUB", "MUL", "DIV"), ("+", "-", "*", "/"))},
+    **{op: _IQF_OUTPUTS[symbol] for op, symbol in zip(("ADD", "SUB", "MUL", "DIV"), ("+", "-", "*", "/"))},
     "PLS": _output_form("PLS", 3, "Abl", "write", "p"),
     "PLF": _output_form("PLF", 3, "Abl", "write", "f"),
-}}
+}
+_LD_OUTPUT_FORMS = {**dict.fromkeys(IQF_LD_CPUS, _IQF_OUTPUTS), **dict.fromkeys(IQR_LD_CPUS, _IQR_OUTPUTS)}
 _LD_OUTPUT_DECODERS = {
     cpu: {(form.symbol, form.flag, form.types): form for form in forms.values()}
     for cpu, forms in _LD_OUTPUT_FORMS.items()
@@ -89,7 +128,11 @@ for _decoder in _LD_OUTPUT_DECODERS.values():
     _decoder.update({(form.symbol, form.flag, form.types): form for form in _INPLACE_ARITHMETIC.values()})
 for _op, _flag in (("PLS", "p"), ("PLF", "f")):
     _form = _output_form(_op, 3, "Abl", "write", _flag)
-    _LD_OUTPUT_DECODERS["FX5U"][_form.symbol, _form.flag, _form.types] = _form
+    for _cpu in IQF_LD_CPUS:
+        _LD_OUTPUT_DECODERS[_cpu][_form.symbol, _form.flag, _form.types] = _form
+    _form = _IQF_OUTPUTS[_op]
+    for _cpu in IQR_PLAIN_PULSE_CPUS:
+        _LD_OUTPUT_DECODERS[_cpu][_form.symbol, _form.flag, _form.types] = _form
 
 
 def _parts(text):
@@ -182,7 +225,7 @@ def _instruction(text, offset):
     types = []
     for text, start in _list(spec.get("as", ("[]", 0))):
         arg = _record(text, "as", start)
-        if arg.keys() != {"vt"} or arg["vt"][0] not in _ARG_TYPES | {"A16s", "A32s", "Aea"}:
+        if arg.keys() != {"vt"} or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", arg["vt"][0]):
             raise GX3FormatError("LD instruction and operand type counts disagree")
         types.append(arg["vt"][0])
     if len(operands) != len(types):
@@ -190,12 +233,22 @@ def _instruction(text, offset):
     return category, spec["ct"][0], operands, types
 
 
-def _operand(raw, offset, take, cpu, access):
+def _operand(raw, offset, take, cpu, access, labels=None, comparison_type=None):
     token = take()
     bit, bit_span = None, None
     device = _DEVICE.fullmatch(raw)
     literal = _LITERAL.fullmatch(raw)
+    if comparison_type == "float" and token == "E_2n" and (real := _REAL_LITERAL.fullmatch(raw)):
+        value = struct.unpack(">f", int(real[1], 16).to_bytes(4, "big"))[0]
+        if not math.isfinite(value):
+            raise GX3FormatError("Non-finite LD comparison constant")
+        return dict(kind="constant", symbol=token, value=value, access=access, raw=raw)
+    if comparison_type == "string" and token == "String" and raw == _STRING_LITERAL:
+        value, text = take(), take()
+        return dict(kind="constant", symbol=token, value=value, literal_text=text, access=access, raw=raw)
     viewed = _BIT.fullmatch(raw)
+    indexed = _INDEXED.fullmatch(raw)
+    index_device = None
     if viewed:
         token_bit, constant = take(), _LITERAL.fullmatch(viewed[2])
         if token_bit != "Dots" or constant is None or constant[2] or not 0 <= int(constant[1]) <= 15:
@@ -205,33 +258,56 @@ def _operand(raw, offset, take, cpu, access):
         bit_span = (bit_start + constant.start(1), bit_start + constant.end(1))
         offset += viewed.start(1)
         device = _DEVICE.fullmatch(viewed[1])
+    elif indexed:
+        index_symbol = take()
+        if index_symbol not in {"Zs", "LZs"}:
+            raise GX3FormatError("Unsupported LD index register")
+        index_device = f"{index_symbol[:-1]}{int(indexed[3])}"
+        offset += indexed.start(1)
+        device = _DEVICE.fullmatch(indexed[1])
     if literal and token in {"K_1", "K_2"}:
         value = int(literal[1])
         result = dict(kind="constant", symbol=token, value=value, access=access,
                       value_span=(offset + literal.start(1), offset + literal.end(1)), raw=raw)
         if literal[2]:
             if cpu not in _TESTED_GRID_CPUS:
-                raise GX3FormatError("LD constant text field is unverified for this CPU")
+                raise GX3FormatError(f"LD constants with an alternate text field are unsupported for {cpu}")
             # The native XML uses this spelling even when v differs. Both
             # fields remain available without resolving an effective value.
             result.update(literal_text=take(), literal_uncertain=True)
         return result
-    if device and token in DEVICE_PREFIXES and int(device[1]) >= 0:
+    prefixes = SOURCE_DEVICE_PROFILES.get(cpu, {}).get("device_limits", {})
+    if device and (token in DEVICE_PREFIXES or token in prefixes) and int(device[1]) >= 0:
         value = int(device[1])
         address = format_ld_device(cpu, token, value, bit)
-        uncertain = (address is None or cpu != "FX5U" and value != 0 and token in {"X", "Y"}
+        uncertain = (address is None or cpu not in IQF_LD_CPUS and value != 0 and token in {"X", "Y"}
                      and device_radix(cpu, token) == 8)
-        return dict(kind="device", symbol=token, device=address, access=access,
-                    raw_address=value, bit=bit, bit_span=bit_span, address_uncertain=uncertain,
-                    value_span=(offset + device.start(1), offset + device.end(1)), raw=raw)
+        result = dict(kind="device", symbol=token, device=address, access=access,
+                      raw_address=value, bit=bit, bit_span=bit_span, address_uncertain=uncertain,
+                      value_span=(offset + device.start(1), offset + device.end(1)), raw=raw)
+        if index_device is not None:
+            result.update(index_device=index_device, address_uncertain=True)
+        return result
+    if device and token in {"P", "I"} and int(device[1]) >= 0:
+        return dict(kind="pointer", symbol=f"{token}{device[1]}", access=access, raw=raw)
+    if raw == _LABEL and (identity := _LABEL_ID.fullmatch(token)):
+        row = (labels or {}).get((identity[1], int(identity[2])), {})
+        device = canonical_device(cpu, row["device"]) if row.get("device") else None
+        return dict(kind="label", symbol=row.get("name") or token, device=device, access=access,
+                    address_uncertain=device is None, raw=raw)
     raise GX3FormatError(f"Unsupported LD operand {token!r}")
 
 
-def parse_ladder(raw, cpu):
+def parse_ladder(raw, cpu, *, labels=None):
     """Decode V1 grid source, in original cell and operand order."""
     if not isinstance(raw, str):
         raise GX3FormatError("LD block source is not SQLite text")
     prefix, sep, grid_text = raw.partition("cb{")
+    if not sep:
+        for box in ("fbcs{", "funcs{"):
+            if ":" + box in raw:
+                prefix, sep, grid_text = raw.partition(box)
+                break
     if not sep or not prefix.startswith("V1:") or not prefix.endswith(":"):
         raise GX3FormatError("Unsupported LD block header")
     tokens = prefix[:-1].split(":")
@@ -241,6 +317,25 @@ def parse_ladder(raw, cpu):
     codes, symbols = tokens[2:2 + count], tokens[2 + count:]
     if len(codes) != count or len(symbols) != count or any(not key.isdecimal() for key in codes):
         raise GX3FormatError("LD symbol count and header disagree")
+    if sep in {"fbcs{", "funcs{"}:
+        is_fb = sep == "fbcs{"
+        kind, record = ("FB", "fb") if is_fb else ("FUN", "fun")
+        fields = _record(sep + grid_text, sep[:-1], len(prefix))
+        if not {record, "dim", "ig", "og"} <= fields.keys() or len(symbols) < 2:
+            raise GX3FormatError(f"Unsupported LD {kind} box")
+        width, height = _pair(fields["dim"], _DIMENSIONS, f"Unsupported LD {kind} box dimensions")
+        label = symbols[0]
+        if is_fb:
+            instance = _LABEL_ID.fullmatch(symbols[1])
+            if instance is None:
+                raise GX3FormatError("Unsupported LD FB instance record")
+            key = (instance[1], int(instance[2]))
+            label = (labels or {}).get(key, {}).get("name", symbols[1])
+        if width <= 0 or height <= 0:
+            raise GX3FormatError(f"Empty LD {kind} box dimensions")
+        cell = dict(pos=(0, 0), kind="opaque", operator=symbols[0], width=width, operands=[], raw=sep + grid_text)
+        return dict(cells=[cell], dimensions=(width, height), verticals=[], pointer_grid=None, pointer_labels=[],
+                    analysis_state=AnalysisState("partial", (f"LD {kind} {label}: pin graphs are not decoded",)))
     symbol_index = 0
 
     def take():
@@ -254,6 +349,17 @@ def parse_ladder(raw, cpu):
     if not width or not height:
         raise GX3FormatError("Empty LD grid dimensions")
     cells, positions, reasons = [], set(), []
+    pointer_labels = []
+    if pointer is not None:
+        record = _record(pointer, "pg")
+        for item, start in _list(record["ps"]):
+            label = _record(item, "p", start)
+            if label.keys() != {"s", "pos"}:
+                raise GX3FormatError("Unsupported LD pointer record")
+            operand = _operand(*label["s"], take, cpu, "reference")
+            if operand["kind"] != "pointer":
+                raise GX3FormatError("Unsupported LD pointer operand")
+            pointer_labels.append(operand["symbol"])
     for item, start in entries:
         cell = _record(item, "e", start)
         if cell.keys() != {"s", "pos"}:
@@ -285,11 +391,12 @@ def parse_ladder(raw, cpu):
                         info["edge"] = _EDGES[flag]
                 info.update(kind="contact", operator=op, polarity=polarity)
                 if polarity is None:
-                    reasons.append(f"LD contact polarity is unverified for {op!r}")
+                    reasons.append(f"Unsupported LD contact form: operator {op!r}, flag {flag!r}")
                 access = ("read",)
             elif (category == "ct" and flag == "a" and cpu in _TESTED_GRID_CPUS and op in _COMPARISONS
-                  and argtypes in (["A16s", "A16s"], ["A32s", "A32s"])):
-                info.update(kind="contact", operator=op, polarity="normally_open", comparison=op, width=3)
+                  and len(argtypes) == 2 and argtypes[0] == argtypes[1] and argtypes[0] in _COMPARISON_ARG_TYPES):
+                info.update(kind="contact", operator=op, polarity="normally_open", comparison=op, width=3,
+                            comparison_data_type=_COMPARISON_ARG_TYPES[argtypes[0]])
                 access = ("read", "read")
             elif category == "cl" and op == "c" and flag == "a":
                 info.update(kind="coil", operator=op)
@@ -297,54 +404,57 @@ def parse_ladder(raw, cpu):
             elif category == "cl" and (form := _LD_OUTPUT_DECODERS.get(cpu, {}).get((op, flag, tuple(argtypes)))):
                 info.update(kind="instruction", operator=op, width=form.width)
                 access = form.directions
-            elif category == "cl" and flag == "a" and op in _APP_OPERANDS and set(argtypes) <= _ARG_TYPES:
-                info.update(kind="instruction", operator=op)
-                access = _APP_OPERANDS[op]
-            elif category == "cl" and flag == "a" and argtypes == ["Abl"] and op in _BIT_APP_WRITERS.get(cpu, ()):
-                info.update(kind="instruction", operator=op)
-                access = ("write",)
-            elif category == "cl" and flag == "a" and argtypes == ["Abl"] and op == "ALT" and cpu == "FX5U":
-                info.update(kind="instruction", operator=op)
-                access = ("read_write",)
-            elif all(_DEVICE.fullmatch(arg) or ((literal := _LITERAL.fullmatch(arg)) and not literal[2])
+            elif category == "cl" and (directions := _APP_OPERANDS.get(op)) is not None and len(args) == len(directions):
+                info.update(kind="instruction", operator=op, width=len(args) + 1)
+                access = directions
+                if op in _RANGE_SHIFTS:
+                    reasons.append(f"LD {op} device ranges are represented by their starting addresses")
+                if op in _FLOW:
+                    reasons.append(f"LD {op} execution order is not evaluated")
+            elif all(arg == _LABEL or _DEVICE.fullmatch(arg) or _INDEXED.fullmatch(arg) or _BIT.fullmatch(arg)
+                     or ((literal := _LITERAL.fullmatch(arg)) and not literal[2])
                      for arg, _ in args):
-                # These scalar forms consume one symbol each. Preserve the cell
-                # and its position while withholding any unverified direction.
-                for _ in args:
-                    take()
-                info.update(kind="opaque", operator=op)
+                info.update(kind="opaque", operator=op, width=len(args) + 1)
+                access = ("reference",) * len(args)
                 reasons.append(f"Unsupported LD operator {op!r}")
-                cells.append(info)
-                continue
             else:
                 raise GX3FormatError(f"Unsupported LD operator {op!r}")
             if len(args) != len(access):
                 raise GX3FormatError("LD operand count differs from decoded instruction")
-            info["operands"] = [_operand(arg, index, take, cpu, direction)
+            info["operands"] = [_operand(arg, index, take, cpu, direction, labels, info.get("comparison_data_type"))
                                 for (arg, index), direction in zip(args, access)]
-            if info["kind"] in {"contact", "coil"} and not info.get("comparison") and info["operands"][0]["kind"] != "device":
+            if (info["kind"] in {"contact", "coil"} and not info.get("comparison")
+                    and info["operands"][0]["kind"] not in {"device", "label"}):
                 raise GX3FormatError("An LD contact or coil requires a device operand")
             if any(operand.get("literal_uncertain") for operand in info["operands"]):
                 reasons.append("LD constant text and numeric value require separate verification")
             if any(operand["kind"] == "device" and operand["device"] is None for operand in info["operands"]):
-                if cpu == "FX5U" and any(operand.get("symbol") in {"X", "Y"} and operand.get("device") is None
+                if cpu in IQF_LD_CPUS and any(operand.get("symbol") in {"X", "Y"} and operand.get("device") is None
                                          for operand in info["operands"]):
                     reasons.append("FX5 LD X/Y token contains an invalid octal digit")
                 else:
                     reasons.append(f"LD device radix is unavailable for {cpu}")
-            elif any(operand.get("address_uncertain") for operand in info["operands"]):
-                reasons.append("FX5 LD X/Y numeric storage differs from comment storage in CSV-authored samples")
+            if any(operand.get("index_device") for operand in info["operands"]):
+                reasons.append("LD indexed device addresses depend on index register values")
+            if any(operand["kind"] == "label" and operand["address_uncertain"] for operand in info["operands"]):
+                reasons.append("LD labels without fixed devices are symbolic")
+            if any(operand["kind"] == "device" and operand["address_uncertain"] and not operand.get("index_device")
+                   for operand in info["operands"]):
+                reasons.append(f"iQ-F X/Y LDDB address decoding is unavailable for {cpu}")
         else:
             raise GX3FormatError(f"Unsupported LD graphical cell {text[:40]!r}")
         cells.append(info)
     if symbol_index != len(symbols):
         raise GX3FormatError("LD grid left one or more source symbols unused")
-    if (height != 1 or verticals) and (cpu not in _TESTED_GRID_CPUS or not verticals or any(
-            y == 0 or y == height for _, y in verticals)):
-        reasons.append("Multi-row LD wiring and branch joins are unverified")
+    if height != 1 or verticals:
+        if cpu not in _TESTED_GRID_CPUS:
+            reasons.append(f"LD branch decoding is unavailable for {cpu}")
+        elif not verticals or any(y == 0 or y == height for _, y in verticals):
+            reasons.append("LD branch joins are missing or lie outside the grid rows")
     if pointer is not None:
-        reasons.append("LD pointer grid semantics are unverified")
+        reasons.append("LD pointer grid execution paths are unsupported")
     return dict(cells=cells, dimensions=(width, height), verticals=verticals, pointer_grid=pointer,
+                pointer_labels=pointer_labels,
                 analysis_state=AnalysisState("partial", tuple(dict.fromkeys(reasons))) if reasons else AnalysisState())
 
 
@@ -359,6 +469,7 @@ def verify_lddb_roundtrip(raw, decoded, cpu):
             and original["verticals"] == decoded.get("verticals", [])
             and all(raw[start:end] == str(operand.get("raw_address", operand.get("value")))
                     for cell in original["cells"] for operand in cell["operands"]
+                    if "value_span" in operand
                     for start, end in (operand["value_span"],)))
 
 
@@ -370,7 +481,7 @@ def _read_mil(container, keys):
     return rows
 
 
-def read_lddb(data, member, cpu, metadata, interfaces, container):
+def read_lddb(data, member, cpu, metadata, interfaces, container, *, labels=None):
     blocks, inline, reasons = [], {}, []
     with read_database(data, member) as db:
         if has_table(db, "IstBlocks"):
@@ -389,13 +500,20 @@ def read_lddb(data, member, cpu, metadata, interfaces, container):
             if row["blocktype"] == 5:
                 state = AnalysisState()
                 block["kind"] = "end"
-            elif row["blocktype"] != 0:
+            elif row["blocktype"] in LINE_STATEMENT_TYPES:
+                block["kind"] = "statement"
+                try:
+                    block.update(_decode_line_statement(row["data"]))
+                    state = AnalysisState()
+                except (GX3FormatError, UnicodeError) as error:
+                    state = AnalysisState("partial", (str(error),))
+            elif row["blocktype"] not in {0, 4, 6}:
                 state = AnalysisState("unsupported", (f"Unsupported LD block type {row['blocktype']}",))
                 block["kind"] = "unknown"
             else:
                 block["kind"] = "rung"
                 try:
-                    block.update(parse_ladder(row["data"], cpu))
+                    block.update(parse_ladder(row["data"], cpu, labels=labels))
                     state = block["analysis_state"]
                 except (GX3FormatError, TypeError) as error:
                     state = AnalysisState("partial", (str(error),))

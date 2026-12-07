@@ -1319,6 +1319,10 @@ class InstructionRegistry:
         self.fact_bundle_version = metadata.get("fact_bundle_version")
         self._fact_resource = None
 
+    @property
+    def has_selected_owner_store(self):
+        return self._definition_owner_store is not None
+
     def selected_owner_database_path(self):
         """Return the startup-selected, authenticated owner DB without rehashing.
 
@@ -2724,15 +2728,18 @@ def _load_core_language_rules(registry, directory):
 
 
 CATALOG_REQUIRED_FILES = ("common.json", "fx3u.json", "fx5u.json")
-CATALOG_OPTIONAL_FILES = ("fx3u_verified_opcodes.json", "modifier_rules.json", "instruction_families.json")
+CATALOG_OPTIONAL_FILES = ("fx3u_verified_opcodes.json", "modifier_rules.json")
+FAMILY_KNOWLEDGE_FILE = "instruction_families.json"
 CATALOG_OVERLAY_FILES = ("fx3u_contract_promotions.json", "fx3u_operand_semantic_promotions.json",
                          "instruction_capabilities.json")
 
 
-def load_catalog_sources(directory: Path) -> InstructionRegistry:
+def load_catalog_sources(directory: Path, *, include_family_knowledge=False) -> InstructionRegistry:
     """Validate and expand the authored catalogue independently of the RAG owners."""
     paths = tuple(directory / name for name in CATALOG_REQUIRED_FILES)
     paths += tuple(directory / name for name in CATALOG_OPTIONAL_FILES if (directory / name).is_file())
+    if include_family_knowledge and (directory / FAMILY_KNOWLEDGE_FILE).is_file():
+        paths += (directory / FAMILY_KNOWLEDGE_FILE,)
     registry = InstructionRegistry.from_files(paths)
     # Reviewed CPU contracts supersede the older FX3U ledgers.
     compiled_contracts = frozenset(registry._cpu_contracts)
@@ -2747,12 +2754,28 @@ def load_catalog_sources(directory: Path) -> InstructionRegistry:
 
 
 def load_default_instruction_registry() -> InstructionRegistry:
+    from knowledge.mode import external_knowledge_path, is_references_only
     from plc.instruction_catalog_store import read_compiled_catalog
+    from shared.paths import resource_path
 
+    public_only = is_references_only()
     for directory in _candidate_catalog_directories():
         if not all((directory / name).is_file() for name in CATALOG_REQUIRED_FILES):
             continue
-        registry = read_compiled_catalog(directory) or load_catalog_sources(directory)
+        registry = read_compiled_catalog(directory, include_family_knowledge=False if public_only else None)
+        if registry is None:
+            registry = load_catalog_sources(directory, include_family_knowledge=not public_only)
+        if public_only:
+            registry._family_knowledge = ()
+            registry._knowledge_profiles = ()
+            return _load_core_language_rules(registry, directory)
+        external_families = external_knowledge_path("instructions/mitsubishi/" + FAMILY_KNOWLEDGE_FILE)
+        if external_families is not None:
+            from plc.instruction_knowledge import validate_family_knowledge, validate_knowledge_profiles
+            data = json.loads(external_families.read_text(encoding="utf-8"))
+            registry._family_knowledge = tuple(validate_family_knowledge(data.get("instruction_families", []), vendor="mitsubishi"))
+            registry._knowledge_profiles = tuple(validate_knowledge_profiles(data.get("knowledge_profiles", []), vendor="mitsubishi"))
+        runtime_manifest = "knowledge/runtime/instruction_definitions.manifest.json"
         # Opt in to an owner store independently of the base catalogue.
         if "GXW2_INSTRUCTION_OWNER_MANIFEST" in os.environ:
             configured_manifest = os.environ["GXW2_INSTRUCTION_OWNER_MANIFEST"].strip()
@@ -2760,14 +2783,16 @@ def load_default_instruction_registry() -> InstructionRegistry:
                 raise ValueError("GXW2_INSTRUCTION_OWNER_MANIFEST must name a manifest")
             registry.load_instruction_owner_store(Path(configured_manifest).expanduser())
             return _load_core_language_rules(registry, directory)
-        manifest = directory / "instruction_definitions.manifest.json"
+        manifest = (external_knowledge_path(runtime_manifest)
+                    or external_knowledge_path("instructions/mitsubishi/instruction_definitions.manifest.json")
+                    or directory / "instruction_definitions.manifest.json")
         if not (manifest.exists() or manifest.is_symlink()):
-            from shared.paths import resource_path
-            manifest = resource_path("knowledge/runtime/instruction_definitions.manifest.json")
+            manifest = resource_path(runtime_manifest)
         if manifest.exists() or manifest.is_symlink():
             registry.load_instruction_owner_store(manifest)
             return _load_core_language_rules(registry, directory)
-        definitions = directory / "instruction_definitions.json.gz"
+        definitions = (external_knowledge_path("instructions/mitsubishi/instruction_definitions.json.gz")
+                       or directory / "instruction_definitions.json.gz")
         if not definitions.exists():
             definitions = directory / "instruction_definitions.json"
         if definitions.is_file():

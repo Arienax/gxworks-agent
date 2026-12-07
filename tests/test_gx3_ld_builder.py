@@ -4,18 +4,22 @@
 """Structured LD tests with temporary, generated GX3 containers."""
 import pytest
 
-from gx3.analysis import build_gx3_xref, trace_gx3_device
+from gx3.analysis import build_gx3_xref, lint_gx3_project, trace_gx3_device
 from gx3.container import read_container, read_database
+from gx3.devices import device_radix, format_ld_device, ld_device_number
 from gx3.ld_builder import build_ld_rungs, validate_gx3_ladder
 from gx3.lddb import parse_ladder, verify_lddb_roundtrip
 from gx3.models import GX3FormatError
+from gx3.native_support import IQF_LD_CPUS, IQR_LD_CPUS
 from gx3.offline_project import read_gx3_project
 from gx3.writer import write_ld_rungs
+from plc.validation import parse_device_reference
 from tests.test_gx3_offline import LD_MEMBER, archive, config, db
 
 
 END = ("_guid/00000000-0000-0000-0000-000000000099", 1000000.0, 5,
        "V1:0:end{type=end:dim=1x1}", 1, 1, 0)
+LD_CPUS = sorted(IQF_LD_CPUS | IQR_LD_CPUS)
 
 
 def blank_ladder(tmp_path, cpu="FX5U"):
@@ -46,8 +50,45 @@ def rung(conditions, *outputs):
     return dict(conditions=conditions, outputs=list(outputs))
 
 
-@pytest.mark.parametrize("cpu, address, raw_address", [("FX5U", "X10", 16), ("R04CPU", "XA", 10)])
-def test_grid_series_and_radix(cpu, address, raw_address):
+def test_line_statement_storage_order_and_replacement(tmp_path):
+    project = blank_ladder(tmp_path)
+    start = rung(contact("X0"), output("OUT", "Y0"))
+    text = '开机:st{#}<>&"\\😀\r第二行'
+    first = write_ld_rungs(project, [dict(start, comment=text), start]).raw
+    appended = write_ld_rungs(first, [dict(start, comment="追加")], mode="append").raw
+
+    def blocks(raw):
+        return read_gx3_project(raw)["sources"][0]["blocks"]
+
+    before = blocks(first)
+    after = blocks(appended)
+    assert [row["blocktype"] for row in after] == [1, 0, 0, 1, 0, 5]
+    assert [row["pos"] for row in after] == list(range(1, 7))
+    assert after[:3] == before[:3]
+    assert [(row["comment"], row["rowsize"], row["statement_storage"])
+            for row in after if row["kind"] == "statement"] == [
+                (text.replace("\r", "\n"), 1, "peripheral"), ("追加", 1, "peripheral"),
+            ]
+    replacement = blocks(write_ld_rungs(appended, [start]).raw)
+    assert [row["kind"] for row in replacement] == ["rung", "end"]
+    assert replacement[-1]["id"] == before[-1]["id"]
+
+
+@pytest.mark.parametrize("text", ["中" * 1023 + "\n", "😀" * 513, "非法\0字符", "\ud800"])
+def test_line_statement_rejects_unwritable_text(text):
+    source = dict(rung(contact("X0"), output("OUT", "Y0")), comment=text)
+    result = validate_gx3_ladder([source], plc_model="FX5U")
+    assert result["error_count"] == 1
+    assert result["diagnostics"][0]["path"] == "rungs[0].comment"
+
+
+@pytest.mark.parametrize("cpu", LD_CPUS)
+def test_grid_series_and_radix(cpu):
+    iqf = cpu in IQF_LD_CPUS
+    address, logical, raw_address = ("X10", 8, 16) if iqf else ("X1A", 26, 26)
+    assert [device_radix(cpu, prefix) for prefix in ("X", "Y", "B", "W")] == [8 if iqf else 16] * 2 + [16, 16]
+    assert ld_device_number(cpu, "X", logical) == raw_address
+    assert format_ld_device(cpu, "X", raw_address) == address
     rungs = [rung(group("series", contact(address), contact("X1", "nc")), output("OUT", "Y0"))]
     report, (built,) = build_ld_rungs(rungs, plc_model=cpu)
     assert report["status"] == "passed"
@@ -71,9 +112,10 @@ def test_inline_st_synthesis_is_reported_as_unsupported(tmp_path, cpu):
         write_ld_rungs(blank_ladder(tmp_path, cpu), rungs)
 
 
-@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+@pytest.mark.parametrize("cpu", LD_CPUS)
 def test_nested_branches_and_mixed_outputs_are_readable(tmp_path, cpu):
-    conditions = group("series", contact("X0"), group("parallel",
+    first_address = "X10" if cpu in IQF_LD_CPUS else "X1A"
+    conditions = group("series", contact(first_address), group("parallel",
         group("series", contact("M1"), group("parallel", contact("M2"), contact("M3", "nc")), contact("M4")),
         contact("M5")), contact("X1", "nc"))
     raw = write_ld_rungs(blank_ladder(tmp_path, cpu), [
@@ -84,21 +126,25 @@ def test_nested_branches_and_mixed_outputs_are_readable(tmp_path, cpu):
     assert block["dimensions"] == (8, 3)
     assert sum(cell["kind"] == "wire" for cell in block["cells"]) == 2
     assert len(block["verticals"]) == 8
-    assert [(r["device"], r["access"]) for r in build_gx3_xref(project)["devices"]["D0"]] == [("D0", "write")]
+    xref = build_gx3_xref(project)
+    assert [(r["device"], r["access"]) for r in xref["devices"]["D0"]] == [("D0", "write")]
+    assert not any(ref.get("address_uncertain") for ref in xref["references"])
+    lint = lint_gx3_project(project, xref=xref)
+    assert lint["analysis_state"].status != "unreadable"
     for device in ("Y0", "M10", "D0"):
         trace = trace_gx3_device(project, device)
         assert trace["unresolved_path_count"] == 0
         paths = trace["writers"][0]["enable_paths"][0]["condition"]["paths"]
         assert [[c["device"] for c in row["contacts"]] for row in paths] == [
-            ["X0", "M1", "M2", "M4", "X1"],
-            ["X0", "M1", "M3", "M4", "X1"],
-            ["X0", "M5", "X1"],
+            [first_address, "M1", "M2", "M4", "X1"],
+            [first_address, "M1", "M3", "M4", "X1"],
+            [first_address, "M5", "X1"],
         ]
         assert paths[1]["contacts"][2]["polarity"] == "normally_closed"
 
 
 _OUTPUT_INPUTS = {
-    "OUT": ["M1"], "SET": ["M1"], "RST": ["M1"], "PLS": ["M1"], "PLF": ["M1"], "ALT": ["M1"],
+    "OUT": ["M1"], "SET": ["M1"], "RST": ["M1"], "PLS": ["M1"], "PLF": ["M1"], "ALT": ["M1"], "FF": ["M1"],
     "ZRST": ["M1", "M10"], "MOV": [10, "D20"], "MOVP": ["D0", "D20"], "DMOV": [65536, "D20"],
     "BMOV": ["D0", "D20", 3], "FMOV": [10, "D20", 3],
     **dict.fromkeys(("INC", "INCP", "DEC", "DECP"), ["D20"]),
@@ -106,7 +152,7 @@ _OUTPUT_INPUTS = {
 }
 
 
-@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+@pytest.mark.parametrize("cpu", LD_CPUS)
 def test_all_supported_forms_and_comparison_widths(cpu):
     info = validate_gx3_ladder([], plc_model=cpu)
     outputs = [
@@ -131,6 +177,137 @@ def test_all_supported_forms_and_comparison_widths(cpu):
         assert [operand["access"] for operand in parsed["operands"]] == ["read", "read"]
 
 
+@pytest.mark.parametrize("cpu", LD_CPUS)
+def test_model_specific_pulse_and_arithmetic_serialization(cpu):
+    iqf = cpu in IQF_LD_CPUS
+    report, built = build_ld_rungs([
+        rung(contact("X0"), output("PLS", "M1")),
+        rung(contact("X0"), output("PLF", "M2")),
+        rung(contact("X0"), output("ADD", "D0", 2, "D20")),
+        rung(contact("X0"), output("FF", "M54")),
+    ], plc_model=cpu)
+    assert report["status"] == "passed"
+    pulse, fall, arithmetic, invert = [parse_ladder(row.data, cpu)["cells"][-1] for row in built]
+    assert pulse["operator"] == "PLS" and ("ct=a" if iqf else "ct=p") in pulse["raw"]
+    assert fall["operator"] == "PLF" and ("ct=a" if iqf else "ct=f") in fall["raw"]
+    assert arithmetic["operator"] == ("ADD" if iqf else "+")
+    assert invert["operator"] == "FF" and invert["operands"][0]["access"] == "read_write"
+    assert ("ALT" in report["supported_ops"]["outputs"]) == iqf
+
+
+@pytest.mark.parametrize("op", ["ALT", "ALTP"])
+def test_iqr_alt_error_points_to_ff(op):
+    report = validate_gx3_ladder([rung([], output(op, "M54"))], plc_model="R04CPU")
+    assert report["error_count"] == 1
+    diagnostic = report["diagnostics"][0]
+    assert diagnostic["code"] == "GX3_LD_OUTPUT_OP" and op in diagnostic["message"]
+    assert "iQ-R" in diagnostic["suggestion"] and "FF" in diagnostic["suggestion"]
+
+
+def test_native_ladder_plan_uses_shared_il_and_preserves_operand_case():
+    from gx3.ld_mld import plan_ladder_rungs
+
+    start = rung(contact("X0"), output("OUT", "Y0"))
+    report, body = plan_ladder_rungs([start], plc_model="FX5U")
+    assert report["write_path"] == "lddb" and body is None
+
+    condition = group("series", contact("gEnable"),
+                      group("parallel", contact("M0"), group("series", contact("M1"), contact("M2"))))
+    extended = dict(rung(condition, output("MOV", 10, "D0Z0"), output("OUT_ST", "ST0", 2)), comment="中文")
+    report, body = plan_ladder_rungs([start, extended, rung([], output("FOR", 3)), rung([], output("NEXT"))],
+                                     plc_model="FX5U")
+    assert report["status"] == "passed" and report["write_path"] == "bodyMLD"
+    assert body.instructions == (
+        "LD X0", "OUT Y0", ";*中文", "LD gEnable", "LD M0", "LD M1", "AND M2", "ORB", "ANB",
+        "MOV K10 D0Z0", "OUT ST0 K2", "FOR K3", "NEXT",
+    )
+
+
+@pytest.mark.parametrize(("cpu", "instruction", "code"), [
+    ("FX5U", output("SFTL", "X8Z0", "M10", 8, 1), "GX3_LD_DEVICE_RADIX"),
+    ("FX5U", output("SFTL", "M8000", "M10", 8, 1), "GX3_DEVICE_UNAVAILABLE"),
+    ("R04CPU", output("ALT", "M10"), "GX3_LD_OUTPUT_OP"),
+])
+def test_native_route_preserves_cpu_checks(cpu, instruction, code):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    report, body = plan_ladder_rungs([rung([], instruction)], plc_model=cpu)
+    assert body is None
+    assert report["diagnostics"][0]["code"] == code
+
+
+def test_bodymld_append_preserves_statements_and_inline_blocks():
+    from xml.etree import ElementTree as ET
+
+    from gx3.ld_mld import plan_ladder_rungs
+    from gxworks3.project_xml import ladder_mld_contents, ladder_mld_import_xml
+
+    original = ET.fromstring("""<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+        <fileHeader/><contentHeader/><types><pous><pou name="ProgPou" pouType="program">
+        <body><LD/><addData><data><bodyMLD>
+        <instruction content=";*旧行声明"/><instruction content="LD SM400"/>
+        <instruction content="STB1"/><instruction content="END"/>
+        <instruction content="&lt;STB1&gt;"/><instruction content="D0 := 1;"/>
+        <instruction content="&lt;/STB1&gt;"/>
+        </bodyMLD></data></addData></body></pou></pous></types></project>""")
+    row = dict(rung([], dict(op="INLINE_ST", st_text="D1 := 2;")), comment="新行声明")
+    _, body = plan_ladder_rungs([row], plc_model="FX5U")
+    payload, _, _, _ = ladder_mld_import_xml(original, body, cpu="FX5U", mode="append")
+    assert ladder_mld_contents(ET.fromstring(payload).find(".//{*}pou")) == (
+        ";*旧行声明", "LD SM400", "STB1", ";*新行声明", "LD SM400", "STB2", "END",
+        "<STB1>", "D0 := 1;", "</STB1>", "<STB2>", "D1 := 2;", "</STB2>",
+    )
+
+
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_bodymld_typed_comparisons_branches_and_interrupt_pointer(cpu):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    compare = dict(kind="compare", op=">", left=2.0, right="E1.5", data_type="float")
+    string_compare = dict(kind="compare", op="<>", left='"a b"', right='"A b"', width="string")
+    rows = [
+        {"conditions": contact("M0"), "branches": [
+            rung(compare, output("OUT", "Y0")),
+            rung(string_compare, output("OUT", "Y1")),
+            rung([], output("EMOV", -1.5, "D0")),
+        ]},
+        rung([], output("I50")),
+        rung([], output("IRET")),
+    ]
+    report, body = plan_ladder_rungs(rows, plc_model=cpu)
+    assert report["status"] == "passed" and report["write_path"] == "bodyMLD"
+    assert report["rung_summaries"][0]["output_count"] == 3
+    assert body.instructions == ("LD M0", "MPS", "ANDE> E2 E1.5", "OUT Y0", "MRD",
+                                 'AND$<> "a b" "A b"', "OUT Y1", "MPP", "EMOV E-1.5 D0", "I50", "IRET")
+    for width in (16, 32):
+        legacy = dict(kind="compare", op="=", left="D0", right=1, width=width)
+        report, body = plan_ladder_rungs([rung(legacy, output("OUT", "Y0"))], plc_model=cpu)
+        assert report["status"] == "passed" and report["write_path"] == "lddb" and body is None
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e39, 1e-100])
+def test_bodymld_rejects_values_outside_finite_single_precision(value):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    report, body = plan_ladder_rungs([rung([], output("EMOV", value, "D0"))], plc_model="FX5U")
+    assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_FLOAT_RANGE"
+
+
+@pytest.mark.parametrize("row, code", [
+    ({"branches": [], "outputs": [{"op": "OUT", "device": "Y0"}]}, "GX3_LD_BRANCHES"),
+    ({"branches": [None]}, "GX3_LD_OBJECT_REQUIRED"),
+    ({"branches": [{"outputs": [{"op": "I0"}]}]}, "GX3_LD_CONTROL_POSITION"),
+    ({"conditions": {"kind": "no", "device": "M0"}, "outputs": [{"op": "I0"}]}, "GX3_LD_CONTROL_POSITION"),
+    ({"conditions": {"kind": "compare", "op": "=", "width": 32, "data_type": "float", "left": 1, "right": 2},
+      "outputs": [{"op": "OUT", "device": "Y0"}]}, "GX3_LD_COMPARE_OP"),
+])
+def test_bodymld_rejects_ambiguous_branch_or_pointer_shape(row, code):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    report, body = plan_ladder_rungs([row], plc_model="FX5U")
+    assert body is None and report["diagnostics"][0]["code"] == code
+
+
 def test_static_diagnostic_paths_and_bounds():
     rungs = [
         rung(contact("X8"), output("OUT", "Y0")),
@@ -148,7 +325,24 @@ def test_static_diagnostic_paths_and_bounds():
     assert issues[1]["code"] == "GX3_DEVICE_UNAVAILABLE" and "SM400" in issues[1]["suggestion"]
     assert [row["code"] for row in issues[2:]] == [
         "GX3_LD_CONSTANT_RANGE", "GX3_LD_OPERAND_TYPE", "GX3_LD_RESET_RANGE", "GX3_LD_GRID_LIMIT"]
-    assert validate_gx3_ladder([], plc_model="FX5UC")["diagnostics"][0]["code"] == "GX3_LD_CPU_UNSUPPORTED"
+    assert validate_gx3_ladder([], plc_model="L04HCPU")["diagnostics"][0]["code"] == "GX3_LD_CPU_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("cpu", sorted(IQF_LD_CPUS))
+def test_iqf_does_not_accept_hex_xy_or_legacy_m8000(cpu):
+    report = validate_gx3_ladder([
+        rung(contact("XA"), output("OUT", "Y0")),
+        rung(contact("M8000"), output("OUT", "Y0")),
+    ], plc_model=cpu)
+    assert [row["code"] for row in report["diagnostics"]] == ["GX3_LD_DEVICE_RADIX", "GX3_DEVICE_UNAVAILABLE"]
+    assert parse_device_reference("WA", cpu)["number"] == 10
+
+
+@pytest.mark.parametrize("cpu", ["R00CPU", "R01CPU", "R02CPU"])
+def test_compact_iqr_uses_the_8k_xy_numbering_range(cpu):
+    assert parse_device_reference("X1FFF", cpu)["number"] == 8191
+    assert parse_device_reference("Y2000", cpu) is None
+    assert validate_gx3_ladder([rung(contact("M8000"), output("OUT", "Y1F"))], plc_model=cpu)["status"] == "passed"
 
 
 def test_replace_and_append_keep_end_and_original(tmp_path):

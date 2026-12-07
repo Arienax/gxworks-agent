@@ -27,7 +27,7 @@ class ReleaseStagingTests(unittest.TestCase):
         catalog = root / 'resources/instructions/mitsubishi'
         knowledge = root / 'resources/knowledge/runtime'
         catalog.mkdir(parents=True); knowledge.mkdir(parents=True)
-        for name in collector.INSTRUCTION_FILES:
+        for name in collector.PUBLIC_INSTRUCTION_FILES:
             if name not in ('instruction_definitions.json.gz', 'fx3u_step_widths.json'):
                 (catalog / name).write_text('{}')
         raw = fixture()
@@ -35,7 +35,7 @@ class ReleaseStagingTests(unittest.TestCase):
         for entry in raw['entries']: writer.add_entry(entry)
         canonical = knowledge / 'instruction_definitions.manifest.json'
         writer.finalize(canonical)
-        for relative, _ in collector.FILES:
+        for relative, _ in collector.PUBLIC_FILES + collector.PRIVATE_FACT_FILES:
             path = root / relative
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True); path.write_text('{}')
@@ -53,9 +53,33 @@ class ReleaseStagingTests(unittest.TestCase):
         return catalog, knowledge
 
     def invoke(self, root, output):
-        argv = ['build_release', '--resource-root', str(root), '--output', str(output), '--skip-frontend', '--component', 'mcp']
+        argv = ['build_release', '--resource-root', str(root), '--knowledge-profile', 'full_facts',
+                '--output', str(output), '--skip-frontend', '--component', 'mcp']
         with patch.object(sys, 'argv', argv), patch.object(build_release, 'TEMPLATE_NAMES', ()), patch.object(build_release.subprocess, 'run', side_effect=StopBeforeHelpers):
             build_release.main()
+
+    def test_public_main_stages_manual_catalog_and_source_without_databases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, output = Path(tmp) / 'source', Path(tmp) / 'build'
+            relatives = [relative for relative, _ in collector.PUBLIC_FILES]
+            relatives.extend('resources/instructions/mitsubishi/' + name for name in collector.PUBLIC_INSTRUCTION_FILES)
+            for relative in relatives:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(build_release.ROOT / relative, path)
+            argv = ['build_release', '--output', str(output), '--skip-frontend', '--component', 'mcp']
+            with patch.object(sys, 'argv', argv), patch.object(build_release, 'ROOT', root), \
+                    patch.object(build_release, 'TEMPLATE_NAMES', ()), \
+                    patch.object(build_release, 'stage_original_cases') as stage_cases, \
+                    patch.object(build_release.subprocess, 'run', side_effect=StopBeforeHelpers) as run:
+                with self.assertRaises(StopBeforeHelpers):
+                    build_release.main()
+                stage_cases.assert_not_called()
+                self.assertIn(str(root / 'tools/build_workspace_adapter.ps1'), run.call_args.args[0])
+            inputs = output / 'inputs'
+            self.assertTrue((inputs / 'resources/manuals/catalog.json.gz').is_file())
+            collector.assert_public_knowledge_paths(path.relative_to(inputs) for path in inputs.rglob('*') if path.is_file())
+            self.assertTrue((inputs / 'resources/instructions/mitsubishi/common.json').is_file())
 
     def test_actual_main_manifest_and_legacy_source_graph(self):
         for mode in ('canonical', 'local', 'custom', 'legacy'):
@@ -66,7 +90,7 @@ class ReleaseStagingTests(unittest.TestCase):
                 inputs = output/'inputs'
                 self.assertTrue((inputs/'skills/gxworks-mcp-router/SKILL.md').is_file())
                 self.assertTrue((inputs/'resources/knowledge/runtime/plc_facts.sqlite').is_file())
-                names = {Path(p).name for p, _ in collector.runtime_instruction_data(inputs)}
+                names = {Path(p).name for p, _ in collector.runtime_instruction_data(inputs, profile='full_facts')}
                 self.assertIn('common.json', names)
                 if mode == 'legacy': self.assertIn('instruction_definitions.json.gz', names)
                 else:
@@ -92,7 +116,7 @@ with patch.object(build_release, 'TEMPLATE_NAMES', ()), patch.object(build_relea
     except Stop: pass
 """
             env=dict(os.environ);env.pop('PYTHONPATH', None)
-            result=subprocess.run([sys.executable, '-c', code, str(script_dir), '--resource-root', str(root), '--output', str(output), '--component', 'mcp', '--skip-frontend'], env=env, cwd=tmp, capture_output=True, text=True)
+            result=subprocess.run([sys.executable, '-c', code, str(script_dir), '--resource-root', str(root), '--knowledge-profile', 'full_facts', '--output', str(output), '--component', 'mcp', '--skip-frontend'], env=env, cwd=tmp, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((output/'inputs/resources/knowledge/runtime/instruction_definitions.manifest.json').is_file())
 
@@ -116,7 +140,7 @@ for node in tree.body:
     nodes.append(node)
 namespace={'SPECPATH':str(spec.parent)}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(spec),'exec'),namespace)
-selected=namespace['runtime_instruction_data'](Path(sys.argv[2]))
+selected=namespace['runtime_instruction_data'](Path(sys.argv[2]), profile='full_facts')
 assert any(Path(source).name=='instruction_definitions.manifest.json' for source,destination in selected)
 assert any(Path(source).suffix=='.sqlite' for source,destination in selected)
 """

@@ -18,11 +18,19 @@ import urllib.request
 import urllib.parse
 
 URL = "https://github.com/Arienax/gxworks-agent"
+SRC = Path(__file__).resolve().parents[1] / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+
+def package_profile(package):
+    corpus = json.loads((Path(package) / "release.json").read_text(encoding="utf-8"))["runtime_corpus"]
+    return {"official_manual_locator_v1": "references_only", "authored_plc_facts_v1": "full_facts"}[corpus]
 
 
 def audit(package, component):
     from runtime_knowledge_resources import audit_packaged_knowledge
-    audit_packaged_knowledge(package)
+    audit_packaged_knowledge(package, profile=package_profile(package))
     required = {"LICENSE", "NOTICE", "LICENSE-SCOPE.md", "THIRD_PARTY_NOTICES.md",
                 "THIRD_PARTY_LICENSES/README.md", "gxw/templates/fx3u.gxw",
                 "gxw/templates/blank-fbd-projects.zip.xz",
@@ -50,19 +58,29 @@ def audit(package, component):
     for directory, name in (("workspace-adapter", "PlcAi.WorkspaceSourceSave.exe"),
                             ("native-active", "PlcAi.ActiveDocument.exe"),
                             ("hardware-reader", "PlcAi.HardwareReader.exe"),
-                            ("simulator-gateway", "PlcAi.GxSimulator2Gateway.exe")):
+                            ("simulator-gateway", "PlcAi.GxSimulator2Gateway.exe"),
+                            ("gxworks3-adapter", "PlcAi.GxWorks3Adapter.exe")):
         assert (package / directory / name).is_file()
     from PyInstaller.archive.readers import CArchiveReader
     mcp_exe = package / "gxworks-agent-mcp.exe"
     assert mcp_exe.is_file()
     assert not tuple(package.glob("*.cmd"))
     modules = set(CArchiveReader(str(mcp_exe)).open_embedded_archive('PYZ.pyz').toc)
-    forbidden = {'openai', 'jiter', 'fastapi', 'uvicorn', 'pdfplumber', 'pdfminer', 'pypdfium2',
+    forbidden = {'openai', 'jiter', 'fastapi', 'uvicorn', 'pdfplumber', 'pdfminer', 'PIL', 'pymupdf', 'fitz',
                  'haystack_experimental', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'pytest', '_pytest', 'IPython'}
+    if package_profile(package) == 'references_only':
+        forbidden.add('numpy')
     unexpected = {name.split('.')[0] for name in modules} & forbidden
     assert not unexpected, 'Non-runtime MCP dependencies: ' + repr(sorted(unexpected))
     assert 'integrations.web' not in modules
     assert 'haystack.components.routers.metadata_router' in modules
+    assert 'py7zr' in modules, 'GX3 7z archive support must be bundled'
+    assert {'pypdfium2', 'pypdfium2_raw'} <= modules, 'Official manual reader must be bundled'
+    for path in ('pypdfium2/version.json', 'pypdfium2_raw/version.json', 'pypdfium2_raw/pdfium.dll',
+                 'THIRD_PARTY_LICENSES/pypdfium2/LICENSES/Apache-2.0.txt',
+                 'THIRD_PARTY_LICENSES/pypdfium2/LICENSES/BSD-3-Clause.txt',
+                 'THIRD_PARTY_LICENSES/pypdfium2/data/windows_x64/BUILD_LICENSES/pdfium.txt'):
+        assert (package / path).is_file(), path
     exe = package / ("GXWorks-Agent-Web.exe" if component == "full" else "gxworks-agent-mcp.exe")
     assert exe.is_file()
     if component == "mcp":
@@ -80,27 +98,33 @@ def audit(package, component):
 def environment(scratch):
     # No inherited credentials or installed service/workspace configuration.
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("PLC_", "GXWORKS_", "GX_", "OPENAI_", "ANTHROPIC_"))
+           if not key.startswith(("PLC_", "GXWORKS_", "GXW2_", "GX_", "OPENAI_", "ANTHROPIC_"))
            and key not in {"PYTHONPATH", "PYTHONHOME"}}
     env.update(PLC_AI_CONFIG_PATH=str(scratch / "config.json"),
                PLC_AI_DATA_DIR=str(scratch / "data"), GXWORKS_MCP_WORKSPACE_DIR=str(scratch / "workspace"))
     return env
 
 
-def smoke_mcp(exe, scratch):
+def smoke_mcp(exe, scratch, *, profile):
     import anyio
     from mcp.client.session import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
+    from py7zr import SevenZipFile
     env = environment(scratch)
     st = subprocess.run([str(exe), '--self-test-st'], cwd=scratch, env=env, capture_output=True, timeout=90)
     assert st.returncode == 0, (st.stdout.decode(errors='replace'), st.stderr.decode(errors='replace'))
     assert json.loads(st.stdout)['bounded_behavior'] == 'passed'
+    knowledge = subprocess.run([str(exe), '--self-test-knowledge'], cwd=scratch, env=env,
+                               capture_output=True, timeout=90)
+    assert knowledge.returncode == 0 and json.loads(knowledge.stdout)['mode'] == profile, knowledge
     result = subprocess.run([str(exe), "--help"], cwd=scratch, env=env, capture_output=True, timeout=30)
     assert result.returncode == 0 and not result.stdout and URL.encode() in result.stderr
+    gx3 = scratch / 'offline.gx3'
+    with SevenZipFile(gx3, 'w') as archive:
+        archive.writestr(b'<Project><Config Unit="FX5U" UnitId="528"/></Project>', 'Config.xml')
     params = StdioServerParameters(command=str(exe), args=["--local", "--workspace", str(scratch / "workspace"),
                                   "--state-dir", str(scratch / "state")], cwd=scratch, env=env)
     async def exercise():
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
         from application.read_delivery import assemble_read_pages, serialized_size
         with anyio.fail_after(120):
             with (scratch / "mcp.log").open("w", encoding="utf-8") as errors:
@@ -109,7 +133,13 @@ def smoke_mcp(exe, scratch):
                         initialized = await client.initialize()
                         assert str(initialized.server_info.website_url) == URL
                         assert URL in initialized.instructions
-                        count = len((await client.list_tools()).tools)
+                        tools = (await client.list_tools()).tools
+                        count = len(tools)
+                        assert any(tool.name == 'read_official_manual_pages' for tool in tools)
+                        inspected = await client.call_tool('inspect_gx3_project', {'path': str(gx3)})
+                        assert not inspected.is_error, inspected
+                        gx3_result = inspected.structured_content['data']
+                        assert gx3_result['archive_format'] == '7z' and gx3_result['cpu'] == 'FX5U', inspected
                         async def read(tool, arguments):
                             pages = []
                             budget = arguments.get('read_budget_tokens')
@@ -134,16 +164,25 @@ def smoke_mcp(exe, scratch):
                         created = await client.call_tool("create_project", {"name": "Release smoke", "plc_model": "FX3U", "target_mode": "ladder"})
                         assert not created.is_error, created
                         facts = await read('search_plc_manual', {'query': 'PLSY 操作数', 'plc_model': 'FX3U', 'top_k': 2})
-                        fact_rows = facts['results']
-                        assert fact_rows and all(row.get('knowledge') and
-                            all(isinstance(unit, dict) for unit in row['knowledge']) for row in fact_rows)
-                        assert all(not set(row) & {'id', 'source_id', 'manual_id', 'technical_status', 'distribution_status'} for row in fact_rows)
-                        assert all('native_compile' not in json.dumps(row['knowledge']) for row in fact_rows)
-                        assert all('[PAGE ' not in json.dumps(row['knowledge']) and
-                                   '[TABLE page=' not in json.dumps(row['knowledge']) for row in fact_rows)
-                        debug_facts = await read('search_plc_manual', {'query': 'AND 操作数', 'plc_model': 'FX3U', 'top_k': 1, 'debug': True})
-                        debug_rows = debug_facts['results']
-                        assert debug_rows and all(row['id'] and row.get('content_origin') == 'authored_fact' for row in debug_rows)
+                        assert facts['mode'] == profile
+                        if profile == 'references_only':
+                            assert facts['results'] == [] and facts['count'] == len(facts['references'])
+                            assert any(row['manual_number'] == 'JY997D16601' and row['section_number'] and row['pdf_pages']
+                                       for row in facts['references']), facts
+                            debug = await read('search_plc_manual', {'query': 'PLSY 操作数', 'plc_model': 'FX3U',
+                                                                     'top_k': 1, 'debug': True})
+                            assert debug['match_trace']['route_tokens']['opcodes'] == {'PLSY': 'PLSY'}, debug
+                        else:
+                            fact_rows = facts['results']
+                            assert fact_rows and all(row.get('knowledge') and
+                                all(isinstance(unit, dict) for unit in row['knowledge']) for row in fact_rows)
+                            assert all(not set(row) & {'id', 'source_id', 'manual_id', 'technical_status', 'distribution_status'} for row in fact_rows)
+                            assert all('native_compile' not in json.dumps(row['knowledge']) for row in fact_rows)
+                            assert all('[PAGE ' not in json.dumps(row['knowledge']) and
+                                       '[TABLE page=' not in json.dumps(row['knowledge']) for row in fact_rows)
+                            debug_facts = await read('search_plc_manual', {'query': 'AND 操作数', 'plc_model': 'FX3U', 'top_k': 1, 'debug': True})
+                            debug_rows = debug_facts['results']
+                            assert debug_rows and all(row['id'] and row.get('content_origin') == 'authored_fact' for row in debug_rows)
                         context = await read("get_generation_context", {"user_requirement": "X0 controls Y0", "workflow": "direct_generation"})
                         assert 'generation_handoff' not in context
                         ladder = {"result": {"r": [
@@ -157,16 +196,27 @@ def smoke_mcp(exe, scratch):
                         assert not artifacts.is_error, artifacts
                         files = artifacts.structured_content["data"]["artifacts"]
                         assert files and all(Path(item["path"]).is_file() for item in files)
-                        return {"tool_count": count, "project_created": True, "candidate_saved": True, "artifacts": len(files), "github_metadata": True}
-    return anyio.run(exercise)
+                        return {"tool_count": count, "project_created": True, "candidate_saved": True, "artifacts": len(files),
+                                "github_metadata": True, "gx3_7z_read": True}
+    try:
+        return anyio.run(exercise)
+    except Exception as error:
+        log = scratch / 'mcp.log'
+        if log.is_file():
+            details = log.read_text(encoding='utf-8', errors='replace').strip()
+            if details:
+                error.add_note(details[-4000:])
+        raise
 
 
-def smoke_web(exe, scratch):
+def smoke_web(exe, scratch, *, profile):
     env = environment(scratch)
     for flag in ("--self-test-core", "--self-test-st", "--self-test-knowledge",
                  "--self-test-settings", "--self-test-openai-sdk"):
         result = subprocess.run([str(exe), flag], cwd=scratch, env=env, capture_output=True, timeout=90)
         assert result.returncode == 0, (flag, result.stdout.decode(errors="replace"), result.stderr.decode(errors="replace"))
+        if flag == '--self-test-knowledge':
+            assert json.loads(result.stdout)['mode'] == profile, result.stdout
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0)); port = listener.getsockname()[1]
     agent_token = secrets.token_urlsafe(32)
@@ -216,14 +266,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     component = 'full' if args.component == 'web' else args.component
     package = args.package.resolve()
+    profile = package_profile(package)
     exe = audit(package, component)
     with tempfile.TemporaryDirectory(prefix="gx-release-smoke-") as directory:
         scratch = Path(directory)
         mcp_state = scratch / 'mcp'
         mcp_state.mkdir()
-        result = {'mcp': smoke_mcp(exe.with_name('gxworks-agent-mcp.exe'), mcp_state)}
+        result = {'mcp': smoke_mcp(exe.with_name('gxworks-agent-mcp.exe'), mcp_state, profile=profile)}
         if component == 'full':
             web_state = scratch / 'web'
             web_state.mkdir()
-            result['web'] = smoke_web(exe, web_state)
+            result['web'] = smoke_web(exe, web_state, profile=profile)
     print(json.dumps({"component": component, "package_audit": True, **result}))

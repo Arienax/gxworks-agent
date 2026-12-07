@@ -14,7 +14,9 @@ import sys
 import tempfile
 import zipfile
 
-from runtime_knowledge_resources import runtime_instruction_data, runtime_knowledge_data, stage_original_cases
+from runtime_knowledge_resources import (
+    assert_public_knowledge_paths, runtime_instruction_data, runtime_knowledge_data, stage_original_cases,
+)
 from release_notices import stage as stage_notices
 from export_open_source import TEMPLATE_NAMES, safe_template_json, safe_native_encoding
 
@@ -23,13 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 # The collector validates owner manifests through the runtime reader before freeze.
 if str(ROOT / 'src') not in sys.path:
     sys.path.insert(0, str(ROOT / 'src'))
+from knowledge.mode import runtime_corpus_label
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--resource-root', type=Path, required=True,
-                        help='Root containing the separately reviewed runtime fact resources')
+    parser.add_argument('--resource-root', type=Path,
+                        help='External resource root required by full_facts; defaults to the source checkout for references_only')
+    parser.add_argument('--knowledge-profile', choices=('references_only', 'full_facts'), default='references_only')
     parser.add_argument('--component', choices=('full', 'web', 'mcp', 'both'), default='both',
                         help='web is a compatibility alias for full; both builds mcp and full')
     parser.add_argument('--skip-frontend', action='store_true')
@@ -37,6 +41,8 @@ def main():
                         help='DSH SDK source or prebuilt runtime root (also GXWORKS_DSH_SOURCE); required for Full')
     parser.add_argument('--version', default='0.4.0')
     args = parser.parse_args()
+    if args.knowledge_profile == 'full_facts' and args.resource_root is None:
+        parser.error('--resource-root is required with --knowledge-profile full_facts')
     output = args.output.resolve()
     if output == ROOT or output.is_relative_to(ROOT) or ROOT.is_relative_to(output):
         parser.error('use a separate build directory outside the source checkout')
@@ -60,9 +66,12 @@ def _build(args, output, parser):
     def run(label, command, *, env=None, cwd=ROOT):
         print(label, flush=True)
         with (logs / (label + '.log')).open('wb') as stream:
-            result = subprocess.run(command, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT)
+            result = subprocess.run(command, cwd=cwd, env={**(env or os.environ), 'PYTHONIOENCODING': 'utf-8'},
+                                    stdout=stream, stderr=subprocess.STDOUT)
         if result.returncode:
-            print((logs / (label + '.log')).read_text(encoding='utf-8', errors='replace')[-5000:])
+            output_text = (logs / (label + '.log')).read_text(encoding='utf-8', errors='replace')[-5000:]
+            print(output_text.encode(sys.stdout.encoding or 'utf-8', errors='backslashreplace')
+                  .decode(sys.stdout.encoding or 'utf-8'))
             raise SystemExit(label + ' failed; inspect the build log')
 
     if not args.skip_frontend:
@@ -71,15 +80,17 @@ def _build(args, output, parser):
             parser.error('Node.js/npm is required to build the frontend')
         run('frontend-install', [npm, 'ci'], cwd=ROOT / 'web')
         run('frontend-build', [npm, 'run', 'build'], cwd=ROOT / 'web')
-    resource_root = args.resource_root.resolve()
+    resource_root = (args.resource_root or ROOT).resolve()
+    profile = args.knowledge_profile
     inputs = output / 'inputs'
     if inputs.exists() and any(inputs.iterdir()):
         raise ValueError('Use a fresh build output: staged runtime inputs already exist')
-    # Use the same validated graph as release.spec. A manifest replaces only
-    # the definition blob, not the mixed knowledge corpus or seed catalog.
     encoding_source = ROOT / 'resources/instructions/mitsubishi/fx3u_step_widths.json'
-    selected = runtime_knowledge_data(resource_root, native_encoding_source=encoding_source)
-    selected += runtime_instruction_data(resource_root, native_encoding_source=encoding_source)
+    resource_options = dict(profile=profile, native_encoding_source=encoding_source, public_root=ROOT)
+    selected = runtime_knowledge_data(resource_root, **resource_options)
+    selected += runtime_instruction_data(resource_root, **resource_options)
+    if profile == 'references_only':
+        assert_public_knowledge_paths(Path(destination) / Path(source).name for source, destination in selected)
     staged = {}
     for source_name, destination in selected:
         source = Path(source_name)
@@ -106,20 +117,23 @@ def _build(args, output, parser):
             target.write_bytes(safe_template_json(source))
         else:
             shutil.copyfile(source, target)
-    stage_original_cases(inputs / 'resources/knowledge/runtime/original_cases.json')
-    runtime_knowledge_data(inputs)
+    if profile == 'full_facts':
+        stage_original_cases(inputs / 'resources/knowledge/runtime/original_cases.json')
+    runtime_knowledge_data(inputs, profile=profile)
     if args.component != 'mcp':
         from stage_dsh_runtime import stage_dsh_runtime
         stage_dsh_runtime(inputs / 'dsh-runtime', source=args.dsh_source)
-    run('compile-instruction-catalog', [sys.executable, '-m', 'plc.instruction_catalog_store',
-                                       str(inputs / 'resources/instructions/mitsubishi')],
-        env={**os.environ, 'PYTHONPATH': str(ROOT / 'src')})
+    if profile == 'full_facts':
+        run('compile-instruction-catalog', [sys.executable, '-m', 'plc.instruction_catalog_store',
+                                           str(inputs / 'resources/instructions/mitsubishi'), '--include-family-knowledge'],
+            env={**os.environ, 'PYTHONPATH': str(ROOT / 'src')})
     helpers = output / 'helpers'
     for label, script, directory in (
         ('workspace-helper', 'build_workspace_adapter.ps1', 'workspace-adapter'),
         ('active-document-helper', 'build_active_document.ps1', 'native-active'),
         ('hardware-helper', 'build_hardware_reader.ps1', 'hardware-reader'),
         ('simulator-helper', 'build_simulator_gateway.ps1', 'simulator-gateway'),
+        ('gxworks3-helper', 'build_gxworks3_adapter.ps1', 'gxworks3-adapter'),
     ):
         run(label, ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                     '-File', str(ROOT / 'tools' / script), '-OutputDirectory', str(helpers / directory)])
@@ -131,7 +145,8 @@ def _build(args, output, parser):
     for component in components:
         env = os.environ.copy()
         env['PYTHONPATH'] = str(ROOT / 'src') + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
-        env.update(GX_RELEASE_COMPONENT=component, GX_RELEASE_RESOURCES=str(inputs), GX_RELEASE_HELPERS=str(helpers))
+        env.update(GX_RELEASE_COMPONENT=component, GX_RELEASE_RESOURCES=str(inputs), GX_RELEASE_HELPERS=str(helpers),
+                   GX_RELEASE_KNOWLEDGE_PROFILE=profile)
         run('freeze-' + component, [sys.executable, '-m', 'PyInstaller', '--noconfirm',
             '--distpath', str(output / 'dist'), '--workpath', str(output / 'work' / component),
             str(ROOT / 'packaging/pyinstaller/release.spec')], env=env)
@@ -140,11 +155,11 @@ def _build(args, output, parser):
         if component == 'full':
             run('build-web-launcher', [sys.executable, str(ROOT / 'scripts/build_web_launcher.py'),
                                        str(package / 'GXWorks-Agent-Launcher.exe')])
-        stage_notices(package, component)
+        stage_notices(package, component, profile=profile)
         (package / 'release.json').write_text(json.dumps({'version': args.version,
             'source_commit': commit, 'component': component, 'license': 'AGPL-3.0',
             'entrypoints': ['gxworks-agent-mcp.exe'] + (['GXWorks-Agent-Web.exe', 'GXWorks-Agent-Launcher.exe'] if component == 'full' else []),
-            'runtime_corpus': 'authored_plc_facts_v1',
+            'runtime_corpus': runtime_corpus_label(profile),
             **({'generation_runtime': 'bundled-dsh'} if component == 'full' else {})}, indent=2) + '\n', encoding='utf-8')
         run('smoke-' + component, [sys.executable, str(ROOT / 'scripts/release_smoke.py'), component, str(package)])
         archive = artifacts / (name + '-windows-x64.zip')

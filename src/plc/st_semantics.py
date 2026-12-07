@@ -522,6 +522,7 @@ class _DeviceInspector:
             return 'unknown'
         if not spec.st_call:
             self.finding('ST_CALL_COVERAGE', f'{name} ST signature has not been source-verified for {self.model}', offset=offset, severity='unverified')
+            self.findings[-1]['opcode'] = form.opcode
         values = []
         for index, arg in enumerate(operands):
             self.value_type(arg)
@@ -741,6 +742,15 @@ class Inspector(_DeviceInspector):
             # resolves admitted operator tokens through the source marker.
             entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(operator, cpu=self.model)
         if not entry:
+            if not getattr(DEFAULT_INSTRUCTION_REGISTRY, 'has_selected_owner_store', False):
+                feature = DEFAULT_INSTRUCTION_REGISTRY.language_feature('ST.OPERATORS', language='st', cpu=self.model) or {}
+                models = set(target_members(self.model))
+                if models and any(fact.get('dimension') == 'parameters.operator_binding'
+                        and fact.get('status') == 'source_verified'
+                        and models.issubset(fact.get('scope', {}).get('models', ()))
+                        and operator in fact.get('value', {}).get('precedence', {})
+                        for fact in feature.get('facts', ())):
+                    return None
             self.finding('ST_EXPRESSION_COVERAGE',
                 f'{operator} has no exact source-bound ST expression owner for {self.model}',
                 offset=offset, severity='unverified')

@@ -15,7 +15,7 @@ import sqlite3
 import threading
 from urllib.parse import quote
 
-from shared.paths import resource_path
+from knowledge.mode import resolve_knowledge_resource
 
 INDEX_RESOURCE = "knowledge/runtime/plc_facts.sqlite"
 _thread_state = threading.local()
@@ -135,10 +135,10 @@ def row_value(row, columns, default=None):
 
 def index_path():
     try:
-        path = Path(resource_path(INDEX_RESOURCE))
+        path = resolve_knowledge_resource(INDEX_RESOURCE)
     except (OSError, TypeError, ValueError):
         return None
-    if not path.is_file():
+    if path is None:
         return None
     # Renaming/copying the historical full-text corpus must not re-enable it.
     from knowledge.fact_corpus import CORPUS_KIND

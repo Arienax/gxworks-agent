@@ -144,7 +144,7 @@ def _get_fbd_catalog(context: ToolContext, arguments: Mapping[str, Any]) -> Dict
         try:
             knowledge = augment_generation_knowledge(requirement, plc_model=context.plc_model,
                 target_mode='fbd', confirmed_spec=None, catalog=snapshot)
-            discovery = context_manifest(knowledge, stage='generate')['capability_discovery']
+            discovery = context_manifest(knowledge, stage='generate').get('capability_discovery')
         except Exception:  # discovery is an optimisation here, not a requirement
             discovery = None
     selection = select_task_catalog(snapshot, templates=templates, scope=scope, previous=previous,

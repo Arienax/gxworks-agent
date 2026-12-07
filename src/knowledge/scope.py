@@ -240,9 +240,18 @@ def source_subquery(
     )
 
 def runtime_status():
-    """Probe the installed router and bundled index in THIS interpreter, offline."""
+    """Validate the selected knowledge resources in this interpreter, offline."""
     from importlib.metadata import version
     from knowledge.evidence import retrieval_failure
+    from knowledge.mode import current_knowledge_mode, KNOWLEDGE_MODE_REFERENCES_ONLY, runtime_corpus_label
+
+    mode = current_knowledge_mode()
+    scope = {"mode": mode, "runtime_corpus": runtime_corpus_label(mode)}
+    if mode == KNOWLEDGE_MODE_REFERENCES_ONLY:
+        from knowledge.manual_locator import catalog_status
+        catalog = catalog_status()
+        return {**scope, "status": catalog["status"], "catalog": catalog,
+                **({"failure": catalog["failure"]} if "failure" in catalog else {})}
     try:
         from knowledge.index_access import index_path as _index_path
         import sqlite3
@@ -253,15 +262,15 @@ def runtime_status():
                         "fact_bundle_version": DEFAULT_INSTRUCTION_REGISTRY.fact_bundle_version if owner_path is not None else None}
         path = _index_path()
         if path is None or not path.is_file():
-            return {"status": "unavailable", "selected_owner": owner_status, "failure": {"code": "index_missing", "error_type": "FileNotFoundError"}}
+            return {**scope, "status": "unavailable", "selected_owner": owner_status, "failure": {"code": "index_missing", "error_type": "FileNotFoundError"}}
         connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
         try:
             connection.execute("SELECT 1 FROM chunks LIMIT 1").fetchone()
         finally:
             connection.close()
-        return {"status": "available", "selected_owner": owner_status, "engine": plan["engine"], "haystack_version": version("haystack-ai")}
+        return {**scope, "status": "available", "selected_owner": owner_status, "engine": plan["engine"], "haystack_version": version("haystack-ai")}
     except Exception as error:
-        return {"status": "unavailable", "failure": retrieval_failure(error)}
+        return {**scope, "status": "unavailable", "failure": retrieval_failure(error)}
 
 
 def query_is_out_of_scope(query, plc_model):

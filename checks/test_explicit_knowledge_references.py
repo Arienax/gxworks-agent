@@ -52,6 +52,13 @@ def test_runtime_design_and_example_identifiers_keep_their_stored_case():
 
 
 def test_timed_cases_are_delivered_only_for_the_verified_cpu_and_explicit_requests():
+    from knowledge.mode import resolve_knowledge_resource
+    path = resolve_knowledge_resource('knowledge/runtime/original_cases.json')
+    if runtime_index_path() is None or path is None:
+        pytest.skip('Requires mounted fact index and original cases')
+    cases = json.loads(path.read_text(encoding='utf-8'))['cases']
+    if not all(any('case:' + case['id'] == identity for case in cases) for identity in CASE_IDS):
+        pytest.skip('Requires the external timed case supplement')
     rows = retrieve_fact_aware_knowledge(EXAMPLE_REQUEST, plc_model='FX3U', task_type='generate',
                                          top_k=0, source_lanes=('example',))
     assert {row['id'] for row in rows} == CASE_IDS
@@ -64,17 +71,9 @@ def test_timed_cases_are_delivered_only_for_the_verified_cpu_and_explicit_reques
                                             top_k=0, source_lanes=('example',))
 
 
-def test_release_staging_merges_verified_timed_cases_idempotently(tmp_path):
+def test_release_staging_keeps_external_cases_without_the_private_builder(tmp_path):
     staged = tmp_path / 'original_cases.json'
-    staged.write_text(json.dumps({'schema_version': 1, 'cases': [{'id': 'existing-case'}]}), encoding='utf-8')
+    original = {'schema_version': 1, 'cases': [{'id': 'existing-case'}]}
+    staged.write_text(json.dumps(original), encoding='utf-8')
     stage_original_cases(staged)
-    first = staged.read_bytes()
-    stage_original_cases(staged)
-    assert staged.read_bytes() == first
-    cases = {case['id']: case for case in json.loads(first)['cases']}
-    assert set(cases) == {'existing-case', *(identity.removeprefix('case:') for identity in CASE_IDS)}
-    for identity in CASE_IDS:
-        case = cases[identity.removeprefix('case:')]
-        assert case['verification']['static_ir'] == case['verification']['bounded_scan'] == 'passed'
-        assert case['verification']['hardware'] == 'not_performed'
-        assert all('expected' in frame and 'timestamp_ms' in frame for frame in case['frames'])
+    assert json.loads(staged.read_text(encoding='utf-8')) == original

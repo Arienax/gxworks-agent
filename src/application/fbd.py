@@ -582,22 +582,28 @@ def build_fbd_generation_context(request, *, plc_model, confirmed_spec=None, cat
     # The external MCP client's window is unknown. Only Web callers supply
     # their actual provider profile; transport paging has its own fixed cap.
     profile = copy.deepcopy(model_profile) if isinstance(model_profile, dict) else {}
-    from knowledge.retriever import build_knowledge_context
-    from knowledge.structured_facts import generation_aspects
+    from knowledge.mode import is_references_only
     from shared.model_context import technical_context_units, technical_knowledge_coverage
     from application.generation_support import _build_knowledge_query
     source = source_program_context(source_baseline, selected_program=catalog.get('program'), request=requirement,
                                     templates=templates or ()) if source_baseline is not None else None
     query = _build_knowledge_query(requirement, previous,
         (source or {}).get('st_sources'), (source or {}).get('fbd_callers'))
-    base_knowledge = build_knowledge_context(query, plc_model=plc_model,
-        task_type='edit' if previous is not None else 'generate', language='fbd', top_k=3,
-        aspects=generation_aspects(query, language='fbd'))
+    if is_references_only():
+        from knowledge.manual_locator import manual_reference_context
+        base_knowledge = manual_reference_context(query, plc_model=plc_model, language='fbd', top_k=3)
+    else:
+        from knowledge.retriever import build_knowledge_context
+        from knowledge.structured_facts import generation_aspects
+        base_knowledge = build_knowledge_context(query, plc_model=plc_model,
+            task_type='edit' if previous is not None else 'generate', language='fbd', top_k=3,
+            aspects=generation_aspects(query, language='fbd'))
     knowledge = augment_generation_knowledge(requirement, base_knowledge, plc_model=plc_model, target_mode="fbd",
         confirmed_spec=specification, catalog=catalog)
     manifest = context_manifest(knowledge, stage="generate" if previous is None else "edit")
     handoff = handoff_snapshot(specification, evidence=manifest, stage=manifest["stage"])
-    handoff["capability_discovery"] = copy.deepcopy(manifest["capability_discovery"])
+    if "capability_discovery" in manifest:
+        handoff["capability_discovery"] = copy.deepcopy(manifest["capability_discovery"])
     origins = {}
     knowledge_units = technical_context_units(knowledge, origins=origins)
     composed = compose_fbd_context(request=requirement, plc_model=plc_model,
@@ -606,7 +612,8 @@ def build_fbd_generation_context(request, *, plc_model, confirmed_spec=None, cat
         catalog_scope=catalog_scope, templates=templates, device_comments=device_comments,
         comment_tables=comment_tables, knowledge_units=knowledge_units,
         knowledge_coverage=technical_knowledge_coverage(knowledge),
-        discovery=manifest["capability_discovery"],
+        discovery=manifest.get("capability_discovery"),
+        manual_references=manifest.get("manual_references"),
         image_count=len(images or ()) if image_count is None else int(image_count or 0),
         source_baseline=source_baseline, source_context=source,
         task_type=task_type or ("edit" if previous is not None else "generate"))

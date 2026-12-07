@@ -39,7 +39,7 @@ def _report_knowledge_when_started(server, stopped):
     if knowledge["status"] != "available" and not stopped.is_set():
         import json
         print("PLC knowledge unavailable in this Web runtime: " + json.dumps(knowledge, ensure_ascii=True), file=sys.stderr)
-        print("Manual-backed RAG requires a local index built from authorized source materials. Runtime: " + sys.executable, file=sys.stderr)
+        print("Check the manual catalog or the configured full_facts mount for this runtime: " + sys.executable, file=sys.stderr)
 
 
 def _watch_launcher_stop(server, name, stopped):

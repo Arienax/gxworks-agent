@@ -134,9 +134,14 @@ class DesignSession:
         if defer_read:
             state['defer_read'] = True
         instructions = prompt.system_prompt
-        if prompt.knowledge_context.strip():
-            instructions = instructions.replace(prompt.knowledge_context.strip(), 'See the knowledge field.', 1)
         extra = {}
+        if 'manual_references' in prompt.knowledge_context.manifest:
+            from knowledge.manual_locator import GUIDANCE
+            extra['manual_references'] = prompt.knowledge_context.manual_references
+            instructions = instructions.replace(prompt.knowledge_context.strip(),
+                '# Official manual lookup scope\n' + GUIDANCE + ' 定位列表见 manual_references。', 1)
+        elif prompt.knowledge_context.strip():
+            instructions = instructions.replace(prompt.knowledge_context.strip(), 'See the knowledge field.', 1)
         if manual_context is not None:
             from application.instruction_research import include_manual_facts, research_plan
             language = project['target_mode']

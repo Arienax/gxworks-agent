@@ -30,6 +30,7 @@ from knowledge.text_matching import (
 )
 
 from collections.abc import Mapping
+import json
 import re
 import sqlite3
 from shared.context_audit import audit_retrieval_fragment
@@ -433,6 +434,46 @@ def requested_reference_targets(query):
     return design, examples
 
 
+def _external_timed_examples(targets, *, plc_model, task_type):
+    from knowledge.fact_corpus import PUBLICATION_STATUS, source_reference
+    from knowledge.mode import resolve_knowledge_resource
+    from plc.target_identity import target_members
+
+    if not targets:
+        return []
+    try:
+        from knowledge.original_cases import resolve_timed_examples
+    except ModuleNotFoundError as error:
+        if error.name != 'knowledge.original_cases':
+            raise
+    else:
+        return resolve_timed_examples(targets, plc_model=plc_model, task_type=task_type)
+    if task_type not in {'analysis', 'generate', 'edit', 'debug', 'program_review', 'st'}:
+        return []
+    path = resolve_knowledge_resource('knowledge/runtime/original_cases.json')
+    if path is None:
+        return []
+    members = set(target_members(plc_model))
+    rows = []
+    for case in json.loads(path.read_text(encoding='utf-8')).get('cases', ()):
+        target = case.get('id')
+        verification = case.get('verification', {})
+        if (target not in targets or not members.intersection(case.get('models', ()))
+                or any(verification.get(key) != 'passed' for key in ('static_ir', 'bounded_scan'))):
+            continue
+        sources = [source_reference(source) for source in case['references']]
+        metadata = dict(content_origin='original_case', distribution_status=PUBLICATION_STATUS,
+                        technical_status='declared_unverified')
+        packet = dict(kind='example', target=target, scope={'models': case['models']},
+                      value=case, sources=sources, **metadata)
+        rows.append(dict(id='case:' + target, fact_kind='example', fact_target=target,
+                         source='GXWorks Agent', manual_id='project_authored', manual_type='authored_facts',
+                         chunk_type='original_case', section='example / ' + target, plc_models=plc_model,
+                         source_evidence=sources, evidence_scope='typed_facts_only',
+                         text=case['requirement'] + '\n' + json.dumps(packet, ensure_ascii=False), **metadata))
+    return rows
+
+
 def retrieve_fact_aware_knowledge(
     query,
     plc_model="FX3U",
@@ -453,6 +494,9 @@ def retrieve_fact_aware_knowledge(
     instructions, devices and error codes are owned by structured tables.
     BM25/LSA sees only the remaining prose and cannot displace those exact rows.
     """
+    from knowledge.mode import is_references_only
+    if is_references_only():
+        return []
     from knowledge.scope import retrieval_plan, filter_records
     from knowledge.structured_facts import (
         compact_structured_fact_record,
@@ -508,12 +552,11 @@ def retrieve_fact_aware_knowledge(
     if 'design' in reference_lanes:
         references.extend(resolve('design', design_targets, plc_model=plc_model, task_type='analysis') or ())
     if 'example' in reference_lanes:
-        from knowledge.original_cases import resolve_timed_examples
         examples = resolve('example', example_targets, plc_model=plc_model, task_type=task) or []
         references.extend(examples)
         stored = {row.get('fact_target') for row in examples}
-        references.extend(resolve_timed_examples([target for target in example_targets if target not in stored],
-                                                 plc_model=plc_model, task_type=task))
+        references.extend(_external_timed_examples([target for target in example_targets if target not in stored],
+                                                   plc_model=plc_model, task_type=task))
     direct = [
         *resolve_positioning_records(targets.get("positioning"), plc_model=plc_model, task_type=task),
         *resolve_language_records(targets.get('language_features') or (), plc_model=plc_model, task_type=task),
@@ -623,6 +666,14 @@ def build_knowledge_context(
         count = max(0, min(MAX_TOP_K, int(top_k)))
     except (TypeError, ValueError):
         return KnowledgeContext("", {**manifest, "status": "excluded", "reason": "invalid_top_k"})
+    from knowledge.mode import is_references_only
+    if is_references_only():
+        if task in {"contract_repair", "format_repair"}:
+            return KnowledgeContext("", {**manifest, "status": "excluded", "reason": "repair_scope_only"})
+        from knowledge.manual_locator import manual_reference_context
+        context = manual_reference_context(query, plc_model=plc_model, language=language, top_k=count, aspects=aspects)
+        context.manifest["stage"] = task
+        return context
     manifest["selection_policy"] = "relevance_complete_units"
     header = (
         "# Retrieved PLC technical knowledge\n"

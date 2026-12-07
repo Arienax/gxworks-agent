@@ -29,6 +29,10 @@ Both retain their MIT licenses. Binary distributions include their original
 license files under dependency notices. GX source adaptation and PLC semantics
 are maintained in GXWorks Agent Core.
 
+The official manual reader uses pypdfium2 5.14.0 under Apache-2.0 or
+BSD-3-Clause. Executable packages include its PDFium binary and the original
+wrapper and PDFium dependency notices under `THIRD_PARTY_LICENSES/pypdfium2/`.
+
 Executable packages include project-authored fact representations and original
 examples. Vendor manuals and original manual-text indexes are excluded. Source
 references identify the basis of facts and do not grant a vendor license.

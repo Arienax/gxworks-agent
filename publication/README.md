@@ -6,7 +6,7 @@ resources do not require registration or per-file approval.
 
 The shared rules in [source_policy.py](source_policy.py) exclude development
 reports, temporary experiments and tests, native acceptance records, vendor
-manuals, collected project samples, private knowledge databases, credentials,
+manuals, collected project samples, offline fact databases, credentials,
 caches and build output. New normal source files are included automatically.
 Temporary tests belong in temporary or research directories; maintained tests
 remain source code. Native engineering templates under `src/gxw/templates/`

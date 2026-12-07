@@ -134,6 +134,22 @@ def _technical_facts(groups):
     return facts, list(dict.fromkeys(unresolved))
 
 
+_MANUAL_REFERENCE_FIELDS = frozenset({
+    "source_ref", "manual_id", "manual_number", "revision", "manual_title", "official_url",
+    "section", "section_number", "outline_path", "pdf_pages", "matched_targets",
+    "search_terms", "check_items", "lookup_state", "legacy_fallback_from",
+})
+
+
+def _manual_reference_value(value):
+    if isinstance(value, Mapping):
+        return {key: _manual_reference_value(item) for key, item in value.items()
+                if not str(key).startswith("_")}
+    if isinstance(value, (list, tuple)):
+        return [_manual_reference_value(item) for item in value]
+    return copy.deepcopy(value)
+
+
 def technical_value(value):
     """Detach structured technical values from automatically attached audits."""
     if isinstance(value, Mapping):
@@ -142,6 +158,13 @@ def technical_value(value):
         fact_container = isinstance(fact_groups, list) and all(isinstance(f, Mapping) and 'dimension' in f for f in fact_groups)
         unresolved = []
         for key, item in value.items():
+            if (key == 'manual_references' or (key == 'references' and value.get('mode') == 'references_only')) and isinstance(item, (list, tuple)):
+                result[key] = [
+                    {field: _manual_reference_value(content) for field, content in row.items()
+                     if field in _MANUAL_REFERENCE_FIELDS}
+                    for row in item if isinstance(row, Mapping)
+                ]
+                continue
             if key == 'facts' and fact_container:
                 result['facts'], unresolved = _technical_facts(item)
                 continue

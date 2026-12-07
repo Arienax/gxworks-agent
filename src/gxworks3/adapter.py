@@ -17,14 +17,16 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
 from typing import Any, Literal
 from xml.etree import ElementTree
 
+from gx3.native_support import DECLARATION_CPUS, PROTECTED_DEFAULT_CPUS, SIMULATOR_CPUS
 from plc.target_identity import (
-    PLATFORM_GXWORKS3, gx3_native_menu_alias, gx3_target_identity, is_parameter_only, target_platform,
+    PLATFORM_GXWORKS3, SERIES_IQR, gx3_native_menu_alias, gx3_target_identity, is_parameter_only, target_platform,
 )
 from shared.paths import bundled_executable, cached_executable
 
@@ -38,19 +40,28 @@ _LANGUAGE_IDS = {"ladder": 1, "st": 2, "sfc": 3, "fbd": 4, "unspecified": 0xFFFF
 _DEVICE = re.compile(r"[A-Za-z]{1,6}[0-9A-Fa-f]{1,8}", re.ASCII)
 _COMMENT_DEVICE = re.compile(r"[A-Z]{1,6}[0-9A-F]{1,8}(?:\.[0-9A-F])?", re.ASCII)
 _XML_INVALID_CHAR = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_MLD_REAL = re.compile(r"(?<!\S)E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:E[+-]?[0-9]+)?)(?!\S)")
 _CANCEL_GRACE = 3
 _PARTIAL_XML = 0x1901
 _ALREADY_SIMULATING = 0x1026
+_PACKED_DOWNLOAD_LIST_DLL = "1.28.5.1"
+_SIMULATOR_DIAGNOSTIC_DEVICES = ("SD0", "SD203", "K4SM0", "K4SM400")
+_SCENARIO_DIAGNOSTIC_ADDRESSES = {"SD0": ("SD0", None), "SD203": ("SD203", None), "SM403": ("K4SM400", 3)}
+_SCENARIO_CPUS = SIMULATOR_CPUS
+_SCENARIO_BITS = frozenset({"X", "M", "Y", "B", "L"})
+_SCENARIO_WORDS = frozenset({"D", "W", "R"})
 DEFAULT_TIMEOUT = 90.0
 PathArg = str | os.PathLike[str]
 Status = Literal["passed", "failed", "skipped", "unsupported"]
 
 
 class GxWorks3Error(RuntimeError):
-    def __init__(self, code: str, message: str, worker: WorkerReceipt | None = None):
+    def __init__(self, code: str, message: str, worker: WorkerReceipt | None = None, *,
+                 pou_download: PouDownloadReceipt | None = None):
         super().__init__(message)
         self.code = code
         self.worker = worker
+        self.pou_download = pou_download
 
 
 @dataclass(frozen=True)
@@ -157,6 +168,13 @@ class XmlExportReceipts:
 
 
 @dataclass(frozen=True)
+class PouDownloadReceipt(StageReceipt):
+    required: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    call: CallReceipt | None = None
+
+
+@dataclass(frozen=True)
 class CompileAndReopenReceipt(StageReceipt):
     compile: CompileReceipt = CompileReceipt("skipped")
     save: SaveReceipt = SaveReceipt("skipped")
@@ -164,6 +182,30 @@ class CompileAndReopenReceipt(StageReceipt):
     xml_export: XmlExportReceipts = XmlExportReceipts(XmlReceipt("skipped"), XmlReceipt("skipped"))
     worker: WorkerReceipt | None = None
     diagnostics_directory: Path | None = None
+    pou_download: PouDownloadReceipt = PouDownloadReceipt("skipped")
+
+
+@dataclass(frozen=True)
+class SimulatorDiagnostics:
+    sd0: int
+    sd203: int
+    k4sm0: int
+    k4sm400: int
+
+    @property
+    def sm403(self) -> bool:
+        return bool(self.k4sm400 & 8)
+
+    @property
+    def run_status(self) -> str:
+        state = self.sd203 & 0xF
+        if state == 0 and self.sm403:
+            return "RUN"
+        return {2: "STOP", 3: "PAUSE"}.get(state, "UNKNOWN")
+
+    @property
+    def error_code(self) -> str:
+        return f"0x{self.sd0:04X}"
 
 
 @dataclass(frozen=True)
@@ -173,6 +215,7 @@ class SimulationReceipt(StageReceipt):
     devices: tuple[str, ...] = ()
     values: tuple[int, ...] = ()
     stopped: bool = False
+    diagnostics: SimulatorDiagnostics | None = None
 
 
 @dataclass(frozen=True)
@@ -180,6 +223,36 @@ class SimulatorReadReceipt(StageReceipt):
     simulation: SimulationReceipt = SimulationReceipt("skipped")
     worker: WorkerReceipt | None = None
     diagnostics_directory: Path | None = None
+
+
+@dataclass(frozen=True)
+class SimulatorScenarioStepReceipt:
+    index: int
+    label: str | None
+    passed: bool
+    values: dict[str, int]
+    mismatches: dict[str, dict[str, int]]
+    diagnostics: SimulatorDiagnostics | None
+
+
+@dataclass(frozen=True)
+class SimulatorScenarioReceipt(SimulatorReadReceipt):
+    steps: tuple[SimulatorScenarioStepReceipt, ...] = ()
+    failed_step: int | None = None
+    completed_writes: tuple[dict[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class _ScenarioStep:
+    label: str | None
+    wait_ms: int
+    writes: dict[str, int]
+    reads: dict[str, tuple[str, int | None]]
+    expect: dict[str, int]
+
+    @property
+    def native_reads(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(address for address, _ in self.reads.values()))
 
 
 def _windows_path(path: PathArg) -> str:
@@ -390,7 +463,8 @@ def _write_device_comment_xml(path, cpu, comments):
     metadata = ElementTree.SubElement(project, "addData")
     prefix = "http://www.mitsubishielectric.com/xml/"
     target = ElementTree.SubElement(metadata, "data", name=prefix + "projectPlcType", handleUnknown="implementation")
-    ElementTree.SubElement(target, "projectPlcType", name=cpu)
+    alias = gx3_native_menu_alias(cpu)
+    ElementTree.SubElement(target, "projectPlcType", name=alias.name if alias else cpu)
     lists = ElementTree.SubElement(metadata, "data", name=prefix + "projectDeviceCommentLists",
                                   handleUnknown="implementation")
     table = ElementTree.SubElement(ElementTree.SubElement(lists, "projectDeviceCommentLists"),
@@ -458,6 +532,35 @@ def _cold_receipt(warm: WorkerReceipt, cold: WorkerReceipt, expected_comments: M
                              compiled, cpu, pous, cold, visibility)
 
 
+def _pou_parameter_entries(path: Path) -> tuple[tuple[int, str], ...]:
+    from gx3.container import SIGNATURES, read_container
+    from gx3.metadata import pou_parameter_entries
+    from gx3.models import GX3ProtectionError
+
+    with path.open("rb") as project:
+        if not project.read(6).startswith(SIGNATURES):
+            return ()
+    try:
+        container = read_container(path)
+    except GX3ProtectionError:
+        return ()
+    return pou_parameter_entries(container.members.get("CPU.PRM", b""))
+
+
+def _pou_download_receipt(required: tuple[str, ...], worker: WorkerReceipt) -> PouDownloadReceipt:
+    call = worker.call("GetFileListForDownload")
+    files = call.data.get("files") if _passed(call) and call.data.get("valid") is True else None
+    if not isinstance(files, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("name"), str)
+        and type(row.get("bytes")) is int and row["bytes"] >= 0 for row in files
+    ):
+        return PouDownloadReceipt("failed", "pou_download_unverified", required, call=call)
+    available = {row["name"].casefold() for row in files if row["bytes"] > 0}
+    missing = tuple(name for name in required if name.casefold() not in available)
+    return PouDownloadReceipt("failed" if missing else "passed", "incomplete_pou_download" if missing else None,
+                              required, missing, call)
+
+
 class _ExportTreeBuilder(ElementTree.TreeBuilder):
     def doctype(self, name, pubid, system):
         raise ElementTree.ParseError("DOCTYPE is not allowed in project exports")
@@ -504,49 +607,190 @@ def _native_cpu(catalog: NativeCatalog, cpu: str) -> NativeCpu:
     return matches[0]
 
 
-def simulator_device_plan(cpu, devices):
-    """Map the verified Simulator3 address families to native word requests."""
+def _simulator_cpu(cpu, *, scenario=False):
+    identity = gx3_target_identity(cpu)
+    if identity is not None:
+        cpu = identity[1]
+    if is_parameter_only(cpu):
+        raise GxWorks3Error("unsupported_simulator_cpu" if scenario else "parameter_only_target",
+                            f"{cpu} is a parameter-only remote head without a program to run.")
+    if cpu in PROTECTED_DEFAULT_CPUS:
+        raise GxWorks3Error("GX3_PROTECTED", f"Headless GX Works3 cannot open {cpu}'s protected native project for Simulator3 sampling.")
+    if cpu not in (_SCENARIO_CPUS if scenario else SIMULATOR_CPUS):
+        operation = "scenario execution" if scenario else "sampling"
+        raise GxWorks3Error("unsupported_simulator_cpu", f"Simulator3 {operation} is unavailable for {cpu}.")
+    return cpu
+
+
+def _device_plan(cpu, devices, bits, words, *, minimum=1, writing=False):
     from gx3.devices import format_device
     from plc.validation import parse_device_reference
 
-    if cpu not in {"FX5U", "R04CPU"}:
-        raise GxWorks3Error("unsupported_simulator_cpu", "Simulator3 sampling is verified for FX5U and R04CPU.")
-    if not isinstance(devices, Sequence) or isinstance(devices, (str, bytes)) or not 1 <= len(devices) <= 64:
-        raise GxWorks3Error("invalid_devices", "Provide 1 to 64 Simulator3 device addresses.")
+    if (not isinstance(devices, Sequence) or isinstance(devices, (str, bytes)) or
+            not minimum <= len(devices) <= 64):
+        raise GxWorks3Error("invalid_devices", f"Provide {minimum} to 64 Simulator3 device addresses.")
+    allowed = bits | words
     plan = {}
     for device in devices:
-        parsed = parse_device_reference(device, cpu) if isinstance(device, str) and _DEVICE.fullmatch(device) else None
-        if not parsed or parsed["prefix"] not in {"D", "M", "Y", "SM"}:
-            raise GxWorks3Error("invalid_devices", f"Use an in-range D, M, Y or SM address for {cpu}.")
-        prefix, number = parsed["prefix"], parsed["number"]
-        address = format_device(cpu, prefix, number)
+        diagnostic = device.upper() if isinstance(device, str) else ""
+        if not writing and diagnostic in _SCENARIO_DIAGNOSTIC_ADDRESSES and diagnostic[:2] in allowed:
+            address, native = diagnostic, _SCENARIO_DIAGNOSTIC_ADDRESSES[diagnostic]
+        else:
+            parsed = parse_device_reference(device, cpu) if isinstance(device, str) and _DEVICE.fullmatch(device) else None
+            if not parsed or parsed["prefix"] not in allowed:
+                families = "D, M, Y or SM" if minimum else ", ".join(sorted(allowed))
+                suffix = " SM and SD are read-only." if writing else ""
+                raise GxWorks3Error("invalid_devices", f"Use an in-range {families} address for {cpu}.{suffix}")
+            prefix, number = parsed["prefix"], parsed["number"]
+            address = format_device(cpu, prefix, number)
+            if prefix in words:
+                native = (address, None)
+            else:
+                start, bit = divmod(number, 16)
+                native = ("K4" + format_device(cpu, prefix, start * 16), bit)
         if address in plan:
             raise GxWorks3Error("invalid_devices", "Simulator3 addresses must be unique after normalization.")
-        if prefix == "D":
-            plan[address] = (address, None)
-        else:
-            start, bit = divmod(number, 16)
-            plan[address] = ("K4" + format_device(cpu, prefix, start * 16), bit)
+        plan[address] = native
     return plan
+
+
+def simulator_device_plan(cpu, devices):
+    """Map the verified Simulator3 address families to native word requests."""
+    return _device_plan(_simulator_cpu(cpu), devices, {"M", "Y", "SM"}, {"D"})
+
+
+def _scenario_values(cpu, values, *, writing=False):
+    if not isinstance(values, Mapping):
+        raise GxWorks3Error("invalid_scenario", "writes and expect must be device-to-value objects.")
+    bits = _SCENARIO_BITS if writing else _SCENARIO_BITS | {"SM"}
+    words = _SCENARIO_WORDS if writing else _SCENARIO_WORDS | {"SD"}
+    plan = _device_plan(cpu, tuple(values), bits, words, minimum=0, writing=writing)
+    normalized = {}
+    for address, value in zip(plan, values.values()):
+        is_bit = plan[address][1] is not None
+        if is_bit and type(value) in {bool, int} and value in (0, 1):
+            normalized[address] = int(value)
+        elif not is_bit and type(value) is int and -32768 <= value <= 65535:
+            normalized[address] = value & 0xFFFF
+        else:
+            domain = "0, 1 or a boolean" if is_bit else "an integer from -32768 to 65535"
+            raise GxWorks3Error("invalid_device_value", f"{address} requires {domain}.")
+    return normalized
+
+
+def _scenario_plan(cpu, steps):
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)) or not 1 <= len(steps) <= 32:
+        raise GxWorks3Error("invalid_scenario", "Provide 1 to 32 scenario steps.")
+    plan = []
+    total_wait = 0
+    for index, step in enumerate(steps):
+        try:
+            if not isinstance(step, Mapping) or set(step).difference({"label", "writes", "wait_ms", "reads", "expect"}):
+                raise GxWorks3Error("invalid_scenario", "Expected a step object with label, writes, wait_ms, reads or expect.")
+            label = step.get("label")
+            if "label" in step and (not isinstance(label, str) or not 1 <= len(label) <= 120):
+                raise GxWorks3Error("invalid_scenario", "label must contain 1 to 120 characters.")
+            wait = step.get("wait_ms", 150)
+            if type(wait) is not int or not 0 <= wait <= 15000:
+                raise GxWorks3Error("invalid_scenario", "wait_ms must be an integer from 0 to 15000.")
+            total_wait += wait
+            if total_wait > 45000:
+                raise GxWorks3Error("invalid_scenario", "The total wait exceeds 45000 ms.")
+            writes = _scenario_values(cpu, step.get("writes", {}), writing=True)
+            reads = _device_plan(cpu, step.get("reads", ()), _SCENARIO_BITS | {"SM"}, _SCENARIO_WORDS | {"SD"}, minimum=0)
+            expect = _scenario_values(cpu, step.get("expect", {}))
+            if expect.keys() - reads.keys():
+                raise GxWorks3Error("invalid_scenario", "Every expected device must also appear in reads.")
+            plan.append(_ScenarioStep(label, wait, writes, reads, expect))
+        except GxWorks3Error as error:
+            raise GxWorks3Error(error.code, f"Step {index}: {error}") from error
+    return plan
+
+
+def _simulator_words(worker: WorkerReceipt, phase: str, devices: tuple[str, ...]) -> tuple[int, ...]:
+    call = next((row for row in reversed(worker.calls)
+                 if row.method == "ReadDeviceRandom" and row.data.get("phase") == phase), None)
+    raw = call.data.get("values") if _passed(call) else None
+    if (isinstance(raw, list) and len(raw) == len(devices) and call.data.get("devices") == list(devices)
+            and all(type(value) is int and 0 <= value <= 0xFFFF for value in raw)):
+        return tuple(raw)
+    return ()
 
 
 def _simulation_receipt(worker: WorkerReceipt, devices: tuple[str, ...]) -> SimulationReceipt:
     opened = _passed(worker.call("OpenProject"))
     start = worker.call("StartSimulator")
     active = _flag(worker.call("IsSimulation"), "active")
-    sample = worker.call("ReadDeviceRandom")
     stopped = _passed(worker.call("StopSimulator"))
-    raw = sample.data.get("values") if _passed(sample) else None
-    values = ()
-    if (isinstance(raw, list) and len(raw) == len(devices) and sample.data.get("devices") == list(devices)
-            and all(type(value) is int and 0 <= value <= 0xFFFF for value in raw)):
-        values = tuple(raw)
-    ok = (worker.code is None and opened and _passed(start)
+    diagnostic_words = _simulator_words(worker, "diagnostics", _SIMULATOR_DIAGNOSTIC_DEVICES)
+    diagnostics = SimulatorDiagnostics(*diagnostic_words) if diagnostic_words else None
+    code = worker.code
+    if diagnostics is not None:
+        if diagnostics.sd0 or diagnostics.k4sm0 & 1:
+            code = "simulator_cpu_error"
+        elif diagnostics.run_status != "RUN":
+            code = "simulator_plc_stopped"
+    elif active is True and code is None:
+        code = "simulator_diagnostics_unavailable"
+    values = _simulator_words(worker, "sample", devices)
+    ok = (code is None and opened and _passed(start)
           and active is True and bool(values) and stopped and _passed(worker.call("CloseProject")))
     return SimulationReceipt(
-        "passed" if ok else "failed", None if ok else worker.code or "simulation_failed", active,
-        _passed(start, _ALREADY_SIMULATING), devices, values, stopped,
+        "passed" if ok else "failed", None if ok else code or "simulation_failed", active,
+        _passed(start, _ALREADY_SIMULATING), devices, values if ok else (), stopped, diagnostics,
     )
+
+
+def _decode_sample(plan, addresses, raw):
+    words = dict(zip(addresses, raw))
+    return {device: words[address] if bit is None else (words[address] >> bit) & 1
+            for device, (address, bit) in plan.items()}
+
+
+def _scenario_receipt(worker, plan, directory):
+    start = worker.call("StartSimulator")
+    active = _flag(worker.call("IsSimulation"), "active")
+    stopped = _passed(worker.call("StopSimulator"))
+    initial = _simulator_words(worker, "diagnostics", _SIMULATOR_DIAGNOSTIC_DEVICES)
+    diagnostics = SimulatorDiagnostics(*initial) if initial else None
+    failed_step = None
+    code = worker.code
+    results = []
+    completed_writes = []
+    for call in worker.calls:
+        if call.method != "ScenarioStep":
+            continue
+        index = len(results)
+        if index >= len(plan) or call.data.get("index") != index:
+            code = code or "invalid_worker_result"
+            break
+        step = plan[index]
+        observed = _simulator_words(worker, f"diagnostics:{index}", _SIMULATOR_DIAGNOSTIC_DEVICES)
+        step_diagnostics = SimulatorDiagnostics(*observed) if observed else None
+        diagnostics = step_diagnostics or diagnostics
+        sample = _simulator_words(worker, f"sample:{index}", step.native_reads)
+        completed = call.data.get("completed") is True and bool(observed) and len(sample) == len(step.native_reads)
+        values = _decode_sample(step.reads, step.native_reads, sample) if completed else {}
+        mismatches = {device: {"expected": value, "actual": values[device]}
+                      for device, value in step.expect.items() if completed and values[device] != value}
+        results.append(SimulatorScenarioStepReceipt(index, step.label, completed and not mismatches,
+                                                   values, mismatches, step_diagnostics))
+        if not completed:
+            failed_step = index
+            code = code or "invalid_worker_result"
+            break
+        completed_writes.append(step.writes)
+    if code is None and not (len(results) == len(plan) and initial and active is True and stopped and
+                             _passed(start) and _passed(worker.call("OpenProject")) and
+                             _passed(worker.call("CloseProject"))):
+        code = "simulation_failed"
+    if code is None and any(step.mismatches for step in results):
+        code = "assertion_mismatch"
+    status = "failed" if code else "passed"
+    simulation = SimulationReceipt(status, code, active, _passed(start, _ALREADY_SIMULATING),
+                                   stopped=stopped, diagnostics=diagnostics)
+    return SimulatorScenarioReceipt(status, code, simulation, worker, directory, tuple(results), failed_step,
+                                    tuple(completed_writes))
 
 
 class GxWorks3Adapter:
@@ -720,8 +964,14 @@ class GxWorks3Adapter:
         from .project_xml import declaration_import_xml
 
         identity = gx3_target_identity(plc_model)
-        if identity is None or identity[1] not in {"FX5U", "R04CPU"}:
-            raise GxWorks3Error("unsupported_declaration_cpu", "Declaration imports support FX5U and R04CPU.")
+        if alias := gx3_native_menu_alias(plc_model):
+            identity = gx3_target_identity(alias.name)
+        if identity is not None and is_parameter_only(identity[1]):
+            raise GxWorks3Error("parameter_only_target", f"{identity[1]} is a parameter-only remote head.")
+        if identity is not None and identity[1] in PROTECTED_DEFAULT_CPUS:
+            raise GxWorks3Error("GX3_PROTECTED", f"Headless GX Works3 cannot open {identity[1]}'s protected native project for declarations.")
+        if identity is None or identity[1] not in DECLARATION_CPUS:
+            raise GxWorks3Error("unsupported_declaration_cpu", f"ST declaration import is unavailable for {plc_model}.")
         if not any((structs, global_labels, local_labels, new_pous)):
             raise GxWorks3Error("invalid_declarations", "Provide at least one declaration or new ST POU.")
         timeout = _timeout_seconds(timeout)
@@ -804,7 +1054,9 @@ class GxWorks3Adapter:
         timeout: float = DEFAULT_TIMEOUT, keep_diagnostics: bool = False, check_program: bool = True,
         expected_comments: Mapping[str, str] | None = None, comment_context: str = "MAIN",
     ) -> CompileAndReopenReceipt:
-        """Rebuild a copy and check the saved project's CPU, POU names and compiled state in a fresh worker."""
+        """Rebuild a copy and verify its compiled state, POU identities and required FB/FUN download files."""
+        from gx3.models import GX3FormatError
+
         timeout = _timeout_seconds(timeout)
         expected_comments = {device.upper(): text for device, text in (expected_comments or {}).items()
                              if _COMMENT_DEVICE.fullmatch(device.upper())}
@@ -813,47 +1065,213 @@ class GxWorks3Adapter:
         source = _source(source_path)
         output = _destination(save_output_path) if save_output_path is not None else None
         installation = self._installation()
+        options = dict(export_xml=export_xml, check_program=check_program, expected_comments=expected_comments,
+                       comment_context=comment_context, keep_diagnostics=keep_diagnostics)
         with _workspace(keep_diagnostics) as directory:
-            project = directory / "compile" / "input.gx3"
-            saved, warm_xml = project.with_name("compiled.gx3"), project.with_name("compiled.xml")
-            project.parent.mkdir()
-            shutil.copyfile(source, project)
-            warm = self._run(
-                installation, project.parent, "compile_and_verify", timeout, project_path=_windows_path(project),
-                save_path=_windows_path(saved), xml_path=_windows_path(warm_xml) if export_xml else None,
-                check_program=check_program,
+            function_import = None
+            if installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL:
+                try:
+                    # Native iQ-F and iQ-R use 0x0009 for FB and 0x000A for FUN.
+                    # Also skip SlibFbFile (0x000D); inspect any unknown types conservatively.
+                    registered = tuple(name for file_type, name in _pou_parameter_entries(source)
+                                       if file_type not in {0x0009, 0x000D})
+                except GX3FormatError:
+                    registered = ()
+                if registered:
+                    function_import = self._export_function_import(installation, directory / "function-export", source,
+                                                                   timeout, registered)
+            result, saved = self._compile_copy(installation, directory, source, timeout,
+                                               project_import=function_import, **options)
+            if result.cold_reopen.status == "passed" and result.pou_download.status != "failed" and output is not None:
+                publish_new_gx3(saved, output)
+                result = replace(result, save=replace(result.save, artifact=replace(result.save.artifact, path=output)))
+            return replace(result, diagnostics_directory=directory if keep_diagnostics else None)
+
+    def import_ladder_and_reopen(self, source_path, save_output_path, ladder, *, plc_model, pou_name=None,
+                                 mode="replace", local_labels=(), expected_comments=None, comment_context="MAIN",
+                                 timeout=DEFAULT_TIMEOUT):
+        """Import LD source into a copy, then rebuild and verify its native round trip."""
+        from gx3.ld_mld import LadderFbCall, LadderFunCall
+        from gx3.models import GX3FormatError
+        from gx3.offline_project import read_gx3_project
+        from .project_xml import ladder_mld_contents, ladder_mld_import_xml
+
+        source, output = _source(source_path), _destination(save_output_path)
+        installation = self._installation()
+        if installation.executable_version != "1.128.0.1":
+            raise GxWorks3Error("unsupported_ladder_import_version", "LD bodyMLD import is verified on GX Works3 1.128.0.1.")
+        timeout = _timeout_seconds(timeout)
+
+        def xml(path):
+            return ElementTree.parse(path, parser=ElementTree.XMLParser(target=_ExportTreeBuilder())).getroot()
+
+        with _workspace(False) as directory:
+            if mode == "append" and read_gx3_project(source)["dirty_rungs"]:
+                # ExportProjectXml can emit only END instead of the unconverted grids.
+                # Rebuild a copy to materialize current LD edits before merging bodyMLD.
+                prior = directory / "append-source.gx3"
+                prepared = self.compile_and_reopen_gx3(source, save_output_path=prior, timeout=timeout)
+                if prepared.status != "passed":
+                    return replace(prepared, code="ladder_append_source_compile_failed")
+                source = prior
+            exported = directory / "export"
+            exported.mkdir()
+            copied, export = exported / "input.gx3", exported / "source.xml"
+            shutil.copyfile(source, copied)
+            readback = self._run(installation, exported, "inspect_cold", timeout,
+                                 project_path=_windows_path(copied), xml_path=_windows_path(export))
+            actual, _ = _describe(readback)
+            if (readback.code or not _passed(readback.call("CloseProject"))
+                    or gx3_target_identity(actual) != gx3_target_identity(plc_model)
+                    or _xml_receipt(readback, export, keep=False).status != "passed"):
+                raise GxWorks3Error("ladder_export_failed", "Could not export the current LD Program for this CPU.", readback)
+            try:
+                registered = _pou_parameter_entries(source)
+                functions = tuple(name for kind, name in registered if kind == 0x000A)
+                payload, pou, expected, refreshed = ladder_mld_import_xml(
+                    xml(export), ladder, pou_name=pou_name, mode=mode, cpu=plc_model,
+                    local_labels=local_labels, function_files=functions)
+            except (ElementTree.ParseError, GX3FormatError, KeyError, ValueError) as error:
+                raise GxWorks3Error("invalid_ladder_import", str(error)) from error
+            result, saved = self._compile_copy(
+                installation, directory, source, timeout, export_xml=True, check_program=True,
+                expected_comments=expected_comments or {}, comment_context=comment_context, keep_diagnostics=False,
+                project_import=(payload, refreshed),
+                verify_warm_download=any(isinstance(line, (LadderFbCall, LadderFunCall)) for line in ladder.instructions),
             )
-            compile_result = _compile_receipt(warm)
-            save = _save_receipt(warm, "SaveAsProject", saved, keep=keep_diagnostics)
-            warm_export = _xml_receipt(warm, warm_xml, keep=keep_diagnostics) if export_xml else XmlReceipt("skipped")
-            cold_export = XmlReceipt("skipped")
-            cold_result = ColdReopenReceipt("skipped")
-            if (warm.code is None and compile_result.status == "passed"
-                    and save.artifact is not None and _passed(warm.call("CloseProject"))):
-                cold_project = directory / "cold" / "compiled.gx3"
-                cold_xml = cold_project.with_suffix(".xml")
-                cold_project.parent.mkdir()
-                shutil.copyfile(saved, cold_project)
-                cold = self._run(
-                    installation, cold_project.parent, "inspect_cold", timeout,
-                    project_path=_windows_path(cold_project), xml_path=_windows_path(cold_xml) if export_xml else None,
-                    devices=list(expected_comments) or None, comment_context=comment_context if expected_comments else None,
-                )
-                cold_result = _cold_receipt(warm, cold, expected_comments)
-                if export_xml:
-                    cold_export = _xml_receipt(cold, cold_xml, keep=keep_diagnostics)
-                if cold_result.status == "passed" and output is not None:
-                    publish_new_gx3(saved, output)
-                    save = replace(save, artifact=replace(save.artifact, path=output))
-            code = warm.code or compile_result.code or save.code or cold_result.code
-            if code is None and cold_result.status != "passed":
-                code = "cold_verification_skipped"
-            if export_xml and code is None and (warm_export.status != "passed" or cold_export.status != "passed"):
-                code = "xml_export_failed"
-            return CompileAndReopenReceipt(
-                "failed" if code else "passed", code, compile_result, save, cold_result,
-                XmlExportReceipts(warm_export, cold_export), warm, directory if keep_diagnostics else None,
+            imported = result.worker.call("ImportProjectXml")
+            if imported and (not imported.succeeded() or imported.data.get("errors") != 0):
+                return replace(result, status="failed", code="ladder_import_failed")
+            if result.status != "passed":
+                return result
+
+            def ladder_contents(path):
+                programs = xml(path).findall("./{*}types/{*}pous/{*}pou[@pouType='program']")
+                selected = next(row for row in programs if row.get("name") == pou)
+                return ladder_mld_contents(selected)
+
+            try:
+                warm = ladder_contents(directory / "compile" / "compiled.xml")
+                cold = ladder_contents(directory / "cold" / "compiled.xml")
+            except (ElementTree.ParseError, KeyError, StopIteration, ValueError) as error:
+                raise GxWorks3Error("ladder_readback_failed", str(error), result.worker) from error
+
+            def normalized(lines):
+                end = lines.index("END")
+                # Device mnemonics and label identifiers are case-insensitive.
+                # Preserve statement and quoted literal text during comparison.
+                instructions = []
+                for line in lines[:end]:
+                    if line.startswith(";*"):
+                        # GX Works3 exports line-statement breaks as literal escape sequences.
+                        instructions.append(line.replace("\r\n", r"\r\n"))
+                    else:
+                        parts = line.strip().split('"')
+                        instructions.append('"'.join(part if index % 2 else _MLD_REAL.sub(real, part.upper())
+                                                     for index, part in enumerate(parts)))
+                return (*instructions, "END", *(line.strip() for line in lines[end + 1:]))
+
+            def real(match):
+                try:
+                    value = float(match[1])
+                    if math.isfinite(value):
+                        return "E#" + struct.pack(">f", value).hex()
+                except (OverflowError, ValueError):
+                    pass
+                return match[0]
+
+            if warm != cold or normalized(cold) != normalized(expected):
+                return replace(result, status="failed", code="ladder_readback_mismatch")
+            publish_new_gx3(saved, output)
+            return replace(result, save=replace(result.save, artifact=replace(result.save.artifact, path=output)))
+
+    def _export_function_import(self, installation, directory, source, timeout, file_names):
+        from .project_xml import function_reimport_xml
+
+        directory.mkdir()
+        project, export = directory / "input.gx3", directory / "source.xml"
+        shutil.copyfile(source, project)
+        worker = self._run(installation, directory, "inspect_cold", timeout, project_path=_windows_path(project),
+                           xml_path=_windows_path(export))
+        if worker.code or _xml_receipt(worker, export, keep=False).status != "passed":
+            return None
+        try:
+            root = ElementTree.parse(export, parser=ElementTree.XMLParser(target=_ExportTreeBuilder())).getroot()
+            return function_reimport_xml(root, file_names)
+        except (ElementTree.ParseError, ValueError):
+            return None
+
+    def _compile_copy(self, installation, directory, source, timeout, *, export_xml, check_program,
+                      expected_comments, comment_context, keep_diagnostics, project_import=None, verify_warm_download=False):
+        from gx3.models import GX3FormatError
+
+        project = directory / "compile" / "input.gx3"
+        saved, warm_xml = project.with_name("compiled.gx3"), project.with_name("compiled.xml")
+        project.parent.mkdir()
+        shutil.copyfile(source, project)
+        arguments = {}
+        refreshed_files = ()
+        if project_import is not None:
+            # The overwrite import must share the open COM project with RebuildProject.
+            payload, refreshed_files = project_import
+            xml = project.with_name("functions.xml" if refreshed_files else "ladder.xml")
+            xml.write_bytes(payload)
+            arguments["declaration_import_path"] = _windows_path(xml)
+        if verify_warm_download and installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL:
+            arguments["include_download_files"] = True
+        warm = self._run(
+            installation, project.parent, "compile_and_verify", timeout, project_path=_windows_path(project),
+            save_path=_windows_path(saved), xml_path=_windows_path(warm_xml) if export_xml else None,
+            check_program=check_program, **arguments,
+        )
+        compile_result = _compile_receipt(warm)
+        save = _save_receipt(warm, "SaveAsProject", saved, keep=keep_diagnostics)
+        warm_export = _xml_receipt(warm, warm_xml, keep=keep_diagnostics) if export_xml else XmlReceipt("skipped")
+        cold_export = XmlReceipt("skipped")
+        cold_result = ColdReopenReceipt("skipped")
+        pou_download = PouDownloadReceipt("skipped")
+        if (warm.code is None and compile_result.status == "passed"
+                and save.artifact is not None and _passed(warm.call("CloseProject"))):
+            try:
+                required = tuple(name for _, name in _pou_parameter_entries(saved))
+            except GX3FormatError:
+                required = ()
+                pou_download = PouDownloadReceipt("failed", "pou_download_unverified")
+            verify_download = bool(required and installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL)
+            cold_project = directory / "cold" / "compiled.gx3"
+            cold_xml = cold_project.with_suffix(".xml")
+            cold_project.parent.mkdir()
+            shutil.copyfile(saved, cold_project)
+            cold = self._run(
+                installation, cold_project.parent, "inspect_cold", timeout,
+                project_path=_windows_path(cold_project), xml_path=_windows_path(cold_xml) if export_xml else None,
+                devices=list(expected_comments) or None, comment_context=comment_context if expected_comments else None,
+                **({"include_download_files": True} if verify_download else {}),
             )
+            cold_result = _cold_receipt(warm, cold, expected_comments)
+            if {name.casefold() for name in refreshed_files} - {name.casefold() for name in required}:
+                pou_download = PouDownloadReceipt("failed", "pou_download_unverified", required,
+                                                  call=cold.call("GetFileListForDownload"))
+            elif required:
+                pou_download = _pou_download_receipt(required, cold)
+            if verify_warm_download and pou_download.status == "passed":
+                warm_download = _pou_download_receipt(required, warm)
+                if warm_download.status != "passed":
+                    pou_download = warm_download
+            elif verify_warm_download and not required and pou_download.status != "failed":
+                pou_download = PouDownloadReceipt("failed", "pou_download_unverified",
+                                                  call=warm.call("GetFileListForDownload"))
+            if export_xml:
+                cold_export = _xml_receipt(cold, cold_xml, keep=keep_diagnostics)
+        code = warm.code or compile_result.code or save.code or cold_result.code or pou_download.code
+        if code is None and cold_result.status != "passed":
+            code = "cold_verification_skipped"
+        if export_xml and code is None and (warm_export.status != "passed" or cold_export.status != "passed"):
+            code = "xml_export_failed"
+        return CompileAndReopenReceipt(
+            "failed" if code else "passed", code, compile_result, save, cold_result,
+            XmlExportReceipts(warm_export, cold_export), warm, pou_download=pou_download,
+        ), saved
 
     def read_simulator3_devices(
         self, source_path: PathArg | bytes, devices: Sequence[str], *, plc_model: str | None = None,
@@ -872,6 +1290,13 @@ class GxWorks3Adapter:
         timeout = _timeout_seconds(timeout)
         source = source_path if isinstance(source_path, bytes) else _source(source_path)
         installation = self._installation()
+        expected_cpu = plc_model
+        if identity := gx3_target_identity(plc_model):
+            series, expected_cpu = identity
+            if alias := gx3_native_menu_alias(expected_cpu):
+                expected_cpu = alias.name
+            elif series == SERIES_IQR:
+                expected_cpu = expected_cpu.removesuffix("CPU")
         with _workspace(keep_diagnostics) as directory:
             project = directory / "simulation" / "input.gx3"
             project.parent.mkdir()
@@ -881,15 +1306,39 @@ class GxWorks3Adapter:
                 shutil.copyfile(source, project)
             worker = self._run(installation, project.parent, "simulate_read", timeout,
                                project_path=_windows_path(project), devices=addresses,
-                               expected_cpu={"R04CPU": "R04"}.get(plc_model, plc_model))
+                               expected_cpu=expected_cpu)
             simulation = _simulation_receipt(worker, addresses)
             if plan is not None:
-                words = dict(zip(addresses, simulation.values))
-                values = tuple(words[address] if bit is None else (words[address] >> bit) & 1
-                               for address, bit in plan.values()) if simulation.status == "passed" else ()
+                values = (tuple(_decode_sample(plan, addresses, simulation.values).values())
+                          if simulation.status == "passed" else ())
                 simulation = replace(simulation, devices=tuple(plan), values=values)
             return SimulatorReadReceipt(simulation.status, simulation.code, simulation, worker,
                                         directory if keep_diagnostics else None)
+
+    def simulate_scenario(
+        self, source_path: PathArg | bytes, steps: Sequence[Mapping[str, Any]], *, plc_model: str,
+        timeout: float = DEFAULT_TIMEOUT, keep_diagnostics: bool = False,
+    ) -> SimulatorScenarioReceipt:
+        """Run ordered writes and observations against a single Simulator3 copy."""
+        cpu = _simulator_cpu(plc_model, scenario=True)
+        plan = _scenario_plan(cpu, steps)
+        timeout = _timeout_seconds(timeout)
+        source = source_path if isinstance(source_path, bytes) else _source(source_path)
+        installation = self._installation()
+        alias = gx3_native_menu_alias(cpu)
+        expected_cpu = alias.name if alias else cpu.removesuffix("CPU")
+        with _workspace(keep_diagnostics) as directory:
+            project = directory / "simulation" / "input.gx3"
+            project.parent.mkdir()
+            if isinstance(source, bytes):
+                project.write_bytes(source)
+            else:
+                shutil.copyfile(source, project)
+            worker = self._run(installation, project.parent, "simulate_scenario", timeout,
+                               project_path=_windows_path(project), expected_cpu=expected_cpu,
+                               steps=[dict(writes=step.writes, wait_ms=step.wait_ms, reads=step.native_reads)
+                                      for step in plan])
+            return _scenario_receipt(worker, plan, directory if keep_diagnostics else None)
 
 
 def fetch_native_catalog(

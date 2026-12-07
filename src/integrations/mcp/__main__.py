@@ -56,9 +56,9 @@ def main(argv=None) -> int:
             stream.reconfigure(encoding="utf-8")
     raw_args = list(argv) if argv is not None else list(sys.argv[1:])
     if raw_args and raw_args[0] in {'inspect_native_environment', 'configure_native_environment'}:
-        from gxworks2.native_environment import main as native_environment_main
+        from application.native_environment import run_native_environment_cli
 
-        return native_environment_main(raw_args)
+        return run_native_environment_cli(raw_args)
     parser = _StderrParser(description="GXWorks Agent MCP server (Python 3.10+).",
                            epilog=f"GitHub project: {PROJECT_URL}")
     parser.add_argument("--stdio", action="store_true", help="Use stdio (the current MCP transport and default).")

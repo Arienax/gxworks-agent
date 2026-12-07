@@ -20,10 +20,11 @@ out/
 config.json
 *.sqlite-shm
 *.sqlite-wal
-resources/knowledge/
+resources/knowledge/*
 resources/instructions/mitsubishi/instruction_definitions*
 resources/instructions/mitsubishi/instruction_catalog.sqlite
 resources/instructions/mitsubishi/instruction_semantics*.sqlite
+resources/instructions/mitsubishi/instruction_families.json
 resources/instructions/mitsubishi/*_lsa.npz
 research/
 /docs/reports/

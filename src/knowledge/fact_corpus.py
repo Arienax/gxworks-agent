@@ -241,6 +241,9 @@ def project_definition(entry, *, value_projection=None):
 
 def runtime_index_path(kind=None):
     """Keep owner knowledge on the Registry pair and other domains installed."""
+    from knowledge.mode import force_references_only
+    if force_references_only():
+        return None
     if kind in {'instruction', 'language'}:
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
         path = DEFAULT_INSTRUCTION_REGISTRY.selected_owner_database_path()

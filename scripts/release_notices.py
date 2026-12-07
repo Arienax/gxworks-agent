@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stage(package: Path, component: str):
+def stage(package: Path, component: str, *, profile: str = 'references_only'):
     for name in ('LICENSE', 'NOTICE', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md',
                  'README.md', 'README.zh-CN.md', 'README.ja.md', 'CHANGELOG.md'):
         shutil.copyfile(ROOT / name, package / name)
@@ -33,15 +33,24 @@ def stage(package: Path, component: str):
     output.mkdir(exist_ok=True)
     index = ['# Included dependency licenses', '']
     seen = set()
+    excluded = {'pillow', 'pymupdf', 'fitz'}
+    if profile == 'references_only':
+        excluded.add('numpy')
     for distribution in sorted(metadata.distributions(), key=lambda item: item.metadata['Name'].lower()):
         name = distribution.metadata['Name']
-        if name.lower() in seen:
+        if name.lower() in seen or name.lower() in excluded:
             continue
         seen.add(name.lower())
         folder = output / re.sub(r'[^A-Za-z0-9_.-]', '_', name)
         folder.mkdir(exist_ok=True)
         (folder / 'package.txt').write_text(name + ' ' + distribution.version + '\n', encoding='utf-8')
         for count, relative in enumerate(distribution.files or ()):
+            if name.lower() == 'pypdfium2' and 'licenses' in relative.parts:
+                source = Path(distribution.locate_file(relative))
+                target = folder.joinpath(*relative.parts[relative.parts.index('licenses') + 1:])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                continue
             if not re.match(r'(?i)^(license|licence|copying|notice|authors)([._-].*|$)', relative.name):
                 continue
             source = Path(distribution.locate_file(relative))

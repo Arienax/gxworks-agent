@@ -34,6 +34,7 @@ class ToolContext:
     direct_input: Optional[Mapping[str, Any]] = None
     defer_read: bool = False
     allow_gx3_file_output: bool = False
+    allow_gx3_scenario: bool = False
 
     @property
     def project_id(self) -> str:
@@ -143,13 +144,21 @@ def resolve_tool_context(definition, context, arguments):
         if supplied and actual and normalized["supplied"] != normalized["project"]:
             raise ToolPreconditionError("MODEL_MISMATCH", "检索型号与当前工程不一致。", details=normalized)
         model = normalized.get("supplied") or normalized["project"]
-        status = model_corpus_status(model)
-        if status["status"] != "facts_available":
-            unavailable = status["status"] == "index_unavailable"
-            raise ToolPreconditionError("KNOWLEDGE_INDEX_UNAVAILABLE" if unavailable else "KNOWLEDGE_UNAVAILABLE",
-                "知识索引不可用，无法完成手册检索。" if unavailable else f"当前资料未覆盖请求的型号 {model}。",
-                details={**status, "language": arguments.get("language") or (context.version or {}).get("target_mode")
-                         or context.project.get("target_mode")})
+        from knowledge.mode import is_references_only
+        if is_references_only():
+            from knowledge.manual_locator import catalog_status
+            status = catalog_status()
+            if status['status'] != 'available':
+                raise ToolPreconditionError("MANUAL_CATALOG_UNAVAILABLE", "官方手册目录不可用。",
+                                            details={"plc_model": model, **status})
+        else:
+            status = model_corpus_status(model)
+            if status["status"] != "facts_available":
+                unavailable = status["status"] == "index_unavailable"
+                raise ToolPreconditionError("KNOWLEDGE_INDEX_UNAVAILABLE" if unavailable else "KNOWLEDGE_UNAVAILABLE",
+                    "知识索引不可用，无法完成手册检索。" if unavailable else f"当前资料未覆盖请求的型号 {model}。",
+                    details={**status, "language": arguments.get("language") or (context.version or {}).get("target_mode")
+                             or context.project.get("target_mode")})
         return replace(context, project={**context.project, "plc_model": model},
                        version={**context.version, "plc_model": model} if context.version is not None else None)
     if not context.project_id and context.analysis_source is None:

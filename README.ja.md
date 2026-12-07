@@ -39,6 +39,8 @@ Windows 10/11 x64 用のリリースパッケージをダウンロードし、ZI
 
 短縮オプションはそれぞれ `--local`、`--service`、`--standalone` です。`local` モードでは `list_projects` と `select_project(project_id=...)` で既存プロジェクトを選択するか、`create_project` で対象 CPU と言語を指定して新規作成します（GX Works2 の既定は Ladder）。DeepSeek Harness では [dsh-gxworks プラグイン](https://github.com/Arienax/dsh-gxworks)を併用できます。
 
+DeepSeek Harness では、単一の自己完結型 npm パッケージ `dsh-gxworks@0.5.0`（約 43 MB）を利用できます。GX Works3 アダプターを含む Windows x64 MCP ランタイムを同梱しています。初回展開時に旧版のローカルランタイムディレクトリを自動削除します。使用中のディレクトリは残る場合があります。
+
 <a name="web"></a>
 
 ### Web ワークベンチ
@@ -58,7 +60,7 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 | プラットフォームと CPU | オフライン読み書きと検証 | ネイティブ操作 | シミュレーション・監視 |
 | --- | --- | --- | --- |
 | GX Works2 `.gxw` · プログラマブル FX / Q / L | Ladder、ST、FBD、SFC のオフライン解析・編集・検証 | GX Works2 `1.576A+` とのローカル連携。継続可視 ST/FBD セッションは `1.635M` のデスクトップが対象。 | バージョン別 Ladder テストと登録済み CPU の Simulator2 読み取り専用波形 |
-| GX Works3 `.gx3` · iQ-F / iQ-R などの認識済み機種 | LD、ST、Inline ST、宣言、FBD の部分接続を読み取り、対応する LD/ST を編集し、ST の移行を検証 | ローカルの CPU・言語メニューに従って作成。FX5U/R04CPU で一連の工程を実測し、L04HCPU/R16NCCPU で Ladder の作成を確認。 | コンパイル済み FX5U/R04CPU プロジェクトを Simulator3 で読み取り専用サンプリング |
+| GX Works3 `.gx3` · プログラム可能な非安全系 iQ-F / iQ-R CPU 21 機種 | LD ラングの基本生成、LD・ST・Inline ST の読み取りと編集、FBD の部分接続の読み取り、静的検証 | PLCopen XML による拡張 LD、ST、構造体、ラベル、POU の編集。コンパイル、保存、コールド再オープン | 全 21 機種でローカル Simulator3 の起動時サンプリングと、I/O カバレッジ付きの多段入力シナリオ |
 
 <a name="gxworks2"></a>
 
@@ -69,6 +71,8 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 ### 既存プロジェクトのオフライン処理
 
 プロジェクト解析、ソース編集、コード生成、意味解析は GX Works2 未インストール環境でも動作します。オフライン編集では未知のレコードを保持し、ソースごとの編集可能範囲を返します。新規ネイティブ `.gxw` の作成には互換性のあるローカルインストールが必要です。
+
+Web ワークベンチでは GXW のインポート手順が共通化され、異なる言語の POU の切り替えと差分確認ができます。
 
 1. **インポート**：Web の会話欄に `.gxw` をドロップするか **GXW をインポート** を選びます。MCP `local` モードでは `inspect_gxw_project` で構成を確認してから `import_gxw_project` で取り込みます（通常の Program が複数ある場合は `program` を明示）。
 2. **複数 POU の切り替え編集**：同一プロジェクト内で Ladder/FBD Program、ST FB、ST FUNCTION を切り替えて編集できます。MCP では `read_gxw_source` で編集モデルを読み取り、`edit_gxw_project` に `version_id` を指定してソース・宣言・コメントをまとめて更新します。
@@ -94,6 +98,8 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 ### GX Works2 とのローカル連携
 
 オフライン解析、編集、コード生成、検証には GX Works2 のインストールが不要です。ローカルでの `.gxw` の新規作成、コンパイル、プログラムチェック、保存は **GX Works2 1.576A 以降（`1.576A+`）** が対象です。これらの操作は **1.576A**、**1.615R**、**1.635M** で実測済みです。継続可視 ST/FBD セッションは現在、**1.635M** の対話可能な Windows デスクトップを対象とします。
+
+ローカル ABI を、ワークスペースの COM 仕様、コンパイラーと診断インターフェース、対話型エディターの接続情報の 3 層で自動検出します。高度な診断にはローカルプロジェクトでの確認が必要な場合があります。選択した環境で利用できる機能は検出結果で確認できます。
 
 `1.635.0.1` では、57 個のプログラマブルメニュー（Q 42、L 5、FX 10、計 69 機種）の既定で有効な CPU と言語の組み合わせ **226 件**で、新規作成、ソース作成・編集、コンパイル、プログラムチェック、保存、コールド再オープンを確認しました。[リリースノート](CHANGELOG.md)
 
@@ -128,17 +134,18 @@ MCP にも同名のツールがあります。`inspect_native_environment` は�
 
 ## GX Works3 · `.gx3`
 
-GX Works3 には専用の MCP ファイル処理があります。Web の通常のプロジェクト作成は引き続き GX Works2 用です。オフラインでの確認と検証にメーカー製ソフトウェアは不要です。ソース版の MCP 専用環境で 7z 形式の `.gx3` を読み取る場合は、[requirements/web.txt](requirements/web.txt) に記載の `py7zr` をインストールしてください。ローカルでのネイティブ操作には Windows、GX Works3、`PlcAi.GxWorks3Adapter.exe` が必要です。現在のリリースパッケージには同アダプターが未同梱です。[build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) でビルドするか、`GXWORKS3_ADAPTER_EXE` で既存の互換アダプターを指定します。
+GX Works3 は専用の MCP ファイル処理を使います。`local` モードの 68 ツールのうち 11 が GX Works3 専用です。Web の通常のプロジェクト作成には GX Works2 を使います。オフラインの確認は 7z 形式の `.gx3` にも対応します。ネイティブ操作には Windows とローカルの GX Works3 が必要です。Windows リリースには `PlcAi.GxWorks3Adapter.exe` が同梱されています。ソース版では[アダプターのビルドスクリプト](tools/build_gxworks3_adapter.ps1)を使うか、`GXWORKS3_ADAPTER_EXE` でアダプターを指定します。
 
-**CPU の対応範囲。** 新規作成時にローカルの GX Works3 から CPU カタログを取得してキャッシュし、選択した CPU で利用できる言語を照会します。Core の検証は iQ-F の FX5U、FX5UC、FX5UJ、FX5S や、iQ-R の R04CPU などを対象にします。GX Works3 `1.128.0.1` での一連の実測は FX5U と R04CPU が主な対象で、新規作成、コンパイル、保存、コールド再オープンを確認しています。L04HCPU と R16NCCPU では Ladder のネイティブ新規作成を確認しました。Simulator3 のサンプリングは FX5U と R04CPU が対象です。
+**CPU の対応範囲。** GX Works3 `1.128.0.1` では、**プログラム可能な非安全系 CPU 21 機種**で作成、コンパイル、コールド再オープン、Simulator3 に対応します。iQ-F は FX5S、FX5U、FX5UC、FX5UJ の 4 機種です。FX5UC は作成メニュー、保存後、オンラインのいずれも FX5U として扱われます。iQ-R は標準型 8 機種、Ethernet 内蔵型 5 機種、プロセス型 4 機種の計 17 機種です。[対応機種一覧と手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
-1. **確認と lint。** `inspect_gx3_project` に `path` または `data_base64` を渡します。`include_declarations=true` でラベル表と構造体のフィールドを読み取れます。`read_gx3_source` に `gx3_ref` と、一覧の `source_id` を `source` として渡します。`trace_gx3_device` と `lint_gx3_project` でデバイス書き込み、二重コイル、書き込み競合、スキャン順序による遅延を確認できます。FBD は部分的な接続を読み取れます。汎用 FBD 図の編集とヘッドレスでの SFC 新規作成は未対応です。
-2. **検証と移行。** `validate_gx3_st` は ST と Inline ST を検証します。`source_plc_model` を指定すると、マニュアルに基づく **FX3 → FX5** と **Q/L → iQ-R** の ST 移行診断と修正案を取得できます。`validate_gx3_ladder` は FX5U と R04CPU の構造化ラングを検証します。
-3. **`local` モードでの LD、ST、コメント編集。** `create_gx3_project(initial_rungs=...)` でラングを新規作成し、`edit_gx3_project` の `ld_rungs` で `replace` または `append` を指定して置換・追加できます。入れ子の直列・並列接点、比較、並列出力、応用命令、`OUT_T`、`OUT_C`、ラングコメントに対応します。条件が空の場合は `SM400` を使います。対応する ST、既存 Inline ST の本文、オペランドを編集でき、`device_comments` でデバイスコメントを追加・更新できます。削除時は `null` を指定します。
-4. **宣言と ST POU の作成。** FX5U と R04CPU では GX Works3 `1.128.0.1` の `edit_gx3_project` でユーザー定義構造体（`structs`）、デバイス割付付きグローバルラベル（`global_labels`）、既存 ST Program の `VAR` ローカルラベル（`local_labels`）を編集し、ST Program、FB、Function（`new_pous`）を新規作成できます。新規 FB では `VAR_INPUT`、`VAR_OUTPUT`、`VAR_IN_OUT` を宣言できます。新規 Function は `VAR_INPUT` に対応し、`return_type` に対応する基本型を指定します。
-5. **`local` モードでのコンパイルと納品。** `compile_gx3_project` で隔離コピーをコンパイルし、既定でプログラムをチェックしてコールド再オープンします。`save_output_path` に新しい `.gx3` の絶対パスを指定して出力し、`gx3_ref` で保存した結果を読み戻します。`export_xml=true` でコンパイル時とコールド再オープン時にプロジェクト XML を出力し、各段階の結果とバイト数を返します。納品ファイルはコンパイル済みの `.gx3` です。[GX Works3 の手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+1. **確認と静的検査。** `inspect_gx3_project(include_declarations=true)` と `read_gx3_source` でプログラム、ラベル、構造体フィールドを読み、`trace_gx3_device` でデバイスの使用箇所を確認します。`lint_gx3_project` の産業制御向け 6 ルールは、分岐間のインターロックの非対称、起動時にしか働かないモードインターロック、ガードのないリセット、同一スキャン内の連鎖的な状態遷移、ワードペアの重複、未使用 I/O を検査します。書き込み競合とスキャン順序の問題も報告します。
+2. **LD の検証と作成。** `validate_gx3_ladder` は CPU ごとに事前検証し、`write_path` を返します。基本ラングはオフラインで生成します。全命令向けの作成経路では GX Works3 の PLCopen XML `bodyMLD` を使い、浮動小数点・文字列比較、割込みポインタ、分岐ごとの条件、Inline ST の新規作成、宣言済み FB インスタンスやユーザー定義 Function の呼び出し（`fb_call`、`fun_call`）などを扱います。利用可能な命令とオペランドは CPU とプロジェクト設定に従います。
+3. **プログラムと宣言の編集。** `local` モードの `create_gx3_project(initial_rungs=...)` でラングを作成します。`edit_gx3_project` では LD ラングの置換・追加、ST と既存 Inline ST の編集、構造体、グローバル・ローカルラベル、ST Program、FB、Function の作成ができます。ラングコメントは LD の行ステートメントとして、デバイスコメントは専用テーブルに保存します。新規 FB/FUN はコンパイル前にスキャンプログラムから呼び出します。
+4. **移行とコンパイル。** `validate_gx3_st` は ST と Inline ST を検証します。`source_plc_model` を指定すると FX3 → FX5、Q/L → iQ-R の移行診断も取得できます。`local` の `compile_gx3_project` は隔離コピーをコンパイルし、既定でプログラムチェックを実行してコールド再オープンします。`save_output_path` に新しい `.gx3` の絶対パスを指定して保存します。`export_xml=true` でプロジェクト XML も出力できます。
 
-![GXW と GX3 のワークフロー。GXW の版レビューと任意のローカルコンパイル、GX3 の内容確認、検証、編集、コンパイル、結果確認を表示](resources/assets/feature-workflow-ja.png)
+**対応範囲の制限。** SFCPU と PSFCPU の 8 機種は保護された空のプロジェクトを作成できます。以降の編集、コンパイル、検証は GX Works3 の GUI で行います。リモートヘッド RJ72GF15-T2 の標準、SR、LR の 3 機種はパラメータ専用です。CPU・ユニットパラメータは読み取り専用です。ヘッドレスでの SFC 生成と汎用 FBD グラフ生成は未対応です。FBD は部分的な接続を読み取れます。空の FBD/LD プロジェクトはローカルの CPU メニューに従って作成します。
+
+![GXW の版レビューと任意のローカルコンパイル、GX3 の内容確認、編集、コンパイル、Simulator3 のシナリオ](resources/assets/feature-workflow-ja.png)
 
 <a name="diagnostics"></a>
 
@@ -150,8 +157,11 @@ GX Works3 には専用の MCP ファイル処理があります。Web の通常�
 | GX Works2 ネイティブソース診断 | `read_native_device_assignments` でコンパイラー割付アドレスを取得、`compare_native_compiled_code` で保存済みコードと再コンパイル結果を比較、`locate_native_code_steps` でステップ位置をソース候補へ対応付けます（特定不能箇所は `unresolved`）。 |
 | Ladder バージョンテスト | 設定済みシミュレーションバックエンド上で、バージョン紐づくテスト計画・刺激・アサーションを実行します。 |
 | Simulator2 ライブ波形 | `connect_simulator` と `start_simulator_trace` で起動中ターゲットから型付き信号を読み取り専用でサンプリングし、同梱タイムラインで表示します（シナリオ入力は計画用途で、サンプリング自体は読み取り専用）。 |
-| Simulator3 隔離サンプリング | `read_gx3_simulator_devices` でコンパイル済み FX5U/R04CPU 隔離コピーをサンプリングします（1 回 1～64 アドレス、D は符号なし 16 ビットワード、M/Y/SM はビット。完了後に `simulation.stopped` を確認）。 |
+| Simulator3 起動時の読み取り専用サンプリング | `read_gx3_simulator_devices` で全 21 機種のコンパイル済み隔離コピーを起動時にサンプリングします。1 回に重複しない 1～64 アドレスを読み取り、D は符号なし 16 ビットワード、M/Y/SM はビットです。`simulation.stopped` と `native_diagnostic` を確認します。 |
+| Simulator3 多段入力シナリオ | `local` で `run_gx3_simulator_scenario` を使い、全 21 機種の隔離コピーに 1～32 ステップの入力、待機、読み取り、期待値の比較を実行します。`coverage` はプログラムの X 入力に与えた刺激と Y 出力の観測範囲を報告します。 |
 | Web 実機監視 | FX3U と FX5U を MX Component と設定済みの論理局経由で読み取り専用監視できます。操作者の承認はプロジェクトの版、アドレス範囲、有効期限に紐づきます。 |
+
+シナリオの書き込み先はローカルの Simulator3 に限られます。書き込みのたびに、ワーカー自身が開始して所有するセッションであること、GX Works3 がシミュレーションの稼働を報告していること、通信先が対象 CPU と一致するオンラインのシミュレーターであることを確認します。コンパイルとシミュレーションは、結果に記載された範囲でソフトウェアの動作を検証します。実機 I/O、ハードウェアのタイミング、パルス波形は別途検証が必要です。
 
 ![GX Works2 と GX Works3 の主な MCP ツール。プロジェクト編集、コンパイル、診断、シミュレーターのサンプリングを一覧表示](resources/assets/feature-functions-ja.png)
 
@@ -172,17 +182,16 @@ py -3.13 -m venv .venv-mcp
 .\.venv-mcp\Scripts\python.exe .\scripts\mcp_entry.py --mode local
 ```
 
-- **公開ソースリポジトリ**：ルートの `knowledge/`、`resources/knowledge/` および非公開マニュアル資料は含まれません。配布可能なテンプレートは `src/gxw/templates/` に収録されており、FX3U 参照プロジェクトや CPU 別の Ladder/FBD アーカイブを含みます。[ソース公開方針](publication/README.md)
-- **実行リリースパッケージ**：レビュー済みの実行時知識と独自事例（`knowledge/`）、命令リソース（`resources/instructions/mitsubishi/`）、テンプレート（`gxw/templates/`）を同梱し、メーカー PDF や未加工マニュアル索引は除外しています。[配布リソースの準備](docs/guides/runtime-owner-store-production.md#packaging-boundary)
-- **ソース版での同梱知識利用**：パッケージ内の `knowledge/` をソースの `resources/knowledge/` に、`resources/instructions/mitsubishi/` を同名ディレクトリにコピーします。Full パッケージをビルドする際は `--resource-root` で実行時リソースを、`--dsh-source` または `GXWORKS_DSH_SOURCE` で DSH ランタイムを指定してください。[リリースビルダー](scripts/build_release.py)
+- 公開ソースと実行パッケージには基本命令仕様とネイティブプロジェクトのテンプレートが含まれます。公式マニュアルの検索とページ参照には、下記の内蔵カタログを使います。[ソース公開方針](publication/README.md)
+- Full パッケージのビルドでは、`--dsh-source` または `GXWORKS_DSH_SOURCE` で DeepSeek Harness ランタイムを指定します。[リリースビルダー](scripts/build_release.py)
 
 <a name="rag"></a>
 
 ## 参考資料とライセンス
 
-Core は CPU 別の命令知識、エンジニアリング事例、決定論的な検証ルールを利用します。設計詳細、対応ワークフロー、ツール引数は[知識の構成と配布ガイド](docs/guides/runtime-owner-store-production.md)および [MCP ツールカタログ](skills/gxworks-mcp-router/references/tool-catalog.md)を参照してください。
+`dl.mitsubishielectric.com` の PDF への直接リンクを含む**三菱電機公式マニュアル 89 冊分のカタログメタデータ**を内蔵しています。メーカーの PDF 原本とオフラインの本文索引は含まれません。`search_plc_manual` はメタデータに対する BM25、中国語・英語の用語対応、世代間の用語対応を使って節と PDF ページ番号を返します。`read_official_manual_pages` は同梱の `pypdfium2` を使い、公式 PDF を必要に応じて取得してローカルにキャッシュし、指定ページから本文を抽出、または PNG を生成します。キャッシュ済み PDF のページはオフラインで参照できます。[公式マニュアルの参照手順](skills/gxworks-mcp-router/SKILL.md#官方手册定位与生成上下文) · [MCP ツールカタログ](skills/gxworks-mcp-router/references/tool-catalog.md)
 
-![GX Works2 の GXW 向け知識検索と生成の流れ。CPU 別の検索、プログラム生成、Core による検証を表示](resources/assets/feature-rag-ja.png)
+![内蔵カタログから公式 PDF のローカルキャッシュへ進み、指定ページを参照する手順](resources/assets/feature-rag-ja.png)
 
 仕様書ベースで生成する場合は、`get_project_spec` を確認のうえ `draft_revision` を `expected_revision` として `changes` と共に `update_project_spec` へ送信し、更新差分をユーザーに提示して明示承認を得た後、最新の `expected_revision` と `user_confirmed=true` で `confirm_project_spec` を呼び出します。詳細は[仕様確定の手順](skills/gxworks-mcp-router/references/workflows.md#规格文档)を参照してください。
 

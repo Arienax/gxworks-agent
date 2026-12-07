@@ -15,9 +15,10 @@ from zipfile import ZipFile
 from .comments import has_native_comment_schema
 from .container import has_table, member_path, read_container, read_database
 from .devices import DEV_CODES, format_device, ld_device_number, split_device
-from .lddb import parse_ladder, verify_lddb_roundtrip
+from .lddb import LINE_STATEMENT_TYPES, encode_line_statement, parse_ladder, verify_lddb_roundtrip
 from .metadata import normalize_guid, read_metadata
 from .models import GX3FormatError
+from .native_support import IQF_LD_CPUS
 from .stdb import parse_st
 
 
@@ -310,12 +311,15 @@ def edit_ld_operand(project, block_id, position, operand_index, replacement, *, 
         cell = cells[0]
         operand = cell["operands"][operand_index]
         edits = []
+        if (operand["kind"] not in {"device", "constant"} or operand.get("index_device")
+                or "value_span" not in operand):
+            raise GX3FormatError("LD operand replacement requires an unindexed device or decimal constant")
         if operand["kind"] == "device":
             device = split_device(cpu, replacement) if isinstance(replacement, str) else None
             if not device or device[0] != operand["symbol"] or (device[2] is None) != (operand["bit"] is None):
                 raise GX3FormatError("LD replacement must retain the device family and bit-view shape")
             if operand["address_uncertain"] or (device[0] in {"X", "Y"} and cpu.startswith("FX5")
-                                                 and cpu != "FX5U" and device[1]):
+                                                 and cpu not in IQF_LD_CPUS and device[1]):
                 raise GX3FormatError("FX5 LD X/Y numeric representation is unresolved")
             value = ld_device_number(cpu, device[0], device[1])
             if value > 0x7fffffff:
@@ -366,20 +370,25 @@ def write_ld_rungs(project, rungs, *, mode="replace", member=None):
             for table in ("IstBlocks", "McMcrTable", "FoldBlockTable", "NopTemporaryTable"):
                 if has_table(db, table) and db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
                     raise GX3FormatError(f"Cannot replace ladder rungs while {table} contains references to the original layout")
-        kept = [pos for _, pos, kind in rows if kind != 5 and (mode == "append" or kind != 0)]
+        replaced = (0, *LINE_STATEMENT_TYPES)
+        kept = [pos for _, pos, kind in rows if kind != 5 and (mode == "append" or kind not in replaced)]
         if any(type(pos) not in (int, float) or not isfinite(pos) or abs(pos) >= 2**52 for pos in kept):
             raise GX3FormatError("LD block positions are outside the writable range")
         last = max(kept, default=0)
         first = max(0, floor(last)) + 1 if mode == "append" else 1
+        blocks = []
+        for rung in built:
+            if rung.comment:
+                blocks.append((1, encode_line_statement(rung.comment), 1, 1, 0))
+            blocks.append((0, rung.data, rung.height, 0, 1))
         if mode == "replace":
-            if any(pos in range(first, first + len(built)) for pos in kept):
+            if any(pos in range(first, first + len(blocks)) for pos in kept):
                 raise GX3FormatError("New rung positions conflict with retained LD blocks")
-            db.execute("DELETE FROM LadderBlocks WHERE blocktype=0")
+            db.execute("DELETE FROM LadderBlocks WHERE blocktype IN (?, ?, ?)", replaced)
         db.executemany("INSERT INTO LadderBlocks (id, pos, blocktype, data, rowsize, translated, ConvTarget) "
-                       "VALUES (?, ?, 0, ?, ?, 0, 1)",
-                       [(f"_guid/{uuid4()}", float(pos), rung.data, rung.height)
-                        for pos, rung in enumerate(built, first)])
-        end_pos = max(last, first + len(built) - 1) + 1.0
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       [(f"_guid/{uuid4()}", float(pos), *block) for pos, block in enumerate(blocks, first)])
+        end_pos = max(last, first + len(blocks) - 1) + 1.0
         db.execute("UPDATE LadderBlocks SET pos=? WHERE id=?", (end_pos, end_id))
 
     return _archive_edit(project, member, "_LDDB.db", {"ladderblocks"}, change, track_ld_deletes=mode == "replace")

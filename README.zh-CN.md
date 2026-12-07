@@ -39,6 +39,8 @@ GXWorks Agent 是一套面向三菱 PLC 的工程工具链，可通过 MCP 接�
 
 三种模式对应的简写参数分别为 `--local`、`--service` 和 `--standalone`。在 `local` 模式下，可先用 `list_projects` 查看已有工程并通过 `select_project(project_id=...)` 切换，或直接调用 `create_project` 指定目标 CPU 与语言（GX Works2 新工程默认为 Ladder）。DeepSeek Harness 用户可搭配 [dsh-gxworks 插件](https://github.com/Arienax/dsh-gxworks)使用。
 
+DeepSeek Harness 可安装单一独立 npm 包 `dsh-gxworks@0.5.0`（约 43 MB），内置 Windows x64 MCP 运行时及 GX Works3 适配器。首次解压时自动尝试清理旧版本的本地运行时目录。仍在使用的目录可能保留。
+
 <a name="web"></a>
 
 ### Web 工作台
@@ -58,7 +60,7 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 | 平台与 CPU | 离线读写与校验 | 原生工程 | 仿真与监控 |
 | --- | --- | --- | --- |
 | GX Works2 `.gxw` · 可编程 FX / Q / L | Ladder、ST、FBD、SFC 的离线解析、编辑与校验 | 本地集成面向 GX Works2 `1.576A+`。持续可见的 ST/FBD 会话面向 `1.635M` 桌面。 | Ladder 版本测试与已登记 CPU 的 Simulator2 只读波形 |
-| GX Works3 `.gx3` · iQ-F / iQ-R 等已识别目标 | 读取 LD、ST、Inline ST、声明和 FBD 局部连线，编辑受支持的 LD/ST 并检查 ST 迁移 | 新建按本机 CPU 和语言菜单选择。FX5U/R04CPU 为全流程实测机型，L04HCPU/R16NCCPU 已验证 Ladder 新建。 | 对已编译的 FX5U/R04CPU 工程进行 Simulator3 只读采样 |
+| GX Works3 `.gx3` · 21 款可编程非安全 iQ-F / iQ-R CPU | 基础梯级合成，LD、ST、Inline ST 读取与编辑，FBD 局部连线读取和静态校验 | PLCopen XML 扩展 LD，支持 ST、结构体、标签和 POU，支持编译、保存和冷重开 | 21 款均支持本机 Simulator3 上电只读采样与多步激励，回报 I/O 覆盖率 |
 
 <a name="gxworks2"></a>
 
@@ -69,6 +71,8 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 ### 离线处理已有工程
 
 工程解析、源码编辑、代码生成与语义分析均无需安装 GX Works2。离线编辑会自动保留文件中的未知记录，并逐个源码报告可执行的修改范围；新建原生 `.gxw` 工程则需要兼容的本机安装。
+
+Web 工作台统一 GXW 导入入口，支持混合语言 POU 切换和跨语言差异审阅。
 
 1. **导入工程**：在 Web 对话区拖入 `.gxw` 或点击 **导入 GXW**；在 MCP `local` 模式下，先用 `inspect_gxw_project` 盘点结构，再用 `import_gxw_project` 导入（含多个普通 Program 时显式指定 `program`）。
 2. **多 POU 协同编辑**：可在同一工程内自由切换 Ladder/FBD Program、ST FB 或 FUNCTION。MCP 使用 `read_gxw_source` 读取所选源码的编辑模型，并通过 `edit_gxw_project` 按 `version_id` 联合提交源码、声明与注释变更。
@@ -94,6 +98,8 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 ### 本地 GX Works2 集成
 
 离线解析、编辑、代码生成和校验无需安装 GX Works2。本地新建 `.gxw`、编译、程序检查和保存面向 **GX Works2 1.576A 及之后版本（`1.576A+`）**，已在 **1.576A**、**1.615R** 和 **1.635M** 实测这些流程。持续可见的 ST/FBD 会话目前面向 **1.635M** 的 Windows 交互桌面。
+
+三层本地 ABI 自动适配分别识别工作区 COM 契约、编译与诊断接口、可见编辑器绑定。高级诊断还可能需要用本机工程验证。实际可用功能以所选安装的检测结果为准。
 
 在 `1.635.0.1` 上，已验证 57 个可编程菜单（Q 42、L 5、FX 10，共 69 个具体型号）的 **226** 个默认合法 CPU/语言组合，覆盖工程新建、编写和编辑、编译、程序检查、保存与冷重开。[发布记录](CHANGELOG.md)
 
@@ -128,17 +134,18 @@ MCP 提供同名工具。用 `inspect_native_environment` 检测本机环境，�
 
 ## GX Works3 · `.gx3`
 
-GX Works3 使用独立的 MCP 文件工作流。Web 常规建工程仍使用 GX Works2。离线盘点与校验无需安装厂商软件。源码 MCP-only 环境读取 7z 封装的 `.gx3` 需额外安装 [requirements/web.txt](requirements/web.txt) 中的 `py7zr`。本地原生操作需要 Windows、GX Works3 与 `PlcAi.GxWorks3Adapter.exe`。当前发布包尚未内置此适配器，可用 [build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) 构建，或用 `GXWORKS3_ADAPTER_EXE` 指定已有的兼容适配器。
+GX Works3 使用独立的 MCP 文件工作流，占 `local` 模式 68 个 MCP 工具中的 11 个。Web 常规建工程使用 GX Works2。离线盘点支持 7z 封装的 `.gx3`。原生操作需使用 Windows 和本机 GX Works3。Windows 发行包已内置 `PlcAi.GxWorks3Adapter.exe`。从源码运行时可使用[适配器构建脚本](tools/build_gxworks3_adapter.ps1)，或用 `GXWORKS3_ADAPTER_EXE` 指定适配器。
 
-**型号范围。** 新建工程时动态查询并缓存本机 GX Works3 的 CPU 目录，按选定 CPU 查询可用语言。Core 校验覆盖 iQ-F 的 FX5U、FX5UC、FX5UJ、FX5S，以及 iQ-R 的 R04CPU 等型号。GX Works3 `1.128.0.1` 上的全流程实测以 FX5U 和 R04CPU 为主，覆盖工程新建、编译、保存和冷重开。L04HCPU、R16NCCPU 已验证原生 Ladder 新建。Simulator3 采样面向 FX5U 和 R04CPU。
+**型号范围。** GX Works3 `1.128.0.1` 下，**21 款可编程非安全 CPU** 支持编写、编译、冷重开与 Simulator3 仿真。iQ-F 共 4 款（FX5S、FX5U、FX5UC、FX5UJ），其中 FX5UC 使用 FX5U 新建菜单，保存及在线识别均为 FX5U。iQ-R 共 17 款（8 款标准型、5 款内置以太网型、4 款过程控制型）。[完整型号与工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
-1. **盘点与 lint。** 用 `path` 或 `data_base64` 调用 `inspect_gx3_project`，设 `include_declarations=true` 读取标签表和结构体字段。用 `gx3_ref` 调用 `read_gx3_source`，把目录中的 `source_id` 传给 `source`。通过 `trace_gx3_device` 和 `lint_gx3_project` 查看设备写入、双线圈、写冲突和扫描顺序滞后。FBD 可读取局部连线。暂不支持通用 FBD 图形编辑与无头 SFC 新建。
-2. **校验与迁移。** `validate_gx3_st` 校验 ST 和 Inline ST。传入 `source_plc_model`，可获取有手册依据的 **FX3 → FX5** 和 **Q/L → iQ-R** 跨代 ST 诊断与修改建议。`validate_gx3_ladder` 校验 FX5U 和 R04CPU 的结构化梯级。
-3. **在 `local` 模式编写 LD、ST 和注释。** 用 `create_gx3_project(initial_rungs=...)` 从零构建梯级，或用 `edit_gx3_project` 的 `ld_rungs` 按 `replace` 或 `append` 替换或追加。支持嵌套串并联触点、比较、并联输出、应用指令、`OUT_T`、`OUT_C` 和梯级注释。空条件使用 `SM400`。编辑工具还可改写受支持的 ST、已有 Inline ST 正文与操作数，并用 `device_comments` 增删改软元件注释，传 `null` 删除。
-4. **编写声明和 ST POU。** FX5U 和 R04CPU 在 GX Works3 `1.128.0.1` 下可用 `edit_gx3_project` 写入自定义 `structs`、可绑定软元件的 `global_labels`、已有 ST Program 的 `VAR` 局部标签（`local_labels`），以及新建 ST Program、FB、Function（`new_pous`）。新建 FB 可声明 `VAR_INPUT`、`VAR_OUTPUT`、`VAR_IN_OUT`。新建 Function 可使用 `VAR_INPUT`，并需指定受支持的基本类型 `return_type`。
-5. **在 `local` 模式编译与交付。** `compile_gx3_project` 在隔离副本编译，默认执行程序检查，并冷重开结果。向 `save_output_path` 传入新的 `.gx3` 绝对路径发布成品，再用 `gx3_ref` 回读。启用 `export_xml=true` 后，编译和冷重开时都执行工程 XML 导出，并返回各阶段的结果与字节数。对外发布的文件为编译后的 `.gx3`。[GX Works3 工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+1. **盘点与静态检查。** 用 `inspect_gx3_project(include_declarations=true)` 和 `read_gx3_source` 查看程序、标签和结构体字段。用 `trace_gx3_device` 追踪软元件。`lint_gx3_project` 包含 6 条工控安全 lint，检查分支联锁不对称、模式联锁仅约束启动、无保护复位、同一扫描内状态级联、字对重叠及未使用的 I/O，同时报告写入冲突和扫描顺序问题。
+2. **校验与编写 LD。** `validate_gx3_ladder` 按 CPU 预检并返回 `write_path`。基础梯级使用离线网格合成，全指令编写路径通过原生 PLCopen XML `bodyMLD` 支持扩展形式，包括浮点及字符串比较、中断指针、多分支子条件、新建 Inline ST，以及 LD 调用已声明的 FB 实例与自定义函数（`fb_call`、`fun_call`）。具体指令和操作数取决于 CPU 及工程配置。
+3. **编辑程序与声明。** 在 `local` 模式用 `create_gx3_project(initial_rungs=...)` 新建梯级，或用 `edit_gx3_project` 替换、追加 LD 梯级，编辑 ST 和已有 Inline ST，并写入结构体、全局与局部标签、ST Program、FB 与 Function。梯级注释保存为 LD 行声明，软元件注释写入原生注释表。新增 FB/FUN 需在编译前由扫描程序调用。
+4. **迁移与编译。** `validate_gx3_st` 检查 ST 与 Inline ST，传入 `source_plc_model` 可获取 FX3 → FX5、Q/L → iQ-R 的迁移诊断。在 `local` 模式下，`compile_gx3_project` 使用隔离副本编译，默认执行程序检查，并冷重开。传入新的 `.gx3` 绝对路径作为 `save_output_path` 可保存成品。设置 `export_xml=true` 可同时导出工程 XML。
 
-![GXW 与 GX3 工程流程，展示 GXW 版本审阅和可选本地编译，以及 GX3 的盘点、校验、编辑、编译与复核](resources/assets/feature-workflow.png)
+**已知边界。** 8 款 SFCPU/PSFCPU 安全 CPU 可新建受保护空工程，后续编辑、编译与测试须使用 GX Works3 GUI。3 款远程头站（RJ72GF15-T2 的标准、SR、LR 型）仅支持参数工程。CPU 和模块参数只读。暂不支持无头 SFC 合成或通用 FBD 图形合成，FBD 可读取局部连线，FBD/LD 空工程按本机 CPU 菜单新建。
+
+![GXW 版本审阅与可选本地编译，以及 GX3 的盘点、编辑、编译和 Simulator3 场景仿真](resources/assets/feature-workflow.png)
 
 <a name="diagnostics"></a>
 
@@ -150,8 +157,11 @@ GX Works3 使用独立的 MCP 文件工作流。Web 常规建工程仍使用 GX 
 | GX Works2 原生源码诊断 | `read_native_device_assignments` 查询编译器分配的软元件地址；`compare_native_compiled_code` 对比已保存代码与重新编译结果；`locate_native_code_steps` 将步号映射回源码位置（歧义位置保持 `unresolved`）。 |
 | Ladder 版本测试 | 在配置的仿真后端上执行版本绑定的测试计划、激励与断言。 |
 | Simulator2 实时波形 | 通过 `connect_simulator` 与 `start_simulator_trace` 从已运行目标只读采样，并在内置时间轴查看器中展示（场景输入仅作计划参考，采样全程只读）。 |
-| Simulator3 隔离采样 | `read_gx3_simulator_devices` 对已编译 FX5U/R04CPU 工程的隔离副本只读采样（单次 1–64 个地址，D 为无符号 16 位字，M/Y/SM 为位，结束后检查 `simulation.stopped`）。 |
+| Simulator3 上电只读采样 | `read_gx3_simulator_devices` 对全部 21 款 CPU 的已编译隔离副本上电采样。单次 1–64 个不同地址，D 为无符号 16 位字，M/Y/SM 为位。检查 `simulation.stopped` 和 `native_diagnostic`。 |
+| Simulator3 多步激励 | 在 `local` 模式用 `run_gx3_simulator_scenario` 对全部 21 款 CPU 的隔离副本执行 1–32 步激励、等待、读数和断言。`coverage` 回执报告程序 X 输入激励与 Y 输出观测的覆盖情况。 |
 | Web 实机监控 | FX3U 和 FX5U 可通过 MX Component 与已配置的逻辑站只读采样。操作员授权绑定工程版本、地址范围与有效期。 |
+
+场景写入仅限本机 Simulator3。每次写入前执行三重仿真隔离检查：确认会话由当前进程启动并持有、GX Works3 报告仿真已激活、通信端确认在线目标为匹配 CPU 的模拟器。编译和仿真结果只在回执所述范围内验证软件行为。实际 I/O、硬件时序及脉冲波形须单独验证。
 
 ![GX Works2 与 GX Works3 常用 MCP 工具一览，涵盖工程编辑、编译、诊断与仿真采样](resources/assets/feature-functions.png)
 
@@ -172,17 +182,16 @@ py -3.13 -m venv .venv-mcp
 .\.venv-mcp\Scripts\python.exe .\scripts\mcp_entry.py --mode local
 ```
 
-- **公开源码仓库**：不包含根目录 `knowledge/`、`resources/knowledge/` 及私有手册资料；可分发工程模板位于 `src/gxw/templates/`，含 FX3U 参考工程及按 CPU 整理的 Ladder/FBD 模板归档。[源码发布规则](publication/README.md)
-- **可执行发布包**：内置经审校的运行事实与原创案例（`knowledge/`）、指令资源（`resources/instructions/mitsubishi/`）和模板（`gxw/templates/`），不包含厂商 PDF 与原始手册索引。[发布资源准备](docs/guides/runtime-owner-store-production.md#packaging-boundary)
-- **源码复用随包知识**：将发布包内 `knowledge/` 复制到源码 `resources/knowledge/`，并将 `resources/instructions/mitsubishi/` 复制到同名目录即可。自行构建 Full 包时，通过 `--resource-root` 指定运行资源，通过 `--dsh-source` 或 `GXWORKS_DSH_SOURCE` 提供 DSH 运行时。[发布构建器](scripts/build_release.py)
+- 公开源码与可执行包内置基础指令规格和原生工程模板。官方手册定位与读页使用下方所述的内置目录。[源码发布规则](publication/README.md)
+- 构建 Full 包还需通过 `--dsh-source` 或 `GXWORKS_DSH_SOURCE` 提供 DeepSeek Harness 运行时。[发布构建器](scripts/build_release.py)
 
 <a name="rag"></a>
 
 ## 参考资料与许可
 
-Core 基于按 CPU 组织的指令事实、工程案例与确定性规则执行校验。架构细节、完整工作流与工具参数见[知识架构与分发指南](docs/guides/runtime-owner-store-production.md)与 [MCP 工具目录](skills/gxworks-mcp-router/references/tool-catalog.md)。
+内置 **89 本三菱官方手册目录元数据**，提供 `dl.mitsubishielectric.com` 官方 PDF 直链，不含厂商 PDF 原文与离线正文索引。`search_plc_manual` 使用目录元数据 BM25、中英术语及跨代桥接返回章节和 PDF 页码。`read_official_manual_pages` 使用内置 `pypdfium2`，按需下载并本地缓存官方 PDF，按指定页提取正文或渲染 PNG。已缓存的 PDF 可离线读页。[官方手册定位流程](skills/gxworks-mcp-router/SKILL.md#官方手册定位与生成上下文) · [MCP 工具目录](skills/gxworks-mcp-router/references/tool-catalog.md)
 
-![GX Works2 的 GXW 知识检索与生成流程，展示按 CPU 检索、程序生成与 Core 校验](resources/assets/feature-rag.png)
+![官方手册定位与按页读取流程，展示内置目录和官方 PDF 本地缓存](resources/assets/feature-rag.png)
 
 如需按规格文档驱动生成，先读取 `get_project_spec`，将 `draft_revision` 作为 `expected_revision` 连同 `changes` 提交给 `update_project_spec`；向用户展示更新差异并获明确同意后，再以当前 `expected_revision` 和 `user_confirmed=true` 调用 `confirm_project_spec`。详见[规格工作流](skills/gxworks-mcp-router/references/workflows.md#规格文档)。
 

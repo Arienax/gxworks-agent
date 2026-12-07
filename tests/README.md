@@ -324,6 +324,8 @@ Owns prompt assembly, token/context budgeting, RAG query construction, retrieval
 | `tests/test_gxw2_skill_import.py` | focused coverage for gxw2 skill import |
 | `tests/test_gxw2_skill_ranking.py` | GX Works2 skill routing, candidate expansion and unified RRF boundary |
 | `tests/test_instruction_fact_context.py` | task-directed instruction evidence assembly, source integrity and final-budget receipts; no behavioral certification |
+| `tests/test_manual_locator.py` | official manual catalog, CPU and language scope, and references-only delivery |
+| `tests/test_official_manual_pages.py` | official PDF page reading, bounds and rendering |
 | Private `tests/review_tools/` | manual excerpt matchers and frozen source-review assertions, run from the private repository with `GXWORKS_AGENT_SOURCE_ROOT`; public owners retain synthetic and runtime tests |
 | `tests/test_instruction_applicability_rag.py` | focused coverage for instruction applicability rag |
 | `tests/test_prompt_context_budget.py` | focused coverage for prompt context budget |
@@ -473,6 +475,7 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 | `tests/test_gxworks2_simulation.py` | focused coverage for gxworks2 simulation |
 | `tests/test_gxworks2_sync.py` | GX Works2 synchronization state, scope and preservation |
 | `tests/test_io_protocol_and_gx_fastpath.py` | focused coverage for io protocol and gx fastpath |
+| `tests/test_native_environment.py` | native installation inspection, adaptation profiles and CLI commands |
 
 ### GX Works3 native adapter
 

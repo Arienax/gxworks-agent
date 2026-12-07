@@ -6,7 +6,10 @@ from copy import deepcopy
 import re
 from xml.etree import ElementTree as ET
 
+from gx3.ld_mld import LadderFbCall, LadderFunCall
+from gx3.native_support import DECLARATION_CPUS
 from plc.st_frontend import STParseError, parse_body, parse_initializer
+from plc.target_identity import gx3_native_menu_alias
 from plc.validation import parse_device_reference
 
 _PLCOPEN = "http://www.plcopen.org/xml/tc6_0201"
@@ -24,6 +27,7 @@ _RESERVED = _PRIMITIVES | frozenset(
 )
 _CLASSES = {"VAR": "localVars", "VAR_INPUT": "inputVars", "VAR_OUTPUT": "outputVars", "VAR_IN_OUT": "inOutVars"}
 _POU_TYPES = {"program": "program", "function_block": "functionBlock", "function": "function"}
+_PIN_MOVE = {"INT": "MOV", "WORD": "MOV", "DINT": "DMOV", "DWORD": "DMOV", "REAL": "EMOV"}
 _XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 ET.register_namespace("", _PLCOPEN)
@@ -290,10 +294,231 @@ def _append_scan_pous(target, original, names):
     target.insert(0, resource)
 
 
+def function_reimport_xml(original, file_names):
+    """Copy the native FUN definitions for the registered files into an overwrite import."""
+    if original.tag != _tag("project"):
+        raise ValueError("Expected a GX Works3 PLCopen export.")
+    requested = {name.casefold() for name in file_names}
+    selected = []
+    for pou in original.findall("./{*}types/{*}pous/{*}pou[@pouType='function']"):
+        folder = pou.find("./{*}addData/{*}data/{*}pouFolder")
+        if folder is not None and folder.get("name", "").casefold() in requested:
+            if pou.find(_tag("body")) is None:
+                raise ValueError("GX Works3 did not export a matching FUN body.")
+            selected.append((pou, folder.get("name")))
+    if not selected:
+        return None
+
+    result = ET.Element(original.tag)
+    for name in ("fileHeader", "contentHeader"):
+        header = original.find(_tag(name))
+        if header is None:
+            raise ValueError(f"Missing PLCopen {name}.")
+        result.append(deepcopy(header))
+    types = _add(result, "types")
+    _add(types, "dataTypes")
+    _add(types, "pous").extend(deepcopy(pou) for pou, _ in selected)
+    _add(_add(result, "instances"), "configurations")
+    folders = tuple(dict.fromkeys(folder for _, folder in selected))
+    folder_keys = {name.casefold() for name in folders}
+    _data(result, "projectFolders").extend(
+        deepcopy(folder) for folder in original.findall(".//{*}projectFolders/{*}folder[@type='function']")
+        if folder.get("name", "").casefold() in folder_keys
+    )
+    return ET.tostring(result, encoding="utf-16", xml_declaration=True), folders
+
+
+def ladder_mld_contents(pou):
+    """Read Mitsubishi's ordered ladder and Inline ST records from one POU."""
+    body = pou.find("./{*}body/{*}addData/{*}data/{*}bodyMLD")
+    if body is None:
+        raise ValueError("GX Works3 did not export bodyMLD for the selected LD Program.")
+    lines = tuple(row.attrib["content"] for row in body.findall(_tag("instruction")))
+    if sum(line == "END" for line in lines) != 1:
+        raise ValueError("The LD Program must contain a single END instruction.")
+    return lines
+
+
+def _ld_fb_instance(original, program, name):
+    local = program.findall("./{*}interface/*/{*}variable")
+    globals_ = original.findall("./{*}instances/{*}configurations/{*}configuration/{*}globalVars/{*}variable")
+    matches = [row for row in local if row.get("name", "").casefold() == name.casefold()]
+    if not matches:
+        matches = [row for row in globals_ if row.get("name", "").casefold() == name.casefold()]
+    if len(matches) != 1:
+        raise ValueError(f"Select a unique local or global FB instance: {name}.")
+    variable = matches[0]
+    derived = variable.find("./{*}type/{*}derived")
+    type_name = derived.get("name", "") if derived is not None else ""
+    block = [pou for pou in original.findall("./{*}types/{*}pous/{*}pou[@pouType='functionBlock']")
+             if pou.get("name", "").casefold() == type_name.casefold()]
+    if len(block) != 1:
+        raise ValueError(f"{name} must be declared as a project Function Block instance.")
+    return variable.get("name"), block[0]
+
+
+def _ld_pou_pins(pou, section):
+    pins = {}
+    for row in pou.findall(f"./{{*}}interface/{{*}}{section}/{{*}}variable"):
+        name = row.get("name")
+        dtype = row.find(_tag("type"))
+        if not name or dtype is None or len(dtype) != 1:
+            raise ValueError(f"Cannot read a pin of {pou.get('name')}.")
+        kind = dtype[0].tag.rsplit("}", 1)[-1].upper()
+        if kind != "BOOL" and kind not in _PIN_MOVE:
+            raise ValueError(f"{pou.get('name')}.{name} has an unsupported LD pin type: {kind}.")
+        pins[name] = kind
+    return pins
+
+
+def _ld_transfer(kind, source, target):
+    if kind == "BOOL":
+        return f"LD {source}", f"OUT {target}"
+    return "LD TRUE", f"{_PIN_MOVE[kind]} {source} {target}"
+
+
+def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False):
+    known = {name.casefold() for name in pins}
+    actual = {name.casefold(): value for name, value in bindings}
+    if len(actual) != len(bindings) or actual.keys() - known:
+        raise ValueError(f"{owner} has duplicate or unknown LD pin bindings.")
+    if instance is None and actual.keys() != known:
+        raise ValueError(f"Bind all input pins of {owner}.")
+    for name, kind in pins.items():
+        if name.casefold() not in actual:
+            continue
+        left, right = actual[name.casefold()], f"{instance}.{name}" if instance else name
+        if reading:
+            left, right = right, left
+        yield from _ld_transfer(kind, left, right)
+
+
+def _ld_fb_call(original, program, call):
+    instance, pou = _ld_fb_instance(original, program, call.instance)
+    if pou.findall("./{*}interface/{*}inOutVars/{*}variable"):
+        raise ValueError("LD calls with VAR_IN_OUT pins are unavailable.")
+    enabled = pou.find("./{*}addData/{*}data/{*}pouProperties[@isEnEno='true']") is not None
+    if not enabled and (call.enable or call.eno is not None):
+        raise ValueError(f"{instance}'s FB declaration does not use EN/ENO.")
+    inputs = _ld_pou_pins(pou, "inputVars")
+    outputs = _ld_pou_pins(pou, "outputVars")
+    yield ";*;FB BLK START"
+    if call.enable:
+        yield from call.enable
+        yield f"OUT {instance}.EN"
+    yield from _ld_pin_moves(call.inputs, inputs, instance, instance=instance)
+    yield f"FBCALL {pou.get('name')} ({instance})"
+    if enabled:
+        yield "EN IN:BOOL"
+    yield from (f"{name} IN:{kind}" for name, kind in inputs.items())
+    if enabled:
+        yield "ENO OUT:BOOL"
+    yield from (f"{name} OUT:{kind}" for name, kind in outputs.items())
+    if call.eno is not None:
+        yield f"LD {instance}.ENO"
+        yield f"OUT {call.eno}"
+    yield from _ld_pin_moves(call.outputs, outputs, instance, instance=instance, reading=True)
+    yield ";*;FB BLK END"
+
+
+def _ld_fun_call(original, call):
+    functions = [pou for pou in original.findall("./{*}types/{*}pous/{*}pou[@pouType='function']")
+                 if pou.get("name", "").casefold() == call.function.casefold()]
+    if len(functions) != 1:
+        raise ValueError(f"Declare a unique project Function named {call.function}.")
+    pou = functions[0]
+    name = pou.get("name")
+    if pou.find("./{*}addData/{*}data/{*}pouProperties[@isEnEno='true']") is not None:
+        raise ValueError(f"Declare {name} without EN/ENO for an LD Function call.")
+    if any(pou.findall(f"./{{*}}interface/{{*}}{section}/{{*}}variable")
+           for section in ("outputVars", "inOutVars")):
+        raise ValueError("LD Function calls require input pins and a single return value.")
+    result_type = pou.find("./{*}interface/{*}returnType")
+    kind = result_type[0].tag.rsplit("}", 1)[-1].upper() if result_type is not None and len(result_type) == 1 else ""
+    if kind != "BOOL" and kind not in _PIN_MOVE:
+        raise ValueError(f"{name} has an unsupported LD return type.")
+    inputs = _ld_pou_pins(pou, "inputVars")
+    yield ";*;FUN BLK START"
+    yield from _ld_pin_moves(call.inputs, inputs, name)
+    yield f"FUNCALL {name}"
+    yield from (f"{pin} IN:{kind}" for pin, kind in inputs.items())
+    yield f"{name} OUT:{kind}"
+    yield from _ld_transfer(kind, name, call.result)
+    yield ";*;FUN BLK END"
+
+
+def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cpu, local_labels=(),
+                          function_files=()):
+    """Build a scoped overwrite import from a native LD Program export."""
+    if original.tag != _tag("project") or mode not in ("replace", "append"):
+        raise ValueError("Expected a GX Works3 PLCopen export and replace or append mode.")
+    programs = [pou for pou in original.findall("./{*}types/{*}pous/{*}pou[@pouType='program']")
+                if pou.find("./{*}body/{*}LD") is not None
+                and (pou_name is None or pou.get("name", "").casefold() == pou_name.casefold())]
+    if len(programs) != 1:
+        raise ValueError("Select a unique native LD Program for bodyMLD import.")
+    selected = deepcopy(programs[0])
+    old = ladder_mld_contents(selected)
+    end_index = old.index("END")
+    if mode == "append":
+        main, inline = list(old[:end_index]), list(old[end_index + 1:])
+        ids = [int(match[1]) for line in old if (match := re.fullmatch(r"(?:<\/?)?STB(\d+)>?", line))]
+        first_id = max(ids, default=0)
+    else:
+        main, inline, first_id = [], [], 0
+    if local_labels:
+        names = {node.get("name").casefold(): node.get("name")
+                 for node in (*original.findall("./{*}types/{*}dataTypes/{*}dataType"),
+                              *original.findall("./{*}types/{*}pous/{*}pou[@pouType='functionBlock']"))}
+        _local_rows(selected, local_labels, cpu, names, {"VAR"})
+    new = []
+    for line in ladder.instructions:
+        if isinstance(line, LadderFbCall):
+            new.extend(_ld_fb_call(original, selected, line))
+        elif isinstance(line, LadderFunCall):
+            new.extend(_ld_fun_call(original, line))
+        elif match := re.fullmatch(r"STB(\d+)", line):
+            new.append(f"STB{first_id + int(match[1])}")
+        else:
+            new.append(line)
+    # FEND separates the scan from subroutine bodies. Appended rungs belong to the scan.
+    position = main.index("FEND") if "FEND" in main else len(main)
+    main[position:position] = new
+    for index, source in enumerate(ladder.inline_blocks, first_id + 1):
+        inline.extend((f"<STB{index}>", *source, f"</STB{index}>"))
+    contents = (*main, "END", *inline)
+    mld = selected.find("./{*}body/{*}addData/{*}data/{*}bodyMLD")
+    mld.clear()
+    for line in contents:
+        _add(mld, "instruction", step="0", content=line)
+
+    fun_import = function_reimport_xml(original, function_files) if function_files else None
+    if fun_import:
+        payload, refreshed = fun_import
+        result = ET.fromstring(payload)
+        result.find("./{*}types/{*}pous").append(selected)
+    else:
+        refreshed = ()
+        result = ET.Element(original.tag)
+        for name in ("fileHeader", "contentHeader"):
+            header = original.find(_tag(name))
+            if header is None:
+                raise ValueError(f"Missing PLCopen {name}.")
+            result.append(deepcopy(header))
+        types = _add(result, "types")
+        _add(types, "dataTypes")
+        _add(types, "pous").append(selected)
+        _add(_add(result, "instances"), "configurations")
+    plc_type = original.find("./{*}addData/{*}data/{*}projectPlcType")
+    if plc_type is not None:
+        _data(result, "projectPlcType", **plc_type.attrib)
+    return ET.tostring(result, encoding="utf-16", xml_declaration=True), selected.get("name"), contents, refreshed
+
+
 def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=()):
     """Use native exported objects for overwrite imports so untouched declarations survive."""
-    if cpu not in {"FX5U", "R04CPU"} or original.tag != _tag("project"):
-        raise ValueError("Declarations require a verified FX5U or R04CPU PLCopen export.")
+    if cpu not in DECLARATION_CPUS or original.tag != _tag("project"):
+        raise ValueError(f"Declarations require a supported GX Works3 PLCopen export for {cpu}.")
     result = ET.Element(_tag("project"))
     for name in ("fileHeader", "contentHeader"):
         header = original.find(_tag(name))
@@ -304,7 +529,8 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
     data_types, pous = _add(types, "dataTypes"), _add(types, "pous")
     configurations = _add(_add(result, "instances"), "configurations")
     config = _add(configurations, "configuration", name="")
-    _data(result, "projectPlcType", name=cpu)
+    alias = gx3_native_menu_alias(cpu)
+    _data(result, "projectPlcType", name=alias.name if alias else cpu)
     names = {node.get("name").casefold(): node.get("name") for node in original.findall("./{*}types/{*}dataTypes/{*}dataType")}
     old_pous = {node.get("name").casefold(): node for node in original.findall("./{*}types/{*}pous/{*}pou")}
     available_types = {**names, **{key: value.get("name") for key, value in old_pous.items()

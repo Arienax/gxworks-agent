@@ -6,9 +6,10 @@ import numpy as np
 import pytest
 
 
-def test_dense_loader_binds_each_database_and_preserves_text_ids(tmp_path):
+def test_dense_loader_binds_each_database_and_preserves_text_ids(tmp_path, monkeypatch):
     from knowledge import core, dense, index_access
     from tools.build_dense_embeddings import publish
+    monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', 'full_facts')
     for name, identity, owner in [('domain', 1, False), ('owner', 'definition:timer', True)]:
         database = tmp_path / (name + '.sqlite')
         output = tmp_path / (name + '.npz')
@@ -68,7 +69,10 @@ def test_functional_mapping_does_not_skip_hybrid_resources(monkeypatch):
 ])
 def test_case_vocabulary_expands_without_instruction_assignment(requirement, function, term):
     from knowledge.capability_discovery import functional_queries
+    from knowledge.mode import resolve_knowledge_resource
     from knowledge.query_vocabulary import expand_query
+    if resolve_knowledge_resource('knowledge/retrieval_vocabulary.json') is None:
+        pytest.skip('Requires mounted retrieval vocabulary')
     assert term in expand_query(requirement)
     assert any(row['function'] == function and term in row['query'] for row in functional_queries(requirement))
 
@@ -102,7 +106,8 @@ def test_installed_indexes_pair_each_database_with_its_vectors():
     from knowledge import core, index_access
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     paths = [index_access.index_path(), DEFAULT_INSTRUCTION_REGISTRY.selected_owner_database_path()]
-    assert all(paths)
+    if not all(paths):
+        pytest.skip('Requires mounted fact index and Owner Store')
     artifacts = set()
     for path in paths:
         connection = core._connection(path, core._index_identity(path))
@@ -122,16 +127,17 @@ def test_package_collects_the_selected_owner_vector_sidecar(tmp_path, monkeypatc
     from plc.instruction_catalog_store import CATALOG_FILENAME
     directory = tmp_path / 'resources/instructions/mitsubishi'
     directory.mkdir(parents=True)
-    for name in (*resources.INSTRUCTION_FILES, 'instruction_definitions.manifest.json', 'owner.npz', CATALOG_FILENAME):
+    for name in (*resources.PUBLIC_INSTRUCTION_FILES, 'instruction_definitions.manifest.json', 'owner.npz', CATALOG_FILENAME):
         (directory / name).write_text('{}', encoding='utf-8')
     class Store:
         database_path = directory / 'owner.sqlite'
         metadata = {'corpus_kind': 'authored_plc_facts_v1', 'vector_artifact': 'owner.npz'}
         def __init__(self, *args, **kwargs): pass
         def iter_owner_headers(self): return iter(())
+        def current(self): return True
         def close(self): pass
     monkeypatch.setattr(instruction_owner_store, 'OwnerDefinitionStore', Store)
     monkeypatch.setattr(resources, 'assert_fact_database', lambda path: None)
-    data = resources.runtime_instruction_data(tmp_path, include_compiled_catalog=True)
+    data = resources.runtime_instruction_data(tmp_path, profile='full_facts', include_compiled_catalog=True)
     assert (str(directory / 'owner.npz'), 'resources/instructions/mitsubishi') in data
     assert (str(directory / CATALOG_FILENAME), 'resources/instructions/mitsubishi') in data

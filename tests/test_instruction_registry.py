@@ -78,6 +78,11 @@ from plc.validation import (
     validate_ladder_full,
 )
 
+requires_instruction_definitions = pytest.mark.skipif(
+    not DEFAULT_INSTRUCTION_REGISTRY.definition_inventory,
+    reason='Requires mounted instruction definitions (Owner Store or legacy corpus)',
+)
+
 
 @pytest.mark.parametrize("cpu,opcode,arity,st_name", [
     ("FX1N", "TWR", 1, "TWR"), ("Q00J", "DUTY", 3, "DUTY"),
@@ -204,8 +209,9 @@ def test_literal_definition_heading_ownership_excludes_common_reference_topics(h
     assert instruction_heading_names(heading) == expected
 
 
-@pytest.mark.parametrize('entry', DEFAULT_INSTRUCTION_REGISTRY.definition_inventory,
-                         ids=lambda e: e['target_model'] + ':' + e['opcode'])
+@requires_instruction_definitions
+@pytest.mark.parametrize('entry', DEFAULT_INSTRUCTION_REGISTRY.definition_inventory or (None,),
+                         ids=lambda e: e['target_model'] + ':' + e['opcode'] if e else None)
 def test_every_compiled_owner_enters_the_same_view_without_admission_or_review_inheritance(entry):
     from plc.instruction_definition import instruction_task_view, DEFINITION_DIMENSIONS
     from plc.instruction_resolution import resolve_instruction_lanes
@@ -571,6 +577,7 @@ class _StubOwnerRegistry:
         return self._owners.get((vendor, str(opcode).upper(), str(cpu).upper()))
 
 
+@requires_instruction_definitions
 def test_the_exact_owner_admission_reaches_both_availability_layers():
     """One admission record answers the direct query, the lane and the definition.
 
@@ -596,6 +603,7 @@ def test_the_exact_owner_admission_reaches_both_availability_layers():
     assert admission["generic_definition_available"] is True
 
 
+@requires_instruction_definitions
 def test_an_admitted_owner_keeps_the_runtime_answer_and_its_facts():
     """Admission does not erase the rest of the answer."""
     from plc.instruction_resolution import resolve_instruction_lanes
@@ -640,6 +648,7 @@ def test_an_owner_that_admits_a_missing_form_reports_the_disagreement():
     assert "st_signature_not_measured" in projected["owner_admission"]["reasons"]
 
 
+@requires_instruction_definitions
 def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form():
     """Another CPU or another literal form must not carry the record over."""
     from plc.target_capabilities import resolve_target_applicability
@@ -651,6 +660,7 @@ def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form():
     # The unadmitted FX2N owner must not narrow the FX3U answer, and vice versa.
     assert fx3u["owner_admission"]["reasons"] == []
 
+@requires_instruction_definitions
 def test_the_materializer_revalidates_a_lane_carrying_an_older_projection():
     """A stale projection must not survive a call made with the current registry."""
     from plc.instruction_definition import materialize_instruction_definition
@@ -735,9 +745,10 @@ def source_st_registry(tmp_path, monkeypatch):
     directory = tmp_path / 'instructions'
     directory.mkdir()
     source = Path(__file__).resolve().parents[1] / 'resources/instructions/mitsubishi'
-    for name in ('common.json', 'fx3u.json', 'fx5u.json', 'fbd_language_rules.json', 'st_language_rules.json'):
+    for name in (*instructions.CATALOG_REQUIRED_FILES, *instructions.CATALOG_OPTIONAL_FILES,
+                 *instructions.CATALOG_OVERLAY_FILES, 'fbd_language_rules.json', 'st_language_rules.json'):
         shutil.copyfile(source / name, directory / name)
-    monkeypatch.delenv('GXW2_INSTRUCTION_OWNER_MANIFEST', raising=False)
+    monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', 'references_only')
     monkeypatch.setattr(instructions, '_candidate_catalog_directories', lambda: (directory,))
     from shared import paths
     monkeypatch.setattr(paths, 'resource_path', lambda name: tmp_path / 'absent-runtime' / name)
@@ -808,13 +819,13 @@ def test_st_rule_resource_is_exported_and_collected(tmp_path):
     import shutil
     from pathlib import Path
     from publication.source_policy import source_files
-    from scripts.runtime_knowledge_resources import INSTRUCTION_FILES, runtime_instruction_data
+    from scripts.runtime_knowledge_resources import PUBLIC_INSTRUCTION_FILES, runtime_instruction_data
     root = Path(__file__).resolve().parents[1]
     name = 'resources/instructions/mitsubishi/st_language_rules.json'
     assert root / name in source_files(root)
     directory = tmp_path / 'resources/instructions/mitsubishi'
     directory.mkdir(parents=True)
-    for filename in INSTRUCTION_FILES:
+    for filename in PUBLIC_INSTRUCTION_FILES:
         (directory / filename).write_text('{}', encoding='utf-8')
     shutil.copyfile(root / name, tmp_path / name)
     with gzip.open(directory / 'instruction_definitions.json.gz', 'wt', encoding='utf-8') as stream:
@@ -844,6 +855,7 @@ def test_instruction_source_authority_uses_selected_owner_without_legacy_resourc
     assert calls == [('DRVA', 'FX3U')]
 
 
+@requires_instruction_definitions
 def test_merged_member_entries_preserve_member_conditions_and_dependencies():
     from plc.instruction_constraints import check_fact_constraints
     from plc.instruction_definition import select_fact_dependencies
@@ -888,9 +900,8 @@ def test_merged_member_entries_preserve_member_conditions_and_dependencies():
     assert ddrva['call_admission_reason'] == 'member_fact_conflict'
 
 
-def test_reviewed_native_fact_groups_evaluates_member_conditions_and_dependencies():
-    from dataclasses import replace
-    from plc.instruction_definition import InstructionFactGroup
+@requires_instruction_definitions
+def test_reviewed_native_fact_groups_from_mounted_definitions_keep_member_scope():
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as reg, reviewed_native_fact_groups
 
     spec = reg.resolve('ANR', cpu='FX3U/FX3UC')
@@ -899,6 +910,12 @@ def test_reviewed_native_fact_groups_evaluates_member_conditions_and_dependencie
     state_facts = [g for g in reviewed if g.value.get('state_accesses')]
     assert {tuple(g.scope.get('models') or ()) for g in state_facts} == {('FX3U',), ('FX3UC',)}
     assert reviewed_native_fact_groups(spec, 'ANR', [], 'FX3U/FX1S') == []
+
+
+def test_reviewed_native_fact_groups_evaluates_member_conditions_and_dependencies():
+    from dataclasses import replace
+    from plc.instruction_definition import InstructionFactGroup
+    from plc.instructions import InstructionSpec, reviewed_native_fact_groups
 
     dep_ok = InstructionFactGroup.from_mapping({
         'id': 'synth:dep:fx3uc',
@@ -945,12 +962,7 @@ def test_reviewed_native_fact_groups_evaluates_member_conditions_and_dependencie
         'sources': [{'manual_id': 'fx3_programming_r', 'revision': 'R', 'pdf_pages': [1]}],
     })
     synthetic = replace(
-        spec,
-        mnemonic='SYNTH',
-        operands=(),
-        min_operands=0,
-        max_operands=0,
-        cpu_support=frozenset({'FX3U', 'FX3UC'}),
+        InstructionSpec.from_mapping({'mnemonic': 'SYNTH', 'cpu_support': ['FX3U', 'FX3UC']}),
         definition_facts=(dep_ok, root_ok, root_wrong_model, root_missing_dep),
     )
     selected = [g.id for g in reviewed_native_fact_groups(synthetic, 'SYNTH', [], 'FX3U/FX3UC')]

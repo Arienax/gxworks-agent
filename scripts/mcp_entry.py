@@ -21,6 +21,12 @@ from integrations.mcp.__main__ import main  # noqa: E402
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ['--self-test-knowledge']:
+        import json
+        from knowledge.scope import runtime_status
+        status = runtime_status()
+        print(json.dumps(status, ensure_ascii=True))
+        raise SystemExit(0 if status['status'] == 'available' else 1)
     if sys.argv[1:] == ['--self-test-st']:
         import json
         from runtime_st_smoke import check_st_runtime

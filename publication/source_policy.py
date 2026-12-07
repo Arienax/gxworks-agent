@@ -30,6 +30,8 @@ PRIVATE_FILES = frozenset({
     'examples/plc_import_program.csv', 'examples/real_import_program.csv',
     'tools/private_materials.py', 'tools/download_mitsubishi_manuals.py',
     'resources/instructions/mitsubishi/instruction_behavior_facts.json',
+    'resources/instructions/mitsubishi/instruction_families.json',
+    'src/knowledge/original_cases.py',
     'comment.csv', 'scripts/sync_to_public.ps1',
 })
 MATERIAL_SUFFIXES = frozenset({
@@ -48,6 +50,8 @@ def exclusion_reason(name: str) -> str | None:
     path = PurePosixPath(name.replace('\\', '/'))
     parts = tuple(part.casefold() for part in path.parts)
     value = path.as_posix().casefold()
+    if value in {'resources/manuals/catalog.json.gz', 'resources/knowledge/third_party_notices.md'}:
+        return None
     if any(part in CACHE_DIRECTORIES for part in parts):
         return 'local cache or build output'
     if parts and parts[0] in PRIVATE_DIRECTORIES:
@@ -80,7 +84,8 @@ def source_files(root: Path):
     for directory, folders, names in os.walk(root):
         base = Path(directory)
         folders[:] = sorted(folder for folder in folders
-            if exclusion_reason((base / folder).relative_to(root).as_posix() + '/_') is None
+            if (exclusion_reason((base / folder).relative_to(root).as_posix() + '/_') is None
+                or (base / folder).relative_to(root).as_posix().casefold() == 'resources/knowledge')
             and not (base / folder).is_junction())
         for name in sorted(names):
             path = base / name

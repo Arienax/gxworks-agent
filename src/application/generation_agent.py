@@ -164,6 +164,7 @@ def _compact_wire_renderer(plc_model, *, example_block=None, direct=False,
         core_spec = runtime_spec
         runtime_spec = technical_value(runtime_spec)
         coverage = technical_knowledge_coverage(evidence_text)
+        manual_references = getattr(evidence_text, 'manifest', {}).get('manual_references')
         evidence_text = technical_context_text(evidence_text)
 
         from shared.model_context import technical_context_units
@@ -206,6 +207,10 @@ def _compact_wire_renderer(plc_model, *, example_block=None, direct=False,
                 {**core_spec, 'plc_model': model}, delivery=_construction_delivery()),
             'historical_context': render_context_checkpoint(context_checkpoint),
         }
+        if manual_references is not None:
+            from knowledge.manual_locator import GUIDANCE
+            payload['manual_references'] = manual_references
+            system_prompt += '\n\n# Official manual lookup scope\n' + GUIDANCE
         if bindings:
             from application.compact_bindings import CompactBindings
             payload['input_conditions'] = CompactBindings(model, runtime_spec).conditions
