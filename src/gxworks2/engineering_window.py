@@ -96,7 +96,13 @@ class EngineeringWindow:
             raise NativeEngineeringDriverError('存在原生对话框，未发出新的工程命令。')
         if not allow_dialog:
             self.desktop._foreground()
-        self.desktop.ui._post_native_command(self.desktop.session, command)
+        if getattr(self.desktop, '_warm_compile', False):
+            import win32gui
+
+            self.desktop._assert_warm_target()
+            win32gui.PostMessage(self.desktop.session.window_handle, 0x0111, command, 0)
+        else:
+            self.desktop.ui._post_native_command(self.desktop.session, command)
 
     def _wait(self, predicate, message, *, timeout=None):
         deadline = time.monotonic() + (self.desktop.timeout if timeout is None else timeout)
@@ -114,6 +120,9 @@ class EngineeringWindow:
         if title == '新建数据':
             expected.add(self.desktop._text('dialog_new_data_navigation'))
         def found():
+            if getattr(self.desktop, '_warm_compile', False):
+                self.desktop._warm_focus_is_owned()
+                return self.desktop._warm_dialog(lambda item: item.window_text() in expected)
             rows = [d for d in self.desktop._dialogs() if d.window_text() in expected and d.is_enabled()]
             return rows[0] if len(rows) == 1 else None
         return self.desktop._wait(found, '未确认原生对话框：' + title)
@@ -123,7 +132,15 @@ class EngineeringWindow:
         button = dialog.child_window(control_id=control_id, class_name='Button')
         if not dialog.is_enabled() or not button.is_enabled():
             raise NativeEngineeringDriverError('原生按钮当前不可用。')
-        self.desktop._foreground(dialog.handle)
+        if getattr(self.desktop, '_warm_compile', False):
+            import win32process
+
+            if (not win32gui.IsChild(dialog.handle, button.handle)
+                    or win32process.GetWindowThreadProcessId(button.handle)[1] != self.desktop.session.process_id):
+                raise NativeEngineeringDriverError('原生按钮已脱离 GX Works2 的预期对话框。')
+            self.desktop._assert_warm_target(dialog)
+        else:
+            self.desktop._foreground(dialog.handle)
         # Validation can open a nested native modal dialog. Posting leaves the
         # controller able to observe it instead of blocking inside BM_CLICK.
         win32gui.PostMessage(button.handle, 0x00F5, 0, 0)
@@ -155,11 +172,23 @@ class EngineeringWindow:
             editor = edits[0]
         else:
             raise NativeEngineeringDriverError('原生文件对话框的文件名字段不明确。')
-        editor.set_focus()
-        editor.set_edit_text(path)
+        warm = getattr(self.desktop, '_warm_compile', False)
+        if warm:
+            import win32gui
+            import win32process
+
+            self.desktop._assert_warm_target(dialog)
+            if (not win32gui.IsChild(dialog.handle, editor.handle)
+                    or win32process.GetWindowThreadProcessId(editor.handle)[1] != self.desktop.session.process_id):
+                raise NativeEngineeringDriverError('文件名控件已脱离 GX Works2 的打开对话框。')
+            win32gui.SendMessageTimeout(editor.handle, 0x000C, 0, path, 2, 1500)  # WM_SETTEXT
+        else:
+            editor.set_focus()
+            editor.set_edit_text(path)
         if editor.window_text() != path:
             raise NativeEngineeringDriverError('原生文件名字段没有保留完整目标路径。')
-        dialog.child_window(control_id=1, class_name='Button').set_focus()
+        if not warm:
+            dialog.child_window(control_id=1, class_name='Button').set_focus()
         self.desktop._click(dialog, 1)
 
     def _visible(self, page, *, dialog=None, **details):

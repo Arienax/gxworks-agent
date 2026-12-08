@@ -11,6 +11,10 @@ import subprocess
 from storage.session import SessionStore
 from storage.user_data import legacy_user_data_dir, user_data_dir
 from .models import GXWorks2Session
+from gxw.native_locale import LANGUAGES, ui_text
+
+
+_EMPTY_TITLES = {ui_text('application', language) for language in LANGUAGES}
 
 
 class GXWorks2Finder:
@@ -172,7 +176,7 @@ class GXWorks2Finder:
                     executable=executable,
                     project_open=bool(project_name),
                     project_name=project_name,
-                    project_state_known=(title == "MELSOFT系列 GX Works2"),
+                    project_state_known=(title in _EMPTY_TITLES),
                     process_started=self._process_started(kernel32, process_id.value),
                     software_version=self._file_version(executable),
                 )
@@ -243,7 +247,7 @@ class GXWorks2Finder:
     @staticmethod
     def _project_name_from_title(title):
         normalized = str(title or "").strip()
-        if not normalized or normalized == "MELSOFT系列 GX Works2":
+        if not normalized or normalized in _EMPTY_TITLES:
             return ""
 
         # A GX Works2 MDI title is normally shaped like:
@@ -288,3 +292,7 @@ class GXWorks2Finder:
         )
         self.started_process_id = self._started_process.pid
         return executable
+
+    @property
+    def started_process(self):
+        return getattr(self, '_started_process', None)

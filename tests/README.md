@@ -474,6 +474,7 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 | `tests/test_gxworks2_sftl_native_steps.py` | focused coverage for gxworks2 sftl native steps |
 | `tests/test_gxworks2_simulation.py` | focused coverage for gxworks2 simulation |
 | `tests/test_gxworks2_sync.py` | GX Works2 synchronization state, scope and preservation |
+| `tests/test_gxworks2_warm_compile.py` | offline batch precheck, owned window reuse, localized dialogs and recovery using a mock desktop |
 | `tests/test_io_protocol_and_gx_fastpath.py` | focused coverage for io protocol and gx fastpath |
 | `tests/test_native_environment.py` | read-only GX Works installation compatibility and per-user reports |
 | `tests/test_native_compliance_boundary.py` | public native source and packaging restrictions |

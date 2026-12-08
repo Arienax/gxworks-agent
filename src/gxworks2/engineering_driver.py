@@ -247,13 +247,116 @@ class NativeEngineeringDriver:
     def _frame_identity(self):
         if self._closed or threading.get_ident() != self._thread:
             raise NativeEngineeringDriverError('原生会话已关闭或切换了执行线程。')
+        process = None
+        if getattr(self, '_warm_compile', False):
+            process = self.finder.started_process
+            if process is None or process.pid != self._binding[0] or process.poll() is not None:
+                raise NativeEngineeringDriverError('自有 GX Works2 进程已退出或无法确认。')
         session = self.finder.find_running(process_id=self.session.process_id)
         actual = tuple(getattr(session, key, None) for key in (
             'process_id', 'window_handle', 'process_started', 'executable', 'software_version'))
-        if actual != self._binding:
+        if actual != self._binding or process is not None and process.poll() is not None:
             raise NativeEngineeringDriverError('GX Works2 进程、窗口或软件版本已改变。')
         self.session = session
         return session
+
+    def _empty_warm_frame(self, session):
+        return (not session.project_open and session.project_state_known
+                and session.title == self._text('application'))
+
+    def _warm_dialog(self, matches):
+        dialogs = self._dialogs()
+        if not dialogs:
+            return None
+        if len(dialogs) == 1 and dialogs[0].is_enabled() and matches(dialogs[0]):
+            return dialogs[0]
+        raise NativeEngineeringDriverError('GX Works2 出现未预期的对话框。')
+
+    def _assert_warm_target(self, dialog=None):
+        import win32gui
+        import win32process
+
+        session = self._frame_identity()
+        target = dialog.handle if dialog is not None else session.window_handle
+        active = self._warm_dialog(lambda item: dialog is not None and item.handle == target)
+        if ((dialog is not None) != (active is not None) or not win32gui.IsWindowEnabled(target)
+                or win32process.GetWindowThreadProcessId(target)[1] != session.process_id
+                or win32gui.GetForegroundWindow() != target):
+            raise NativeEngineeringDriverError('GX Works2 已失去预期的前台窗口。')
+
+    def _warm_focus_is_owned(self):
+        import win32gui
+        import win32process
+
+        foreground = win32gui.GetForegroundWindow()
+        if foreground and win32process.GetWindowThreadProcessId(foreground)[1] != self.session.process_id:
+            raise NativeEngineeringDriverError('GX Works2 前台焦点已转到其他进程。')
+
+    def switch_project(self, path, cpu):
+        """Close the previously managed project and open a fresh copy in this frame."""
+        if not self.owned or not getattr(self, '_warm_compile', False):
+            raise NativeEngineeringDriverError('切换工程需要自有的批量编译窗口。')
+        path = Path(path).resolve()
+        profile = native_project_profile(cpu)
+        if (path == self.path and self._frame_identity().project_open
+                or path.parent != self.path.parent or path.suffix.lower() != '.gxw'
+                or not path.is_file() or profile is None or not profile.program_supported):
+            raise NativeEngineeringDriverError('切换工程需要同一工作目录下的新 GXW 修订。')
+        saved = path.read_bytes()
+        current = self._frame_identity()
+        if current.project_open:
+            self._idle()
+        elif not self._empty_warm_frame(current):
+            raise NativeEngineeringDriverError('GX Works2 当前工程状态不明确。')
+        self._warm_dialog(lambda _: False)
+        EngineeringWindow(self)._foreground()
+        self._assert_warm_target()
+
+        def project_closed():
+            self._warm_focus_is_owned()
+            self._warm_dialog(lambda _: False)
+            return self._empty_warm_frame(self._frame_identity()) and self._window().is_enabled()
+
+        if current.project_open:
+            self._command(0x401)
+            self._wait(project_closed, 'GX Works2 上一个工程尚未关闭。')
+        if self._file_use is not None:
+            self._file_use.close()
+            self._file_use = None
+        self.path, self.cpu, self._last_saved = path, profile.cpu, saved
+        self._codepage_observation = self._last_compile_run = self._pending_compile_run = None
+        self._command(0x400, project=False)
+        opener = self._dialog('打开工程')
+        open_handle = opener.handle
+        self._file_name(opener, path)
+
+        def project_opened():
+            self._warm_focus_is_owned()
+            dialog = self._warm_dialog(lambda item: item.handle == open_handle
+                                       and item.window_text() == self._text('dialog_open'))
+            return dialog is None and self._frame_identity().project_open and self._window().is_enabled()
+
+        self._wait(project_opened, 'GX Works2 未打开本次托管修订。')
+        self._assert_warm_target()
+        return self.inspect()
+
+    def close_owned_window(self):
+        import win32gui
+        import win32con
+
+        process = self.finder.started_process
+        if not self.owned or process is None or process.pid != self.session.process_id or process.poll() is not None:
+            raise NativeEngineeringDriverError('没有可关闭的自有 GX Works2 窗口。')
+        current = self._frame_identity()
+        if current.project_open:
+            self._idle()
+        elif not self._empty_warm_frame(current):
+            raise NativeEngineeringDriverError('关闭前无法确认 GX Works2 工程状态。')
+        self._warm_dialog(lambda _: False)
+        handle = self._frame_identity().window_handle
+        if not win32gui.IsWindowEnabled(handle):
+            raise NativeEngineeringDriverError('GX Works2 窗口仍在忙。')
+        win32gui.PostMessage(handle, win32con.WM_CLOSE, 0, 0)
 
     def inspect(self):
         session = self._frame_identity()
@@ -273,7 +376,12 @@ class NativeEngineeringDriver:
             binding = 'native_file_owner_and_abbreviated_caption'
         if not session.project_open or not matched:
             raise NativeEngineeringDriverError('活动工程已经改变，未继续写入。')
-        profile = self.ui._current_native_project_profile(session)
+        warm = getattr(self, '_warm_compile', False)
+        if warm:
+            profile, project_language = self.ui.project_status(session, actual_language)
+        else:
+            profile = self.ui._current_native_project_profile(session)
+            project_language = self.ui._current_native_project_codepage_observation(session, actual_language)
         if profile is None or profile.cpu != self.cpu:
             raise NativeEngineeringDriverError('原生状态栏 CPU 与会话目标不一致。')
         stat = self.path.stat()
@@ -283,7 +391,6 @@ class NativeEngineeringDriver:
             from gxw.fb_authoring import _context
             codepage = _context(self.path.read_bytes(), require_fbd=False)[0]['codepage']
             self._codepage_observation = (key, codepage)
-        project_language = self.ui._current_native_project_codepage_observation(session, actual_language)
         if self._codepage_observation[1] not in project_language['codepage_candidates']:
             raise NativeEngineeringDriverError('当前原生项目语言与已绑定的保存工程不同，需要重新绑定。',
                 observation={'project_language': project_language,
@@ -298,6 +405,15 @@ class NativeEngineeringDriver:
         return EngineeringWindow(self)._window()
 
     def _foreground(self, handle=None):
+        if getattr(self, '_warm_compile', False):
+            if handle is None:
+                self._assert_warm_target()
+            else:
+                dialog = self._warm_dialog(lambda item: item.handle == handle)
+                if dialog is None:
+                    raise NativeEngineeringDriverError('GX Works2 的预期对话框已经关闭。')
+                self._assert_warm_target(dialog)
+            return
         return EngineeringWindow(self)._foreground(handle)
 
     def _dialogs(self):
@@ -328,7 +444,11 @@ class NativeEngineeringDriver:
             raise NativeEngineeringDriverError('当前原生项目编码不明确，未继续操作。')
         self._command(0x467)
         title = self._text('dialog_options') + ' - ' + self.path.stem
+        warm = getattr(self, '_warm_compile', False)
         def options():
+            if warm:
+                self._warm_focus_is_owned()
+                return self._warm_dialog(lambda item: item.window_text() == title)
             dialogs = [d for d in self._dialogs() if d.window_text() == title and d.is_enabled()]
             return dialogs[0] if len(dialogs) == 1 else None
         dialog = self._wait(options, '没有确认当前工程的原生选项窗口；未重复发送。')
@@ -340,10 +460,15 @@ class NativeEngineeringDriver:
             if len(trees) != 1:
                 raise NativeEngineeringDriverError('当前工程选项导航树不唯一。')
             tree, = trees
-            path = [self._text('options_project'), self._text('options_common_setting')]
-            tree.get_item(path[:1], exact=True).expand()
-            tree.get_item(path, exact=True).select()
+            if warm:
+                self.ui.select_project_options(self, dialog, tree.handle)
+            else:
+                path = [self._text('options_project'), self._text('options_common_setting')]
+                tree.get_item(path[:1], exact=True).expand()
+                tree.get_item(path, exact=True).select()
             def checkbox():
+                if warm:
+                    self._assert_warm_target(dialog)
                 controls = [control for control in dialog.descendants(class_name='Button')
                             if control.control_id() == 15317 and control.is_visible()]
                 return controls[0] if len(controls) == 1 else None
@@ -358,10 +483,20 @@ class NativeEngineeringDriver:
                 origin='current_native_project_options_BM_GETCHECK',
                 dialog_handle=dialog.handle, control_handle=control.handle,
                 control_id=15317, checked=state, raw_text=control.window_text())
-        finally:
+        except Exception:
+            if not warm:
+                self._click(dialog, 2)
+                self._wait(lambda: not any(d.handle == dialog.handle for d in self._dialogs()),
+                           '原生选项取消尚未结束；未重复发送。')
+            raise
+        else:
             self._click(dialog, 2)
-            self._wait(lambda: not any(d.handle == dialog.handle for d in self._dialogs()),
-                       '原生选项取消尚未结束；未重复发送。')
+            def cancelled():
+                if warm:
+                    self._warm_focus_is_owned()
+                    return self._warm_dialog(lambda item: item.handle == dialog.handle) is None
+                return not any(d.handle == dialog.handle for d in self._dialogs())
+            self._wait(cancelled, '原生选项取消尚未结束；未重复发送。')
         after = self.inspect()
         fields = (*('process_id', 'window_handle', 'process_started', 'executable', 'software_version'),
                   'project_path', 'cpu_menu', 'native_ui_language', 'project_codepage')

@@ -15,6 +15,12 @@ inspect_native_environment reports schema version 2, four Providers and their av
 | gxw3_plcopen_xml | OfficialImportExportProvider | Supported PLCopen XML project. official_file_exchange. Native transfer depends on the COM Provider. | The file exchange rejects unsupported content. The native operation reports missing or incompatible COM separately. |
 | gxw2_gui_compile, gxw2_gui_csv | UiAutomationProvider | Licensed GX Works2 x86, pywinauto, interactive Windows desktop and a bound project. ui_automation. | Missing software or ambiguous desktop state prevents the operation. |
 
+### GX Works2 batch compile
+
+`application.gxw2_batch_compile.batch_edit_and_compile` accepts saved GXW bytes and batches supported existing Ladder, ST, FBD and SFC edits with declaration patches. A failed offline syntax or semantic check returns before the desktop is used. Unverified offline checks remain visible in the receipt. Each accepted batch publishes a new `rev-NNNN.gxw` under a temporary working directory and rebuilds it once using an owned visible GX Works2 1.635.0.1 window. Consecutive batches can switch projects in the same process. The receipt includes offline findings, the native summary, accessible diagnostic rows when available, and separate offline, window switching and compile timings. Request `save_compiled=True` to receive saved bytes when the compiler reports zero errors.
+
+`WarmCompileSession` accepts an idle timeout in seconds and supports explicit `close()`. The default shared session uses 300 seconds. The working directory is temporary and is removed after verified cleanup. A modal dialog, lost focus or uncertain process identity can stop automation and leave the working copy available until the original process exits. The workflow requires an interactive Windows desktop and uses the existing Simplified Chinese, English and Japanese vocabulary for dialog matching. It remains an explicit GUI workflow.
+
 ## Unsupported operations
 
 gxw2_headless_workspace covers the retired internal COM paths for project creation, editing, saving, compiling, checks, assignments, locations, references and tasks. gxw2_live_active_document covers the retired process-memory graph and label transport and persistent sessions that require it. Both return CAPABILITY_UNSUPPORTED and list supported alternatives. Existing Web routes and MCP names remain available for callers to receive that status.

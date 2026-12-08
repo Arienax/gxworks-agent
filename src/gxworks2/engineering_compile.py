@@ -84,7 +84,14 @@ class CompileInspector:
             raise NativeEngineeringDriverError('原生编译输出摘要控件不明确。')
         summary = self.desktop.ui._application(self.desktop.session).window(handle=summaries[0])
         import win32gui
-        win32gui.SendMessage(summary.handle, 0x000C, 0, '')
+        warm = getattr(self.desktop, '_warm_compile', False)
+        if warm:
+            self.desktop._assert_warm_target()
+            if self.desktop._owned_control_handles('Edit', 10013, visible=False) != summaries:
+                raise NativeEngineeringDriverError('原生编译输出控件身份已经改变。')
+            win32gui.SendMessageTimeout(summary.handle, 0x000C, 0, '', 2, 1500)
+        else:
+            win32gui.SendMessage(summary.handle, 0x000C, 0, '')
         if summary.window_text():
             raise NativeEngineeringDriverError('无法建立本次编译的新输出完成点。')
         identity = self.desktop.inspect()
@@ -95,10 +102,16 @@ class CompileInspector:
         self.desktop._command(0x4A1)
         pending['command_dispatched'] = True
         def prompt():
+            if warm:
+                self.desktop._warm_focus_is_owned()
+                return self.desktop._warm_dialog(lambda item:
+                    self.desktop._text('compile_confirm') in self.desktop._dialog_text(item).splitlines())
             rows = [d for d in self.desktop._dialogs() if d.is_enabled() and self.desktop._text('compile_confirm') in self.desktop._dialog_text(d)]
             return rows[0] if len(rows) == 1 else None
         dialog = self.desktop._wait(prompt, '没有出现本次全部编译确认页。')
         pending['confirmation_handle'] = dialog.handle
+        if warm:
+            self.desktop._assert_warm_target(dialog)
         checks = dialog.child_window(control_id=12270, class_name='Button')
         check_state = checks.get_check_state()
         if check_state not in (0, 1):
@@ -113,6 +126,10 @@ class CompileInspector:
         self.desktop._click(dialog, 1)
         pending['confirmation_dispatched'] = True
         def completed():
+            if warm:
+                self.desktop._warm_focus_is_owned()
+                self.desktop._warm_dialog(lambda item: item.handle == pending['confirmation_handle']
+                    and self.desktop._text('compile_confirm') in self.desktop._dialog_text(item).splitlines())
             output = summary.window_text()
             dialogs = self.desktop._dialogs()
             if not any(d.handle == pending['confirmation_handle'] for d in dialogs):

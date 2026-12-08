@@ -16,6 +16,9 @@ class ProjectArchive:
         self.desktop.verify_project_codepage()
         self.desktop._foreground()
         self.desktop.inspect()
+        warm = getattr(self.desktop, '_warm_compile', False)
+        if warm:
+            self.desktop._assert_warm_target()
         import win32gui
         import pywintypes
         # Return from the actual Save handler before accepting an unchanged
@@ -30,12 +33,12 @@ class ProjectArchive:
             if on_dispatch is not None:
                 on_dispatch(dict(send_attempted=True, save_dispatched=uncertain,
                     dispatch_status='timed_out' if uncertain else 'rejected', native_error_code=code))
-            if not uncertain:
+            if not uncertain or warm:
                 raise
         else:
             if on_dispatch is not None:
                 on_dispatch(dict(send_attempted=True, save_dispatched=True, dispatch_status='returned'))
-        raw = self.desktop.read_saved_project(acknowledge_notices=True)
+        raw = self.desktop.read_saved_project(acknowledge_notices=not warm)
         self.desktop._last_saved = raw
         return raw
 
@@ -44,6 +47,8 @@ class ProjectArchive:
         self.desktop.inspect()
         stable = [None, None]
         def saved():
+            if getattr(self.desktop, '_warm_compile', False):
+                self.desktop._assert_warm_target()
             if self.desktop._dialogs():
                 if acknowledge_notices:
                     self.desktop.ui._acknowledge_known_save_notices(self.desktop.session,

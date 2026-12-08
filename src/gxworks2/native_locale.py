@@ -46,26 +46,49 @@ def language_from_satellites(paths, executable):
 
 
 def _loaded_resource_paths(process_id):
-    import pywintypes
-    import win32api
-    import win32process
-    handle = win32api.OpenProcess(0x410, False, process_id)
+    import ctypes
+    from ctypes import wintypes
+
+    class ModuleEntry(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD), ('th32ModuleID', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD), ('GlblcntUsage', wintypes.DWORD),
+            ('ProccntUsage', wintypes.DWORD), ('modBaseAddr', ctypes.c_void_p),
+            ('modBaseSize', wintypes.DWORD), ('hModule', wintypes.HMODULE),
+            ('szModule', wintypes.WCHAR * 256), ('szExePath', wintypes.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    snapshot = kernel.CreateToolhelp32Snapshot
+    snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    snapshot.restype = wintypes.HANDLE
+    first, following = kernel.Module32FirstW, kernel.Module32NextW
+    for read in (first, following):
+        read.argtypes = [wintypes.HANDLE, ctypes.POINTER(ModuleEntry)]
+        read.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    # Include the x86 IDE when the controller runs under 64-bit Windows.
+    for _ in range(4):
+        handle = snapshot(0x08 | 0x10, process_id)  # TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32
+        if handle != ctypes.c_void_p(-1).value:
+            break
+        if ctypes.get_last_error() != 24:  # ERROR_BAD_LENGTH during loader activity
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        raise NativeLanguageNotReadyError('Native resource module snapshot is unstable')
     try:
-        # LIST_MODULES_ALL is necessary for the 32-bit IDE under 64-bit Python.
-        modules = win32process.EnumProcessModulesEx(handle, 3)
+        entry = ModuleEntry(dwSize=ctypes.sizeof(ModuleEntry))
         paths = []
-        for module in modules:
-            try:
-                paths.append(win32process.GetModuleFileNameEx(handle, module))
-            except (OSError, pywintypes.error) as error:
-                # A transient helper DLL can unload after enumeration. Missing
-                # required satellites still fail consensus below; never infer
-                # a language from a failed or incomplete required observation.
-                if getattr(error, 'winerror', error.args[0] if error.args else None) not in (6, 299):
-                    raise
+        read = first
+        while read(handle, ctypes.byref(entry)):
+            paths.append(entry.szExePath)
+            read = following
+        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
+        return paths
     finally:
-        handle.Close()
-    return paths
+        kernel.CloseHandle(handle)
 
 
 def inspect_native_language(process_id, executable):
