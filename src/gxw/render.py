@@ -3,8 +3,11 @@
 
 """Deterministic SVG preview of the parsed native object graph."""
 from html import escape
+from unicodedata import east_asian_width
 
-from .models import COIL_NODE_KINDS, NodeKind
+from .structured_pou import structured_block_text
+
+from .models import COIL_NODE_KINDS, GXWFormatError, NodeKind
 from .object_model import _ports
 from .semantic import CoilRole, ContactPolarity, LadderEdge, build_semantic_model
 
@@ -34,15 +37,39 @@ def _render_single(program, sources=None):
     unit, margin = 34, 42
     right = max([1, *[n.bbox.right for n in program.nodes], *[max(w.start.x, w.end.x) for w in program.wires]])
     bottom = max([program.canvas_height, *[n.bbox.bottom for n in program.nodes]])
-    width, height = right * unit + 2 * margin, bottom * unit + 2 * margin
+    def label_width(text):
+        return 9 * sum(2 if east_asian_width(c) in ('W', 'F') else 1 for c in text)
+
+    heading = ''
+    if program.blocks:
+        try:
+            heading = ' '.join(filter(None, structured_block_text(program.blocks[0].raw_header)))
+        except GXWFormatError:
+            pass  # Legacy blocks can still render their readable geometry.
+    left_edge, right_edge = 0, right * unit
+    for node in program.nodes:
+        if node.kind in (NodeKind.INPUT, NodeKind.OUTPUT) and node.ports:
+            pin = node.port_point(0).x * unit
+            extent = label_width(node.symbol) + 6
+            if node.kind == NodeKind.INPUT:
+                left_edge = min(left_edge, pin - extent)
+            else:
+                right_edge = max(right_edge, pin + extent)
+    extra_y = 24 if heading else 0
+    width = max(right_edge - left_edge, label_width(heading)) + 2 * margin
+    height = bottom * unit + 2 * margin + extra_y
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="Structured Ladder FBD">',
              '<style>text{font-family:Consolas,"Microsoft YaHei",sans-serif;font-size:13px;fill:#213349}'
              '.wire{stroke:#58748e;stroke-width:2;fill:none}.node{stroke:#254a6e;stroke-width:2;fill:#f4f8fc}'
              '.symbol{font-size:15px;fill:#174f7d}.port{fill:#fff;stroke:#254a6e;stroke-width:1.5}</style>',
              f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
-             f'<g transform="translate({margin} {margin})">']
+             f'<text class="network-heading" x="{margin}" y="{margin}">{escape(heading)}</text>' if heading else '',
+             f'<g transform="translate({margin-left_edge} {margin+extra_y})">']
     for w in program.wires:
-        if w.record_class==3:
+        if w.is_left_rail:
+            parts.append(f'<path class="wire" data-left-rail="true" style="stroke-width:4" '
+                         f'd="M{w.start.x*unit},{w.start.y*unit} L{w.end.x*unit},{w.end.y*unit}"/>')
+        elif w.record_class==3:
             parts.append(f'<circle data-junction="true" cx="{w.start.x*unit}" cy="{w.start.y*unit}" r="4" fill="#58748e"/>')
         else:
             parts.append(f'<path class="wire" d="M{w.start.x*unit},{w.start.y*unit} L{w.end.x*unit},{w.end.y*unit}"/>')

@@ -44,12 +44,15 @@ FBD_PARAMETER_MODEL_SCHEMA = {
                         'id': {'type': 'string'}, 'type': {'type': 'string'}, 'instance': {'type': 'string'},
                         'arguments': {'type': 'object', 'additionalProperties': {'type': 'string'}}},
                     'required': ['id', 'type', 'instance'], 'additionalProperties': False}},
-                'nodes': {'type': 'array', 'items': {
-                    'type': 'object', 'properties': {
+                'nodes': {'type': 'array', 'items': {'oneOf': [
+                    {'type': 'object', 'properties': {
                         'id': {'type': 'string'}, 'template': {'type': 'string'}, 'symbol': {'type': 'string'},
                         'arguments': {'type': 'object', 'additionalProperties': {'type': 'string'}},
                         'port_edits': {'type': 'object'}},
-                    'required': ['id', 'template'], 'additionalProperties': False}},
+                     'required': ['id', 'template'], 'additionalProperties': False},
+                    {'type': 'object', 'properties': {
+                        'id': {'type': 'string'}, 'kind': {'const': 'left_rail'}},
+                     'required': ['id', 'kind'], 'additionalProperties': False}]}},
                 'wires': {'type': 'array', 'items': {
                     'type': 'object', 'properties': {'from': {'type': 'string'}, 'to': {'type': 'string'}},
                     'required': ['from', 'to'], 'additionalProperties': False}}},
@@ -61,13 +64,19 @@ FBD_GENERATION_PROMPT = """Generate GX Works2 FBD/structured ladder parameters. 
 {"summary":"human-readable summary","model":{"schema_version":2,"program":"supplied program","networks":[...]}}.
 Use the supplied parameter_schema. This is a candidate, not a compiled or executed program.
 Honor the confirmed specification and explicit I/O. Never invent stop/emergency addresses.
-For a complex machine, use FBD to assemble cohesive ST function blocks through named interfaces.
-Encapsulate sequence/state, timing/counting, alarms and output interlocks in appropriate reusable
-FB types, with separate instances for independent state. Keep the main diagram in small, readable
-functional networks, using named intermediate signals and short connections. Do not flatten a
-state machine into a large collection of Boolean gates, or hide the whole machine in one opaque FB.
-Required ST implementations must be created through the project-definition workflow before graph
-assembly; do not invent missing interfaces or substitute a gate expansion for missing FB definitions.
+Build new control logic from the current CPU's standard functions, standard FBs and native relay
+elements. Use contacts and coils for discrete conditions and interlocks, and choose the corresponding
+standard blocks for moves, arithmetic, comparisons, timers, counters, selection, limits and edges.
+Use the exact template and ports provided by the current catalog, including its move and EN/ENO variants.
+Keep sequences, ordinary timers/counters, alarms and output interlocks visible in small functional
+networks with named steps, intermediate signals and short connections. Avoid long Boolean gate chains
+and custom blocks that conceal one-off ordinary machine logic.
+Create a custom ST FB only when the current project needs at least two independent instances of
+that FB, or when the block implements a complex pure algorithm.
+Use separate instances for independent state and create each complete implementation through the
+project-definition workflow before assembling its callers. Preserve existing bound blocks during edits.
+Inspect validation.fbd_lint and error.findings after preview or submission. Use network_numbers,
+locations and suggestion to repair the affected networks, then submit the corrected graph.
 Core creates blocks, current interfaces, dimensions, IN_OUT positions and orthogonal wires.
 Do not return coordinates, dimensions, ports, canvas_height, source_offset or wire bend points.
 Each network accepts calls, nodes, wires and its saved block text. Networks execute in supplied order;
@@ -79,10 +88,10 @@ unless the request edits that text. comment stays the text of the graphical comm
 the block; it is not the network comment.
 Keep source_block on every existing network you did not delete, and keep the supplied network order, so
 each block keeps its own title, label and comment instead of being recreated without them.
-Structured FBD parameter networks have NO implicit left power rail: an unconnected contact IN port triggers
-native compile errors 0x500c2010/0x500c2020. Prefer input/output variable or device terminals driving FBs/functions
-(or Boolean operators @AND-2/@OR-2/NOT); if using relay contact/coil nodes in a parameter network, feed the
-first contact IN port from an input terminal with symbol "TRUE".
+For an energized relay rung, declare an explicit virtual left rail node {"id":"rail","kind":"left_rail"}
+inside the network's nodes and wire rail.OUT to the IN of each leading contact or relay branch. Use
+one left_rail per network. Keep it separate from the CPU catalog's template nodes. Wire data and actual
+Boolean values from their variables, devices or constants through the provided terminal and block ports.
 Never assign explicit M/D/T/C/S/R/W/B devices inside project_options.reserved_auto_allocation_ranges
 (system_variable_ranges, e.g. FX3U M3840..M7679 and D512..D999), which are reserved for compiler auto-allocation
 (native error 0x500f1028). Omit device on internal labels or choose addresses outside those reserved pools.

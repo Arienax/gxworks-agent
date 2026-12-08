@@ -304,6 +304,17 @@ class NativeEngineeringDriver:
         raise NativeEngineeringDriverError('GX Works2 出现未预期的对话框。',
                                            observation={'unexpected_dialogs': observed})
 
+    def _restore_docking_pane_focus(self, frame):
+        """A floating Output pane can become active on both launch and open."""
+        import win32gui
+        import win32process
+
+        foreground = win32gui.GetForegroundWindow()
+        if (foreground and foreground != frame.window_handle
+                and win32process.GetWindowThreadProcessId(foreground)[1] == frame.process_id
+                and win32gui.GetClassName(foreground) == 'XTPDockingPaneMiniWnd'):
+            EngineeringWindow(self)._foreground()
+
     def _assert_warm_target(self, dialog=None):
         import win32gui
         import win32process
@@ -311,6 +322,8 @@ class NativeEngineeringDriver:
         session = self._frame_identity()
         target = dialog.handle if dialog is not None else session.window_handle
         active = self._warm_dialog(lambda item: dialog is not None and item.handle == target)
+        if dialog is None and active is None and win32gui.IsWindowEnabled(target):
+            self._restore_docking_pane_focus(session)
         if ((dialog is not None) != (active is not None) or not win32gui.IsWindowEnabled(target)
                 or win32process.GetWindowThreadProcessId(target)[1] != session.process_id
                 or win32gui.GetForegroundWindow() != target):
@@ -409,6 +422,8 @@ class NativeEngineeringDriver:
             dialog = self._warm_dialog(lambda item: item.handle == open_handle
                                        and item.window_text() == self._text('dialog_open'))
             frame = self._frame_identity()
+            if dialog is None and frame.project_open and self._window().is_enabled():
+                self._restore_docking_pane_focus(frame)
             return (dialog is None and frame.project_open and self._window().is_enabled()
                     and win32gui.GetForegroundWindow() == frame.window_handle)
 

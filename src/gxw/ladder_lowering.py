@@ -28,7 +28,7 @@ def fbd_topology_from_context(context):
     """
     from .connectivity import build_connectivity_graph
     from .object_model import _ports, _key, source_node_template
-    from .models import CONTACT_NODE_KINDS
+    from .models import COIL_NODE_KINDS, GRAPH_CONTACT_NODE_KINDS
     model = dict(schema_version=2, program=context.program.logical_name, networks=[],
                  preserve_blocks=[], preserve_block_details=[])
 
@@ -39,6 +39,7 @@ def fbd_topology_from_context(context):
             code=code, message=message, opaque=opaque))
 
     graph = build_connectivity_graph(context.program)
+    wire_records = {wire.offset: wire for wire in context.program.wires}
     for index, (block, records) in enumerate(context.program.block_records()):
         header = _block_header(block)
         if header is None:
@@ -60,7 +61,10 @@ def fbd_topology_from_context(context):
             continue
         try:
             for node in nodes:
-                source_node_template(_key(node), context.sources)
+                template = source_node_template(_key(node), context.sources)
+                if node.kind in GRAPH_CONTACT_NODE_KINDS | COIL_NODE_KINDS and (
+                        [p.port_kind_code for p in node.ports] != [p.port_kind_code for p in template.ports]):
+                    raise GXWFormatError('source relay modifiers require the original native record')
             ports = {node.offset: _ports(node, context.sources, bind_instance=False) for node in nodes}
             projected = []
             for node in nodes:
@@ -77,11 +81,23 @@ def fbd_topology_from_context(context):
             for net in graph.nets:
                 if net.block_index != index:
                     continue
+                segments = [wire_records[offset] for offset in net.wire_offsets]
+                if any(wire.is_left_rail for wire in segments):
+                    if not net.ports:
+                        if all(wire.is_left_rail for wire in segments):
+                            continue
+                        raise GXWFormatError('left rail has dangling wiring')
+                    rail_id = f'rail{block.offset}'
+                    if any(p.point.x != next(n.bbox.left for n in nodes if n.offset == p.node_offset)
+                           for p in net.ports) or any(n.get('kind') == 'left_rail' for n in projected):
+                        raise GXWFormatError('rail with an output driver or multiple separate rails')
+                    projected.append(dict(id=rail_id, kind='left_rail'))
+                    for port in net.ports:
+                        network['wires'].append({'from': rail_id + '.OUT',
+                                                 'to': f'n{port.node_offset}.' + ports[port.node_offset][port.port_index]['name']})
+                    continue
                 if len(net.ports) < 2:
-                    rail=[wire for wire in context.program.wires if wire.offset in net.wire_offsets]
-                    if not net.ports and rail and all(w.start.x==w.end.x==1 for w in rail):
-                        continue  # Native empty left rail has no connected execution input.
-                    if net.wire_offsets or any(p.node_kind in CONTACT_NODE_KINDS and p.port_index == 0 and p.point.x == 1
+                    if net.wire_offsets or any(p.node_kind in GRAPH_CONTACT_NODE_KINDS and p.port_index == 0 and p.point.x == 1
                                                for p in net.ports):
                         raise GXWFormatError('source net has dangling wires or implicit power-rail semantics')
                     continue
@@ -276,7 +292,15 @@ def fbd_topology_to_object_model(value, context):
             isinstance(spec, dict) and 'arguments' in spec for spec in requested)
         nodes, ports, templates, wires = {}, {}, {}, deepcopy(network.get('wires', []))
         bindings = []
+        rail = None
         for spec in specifications:
+            if isinstance(spec, dict) and spec.get('kind') == 'left_rail':
+                if rail is not None or set(spec) != {'id', 'kind'}:
+                    raise GXWFormatError('a network accepts one left_rail with an id')
+                rail = identifier(spec['id'])
+                nodes[rail] = dict(id=rail, template='left_rail')
+                ports[rail] = {'OUT': dict(name='OUT', x=0, y=0, side='out', data_type='BOOL')}
+                continue
             if (not isinstance(spec, dict) or set(spec) - {'id','template','symbol','arguments','port_edits'}
                     or not isinstance(spec.get('template'), str)):
                 raise GXWFormatError('logical FBD nodes accept id/template/symbol/arguments/port_edits; coordinates belong to Core')
@@ -338,7 +362,7 @@ def fbd_topology_to_object_model(value, context):
                 and 'execution_order' not in network
                 and _same_source_graph(source_network(offset), specifications, wires, network, comment)):
             _emit_source_block(result, groups[existing_blocks[offset]][0],
-                               existing_blocks[offset], specifications, original,
+                               existing_blocks[offset], [spec for spec in specifications if spec.get('kind') != 'left_rail'], original,
                                membership, internal_id, title, block_comment)
             continue
 
@@ -370,7 +394,8 @@ def fbd_topology_to_object_model(value, context):
             if (wire['from'], wire['to']) in seen_wires:
                 raise GXWFormatError('duplicate logical connection')
             seen_wires.add((wire['from'], wire['to']))
-            if lp['x'] != templates[left].bbox.right-templates[left].bbox.left or rp['x'] != 0:
+            if right == rail or (
+                    left != rail and lp['x'] != templates[left].bbox.right-templates[left].bbox.left) or rp['x'] != 0:
                 raise GXWFormatError('logical wire must connect an output to an input')
             wire_edges.append((left, right))
             union(parent, left, right)
@@ -441,7 +466,12 @@ def fbd_topology_to_object_model(value, context):
                 if text.split('.',1)[0] in members:
                     net_groups.setdefault(find(net_parent, text), []).append(text)
             nets = [texts for texts in net_groups.values() if len(texts) > 1]
-            expected.extend(frozenset(texts) for texts in net_groups.values())
+            rail_endpoint = rail + '.OUT' if rail in members else None
+            if rail_endpoint and not any(rail_endpoint in texts for texts in nets):
+                raise GXWFormatError('left_rail needs a connected input')
+            for texts in net_groups.values():
+                group = frozenset(text for text in texts if text != rail_endpoint)
+                expected.append((group, rail_endpoint in texts))
             # Only the first physical block of a source network keeps the native
             # header: the network label (a Jump target) is stated once, and extra
             # blocks of a split follow immediately as new blocks.
@@ -461,11 +491,12 @@ def fbd_topology_to_object_model(value, context):
     names = {node.offset: item['id'] for item, node in zip(result['nodes'], program.nodes)}
     indexed = {node.offset: list(_ports(node, sources, bind_instance=False)) for node in program.nodes}
     observed = []
-    fresh = {text for group in expected for text in group}
+    fresh = {text for group, _ in expected for text in group}
+    rail_offsets = {w.offset for w in program.wires if w.is_left_rail}
     for net in build_connectivity_graph(program).nets:
         group = frozenset(names[p.node_offset]+'.'+indexed[p.node_offset][p.port_index]['name'] for p in net.ports)
         if group & fresh:
-            observed.append(group)
+            observed.append((group, bool(rail_offsets.intersection(net.wire_offsets))))
     if set(observed) != set(expected):
         raise GXWFormatError('automatic FBD layout changed the requested electrical connections')
     return result
@@ -505,7 +536,7 @@ def _same_source_graph(projected, specifications, wires, network, comment):
         return False
     positions = {}
     for position, (spec, source) in enumerate(zip(specifications, source_nodes)):
-        if spec.get('template') != source.get('template'):
+        if spec.get('template') != source.get('template') or spec.get('kind') != source.get('kind'):
             return False
         if 'port_edits' in spec and (spec.get('port_edits') or {}) != (source.get('port_edits') or {}):
             return False
@@ -593,6 +624,22 @@ def _layout_fbd_component(nodes, ports, templates, members, levels, nets, block,
         for name, port in related.items():
             positions[name] = (x-6 if port['x']==0 else x+width+5, y+port['y']-1)
     else:
+        from .flow_layout import flow_geometry
+        try:
+            positions, segments, height = flow_geometry(nodes, ports, templates, members, levels, nets, top)
+        except GXWFormatError:
+            # Preserve the legacy ability to lay out feedback or congested graphs.
+            if any(nodes[n]['template'] == 'left_rail' for n in members):
+                raise
+        else:
+            for name in members:
+                if name in positions:
+                    x, y = positions[name]
+                    result['nodes'].append({**nodes[name], 'x': x, 'y': y, 'block': block})
+            result['wires'].extend(dict(start=list(a), end=list(b), block=block) for a, b in segments)
+            _append_block(result, max(6, height), source_offset=source_offset,
+                          title=title, block_comment=block_comment)
+            return
         if _layout_callable_component(nodes,ports,templates,members,levels,nets,block,result,top,
                                       source_offset=source_offset, title=title, block_comment=block_comment):
             return

@@ -254,6 +254,12 @@ def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程',
             save_policy=write_report.get('save_policy', 'checked'),
             artifact_state=write_report.get('artifact_state', 'source_checked'),
             source_checks=copy.deepcopy(write_report.get('source_checks', [])))
+        lint = {row['source']: row['fbd_lint'] for row in write_report.get('source_checks', ())
+                if isinstance(row, dict) and 'fbd_lint' in row}
+        if lint:
+            payload['metadata']['validation']['fbd_lint_by_source'] = copy.deepcopy(lint)
+            if logical in lint:
+                payload['metadata']['validation']['fbd_lint'] = copy.deepcopy(lint[logical])
     return payload
 
 

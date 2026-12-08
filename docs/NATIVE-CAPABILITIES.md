@@ -25,6 +25,28 @@ The live test covers the English GX Works2 interface with a CP936 FX3U project. 
 
 Batch receipts include `phase_timings_ms` for staging, launch and validation, project close and open, codepage verification, rebuild and optional snapshot. Phases skipped by a batch report 0.0 ms. The existing top-level timings retain their scope.
 
+### Structured Ladder and FBD
+
+In a parameter network, declare one `{"id":"rail","kind":"left_rail"}` and connect `rail.OUT` to the leading BOOL input on each parallel branch. The writer emits a native vertical wire at grid column 1. A contact can feed a coil or a compatible block input. The ordinary input terminal also accepts constants and explicit variables. The named graph is checked against independent native connectivity after layout, including which nets reach the rail.
+
+The router places connected stages from left to right, aligns their ports and places single-use argument terminals next to their blocks. Repeated argument values get local terminals. An explicitly connected shared port retains one electrical net. Imported source-bound symbol edits reuse saved geometry, and preserve-only networks retain their records. Dense or feedback graphs can still require a return route.
+
+The candidate's `validation.fbd_lint` includes per-network `layout_metrics` and findings with severity, network numbers, node locations, edit scope and repair suggestions. Wire length is measured in editor-grid units along a connection. Bottom tracks are identified from saved geometry. Text extents use SVG anchors and estimated glyph advances. Physical crossings, node overlap, text overlap and connectivity are measured independently. Checked candidates block introduced lint errors. Draft and read-only receipts retain diagnostic details for review.
+
+Run `python tools/gxw_fx3u_layout_benchmark.py --output-dir <new-directory>` on an interactive Windows desktop with GX Works2 1.635.0.1 to reproduce the five FX3U cases. The runner opens one owned process at a time and writes inputs, SVGs, compiled projects and a JSON comparison. The comparison records the old layout's substitutions for graphics that its parameter schema could not express.
+
+The FX3U comparison against `3bbef58` produced the following saved-geometry results. Each cell with an arrow shows the old and new measurement. All five programs compiled with zero errors in GX Works2 1.635.0.1 and were reopened in independent processes. The resulting nine networks had zero node and text collisions.
+
+| Program | Crossings | Bottom tracks | Longest connection (grid units) | Most bends | Native warnings |
+| --- | --- | --- | --- | --- | --- |
+| Conveyor start/hold/stop | 0 → 0 | 4 → 0 | 42 → 12 | 4 → 2 | 0 |
+| Count, time, compare and move | 1 → 0 | 0 → 0 | 31 → 18 | 4 → 0 | 1 |
+| Three instances of one motor FB with three standard timers | 0 → 0 | 0 → 0 | 31 → 12 | 4 → 0 | 0 |
+| Latched alarm and protected reset | 0 → 0 | 6 → 0 | 36 → 12 | 4 → 2 | 0 |
+| Analog limit | 0 → 0 | 0 → 0 | 5 → 5 | 0 → 0 | 0 |
+
+GX Works2 issued C9215 for the signed INT comparison of a raw D device in the count example. The original router received TRUE terminals for left rails and ordinary coils of the same footprint for the alarm's SET and RESET coils. That substitution measures the old route only. The new alarm uses native SET and RESET coils. These are deterministic parameter examples with offline compilation and readback. PLC scan behavior and LLM generation rates were outside the comparison.
+
 ### GX Works2 UI diagnostics and local profiles
 
 `inspect_gxworks2_ui` reads bounded foreground, dialog, control and status-bar metadata using Win32 and UI Automation. `live` samples a visible window, `cache` checks local installation and Windows locale metadata, and `auto` uses a matching profile when there is no explicit target. Use `session_id` or `process_id` to select a window when more than one is visible. Cache mode can run with GX Works2 closed. Its UI language is the last observed value when the installation and locale fields match.

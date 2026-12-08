@@ -114,7 +114,7 @@ NATIVE_DIAGNOSTIC_CODE_HINTS: dict[int, dict[str, str]] = {
         'summary': (
             'Graphic element has an unconnected input pin '
             "(structured FBD parameter networks have no implicit left power rail; "
-            "drive contacts from input('TRUE') or use input/output terminals)"
+            "connect left_rail.OUT or an upstream BOOL signal to the contact input)"
         ),
     },
     0x500C2020: {

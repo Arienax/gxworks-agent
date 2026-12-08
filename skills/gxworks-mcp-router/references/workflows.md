@@ -25,12 +25,15 @@ Design：`get_design_context` 返回当前分析合同；`propose_design_plan` �
 | ST 新建 | 支持时 `create_st_candidate(operation="generate", st_text=..., declarations=...)`；`create_st_program` 用于向已有工程的实际 resource/task 添加程序。 |
 | ST 修改 | `read_st_project` 或 `read_gxw_source` 读取正文、声明和身份，按返回合同编辑。 |
 | FBD 新建 | `get_fbd_catalog`、生成上下文 → `create_fbd_candidate(operation="generate", model=...)`。model 的形状和类型取自当前合同。 |
-| FBD 修改 | 读取图形、接口和定义，使用单图候选或联合源码事务。复杂控制可用职责明确的 ST FB 组装，缺少实现先创建完整 FB。 |
+| FBD 修改 | 读取图形、接口和定义，使用单图候选或联合源码事务。沿用已有绑定，新逻辑按当前 CPU 目录选标准块和原生继电图元。 |
 | SFC 新建/修改 | 当前版本支持时用 `create_sfc_candidate(operation="generate", ...)` 新建；已有工程先 `read_sfc_project`，按合同编辑。旧服务若仅支持已有源码，不能发送新版生成参数。 |
 
 当前 public 的 ST 新建字段为 `st_text`，不同连接可能暴露旧字段；以实际 schema 为准，不同时塞入猜测的别名。创建 ST Program 需要已有资源和任务；新建 ST 工程使用 generate 合同。
 
-FBD 首个 `create_st_fb` 可按支持的 CPU 无基底创建 FBD 工程，后续定义和主图以实际保存版本为基础。独立状态用独立实例，使用已读端口与类型，不能只画没有实现的空块。模板中的程序名可能被原生保存映射到实际名称，提交后重新读取实际源码身份再编辑，不能继续假定模板名就是保存后的名称。
+FBD 新逻辑优先用当前 CPU 支持的传送、算术、比较、定时计数、选择、限幅、沿检测标准块和原生触点、线圈。用网络划分、步序和命名中间量表达顺控、报警及互锁，避免布尔门堆叠和封装一次性普通业务。传送块以目录给出的 `MOV`、`MOVE_E` 等实际拼写和端口为准。继电网络需要常供电时，在 `nodes` 中声明 `{"id":"rail","kind":"left_rail"}`，从 `rail.OUT` 连接各起始触点；每网络使用一个显式左母线。
+- 从候选回执的 `validation.fbd_lint` 与 `error.findings` 读取网络号、节点和修改建议。优先修复本次编辑引入的错误，再复核告警和保存图形。
+
+自建 ST FB 仅用于当前工程中至少两个独立实例共用实现，或封装复杂纯算法。需要自建时，首个 `create_st_fb` 可按支持的 CPU 无基底创建 FBD 工程，后续定义和主图以实际保存版本为基础。每个独立状态使用独立实例，并按已读接口绑定。提交后重新读取实际保存的源码身份再编辑。
 
 ST 正文、接口、FBD 调用者和声明有联动时，优先使用 `edit_gxw_project` 同一离线事务提交；固定明确的 `version_id` 和源码身份。它不接受 `generation_context_id`。声明字段省略通常保留原表，提交列表通常替换整张表；按操作合同保留未改成员。软元件注释同样遵守当前替换/保留合同，不把缺省当删除。
 

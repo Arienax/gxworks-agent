@@ -83,11 +83,11 @@ def _calls(context):
             inputs[target, port] = wire['from'].split('.', 1)
         ready_values, pending = {}, {}
         for identity, node in nodes.items():
-            template = node['template'].split(':')[0]
-            if template == 'input':
+            template = node.get('template', node.get('kind', '')).split(':')[0]
+            if template in ('input', 'left_rail'):
                 for (target, port), (origin, origin_port) in inputs.items():
                     if origin == identity:
-                        ready_values[identity, origin_port] = node['symbol']
+                        ready_values[identity, origin_port] = 'TRUE' if template == 'left_rail' else node['symbol']
             elif template == 'output':
                 outputs[identity] = node
             elif template == 'function_block':

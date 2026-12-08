@@ -403,7 +403,7 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
         if authoring['operation'] in ('edit_global_labels','create_global_labels'):
             authoring={**authoring,'device_profile':plc_model}
         from gxw.offline_authoring import EXISTING_DEFINITION_OPERATIONS, write_existing_definition
-        result = (write_existing_definition(baseline, authoring)
+        result = (write_existing_definition(baseline, authoring, save_policy=save_policy)
                   if authoring['operation'] in EXISTING_DEFINITION_OPERATIONS
                   else _native_candidate('author', baseline, authoring))
         raw, report = result.data, result.report
@@ -438,13 +438,30 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
     context = read_project_context(raw, program_name,
                                    target_model=plc_model if imported is None else None)
     graph = context.object_model()
-    checked_source = source_checks(context)
+    original = None
     if imported is None and model is not None:
-        from gxw.fbd_validation import require_graph_checks
         original = read_project_context(baseline, model.get('program'),
                                         target_model=plc_model)
-        require_graph_checks(source_checks(original)['findings'], checked_source['findings'],
+    checked_source = source_checks(context, lint_before=original.program if original else None,
+                                   lint_edit=original is not None)
+    if original is not None:
+        from gxw.fbd_validation import inspect_graph, require_graph_checks
+        from gxw.fbd_lint import require_lint
+        prior = source_checks(original, semantic=inspect_graph(original.program, original.sources))
+        require_graph_checks(prior['findings'], checked_source['findings'],
                              save_policy=save_policy)
+        require_lint(checked_source['fbd_lint'], save_policy=save_policy)
+    if authoring is not None and authoring['operation'] == 'create_st_fb':
+        from gxw.fbd_lint import definition_advisory
+        advisory = definition_advisory(report['definition_after'])
+        if advisory:
+            checked_source['fbd_lint']['findings'].append(advisory)
+            checked_source['fbd_lint']['edited_definitions'].append(advisory['definition'])
+    by_source = {check['source']: check['fbd_lint'] for check in report.get('source_checks', ())
+                 if isinstance(check, dict) and 'fbd_lint' in check}
+    if context.program.logical_name in by_source:
+        checked_source['fbd_lint'] = by_source[context.program.logical_name]
+    report = {**report, 'fbd_lint': checked_source['fbd_lint']}
     files = {"gxw": ("program.gxw", raw), "fbd": ("fbd.json", json_bytes(graph)),
              "svg": ("fbd.svg", context.svg().encode("utf-8")),
              "write_report": ("write_report.json", json_bytes(report))}
@@ -466,7 +483,9 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
     for key, (name, data) in files.items():
         (output / name).write_bytes(data)
         artifacts[key] = {"path": name, "sha256": hashlib.sha256(data).hexdigest()}
-    source_errors = any(row.get('severity') == 'error' for row in checked_source['findings'])
+    from gxw.fbd_lint import blocking_findings
+    source_errors = (any(row.get('severity') == 'error' for row in checked_source['findings'])
+                     or bool(blocking_findings(checked_source['fbd_lint'])))
     source_gaps = checked_source['status'] == 'unverified'
     status = 'draft_saved' if source_errors and save_policy == 'draft' else (
         'failed' if source_errors else 'unverified' if source_gaps else 'validated')
@@ -482,7 +501,10 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
         metadata['validation']['invalidated_results'] = copy.deepcopy(report['invalidated_results'])
     metadata['validation']['save_policy'] = save_policy
     metadata['validation']['source_checks'] = checked_source
-    if save_policy == 'draft' and metadata['validation']['source_checks']['findings']:
+    metadata['validation']['fbd_lint'] = checked_source['fbd_lint']
+    if by_source:
+        metadata['validation']['fbd_lint_by_source'] = by_source
+    if save_policy == 'draft' and (checked_source['findings'] or source_errors):
         metadata['validation']['status'] = 'draft_saved'
         messages[:] = ['工程草稿已离线保存并回读；源码检查结果保留，编译尚未执行。']
     if compile_save:
@@ -626,6 +648,17 @@ def build_fbd_generation_context(request, *, plc_model, confirmed_spec=None, cat
             "wire_messages": composed.wire_messages}
 
 
+def prepare_generated_graph(model, source_context):
+    """Validate and describe the graph before a generated source is delivered."""
+    prepared = prepare_object_project(model, baseline=source_context.raw)
+    program = prepared.programs[source_context.program.logical_name]
+    declarations = {**source_context.declarations, **prepared.declarations}
+    from gxw.fbd_validation import inspect_graph
+    semantic = inspect_graph(program, source_context.sources.with_declarations(declarations), include_quality=True)
+    from gxw.fbd_lint import quality_receipt
+    return quality_receipt(semantic['fbd_lint'], before=source_context.program, after=program)
+
+
 def generate_candidate(output, snapshot, images, ctx):
     """Ask the existing provider for the supported object contract, then validate it."""
     from application.model_api import _request_model, _user_message_with_images
@@ -672,11 +705,11 @@ def generate_candidate(output, snapshot, images, ctx):
     ctx.checkpoint()
     if baseline is None:
         from application.gxw_delivery import fallback
-        from gxw.object_model import prepare_object_project
-        prepare_object_project(answer['model'], baseline=source_context.raw)
+        quality = prepare_generated_graph(answer['model'], source_context)
         result = fallback(output, 'fbd', project['plc_model'],
             {key: answer[key] for key in ('model', 'device_comments', 'comment_table') if key in answer}, None)
         result['metadata']['summary'] = answer['summary']
+        result['metadata']['validation']['fbd_lint'] = quality
         result['metadata']['generation_handoff'] = generation['generation_handoff']
         return result
     result = prepare_candidate(output, model=answer["model"], baseline=source_context.raw,
@@ -780,17 +813,22 @@ class FBDService:
                 result = self._preview_result(project_id, version_id, baseline, model,
                     version_requires_native_save(version), create=True, save_policy=save_policy)
                 context = read_project_context(result.data, result.saved_object_name(model.get('program')))
+                original = read_project_context(baseline, model.get('program'))
+                checked = source_checks(context, lint_before=original.program, lint_edit=True)
                 return {"model_sha256": canonical_hash(model),
                         "gxw_sha256": hashlib.sha256(result.data).hexdigest(),
                         "svg": context.svg(), "model": context.object_model(),
                         "gx_compile": "not_run", 'save_policy': save_policy,
-                        'source_checks': source_checks(context)}
+                        'source_checks': checked, 'fbd_lint': checked['fbd_lint']}
             except GXWProtectionError:
                 self._prepared_preview = None
                 raise
             except GXWFormatError as error:
                 self._prepared_preview = None
-                raise FBDValidationError(str(error)) from error
+                failure = FBDValidationError(str(error))
+                if hasattr(error, 'findings'):
+                    failure.findings = error.findings
+                raise failure from error
             except Exception:
                 self._prepared_preview = None
                 raise
@@ -802,7 +840,10 @@ class FBDService:
         except GXWProtectionError:
             raise
         except GXWFormatError as error:
-            raise FBDValidationError(str(error)) from error
+            failure = FBDValidationError(str(error))
+            if hasattr(error, 'findings'):
+                failure.findings = error.findings
+            raise failure from error
 
     def _propose(self, command):
         wb = self.workbench

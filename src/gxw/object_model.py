@@ -136,6 +136,14 @@ def _catalog_origin(entry, sources):
             entry['semantic_behaviors'] = [behavior]
 
 
+# Ordinary 2x2 primitives with independently decoded node kinds.
+_GRAPHIC_KINDS = {key.value: code for code, key in (
+    (6, NodeKind.COIL_NEGATED), (7, NodeKind.COIL_SET), (8, NodeKind.COIL_RESET),
+    (9, NodeKind.JUMP), (10, NodeKind.RETURN), (15, NodeKind.INOUT),
+    (17, NodeKind.CONTACT_RISING), (18, NodeKind.CONTACT_FALLING),
+    (19, NodeKind.CONTACT_RISING_NEGATED), (20, NodeKind.CONTACT_FALLING_NEGATED))}
+
+
 def catalog_description(*, sources=None, program=None):
     result = [{"template": key, "kind": n.kind.value, "type_name": n.type_name,
              "symbol": n.symbol if n.kind == NodeKind.FUNCTION else "",
@@ -145,7 +153,7 @@ def catalog_description(*, sources=None, program=None):
     comment=source_node_template('comment',sources)
     result.append(dict(template='comment',kind='comment',symbol='',type_name=None,
         width=comment.bbox.right,height=comment.bbox.bottom,ports=[]))
-    for key in ('jump','return','inout','contact_rising_negated','contact_falling_negated'):
+    for key in _GRAPHIC_KINDS:
         node=source_node_template(key,sources)
         result.append(dict(template=key,kind=node.kind.value,symbol=node.symbol,type_name=None,
             width=2,height=2,ports=_ports(node,sources,bind_instance=False)))
@@ -306,15 +314,12 @@ def _source_fb_template(key, sources):
 
 def source_node_template(key, sources, *, symbol=None, fbd_contract=None):
     """One constructor for parameter lowering and the existing v2 writer."""
-    if key in ('jump','return','inout','contact_rising_negated','contact_falling_negated'):
+    if key in _GRAPHIC_KINDS:
         # SC_EDIT GetGD2BoxType/SetBoxType and independently authored sources
         # bind these codes to the ordinary node envelope. Their geometry is
         # shared with the saved 2x2 primitives, without an object-ID tail.
-        kind={'jump':(NodeKind.JUMP,9),'return':(NodeKind.RETURN,10),
-              'inout':(NodeKind.INOUT,15),'contact_rising_negated':(NodeKind.CONTACT_RISING_NEGATED,19),
-              'contact_falling_negated':(NodeKind.CONTACT_FALLING_NEGATED,20)}[key]
-        template=native_catalog()['contact']
-        return replace(template,kind=kind[0],kind_code=kind[1],
+        template = native_catalog()['coil' if key.startswith('coil') else 'contact']
+        return replace(template, kind=NodeKind(key), kind_code=_GRAPHIC_KINDS[key],
             symbol=('Label1' if key=='jump' else '' if key=='return' else 'X0'),
             bbox=Rect(0,0,2,2),ports=template.ports[:1] if key in ('jump','return') else template.ports)
     if key=='comment':
@@ -561,7 +566,7 @@ def export_object_model(program, declarations=None, *, sources=None):
     return model
 
 
-def source_checks(context, *, semantic=None):
+def source_checks(context, *, semantic=None, lint_before=None, lint_edit=False, edited_definitions=()):
     """Check saved graph bindings and known types without requiring compilation.
 
     Serialized intrinsic connectors and unresolved device widths remain explicit
@@ -617,7 +622,7 @@ def source_checks(context, *, semantic=None):
                             name=row.name,
                             message=overlap['message'],
                         ))
-    semantic = semantic if semantic is not None else inspect_graph(context.program, context.sources)
+    semantic = semantic if semantic is not None else inspect_graph(context.program, context.sources, include_quality=True)
     findings.extend(row for row in semantic['findings'] if row not in findings)
     from .structured_pou import structured_block_text
     destinations = {}
@@ -643,9 +648,14 @@ def source_checks(context, *, semantic=None):
         if node.kind==NodeKind.JUMP and len(destinations.get(node.symbol.casefold(),()))!=1:
             findings.append(dict(code='fbd_jump_target_unresolved',severity='error',
                 node_offset=node.offset,message='jump requires one current network label: '+node.symbol))
-    return dict(structure='passed',status='failed' if any(item.get('severity')=='error' for item in findings)
-                else 'unverified' if findings else 'passed',findings=findings,
-                execution=semantic['execution'], resolved_types=semantic['resolved_types'])
+    result = dict(structure='passed',status='failed' if any(item.get('severity')=='error' for item in findings)
+                  else 'unverified' if findings else 'passed',findings=findings,
+                  execution=semantic['execution'], resolved_types=semantic['resolved_types'])
+    if 'fbd_lint' in semantic:
+        from .fbd_lint import quality_receipt
+        result['fbd_lint'] = quality_receipt(semantic['fbd_lint'], before=lint_before,
+            after=context.program if lint_edit else None, edited_definitions=edited_definitions)
+    return result
 
 
 def _uint(value):
@@ -1112,10 +1122,13 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     if not defer_project_checks:
         from .fbd_validation import inspect_graph, require_graph_checks
         before_context = read_project_context(raw, source.logical_name)
-        before = source_checks(before_context)
+        before = source_checks(before_context, semantic=inspect_graph(source, before_context.sources))
         after_context = replace(before_context, program=program, declarations={**documents, **changed}, sources=current)
-        after = source_checks(after_context, semantic=inspect_graph(program, current))
+        from .fbd_lint import require_lint
+        after = source_checks(after_context, semantic=inspect_graph(program, current, include_quality=True),
+                              lint_before=source, lint_edit=True)
         require_graph_checks(before['findings'], after['findings'], save_policy=save_policy)
+        require_lint(after['fbd_lint'], save_policy=save_policy)
     return prepare_project_write(raw, program, declarations=changed, sync_fb_declarations=False)
 
 

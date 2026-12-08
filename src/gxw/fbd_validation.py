@@ -65,7 +65,7 @@ def _source_label_device(value, pin, word_count):
     return None
 
 
-def inspect_graph(program, sources):
+def inspect_graph(program, sources, *, include_quality=False):
     findings, contracts, endpoints, calls, actuals = [], {}, {}, {}, {}
     source_device_views = []
     memberships = {n.offset: index for index, view in enumerate(program.block_views()) for n in view.nodes}
@@ -240,24 +240,34 @@ def inspect_graph(program, sources):
                                               block=memberships[offset], rule='FBD.CALL.BINDING'))
 
     graph = build_connectivity_graph(program)
-    net_ports, dependencies, bound_inputs = {}, [], set()
+    net_ports, dependencies, bound_inputs, rail_inputs = {}, [], set(), set()
+    rail_offsets = {w.offset for w in program.wires if w.is_left_rail}
     for net in graph.nets:
         keys = [(p.node_offset, p.port_index) for p in net.ports]
         known = [key for key in keys if key in endpoints]
         outputs = [key for key in known if endpoints[key].get('side') == 'out']
         inputs = [key for key in known if endpoints[key].get('side') == 'in']
-        if outputs:
+        powered = bool(rail_offsets.intersection(net.wire_offsets))
+        if powered:
+            rail_inputs.update(inputs)
+            for key in inputs:
+                if endpoints[key].get('types') is not None:
+                    endpoints[key]['types'] = list({'BOOL'}.intersection(endpoints[key]['types']))
+            if outputs:
+                add('fbd_multiple_drivers', 'Left power rail is connected to an output driver',
+                    net=net.index, block=net.block_index)
+        if outputs or powered:
             bound_inputs.update(inputs)
         net_ports[net.index] = (outputs, inputs)
         relay = bool(outputs) and all(nodes[key[0]].kind in GRAPH_CONTACT_NODE_KINDS for key in outputs) and all(
-            endpoints[key].get('relay') or endpoints[key].get('formal_name') == 'EN' or
+            endpoints[key].get('relay') or 'BOOL' in (endpoints[key].get('types') or ()) and key[0] in calls or
             nodes[key[0]].kind in (NodeKind.OUTPUT, NodeKind.INOUT) for key in inputs)
         if len(outputs) > 1 and not relay:
             add('fbd_multiple_drivers', 'Data input has multiple output drivers', net=net.index,
                 block=net.block_index, ports=[dict(node_offset=k[0], port=endpoints[k].get('name')) for k in outputs])
         implicit_rail = inputs and all(nodes[key[0]].kind in GRAPH_CONTACT_NODE_KINDS and
                                       nodes[key[0]].port_point(key[1]).x == 1 for key in inputs)
-        if len(keys) > 1 and (not inputs or not outputs and not implicit_rail) and not relay:
+        if len(keys) > 1 and (not inputs or not outputs and not implicit_rail and not powered) and not relay:
             add('fbd_net_direction', 'Connection needs both a producer and a consumer endpoint',
                 net=net.index, block=net.block_index,
                 ports=[dict(node_offset=k[0], port=endpoints[k].get('name')) for k in known])
@@ -525,8 +535,7 @@ def inspect_graph(program, sources):
                 'fbd_unpowered_contact_input',
                 (
                     f"{node.kind.value} '{node.symbol}' IN port has no left power rail or upstream BOOL driver "
-                    "(structured FBD parameter networks do not inject a left rail; drive contacts from "
-                    "input('TRUE') or use input/output terminals to avoid native 0x500c2010/0x500c2020)"
+                    "(connect left_rail.OUT, an upstream contact or a BOOL input to IN)"
                 ),
                 node=node,
                 severity='unverified',
@@ -615,7 +624,7 @@ def inspect_graph(program, sources):
             en = [key for key, port in endpoints.items() if key[0] == producer and port.get('formal_name') == 'EN']
             controlled = any(other['kind'] == 'enable' and other['source'] == producer and other['target'] == edge['target']
                              for other in dependencies)
-            if en and not controlled:
+            if en and not all(key in rail_inputs for key in en) and not controlled:
                 add('fbd_result_enable_coverage', 'Data use is not guarded by the producing call ENO; retained/undefined result behavior needs its call contract',
                     severity='unverified', node=nodes[edge['target']], dependency=edge)
     instances = []
@@ -635,11 +644,16 @@ def inspect_graph(program, sources):
             conditions['missing_conditions'].append('callee_language')
         conditions['disabled_state'] = 'unverified' if conditions['missing_conditions'] else 'source_contract_required'
         instances.append(conditions)
-    return dict(contracts=contracts, findings=findings,
-                execution=dict(order=ordered, dependencies=dependencies, instances=instances,
-                               status='static_dependencies_only'),
-                source_device_views=source_device_views,
-                resolved_types={f'{key[0]}:{key[1]}': sorted(value) if value is not None else None for key, value in domains.items()})
+    result = dict(contracts=contracts, findings=findings,
+                  execution=dict(order=ordered, dependencies=dependencies, instances=instances,
+                                 status='static_dependencies_only'),
+                  source_device_views=source_device_views,
+                  resolved_types={f'{key[0]}:{key[1]}': sorted(value) if value is not None else None for key, value in domains.items()})
+    if include_quality:
+        from .fbd_lint import inspect_quality
+        result['fbd_lint'] = inspect_quality(program, sources, calls=calls, endpoints=endpoints,
+            net_ports=net_ports, actuals=actuals, rail_inputs=rail_inputs)
+    return result
 
 
 def introduced_findings(before, after):

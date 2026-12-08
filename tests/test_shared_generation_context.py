@@ -605,6 +605,7 @@ def test_public_composition_receipts_never_expose_omitted_units():
 def test_fbd_api_and_mcp_expose_identical_directory_discovery_and_selection():
     from application.fbd import build_fbd_generation_context, catalog_snapshot
     from gxw.project_templates import blank_fbd_baseline
+    from jsonschema import validate
     raw = "使用TON实现延时控制，保留既有目录接口。"
     catalog = catalog_snapshot(blank_fbd_baseline('FX3U'))
     api_context = build_fbd_generation_context(raw, plc_model="FX3U", catalog=catalog)
@@ -614,7 +615,20 @@ def test_fbd_api_and_mcp_expose_identical_directory_discovery_and_selection():
     assert result["ok"], result
     data = result["data"]
     assert data["generation_instructions"] == api_context["generation_instructions"]
+    assert 'the current project needs at least two independent instances' in data['generation_instructions']
+    assert 'rail.OUT' in data['generation_instructions']
     assert data["generation_input"]["catalog"] == api_context["generation_input"]["catalog"]
+    templates = {row['template'] for row in data['generation_input']['catalog']}
+    assert {'function:MOV', 'function:MOVE_E', 'function:@ADD-2', 'function:@GE-2',
+            'function_block:TON', 'function_block:CTU', 'function:SEL', 'function:LIMIT_E',
+            'function_block:R_TRIG', 'contact', 'coil'} <= templates
+    assert 'function:MOV_E' not in templates
+    schema = data['generation_input']['parameter_schema']
+    assert schema == api_context['generation_input']['parameter_schema']
+    validate({'networks': [{
+        'nodes': [{'id': 'rail', 'kind': 'left_rail'}, {'id': 'start', 'template': 'contact', 'symbol': 'X0'}],
+        'wires': [{'from': 'rail.OUT', 'to': 'start.IN'}],
+    }]}, schema)
     assert "catalog" not in data
     assert data["generation_input"]["previous"] == api_context["generation_input"]["previous"]
     assert "current_model" not in data
@@ -623,6 +637,24 @@ def test_fbd_api_and_mcp_expose_identical_directory_discovery_and_selection():
     assert "[PLC KNOWLEDGE]" not in data["generation_instructions"]
     assert data["generation_context_id"]
     assert data["confirmed_spec"] is None
+
+
+def test_fbd_common_catalog_uses_cpu_entries_and_respects_their_bound_owners():
+    from application.fbd_context import select_task_catalog
+
+    standard = {'kind': 'standard_iec', 'stream': 'IEC.lif'}
+    cpu_catalog = {'nodes': [
+        {'template': 'function:MOV_E', 'kind': 'function', 'origin': standard},
+        {'template': 'function_block:TON_10', 'kind': 'function_block', 'origin': standard},
+        {'template': 'function_block:TOF', 'kind': 'function_block', 'origin': {'kind': 'project_custom'}},
+        {'template': 'contact_rising', 'kind': 'contact_rising'},
+        {'template': 'coil_set', 'kind': 'coil_set'},
+    ]}
+    task = select_task_catalog(cpu_catalog)
+    assert set(task['selected']) == {'function:MOV_E', 'function_block:TON_10', 'contact_rising', 'coil_set'}
+    assert 'function:MOVE_E' in task['common_templates_unavailable']
+    explicit = select_task_catalog(cpu_catalog, templates=['function_block:TOF'])
+    assert explicit['selected'] == {'function_block:TOF': 'explicitly_requested'}
 
 
 def test_fbd_saved_engineering_input_is_identical_for_web_and_mcp():

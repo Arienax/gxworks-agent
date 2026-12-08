@@ -1,0 +1,194 @@
+"""FBD quality diagnostics retain source identity and respect draft policy."""
+from dataclasses import replace
+import struct
+from types import SimpleNamespace
+
+import pytest
+
+from gxw.fbd_lint import (blocking_findings, changed_networks, inspect_quality,
+                          quality_receipt, require_lint, simple_st_fb)
+from gxw.models import (GXWFormatError, NodeKind, Point, PortDescriptor, Rect, StructuredBlock,
+                        StructuredNode, StructuredProgram, StructuredWire)
+from gxw.structured_pou import edit_structured_block_text
+
+
+def _graph(*kinds, heading='Conveyor permissive', offset=200):
+    kind_codes = {NodeKind.FUNCTION: 1, NodeKind.FUNCTION_BLOCK: 2, NodeKind.CONTACT: 3,
+                  NodeKind.CONTACT_NC: 4, NodeKind.COIL_SET: 7, NodeKind.COIL_RESET: 8,
+                  NodeKind.INPUT: 13, NodeKind.OUTPUT: 14}
+    nodes = []
+    for i, kind in enumerate(kinds):
+        is_fb = kind is NodeKind.FUNCTION_BLOCK
+        flag = None if is_fb else 0
+        nodes.append(StructuredNode(offset + 20 * i, 0, kind_codes[kind], kind, f'N{i}',
+                                    Rect(2, 1, 5, 4), (), flag, flag, b'', f'Custom{i}' if is_fb else None))
+    header = edit_structured_block_text(struct.pack('<IIHIHII', 24, 1, 0, 1, 0, 12, 1), comment=heading)
+    blocks = tuple(StructuredBlock(node.offset - 1, 0, 12, (node.offset,), header) for node in nodes)
+    return StructuredProgram('Main.pou', None, len(nodes), len(blocks) * 12, 0, tuple(nodes), (), (), b'', b'', blocks)
+
+
+def _inspect(graph, calls, monkeypatch, *, endpoints=None, net_ports=None, actuals=None, rail_inputs=(), **geometry):
+    from gxw import topology
+
+    def metrics(program, *, sources):
+        return [dict(network_index=index, crossings=0, bottom_bus_fallbacks=0, max_wire_length=0,
+                     max_bends=0, node_collisions=0, text_collisions=0) | geometry
+                for index in range(len(program.blocks))]
+
+    monkeypatch.setattr(topology, 'layout_metrics', metrics)
+    return inspect_quality(graph, SimpleNamespace(cpu='FX3U'), calls=calls, endpoints=endpoints or {},
+                           net_ports=net_ports or {}, actuals=actuals or {}, rail_inputs=rail_inputs)
+
+
+def test_simple_st_wrapper_classification():
+    ports = [{'name': 'Start', 'class_name': 'VAR_INPUT', 'data_type': 'BOOL'},
+             {'name': 'Done', 'class_name': 'VAR_OUTPUT', 'data_type': 'BOOL'}]
+    assert simple_st_fb('Done := NOT Start;', ports)
+    assert not simple_st_fb('Done := NOT Done;', ports)
+    assert not simple_st_fb('IF Start THEN Done := TRUE; END_IF;', ports)
+    timer = {'name': 'Timer', 'class_name': 'VAR', 'data_type': 'TON'}
+    text = 'Timer(IN := Start, PT := T#2s); Done := Timer.Q;'
+    assert simple_st_fb(text, [*ports, timer], is_standard_state=lambda name: name == 'TON')
+    assert not simple_st_fb(text, [*ports, timer], is_standard_state=lambda name: False)
+
+
+def test_custom_only_diagnostics_scope_and_checked_policy(monkeypatch):
+    graph = _graph(*[NodeKind.FUNCTION_BLOCK] * 3, heading='')
+    calls = {node.offset: {'source_stream': f'{node.type_name}.lh'} for node in graph.nodes}
+    report = _inspect(graph, calls, monkeypatch, crossings=2)
+    assert set(row['code'] for row in report['findings']) == {
+        'fbd_no_official_blocks', 'fbd_missing_block_comment', 'fbd_layout_spaghetti'}
+    assert report['layout_metrics'][1]['crossings'] == 2
+    assert not blocking_findings(quality_receipt(report))  # Imported/read-only view.
+
+    same_graph = _graph(*[NodeKind.FUNCTION_BLOCK] * 3, heading='', offset=400)
+    assert changed_networks(same_graph, graph) == set()
+    assert not blocking_findings(quality_receipt(report, before=same_graph, after=graph))
+    old = _graph(*[NodeKind.FUNCTION_BLOCK] * 2, heading='')
+    receipt = quality_receipt(report, before=old, after=graph)
+    assert receipt['edited_networks'] == [2]
+    finding, = [row for row in receipt['findings'] if row['code'] == 'fbd_no_official_blocks']
+    assert finding['severity'] == 'warning'
+    require_lint(receipt, save_policy='checked')
+    assert finding['network_numbers'] == [1, 2, 3]
+    assert finding['locations'][-1]['fb_type'] == 'Custom2'
+    assert finding['suggestion']
+
+
+@pytest.mark.parametrize('kind', [NodeKind.FUNCTION, NodeKind.CONTACT])
+def test_explicit_operator_or_relay_keeps_custom_calls_visible(monkeypatch, kind):
+    graph = _graph(NodeKind.FUNCTION_BLOCK, NodeKind.FUNCTION_BLOCK, kind)
+    calls = {node.offset: {'source_stream': f'{node.type_name}.lh'} for node in graph.nodes[:2]}
+    if kind is NodeKind.FUNCTION:
+        calls[graph.nodes[-1].offset] = {'binding': 'serialized_operator'}
+    assert all(row['code'] != 'fbd_no_official_blocks' for row in _inspect(graph, calls, monkeypatch)['findings'])
+
+
+def test_complementary_set_reset_has_no_priority_warning(monkeypatch):
+    graph = _graph(NodeKind.CONTACT, NodeKind.COIL_SET, NodeKind.CONTACT_NC, NodeKind.COIL_RESET, NodeKind.CONTACT)
+    contact, set_, inverse, reset, bypass = [node.offset for node in graph.nodes]
+    graph = replace(graph, blocks=(replace(graph.blocks[0], record_offsets=(contact, set_)),
+                                   replace(graph.blocks[2], record_offsets=(inverse, reset, bypass))))
+    actuals = {offset: dict(kind='label', source_table='Global1.gh', declaration=label)
+               for offset, label in ((contact, 'Condition'), (inverse, 'Condition'),
+                                     (set_, 'Memory'), (reset, 'Memory'), (bypass, 'OtherCondition'))}
+    net_ports = {0: ([(contact, 1)], [(set_, 0)]), 1: ([(inverse, 1)], [(reset, 0)])}
+    assert not _inspect(graph, {}, monkeypatch, net_ports=net_ports, actuals=actuals)['findings']
+
+    net_ports[1][0].append((bypass, 1))
+    findings = _inspect(graph, {}, monkeypatch, net_ports=net_ports, actuals=actuals)['findings']
+    assert [row['code'] for row in findings] == ['fbd_reset_priority']
+
+
+@pytest.mark.parametrize('bypass, expected', [(False, []), (True, ['fbd_reset_priority'])])
+def test_parallel_set_is_exclusive_with_series_reset(monkeypatch, bypass, expected):
+    graph = _graph(NodeKind.CONTACT, NodeKind.CONTACT, NodeKind.CONTACT, NodeKind.COIL_SET,
+                   NodeKind.CONTACT, NodeKind.CONTACT_NC, NodeKind.CONTACT_NC, NodeKind.COIL_RESET)
+    x5, x7, x8, set_, x10, not_x5, not_x7, reset = [node.offset for node in graph.nodes]
+    graph = replace(graph, blocks=(replace(graph.blocks[0], record_offsets=(x5, x7, x8, set_)),
+                                   replace(graph.blocks[4], record_offsets=(x10, not_x5, not_x7, reset))))
+    symbols = ('X5', 'X7', 'X8', 'Alarm', 'X10', 'X5', 'X7', 'Alarm')
+    actuals = {node.offset: dict(kind='label', source_table='Global1.gh', declaration=symbol)
+               for node, symbol in zip(graph.nodes, symbols)}
+    set_sources = [(x5, 1), (x7, 1)]
+    if bypass:
+        set_sources.append((x8, 1))
+    net_ports = {0: (set_sources, [(set_, 0)]), 1: ([(x10, 1)], [(not_x5, 0)]),
+                 2: ([(not_x5, 1)], [(not_x7, 0)]), 3: ([(not_x7, 1)], [(reset, 0)])}
+    findings = _inspect(graph, {}, monkeypatch, net_ports=net_ports, actuals=actuals)['findings']
+    assert [row['code'] for row in findings] == expected
+
+
+def test_unconditional_reset_reports_without_a_set_coil(monkeypatch):
+    graph = _graph(NodeKind.COIL_RESET)
+    reset = graph.nodes[0].offset
+    report = _inspect(graph, {}, monkeypatch, rail_inputs={(reset, 0)})
+    assert [row['code'] for row in report['findings']] == ['fbd_unconditional_reset']
+
+
+def test_eno_requires_downstream_evaluation_and_conditional_enable(monkeypatch):
+    graph = _graph(NodeKind.INPUT, NodeKind.FUNCTION, NodeKind.OUTPUT, NodeKind.FUNCTION)
+    source, producer, terminal, consumer = [node.offset for node in graph.nodes]
+    en, data, end, next_in = (producer, 0), (producer, 1), (terminal, 0), (consumer, 0)
+    endpoints = {en: {'side': 'in', 'formal_name': 'EN'}, data: {'side': 'out', 'formal_name': 'd'},
+                 next_in: {'side': 'in', 'formal_name': 'IN'}, end: {'side': 'in'}}
+    net_ports = {0: ([(source, 0)], [en]), 1: ([data], [end])}
+    assert not _inspect(graph, {}, monkeypatch, endpoints=endpoints, net_ports=net_ports)['findings']
+    net_ports[1][1].append(next_in)
+    findings = _inspect(graph, {}, monkeypatch, endpoints=endpoints, net_ports=net_ports)['findings']
+    assert [row['code'] for row in findings] == ['fbd_eno_result']
+    net_ports[0][0].clear()
+    assert not _inspect(graph, {}, monkeypatch, endpoints=endpoints,
+                        net_ports=net_ports, rail_inputs={en})['findings']
+
+
+def test_real_crossed_boolean_network_reports_geometry_and_gate_overload():
+    graph = _graph(*[NodeKind.FUNCTION] * 7)
+    # The first two gates exchange a horizontal wire. The next pair exchange a
+    # vertical wire, crossing the first connection without a junction.
+    positions = ((2, 6), (20, 6), (10, 1), (13, 9), (24, 2), (24, 6), (24, 10))
+    ports = (PortDescriptor(16, 1, 0, 1, b''), PortDescriptor(16, 0, 3, 1, b''))
+    nodes = tuple(replace(node, symbol='@AND-2', bbox=Rect(x, y, x + 3, y + 3), ports=ports)
+                  for node, (x, y) in zip(graph.nodes, positions))
+    wires = tuple(StructuredWire(800 + i * 44, 44, start, end, (0, 1, 0, 1, 0), 0, b'')
+                  for i, (start, end) in enumerate(((Point(5, 7), Point(20, 7)), (Point(13, 2), Point(13, 10)))))
+    block = replace(graph.blocks[0], record_offsets=tuple(item.offset for item in (*nodes, *wires)))
+    graph = replace(graph, nodes=nodes, wires=wires, blocks=(block,), canvas_height=16)
+    calls = {node.offset: {'binding': 'serialized_operator'} for node in nodes}
+    sources = SimpleNamespace(cpu='FX3U', callable=lambda *_args, **_kwargs: {'ports': [
+        {'name': 'IN'}, {'name': 'OUT'}]})
+    report = inspect_quality(graph, sources, calls=calls, endpoints={}, net_ports={}, actuals={})
+    assert sorted(row['code'] for row in report['findings']) == ['fbd_boolean_soup', 'fbd_layout_spaghetti',
+                                                                 'fbd_network_overloaded']
+    assert report['layout_metrics'][0]['inter_net_crossings'] == 1
+    assert report['layout_metrics'][0]['max_wire_length'] == 15
+
+
+def test_three_checked_single_use_st_wrappers_report_definition_and_network():
+    graph = _graph(*[NodeKind.FUNCTION_BLOCK] * 3)
+    text = 'Done := NOT Start;'
+    payload = (text + '\0').encode('utf-16le')
+    size = len(payload) + 16
+    raw = (struct.pack('<IHIH', 1, 0, 1, 0) + bytes(42)
+           + struct.pack('<B4I', 0xC1, size, size, 0, len(payload) // 2) + payload + bytes(28))
+    declarations = SimpleNamespace(rows=(
+        SimpleNamespace(name='Start', class_code=3, initial_value='', data_type='BOOL'),
+        SimpleNamespace(name='Done', class_code=4, initial_value='', data_type='BOOL')))
+
+    def callee(node):
+        return dict(language='st', source_name=f'{node.type_name}.pou', raw=raw,
+                    definition={'declarations': declarations})
+
+    sources = SimpleNamespace(cpu='FX3U', callable=lambda *_args, **_kwargs: {'ports': []}, callee_context=callee)
+    bindings = {node.offset: {'source_stream': f'{node.type_name}.lh'} for node in graph.nodes}
+    report = inspect_quality(graph, sources, calls=bindings, endpoints={}, net_ports={}, actuals={})
+    assert sum(row['code'] == 'fbd_opaque_single_use_st_fb' for row in report['findings']) == 3
+    assert sum(row['code'] == 'fbd_no_official_blocks' for row in report['findings']) == 1
+    assert not blocking_findings(quality_receipt(report))
+    receipt = quality_receipt(report, before=_graph(*[NodeKind.FUNCTION_BLOCK] * 2), after=graph)
+    require_lint(receipt, save_policy='draft')
+    with pytest.raises(GXWFormatError) as failure:
+        require_lint(receipt, save_policy='checked')
+    finding, = failure.value.findings
+    assert finding['definition'] == 'Custom2.pou'
+    assert finding['network_numbers'] == [3]

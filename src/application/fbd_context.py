@@ -54,19 +54,29 @@ OPTIONAL_RULE_TARGETS = ("FBD.TIMERS",)
 _TIMER_MARKERS = ("ton", "tof", "tp", "ctu", "ctd", "ctud", "timer")
 
 _PRIMITIVE_KINDS = frozenset({
-    "contact", "contact_nc", "contact_rising_negated", "contact_falling_negated",
-    "coil", "input", "output", "comment", "jump", "return", "inout",
+    "contact", "contact_nc", "contact_rising", "contact_falling",
+    "contact_rising_negated", "contact_falling_negated",
+    "coil", "coil_negated", "coil_set", "coil_reset",
+    "input", "output", "comment", "jump", "return", "inout",
 })
 
-# Small always-useful operator set; entries that this CPU does not offer are
-# dropped and reported instead of being invented.
+# Common exact template names to look up in the CPU-bound directory. Preserve
+# the actual spellings and interfaces even for similarly named move variants.
 _COMMON_TEMPLATES = (
-    "function:MOV", "function:@ADD-2", "function:@SUB", "function:@MUL-2",
-    "function:@DIV", "function:@EQ-2", "function:@NE", "function:@GT-2",
+    "function:MOV", "function:MOV_E", "function:MOVE", "function:MOVE_E", "function:EMOV",
+    "function:@ADD-2", "function:@SUB", "function:@MUL-2", "function:@DIV", "function:MOD",
+    "function:@EQ-2", "function:@NE", "function:@GT-2",
     "function:@GE-2", "function:@LT-2", "function:@LE-2", "function:@AND-2",
-    "function:@OR-2", "function:@XOR-2", "function:NOT", "function_block:TON",
-    "function_block:CTU",
+    "function:@OR-2", "function:@XOR-2", "function:NOT",
+    "function:SEL", "function:SEL_E", "function:LIMIT", "function:LIMIT_E",
+    "function_block:TON", "function_block:TON_E", "function_block:TON_10", "function_block:TON_10_E",
+    "function_block:TOF", "function_block:TOF_E", "function_block:TP", "function_block:TP_E",
+    "function_block:CTU", "function_block:CTU_E", "function_block:CTD", "function_block:CTD_E",
+    "function_block:CTUD", "function_block:CTUD_E", "function_block:SR", "function_block:RS",
+    "function_block:R_TRIG", "function_block:R_TRIG_E", "function_block:F_TRIG", "function_block:F_TRIG_E",
 )
+
+_STANDARD_LIBRARY_STREAMS = frozenset({"iec.lif", "iecfunction.lif", "melsec.lif", "melsecfunction.lif"})
 
 _BASIC_TYPES = frozenset({
     "BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "USINT", "INT", "UINT",
@@ -302,6 +312,18 @@ def _resolve(name, by_key, by_template):
     return (by_template.get(text.casefold())
             or by_key.get(text.casefold())
             or by_key.get(re.sub(r"-\d+$", "", text).casefold()))
+
+
+def _standard_catalog_entry(node):
+    """Only promote a known callable automatically when its owner is standard."""
+    origin = node.get('origin') or {}
+    kind = origin.get('kind')
+    if (not origin or node['template'].casefold().startswith('function:@')
+            or node.get('call_kind') == 'instruction_block'):
+        return True
+    if kind in {'standard_iec', 'bound_vendor_library'}:
+        return True
+    return kind == 'bound_library' and str(origin.get('stream', '')).casefold() in _STANDARD_LIBRARY_STREAMS
 
 
 def _normalize_templates(templates):
@@ -550,8 +572,8 @@ def select_task_catalog(catalog, *, scope=DEFAULT_CATALOG_SCOPE, templates=None,
             add(node, "connection_primitive")
     common_missing = []
     for name in _COMMON_TEMPLATES:
-        node = _resolve(name, by_key, by_template)
-        if node is None:
+        node = by_template.get(name.casefold())
+        if node is None or not _standard_catalog_entry(node):
             common_missing.append(name)
             continue
         add(node, "common_operator")
@@ -1125,6 +1147,8 @@ def _scope_paragraph(selection, rules, paths=None):
         "`get_fbd_catalog` 的 `templates` 补取（MCP），Web 端请在答复中报告缺少的模板，"
         "不要凭记忆补写模板或假设全目录可用。",
         "- 引用数据与输入输出的连线端口一律以随附接口为准；嵌套 FB/复合类型依赖已按端口类型展开。",
+        "- 新逻辑优先使用当前 CPU 目录内的标准块与原生触点、线圈。常用选择包括传送、算术、比较、"
+        "定时、计数、选择、限幅和沿检测。核对实际模板名、端口及 EN/ENO 语义，例如 `MOVE_E` 与 `MOV`。",
         "- `selection_priority=behavior_match` 标明与本次明确行为匹配的优选项：按接通/断开延时、"
         "沿方向、计数方向、置/复位优先、具体比较关系和逻辑操作选块；随后核对已确认方案与既有绑定。",
         f"- 必需语言规则：{', '.join(rules.get('required_targets') or ())}（已读取）。",
@@ -1146,7 +1170,7 @@ def _scope_paragraph(selection, rules, paths=None):
         lines.append("- 本次没有可编辑的已保存源码：Web 生成响应只返回 {\"summary\",\"model\"}；"
                      "MCP 调用 `create_fbd_candidate` 时直接将 `parameter_schema` 图形对象作为顶层 `model` 参数传入"
                      "（do not wrap another {summary, model} object inside model）。"
-                     "缺少 ST 功能块时可先用 `create_fbd_candidate(operation=\"create_st_fb\")` 无基底创建定义，"
+                     "符合 ST FB 使用条件且缺少定义时，可先用 `create_fbd_candidate(operation=\"create_st_fb\")` 无基底创建，"
                      "再读取保存版本并用 `operation=\"edit\"` 组装主图；跨源码事务需要已保存版本入口。")
     return "\n".join(lines)
 
