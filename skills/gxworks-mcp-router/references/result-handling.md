@@ -67,4 +67,4 @@ Simulator3 场景分两次执行。第一场核对正常顺控、计时、轮换
 
 LD 自定义 FB/FUN 的 `warm_pou_download` 来自导入后同会话，`pou_download` 来自冷重开。引脚绑定报错会指出输入或输出方向、问题名称及该方向的声明引脚。离线列表可识别调用块，尚未解码框内引脚连线。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 的 `fb_call` 省略 `conditions` 时自动以 `SM400` 使能，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。用 Simulator3 对 FB 的输出设备写断言，确认块体执行并写回。
 
-操作中断或持续会话恢复，读取服务器持久化状态、会话 ID 和 revision；只有下一步动作明确后才继续。不通过调试注入、进程内存改写或模拟点击冒充工具完成的原生检查。
+可见 GX Works2 编译中断时，重新确认实际窗口、工程绑定和已有编译回执。界面状态不明确时用 `inspect_gxworks2_ui(mode="live")` 查看当前可见状态，确认后再继续。

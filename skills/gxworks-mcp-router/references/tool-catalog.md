@@ -42,7 +42,7 @@
 | `configure_native_environment` | 保存当前用户的兼容性报告。旧 verify_project 参数返回不支持的校验状态。 |
 | `import_current_program_to_gxworks2` | 按已有执行策略导入当前程序；pending 不是导入成功。 |
 | `execute_native_engineering` | 可见工程批次。公开版对旧 background 和依赖进程内存的 live 请求返回 CAPABILITY_UNSUPPORTED。 |
-| `get_native_engineering_session`, `pause_native_engineering_session` | 历史持续会话使用的状态与暂停入口。 |
+| `get_native_engineering_session`, `pause_native_engineering_session` | 为历史持续会话保留的兼容工具。公开版的可见编译走 CompileInspector。 |
 | `inspect_gxw_project`, `inspect_gxworks2_csv_files` | 外部 GXW/CSV 只读检查并获得来源引用。 |
 | `inspect_gx3_project` | 盘点外部 .gx3。传 `path` 或 `data_base64`，可读时获得会话 `gx3_ref`。`include_declarations` 可分页读标签和结构字段。 |
 | `read_gx3_source` | 用 `source_id` 分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。 |
@@ -56,6 +56,8 @@
 | `edit_gx3_project` | local 模式编辑源码、声明和注释。ST 或 LD Program 的局部 `VAR` 可独立用 `local_labels` 修改。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。新增 FB/FUN 必须在编译前由扫描程序调用。 |
 | `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 保存通过的工程。需要下载列表核验时单独查看 `pou_download`。默认模式下该核验返回 `unsupported`。 |
 | `list_gxworks2_sessions`, `read_gxworks2_snapshot` | 窗口发现及绑定快照；不等同于持续编辑会话。 |
+| `inspect_gxworks2_ui` | 只读检查窗口或安装对应的 UI 画像。`auto` 优先匹配画像，`cache` 只查缓存与本机安装信息，`live` 采集可见窗口。 |
+| `save_gxworks2_ui_profile` | 显式采集单个可见窗口，将稳定 UI 样本写入用户数据目录。两项 UI 工具均无需选择 Agent 工程。 |
 | `read_native_device_assignments` | 旧后台地址分配查询，公开版返回 CAPABILITY_UNSUPPORTED。 |
 | `compare_native_compiled_code`, `locate_native_code_steps` | 旧后台代码比较与步号定位，公开版返回 CAPABILITY_UNSUPPORTED。 |
 

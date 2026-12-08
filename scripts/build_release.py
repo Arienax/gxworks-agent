@@ -39,7 +39,7 @@ def main():
     parser.add_argument('--skip-frontend', action='store_true')
     parser.add_argument('--dsh-source', type=Path,
                         help='DSH SDK source or prebuilt runtime root (also GXWORKS_DSH_SOURCE); required for Full')
-    parser.add_argument('--version', default='0.5.1')
+    parser.add_argument('--version', default='0.5.2')
     args = parser.parse_args()
     if args.knowledge_profile == 'full_facts' and args.resource_root is None:
         parser.error('--resource-root is required with --knowledge-profile full_facts')

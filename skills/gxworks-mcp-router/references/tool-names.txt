@@ -40,6 +40,7 @@ create_gx3_project
 edit_gx3_project
 compile_gx3_project
 inspect_gxworks2_csv_files
+inspect_gxworks2_ui
 list_gxworks2_sessions
 list_projects
 list_simulator_targets
@@ -59,6 +60,7 @@ read_sfc_project
 read_simulator_devices
 read_st_project
 read_official_manual_pages
+save_gxworks2_ui_profile
 search_plc_manual
 select_project
 start_simulator_trace

@@ -81,7 +81,7 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
 
 ## GXW 离线交付与可见编译
 
-使用支持的离线 GXW 读写流程保存工程。compile_project 构建 Core 产物。需要厂商编译结果时在已绑定的可见 GX Works2 工程中使用 CompileInspector。旧 validate_project(native=true) 与 execute_native_engineering 的 background/live 计划返回 CAPABILITY_UNSUPPORTED。授权与可用范围见[原生能力](../../../NATIVE-CAPABILITIES.md)。
+使用支持的离线 GXW 读写流程保存工程。`compile_project` 构建 Core 产物。需要厂商编译结果时在已绑定的可见 GX Works2 工程中使用 CompileInspector。界面状态不明确时，用 `list_gxworks2_sessions` 识别窗口，再用 `inspect_gxworks2_ui(mode="live")` 查看实际控件和状态栏。旧 `validate_project(native=true)` 与 `execute_native_engineering` 的 `background` 及依赖进程内存的 `live` 请求返回 `CAPABILITY_UNSUPPORTED`。授权与可用范围见[原生能力](https://github.com/Arienax/gxworks-agent/blob/main/NATIVE-CAPABILITIES.md)。
 
 ## Simulator2 观察
 

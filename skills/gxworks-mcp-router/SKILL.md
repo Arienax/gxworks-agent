@@ -10,7 +10,7 @@ metadata:
     需要已连接 GXWorks Agent MCP；原生工程能力依赖服务端 Windows 与 Mitsubishi 安装。
     以实际连接服务的工具 schema、instructions 和 output_contract 为准。
   source-repository: Arienax/gxworks-agent
-  version: '2.2.0'
+  version: '2.2.1'
 ---
 
 # GXWorks MCP 任务路由
@@ -32,7 +32,8 @@ metadata:
 | 编写与交付 GX Works3 工程 | 用 `validate_gx3_ladder` 按 iQ-F/iQ-R 型号预检梯形图 JSON，ST 则用 `validate_gx3_st`。在 local 模式新建或编辑。回执为 `stale` 时调用 `compile_gx3_project`，原生 `bodyMLD` 写入成功会直接返回 `compiled`。用新的 `gx3_ref` 检查源码。输出传尚不存在的 `.gx3` 绝对路径。 |
 | 导入外部 GXW 后编辑 | `import_gxw_project` 创建源码版本；多程序文件明确选择 `program`，按文件实际 CPU/语言处理。 |
 | 查询指令、软元件或诊断码 | `search_plc_manual` 带实际 CPU、目标 `language` 和所需 `aspects` → `read_official_manual_pages` 读取定位到的原文。 |
-| GX Works2 编译 | 在已绑定的可见 GX Works2 工程中使用 CompileInspector。旧无头检查及持续活体会话返回 CAPABILITY_UNSUPPORTED。 |
+| GX Works2 编译 | 在已绑定的可见 GX Works2 工程中使用 CompileInspector。 |
+| GX Works2 窗口诊断 | 用 `inspect_gxworks2_ui` 查看可见窗口或匹配的本地 UI 画像。需要显式保存单个窗口的 UI 样本时用 `save_gxworks2_ui_profile`。 |
 | 模拟器设备/波形观察 | `list_simulator_targets` → 连接或选择实际目标 → 读取设备或启动 trace。连接和观察不包含下载、RUN 或写 PLC。 |
 
 `validate_gx3_ladder` 的 `supported_ops` 给出所选 CPU 的离线网格指令，`body_mld_capabilities` 列出原生 `bodyMLD` 路径的扩展能力。FX5U、R04CPU 的实数比较和 `EMOV` 实数源可直接填写 JSON 数值，例如 `60` 和 `75.5`，或填写三菱 `E` 常量。查看 `write_path` 和原生回执确认适用性。iQ-F 的 X/Y 使用八进制，iQ-R 的 X/Y 使用十六进制。两系列的 B/W 均使用十六进制。`FX5UC` 在原生新建菜单中映射到 `FX5U`，后续按保存的 CPU 处理。三种 `RJ72GF15-T2` 为参数专用头站。iQ-R 的 `*SFCPU` 和 `*PSFCPU` 返回受保护空工程路径及 `gx3_ref=null`。无头编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`，请在 GX Works3 中打开工程。
@@ -85,7 +86,7 @@ Codex 的 `functions.exec` 应逐个 `text(block.text)` 输出 MCP 文本，输�
 
 ## 身份与状态
 
-`project_id/version_id` 属于 Agent 保存工程；`source_ref` 是只读来源快照；窗口发现的 `session_id` 与持续原生工程会话的 `session_id` 用途不同；`target_ref/view_ref` 属于模拟器目标和采样视图。不要互换或猜值。`program/source_name/network_id`、资源、任务、端口和声明身份均从实际读取结果取得。
+`project_id/version_id` 属于 Agent 保存工程；`source_ref` 是只读来源快照；窗口发现的 `session_id` 用于绑定可见 GX Works2 窗口；`target_ref/view_ref` 属于模拟器目标和采样视图。不要互换或猜值。`program/source_name/network_id`、资源、任务、端口和声明身份均从实际读取结果取得。
 
 原生工程路径不明或返回 `PROJECT_PATH_UNKNOWN` / `UNBOUND` 时先解决绑定，不能按窗口标题猜工程。保存、编译、界面显示和 Simulator2 行为分别报告；普通生成不自动扩大为模拟器或真实设备写入。
 
