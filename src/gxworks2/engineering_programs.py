@@ -67,8 +67,10 @@ class ProgramEditor:
         except GXWFormatError as error:
             raise NativeEngineeringDriverError(str(error)) from error
 
-    def _write_st(self, name, text, *, before=None, kind='fb', selection=None):
+    def _write_st(self, name, text, *, before=None, kind='fb', selection=None,
+                  expected_sha256=None, syntax_check=False):
         import win32gui
+        from .live_st import check_st_syntax, source_digest
         identity = self.desktop.inspect()
         document = self.desktop._program_page(name, kind, 'st')
         title = document.window_text()
@@ -76,6 +78,13 @@ class ProgramEditor:
 
         def check_page():
             self.desktop._verify_read_page(identity, document, title)
+            if selection is not None:
+                from .live_ladder_ui import editor_blocked_state
+
+                titles = [self.desktop._window().window_text(),
+                          *self.desktop.ui._child_window_titles(self.desktop.session)]
+                if state := editor_blocked_state(titles):
+                    raise NativeEngineeringDriverError(state[1], observation={'code': state[0]})
             if (not win32gui.IsChild(document.handle, handle)
                     or win32gui.GetClassName(handle) != 'RichEdit20W'
                     or win32gui.GetDlgCtrlID(handle) != 100
@@ -86,7 +95,11 @@ class ProgramEditor:
         span = None
         if selection is not None:
             check_page()
-            before = normalized(read_text(handle))
+            raw = read_text(handle)
+            if expected_sha256 is not None and source_digest(raw) != expected_sha256:
+                raise NativeEngineeringDriverError('活动 ST 正文已偏离读取版本。',
+                                                   observation={'code': 'GX2_ST_STALE_SOURCE'})
+            before = normalized(raw)
             prefix, expected, suffix, replacement = selection
             anchor = prefix + expected + suffix
             match = before.find(anchor)
@@ -96,21 +109,32 @@ class ProgramEditor:
             end = start + len(expected)
             span = (start, end, replacement)
             text = before[:start] + replacement + before[end:]
-        actual = replace_text(handle, before if before is not None else '', text, check_page, span=span)
+            if syntax_check:
+                check_st_syntax(text)
+        else:
+            raw = None
+        actual = replace_text(handle, before if before is not None else '', text, check_page, span=span,
+                              expected_raw=raw)
         if selection is not None:
             return dict(owner=name, owner_kind=kind, document_handle=document.handle, editor_handle=handle,
                         write_scope='selection', read_source='active_richedit', native_text=actual,
-                        save_performed=False, status='matched')
+                        save_performed=False, status='matched',
+                        **({'validation_scope': 'syntax_only'} if syntax_check else {}))
         return self.desktop._visible(name + ' ST 编辑器', native_text=actual,
                                      write_scope='selection', read_source='active_richedit')
 
-    def edit_st_selection(self, name, expected, replacement, *, prefix, suffix, kind='program'):
+    def edit_st_selection(self, name, expected, replacement, *, prefix, suffix, kind='program',
+                          expected_sha256=None, syntax_check=False):
+        from .live_st import validate_selection_options
+
+        validate_selection_options(expected_sha256, syntax_check)
         values = (prefix, expected, suffix, replacement)
         if not all(isinstance(value, str) and '\0' not in value for value in values):
             raise NativeEngineeringDriverError('ST 补丁需要明确的上下文、旧值和替换文本。')
-        if kind not in ('program', 'fb') or not isinstance(name, str) or not name:
-            raise NativeEngineeringDriverError('需要明确的 ST 程序或 FB 名称。')
-        return self._write_st(name, None, kind=kind, selection=tuple(map(normalized, values)))
+        if kind not in ('program', 'fb', 'function') or not isinstance(name, str) or not name:
+            raise NativeEngineeringDriverError('需要明确的 ST 程序、FB 或函数名称。')
+        return self._write_st(name, None, kind=kind, selection=tuple(map(normalized, values)),
+                              expected_sha256=expected_sha256, syntax_check=syntax_check)
 
 
     def _task_tree_item(self, tree, resource, task, *, owner):

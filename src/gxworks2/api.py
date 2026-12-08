@@ -179,12 +179,13 @@ def apply_live_ladder_diff(target_session, *, project_path, program_name, edits)
 
 
 def edit_st_selection(process_id, project_path, cpu, owner, expected, replacement, *, prefix, suffix, kind="program",
-                      target_session=None):
+                      target_session=None, expected_sha256=None, syntax_check=False):
     """Replace a source-bound selection in the active native ST document."""
     from .live_st import edit_st_selection as apply_selection
 
     return apply_selection(process_id, project_path, cpu, owner, expected, replacement,
-                           prefix=prefix, suffix=suffix, kind=kind, target_session=target_session)
+                           prefix=prefix, suffix=suffix, kind=kind, target_session=target_session,
+                           expected_sha256=expected_sha256, syntax_check=syntax_check)
 
 
 def inspect_current_sync(

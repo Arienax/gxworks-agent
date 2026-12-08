@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import csv
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import shutil
@@ -14,7 +14,7 @@ from tempfile import mkdtemp
 
 from application.execution import DesktopResourceLock
 
-from .csv_manager import CSVManager, GXWORKS2_ENGLISH_HEADER, GXWORKS2_HEADER
+from .csv_manager import CSVManager, GXWORKS2_ENGLISH_HEADER, GXWORKS2_HEADER, GXWORKS2_STATEMENT_MAX_BYTES
 from .project_profiles import plc_info_target
 
 
@@ -55,12 +55,8 @@ def _transfer_files():
 
 _OPERANDS = re.compile(r'"(?:[^"]|"")*"|\S+')
 _BIT_ADDRESS = re.compile(r"[A-Z]+[0-9][0-9A-F]*")
-_SHAPES = {
-    "LD": "load", "LDI": "load",
-    "AND": "and", "ANI": "and",
-    "OR": "or", "ORI": "or",
-    "OUT": "OUT", "SET": "SET", "RST": "RST",
-}
+_POINTER = re.compile(r"[PI][0-9]+")
+_CONTROL_BOUNDARIES = {"FOR", "NEXT", "FEND", "SRET", "RET", "IRET"}
 
 
 @dataclass(frozen=True)
@@ -70,6 +66,8 @@ class _Instruction:
     operation: str
     operands: tuple[str, ...]
     continuations: tuple[int, ...] = ()
+    statement_rows: tuple[int, ...] = ()
+    note_rows: tuple[int, ...] = ()
 
     @property
     def signature(self):
@@ -106,10 +104,10 @@ def _same_program_csv(expected, observed):
     return True
 
 
-def _instructions(rows):
+def _instructions(rows, cpu=None, codepages=()):
     result = []
     for index, row in enumerate(rows[3:], 3):
-        step, _, opcode, operands, *_ = row + [""] * (7 - len(row))
+        step, statement, opcode, operands, blank, pi, note = _columns(row)
         opcode = opcode.strip().upper()
         values = tuple(_OPERANDS.findall(operands))
         if opcode:
@@ -122,9 +120,52 @@ def _instructions(rows):
                     or index != (result[-1].continuations or (result[-1].row,))[-1] + 1):
                 raise LiveLadderDiffError("unsupported_export", "CSV 操作数续行没有唯一指令。")
             previous = result[-1]
-            result[-1] = _Instruction(previous.row, previous.step, previous.operation,
-                                      previous.operands + values, (*previous.continuations, index))
+            if statement or previous.note_rows:
+                raise LiveLadderDiffError("unsupported_export", "CSV 续行的声明或注解归属不明确。")
+            result[-1] = replace(previous, operands=previous.operands + values,
+                                 continuations=(*previous.continuations, index))
+        elif step and statement.startswith("*") and not statement.startswith("**") and not (blank or pi or note):
+            if not step.isdecimal() or (result and int(step) <= result[-1].step):
+                raise LiveLadderDiffError("unsupported_export", "独立行间声明缺少唯一的原生步号。")
+            result.append(_Instruction(index, int(step), "*", (), statement_rows=(index,)))
+        elif note and not (step or statement or blank or pi) and result:
+            previous = result[-1]
+            if index == (previous.note_rows or _operand_rows(previous))[-1] + 1 and previous.operation not in {"END", "*"}:
+                result[-1] = replace(previous, note_rows=(*previous.note_rows, index))
+    for index, item in enumerate(result):
+        if item.operation == "*":
+            continue
+        leading = []
+        expected_step = item.step
+        number = item.row - 1
+        while number >= 3:
+            step, statement, opcode, operands, blank, pi, note = _columns(rows[number])
+            if (not statement or (statement.startswith("*") and not statement.startswith("**"))
+                    or (step and (not step.isdecimal() or int(step) > item.step
+                                  or (cpu not in _Q_TARGETS and int(step) != item.step)))
+                    or any((opcode, operands, blank, pi, note))):
+                break
+            if cpu in _Q_TARGETS:
+                try:
+                    expected_step -= _annotation_width(statement, cpu, codepages)
+                except LiveLadderDiffError:
+                    break
+                if not step or int(step) != expected_step:
+                    break
+            leading.append(number)
+            number -= 1
+        result[index] = replace(item, statement_rows=tuple(reversed(leading)))
     return result
+
+
+def _columns(row):
+    return row + [""] * (7 - len(row))
+
+
+def _unbound_rows(rows, instructions):
+    owned = {number for item in instructions
+             for number in (*item.statement_rows, *_operand_rows(item), *item.note_rows)}
+    return [(number, row) for number, row in enumerate(rows[3:], 3) if number not in owned and any(row)]
 
 
 def _signature(value):
@@ -136,34 +177,45 @@ def _signature(value):
 
 
 _RUNG_OPERATIONS = {"insert_rung", "delete_rung"}
-_FX_TARGETS = {"FX3U", "FX3U/FX3UC"}
-_FX_CONTACTS = {"LD", "LDI", "LDP", "LDF", "AND", "ANI", "ANDP", "ANDF", "OR", "ORI", "ORP", "ORF"}
-_FX_COIL_ACTIONS = {"SET": {"Y", "M", "S"}, "RST": {"Y", "M", "S", "T", "C", "D"}}
-_FX_BRANCH_OPERATIONS = {"ANB", "ORB", "MPS", "MRD", "MPP"}
+_FX_TARGETS = {"FX3U", "FX3U/FX3UC", "FX3G", "FX3G/FX3GC", "FX3S"}
+_Q_TARGETS = {"Q03UDV"}
+_CONTACTS = {"LD", "LDI", "LDP", "LDF", "AND", "ANI", "ANDP", "ANDF", "OR", "ORI", "ORP", "ORF"}
+_COIL_ACTIONS = {"SET": {"Y", "M", "S"}, "RST": {"Y", "M", "S", "T", "C", "D"}}
+_BRANCH_OPERATIONS = {"ANB", "ORB", "MPS", "MRD", "MPP"}
 
 
 def _rung_signature(value):
-    if not isinstance(value, list) or len(value) < 2:
-        raise LiveLadderDiffError("invalid_edit", "梯级至少需要一条条件和一条输出指令。")
+    if not isinstance(value, list) or not value:
+        raise LiveLadderDiffError("invalid_edit", "梯级或边界须至少提供一条指令。")
     return [_signature(item) for item in value]
 
 
-def _fx_role(op, cpu, args):
+def _instruction_role(op, cpu, args):
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory, condition_connector
 
     if connector := condition_connector(op):
         return connector
-    if op == "OUT" or op in _FX_COIL_ACTIONS:
+    if op == "OUT" or op in _COIL_ACTIONS or (op == "ZRST" and cpu in _FX_TARGETS):
         return "action"
-    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu="FX3U" if cpu in _FX_TARGETS else cpu,
-                                                operand_count=len(args))
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=cpu, operand_count=len(args))
     if spec is not None and spec.category == InstructionCategory.ACTION and op != "END":
         return "action"
     return None
 
 
-def _fx_instruction(signature, cpu):
+def _step_width(op, args, cpu, storage_context):
     from plc.instruction_steps import instruction_step_width
+
+    if _POINTER.fullmatch(op) and not args:
+        # GXW label headers use the short form for these observed P/I ranges.
+        if cpu in _FX_TARGETS | _Q_TARGETS and op.startswith("P") and int(op[1:]) < 256:
+            return 1
+    if cpu in _Q_TARGETS and op == "RET" and not args:
+        return 1
+    return instruction_step_width(op, args, plc_model=cpu, context=storage_context).steps
+
+
+def _editable_instruction(signature, cpu, storage_context):
     from plc.instruction_constraints import fx_out_preset_error
     from plc.ordered_source import validate_ordered_rung
     from plc.validation import _validate_element, _validate_writable_device, is_bit_device, parse_device_address
@@ -172,18 +224,22 @@ def _fx_instruction(signature, cpu):
     args = [arg.strip() if arg.strip().startswith('"') else arg.strip().upper() for arg in signature["args"]]
     if any(not _OPERANDS.fullmatch(arg) or any(char in arg for char in "\r\n\t\0") for arg in args):
         raise LiveLadderDiffError("unsupported_edit", f"{op} 包含无法写入一条原生操作数行的操作数。")
-    role = _fx_role(op, cpu, args)
+    role = _instruction_role(op, cpu, args)
+    width = _step_width(op, args, cpu, storage_context)
+    if role is None and not width:
+        raise LiveLadderDiffError("unknown_step_width", f"无法确认 {cpu} 上 {op} 的指令步宽。")
     try:
         if role is None:
             raise ValueError("需要可识别的触点、比较条件或输出指令")
-        if error := fx_out_preset_error(op, args):
+        if cpu in _FX_TARGETS and (error := fx_out_preset_error(op, args)):
             raise ValueError(error)
-        if op in _FX_CONTACTS:
+        if op in _CONTACTS:
             if (len(args) != 1 or not _BIT_ADDRESS.fullmatch(args[0]) or not is_bit_device(args[0], cpu)):
                 raise ValueError("触点需要直接位软元件")
-        elif op in _FX_COIL_ACTIONS:
+        elif op in _COIL_ACTIONS:
             target = parse_device_address(args[0], cpu) if len(args) == 1 and _BIT_ADDRESS.fullmatch(args[0]) else None
-            if not target or target[0] not in _FX_COIL_ACTIONS[op]:
+            allowed = _COIL_ACTIONS[op] if cpu in _FX_TARGETS else {"Y", "M"}
+            if not target or target[0] not in allowed:
                 raise ValueError("线圈动作需要已知的直接软元件")
             _validate_writable_device(args[0], op, cpu, opcode=op)
         elif op == "OUT":
@@ -195,55 +251,104 @@ def _fx_instruction(signature, cpu):
             if len(args) == 2:
                 fields["value"] = args[1]
             _validate_element(fields, "OUT", {element}, is_output=True, plc_model=cpu)
-            if len(args) == 2:
+            if len(args) == 2 and cpu in _FX_TARGETS:
                 validate_ordered_rung({"rung_id": 0, "ordered_instructions": [{"op": op, "args": args}]},
-                                      plc_model="FX3U", check_stack=False)
+                                      plc_model=cpu, check_stack=False)
+            elif len(args) == 2 and not re.fullmatch(r"K[0-9]+", args[1]):
+                raise ValueError("该 CPU 仅验证了直接定时器或计数器的 K 常数预置")
+        elif op == "ZRST" and cpu in _FX_TARGETS:
+            devices = [parse_device_address(arg, cpu) if _BIT_ADDRESS.fullmatch(arg) else None for arg in args]
+            if (len(devices) != 2 or not all(devices) or devices[0][0] != devices[1][0]
+                    or devices[0][0] not in {"M", "Y", "S", "T", "C", "D"}
+                    or devices[0][1] > devices[1][1]):
+                raise ValueError("ZRST 需要同类、有序且连续的直接软元件范围")
+            for arg in args:
+                _validate_writable_device(arg, op, cpu, opcode=op)
         else:
             validate_ordered_rung({"rung_id": 0, "ordered_instructions": [{"op": op, "args": args}]},
-                                  plc_model="FX3U", check_stack=False)
+                                  plc_model=cpu, check_stack=False)
     except ValueError as error:
         raise LiveLadderDiffError("unsupported_edit", f"{op} 无法作为此梯级指令写入：{error}。") from error
-    width = instruction_step_width(op, args, plc_model=cpu).steps
     if not width or width < 1:
-        raise LiveLadderDiffError("unknown_step_width", f"无法确认 {op} 的指令步宽。")
+        raise LiveLadderDiffError("unknown_step_width", f"无法确认 {cpu} 上 {op} 的指令步宽。")
     return op, args, width, role
 
 
-def _native_width(current, following, cpu):
-    from plc.instruction_steps import instruction_step_width
+def _annotation_lengths(text, codepages):
+    try:
+        return {len(text.encode("cp" + str(codepage) if codepage != 54936 else "gb18030"))
+                for codepage in codepages}
+    except (UnicodeError, LookupError) as error:
+        raise LiveLadderDiffError("unknown_step_width", "无法确认原生声明或注解的编码长度。") from error
 
-    observed = following.step - current.step
-    known = instruction_step_width(current.operation, current.operands, plc_model=cpu).steps
-    if known != observed:
+
+def _annotation_width(text, cpu, codepages):
+    if cpu in _FX_TARGETS:
+        return 0
+    if text.startswith("*") and not text.startswith("**"):
+        return 1
+    lengths = _annotation_lengths(text, codepages)
+    if len(lengths) != 1 or text.startswith("*"):
+        raise LiveLadderDiffError("unknown_step_width", "无法确认原生声明或注解的步宽。")
+    return 2 + (lengths.pop() + 1) // 2
+
+
+def _statement_start(rows, item, cpu, codepages):
+    start = item.step
+    if item.operation == "*":
+        return start
+    for number in reversed(item.statement_rows):
+        row = rows[number]
+        start -= _annotation_width(row[1], cpu, codepages)
+        if (row[0] and int(row[0]) != start) or (not row[0] and cpu in _Q_TARGETS):
+            raise LiveLadderDiffError("unknown_step_width", f"步号 {item.step} 的行间声明步号无法确认。")
+    return start
+
+
+def _native_width(rows, current, following, cpu, storage_context, codepages):
+    observed = _statement_start(rows, following, cpu, codepages) - current.step
+    if current.operation == "*":
+        known = 1 if cpu in _Q_TARGETS else None
+    else:
+        known = _step_width(current.operation, current.operands, cpu, storage_context)
+    note_width = sum(_annotation_width(_columns(rows[number])[6], cpu, codepages)
+                     for number in current.note_rows)
+    if known is None or known + note_width != observed:
         raise LiveLadderDiffError("unknown_step_width", f"步号 {current.step} 的原生步宽无法和已知指令格式确认。")
-    return observed
+    return known, note_width
 
 
 def _partition_rungs(instructions):
     from plc.ordered_source import split_ordered_circuits
 
-    records = [{**item.signature, "source": item} for item in instructions]
-    return [[record["source"] for record in group] for _, group, _ in split_ordered_circuits(records)]
+    circuits, records = [], []
+    for item in instructions:
+        if item.operation in _CONTROL_BOUNDARIES or _POINTER.fullmatch(item.operation) or item.operation == "*":
+            circuits.extend([record["source"] for record in group] for _, group, _ in split_ordered_circuits(records))
+            circuits.append([item])
+            records.clear()
+        else:
+            records.append({**item.signature, "source": item})
+    circuits.extend([record["source"] for record in group] for _, group, _ in split_ordered_circuits(records))
+    return circuits
 
 
-def _editable_fx_circuit(signature, cpu):
-    from plc.instruction_steps import instruction_step_width
-
+def _editable_circuit(signature, cpu, storage_context):
     _require_independent_circuit(signature, cpu)
     forms = []
     for item in signature:
         op = item["op"]
-        if op not in _FX_BRANCH_OPERATIONS:
-            forms.append(_fx_instruction(item, cpu))
+        if op not in _BRANCH_OPERATIONS:
+            forms.append(_editable_instruction(item, cpu, storage_context))
             continue
-        width = instruction_step_width(op, (), plc_model=cpu).steps
+        width = _step_width(op, (), cpu, storage_context)
         if item["args"] or not width or width < 1:
             raise LiveLadderDiffError("unsupported_edit", f"无法确认分支指令 {op} 的原生格式和步宽。")
         forms.append((op, [], width, op))
 
     roles = [item[3] for item in forms]
-    if any(role in _FX_BRANCH_OPERATIONS for role in roles):
-        _require_complete_fx_branches(roles)
+    if any(role in _BRANCH_OPERATIONS for role in roles):
+        _require_complete_branches(roles)
     elif roles[0] != "LD" or "action" not in roles or any(
             role not in {"AND", "OR"} for role in roles[1:roles.index("action")]) or any(
             role != "action" for role in roles[roles.index("action"):]):
@@ -251,7 +356,7 @@ def _editable_fx_circuit(signature, cpu):
     return forms
 
 
-def _require_complete_fx_branches(roles):
+def _require_complete_branches(roles):
     def fail():
         raise LiveLadderDiffError("unsupported_edit", "分支梯级存在缺失的逻辑输入、输出或共享栈边界。")
 
@@ -303,9 +408,9 @@ def _native_instruction_rows(step, op, args):
             *[["", "", "", arg, "", "", ""] for arg in args[1:]]]
 
 
-def _render_fx_rows(rows, instructions, cpu, *, inserts=None, deletes=None, replacements=None):
+def _render_rows(rows, instructions, cpu, storage_context, codepages, *, inserts=None, deletes=None, replacements=None):
     inserts, deletes, replacements = inserts or {}, deletes or set(), replacements or {}
-    positions = {item.row: index for index, item in enumerate(instructions)}
+    positions = {(item.statement_rows or (item.row,))[0]: index for index, item in enumerate(instructions)}
     consumed = set()
     candidate = [row.copy() for row in rows[:3]]
     delta = 0
@@ -319,25 +424,40 @@ def _render_fx_rows(rows, instructions, cpu, *, inserts=None, deletes=None, repl
             candidate.append(row.copy())
             continue
         item = instructions[index]
+        if insertion := inserts.get(item.row):
+            forms, statement = insertion
+            insertion_step = _statement_start(rows, item, cpu, codepages) + delta
+            if statement is not None:
+                candidate.append([str(insertion_step), statement, "", "", "", "", ""])
+                width = _annotation_width(statement, cpu, codepages)
+                insertion_step += width
+                delta += width
+            for op, args, width, _ in forms:
+                candidate.extend(_native_instruction_rows(insertion_step, op, args))
+                insertion_step += width
+                delta += width
         step = item.step + delta
-        for op, args, width, _ in inserts.get(row_number, ()):
-            candidate.extend(_native_instruction_rows(step, op, args))
-            step += width
-            delta += width
+        if step > 999999999:
+            raise LiveLadderDiffError("unsupported_edit", "重排后的步号超出原生格式。")
+        row_number = item.row
         form = replacements.get(row_number)
         changing = row_number in deletes or form is not None
-        old_width = _native_width(item, instructions[index + 1], cpu) if (
-            item.operation != "END" and (changing or delta)) else None
+        if item.operation != "END" and (changing or delta):
+            old_width, note_width = _native_width(rows, item, instructions[index + 1],
+                                                 cpu, storage_context, codepages)
+            first_step = _statement_start(rows, item, cpu, codepages)
+        attached = sorted(set((*item.statement_rows, *_operand_rows(item), *item.note_rows)))
+        consumed.update(attached)
         if not changing:
-            current = row.copy()
-            if step != item.step:
-                current[0] = str(step)
-            candidate.append(current)
+            for number in attached:
+                current = rows[number].copy()
+                if step != item.step and current[0]:
+                    current[0] = str(int(current[0]) + delta)
+                candidate.append(current)
             continue
         raw_rows = _operand_rows(item)
-        consumed.update(raw_rows)
         if form is None:
-            delta -= old_width
+            delta -= item.step - first_step + old_width + note_width
             continue
         op, args, width, _ = form
         if len(item.operands) != sum(bool(rows[number][3].strip()) for number in raw_rows):
@@ -346,24 +466,26 @@ def _render_fx_rows(rows, instructions, cpu, *, inserts=None, deletes=None, repl
         if any(_has_annotation(rows[number]) for number in raw_rows[len(new_rows):]):
             raise LiveLadderDiffError("unsupported_edit", f"步号 {item.step} 的原生续行有需保留的附注。")
         for offset, number in enumerate(raw_rows[:len(new_rows)]):
-            decorated = rows[number] + [""] * (7 - len(rows[number]))
+            decorated = _columns(rows[number])
             new_rows[offset][1] = decorated[1]
             new_rows[offset][4:] = decorated[4:]
+        for number in item.statement_rows:
+            current = rows[number].copy()
+            if step != item.step and current[0]:
+                current[0] = str(int(current[0]) + delta)
+            candidate.append(current)
         candidate.extend(new_rows)
+        candidate.extend(rows[number].copy() for number in item.note_rows)
         delta += width - old_width
     return candidate
 
 
-def _plan_rungs(rows, edits, cpu):
-    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory
-
-    instructions = _instructions(rows)
+def _plan_rungs(rows, instructions, edits, cpu, storage_context, codepages):
+    if not instructions:
+        raise LiveLadderDiffError("unsupported_export", "没有可确认的原生梯形图指令。")
     end = instructions[-1]
-    if cpu not in _FX_TARGETS or end.operation != "END" or end.operands or instructions[0].step != 0:
-        raise LiveLadderDiffError("unsupported_edit", "无法确认可结构编辑的 FX3U/FX3UC 梯形图程序。")
-    if any(DEFAULT_INSTRUCTION_REGISTRY.category_of(item.operation) == InstructionCategory.PROGRAM_CONTROL
-           for item in instructions[:-1]):
-        raise LiveLadderDiffError("unsupported_edit", "含程序控制指令时无法确认结构编辑的执行范围。")
+    if end.operation != "END" or end.operands or _statement_start(rows, instructions[0], cpu, codepages) != 0:
+        raise LiveLadderDiffError("unsupported_edit", "无法确认原生程序的起始步或 END。")
     rungs = _partition_rungs(instructions)
     rung_values = [[item.signature for item in rung] for rung in rungs]
     slots = {rung[0].step: index for index, rung in enumerate(rungs)}
@@ -374,7 +496,9 @@ def _plan_rungs(rows, edits, cpu):
             raise LiveLadderDiffError("invalid_edit", "请指定梯级操作及其相邻梯级。")
         operation = edit["operation"]
         change_field = "replacement" if operation == "insert_rung" else "expected"
-        if (operation not in _RUNG_OPERATIONS or set(edit) != {"operation", "step", "before", "after", change_field}
+        required = {"operation", "step", "before", "after", change_field}
+        allowed = required | ({"statement"} if operation == "insert_rung" else set())
+        if (operation not in _RUNG_OPERATIONS or not required <= edit.keys() <= allowed
                 or type(edit["step"]) is not int):
             raise LiveLadderDiffError("invalid_edit", "梯级操作必须提供步号、相邻梯级和插入或删除的内容。")
         step = edit["step"]
@@ -395,48 +519,67 @@ def _plan_rungs(rows, edits, cpu):
                 or (not inserting and _rung_signature(edit["expected"]) != rung_values[index])):
             raise LiveLadderDiffError("stale_instruction", f"步号 {step} 的相邻或预期梯级已经变化。")
 
-        start = rungs[index][0].row if index < len(rungs) else end.row
-        preceding = _operand_rows(rungs[index - 1][-1])[-1] + 1 if index else 3
-        affected = range(preceding, start)
+        current = rungs[index][0] if index < len(rungs) else end
         if not inserting:
-            _editable_fx_circuit(rung_values[index], cpu)
-            next_row = rungs[after_index][0].row if after_index < len(rungs) else end.row
-            delete_rows = {number for item in rungs[index] for number in _operand_rows(item)}
-            affected = range(preceding, next_row)
-            annotated = any(_has_annotation(rows[number]) if number in delete_rows else any(rows[number])
-                            for number in affected)
-        else:
-            annotated = any(any(rows[number]) for number in affected)
-        if annotated:
-            raise LiveLadderDiffError("unsupported_edit", f"步号 {step} 附近有声明或注解，无法确认其归属。")
-        # The neighboring circuits must not depend on our accumulator or save stack.
+            if any(_program_control(item.operation) for item in rungs[index]):
+                raise LiveLadderDiffError("unsupported_edit", "无法删除程序控制指令或独立声明边界。")
+            _require_independent_circuit(rung_values[index], cpu)
         for adjacent in (index - 1, after_index):
-            if 0 <= adjacent < len(rungs):
-                _require_independent_circuit(rung_values[adjacent], cpu)
+            if not 0 <= adjacent < len(rungs):
+                continue
+            neighbor = rungs[adjacent]
+            if (_POINTER.fullmatch(neighbor[0].operation)
+                    or (inserting and neighbor[0].operation in {"FEND", "SRET", "RET", "IRET", "*"})):
+                raise LiveLadderDiffError("unsupported_edit", "改动紧邻标签、子程序或独立声明边界。")
+            if len(neighbor) != 1 or neighbor[0].operation not in _CONTROL_BOUNDARIES | {"*"}:
+                _require_independent_circuit(rung_values[adjacent], cpu, allow_control=True)
         if inserting:
-            inserts[start] = _editable_fx_circuit(_rung_signature(edit["replacement"]), cpu)
+            statement = edit.get("statement")
+            if "statement" in edit and (not isinstance(statement, str) or not statement.strip()
+                    or statement.startswith("*") or any(char in statement for char in "\r\n\t\0")):
+                raise LiveLadderDiffError("invalid_edit", "新梯级声明须为单行原生声明。")
+            if statement is not None:
+                lengths = _annotation_lengths(statement, codepages)
+                if not lengths or max(lengths) > GXWORKS2_STATEMENT_MAX_BYTES:
+                    raise LiveLadderDiffError("invalid_edit", "新梯级声明超出已确认的原生编码或长度范围。")
+            inserts[current.row] = (_editable_circuit(_rung_signature(edit["replacement"]), cpu, storage_context),
+                                    statement)
         else:
             deletes.update(item.row for item in rungs[index])
-    candidate = _render_fx_rows(rows, instructions, cpu, inserts=inserts, deletes=deletes)
+    candidate = _render_rows(rows, instructions, cpu, storage_context, codepages, inserts=inserts, deletes=deletes)
     expected_circuits = []
     for rung in rungs:
         start = rung[0].row
         if start in inserts:
-            expected_circuits.append([{"op": op, "args": args} for op, args, _, _ in inserts[start]])
+            expected_circuits.append([{"op": op, "args": args} for op, args, _, _ in inserts[start][0]])
         if start not in deletes:
             expected_circuits.append([item.signature for item in rung])
     if end.row in inserts:
-        expected_circuits.append([{"op": op, "args": args} for op, args, _, _ in inserts[end.row]])
-    actual_circuits = [[item.signature for item in rung] for rung in _partition_rungs(_instructions(candidate))]
+        expected_circuits.append([{"op": op, "args": args} for op, args, _, _ in inserts[end.row][0]])
+    actual_circuits = [[item.signature for item in rung]
+                       for rung in _partition_rungs(_instructions(candidate, cpu, codepages))]
     if actual_circuits != expected_circuits:
         raise LiveLadderDiffError("unsupported_edit", "编辑后的指令无法按原位置拆分成独立梯级。")
     return candidate
 
 
-def _require_independent_circuit(signature, cpu):
+def _program_control(op):
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory
+
+    return (op in _CONTROL_BOUNDARIES | {"*"} or _POINTER.fullmatch(op)
+            or DEFAULT_INSTRUCTION_REGISTRY.category_of(op) == InstructionCategory.PROGRAM_CONTROL)
+
+
+def _require_independent_circuit(signature, cpu, *, allow_control=False):
     from plc.instructions import condition_connector
     from plc.ordered_source import project_ordered_graph, split_ordered_circuits, validate_ordered_rung
 
+    if any(_program_control(item["op"]) for item in signature):
+        if (not allow_control or signature[-1]["op"] not in {"CALL", "CALLP", "CJ"}
+                or any(_program_control(item["op"]) for item in signature[:-1])):
+            raise LiveLadderDiffError("unsupported_edit", "无法确认程序控制指令所在的梯级边界。")
+        # A terminal conditional jump/call consumes the circuit's logic just like an output.
+        signature = [*signature[:-1], {"op": "OUT", "args": ["M0"]}]
     circuit = {"rung_id": 0, "ordered_instructions": signature}
     try:
         validate_ordered_rung(circuit, plc_model=cpu, require_catalogued=False, syntax_only=True)
@@ -450,19 +593,22 @@ def _require_independent_circuit(signature, cpu):
         raise LiveLadderDiffError("unsupported_edit", "不能证明梯级有独立的逻辑入口和输出。")
 
 
-def _plan_edits(rows, edits, cpu):
-    from plc.instruction_steps import instruction_step_width
-    from plc.validation import PLCJsonValidationError, _validate_writable_device, is_bit_device, parse_device_address
-
+def _plan_edits(rows, edits, cpu, storage_context=None, codepages=()):
     if not isinstance(edits, (list, tuple)) or not edits:
         raise LiveLadderDiffError("invalid_edit", "请至少提供一条局部梯形图编辑。")
+    if cpu not in _FX_TARGETS | _Q_TARGETS:
+        raise LiveLadderDiffError("unknown_step_width", f"尚未确认 {cpu} 的活动 CSV 步宽规则。")
+    if cpu in _FX_TARGETS and any(text.startswith("*") for row in rows[3:]
+                                 for text in (_columns(row)[1], _columns(row)[6])):
+        raise LiveLadderDiffError("unsupported_edit", "FX 的星号声明或注解无法确认 CSV 导入后原样保留。")
+    instructions = _instructions(rows, cpu, codepages)
+    if unattached := _unbound_rows(rows, instructions):
+        raise LiveLadderDiffError("unsupported_edit", f"CSV 第 {unattached[0][0] + 1} 行的附属内容归属不明。")
     if any(isinstance(edit, dict) and "operation" in edit for edit in edits):
-        return _plan_rungs(rows, edits, cpu)
-    instructions = _instructions(rows)
+        return _plan_rungs(rows, instructions, edits, cpu, storage_context, codepages)
     indices = {instruction.step: index for index, instruction in enumerate(instructions)}
-    candidate = [row.copy() for row in rows]
     matched = set()
-    fx_replacements = {}
+    replacements = {}
     for edit in edits:
         if (not isinstance(edit, dict) or set(edit) != {"step", "expected", "replacement", "before", "after"}
                 or type(edit["step"]) is not int):
@@ -481,48 +627,46 @@ def _plan_edits(rows, edits, cpu):
             raise LiveLadderDiffError("stale_instruction", f"步号 {step} 的原指令或相邻指令已经变化。")
 
         replacement = _signature(edit["replacement"])
-        if cpu in _FX_TARGETS:
-            new = _fx_instruction(replacement, cpu)
-            if _fx_role(old.operation, cpu, old.operands) != new[3]:
-                raise LiveLadderDiffError("unsupported_edit", f"步号 {step} 的替换会改变梯级连接方式。")
-            if old.signature != {"op": new[0], "args": new[1]}:
-                fx_replacements[old.row] = new
-            continue
-        op, args = replacement["op"], replacement["args"]
-        if (len(old.operands) != 1 or len(args) != 1 or len(rows[old.row]) < 4
-                or not rows[old.row][3].strip() or old.operation not in _SHAPES
-                or _SHAPES[old.operation] != _SHAPES.get(op)):
-            raise LiveLadderDiffError("unsupported_edit", f"步号 {step} 只支持同类的基本单软元件指令。")
-        previous, new = old.operands[0].upper(), args[0].strip().upper()
-        addresses = [parse_device_address(arg, cpu) if _BIT_ADDRESS.fullmatch(arg) else None
-                     for arg in (previous, new)]
-        if (not all(addresses) or addresses[0][0] != addresses[1][0]
-                or not all(is_bit_device(arg, cpu) for arg in (previous, new))
-                or (op in {"OUT", "SET", "RST"} and addresses[1][0] not in {"Y", "M"})):
-            raise LiveLadderDiffError("unsupported_edit", f"步号 {step} 需要同类型的直接位软元件。")
-        if op in {"OUT", "SET", "RST"}:
-            try:
-                _validate_writable_device(new, f"步号 {step}", cpu, opcode=op)
-            except PLCJsonValidationError as error:
-                raise LiveLadderDiffError("unsupported_edit", str(error)) from error
-        widths = [instruction_step_width(code, [arg], plc_model=cpu).steps
-                  for code, arg in ((old.operation, previous), (op, new))]
-        if (widths[0] is None or widths[0] != widths[1]
-                or after is None or instructions[index + 1].step - step != widths[0]):
-            raise LiveLadderDiffError("unsupported_edit", f"无法确认步号 {step} 的替换占用相同程序步数。")
-        if old.operation != op or previous != new:
-            candidate[old.row][2] = op
-            candidate[old.row][3] = new
-    if fx_replacements:
-        return _render_fx_rows(rows, instructions, cpu, replacements=fx_replacements)
-    return candidate
+        if after is None or _program_control(old.operation):
+            raise LiveLadderDiffError("unsupported_edit", f"步号 {step} 是程序控制或结束边界。")
+        new = _editable_instruction(replacement, cpu, storage_context)
+        if _instruction_role(old.operation, cpu, old.operands) != new[3]:
+            raise LiveLadderDiffError("unsupported_edit", f"步号 {step} 的替换会改变梯级连接方式。")
+        if old.signature != {"op": new[0], "args": new[1]}:
+            replacements[old.row] = new
+    if replacements:
+        return _render_rows(rows, instructions, cpu, storage_context, codepages, replacements=replacements)
+    return rows
+
+
+def _storage_context(target):
+    if target.cpu not in _Q_TARGETS:
+        return None
+    from gxw.offline_project import read_offline_project
+    from gxw.models import GXWFormatError
+
+    try:
+        return read_offline_project(target.project_path.read_bytes()).token_storage_context()
+    except (OSError, GXWFormatError) as error:
+        raise LiveLadderDiffError("unknown_step_width", "无法从已绑定的 Q 工程读取软元件分配。") from error
+
+
+def _instruction_text(rows, item):
+    fields = {
+        "statements": [{"row": number + 1, "text": _columns(rows[number])[1]}
+                       for number in dict.fromkeys((*item.statement_rows, *_operand_rows(item)))
+                       if _columns(rows[number])[1]],
+        "notes": [{"row": number + 1, "text": _columns(rows[number])[6]}
+                  for number in (*_operand_rows(item), *item.note_rows) if _columns(rows[number])[6]],
+    }
+    return {key: value for key, value in fields.items() if value}
 
 
 class LiveLadderDiff:
     def __init__(self, finder, automation):
         self.finder, self.automation = finder, automation
 
-    def _bind(self, original, project_path, program_name):
+    def _bind(self, original, project_path, program_name, *, activate=False):
         identity = _session_identity(original)
         if not all(identity):
             raise LiveLadderDiffError("unbound_session", "运行中的 GX Works2 会话身份不完整。")
@@ -530,7 +674,7 @@ class LiveLadderDiff:
         if session is None or _session_identity(session) != identity:
             raise LiveLadderDiffError("stale_session", "已选择的 GX Works2 会话发生变化。")
         return session, self.automation.inspect_live_ladder_target(
-            session, project_path=project_path, program_name=program_name,
+            session, project_path=project_path, program_name=program_name, activate=activate,
         )
 
     def _export(self, original, target, files, name):
@@ -542,7 +686,9 @@ class LiveLadderDiff:
         files.retain = True
         try:
             self.automation.export_live_ladder_program(session, path, target=target)
-        except LiveLadderDiffError:
+        except LiveLadderDiffError as error:
+            if error.code == "unconverted_program" and not path.exists():
+                files.retain = previously_retained
             raise
         except Exception as error:
             raise LiveLadderDiffError("export_failed", f"GX Works2 CSV 导出未确认完成：{error}。") from error
@@ -555,23 +701,28 @@ class LiveLadderDiff:
 
     def read(self, original, *, project_path, program_name):
         with DesktopResourceLock(), _transfer_files() as files:
-            _, target = self._bind(original, project_path, program_name)
+            _, target = self._bind(original, project_path, program_name, activate=True)
             rows = self._export(original, target, files, "program.csv")
-            instructions = _instructions(rows)
+            instructions = _instructions(rows, target.cpu, getattr(target, "codepages", ()))
             result = {"project_path": str(target.project_path), "program_name": target.program_name,
                       "cpu": target.cpu, "instructions": [
-                          {"step": item.step, **item.signature} for item in instructions
+                          {"step": item.step, **item.signature, **_instruction_text(rows, item)}
+                          for item in instructions
                       ]}
-            if target.cpu in _FX_TARGETS:
+            if unattached := [{"row": number + 1, "cells": row}
+                              for number, row in _unbound_rows(rows, instructions)]:
+                result["unbound_rows"] = unattached
+            if target.cpu in _FX_TARGETS | _Q_TARGETS:
                 result["rungs"] = [{"step": rung[0].step, "instructions": [item.signature for item in rung]}
                                    for rung in _partition_rungs(instructions)]
             return result
 
     def apply(self, original, *, project_path, program_name, edits):
         with DesktopResourceLock(), _transfer_files() as files:
-            _, target = self._bind(original, project_path, program_name)
+            _, target = self._bind(original, project_path, program_name, activate=True)
             initial = self._export(original, target, files, "original.csv")
-            candidate = _plan_edits(initial, edits, target.cpu)
+            storage_context = _storage_context(target)
+            candidate = _plan_edits(initial, edits, target.cpu, storage_context, getattr(target, "codepages", ()))
             if candidate == initial:
                 return {"status": "unchanged", "submitted": False, "verified": True}
             candidate_path = files.path / "candidate.csv"
@@ -585,6 +736,8 @@ class LiveLadderDiff:
             session, current = self._bind(original, target.project_path, target.program_name)
             if current != target:
                 raise LiveLadderDiffError("stale_target", "写回前活动梯形图编辑页面已经改变。")
+            if _storage_context(target) != storage_context:
+                raise LiveLadderDiffError("concurrent_edit", "写回前 Q 工程的已保存软元件分配已改变。")
 
             submit_error = None
             files.retain = True

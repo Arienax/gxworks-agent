@@ -80,6 +80,16 @@ def select_tree_item(tree, item, *, owner, process_id):
         raise RuntimeError("GX Works2原生导航未确认节点选择。")
 
 
+def open_tree_item(tree, item, *, owner, process_id, open_selected, check_window):
+    binding = dict(owner=owner, process_id=process_id)
+    select_tree_item(tree, item, **binding)
+    check_window()
+    verify_tree_item(tree, item, **binding)
+    if not item.iface_selection_item.CurrentIsSelected:
+        raise RuntimeError("原生树节点在打开前发生变化。")
+    open_selected(tree)
+
+
 def tree_item_client_point(tree, item):
     import ctypes
     from ctypes import wintypes

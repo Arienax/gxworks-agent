@@ -87,10 +87,12 @@ def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path
         assert arguments == {key: LADDER[key] for key in ('project_path', 'program_name')}
         return {'status': 'applied', 'submitted': True, 'verified': True}
 
-    def edit_st(pid, path, cpu, owner, expected, replacement, *, prefix, suffix, kind, target_session):
+    def edit_st(pid, path, cpu, owner, expected, replacement, *, prefix, suffix, kind, target_session,
+                expected_sha256, syntax_check):
         assert pid == 37 and target_session is target
         assert (path, cpu, owner, expected, replacement, prefix, suffix, kind) == (
             GX2_TARGET['project_path'], 'Q03UDV', 'Main', '0', '1', 'A := ', ';', 'program')
+        assert expected_sha256 == 'a' * 64 and syntax_check is True
         return {'status': 'matched', 'owner': owner, 'owner_kind': kind, 'write_scope': 'selection',
                 'read_source': 'active_richedit', 'save_performed': False, 'native_text': 'A := 1;'}
 
@@ -134,9 +136,13 @@ def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path
             assert call('apply_live_ladder_diff', {**LADDER, 'edits': edits})['data'] == {
                 'status': 'applied', 'submitted': True, 'verified': True, 'project_saved': False,
                 'write_scope': 'active_program_csv', 'readback': {'source': 'independent_csv_export', 'status': 'matched'}}
-        receipt = call('edit_st_selection', GX2_ST)['data']
+        receipt = call('edit_st_selection', {**GX2_ST, 'expected_sha256': 'a' * 64, 'syntax_check': True})['data']
         assert receipt['status'] == 'matched' and receipt['save_performed'] is False and 'native_text' not in receipt
         assert call('read_gxworks2_active_st', GX2_ST_READ)['data']['source'] == '(* 注释 😀 *)\r\nA := 0;'
+        first = call('read_gxworks2_active_st', {**GX2_ST_READ, 'max_lines': 1})['data']
+        second = call('read_gxworks2_active_st', {**GX2_ST_READ, 'start_line': first['next_start_line']})['data']
+        assert first['source_sha256'] == second['source_sha256']
+        assert first['source'] + second['source'] == '(* 注释 😀 *)\r\nA := 0;'
         assert call('read_active_st', GX3_TARGET)['data']['source'] == 'A := 0;'
         error = call('replace_active_st', {**GX3_TARGET, 'old': '0', 'new': '1', 'expected_source': 'A := 0;'})['error']
         assert error['code'] == 'GX3_ST_READBACK_UNCONFIRMED' and error['edit_dispatched'] is True

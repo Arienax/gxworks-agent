@@ -76,14 +76,19 @@ def _edit_ladder(context, arguments):
 
 
 def _read_gx2_st(context, arguments):
-    from gxworks2.live_st import read_st_source
+    from gxworks2.engineering_errors import NativeEngineeringDriverError
+    from gxworks2.live_st import page_st_source, read_st_source
 
     target = _gx2_target(context, arguments['session_id'])
-    result = read_st_source(target.process_id, arguments['project_path'], arguments['cpu'], arguments['owner'],
-                            kind=arguments.get('kind', 'program'), target_session=target)
+    try:
+        result = read_st_source(target.process_id, arguments['project_path'], arguments['cpu'], arguments['owner'],
+                                kind=arguments.get('kind', 'program'), target_session=target)
+    except NativeEngineeringDriverError as error:
+        raise ToolPreconditionError(error.observation.get('code', 'GX2_ST_READ_UNAVAILABLE'),
+                                    str(error)[:500]) from error
     if result.get('status') != 'read' or not isinstance(result.get('source'), str):
         raise ToolPreconditionError('GX2_ST_READ_UNAVAILABLE', '无法确认 GX Works2 活动 ST 正文。')
-    return _complete_read(result)
+    return page_st_source(result, start_line=arguments.get('start_line'), max_lines=arguments.get('max_lines'))
 
 
 def _edit_gx2_st(context, arguments):
@@ -94,17 +99,20 @@ def _edit_gx2_st(context, arguments):
     try:
         result = edit_st_selection(target.process_id, arguments['project_path'], arguments['cpu'], arguments['owner'],
             arguments['expected'], arguments['replacement'], prefix=arguments['prefix'], suffix=arguments['suffix'],
-            kind=arguments.get('kind', 'program'), target_session=target)
+            kind=arguments.get('kind', 'program'), target_session=target,
+            expected_sha256=arguments.get('expected_sha256'), syntax_check=arguments.get('syntax_check', False))
     except NativeEngineeringDriverError as error:
         observation = error.observation
         dispatched = observation.get('edit_dispatched') is True
-        details = {key: observation[key] for key in ('status', 'write_scope', 'read_source') if key in observation}
+        details = {key: observation[key] for key in ('status', 'write_scope', 'read_source', 'validation_scope')
+                   if key in observation}
         details['edit_dispatched'] = dispatched
-        code = 'GX2_ST_READBACK_UNCONFIRMED' if dispatched else 'GX2_ST_EDIT_REJECTED'
+        code = 'GX2_ST_READBACK_UNCONFIRMED' if dispatched else observation.get('code', 'GX2_ST_EDIT_REJECTED')
         raise ToolPreconditionError(code, str(error)[:500], details=details) from error
     if result.get('status') != 'matched':
         raise ToolPreconditionError('GX2_ST_READBACK_UNCONFIRMED', '无法确认活动 ST 与预期结果一致。')
-    return {key: result[key] for key in ('status', 'owner', 'owner_kind', 'write_scope', 'read_source', 'save_performed')}
+    return {key: result[key] for key in ('status', 'owner', 'owner_kind', 'write_scope', 'read_source',
+                                        'save_performed', 'validation_scope') if key in result}
 
 
 def _gx3_st(context, arguments, *, write=False):
@@ -133,7 +141,7 @@ def live_editor_definitions():
                          'description': '在同一本地会话调用 list_gxworks2_sessions 获得的目标标识。'},
            'project_path': path}
     gx2_st = {**gx2, 'cpu': {'type': 'string', 'minLength': 1, 'maxLength': 100}, 'owner': name,
-              'kind': {'enum': ['program', 'fb'], 'default': 'program'}}
+              'kind': {'enum': ['program', 'fb', 'function'], 'default': 'program'}}
     gx2_st_required = (*gx2, 'cpu', 'owner')
     ladder = {**gx2, 'program_name': name}
     instruction = obj({'op': name, 'args': {'type': 'array', 'items': name}}, 'op', 'args')
@@ -143,9 +151,11 @@ def live_editor_definitions():
         'before': neighbor, 'after': neighbor}, 'step', 'expected', 'replacement', 'before', 'after')
     rung = {'type': 'array', 'minItems': 2, 'items': instruction,
             'description': '按原生指令顺序提供完整梯级，须包含条件和输出或应用指令。'}
-    adjacent_rung = {**rung, 'type': ['array', 'null']}
+    adjacent_rung = {**rung, 'type': ['array', 'null'], 'minItems': 1}
     rung_operations = [obj({'operation': {'enum': [mode]}, 'step': step,
-        'before': adjacent_rung, 'after': adjacent_rung, change: rung}, 'operation', 'step', 'before', 'after', change)
+        'before': adjacent_rung, 'after': adjacent_rung, change: rung,
+        **({'statement': {**source, 'minLength': 1}} if mode == 'insert_rung' else {})},
+        'operation', 'step', 'before', 'after', change)
         for mode, change in (('insert_rung', 'replacement'), ('delete_rung', 'expected'))]
     batch = {'type': 'array', 'minItems': 1, 'maxItems': 128}
     edits = {**batch, 'oneOf': [{**batch, 'items': replace_instruction},
@@ -154,24 +164,29 @@ def live_editor_definitions():
            'project_path': path, 'program': name}
 
     yield ToolDefinition('read_live_ladder',
-        '读取本地 GX Works2 活动梯形图的指令和可识别梯级。选择原生 session_id 和 .gxw 工程，按原始 step 及相邻指令或梯级准备修改。',
+        '定位本地 GX Works2 离线写入的简单梯形图，读取指令、可识别梯级及其声明和注解。'
+        '选择原生 session_id 和 .gxw 工程，按原始 step 及相邻指令或梯级准备修改。',
         obj(ladder, *ladder), _read_ladder)
     yield ToolDefinition('read_active_st',
         '读取本地 GX Works3 1.128.0.1 活动 ST 正文，包含尚未保存的内容，换行统一为 LF。'
         '指定 GXW3.exe PID、.gx3 路径和活动程序名。',
         obj(gx3, *gx3), _gx3_st)
     yield ToolDefinition('read_gxworks2_active_st',
-        '读取本地 GX Works2 的活动 ST Unicode 正文 source，包含尚未保存的内容。用同一目标的 source 选取 edit_st_selection 所需原值和上下文。',
-        obj(gx2_st, *gx2_st_required), _read_gx2_st)
+        '读取本地 GX Works2 的活动 ST Unicode 正文，可用从 1 开始的 start_line 和 max_lines 分页。'
+        '跨页核对 source_sha256，沿 next_start_line 读取并直接拼接 source。',
+        obj({**gx2_st, 'start_line': {'type': 'integer', 'minimum': 1},
+             'max_lines': {'type': 'integer', 'minimum': 1}}, *gx2_st_required), _read_gx2_st)
     yield ToolDefinition('edit_st_selection',
         '按 read_gxworks2_active_st 的 source 用唯一的 prefix、expected、suffix 锚定 GX Works2 活动 ST 选区，替换片段并回读。结果保留在编辑器中待保存。',
-        obj({**gx2_st, 'prefix': source, 'expected': source, 'suffix': source, 'replacement': source},
+        obj({**gx2_st, 'prefix': source, 'expected': source, 'suffix': source, 'replacement': source,
+             'expected_sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$'},
+             'syntax_check': {'type': 'boolean', 'default': False, 'description': '写入前检查候选正文语法。'}},
             *gx2_st_required, 'prefix', 'expected', 'suffix', 'replacement'),
         _edit_gx2_st)
     yield ToolDefinition('apply_live_ladder_diff',
-        '按 read_live_ladder 的原始 step 替换受支持的指令，或在 FX3U/FX3UC 简单梯形图中增删可确定范围与步宽的完整梯级。'
-        '替换批次提供原指令、替换指令和相邻指令。梯级批次提供相邻完整梯级，边界用 null。'
-        'insert_rung 的 step 指向随后梯级首条指令，末尾插入用 END 的步号；delete_rung 的 step 指向被删梯级首条指令。'
+        '按 read_live_ladder 的原始 step 替换受支持的指令，或增删可确定范围与步宽的完整梯级。'
+        '替换批次提供原指令、替换指令和相邻指令的 op 与 args。梯级批次提供相邻完整梯级，程序首尾缺少锚点时用 null。'
+        'insert_rung 的 step 指向随后梯级首条指令或 END，可附单行 statement。delete_rung 的 step 指向被删梯级首条指令。'
         '写入使用单个活动程序 CSV，提交后重新导出同一活动程序并独立核对。工程保留在编辑器中待保存。',
         obj({**ladder, 'edits': edits}, *ladder, 'edits'), _edit_ladder)
     yield ToolDefinition('replace_active_st',

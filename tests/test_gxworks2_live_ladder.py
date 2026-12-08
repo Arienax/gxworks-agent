@@ -12,7 +12,7 @@ import pytest
 
 from gxworks2.csv_manager import GXWORKS2_ENGLISH_HEADER, GXWORKS2_HEADER
 from gxworks2.live_ladder import LiveLadderDiff, LiveLadderDiffError
-from gxworks2.live_ladder_ui import LiveLadderWindow, _PROGRESS_TRANSITION
+from gxworks2.live_ladder_ui import LiveLadderWindow, _PROGRESS_TRANSITION, editor_blocked_state
 from gxworks2.models import GXWorks2Session
 
 
@@ -55,7 +55,7 @@ class _Window:
         self.import_dialog_open = False
         self.timeout_after_export = False
 
-    def inspect_live_ladder_target(self, session, *, project_path, program_name):
+    def inspect_live_ladder_target(self, session, *, project_path, program_name, activate=False):
         assert (self.identity.project_path, self.identity.program_name) == (project_path, program_name)
         if self.imports and self.import_dialog_open:
             raise LiveLadderDiffError("window_busy", "CSV dialog is still open")
@@ -267,6 +267,31 @@ def test_live_ladder_matches_the_english_program_import_confirmation(monkeypatch
     assert len(clicked) == 1
 
 
+@pytest.mark.parametrize(("title", "code"), [
+    ("[PRG]Monitor MAIN 12 Step", "monitoring_active"),
+    ("GX Works2 (Simulating)", "simulation_active"),
+    ("GX Works2 Write during RUN", "run_write_active"),
+    ("未转换: 1", "unconverted_program"),
+])
+def test_live_ladder_classifies_blocked_editor_titles(title, code):
+    assert editor_blocked_state(["[PRG]Write MAIN 2 Step", title])[0] == code
+
+
+def test_live_ladder_detects_unconverted_notice_in_place_of_the_save_dialog(monkeypatch, tmp_path):
+    window = LiveLadderWindow(None, program="MAIN")
+    target = SimpleNamespace(language="en")
+    monkeypatch.setitem(sys.modules, "win32gui", SimpleNamespace(
+        GetWindowText=lambda handle: "MELSOFT Series GX Works2"))
+    monkeypatch.setitem(sys.modules, "win32process", SimpleNamespace())
+    monkeypatch.setattr(window, "_only_dialog", lambda *args: None)
+    monkeypatch.setattr(window, "_children_with_class", lambda *args: [13])
+    monkeypatch.setattr(window, "_read_control_text", lambda handle: "An unconverted ladder block exists.")
+    monkeypatch.setattr(window, "_click_known", lambda *args: pytest.fail("unexpected dialog confirmation"))
+    with pytest.raises(LiveLadderDiffError) as failure:
+        window._choose_csv("session", target, 12, tmp_path / "program.csv", importing=False)
+    assert failure.value.code == "unconverted_program"
+
+
 @pytest.mark.parametrize("starting_with_unpopulated_controls", [False, True])
 def test_live_ladder_waits_for_stable_export_when_progress_closes_mid_read(
         tmp_path, monkeypatch, starting_with_unpopulated_controls):
@@ -351,7 +376,7 @@ def test_live_ladder_appends_at_end_with_a_null_after_anchor(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("change,code", [
-    ("anchor", "stale_instruction"), ("annotation", "unsupported_edit"),
+    ("anchor", "stale_instruction"), ("ambiguous_annotation", "unsupported_edit"),
     ("instruction", "unsupported_edit"), ("width", "unknown_step_width"),
 ])
 def test_live_ladder_rejects_unsupported_rung_deletion_before_import(tmp_path, monkeypatch, change, code):
@@ -363,8 +388,8 @@ def test_live_ladder_rejects_unsupported_rung_deletion_before_import(tmp_path, m
     }]
     if change == "anchor":
         edits[0]["before"] = _rung("X0", "Y2")
-    elif change == "annotation":
-        window.rows[6][6] = "待保留的注解"
+    elif change == "ambiguous_annotation":
+        window.rows.insert(6, ["8", "无法确认归属", "", "", "", "", ""])
     elif change == "instruction":
         window.rows[6][2] = "AND"
     else:
@@ -520,3 +545,45 @@ def test_live_ladder_refuses_ambiguous_or_unbalanced_fx_circuits(tmp_path, monke
         }])
     assert caught.value.code == "unsupported_edit"
     assert window.imports == []
+
+
+@pytest.mark.parametrize("cpu", ["FX3U/FX3UC", "FX3G/FX3GC", "FX3S", "Q03UDV"])
+def test_annotated_rung_shifts_the_subroutine_and_removes_only_its_own_text(cpu):
+    from gxworks2.live_ladder import _instructions, _partition_rungs, _plan_edits
+
+    is_q = cpu == "Q03UDV"
+    rows = [
+        *_program_rows()[:3],
+        ["0", "", "LD", "M10", "", "", ""],
+        ["1", "", "CALL", "P0", "", "", ""],
+        ["3" if is_q else "4", "原有", "", "", "", "", ""],
+        ["7" if is_q else "4", "", "LD", "X0", "", "", ""],
+        ["8" if is_q else "5", "", "OUT", "Y0", "", "", ""],
+        ["", "", "", "", "", "", "输出"],
+        ["13" if is_q else "6", "", "LD", "X1", "", "", ""],
+        ["14" if is_q else "7", "", "OUT", "Y1", "", "", ""],
+        ["15" if is_q else "8", "", "FEND", "", "", "", ""],
+        ["16" if is_q else "9", "", "P0", "", "", "", ""],
+        ["17" if is_q else "10", "", "LD", "M3", "", "", ""],
+        ["18" if is_q else "11", "", "OUT", "M4", "", "", ""],
+        ["19" if is_q else "12", "", "RET" if is_q else "SRET", "", "", "", ""],
+        ["20" if is_q else "13", "", "END", "", "", "", ""],
+    ]
+    before, after = _rung("X0", "Y0"), _rung("X1", "Y1")
+    added = _rung("X2", "Y2")
+    original_end = int(rows[-1][0])
+    codepages = (936, 54936)
+    insert = dict(operation="insert_rung", step=13 if is_q else 6, before=before, after=after,
+                  replacement=added, statement="新增")
+    inserted = _plan_edits(rows, [insert], cpu, codepages=codepages)
+    assert int(inserted[-1][0]) == original_end + (6 if is_q else 2)
+    assert [row[1] for row in inserted[3:] if row[1]] == ["原有", "新增"]
+    parts = _partition_rungs(_instructions(inserted, cpu))
+    added_step = next(rung[0].step for rung in parts if [item.signature for item in rung] == added)
+    delete = dict(operation="delete_rung", step=added_step, before=before, after=after, expected=added)
+    assert _plan_edits(inserted, [delete], cpu, codepages=codepages) == rows
+    delete = dict(operation="delete_rung", step=7 if is_q else 4, before=[item.signature for item in parts[0]],
+                  after=after, expected=before)
+    removed = _plan_edits(rows, [delete], cpu, codepages=codepages)
+    assert int(removed[-1][0]) == original_end - (10 if is_q else 2)
+    assert not any(row[1] or row[6] for row in removed[3:])

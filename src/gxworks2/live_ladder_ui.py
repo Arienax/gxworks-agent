@@ -21,8 +21,8 @@ from .warm_window import WarmWindowAutomation
 @dataclass(frozen=True)
 class _ProgramEditorText:
     write_mode: str
+    read_mode: str
     step_suffix: str
-    busy_status: str
     export_prompt: str
     import_prompt: str
     import_notice: str
@@ -33,7 +33,7 @@ class _ProgramEditorText:
 
 _EDITOR_TEXT = {
     "zh-CN": _ProgramEditorText(
-        "写入", "步", r"监视中|模拟中|RUN中写入|未转换\s*[:：]",
+        "写入", "读出", "步",
         "将当前显示的梯形图写入至CSV文件。 确定吗？",
         "读取指定的文件内容。 确定吗？",
         "注意 ·当前程序编辑器的设置内容将被放弃。 "
@@ -43,7 +43,7 @@ _EDITOR_TEXT = {
         "文件读入中...",
     ),
     "en": _ProgramEditorText(
-        "Write", "Step", r"\(Monitoring\)|\(Simulating\)|Write during RUN|Unconverted\s*:",
+        "Write", "Read", "Step",
         "Currently displayed ladder will be written to CSV file. Are you sure you want to continue?",
         "Read from the specified file. Are you sure you want to continue?",
         "Caution - Current setting contents for program editor will be discarded. "
@@ -54,6 +54,21 @@ _EDITOR_TEXT = {
     ),
 }
 _PROGRESS_TRANSITION = object()
+_BLOCKED_STATES = (
+    ("run_write_active", r"RUN\s*中写入|Write\s+during\s+RUN", "工程处于 RUN 中写入状态。"),
+    ("simulation_active", r"模拟中|仿真中|\(Simulating\)|\[PRG\]\s*Simulat", "工程处于模拟状态。"),
+    ("monitoring_active", r"监视中|\(Monitoring\)|\[PRG\]\s*(?:监视|Monitor)", "工程处于监视状态。"),
+    ("unconverted_program", r"未转换\s*[:：]|Unconverted\s*:", "工程存在未转换梯形图。"),
+)
+_COMMENT_PAGE = re.compile(r"^(?:Device Comment\s+|软元件注释\s*).+\s*$", re.I)
+_UNCONVERTED_NOTICE = re.compile(r"未转换|\bunconverted\b|\bnot (?:been )?converted\b", re.I)
+
+
+def editor_blocked_state(titles):
+    for code, pattern, message in _BLOCKED_STATES:
+        if any(re.search(pattern, title, re.I) for title in titles):
+            return code, message
+    return None
 
 
 @dataclass(frozen=True)
@@ -63,6 +78,7 @@ class _Target:
     cpu: str
     document: int
     language: str
+    codepages: tuple[int, ...] = ()
 
 
 class LiveLadderWindow(WarmWindowAutomation):
@@ -100,7 +116,7 @@ class LiveLadderWindow(WarmWindowAutomation):
             raise TimeoutError("读取 GX Works2 原生窗口状态超时。")
         return result.value
 
-    def _active_document_handle(self, session, program, language):
+    def _mdi_state(self, session):
         import win32gui
         import win32process
 
@@ -109,18 +125,33 @@ class LiveLadderWindow(WarmWindowAutomation):
         if not mdi or win32gui.FindWindowEx(frame, mdi, "MDIClient", None):
             raise LiveLadderDiffError("unbound_document", "GX Works2 的编辑器容器缺失或不唯一。")
         document = self._send_with_timeout(mdi, 0x0229)  # WM_MDIGETACTIVE
-        if not document or win32gui.GetParent(document) != mdi or (
-                win32process.GetWindowThreadProcessId(document)[1] != session.process_id):
+        if document and (win32gui.GetParent(document) != mdi or (
+                win32process.GetWindowThreadProcessId(document)[1] != session.process_id)):
             raise LiveLadderDiffError("unbound_document", "无法确认活动文档属于指定会话。")
-        caption = win32gui.GetWindowText(document).strip()
+        return mdi, document
+
+    def _require_offline(self, session):
+        if state := editor_blocked_state([session.title, *self._child_window_titles(session)]):
+            raise LiveLadderDiffError(*state)
+
+    @staticmethod
+    def _page_pattern(program, language, *, writable):
         labels = _EDITOR_TEXT[language]
-        pattern = (r"\[PRG\]\s*" + re.escape(labels.write_mode) + r"\s+" + re.escape(program)
-                   + r"\s+[0-9]+\s*" + re.escape(labels.step_suffix))
-        if not re.fullmatch(pattern, caption):
-            raise LiveLadderDiffError("document_not_writable", "请保持目标简单梯形图处于活动的离线写入模式。")
-        project_titles = [session.title, *self._child_window_titles(session)]
-        if any(re.search(labels.busy_status, title, re.I) for title in project_titles):
-            raise LiveLadderDiffError("document_not_writable", "当前工程存在监视、模拟或未转换状态。")
+        mode = labels.write_mode if writable else labels.read_mode
+        read_only_suffix = "" if writable else r"(?:\s+\((?:Read Only|只读)\))?"
+        return re.compile(r"\[PRG\]\s*" + re.escape(mode) + r"\s+" + program
+                          + read_only_suffix + r"\s+[0-9]+\s*" + re.escape(labels.step_suffix) + r"s?", re.I)
+
+    def _active_document_handle(self, session, program, language):
+        import win32gui
+
+        self._require_offline(session)
+        _, document = self._mdi_state(session)
+        caption = win32gui.GetWindowText(document).strip() if document else ""
+        if self._page_pattern(r".+", language, writable=False).fullmatch(caption):
+            raise LiveLadderDiffError("read_only_mode", "活动程序处于读出模式，请在 IDE 中确认所需模式。")
+        if not self._page_pattern(re.escape(program), language, writable=True).fullmatch(caption):
+            raise LiveLadderDiffError("document_not_writable", "未确认目标程序处于活动的离线写入模式。")
         return document
 
     def _dialogs(self, session):
@@ -137,9 +168,22 @@ class LiveLadderWindow(WarmWindowAutomation):
 
         win32gui.EnumWindows(visit, None)
         win32gui.EnumChildWindows(session.window_handle, visit, None)
+        # The comment table embeds a modeless child dialog. It remains visible
+        # while the CSV popup disables the frame, so identify it by MDI ancestry.
+        mdi = win32gui.FindWindowEx(session.window_handle, 0, "MDIClient", None)
+        if mdi:
+            for handle in tuple(handles):
+                if not win32gui.GetWindowLong(handle, -16) & 0x40000000:  # WS_CHILD
+                    continue
+                child = handle
+                while win32gui.GetParent(child) not in (0, mdi, session.window_handle):
+                    child = win32gui.GetParent(child)
+                if (win32gui.GetParent(child) == mdi
+                        and _COMMENT_PAGE.fullmatch(win32gui.GetWindowText(child).strip())):
+                    handles.remove(handle)
         return sorted(handles)
 
-    def inspect_live_ladder_target(self, session, *, project_path, program_name):
+    def inspect_live_ladder_target(self, session, *, project_path, program_name, activate=False):
         import win32gui
 
         path = Path(project_path).expanduser()
@@ -152,16 +196,78 @@ class LiveLadderWindow(WarmWindowAutomation):
             raise LiveLadderDiffError("unsupported_window", "此入口支持 1.635.0.1 简体中文和英文界面。")
         if self._dialogs(current) or not win32gui.IsWindowEnabled(current.window_handle):
             raise LiveLadderDiffError("window_busy", "GX Works2 当前有未完成的操作或原生对话框。")
-        document = self._active_document_handle(current, program_name, language)
-        if language == "en":
-            self._find_project_tree_item(self._main_window(current), current.process_id,
-                                         (("POU", "Program", program_name),))
-        else:
-            self._require_native_program_source(current)
-        profile, _ = self.project_status(current, language)
+        self._require_offline(current)
+        window = self._main_window(current)
+        paths = (("POU", "Program", program_name),) if language == "en" else (
+            ("程序部件", "程序", program_name), ("程序", program_name))
+        try:
+            tree, item = self._find_project_tree_item(window, current.process_id, paths)
+        except (RuntimeError, IndexError) as error:
+            raise LiveLadderDiffError("unbound_document", "无法在原生工程导航中唯一定位目标程序。") from error
+        try:
+            document = self._active_document_handle(current, program_name, language)
+        except LiveLadderDiffError as error:
+            if not activate or error.code != "document_not_writable":
+                raise
+            document = self._open_program_page(current, path, language, program_name, window, tree, item)
+        profile, project_language = self.project_status(current, language)
         if profile is None or not profile.program_supported:
             raise LiveLadderDiffError("unknown_cpu", "无法从原生状态栏确认梯形图 CPU。")
-        return _Target(path, program_name, profile.cpu, document, language)
+        return _Target(path, program_name, profile.cpu, document, language,
+                       tuple(project_language["codepage_candidates"]))
+
+    def _open_program_page(self, session, path, language, program, window, tree, item):
+        import win32gui
+        from .navigation import open_tree_item
+
+        def ready():
+            current = self._frame(session, path)
+            if self._dialogs(current) or not win32gui.IsWindowEnabled(current.window_handle):
+                raise LiveLadderDiffError("window_busy", "目标程序切换期间出现原生对话框。")
+            self._require_offline(current)
+            return current
+
+        current = ready()
+        mdi, active = self._mdi_state(current)
+        escaped = re.escape(program)
+        read = self._page_pattern(escaped, language, writable=False)
+        write = self._page_pattern(escaped, language, writable=True)
+        matches = []
+        child = win32gui.FindWindowEx(mdi, 0, None, None)
+        while child:
+            caption = win32gui.GetWindowText(child).strip()
+            if read.fullmatch(caption):
+                raise LiveLadderDiffError("read_only_mode", "目标程序处于读出模式。")
+            if write.fullmatch(caption):
+                matches.append(child)
+            child = win32gui.FindWindowEx(mdi, child, None, None)
+        if len(matches) > 1:
+            raise LiveLadderDiffError("unbound_document", "有多个同名的写入程序页。")
+        current = ready()
+        if self._mdi_state(current) != (mdi, active):
+            raise LiveLadderDiffError("stale_target", "定位目标程序前活动页面已经改变。")
+        if matches:
+            self._send_with_timeout(mdi, 0x0222, matches[0])  # WM_MDIACTIVATE
+        else:
+            try:
+                open_tree_item(tree, item, owner=window, process_id=current.process_id,
+                               open_selected=self._send_tree_enter, check_window=ready)
+            except RuntimeError as error:
+                if isinstance(error, LiveLadderDiffError):
+                    raise
+                raise LiveLadderDiffError("unbound_document", "无法打开原生工程导航中的目标程序。") from error
+        deadline = time.monotonic() + min(self.timeout, 4)
+        while True:
+            current = ready()
+            try:
+                document = self._active_document_handle(current, program, language)
+                if matches and document != matches[0]:
+                    raise LiveLadderDiffError("stale_target", "定位后程序窗口身份发生变化。")
+                return document
+            except LiveLadderDiffError as error:
+                if error.code != "document_not_writable" or time.monotonic() >= deadline:
+                    raise
+            time.sleep(.05)
 
     def _bound(self, session, target):
         current = self._frame(session, target.project_path)
@@ -218,7 +324,7 @@ class LiveLadderWindow(WarmWindowAutomation):
         texts = [(child, " ".join(self._read_control_text(child).split()))
                  for child in self._children_with_class(dialog, "Static")]
         content = " ".join(value for _, value in texts if value)
-        if re.search(r"未转换|\bunconverted\b|\bnot (?:been )?converted\b", content, re.I):
+        if _UNCONVERTED_NOTICE.search(content):
             raise LiveLadderDiffError("unconverted_program", "GX Works2 提示存在未转换的梯形图。")
         permitted = {labels.export_prompt}
         if importing:
@@ -264,8 +370,14 @@ class LiveLadderWindow(WarmWindowAutomation):
 
         captions = {"打开", "Open"} if importing else {"另存为", "Save As", "保存", "Save"}
         titles = {ui_text("dialog_csv_read" if importing else "dialog_csv_write", target.language), *captions}
-        if win32gui.GetWindowText(dialog).strip() not in titles:
-            raise LiveLadderDiffError("unexpected_dialog", "GX Works2 未显示预期的 CSV 文件选择窗口。")
+        title = win32gui.GetWindowText(dialog).strip()
+        if title not in titles:
+            self._only_dialog(session, target, dialog)
+            content = " ".join(" ".join(self._read_control_text(child).split())
+                               for child in self._children_with_class(dialog, "Static")).strip()
+            if _UNCONVERTED_NOTICE.search(content):
+                raise LiveLadderDiffError("unconverted_program", "GX Works2 提示存在未转换的梯形图。")
+            raise LiveLadderDiffError("unexpected_dialog", f"GX Works2 显示了不同的 CSV 文件选择提示：{title} {content}")
         edits = [child for child in self._children_with_class(dialog, "Edit")
                  if win32gui.IsWindowEnabled(child)
                  and win32process.GetWindowThreadProcessId(child)[1] == session.process_id

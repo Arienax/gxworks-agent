@@ -62,11 +62,11 @@ def _selection(hwnd):
     return left.value, right.value
 
 
-def replace_text(hwnd, expected, target, check_page, *, span=None):
+def replace_text(hwnd, expected, target, check_page, *, span=None, expected_raw=None):
     check_page()
     raw = read_text(hwnd)
     old, new = normalized(raw), normalized(target)
-    if '\x00' in new or old != normalized(expected):
+    if '\x00' in new or old != normalized(expected) or (expected_raw is not None and raw != expected_raw):
         raise NativeEngineeringDriverError("活动 ST 正文与预期旧值不同，或新正文包含空字符。")
     lo, hi, inserted = span if span is not None else changed_range(old, new)
     if not 0 <= lo <= hi <= len(old) or old[:lo] + inserted + old[hi:] != new:
@@ -98,9 +98,15 @@ def replace_text(hwnd, expected, target, check_page, *, span=None):
             if normalized(actual) != new:
                 raise NativeEngineeringDriverError("ST 编辑命令后，当前正文与预期结果不同。")
             caret = start + len(inserted.encode('utf-16-le')) // 2
-            if _selection(hwnd) == (caret, caret) and (original[1] <= start or original[0] >= end):
-                shift = 0 if original[1] <= start else caret - end
-                _send(hwnd, 0x00B1, original[0] + shift, original[1] + shift)
+            if _selection(hwnd) == (caret, caret):
+                def relocated(position):
+                    if position <= start:
+                        return position
+                    if position >= end:
+                        return position + caret - end
+                    return min(position, caret)
+
+                _send(hwnd, 0x00B1, *map(relocated, original))
                 scroll = first_line - _send(hwnd, 0x00CE)
                 if scroll:
                     _send(hwnd, 0x00B6, 0, scroll)  # EM_LINESCROLL

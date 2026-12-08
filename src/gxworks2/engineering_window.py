@@ -398,8 +398,21 @@ class EngineeringWindow:
 
     def _program_page(self, name, kind='program', language='fbd'):
         owner = '程序' if kind == 'program' else 'FB/FUN'
-        pattern = '^' + re.escape(self.desktop._program_title(name, kind, language)) + r'\s*$'
-        document = self.desktop._navigate([('程序部件', owner, name, '程序本体')], pattern)
+        if kind == 'function':
+            if language != 'st' or getattr(self.desktop, 'native_ui_language', None) != 'en':
+                raise NativeEngineeringDriverError('当前界面语言或实现语言的函数编辑页尚未确认。',
+                    observation={'code': 'GX2_ST_FUNCTION_UNSUPPORTED'})
+            title = f'{name} [FUN: Word[Signed]] Program [ST]'
+        else:
+            title = self.desktop._program_title(name, kind, language)
+        pattern = '^' + re.escape(title) + r'\s*$'
+        try:
+            document = self.desktop._navigate([('程序部件', owner, name, '程序本体')], pattern)
+        except NativeEngineeringDriverError as error:
+            if kind != 'function':
+                raise
+            raise NativeEngineeringDriverError(f'未确认指定函数的 Word[Signed] ST 程序本体。{error}',
+                observation={**error.observation, 'code': 'GX2_ST_FUNCTION_PAGE_UNCONFIRMED'}) from error
         if language != 'st':
             return document
         # GX exposes the MDI title before finishing the RichEdit reload. Take

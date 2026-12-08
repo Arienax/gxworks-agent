@@ -673,9 +673,10 @@ class NativeEngineeringDriver:
     def read_st(self, name, kind='program'):
         return ProgramEditor(self).read_st(name, kind)
 
-    def edit_st_selection(self, name, expected, replacement, *, prefix, suffix, kind='program'):
+    def edit_st_selection(self, name, expected, replacement, *, prefix, suffix, kind='program',
+                          expected_sha256=None, syntax_check=False):
         return ProgramEditor(self).edit_st_selection(name, expected, replacement,
-                                                     prefix=prefix, suffix=suffix, kind=kind)
+            prefix=prefix, suffix=suffix, kind=kind, expected_sha256=expected_sha256, syntax_check=syntax_check)
 
     def _write_st(self, name, text, *, before=None, kind='fb'):
         return ProgramEditor(self)._write_st(name, text, before=before, kind=kind)

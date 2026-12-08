@@ -67,8 +67,8 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `read_gxworks2_active_st`, `edit_st_selection` | 读取活动 ST 正文，以唯一的前缀、原文和后缀定位原 `RichEdit20W` 控件中的选区，局部替换并回读。 |
-| `read_live_ladder`, `apply_live_ladder_diff` | 读取活动简单 LD 的指令及可识别梯级。按原步号和相邻内容提出修改；写入时导入整份活动程序 CSV，随后独立导出核对。梯级增删仅限 FX3U/FX3UC。 |
+| `read_gxworks2_active_st`, `edit_st_selection` | 按行分页读取活动 ST 正文，以唯一前缀、原文和后缀定位选区并回读。可校验完整正文版本并在写前检查候选语法。 |
+| `read_live_ladder`, `apply_live_ladder_diff` | 定位离线写入的简单 LD 页，读取指令、梯级和附属文本。按原步号和相邻内容替换指令或增删独立梯级，导入后逐行核对整份 CSV。 |
 | `read_active_st`, `replace_active_st` | 在 GX Works3 以 UIA 读取活动 ST。写入要求目标窗口在前台，使用原生行跳转局部替换并回读正文。 |
 
 实测范围和拒绝条件见[活编辑工作流](workflows.md#活动窗口读写)。
