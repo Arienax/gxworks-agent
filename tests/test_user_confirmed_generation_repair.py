@@ -88,8 +88,10 @@ def test_automatic_deterministic_field_repair_uses_no_second_model_call(offline,
 
         preview = client.get(f"/api/jobs/{bad_job}/preview")
         assert preview.status_code == 200, preview.text
-        assert "<svg" in preview.json()["svg"]
-        assert preview.json()["ladder"]["rungs"][0]["branches"][0]["outputs"][0]["opcode"] == "DMOV"
+        body = preview.json()
+        assert "<svg" in body["svg"]
+        instructions = body["ladder"]["rungs"][0]["ordered_instructions"]
+        assert ("DMOV", ["K0", "D0"]) in [(row["op"], row["args"]) for row in instructions]
 
 
 class ModifierTypoProvider:
@@ -132,7 +134,8 @@ def test_automatic_unique_opcode_repair_is_model_free(offline, tmp_path):
         assert len(provider.requests) == 1, "deterministic modifier repair must not call model"
         assert len(factory_calls) == 1, "deterministic modifier repair must not initialize provider"
         preview = client.get(f"/api/jobs/{first}/preview").json()
-        assert preview["ladder"]["rungs"][0]["branches"][0]["outputs"][0]["opcode"] == "DADDP"
+        instructions = preview["ladder"]["rungs"][0]["ordered_instructions"]
+        assert ("DADDP", ["D0", "D2", "D4"]) in [(row["op"], row["args"]) for row in instructions]
         assert service.projects.project(project)["version_count"] == 1
 
 

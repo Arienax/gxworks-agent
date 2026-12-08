@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 from application.workbench import WorkbenchService
 from application.workspace import ConflictError
 from model_runtime.provider import TextDelta
-from test_web_api import ORIGIN, _Provider, _app, _complete, offline, _ladder, offline_runtime_profile
+from plc.ir import ir_to_ladder
+from test_web_api import ORIGIN, _Provider, _app, _complete, offline, offline_runtime_profile
 
 
 def prepared(tmp_path, blocked=False):
@@ -67,8 +68,18 @@ def test_ready_job_preview_uses_its_exact_automatically_saved_version(offline, t
         pid, jid, output, headers = generate(client, service)
         preview = client.get(f'/api/jobs/{jid}/preview')
         assert preview.status_code == 200, preview.text
-        assert preview.json()['proposal_id'] == output['proposal_id']
-        assert preview.json()['ladder']['rungs'] == _ladder()['rungs']
+        body = preview.json()
+        assert body['proposal_id'] == output['proposal_id']
+        rungs = body['ladder']['rungs']
+        instructions = [
+            (row['op'], row['args'])
+            for rung in rungs
+            for row in rung['ordered_instructions']
+            if row['kind'] == 'instruction'
+        ]
+        assert instructions == [('LD', ['X0']), ('OUT', ['Y0']), ('END', [])]
+        saved_program = service.projects.program(pid, output['version_id'])
+        assert rungs == ir_to_ladder(saved_program)['rungs']
         assert service.projects.project(pid)['version_count'] == 1
         response = client.post(f'/api/proposals/{output["proposal_id"]}/decision', json={'decision': 'accept'}, headers=headers)
         assert response.status_code == 200 and response.json()['proposal']['status'] == 'accepted'
@@ -114,6 +125,7 @@ def test_manual_version_redraw_recovers_missing_svg_without_writes(offline, tmp_
                               json={'decision': 'accept'}, headers=headers)
         assert accepted.status_code == 200
         vid = service.projects.project(pid)['active_version_id']
+        saved_program = service.projects.program(pid, vid)
         service.projects.artifact(pid, vid, 'svg').unlink()
         before = {str(p): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
         for theme in ('light', 'dark'):
@@ -121,7 +133,7 @@ def test_manual_version_redraw_recovers_missing_svg_without_writes(offline, tmp_
             assert response.status_code == 200, response.text
             assert response.json()['read_only'] and response.json()['version_id'] == vid
             assert '<svg' in response.json()['svg']
-            assert response.json()['ladder']['rungs'] == _ladder()['rungs']
+            assert response.json()['ladder']['rungs'] == ir_to_ladder(saved_program)['rungs']
         assert before == {str(p): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
         assert service.projects.project(pid)['version_count'] == 1
         assert client.get(f'/api/projects/{pid}/versions/{vid}/preview?theme=bad').status_code == 422
