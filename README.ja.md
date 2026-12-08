@@ -106,7 +106,7 @@ Web ワークベンチでは GXW のインポート手順が共通化され、�
 .\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2'
 ```
 
-[NATIVE-CAPABILITIES.md](NATIVE-CAPABILITIES.md) · [INTERFACE-PROVENANCE.md](INTERFACE-PROVENANCE.md)
+[ネイティブ機能](docs/NATIVE-CAPABILITIES.md) · [インターフェースの来歴](docs/INTERFACE-PROVENANCE.md) · [相互運用の原則](docs/INTEROPERABILITY.md)
 
 <a name="gxworks3"></a>
 
@@ -114,7 +114,7 @@ Web ワークベンチでは GXW のインポート手順が共通化され、�
 
 GX Works3 は専用の MCP ファイル処理を使います。`local` モードの 68 ツールのうち 11 が GX Works3 専用です。Web の通常のプロジェクト作成には GX Works2 を使います。オフラインの確認は 7z 形式の `.gx3` にも対応します。ネイティブ操作には Windows とローカルの GX Works3 が必要です。Windows リリースには `PlcAi.GxWorks3Adapter.exe` が同梱されています。ソース版では[アダプターのビルドスクリプト](tools/build_gxworks3_adapter.ps1)を使うか、`GXWORKS3_ADAPTER_EXE` でアダプターを指定します。
 
-GX Works3 COM はローカルに登録された TypeLib を使用します。許諾、署名、ダウンロード記録の詳細は[インターフェースの来歴](INTERFACE-PROVENANCE.md)を参照してください。
+GX Works3 COM はローカルに登録された TypeLib を使用します。第三者による統合の許諾は未確認です。詳細は [GX Works3 インターフェースの来歴](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)を参照してください。
 
 **CPU の対応範囲。** GX Works3 `1.128.0.1` では、**プログラム可能な非安全系 CPU 21 機種**で作成、コンパイル、コールド再オープン、Simulator3 に対応します。iQ-F は FX5S、FX5U、FX5UC、FX5UJ の 4 機種です。FX5UC は作成メニュー、保存後、オンラインのいずれも FX5U として扱われます。iQ-R は標準型 8 機種、Ethernet 内蔵型 5 機種、プロセス型 4 機種の計 17 機種です。[対応機種一覧と手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 

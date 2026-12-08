@@ -8,14 +8,15 @@ from .source_policy import CACHE_DIRECTORIES, RETIRED_NATIVE_FILES
 
 
 DOCUMENTS = {
-    'INTERFACE-PROVENANCE.md': ('Retained interfaces', 'Retired public components', 'GXW3CallLib',
-                                'written third-party SDK authorization', 'e-F@ctory Alliance',
-                                '_ST_PLC_FILE_DATA', '568 bytes', '561-byte', 'Pack=1'),
-    'INTEROPERABILITY-POLICY.md': ('Prohibited techniques', 'Review checklist', 'RTTI'),
-    'NATIVE-CAPABILITIES.md': ('Capability Registry', 'Unsupported operations', 'CAPABILITY_UNSUPPORTED',
-                               'registered_typelib_unlicensed'),
-    'THIRD_PARTY_NOTICES.md': ('MX Component', 'GX Works3', 'IEC 61131-10', 'INTERFACE-PROVENANCE.md'),
-    'LICENSE-SCOPE.md': ('GX Works3', 'MX Component', 'PLCopen XML', 'INTEROPERABILITY-POLICY.md'),
+    'docs/INTEROPERABILITY.md': ('documented SDKs', 'independent codecs', 'access controls',
+                                'proprietary code or resources', 'vendor authorization'),
+    'docs/INTERFACE-PROVENANCE.md': ('GXW3CallLib', 'vendor_registered_typelib', 'Third-party integration authorization',
+                                    'written third-party SDK authorization', 'PLCopen XML', 'Windows UI Automation'),
+    'docs/NATIVE-CAPABILITIES.md': ('Capability Registry', 'Unsupported operations', 'CAPABILITY_UNSUPPORTED',
+                                    'OfflineProjectProvider', 'OfficialComSdkProvider', 'RegisteredComProvider',
+                                    'OfficialImportExportProvider', 'UiAutomationProvider', 'vendor_registered_typelib'),
+    'THIRD_PARTY_NOTICES.md': ('MX Component', 'GX Works3', 'IEC 61131-10', 'docs/INTERFACE-PROVENANCE.md'),
+    'LICENSE-SCOPE.md': ('GX Works3', 'MX Component', 'PLCopen XML', 'docs/INTEROPERABILITY.md'),
 }
 RETIRED_EXECUTABLES = ('PlcAi.ActiveDocument.exe', 'PlcAi.WorkspaceSourceSave.exe')
 SOURCE_ROOTS = ('native_adapters', 'src', 'simulator_gateway', 'hardware_reader', 'tools')

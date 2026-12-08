@@ -67,7 +67,7 @@ R04CPU 默认的 `ST` 与文件寄存器 `R` 分配为零。默认工程上的 `
 
 SFCPU 和 PSFCPU 无头新建返回受保护空工程的 `output_path`，`gx3_ref` 为 `null`。编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`。在 GX Works3 中打开后继续操作。`RJ72GF15-T2`、`RJ72GF15-T2(SR)` 和 `RJ72GF15-T2(LR)` 的程序新建返回 `parameter_only_target`。
 
-可先用 `new_pous` 保存 FB/FUN，再对新 `gx3_ref` 用 `st_edits` 补齐扫描程序里的调用。默认模式下，编译和冷重开可完成，下载列表未验证时 `pou_download.status` 为 `unsupported`。在受支持版本显式开启下载检查后，缺失或 0 字节的必需文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。[接口来源与下载列表布局](../../../INTERFACE-PROVENANCE.md#download-record-alignment)
+可先用 `new_pous` 保存 FB/FUN，再对新 `gx3_ref` 用 `st_edits` 补齐扫描程序里的调用。默认模式下，编译和冷重开可完成，下载列表未验证时 `pou_download.status` 为 `unsupported`。在受支持版本显式开启下载检查后，缺失或 0 字节的必需文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。[GX Works3 接口来源与下载列表限制](../../../docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)
 
 LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 `{conditions, fb_call:{instance, inputs, outputs, eno}}`。`inputs` 和 `outputs` 以引脚名为键、设备或标签为值。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 用 `conditions` 接 EN、`eno` 接 ENO，省略 `conditions` 或传 `[]` 时用 `SM400` 接 EN。ST / Inline ST 无条件调用此类 FB 时显式传 `EN := TRUE`，有条件调用时传入相应 BOOL。调用无 EN/ENO 的自定义 FUN 使用 `{fun_call:{function, inputs, result}}`，绑定全部输入及一个返回值。编译回执可核对同会话的 `warm_pou_download` 与冷重开的 `pou_download`。
 
@@ -81,7 +81,7 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
 
 ## GXW 离线交付与可见编译
 
-使用支持的离线 GXW 读写流程保存工程。`compile_project` 构建 Core 产物。需要厂商编译结果时在已绑定的可见 GX Works2 工程中使用 CompileInspector。界面状态不明确时，用 `list_gxworks2_sessions` 识别窗口，再用 `inspect_gxworks2_ui(mode="live")` 查看实际控件和状态栏。旧 `validate_project(native=true)` 与 `execute_native_engineering` 的 `background` 及依赖进程内存的 `live` 请求返回 `CAPABILITY_UNSUPPORTED`。授权与可用范围见[原生能力](https://github.com/Arienax/gxworks-agent/blob/main/NATIVE-CAPABILITIES.md)。
+使用支持的离线 GXW 读写流程保存工程。`compile_project` 构建 Core 产物。需要厂商编译结果时在已绑定的可见 GX Works2 工程中使用 CompileInspector。界面状态不明确时，用 `list_gxworks2_sessions` 识别窗口，再用 `inspect_gxworks2_ui(mode="live")` 查看实际控件和状态栏。旧 `validate_project(native=true)` 与 `execute_native_engineering` 的 `background` 及依赖进程内存的 `live` 请求返回 `CAPABILITY_UNSUPPORTED`。可用范围见[原生能力](../../../docs/NATIVE-CAPABILITIES.md)。
 
 ## Simulator2 观察
 

@@ -52,12 +52,16 @@ def test_report_keeps_signatures_and_matches_registration(tmp_path, monkeypatch)
     assert result['installed_ui_codepages'] == [932, 936]
     assert result['gxworks3']['call_dll']['signature'] == signature
     assert result['capabilities']['gxw3_com']['status'] == 'available'
+    assert result['providers']['registered_com'] == {'gxw3_com': result['capabilities']['gxw3_com']}
+    assert result['capabilities']['gxw3_com']['provenance'] == 'vendor_registered_typelib'
+    assert set(result['providers']['official_com_sdk']) == {'mx_simulator2', 'mx_hardware_read'}
     assert result['capabilities']['mx_simulator2']['status'] == 'available'
     assert result['capabilities']['mx_hardware_read']['status'] == 'unavailable'
     assert result['verification']['status'] == 'unsupported'
     saved = json.loads(profile.read_text(encoding='utf-8'))
     assert saved['schema_version'] == 2 and saved['gx_works2_executable'] == str(gx2)
     assert saved['compatibility']['gxworks2']['executable']['signature'] == signature
+    assert saved['compatibility']['providers'] == result['providers']
     for field in ('private_anchors', 'live_anchors', 'structured_envelope', 'resolved_rvas'):
         assert field not in json.dumps(saved)
 

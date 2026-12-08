@@ -106,7 +106,7 @@ The compatibility report describes local installation metadata, signatures, COM 
 .\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2'
 ```
 
-[NATIVE-CAPABILITIES.md](NATIVE-CAPABILITIES.md) · [INTERFACE-PROVENANCE.md](INTERFACE-PROVENANCE.md)
+[Native capabilities](docs/NATIVE-CAPABILITIES.md) · [Interface provenance](docs/INTERFACE-PROVENANCE.md) · [Interoperability principles](docs/INTEROPERABILITY.md)
 
 <a name="gxworks3"></a>
 
@@ -114,7 +114,7 @@ The compatibility report describes local installation metadata, signatures, COM 
 
 GX Works3 uses 11 dedicated MCP tools within the 68-tool `local` catalog. The Web workbench uses GX Works2 for normal project creation. Offline inspection supports 7z-packed `.gx3` files. Native operations require Windows and a local GX Works3 installation. The Windows release includes `PlcAi.GxWorks3Adapter.exe`. For a source checkout, use [the adapter build script](tools/build_gxworks3_adapter.ps1) or set `GXWORKS3_ADAPTER_EXE`.
 
-GX Works3 COM uses a registered local TypeLib. The authorization, signature requirements and download-record layout are documented in [interface provenance](INTERFACE-PROVENANCE.md).
+GX Works3 COM uses the locally registered TypeLib. Third-party integration authorization remains unconfirmed. See [interface provenance](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib).
 
 **CPU coverage.** GX Works3 `1.128.0.1` supports authoring, compilation, cold reopen, and Simulator3 on **21 programmable non-safety targets**. The four iQ-F targets are FX5S, FX5U, FX5UC, and FX5UJ. FX5UC uses the FX5U creation menu and saves and appears online as FX5U. The 17 iQ-R targets are eight standard CPUs, five Ethernet CPUs, and four process CPUs. [Supported models and workflow](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 

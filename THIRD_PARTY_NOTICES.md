@@ -7,7 +7,11 @@ GXWorks Agent is independent of Mitsubishi Electric. GX Works, MELSEC and
 Mitsubishi Electric are trademarks of their respective owners. This repository
 ships project-authored helpers and blank project templates for interoperability. GX Works2, GX Works3 and MX Component binaries and manuals are obtained separately from Mitsubishi Electric. See [license scope](LICENSE-SCOPE.md).
 
-The GX Works3 adapter binds to the locally registered GXW3CallLib TypeLib. No Mitsubishi Electric written third-party SDK authorization has been obtained. XML exchange follows [IEC 61131-10](https://webstore.iec.ch/en/publication/33034) and [PLCopen XML](https://www.plcopen.org/standards/xml-echange/) within supported scope. See [interface provenance](INTERFACE-PROVENANCE.md), [interoperability policy](INTEROPERABILITY-POLICY.md), and [native capabilities](NATIVE-CAPABILITIES.md).
+The GX Works3 adapter uses the locally registered GXW3CallLib TypeLib. Third-party integration authorization remains unconfirmed. See [interface provenance](docs/INTERFACE-PROVENANCE.md#third-party-integration-authorization).
+
+XML exchange follows IEC 61131-10 and PLCopen XML within the supported scope. [IEC 61131-10](https://webstore.iec.ch/en/publication/33034) · [PLCopen XML](https://www.plcopen.org/standards/xml-echange/)
+
+See the [interoperability principles](docs/INTEROPERABILITY.md) and [native capabilities](docs/NATIVE-CAPABILITIES.md).
 
 Python and npm dependencies retain their own licenses and copyright notices.
 Dependency versions are listed in `requirements/` and `web/package-lock.json`.

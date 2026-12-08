@@ -1,0 +1,21 @@
+# Interface provenance
+
+| Interface | Provenance | Source |
+| --- | --- | --- |
+| Offline GXW and GX3 | `self_authored_offline` | Independently implemented codecs read and write supported project snapshots and templates. |
+| MX Component | `vendor_documented_sdk` | The Simulator2 helper uses ActProgType and the hardware reader uses ActUtlType with a configured logical station. [Mitsubishi Electric MX Component reference manual](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh082395eng/sh082395engi.pdf) |
+| GX Works2 CSV and GX Works3 XML | `official_file_exchange` | CSV follows the documented GX Works2 format. XML follows IEC 61131-10 and PLCopen XML within the supported scope. Native GX Works3 transfer also depends on the registered COM interface. [GX Works2 manuals](https://www.mitsubishielectric.com/fa/download/search.page?kisyu=%2Fplceng&mode=manual&q=GX+Works2) · [IEC 61131-10](https://webstore.iec.ch/en/publication/33034) · [PLCopen XML](https://www.plcopen.org/standards/xml-echange/) |
+| Windows desktop automation | `ui_automation` | GX Works2 GUI workflows use standard Win32 controls, Windows UI Automation and Microsoft Active Accessibility in an interactive desktop session. [Windows UI Automation](https://learn.microsoft.com/en-us/windows/win32/winauto/entry-uiauto-win32) · [Microsoft Active Accessibility](https://learn.microsoft.com/en-us/windows/win32/winauto/how-active-accessibility-works) |
+| GX Works3 COM | `vendor_registered_typelib` | The adapter uses the GXW3CallLib TypeLib registered by the local GX Works3 installation. |
+
+The current release does not provide features that depend on unpublished internal interfaces or process-memory access.
+
+## GX Works3 registered TypeLib
+
+Download-list checks have version-dependent compatibility limits and are disabled by default.
+
+### Third-party integration authorization
+
+Users must supply their own licensed installations of the vendor software and assess the applicable terms. Local COM and TypeLib registration identify the interface used by the adapter. Third-party integration authorization remains unconfirmed. The project has not obtained written third-party SDK authorization from Mitsubishi Electric.
+
+See the [interoperability principles](INTEROPERABILITY.md), [native capabilities](NATIVE-CAPABILITIES.md), and [license scope](../LICENSE-SCOPE.md).
