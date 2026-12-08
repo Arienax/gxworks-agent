@@ -1,0 +1,68 @@
+# 工具职责索引
+
+这是查找入口的索引，不复制完整参数 schema。实际名称、可用性、权限与字段以当前服务 `tools/list` 和 instructions 为准。安装版落后于源码时，按其支持的合同工作并说明差异；不要给旧工具发送新字段。
+
+## 工程、设计和规格
+
+| 工具 | 用途 |
+| --- | --- |
+| `list_projects`, `create_project`, `select_project` | 独立 local 会话的工程发现、创建和明确选择；create 指定 CPU/语言及 Direct/Design。 |
+| `get_current_project`, `get_project_artifacts` | 当前工程/版本状态、已保存受管理产物。后者属于 local 扩展。 |
+| `import_gxw_project` | local 将实际 GXW 导入为源码版本，多程序文件明确 program。 |
+| `get_design_context`, `propose_design_plan`, `confirm_design_plan` | local Design 分析、修复草稿、确认方案和用户参数答案。 |
+| `get_project_spec`, `update_project_spec`, `confirm_project_spec` | 读取规格、修改草稿、确认指定修订；后两者经过共享提案/保存流程。 |
+| `get_operation_status` | 查看实际操作/提案完成状态，不能用于授予权限。 |
+
+`create_project.plc_model` 使用 GX Works2 新建对话框的 CPU 系列名，如 `FX3U`、`FX3U/FX3UC`、`FX3G/FX3GC`、`L02/L02-P`、`Q03UDV`；不传 `FX3U-48M`、`FX3U-48MR/ES` 等完整订货型号。点数、输出类型与环境等级另存为工程参数。完备规格/转写用 `generation_mode="direct"`，开放式方案比较用 `design`。
+
+## 知识、生成和源码
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_generation_context` | 返回新建或编辑合同、完整生成输入、相关官方手册定位和候选输出要求。显式使用 `plan_review` 时按返回合同处理。 |
+| `search_plc_manual` | 查询指令、软元件和错误码时优先调用。按 CPU 和编程语言返回三菱官方在线 PDF 直链、章节、页码和待核对事项，无需本地 RAG 或 `web_search`。`debug=true` 可查看 `match_trace`。 |
+| `read_official_manual_pages` | 用 `manual_id` 和最多 6 个 `pdf_pages` 读取官方原文。首次可下载已登记的 PDF，后续复用缓存。`render_images=true` 返回服务器本地 PNG 路径。 |
+| `create_program_candidate`, `patch_program` | Ladder 候选与局部修改；不直接编辑 canonical IR。 |
+| `get_current_program_info`, `read_network` | 读取当前程序结构及网络，支持范围由实际 schema 决定。 |
+| `get_fbd_catalog` | FBD 参数合同、块/端口/任务等定义；按文档分页读取。 |
+| `read_fbd_project`, `read_fbd_libraries`, `read_fbd_definition` | FBD 源码、库和完整定义。 |
+| `create_fbd_candidate` | FBD 图形与定义操作；新建 generate、ST FB、库导入等操作以 parameter_schema 为准。 |
+| `read_st_project`, `create_st_candidate` | ST 正文/声明读取、新建或既有源码操作；当前 public 新建用 generate/st_text。 |
+| `read_sfc_project`, `create_sfc_candidate` | SFC 结构读取、新建或既有源码操作；不沿用旧版一律要求基底的结论。 |
+| `read_gxw_source`, `edit_gxw_project` | 读取保存版本的实际源码身份，联合修改 ST/FBD 调用者及声明等；编辑绑定 version_id。 |
+
+## 检查、原生工程和发现
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_diagnostics`, `validate_current_program` | 当前程序的静态诊断/验证；不代表真实 PLC 行为。 |
+| `compile_project` | Core 编译及产物构建，不能用来证明 GX Works2 原生编译。 |
+| `validate_project` | 默认执行本地检查。旧 native=true 返回 CAPABILITY_UNSUPPORTED。 |
+| `inspect_native_environment` | 只读检查 GX Works2/3 安装、文件签名、COM 注册与当前 Provider 能力。 |
+| `configure_native_environment` | 保存当前用户的兼容性报告。旧 verify_project 参数返回不支持的校验状态。 |
+| `import_current_program_to_gxworks2` | 按已有执行策略导入当前程序；pending 不是导入成功。 |
+| `execute_native_engineering` | 可见工程批次。公开版对旧 background 和依赖进程内存的 live 请求返回 CAPABILITY_UNSUPPORTED。 |
+| `get_native_engineering_session`, `pause_native_engineering_session` | 为历史持续会话保留的兼容工具。公开版的可见编译走 CompileInspector。 |
+| `inspect_gxw_project`, `inspect_gxworks2_csv_files` | 外部 GXW/CSV 只读检查并获得来源引用。 |
+| `inspect_gx3_project` | 盘点外部 .gx3。传 `path` 或 `data_base64`，可读时获得会话 `gx3_ref`。`include_declarations` 可分页读标签和结构字段。 |
+| `read_gx3_source` | 用 `source_id` 分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。 |
+| `trace_gx3_device` | 查看指定软元件的写入、已验证 LD 条件和软元件注释。 |
+| `read_gx3_simulator_devices` | 读取隔离 Simulator3 的上电快照，采样 D 字和 M/Y/SM 位。CPU 故障或停机时，查看 `simulation` 中的诊断。 |
+| `run_gx3_simulator_scenario` | 仅 local 模式。用编译后的可编程非安全 iQ-F/iQ-R 工程 `gx3_ref` 或 `path`，在同一个隔离 Simulator3 中顺序执行 1–32 步。`timeout` 默认 180 秒，范围 15–300 秒。每步可包含 `label`、`writes`、`wait_ms`、`reads`、`expect`。`coverage` 回报程序 X 输入激励与 Y 输出观测。只写仿真 CPU 的 X/M/Y/B/L 位和 D/W/R 字。SM/SD 只读，R 取决于工程的文件寄存器配置。 |
+| `lint_gx3_project` | 只读检查 LD 联锁、模式、复位、状态级联、字对重叠、未用 I/O、写入冲突和扫描顺序，以及 GX3 ST 静态检查摘要。 |
+| `validate_gx3_st` | 按目标 CPU 预检 ST/Inline ST。有 `source_plc_model` 时提供迁移建议。 |
+| `validate_gx3_ladder` | 按 iQ-F/iQ-R 型号预检梯形图 JSON。查看 `write_path`、离线 `supported_ops` 或原生 `body_mld_capabilities`。FX5U、R04CPU 的浮点比较及 `EMOV` 实数源接受 JSON `60`、`75.5` 或 `E60`、`E75.5` 字符串。 |
+| `create_gx3_project` | local 模式按本机 CPU 和语言菜单新建 GX3。交付 LD/ST 时传 `device_comments`，LD 的 `initial_rungs` 还应填写梯级 `comment`。SFCPU/PSFCPU 返回受保护空工程路径。 |
+| `edit_gx3_project` | local 模式编辑源码、声明和注释。ST 或 LD Program 的局部 `VAR` 可独立用 `local_labels` 修改。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。新增 FB/FUN 必须在编译前由扫描程序调用。 |
+| `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 保存通过的工程。需要下载列表核验时单独查看 `pou_download`。默认模式下该核验返回 `unsupported`。 |
+| `list_gxworks2_sessions`, `read_gxworks2_snapshot` | 窗口发现及绑定快照；不等同于持续编辑会话。 |
+| `inspect_gxworks2_ui` | 只读检查窗口或安装对应的 UI 画像。`auto` 优先匹配画像，`cache` 只查缓存与本机安装信息，`live` 采集可见窗口。 |
+| `save_gxworks2_ui_profile` | 显式采集单个可见窗口，将稳定 UI 样本写入用户数据目录。两项 UI 工具均无需选择 Agent 工程。 |
+| `read_native_device_assignments` | 旧后台地址分配查询，公开版返回 CAPABILITY_UNSUPPORTED。 |
+| `compare_native_compiled_code`, `locate_native_code_steps` | 旧后台代码比较与步号定位，公开版返回 CAPABILITY_UNSUPPORTED。 |
+
+## Simulator2
+
+`list_simulator_targets` 发现目标；`connect_simulator` 连接观察通道；`get_simulator_status`、`read_simulator_devices` 查看状态/值；`prepare_simulator_scenario` 准备计划；`start_simulator_trace`、`get_simulator_trace`、`stop_simulator_trace` 管理采样。上述能力不能推导为已下载、RUN 或写入设备。
+
+[tool-names.txt](tool-names.txt) 是本次维护依据源码注册项整理的名称集合，用于维护比对；它不是运行时工具可用性的承诺。宿主的 `gxworks_generate_ladder` 等包装器不属于此集合。

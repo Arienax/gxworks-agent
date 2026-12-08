@@ -1,0 +1,3 @@
+# Includes the pinned PDFium reader from web.txt for the bundled MCP server.
+-r web.txt
+pyinstaller==6.21.0

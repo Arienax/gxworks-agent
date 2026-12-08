@@ -1,0 +1,180 @@
+![GXWorks Agent](resources/assets/banner-en.png)
+
+# GXWorks Agent
+
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+
+GXWorks Agent is an engineering toolkit for Mitsubishi PLCs. Connect your own model over MCP, or use the bundled Web workbench for GX Works2 projects. It combines CPU-scoped engineering knowledge, deterministic semantic checks, versioned artifacts, and offline plus native engineering workflows for GX Works2 and GX Works3.
+
+[Quick start](#quick-start) · [Capabilities](#capabilities) · [GX Works2](#gxworks2) · [GX Works3](#gxworks3) · [Diagnostics and simulation](#diagnostics)
+
+<a name="quick-start"></a>
+
+## Quick start
+
+Download a Windows 10/11 x64 release package and extract the entire ZIP. Both executable packages bundle their own Python runtime and require no system Node.js installation. [Downloads](https://github.com/Arienax/gxworks-agent/releases/latest)
+
+| Package | Best for | Entry point |
+| --- | --- | --- |
+| `GXWorks-Agent-MCP-windows-x64.zip` | Connecting MCP clients such as Codex, Claude Desktop, or DeepSeek Harness | `gxworks-agent-mcp.exe --mode local` |
+| `GXWorks-Agent-Full-windows-x64.zip` | Using both the Web workbench and MCP with shared runtime resources | `GXWorks-Agent-Launcher.exe` / `gxworks-agent-mcp.exe` |
+
+<a name="mcp"></a>
+
+### MCP
+
+Register the full path to `gxworks-agent-mcp.exe` as a stdio server with `--mode local`. The commands below start the server, verify the runtime environment, or register it with Codex:
+
+```powershell
+.\gxworks-agent-mcp.exe --mode local
+.\gxworks-agent-mcp.exe --mode local --check
+.\gxworks-agent-mcp.exe --install-codex
+```
+
+| Mode | Behavior |
+| --- | --- |
+| `local` | Default mode. Runs an independent, writable engineering workspace; pass `--mode local --workspace PATH` for a custom directory. |
+| `service` | Connects to a running Web workbench, sharing its projects and approval flow. |
+| `standalone` | Opens a read-only saved snapshot with `--workspace PATH --project PROJECT_ID` (a bare `--workspace` also selects this compatibility mode). |
+
+Shorthand flags are `--local`, `--service`, and `--standalone`. In `local` mode, use `list_projects` and `select_project(project_id=...)` to switch to an existing project, or call `create_project` with the target CPU and language (GX Works2 defaults to Ladder). DeepSeek Harness users can pair this with the [dsh-gxworks plugin](https://github.com/Arienax/dsh-gxworks).
+
+DeepSeek Harness can install `dsh-gxworks@0.5.0` as a single self-contained npm package (about 43 MB). It bundles the Windows x64 MCP runtime, including the GX Works3 adapter. First extraction automatically attempts to remove older local runtime directories. In-use directories can remain.
+
+<a name="web"></a>
+
+### Web workbench
+
+Launch `GXWorks-Agent-Launcher.exe` from the Full package and select a port. Configure a model under **Settings → Model → Model API** for Direct generation or Design review; browsing projects, reviewing diffs, and exporting artifacts require no model calls.
+
+The Full package bundles `dsh-runtime/` for Web Ladder Design, single-plan analysis, Direct generation, and follow-up edits. It reuses the model settings saved in Web and runs without DSH Desktop, a separate DSH account, or system Node.js. ST, FBD, and SFC follow their respective model pipelines. See the [contributor guide](CONTRIBUTING.md#development-environment) for source setup.
+
+![Web workbench showing the project list, new task panel, FX3U ladder diagram, and device comments](resources/assets/web-workbench-en.png)
+
+<a name="capabilities"></a>
+
+## Capability overview
+
+![GXWorks Agent architecture showing the MCP and Web entry points, GX Works2 and GX Works3 project paths, and their simulators](resources/assets/feature-architecture-en.png)
+
+| Platform and CPU | Offline source and checks | Native engineering | Simulation and monitoring |
+| --- | --- | --- | --- |
+| GX Works2 `.gxw` · programmable FX / Q / L | Offline parsing, editing, and checks for Ladder, ST, FBD, and SFC | GX Works2 Windows controls support explicit CSV transfer and visible compilation. Source editing and checks also run offline. | Ladder version tests and read-only Simulator2 traces for registered CPUs |
+| GX Works3 `.gx3` · 21 programmable non-safety iQ-F / iQ-R targets | Basic LD rung synthesis, LD/ST/Inline ST inspection and editing, partial FBD readback, and static checks | Extended LD via PLCopen XML, ST, structures, labels, and POUs. Compile, save, and cold-reopen. | Local Simulator3 power-on sampling and multi-step scenarios with I/O coverage on all 21 targets |
+
+<a name="gxworks2"></a>
+
+## GX Works2 · `.gxw`
+
+<a name="offline-gxw"></a>
+
+### Existing projects offline
+
+Project parsing, source editing, code generation, and semantic analysis work without GX Works2 installed. Offline edits preserve unknown records and report the supported scope for each source. Compatible Ladder and FBD templates support offline project creation.
+
+The Web workbench uses one GXW import flow and supports mixed-language POU switching and cross-language diffs.
+
+1. **Import a project:** Drop a `.gxw` file into the Web chat or choose **Import GXW**. In MCP `local` mode, call `inspect_gxw_project` first and then `import_gxw_project` (specify `program` when a file contains multiple ordinary Programs).
+2. **Edit across POUs:** Switch freely between Ladder/FBD Programs, ST FBs, and ST FUNCTIONs within the same project. In MCP, read the editing model with `read_gxw_source`, then submit source, declaration, and comment edits together via `edit_gxw_project` against a `version_id`.
+3. **Review and save:** Review per-source diffs and save a new version (`save_policy="draft"` keeps diagnostics for iteration; `checked` blocks newly introduced errors), then download `program.gxw` to continue downstream work.
+
+<a name="ladder"></a>
+<a name="st"></a>
+<a name="fbd"></a>
+
+| Language | Typical GXW edits |
+| --- | --- |
+| Ladder | Edit existing instructions and networks, operands, labels, and comments |
+| ST | Edit Program, FB, and FUNCTION bodies and declarations; check affected callers when interfaces change |
+| FBD | Edit networks, objects, connections, and existing FB instances; use `create_fbd_candidate` with `operation="create_st_fb"` to create an ST FB or `operation="import_library"` to transfer supported ST library implementations (excluding FBD library bodies) |
+| SFC | Edit supported charts, steps, transitions, actions, child sources, and project registrations |
+
+![GX Works2 GXW editing examples showing a ladder diagram, ST source, FBD networks, and an SFC chart](resources/assets/feature-languages-en.png)
+
+Use a supported offline template to create Ladder or FBD. For a new ST or SFC project, create the container in GX Works2 and import its saved GXW, or work with the generated source artifacts. [Four-language workflows](skills/gxworks-mcp-router/references/workflows.md#四语言生成与已有源码修改)
+
+<a name="native-session"></a>
+
+### Local GX Works2 integration
+
+Offline editing, generation and checks work without GX Works2. On Windows, use a licensed local installation for official CSV import or export and explicit GUI compilation with CompileInspector. The former GX Works2 headless COM and live editor-memory paths return CAPABILITY_UNSUPPORTED.
+
+The compatibility report describes local installation metadata, signatures, COM registrations and available Providers. Use the same command names as MCP tools.
+
+```powershell
+.\gxworks-agent-mcp.exe inspect_native_environment
+.\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2'
+```
+
+[NATIVE-CAPABILITIES.md](NATIVE-CAPABILITIES.md) · [INTERFACE-PROVENANCE.md](INTERFACE-PROVENANCE.md)
+
+<a name="gxworks3"></a>
+
+## GX Works3 · `.gx3`
+
+GX Works3 uses 11 dedicated MCP tools within the 68-tool `local` catalog. The Web workbench uses GX Works2 for normal project creation. Offline inspection supports 7z-packed `.gx3` files. Native operations require Windows and a local GX Works3 installation. The Windows release includes `PlcAi.GxWorks3Adapter.exe`. For a source checkout, use [the adapter build script](tools/build_gxworks3_adapter.ps1) or set `GXWORKS3_ADAPTER_EXE`.
+
+GX Works3 COM uses a registered local TypeLib. The authorization, signature requirements and download-record layout are documented in [interface provenance](INTERFACE-PROVENANCE.md).
+
+**CPU coverage.** GX Works3 `1.128.0.1` supports authoring, compilation, cold reopen, and Simulator3 on **21 programmable non-safety targets**. The four iQ-F targets are FX5S, FX5U, FX5UC, and FX5UJ. FX5UC uses the FX5U creation menu and saves and appears online as FX5U. The 17 iQ-R targets are eight standard CPUs, five Ethernet CPUs, and four process CPUs. [Supported models and workflow](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+
+1. **Inspect and lint.** Use `inspect_gx3_project(include_declarations=true)` and `read_gx3_source` to read sources, labels, and structure fields. `trace_gx3_device` traces device use. `lint_gx3_project` checks six industrial-control patterns: asymmetric interlocks, start-only mode interlocks, unguarded resets, same-scan state cascades, word-pair overlap, and unused I/O. It also reports write conflicts and scan-order issues.
+2. **Validate and author LD.** `validate_gx3_ladder` reports the CPU-specific `write_path`. Basic rungs use offline grid synthesis. The full instruction authoring path uses native PLCopen XML `bodyMLD` for extended forms such as floating-point and string comparisons, interrupt pointers, per-branch conditions, new Inline ST, and calls to declared FB instances and custom functions (`fb_call` and `fun_call`). Instruction and operand availability follows the selected CPU and its configuration.
+3. **Edit programs and declarations.** In `local`, pass `initial_rungs` to `create_gx3_project` or use `edit_gx3_project` to replace or append LD rungs, edit ST and existing Inline ST, and write structures, global and local labels, and ST Programs, FBs, and Functions. Rung comments persist as LD row statements alongside native device comments. New FBs and Functions need calls from a scan program before compilation.
+4. **Migrate and compile.** `validate_gx3_st` checks ST and Inline ST, with FX3 → FX5 and Q/L → iQ-R migration diagnostics when `source_plc_model` is set. In `local`, `compile_gx3_project` compiles a copy, runs program checks by default, and cold-reopens the result. Give `save_output_path` a new absolute `.gx3` path to save it. `export_xml=true` also exports project XML.
+
+**Known boundaries.** The eight SFCPU and PSFCPU safety models can produce protected blank projects. Continue editing, compilation, and testing in the GX Works3 GUI. The three RJ72GF15-T2 variants (standard, SR, and LR) are parameter-only remote heads. CPU and module parameters are read-only in this workflow. Headless SFC synthesis and general FBD graph synthesis are unavailable. FBD readback covers local connections, and blank FBD/LD project creation follows the installed CPU menu.
+
+![GXW version review and optional local compilation, plus GX3 inspection, editing, compilation, and Simulator3 scenarios](resources/assets/feature-workflow-en.png)
+
+<a name="diagnostics"></a>
+
+## Diagnostics and simulation
+
+| Workflow | What you get |
+| --- | --- |
+| GX Works2 snapshots and CSVs | `list_gxworks2_sessions` discovers open windows and `read_gxworks2_snapshot` captures a read-only copy; `inspect_gxworks2_csv_files` reads exported program and comment CSVs for an explicit CPU. Both return a `source_ref` without selecting an Agent project. |
+| GX Works2 native source diagnostics | Use CompileInspector on a visible, bound GX Works2 project for vendor compile output. The legacy headless assignment, code comparison and location tools return CAPABILITY_UNSUPPORTED. |
+| Ladder version tests | Execute version-bound test plans, stimuli, and assertions in the configured simulation backend. |
+| Simulator2 live trace | `connect_simulator` and `start_simulator_trace` sample typed signals read-only from a running target for the bundled timeline viewer (scenario inputs act as a plan; tracing itself is read-only). |
+| Simulator3 power-on sampling | `read_gx3_simulator_devices` samples an isolated compiled copy on all 21 targets. Read 1–64 distinct devices per call. D returns unsigned 16-bit words, and M/Y/SM return bits. Check `simulation.stopped` and `native_diagnostic`. |
+| Simulator3 scenarios | In `local`, `run_gx3_simulator_scenario` applies 1–32 steps of stimuli, waits, reads, and assertions on the same isolated copy across all 21 targets. The `coverage` receipt tracks program X inputs stimulated and Y outputs observed. |
+| Web PLC monitoring | Read-only access for FX3U and FX5U through MX Component and a configured logical station. Operator authorization is scoped to the project version, address range, and expiry. |
+
+Scenario writes are limited to local Simulator3. Before every write, the worker verifies that it started and owns the session, GX Works3 reports active simulation, and the communication endpoint reports an online simulator with the expected CPU. Compilation and simulator results verify software behavior within their reported scope. Physical I/O, hardware timing, and pulse waveforms require separate validation.
+
+![Common MCP tools for GX Works2 and GX Works3, covering project editing, compilation, diagnostics, and simulator sampling](resources/assets/feature-functions-en.png)
+
+## Run from source and install resources
+
+Development uses Python **3.13** (CI pins **3.13.14**) and Node.js **22.14+** with npm for the Web frontend. Building the Windows launcher or x86 native adapters requires the **.NET Framework 4.0 C# compiler** at `%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe`. See the [contributor guide](CONTRIBUTING.md#development-environment) and [dependency environments](requirements/README.md).
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_web_source.ps1
+.\GXWorks-Agent-Launcher.exe
+```
+
+For MCP-only use from source, install [requirements/mcp.txt](requirements/mcp.txt) into `.venv-mcp` and start directly (no Node.js required):
+
+```powershell
+py -3.13 -m venv .venv-mcp
+.\.venv-mcp\Scripts\python.exe -m pip install -r requirements/mcp.txt
+.\.venv-mcp\Scripts\python.exe .\scripts\mcp_entry.py --mode local
+```
+
+- The source and executable packages include basic instruction specifications and native project templates. Manual lookup and page reading use the built-in catalog described below. [Source publication policy](publication/README.md)
+- Building a Full package also requires the DeepSeek Harness runtime, supplied via `--dsh-source` or `GXWORKS_DSH_SOURCE`. [Release builder](scripts/build_release.py)
+
+<a name="rag"></a>
+
+## References and license
+
+The built-in catalog contains metadata for **89 official Mitsubishi manuals**, with direct links on `dl.mitsubishielectric.com`. Vendor PDF originals and offline full-text indexes are excluded. `search_plc_manual` uses BM25 over catalog metadata, Chinese and English terminology, and cross-generation bridges to return sections and PDF page numbers. `read_official_manual_pages` uses bundled `pypdfium2` to download and cache an official PDF locally on demand, then extract text and optionally render PNGs for the requested pages. Cached PDFs can be read offline. [Manual lookup workflow](skills/gxworks-mcp-router/SKILL.md#官方手册定位与生成上下文) · [MCP tool catalog](skills/gxworks-mcp-router/references/tool-catalog.md)
+
+![Official manual lookup and selected PDF page reading, from the built-in catalog to the local PDF cache](resources/assets/feature-rag-en.png)
+
+For specification-driven generation, read `get_project_spec`, submit `changes` to `update_project_spec` with `draft_revision` as `expected_revision`, present the updated diff to the user, and call `confirm_project_spec` with the latest `expected_revision` and `user_confirmed=true` once explicitly approved. See the [specification workflow](skills/gxworks-mcp-router/references/workflows.md#规格文档).
+
+Before commissioning any machine, verify generated logic against the actual CPU, wiring, operating modes, and mechanical limits, and validate the project in the corresponding GX editor before writing through vendor software. Emergency stops, safety interlocks, and overtravel protection must be implemented in independent hardware safety circuits or safety systems.
+
+Originally created by [Arienax](https://github.com/Arienax). Contributor-owned source is licensed under [AGPL-3.0](LICENSE). See [license scope](LICENSE-SCOPE.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [NOTICE](NOTICE). [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/Arienax/gxworks-agent/issues)

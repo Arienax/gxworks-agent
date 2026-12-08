@@ -1,0 +1,478 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+"""Shared schemas and handlers for source discovery and runtime observation."""
+from __future__ import annotations
+
+from agent_runtime.tool_errors import ToolPreconditionError
+
+
+def register_inspection_tools(registry):
+    from agent_runtime.plc_tools import ToolDefinition
+    from simulator.models import MAX_TRACE_DEVICES
+    from simulator.signals import SIGNAL_TYPES
+    ref = {"type": "string", "minLength": 1, "maxLength": 128}
+    gxw2_target = {"session_id": ref, "process_id": {"type": "integer", "minimum": 1, "maximum": 4294967295}}
+    value = {"type": ["boolean", "number"]}
+    inputs = {"type": "object", "additionalProperties": value,
+              "description": "按 signals.id 填写 role=input 的信号值；BOOL 用 true/false 或 0/1，数值信号按声明类型填写。"}
+    signal = {"type": "object", "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,95}$",
+               "description": "唯一信号名，供 initial/set/expect 及返回值引用。"},
+        "label": {"type": "string", "maxLength": 160, "description": "显示名称，默认使用 id。"},
+        "address": {"type": "string", "minLength": 1, "maxLength": 32,
+                    "description": "BOOL 使用位软元件；数值类型使用 D 起始地址，32 位类型自动读取连续两个字，低字在前。"},
+        "data_type": {"type": "string", "enum": list(SIGNAL_TYPES),
+                      "description": "软元件存储值的解码类型；RAW 保留原始整数，仅用于观察。"},
+        "role": {"type": "string", "enum": ["input", "output", "state"], "default": "state"},
+        "unit": {"type": "string", "maxLength": 24}},
+        "required": ["id", "address", "data_type"], "additionalProperties": False}
+    config = {"type": "object", "properties": {
+        "title": {"type": "string", "maxLength": 160, "default": "仿真观察"},
+        "plc_model": {"type": "string", "maxLength": 64,
+                      "description": "按实际 FX/Q/L 型号校验地址。实时采样省略时沿用 target_ref 型号；独立准备方案省略时默认 FX3U。"},
+        "signals": {"type": "array", "minItems": 1, "maxItems": MAX_TRACE_DEVICES, "items": signal,
+                    "description": f"最多 {MAX_TRACE_DEVICES} 个信号，展开并去重后的物理地址也最多 {MAX_TRACE_DEVICES} 个。"},
+        "sample_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 100},
+        "duration_ms": {"type": "integer", "minimum": 50, "maximum": 300000, "default": 10000},
+        "initial": {**inputs, "description": inputs["description"] + "覆盖 steps.set 中的全部输入信号。"},
+        "steps": {"type": "array", "maxItems": 500, "items": {"type": "object", "properties": {
+            "at_ms": {"type": "integer", "minimum": 0,
+                      "description": "相对开始的毫秒数，按非递减顺序排列且在 duration_ms 内。"},
+            "label": {"type": "string", "maxLength": 160}, "set": inputs,
+            "expect": {"type": "object", "description": "按 signals.id 填写期望值或 {value, tolerance}；tolerance 为非负绝对误差，默认 0。",
+                       "additionalProperties": {"oneOf": [value, {"type": "object", "properties": {
+                           "value": value, "tolerance": {"type": "number", "minimum": 0}},
+                           "required": ["value"], "additionalProperties": False}]}}},
+            "required": ["at_ms"], "additionalProperties": False}}},
+        "required": ["signals"], "additionalProperties": False}
+    definitions = (
+        ('inspect_gxw_project', '离线读取 Ladder/ST/FBD/SFC GXW：提供 data_base64 或本机 path（二选一），无需打开 GX Works2 或选择 Agent 工程。返回实际 CPU、Program/FB/FUNCTION 清单、声明、注释和各源码读写能力；可分析的所选源码返回 source_ref，多程序用 program 选择。原文件保持不变。',
+         {'data_base64': {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
+          'path': {'type': 'string', 'minLength': 1, 'maxLength': 32767},
+          'program': {'type': 'string', 'minLength': 1, 'maxLength': 512}}, (), 'inspect_gxw_project'),
+        ("list_gxworks2_sessions", "检测本机 GX Works2 安装和 GD2.exe 实际路径，同时列出可见窗口及其工程状态。空窗口列表只表示没有发现窗口。无需选择 Agent 工程。",
+         {}, (), "list_gxworks2_sessions"),
+        ("inspect_gxworks2_ui", "只读查看本机 GX Works2 的实时 Win32/UIA 现场或本地 UI 画像。live 强制采集，cache 只核对安装与宿主信息，auto 优先复用匹配画像。无需选择 Agent 工程。",
+         {**gxw2_target, "mode": {"enum": ["auto", "cache", "live"], "default": "auto"},
+          "include_controls": {"type": "boolean", "default": True},
+          "include_uia_statusbar": {"type": "boolean", "default": True}}, (), "inspect_gxworks2_ui"),
+        ("save_gxworks2_ui_profile", "只读采集单一 GX Works2 窗口后，显式原子保存非瞬态 UI 样本到用户数据目录。reset 清空旧样本。无需选择 Agent 工程。",
+         {**gxw2_target, "note": {"type": "string", "maxLength": 160},
+          "reset": {"type": "boolean", "default": False}}, (), "save_gxworks2_ui_profile"),
+        ("read_gxworks2_snapshot", "按发现返回的 session_id 读取指定程序及注释的只读分析快照；默认 MAIN。生成临时导出，不保存原工程或 Agent 版本；返回 source_ref、CPU、来源和解析覆盖。",
+         {"session_id": ref, "program": {"type": "string", "minLength": 1, "maxLength": 64,
+                                         "pattern": "[^\\x00-\\x1f\\x7f]{1,64}"}},
+         ("session_id",), "read_gxworks2_snapshot"),
+        ("inspect_gxworks2_csv_files", "直接分析已有的 GX Works2 程序 CSV 与软元件注释 CSV：各自提供内容 data_base64 或本机 path（二选一），并显式指定 plc_model。无需打开 GX Works2 或选择 Agent 工程；返回只读 source_ref、指令读取/有序 IR/图形预览/语义核验分项状态，以及可按网络读取的 CSV 行列来源。",
+         {"program_data_base64": {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
+          "program_path": {'type': 'string', 'minLength': 1, 'maxLength': 32767},
+          "comment_data_base64": {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
+          "comment_path": {'type': 'string', 'minLength': 1, 'maxLength': 32767},
+          "plc_model": {"type": "string", "minLength": 1, "maxLength": 64},
+          "program_name": {"type": "string", "minLength": 1, "maxLength": 512}},
+         ("plc_model",), "inspect_gxworks2_csv_files"),
+        ("list_simulator_targets", "发现已连接 Simulator2 网关的只读目标；不需要工程，不启动、连接、停止或下载模拟程序。程序对应关系保留未验证。",
+         {}, (), "list_simulator_targets"),
+        ("get_simulator_status", "读取明确 target_ref 的型号专用 RUN 监控值；只观察当前模拟器，不推断程序对应关系或真实 PLC 状态。",
+         {"target_ref": ref}, ("target_ref",), "get_simulator_status"),
+        ("read_simulator_devices", "读取明确 target_ref 的 1 至 64 个软元件；复用 Core 地址策略，只读已连接 Simulator2，不强制值、不复位、不访问真实 PLC。",
+         {"target_ref": ref, "addresses": {"type": "array", "minItems": 1, "maxItems": 64,
+                                           "items": {"type": "string"}}},
+         ("target_ref", "addresses"), "read_simulator_devices"),
+        ("connect_simulator", "按实际 FX/Q/L 型号连接现有 GX Simulator2，必要时启动本机专用网关并返回 target_ref；不启动、下载、编译、修改或停止 PLC 程序。型号必须有已登记的原生连接配置。省略型号时沿用已连接目标，首次连接默认 FX3U。",
+         {"plc_model": {"type": "string", "minLength": 1, "maxLength": 64,
+                        "description": "实际 CPU 型号，例如 FX3G、Q06UDEH、L06；不能用 FX3U 代替其他型号。"}}, (), "connect_simulator"),
+        ("prepare_simulator_scenario", "按 signals 定义类型化仿真方案，initial/steps 使用信号 id 和类型化数值，expect 支持绝对容差。返回测试 DSL suite、execution_started=false、view_ref 和 Web 时间轴 URL；实际执行通过既有版本绑定测试服务。RAW 信号用于观察。",
+         {"config": config}, ("config",), "prepare_simulator_scenario"),
+        ("start_simulator_trace", "按已连接 Simulator2 target_ref 的实际型号进行有限时长只读采样；按 data_type 解码位值或 D 字值，返回 view_ref、最新数值和 Web 时间轴 URL。sample_ms 默认100，duration_ms 默认10000。initial/steps 表达计划，采样期间不执行写入或断言；无需选择 Agent 工程。",
+         {"target_ref": ref, "config": config}, ("target_ref", "config"), "start_simulator_trace"),
+        ("get_simulator_trace", "读取本会话视图的 status、latest.values/errors、sample_count、dropped_samples、elapsed_ms 和 URL；完整采样序列在 Web 时间轴查看，工具返回摘要（samples 为空数组）。",
+         {"view_ref": ref}, ("view_ref",), "get_simulator_trace"),
+        ("stop_simulator_trace", "停止指定视图的只读采样并保留回放；不停止模拟器或 PLC 程序。",
+         {"view_ref": ref}, ("view_ref",), "stop_simulator_trace"),
+    )
+    for name, description, properties, required, method in definitions:
+        def handler(context, arguments, method=method):
+            if context.inspection is None:
+                raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供原生发现和快照服务。")
+            return getattr(context.inspection, method)(**arguments)
+        constraints = ({"not": {"required": ["session_id", "process_id"]}}
+                       if name in {"inspect_gxworks2_ui", "save_gxworks2_ui_profile"} else {})
+        registry.register(ToolDefinition(name, description, {
+            "type": "object", "properties": properties, "required": list(required), **constraints,
+            "additionalProperties": False}, handler))
+    text = {"type": "string", "minLength": 1, "maxLength": 512}
+    program = {"type": "string", "minLength": 1, "maxLength": 512}
+    native_tools = (
+        ("read_native_device_assignments", "该后台 GXW 检查入口已停用，公开版返回 CAPABILITY_UNSUPPORTED。",
+         {"queries": {"type": "array", "minItems": 1, "maxItems": 128, "items": {
+             "type": "object", "properties": {"source": text, "name": text, "scope": {"enum": ["local", "global"]}}, "required": ["source", "name"], "additionalProperties": False}},
+          "program": program, "compare_saved_code": {"type": "boolean"}}, ("queries",)),
+        ("compare_native_compiled_code", "该后台 GXW 检查入口已停用，公开版返回 CAPABILITY_UNSUPPORTED。",
+         {"program": program}, ()),
+        ("locate_native_code_steps", "该后台 GXW 检查入口已停用，公开版返回 CAPABILITY_UNSUPPORTED。",
+         {"queries": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+             "type": "object", "properties": {"resource": text, "step": {"type": "integer", "minimum": 0, "maximum": 2147483647}},
+             "required": ["resource", "step"], "additionalProperties": False}},
+          "program": program, "compare_saved_code": {"type": "boolean"}}, ("queries",)),
+    )
+    for name, description, properties, required in native_tools:
+        def handler(context, arguments, name=name):
+            from application.native_validation import validate_native_snapshot
+            snapshot = context.native_snapshot if context.native_snapshot is not None else context.fbd_baseline
+            if snapshot is None:
+                raise ToolPreconditionError("NO_PROGRAM_SOURCE", "原生查询需要当前已保存版本的 GXW 快照。")
+            query_key = 'assignments' if name == 'read_native_device_assignments' else 'locations'
+            queries = arguments.get('queries', [])
+            bound = 128 if query_key == 'assignments' else 64
+            if not isinstance(queries, list) or (name != 'compare_native_compiled_code' and not 1 <= len(queries) <= bound):
+                raise ToolPreconditionError("INVALID_ARGUMENTS", '原生查询数量超出本次调用范围。')
+            inspection = {'assignments': [], 'locations': [],
+                          'saved_code': name == 'compare_native_compiled_code' or arguments.get('compare_saved_code', False)}
+            if queries:
+                inspection[query_key] = queries
+            from gxw.native_diagnostics import native_inspection_queries
+            from gxw.models import GXWFormatError
+            try:
+                inspection = native_inspection_queries(snapshot, inspection)
+            except GXWFormatError as error:
+                raise ToolPreconditionError("INVALID_ARGUMENTS", str(error)) from error
+            result = validate_native_snapshot(snapshot, project_id=context.project_id, version_id=context.version_id,
+                program=arguments.get('program') or (context.version or {}).get('program_name'), expected_cpu=context.plc_model,
+                target_mode=(context.version or {}).get('target_mode'), st_text=context.st_text, program_ir=context.program_ir,
+                sfc_graph=context.sfc_graph, inspection=inspection)
+            if result.get('status') == 'unsupported':
+                raise ToolPreconditionError(result['code'], result['message'],
+                                            details={key: result[key] for key in
+                                                       ('status', 'capability', 'availability', 'alternatives') if key in result})
+            return result
+        registry.register(ToolDefinition(name, description, {"type": "object", "properties": properties,
+            "required": list(required), "additionalProperties": False}, handler))
+
+    _register_gx3_tools(registry)
+    _register_gx3_authoring_tools(registry)
+
+
+def _register_gx3_tools(registry):
+    from agent_runtime.plc_tools import ToolDefinition
+    from application.gx3_inspection import MAX_BASE64_LENGTH
+
+    text = {"type": "string", "minLength": 1, "maxLength": 512}
+    path = {"type": "string", "minLength": 1, "maxLength": 4096}
+    offset = {"type": "integer", "minimum": 0, "default": 0}
+    handle = {"gx3_ref": text, "path": path}
+
+    def integer(default, maximum):
+        return {"type": "integer", "minimum": 1, "maximum": maximum, "default": default}
+
+    definitions = (
+        ("inspect_gx3_project", "离线盘点 .gx3 的 CPU、语言、执行程序和来源。提供 path 或 data_base64。受保护时返回 protected；可读时复用 gx3_ref。include_declarations 可读取标签和结构字段。清单用 next_offset 续读。",
+         {"path": path, "data_base64": {"type": "string", "minLength": 4, "maxLength": MAX_BASE64_LENGTH},
+          "offset": offset, "limit": integer(12, 50),
+          "include_declarations": {"type": "boolean", "default": False}}, (), ("path", "data_base64")),
+        ("read_gx3_source", "用 gx3_ref 或 path 和来源清单中的 source_id 读取 LD 梯级及行声明、ST/Inline ST 源码或 FBD 连线。用 next_offset 续读。条目有 next_detail_offset 时，传 offset=item_offset 和 detail_offset=next_detail_offset 续读该条目。FBD 执行顺序未验证。",
+         {**handle, "source": text, "kind": {"enum": ["auto", "ld", "st", "inline_st", "fbd"], "default": "auto"},
+          "offset": offset, "limit": integer(20, 50), "detail_offset": offset}, ("source",), ("gx3_ref", "path")),
+        ("trace_gx3_device", "用 gx3_ref 或 path 追踪设备写入及已验证的 LD 条件、注释。读取 unresolved_path_count 和 evidence_boundary 判断覆盖范围。",
+         {**handle, "device": {"type": "string", "minLength": 1, "maxLength": 128},
+          "max_depth": integer(6, 16), "max_writers": integer(15, 30), "offset": offset}, ("device",), ("gx3_ref", "path")),
+        ("read_gx3_simulator_devices", "用 gx3_ref 或 path 对支持 Simulator3 的已编译 GX3 工程进行隔离只读采样。"
+         "支持 D 字和 M/Y/SM 位。先核对 CPU 运行态和错误码，诊断见 simulation，停机或有 CPU 错误时采样失败。",
+         {**handle, "devices": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": True,
+                                "items": {"type": "string", "minLength": 2, "maxLength": 16}},
+          "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}},
+         ("devices",), ("gx3_ref", "path")),
+        ("lint_gx3_project", "用 gx3_ref 或 path 只读检查 LD 联锁、运行模式、复位、状态级联、字对重叠和已注释 I/O 的引用，"
+         "同时报告双线圈、写入冲突、扫描顺序滞后和 GX3 ST 静态校验。交付前逐条处理或解释安全相关告警。",
+         {**handle, "include_st_validation": {"type": "boolean", "default": True},
+          "max_findings": integer(40, 100), "offset": offset}, (), ("gx3_ref", "path")),
+    )
+    for name, description, properties, required, alternatives in definitions:
+        def handler(context, arguments, name=name):
+            if context.inspection is None:
+                raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供离线分析服务。")
+            return getattr(context.inspection.gx3, name)(**arguments)
+
+        registry.register(ToolDefinition(name, description, {
+            "type": "object", "properties": properties, "required": list(required), "additionalProperties": False,
+            "oneOf": [{"required": [key]} for key in alternatives],
+        }, handler))
+
+
+def _register_gx3_authoring_tools(registry):
+    from agent_runtime.plc_tools import ToolDefinition
+    from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL
+    from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
+
+    text = {"type": "string", "minLength": 1, "maxLength": 512}
+    path = {"type": "string", "minLength": 1, "maxLength": 4096}
+    output = {**path, "description": "本机尚不存在的 .gx3 绝对路径。"}
+    handle = {"gx3_ref": text, "path": path}
+    st = {"type": "string", "maxLength": 512000}
+    model = {"type": "string", "minLength": 1, "maxLength": 100}
+    st_edit = {"source": text, "block_id": text, "st_text": st}
+    comments = {"type": "object", "maxProperties": 512, "propertyNames": {
+        "type": "string", "minLength": 1, "maxLength": 64},
+        "additionalProperties": {"type": ["string", "null"], "maxLength": 8192}}
+    conditions = {"type": ["object", "array"], "description":
+        "触点 {kind:'no',device:'X0'}、比较 {kind:'compare',op:'>=',left:'D0',right:5}，"
+        "或 {op:'series'|'parallel',items:[...]} 递归组合。比较可用 data_type=int16/int32/float/string，"
+        "也可用 width=16/32/float/string，默认 16 位。实数比较接受 JSON 数值（含整数 60）、"
+        "E 常量（如 E60 或 E75.5）及 REAL 设备或标签。字符串常量保留三菱双引号。"}
+    outputs = {"type": "array", "items": {"type": "object"}, "description":
+        "多个输出并联。基础输出可用 device 或 args。扩展用 op 和 args，例如 {op:'SFTL',args:['M10','M100',8,1]}。"
+        "OUT_ST 可用 device/preset 或 args。FOR/NEXT、FEND、P0、I0、SRET、IRET 独占梯级并省略 conditions。"
+        "EI/DI 是普通条件输出。EMOV 等实数源操作数接受 JSON 数值，60 转为 E60。"
+        "Inline ST 用 {op:'INLINE_ST',st_text:'D0 := 1;'}。调用由 new_pous 创建的 FB 时显式传 EN := TRUE。"}
+    call_operand = {"type": ["string", "number"]}
+    call_pins = {"type": "object", "maxProperties": 64, "additionalProperties": call_operand}
+    rungs = {"type": "array", "items": {"type": "object", "properties": {
+        "conditions": {**conditions, "description": "省略或 [] 由 SM400 提供无条件使能。 " + conditions["description"]},
+        "outputs": outputs,
+        "fb_call": {"type": "object", "description": "独占梯级调用局部或全局标签中声明的自定义 FB 实例。"
+                    "用 inputs/outputs 按引脚名绑定操作数。由 new_pous 创建的 FB 启用 EN/ENO。"
+                    "启用 EN/ENO 的 FB 由顶层 conditions 接 EN，省略或 [] 时以 SM400 接 EN，"
+                    "用 eno 绑定 ENO 的位软元件或标签。", "properties": {
+                        "instance": text, "inputs": call_pins, "outputs": call_pins, "eno": text},
+                    "required": ["instance"], "additionalProperties": False},
+        "fun_call": {"type": "object", "description": "独占梯级调用无 EN/ENO 的自定义 Function。"
+                     "用 inputs 按引脚名绑定全部输入，用 result 指定返回值目标。省略顶层 conditions。",
+                     "properties": {"function": text, "inputs": call_pins, "result": text},
+                     "required": ["function", "result"], "additionalProperties": False},
+        "branches": {"type": "array", "minItems": 1, "description":
+                     "与梯级顶层 outputs 二选一。每个分支在共享 conditions 后串接本分支 conditions，再接 outputs。",
+                     "items": {"type": "object", "properties": {"conditions": conditions, "outputs": outputs},
+                               "required": ["outputs"], "additionalProperties": False}},
+        "comment": {"type": "string", "description": "梯级前的行声明，最多 1024 个 UTF-16 码元，换行占两个。"},
+    }, "oneOf": [{"required": [field]} for field in ("outputs", "branches", "fb_call", "fun_call")],
+        "additionalProperties": False}}
+
+    def edits(properties, required):
+        return {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object",
+            "properties": properties, "required": required, "additionalProperties": False}}
+
+    label = {"name": {**text, "maxLength": 128}, "data_type": {**text, "maxLength": 180},
+             "initial": {"type": ["string", "number", "boolean", "null"], "maxLength": 128},
+             "comment": {"type": ["string", "null"], "maxLength": 1024}}
+    local = edits({**label, "class": {"enum": ["VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]}},
+                  ["name", "data_type"])
+    fields = edits(label, ["name", "data_type"])
+    declarations = {
+        "structs": edits({"name": label["name"], "fields": fields}, ["name", "fields"]),
+        "global_labels": edits({**label, "class": {"const": "VAR_GLOBAL"},
+                               "device": {"type": ["string", "null"], "maxLength": 32}}, ["name", "data_type"]),
+        "local_labels": edits({"pou": label["name"], "declarations": {
+            **local, "items": {**local["items"], "properties": {**label, "class": {"const": "VAR"}}}},
+            }, ["pou", "declarations"]) | {"description": "为现有 ST 或 LD Program 写入局部 VAR，可独立提交或与梯级编辑同用。"},
+        "new_pous": edits({"name": label["name"], "pou_type": {"enum": ["program", "function_block", "function"]},
+                           "language": {"const": "st", "default": "st"}, "st_text": st,
+                           "local_labels": local, "return_type": {"enum": ["BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"]}},
+                          ["name", "pou_type", "st_text"]) | {"description":
+                              "添加 ST POU。新建 FB 启用 EN/ENO，LD 省略条件时以 SM400 接 EN，"
+                              "ST / Inline ST 调用时显式传 EN := TRUE。"},
+    }
+
+    def flag(default=False):
+        return {"type": "boolean", "default": default}
+
+    source_choice = {"oneOf": [{"required": ["gx3_ref"]}, {"required": ["path"]}]}
+    device = {"type": "string", "minLength": 2, "maxLength": 14}
+    device_values = {"type": "object", "maxProperties": 64, "propertyNames": device,
+                     "additionalProperties": {"oneOf": [{"type": "boolean"},
+                         {"type": "integer", "minimum": -32768, "maximum": 65535}]}}
+    scenario_steps = {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+        "type": "object", "additionalProperties": False, "properties": {
+            "label": {"type": "string", "minLength": 1, "maxLength": 120},
+            "writes": device_values,
+            "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 150},
+            "reads": {"type": "array", "maxItems": 64, "uniqueItems": True, "items": device},
+            "expect": {**device_values, "description": "断言项必须在本步 reads 中。字值按 16 位模式比较。"},
+        }}}
+    definitions = (
+        ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。可传现有工程绑定标签和设备上下文，传 source_plc_model 检查迁移。读取 diagnostics 的位置、出处和修改建议。",
+         {**handle, "plc_model": model, "st_text": st, "source_plc_model": model,
+          "language": {"enum": ["st", "inline_st"], "default": "st"}, "device_points": {"type": "object",
+              "maxProperties": 64, "additionalProperties": {"type": "integer", "minimum": 0}}},
+         ["plc_model", "st_text"], {"not": {"required": ["gx3_ref", "path"]}}),
+        ("validate_gx3_ladder", "按 iQ-F/iQ-R 型号预检梯形图 JSON。supported_ops 列出离线网格合成能力。"
+         "write_path=bodyMLD 时另见 body_mld_capabilities，需要 GX Works3 原生导入及编译确认。"
+         "扩展包括浮点与字符串比较、I[n] 中断指针、branches、扩展输出、Inline ST、fb_call 和 fun_call。",
+         {"plc_model": model, "rungs": rungs}, ["plc_model", "rungs"], {}),
+        ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
+         "梯形图用 language=ladder、initial_rungs=[{conditions:{kind:'no',device:'X0'},outputs:[{op:'OUT',device:'Y0'}]}]。"
+         "基础梯级用离线网格合成，扩展梯级自动用 GX Works3 1.128.0.1 原生 bodyMLD 导入并编译、冷重开。"
+         "交付 LD/ST 时请传 device_comments，为用到的 X/Y/M/D/T/C 等软元件填写中文短注释。"
+         "LD 还应填写 initial_rungs[i].comment 行声明。核对回执的注释计数和 comment_warnings。"
+         "LD、ST 和 FBD/LD 按本机型号菜单开放。无头 SFC 返回 unsupported_headless_sfc，参数专用远程头站返回 parameter_only_target。"
+         "SFCPU/PSFCPU 可新建受保护空工程并返回路径。写入源码、声明、注释或编译须在 GX Works3 中操作。",
+         {"plc_model": model, "output_path": output, "language": {"enum": ["st", "ladder", "fbd", "sfc"], "default": "st"},
+          "initial_st_text": st, "initial_rungs": rungs, "device_comments": comments, "compile_after_create": flag()},
+         ["plc_model", "output_path"], {}),
+        ("edit_gx3_project", "仅 local 模式。写入 ST、Inline ST、LD 梯级（ld_rungs.mode=replace/append）、LD 操作数和软元件注释到新 .gx3。"
+         "交付 LD/ST 时请用 device_comments 补齐所用软元件的中文短注释，并为 LD 梯级填写 ld_rungs.rungs[i].comment 行声明。"
+         "核对回执的注释计数和 comment_warnings。"
+         "扩展梯级自动用原生 bodyMLD，append 保留旧梯级、行声明及 Inline ST，成功后已编译。"
+         "支持声明导入的 CPU 可写入 structs、global_labels 和现有 ST 或 LD Program 的 VAR local_labels，"
+         "并通过 new_pous 添加 ST Program、FB、Function。Function 必须给 return_type。"
+         "LD 可用独占梯级 fb_call 调用已声明的 FB 实例并绑定引脚及 EN/ENO，也可用 fun_call 调用 Function。"
+         "LD 局部 VAR 可独立编辑，也可随 bodyMLD 一起编辑。单 LD 源可省略 ld_rungs.source。注释 null 表示删除。",
+         {**handle, **declarations, "output_path": output, "st_edits": edits(st_edit, ["st_text"]),
+          "inline_st_edits": edits(st_edit, ["block_id", "st_text"]),
+          "ld_operand_edits": edits({"source": text, "block_id": text, "position": {"type": "array", "minItems": 2,
+              "maxItems": 2, "items": {"type": "integer", "minimum": 0}}, "operand_index": {"type": "integer", "minimum": 0},
+              "replacement": {"oneOf": [text, {"type": "integer"}]}},
+              ["block_id", "position", "operand_index", "replacement"]),
+          "ld_rungs": {"type": "object", "required": ["rungs"], "additionalProperties": False,
+                       "properties": {"source": text, "mode": {"enum": ["replace", "append"], "default": "replace"},
+                                      "rungs": rungs}},
+          "device_comments": {**comments, "minProperties": 1}, "allow_static_errors": flag()},
+         ["output_path"], {**source_choice, "anyOf": [{"required": [key]} for key in
+             ("st_edits", "inline_st_edits", "ld_operand_edits", "ld_rungs", "device_comments", *declarations)]}),
+        ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
+         {**handle, "save_output_path": output, "export_xml": flag(), "check_program": flag(True),
+          "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [], source_choice),
+        (GX3_SCENARIO_TOOL, "仅 local 模式。用已编译的可编程非安全 iQ-F/iQ-R 工程 gx3_ref 或 path 启动独立 Simulator3，"
+         "按步骤写 X/M/Y/B/L 位或 D/W/R 字、等待、读取并断言。只在适配器自建的仿真会话写入，禁止写 SM/SD 或连接真实 PLC。"
+         "每步等待最多 15000 ms，累计最多 45000 ms。检查 steps、failed_step、simulation.stopped 和 coverage。"
+         "先验证正常流程，再依据覆盖缺口安排独立的联锁与故障响应场景。",
+         {**handle, "steps": scenario_steps, "timeout": {"type": "integer", "minimum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[0],
+                                                         "maximum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[1],
+                                                         "default": SIMULATOR_SCENARIO_TIMEOUT}},
+         ["steps"], source_choice),
+    )
+    for name, description, properties, required, constraints in definitions:
+        def handler(context, arguments, name=name):
+            if name == GX3_SCENARIO_TOOL and not context.allow_gx3_scenario:
+                raise ToolPreconditionError("PERMISSION_DENIED", "Simulator3 场景需要 MCP --mode local。")
+            if name in GX3_FILE_TOOL_NAMES and not context.allow_gx3_file_output:
+                raise ToolPreconditionError("PERMISSION_DENIED", "GX3 文件产出需要 MCP --mode local。")
+            if context.inspection is None:
+                raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供 GX3 分析服务。")
+            return context.inspection.gx3_authoring.invoke(name, arguments)
+
+        registry.register(ToolDefinition(name, description, {
+            "type": "object", "properties": properties, "required": required, "additionalProperties": False, **constraints,
+        }, handler))
+
+
+def _gxw2_ui_properties(name):
+    text = {"type": "string", "maxLength": 512}
+    optional_text = {"type": ["string", "null"], "maxLength": 512}
+    flag = {"type": "boolean"}
+    locale = {key: {"type": ["integer", "null"]} for key in
+              ("system_acp", "system_ui_language", "user_ui_language")}
+    fingerprint = {**locale, "executable": {"type": ["string", "null"]},
+                   "software_version": optional_text, "native_ui_language": optional_text}
+
+    def record(fields, *, nullable=False):
+        return {"type": ["object", "null"] if nullable else "object",
+                "required": list(fields), "properties": fields}
+
+    def rows(items, limit):
+        return {"type": "array", "items": items, "maxItems": limit}
+
+    status_sample = {"texts": rows(text, 16), "cpu_candidates": rows(text, 16),
+                     "codepage_candidates": rows({"type": "integer"}, 16)}
+    if name == "save_gxworks2_ui_profile":
+        return {"profile_path": {"type": "string"}, "fingerprint": record(fingerprint),
+                "updated_at": text, "sample_counts": record({key: {"type": "integer", "minimum": 0, "maximum": 12}
+                    for key in ("title_patterns", "dialog_samples", "statusbar_samples")}),
+                "read_only": {"const": False}, "diagnostics_only": {"const": True}}
+    window = {"handle": {"type": "integer"}, "process_id": {"type": "integer"},
+              "class_name": text, "title": optional_text}
+    button = {"control_id": {"type": "integer"}, "text": text}
+    dialog_sample = {"title": text, "static_text": rows(text, 16), "buttons": rows(record(button), 16)}
+    dialog = {**window, "static_text": rows(text, 16), "enabled": flag, "controls": rows(record({
+        **button, "text": optional_text, "class_name": text, "enabled": flag, "visible": flag}), 16)}
+    snapshot = {"foreground": record(window, nullable=True),
+                "session": record({**window, "project_open": flag, "native_ui_language": optional_text}),
+                "dialogs": rows(record(dialog), 8),
+                "statusbar": record({**status_sample, "status": {"enum": ["observed", "unavailable"]}}, nullable=True)}
+    profile = {"schema_version": {"const": 1}, "fingerprint": record(fingerprint), "updated_at": text,
+               "title_patterns": rows(text, 12), "dialog_samples": rows(record(dialog_sample), 12),
+               "statusbar_samples": rows(record(status_sample), 12)}
+    return {"mode_used": {"enum": ["live", "cache"]}, "host_locale": record(locale),
+            "cache_status": {"enum": ["hit", "miss", "stale"]}, "fingerprint": record(fingerprint),
+            "native_ui_language_observed_live": flag, "cached_profile": record(profile, nullable=True),
+            "live_snapshot": record(snapshot, nullable=True), "read_only": {"const": True},
+            "diagnostics_only": {"const": True}}
+
+
+def output_schema(name):
+    """MCP output contracts; provider function schemas remain unchanged."""
+    data_properties = {
+        'inspect_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
+        'configure_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
+        'inspect_gxw_project': {'source_ref': {'type': ['string', 'null']},
+            'cpu_menu': {'type': 'string'}, 'programs': {'type': 'array'},
+            'write_backend': {'const': 'offline'}, 'native_required': {'const': False}},
+        "get_current_project": {"selection_status": {"enum": ["none", "selected"]},
+            "project": {"type": ["object", "null"]}, "next_actions": {"type": "array"}},
+        "read_official_manual_pages": {
+            "manual_id": {"type": "string"}, "manual_number": {"type": "string"}, "revision": {"type": "string"},
+            "official_url": {"type": "string"}, "cache_path": {"type": "string"},
+            "total_pages": {"type": "integer", "minimum": 1},
+            "pages": {"type": "array", "minItems": 1, "maxItems": 6, "items": {
+                "type": "object", "required": ["pdf_page", "text"], "properties": {
+                    "pdf_page": {"type": "integer", "minimum": 1}, "text": {"type": "string"},
+                    "text_truncated": {"type": "boolean"}, "image_path": {"type": "string"}}}},
+        },
+        "list_gxworks2_sessions": {"gx_works2_installed": {"type": "boolean", "description": "后端是否找到了 GD2.exe。"},
+            "gx_works2_executable": {"type": ["string", "null"], "description": "检测到的完整可执行文件路径，未找到时为 null。"},
+            "sessions": {"type": "array", "items": {"type": "object", "properties": {
+                "project_open": {"type": ["boolean", "null"], "description": "该窗口是否打开工程，无法确认时为 null。"}}}},
+            "selection_status": {"enum": ["none", "candidate", "ambiguous"]}},
+        "read_gxworks2_snapshot": {"source_ref": {"type": "string"}, "cpu_menu": {"type": "string"},
+            "plc_model": {"type": "string"}, "program_name": {"type": "string"},
+            "coverage": {"type": "object"}, "step_width": {"type": ["object", "null"]},
+            "editable": {"const": False}, "read_at": {"type": "string"}},
+        "inspect_gxworks2_csv_files": {"source_ref": {"type": "string"}, "kind": {"const": "csv_file_snapshot"},
+            "plc_model": {"type": "string"}, "program_name": {"type": "string"},
+            "origin": {"type": "object"}, "coverage": {"type": "object"},
+            "step_width": {"type": ["object", "null"]},
+            "editable": {"const": False}, "read_at": {"type": "string"}},
+        "list_simulator_targets": {"targets": {"type": "array"}, "available": {"type": "boolean"}},
+        "connect_simulator": {"targets": {"type": "array"}, "available": {"type": "boolean"}},
+        "get_simulator_status": {"target_ref": {"type": "string"}, "values": {"type": "object"},
+            "run_state": {"enum": ["run", "not_running"]}, "program_correspondence": {"const": "unverified"}},
+        "read_simulator_devices": {"target_ref": {"type": "string"}, "values": {"type": "object"},
+            "program_correspondence": {"const": "unverified"}},
+    }
+    properties = (_gxw2_ui_properties(name) if name in {"inspect_gxworks2_ui", "save_gxworks2_ui_profile"}
+                  else data_properties.get(name, {}))
+    from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_SCENARIO_TOOL
+    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL):
+        from .gx3_output_schema import gx3_output_schema
+        return gx3_output_schema(name)
+    if name in {"prepare_simulator_scenario", "start_simulator_trace", "get_simulator_trace", "stop_simulator_trace"}:
+        properties = {
+            "view_ref": {"type": "string"}, "url": {"type": "string"},
+            "schema_version": {"const": 1}, "view_id": {"type": "string"},
+            "config": {"type": "object", "description": "规范化的信号、展开地址、采样周期及计划事件。"},
+            "source": {"type": "object", "description": "观察来源、目标及程序对应关系。"},
+            "binding": {"type": "object"}, "status": {"type": "string"}, "error": {"type": "string"},
+            "revision": {"type": "integer"}, "sequence": {"type": "integer"},
+            "sample_count": {"type": "integer", "description": "累计采样数，包含已移出的旧样本。"},
+            "dropped_samples": {"type": "integer"}, "elapsed_ms": {"type": "integer"},
+            "latest": {"type": ["object", "null"], "description": "最近一次采样；尚无采样时为 null。",
+                       "properties": {"seq": {"type": "integer"}, "at_ms": {"type": "integer"},
+                           "read_at": {"type": "string"}, "values": {"type": "object"},
+                           "errors": {"type": "object"}, "case": {"type": "string"}},
+                       "required": ["seq", "at_ms", "read_at", "values", "errors", "case"]},
+            "samples": {"type": "array", "maxItems": 0, "description": "摘要中为空；完整序列由 URL 对应的视图提供。"},
+        }
+        if name == "prepare_simulator_scenario":
+            properties.update(suite={"type": "object"}, execution_started={"const": False}, next_step={"type": "string"})
+    if name in {"read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps"}:
+        properties = {"snapshot": {"type": "object"}, "compilation": {"type": "object"},
+                      "public_check": {"type": "object"}, "diagnostic_projection": {"type": "object"},
+                      "inspection": {"type": "object", "required": ["source_context", "execution_correspondence", "assignments", "locations", "saved_code"]}}
+    return {"type": "object", "required": ["ok", "tool"], "properties": {
+        "ok": {"type": "boolean"}, "tool": {"type": "string"},
+        "data": {"type": "object", "properties": properties},
+        "error": {"type": "object", "required": ["code", "message"], "properties": {
+            "code": {"type": "string"}, "message": {"type": "string"}, "next_actions": {"type": "array"}}}},
+        "allOf": [{"if": {"properties": {"ok": {"const": True}}},
+                   "then": {"required": ["data"], "properties": {"data": {"required": list(properties)}}},
+                   "else": {"required": ["error"]}}]}
