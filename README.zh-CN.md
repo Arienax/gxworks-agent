@@ -112,7 +112,7 @@ Web 工作台统一 GXW 导入入口，支持混合语言 POU 切换和跨语言
 
 ## GX Works3 · `.gx3`
 
-GX Works3 使用独立的 MCP 文件工作流，占 `local` 模式 68 个 MCP 工具中的 11 个。Web 常规建工程使用 GX Works2。离线盘点支持 7z 封装的 `.gx3`。原生操作需使用 Windows 和本机 GX Works3。Windows 发行包已内置 `PlcAi.GxWorks3Adapter.exe`。从源码运行时可使用[适配器构建脚本](tools/build_gxworks3_adapter.ps1)，或用 `GXWORKS3_ADAPTER_EXE` 指定适配器。
+GX Works3 提供专用 MCP 工具处理工程文件和 Simulator3。Web 常规建工程使用 GX Works2。离线盘点支持 7z 封装的 `.gx3`。原生操作需使用 Windows 和本机 GX Works3。Windows 发行包已内置 `PlcAi.GxWorks3Adapter.exe`。从源码运行时可使用[适配器构建脚本](tools/build_gxworks3_adapter.ps1)，或用 `GXWORKS3_ADAPTER_EXE` 指定适配器。
 
 GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认。详见 [GX Works3 接口来源](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)。
 
@@ -134,6 +134,7 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 | 场景 | 能力说明 |
 | --- | --- |
 | GX Works2 快照与 CSV | `list_gxworks2_sessions` 发现已打开窗口、`read_gxworks2_snapshot` 读取只读快照；`inspect_gxworks2_csv_files` 按指定 CPU 读取导出的程序与注释 CSV。两条路径均无需先选 Agent 工程即可返回 `source_ref`。 |
+| 活动窗口编辑 | `--mode local` 支持 GX Works2 ST、简单 LD 和 GX Works3 ST。经回读确认的修改留在活动编辑器内，等待保存。[写入范围与实测边界](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 原生源码诊断 | 用 CompileInspector 获取已绑定可见工程的编译结果。旧后台地址分配、代码对比和位置查询返回 CAPABILITY_UNSUPPORTED。 |
 | Ladder 版本测试 | 在配置的仿真后端上执行版本绑定的测试计划、激励与断言。 |
 | Simulator2 实时波形 | 通过 `connect_simulator` 与 `start_simulator_trace` 从已运行目标只读采样，并在内置时间轴查看器中展示（场景输入仅作计划参考，采样全程只读）。 |

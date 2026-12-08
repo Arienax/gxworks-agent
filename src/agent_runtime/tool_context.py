@@ -35,6 +35,7 @@ class ToolContext:
     defer_read: bool = False
     allow_gx3_file_output: bool = False
     allow_gx3_scenario: bool = False
+    allow_live_editor: bool = False
 
     @property
     def project_id(self) -> str:

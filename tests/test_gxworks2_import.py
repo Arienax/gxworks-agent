@@ -1,3 +1,6 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
 
 from tools.offline_inputs import private_path
 import csv
@@ -1160,6 +1163,21 @@ def test_native_navigation_selects_exact_source_despite_tree_order_and_decoys(so
     class Tree:
         def __init__(self, name):
             self.name = name
+            self.handle = name
+            self.element_info = SimpleNamespace(process_id=1, name=name, parent=None)
+            parent = self
+            for caption in expected if name == "source" else (*expected[:-1], "Other"):
+                item = SimpleNamespace(element_info=SimpleNamespace(name=caption, process_id=1,
+                    parent=parent.element_info), process_id=lambda: 1,
+                    iface_expand_collapse=SimpleNamespace(CurrentExpandCollapseState=1))
+                parent.children = lambda *, control_type, item=item: [item] if control_type == "TreeItem" else []
+                parent = item
+            selection = SimpleNamespace(CurrentIsSelected=False)
+            def select():
+                selection.CurrentIsSelected = True
+                activated.append(self.name)
+            selection.Select = select
+            parent.iface_selection_item = selection
 
         def control_id(self):
             return 12051 if self.name == "source" else 12050
@@ -1170,28 +1188,22 @@ def test_native_navigation_selects_exact_source_despite_tree_order_and_decoys(so
         def is_enabled(self):
             return self.name != "disabled"
 
-        def get_item(self, path, exact=False):
-            if (self.name in {"source", "disabled"} and tuple(path) == expected) or not exact:
-                return SimpleNamespace(elem=self.name)
-            raise IndexError("path not present")
-
         def send_message(self, message, key, data):
-            if message == 0x110B:
-                assert key == 9 and data == self.name
-                activated.append(self.name)
-                return 1
             assert message in {0x100, 0x101} and key == 0x0D
             window.window_text = lambda: "软元件注释 COMMENT" if comment else "[PRG]写入 MAIN 1步"
 
+    trees = {name: Tree(name) for name in order}
     def descendants(**criteria):
-        assert criteria == {"class_name": "SysTreeView32"}, "UIA traversal is forbidden"
-        return [Tree(name) for name in order]
+        assert criteria == {"class_name": "SysTreeView32"}
+        return list(trees.values())
 
     window.descendants = descendants
     automation = PywinautoGXWorks2UIAutomation()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(automation, "_main_window", lambda _: window)
         patch.setattr(automation, "_activate_native_document", lambda *_: False)
+        patch.setattr('gxworks2.navigation._bound_tree', lambda tree, owner, process_id: tree.handle)
+        patch.setattr('gxworks2.navigation.uia_window', lambda handle, pid: trees[handle])
         if comment:
             automation._activate_comments_editor(_session())
         else:
@@ -1206,20 +1218,23 @@ def test_parameter_navigation_blocks_a_residual_main_before_activation(monkeypat
     def missing(*args, **kwargs):
         raise IndexError("parameter-only navigation")
 
-    tree = SimpleNamespace(control_id=lambda: 12051, get_item=missing)
+    tree = SimpleNamespace(control_id=lambda: 12051)
     window = SimpleNamespace(window_text=lambda: "[PRG]写入 MAIN 1步",
                              descendants=lambda **_: [tree])
     monkeypatch.setattr(automation, "_main_window", lambda _: window)
+    monkeypatch.setattr('gxworks2.ui_automation.tree_item', missing)
     monkeypatch.setattr(automation, "_activate_native_document", lambda *_: pytest.fail("stale MAIN must not be activated"))
     with pytest.raises(NativeEditorNotFound, match="没有MAIN程序源"):
         automation._activate_program_editor(_session())
 
 
-def test_native_tree_selection_requires_the_original_control_acknowledgement():
+def test_native_tree_selection_requires_the_original_control_acknowledgement(monkeypatch):
     automation = PywinautoGXWorks2UIAutomation()
-    tree = SimpleNamespace(send_message=lambda *_: 0)
+    tree = SimpleNamespace()
+    monkeypatch.setattr('gxworks2.navigation.verify_tree_item', lambda *args, **kwargs: None)
+    item = SimpleNamespace(iface_selection_item=SimpleNamespace(Select=lambda: None, CurrentIsSelected=False))
     with pytest.raises(RuntimeError, match="未确认节点选择"):
-        automation._select_native_tree_item(tree, SimpleNamespace(elem=7))
+        automation._select_native_tree_item(tree, item, owner=object(), process_id=1)
 
 
 def test_native_combo_changes_selection_before_end_notification_without_closeup():
@@ -1599,14 +1614,15 @@ def test_finder_binds_only_the_native_frame_even_if_modal_has_same_title(monkeyp
 
 @pytest.mark.parametrize("owner,version,expected", [(1, 635, True), (99, 635, False), (1, 634, False)])
 def test_native_command_binds_original_pid_and_supported_version(monkeypatch, owner, version, expected):
-    posted, closed = [], []
-    process = SimpleNamespace(Close=lambda: closed.append(True))
+    posted, queried = [], []
     monkeypatch.setitem(sys.modules, "win32gui", SimpleNamespace(IsWindow=lambda _: True,
         PostMessage=lambda *args: posted.append(args)))
-    monkeypatch.setitem(sys.modules, "win32process", SimpleNamespace(GetWindowThreadProcessId=lambda _: (4, owner),
-        GetModuleFileNameEx=lambda *_: "D:/GXWORKS2/GPPW2/GD2.exe"))
-    monkeypatch.setitem(sys.modules, "win32api", SimpleNamespace(OpenProcess=lambda access, inherited, pid: process,
+    monkeypatch.setitem(sys.modules, "win32process", SimpleNamespace(GetWindowThreadProcessId=lambda _: (4, owner)))
+    monkeypatch.setitem(sys.modules, "win32api", SimpleNamespace(
         GetFileVersionInfo=lambda *_: {"FileVersionMS": (1 << 16) + version, "FileVersionLS": 1}))
+    monkeypatch.setattr('gxworks2.ui_automation.ctypes.windll', SimpleNamespace(kernel32=object()), raising=False)
+    monkeypatch.setattr(GXWorks2Finder, '_process_image',
+                        lambda kernel, pid: queried.append(pid) or 'D:/GXWORKS2/GPPW2/GD2.exe')
     automation = PywinautoGXWorks2UIAutomation()
     automation._application_binding = ((1, 2, "win32"), object())
     # A HWND wrapper can report its new owner after handle reuse. The guard
@@ -1619,7 +1635,7 @@ def test_native_command_binds_original_pid_and_supported_version(monkeypatch, ow
         with pytest.raises(RuntimeError):
             automation._post_window_command(window, 0x755)
         assert posted == []
-    assert closed == ([True] if owner == 1 else [])
+    assert queried == ([1] if owner == 1 else [])
 
 
 _PROJECT_CODEPAGE_STATUS_CASES = [
@@ -1643,8 +1659,9 @@ def _project_codepage_statusbar_double(monkeypatch, texts):
         result = list(state.texts)
         if state.after_read:
             state.after_read()
-        return result
-    bar = SimpleNamespace(handle=3, control_id=lambda: 59393, texts=read_texts)
+        return [SimpleNamespace(element_info=SimpleNamespace(name=value), process_id=lambda: 1)
+                for value in result]
+    bar = SimpleNamespace(handle=3, control_id=lambda: 59393)
     state.bars = [bar]
     def descendants(**criteria):
         assert criteria == dict(class_name='msctls_statusbar32')
@@ -1652,6 +1669,10 @@ def _project_codepage_statusbar_double(monkeypatch, texts):
     state.frame = SimpleNamespace(handle=2, descendants=descendants)
     automation = PywinautoGXWorks2UIAutomation()
     monkeypatch.setattr(automation, '_main_window', lambda session: state.frame)
+    def uia_statusbar(handle, process_id):
+        assert (handle, process_id) == (3, 1)
+        return SimpleNamespace(children=read_texts)
+    monkeypatch.setattr('gxworks2.ui_automation.uia_window', uia_statusbar)
     monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(
         IsWindow=lambda handle: handle in state.windows,
         IsWindowVisible=lambda handle: handle in state.visible,
@@ -1668,7 +1689,6 @@ def test_current_native_project_codepage_reads_exact_localized_status_and_preser
         monkeypatch, language, text, candidates):
     from gxw.native_locale import project_codepage_status
     raw_text = ' ' + text + ' '
-    # StatusBarWrapper can repeat its first pane as the window text.
     texts = ['', 'FX3U/FX3UC', raw_text, text, 'Ln 1', 'Col 1']
     automation, state = _project_codepage_statusbar_double(monkeypatch, texts)
     expected = dict(status='observed', codepage_candidates=candidates, status_text=raw_text)

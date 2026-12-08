@@ -1,0 +1,178 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+from contextlib import nullcontext
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent_runtime.messages import ToolCall
+from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
+from agent_runtime.tool_policy import LIVE_EDITOR_READ_TOOL_NAMES, LIVE_EDITOR_TOOL_NAMES
+from application.engineering_session import EngineeringSession
+from gxworks2 import api as gx2
+from gxworks2 import live_st as gx2_st
+from gxworks2.engineering_errors import NativeEngineeringDriverError
+from gxworks2.live_ladder import LiveLadderDiffError
+from gxworks3 import live as gx3
+
+
+GX2_TARGET = {'session_id': 'a' * 32, 'project_path': 'C:/Projects/Test.gxw'}
+GX3_TARGET = {'process_id': 54, 'project_path': 'C:/Projects/Test.gx3', 'program': 'Main'}
+GX2_ST = {**GX2_TARGET, 'cpu': 'Q03UDV', 'owner': 'Main', 'prefix': 'A := ', 'expected': '0',
+          'suffix': ';', 'replacement': '1'}
+GX2_ST_READ = {key: GX2_ST[key] for key in ('session_id', 'project_path', 'cpu', 'owner')}
+LADDER = {**GX2_TARGET, 'program_name': 'Main'}
+LD = {'op': 'LD', 'args': ['X0']}
+OUT = {'op': 'OUT', 'args': ['Y0']}
+DIFF = [{'step': 0, 'expected': LD, 'replacement': {'op': 'LDI', 'args': ['X1']},
+          'before': None, 'after': OUT}]
+RUNG = [LD, OUT]
+INSERT = {'operation': 'insert_rung', 'step': 2, 'before': RUNG, 'after': None, 'replacement': RUNG}
+DELETE = {'operation': 'delete_rung', 'step': 0, 'before': None, 'after': None, 'expected': RUNG}
+
+
+def test_router_inventory_matches_local_mcp_discovery(tmp_path):
+    pytest.importorskip('mcp')
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+
+    skill = Path(__file__).resolve().parents[1] / 'skills' / 'gxworks-mcp-router'
+    refs = skill / 'references'
+    names = (refs / 'tool-names.txt').read_text(encoding='utf-8').splitlines()
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        discovered = [tool.name for tool in LocalMCPToolAdapter(session).list_tools()]
+    assert sorted(names) == sorted(discovered)
+    for path in (skill / 'SKILL.md', refs / 'tool-catalog.md', refs / 'workflows.md'):
+        document = path.read_text(encoding='utf-8')
+        assert all(f'`{name}`' in document for name in LIVE_EDITOR_TOOL_NAMES), path
+
+
+def test_live_editor_tools_require_local_permission_and_validate_shapes():
+    registry = build_default_tool_registry()
+    context = build_tool_context({})
+    args = {'read_live_ladder': LADDER, 'apply_live_ladder_diff': {**LADDER, 'edits': DIFF},
+            'read_active_st': GX3_TARGET, 'replace_active_st': {**GX3_TARGET, 'old': '0', 'new': '1'},
+            'read_gxworks2_active_st': GX2_ST_READ, 'edit_st_selection': GX2_ST}
+    assert set(args) == set(LIVE_EDITOR_TOOL_NAMES) <= set(registry.names)
+    for name, arguments in args.items():
+        assert registry.call(name, arguments, context)['error']['code'] == 'PERMISSION_DENIED'
+        assert registry.call(name, {**arguments, 'window_handle': 100}, context)['error']['code'] == 'INVALID_ARGUMENTS'
+    invalid_edit = {key: value for key, value in DIFF[0].items() if key != 'before'}
+    assert registry.call('apply_live_ladder_diff', {**LADDER, 'edits': [invalid_edit]}, context)[
+        'error']['code'] == 'INVALID_ARGUMENTS'
+    for edits in ([INSERT, DELETE], [INSERT], [DELETE]):
+        assert registry.call('apply_live_ladder_diff', {**LADDER, 'edits': edits}, context)[
+            'error']['code'] == 'PERMISSION_DENIED'
+    for edits in ([INSERT, *DIFF], [{**DELETE, 'replacement': RUNG}], [{**INSERT, 'after': LD}]):
+        assert registry.call('apply_live_ladder_diff', {**LADDER, 'edits': edits}, context)[
+            'error']['code'] == 'INVALID_ARGUMENTS'
+
+
+def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path):
+    pytest.importorskip('mcp')
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+
+    monkeypatch.setattr('application.execution.DesktopResourceLock', nullcontext)
+    target = SimpleNamespace(process_id=37)
+
+    def read_ladder(actual, **arguments):
+        assert actual is target and arguments == {key: LADDER[key] for key in ('project_path', 'program_name')}
+        return {'instructions': [{'step': 0, **LD}, {'step': 1, **OUT}]}
+
+    def edit_ladder(actual, **arguments):
+        assert actual is target
+        assert arguments.pop('edits') in (DIFF, [INSERT, DELETE])
+        assert arguments == {key: LADDER[key] for key in ('project_path', 'program_name')}
+        return {'status': 'applied', 'submitted': True, 'verified': True}
+
+    def edit_st(pid, path, cpu, owner, expected, replacement, *, prefix, suffix, kind, target_session):
+        assert pid == 37 and target_session is target
+        assert (path, cpu, owner, expected, replacement, prefix, suffix, kind) == (
+            GX2_TARGET['project_path'], 'Q03UDV', 'Main', '0', '1', 'A := ', ';', 'program')
+        return {'status': 'matched', 'owner': owner, 'owner_kind': kind, 'write_scope': 'selection',
+                'read_source': 'active_richedit', 'save_performed': False, 'native_text': 'A := 1;'}
+
+    def read_st(**arguments):
+        assert arguments == GX3_TARGET
+        return {'status': 'read', 'source': 'A := 0;'}
+
+    def read_gx2_st(pid, path, cpu, owner, *, kind, target_session):
+        assert pid == 37 and target_session is target
+        assert (path, cpu, owner, kind) == (GX2_TARGET['project_path'], 'Q03UDV', 'Main', 'program')
+        return {'status': 'read', 'source': '(* 注释 😀 *)\r\nA := 0;'}
+
+    def replace_st(**arguments):
+        assert arguments == {**GX3_TARGET, 'old': '0', 'new': '1', 'expected_source': 'A := 0;'}
+        raise gx3.GX3LiveError('GX3_ST_READBACK_UNCONFIRMED', 'Readback failed', edit_dispatched=True)
+
+    monkeypatch.setattr(gx2, 'read_live_ladder', read_ladder)
+    monkeypatch.setattr(gx2, 'apply_live_ladder_diff', edit_ladder)
+    monkeypatch.setattr(gx2, 'edit_st_selection', edit_st)
+    monkeypatch.setattr(gx2_st, 'read_st_source', read_gx2_st)
+    monkeypatch.setattr(gx3, 'read_active_st', read_st)
+    monkeypatch.setattr(gx3, 'replace_active_st', replace_st)
+
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        def resolve(session_id):
+            assert session_id == GX2_TARGET['session_id']
+            return target
+
+        monkeypatch.setattr(session.inspection, 'live_gxworks2_session', resolve)
+        adapter = LocalMCPToolAdapter(session)
+        tools = {tool.name: tool for tool in adapter.list_tools()}
+        for name in LIVE_EDITOR_TOOL_NAMES:
+            assert tools[name].annotations.read_only_hint is (name in LIVE_EDITOR_READ_TOOL_NAMES)
+
+        def call(name, arguments):
+            response = adapter.call_tool(name, arguments, name)
+            return json.loads(response.content[0].text)
+
+        assert call('read_live_ladder', LADDER)['data']['instructions'][0] == {'step': 0, **LD}
+        for edits in (DIFF, [INSERT, DELETE]):
+            assert call('apply_live_ladder_diff', {**LADDER, 'edits': edits})['data'] == {
+                'status': 'applied', 'submitted': True, 'verified': True, 'project_saved': False,
+                'write_scope': 'active_program_csv', 'readback': {'source': 'independent_csv_export', 'status': 'matched'}}
+        receipt = call('edit_st_selection', GX2_ST)['data']
+        assert receipt['status'] == 'matched' and receipt['save_performed'] is False and 'native_text' not in receipt
+        assert call('read_gxworks2_active_st', GX2_ST_READ)['data']['source'] == '(* 注释 😀 *)\r\nA := 0;'
+        assert call('read_active_st', GX3_TARGET)['data']['source'] == 'A := 0;'
+        error = call('replace_active_st', {**GX3_TARGET, 'old': '0', 'new': '1', 'expected_source': 'A := 0;'})['error']
+        assert error['code'] == 'GX3_ST_READBACK_UNCONFIRMED' and error['edit_dispatched'] is True
+
+        monkeypatch.setattr(gx3, 'read_active_st', lambda **args: {'source': 'X' * 50000})
+        assert call('read_active_st', GX3_TARGET)['error']['code'] == 'READ_OBJECT_TOO_LARGE'
+
+        def unknown(*args, **kwargs):
+            raise LiveLadderDiffError('readback_unavailable', 'No readback', outcome='unknown')
+
+        monkeypatch.setattr(gx2, 'apply_live_ladder_diff', unknown)
+        ld_error = call('apply_live_ladder_diff', {**LADDER, 'edits': DIFF})['error']
+        assert ld_error['outcome'] == 'unknown' and ld_error['write_scope'] == 'active_program_csv'
+        assert ld_error['readback'] == {'source': 'independent_csv_export', 'status': 'unavailable'}
+
+        monkeypatch.setattr(gx2, 'apply_live_ladder_diff', lambda *args, **kwargs:
+                            {'status': 'unchanged', 'submitted': False, 'verified': True})
+        unchanged = call('apply_live_ladder_diff', {**LADDER, 'edits': DIFF})['data']
+        assert unchanged['write_scope'] == 'none' and unchanged['readback'] == {'status': 'not_required'}
+
+        def gx2_st_unconfirmed(*args, **kwargs):
+            raise NativeEngineeringDriverError('ST readback unavailable', observation={
+                'edit_dispatched': True, 'status': 'unconfirmed', 'write_scope': 'selection',
+                'read_source': 'active_richedit', 'native_text': 'unconfirmed text'})
+
+        monkeypatch.setattr(gx2, 'edit_st_selection', gx2_st_unconfirmed)
+        st_failure = call('edit_st_selection', GX2_ST)
+        assert not st_failure['ok']
+        assert st_failure['error'] == {
+            'code': 'GX2_ST_READBACK_UNCONFIRMED', 'message': 'ST readback unavailable', 'next_actions': [],
+            'edit_dispatched': True, 'status': 'unconfirmed', 'write_scope': 'selection', 'read_source': 'active_richedit'}
+        monkeypatch.setattr(gx2, 'edit_st_selection', lambda *args, **kwargs: {'status': 'unconfirmed'})
+        assert not call('edit_st_selection', GX2_ST)['ok']
+        session._host_owned = True
+        try:
+            assert not set(LIVE_EDITOR_TOOL_NAMES) & {tool.name for tool in adapter.list_tools()}
+            assert session.invoke(ToolCall('host', 'edit_st_selection', GX2_ST)).data['error']['code'] == 'PERMISSION_DENIED'
+        finally:
+            session._host_owned = False

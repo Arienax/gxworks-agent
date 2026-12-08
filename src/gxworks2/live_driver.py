@@ -15,6 +15,7 @@ import time
 from gxw.live_context import (_identity, _same_native_cpu, live_context_state, verify_active_labels,
                               verify_active_saved_context, verify_active_st)
 from .engineering_driver import NativeEngineeringDriverError
+from .navigation import accessible_children, tree_item
 from .native_locale import native_tree_path
 from .ui_observations import visible_engineering_layout_supported
 from gxw.native_locale import native_language, program_title, ui_text
@@ -115,19 +116,25 @@ class LiveEngineeringDriver:
 
     def _inventory_tree(self):
         self.driver._idle()
-        trees = [tree for tree in self.driver._window().descendants(class_name='SysTreeView32')
+        window = self.driver._window()
+        trees = [tree for tree in window.descendants(class_name='SysTreeView32')
                  if tree.control_id() == 12051 and tree.is_visible() and tree.is_enabled()]
         if len(trees) != 1:
             raise NativeEngineeringDriverError('当前工程没有唯一的可见导航树。')
         tree = trees[0]
+        process_id = self.identity['process_id']
         def children(path, *, optional=False):
             try:
-                item = tree.get_item(native_tree_path(path, native_language(self.identity)), exact=True)
-            except (IndexError, RuntimeError):
+                item = tree_item(tree, native_tree_path(path, native_language(self.identity)),
+                                 owner=window, process_id=process_id)
+            except IndexError:
                 if optional:
                     return []
                 raise NativeEngineeringDriverError('当前工程导航树缺少明确目录：' + '/'.join(path)) from None
-            names = [child.text() for child in item.children()]
+            nodes = accessible_children(item)
+            if any(child.process_id() != process_id for child in nodes):
+                raise NativeEngineeringDriverError('当前工程导航目录包含其他进程的对象。')
+            names = [child.element_info.name for child in nodes]
             if any(not isinstance(name, str) or not name or '\0' in name for name in names) or len(set(names)) != len(names):
                 raise NativeEngineeringDriverError('当前工程导航目录的对象名称不明确。')
             return sorted(names)

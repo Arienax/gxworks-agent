@@ -23,7 +23,7 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
-from agent_runtime.tool_policy import GX3_LOCAL_TOOL_NAMES
+from agent_runtime.tool_policy import LOCAL_TOOL_NAMES
 from application.context_units import RESTORE_TOOL
 from plc.core import PLCCore
 from plc.ir import build_plc_ir, ir_to_ladder
@@ -49,7 +49,7 @@ async def read_context(client, arguments):
 
 
 async def smoke() -> dict:
-    standalone_tools = (set(SAFE_TOOL_NAMES) - set(GX3_LOCAL_TOOL_NAMES)) | {RESTORE_TOOL}
+    standalone_tools = (set(SAFE_TOOL_NAMES) - set(LOCAL_TOOL_NAMES)) | {RESTORE_TOOL}
     with tempfile.TemporaryDirectory(prefix="gxworks-mcp-smoke-") as directory:
         store = ProjectSession(base_dir=Path(directory) / "workspace")
         project = store.create_project("MCP smoke test")

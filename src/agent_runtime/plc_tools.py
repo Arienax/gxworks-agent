@@ -79,6 +79,7 @@ def build_default_tool_registry(*, receipt_store=None) -> ToolRegistry:
     from agent_runtime.generation_tools import GenerationToolHandlers
     from agent_runtime.tool_catalog import default_tool_definitions
     from agent_runtime.inspection_tools import register_inspection_tools
+    from agent_runtime.live_editor_tools import live_editor_definitions
 
     generation = GenerationToolHandlers(
         _get_generation_context, _create_program_candidate, _create_fbd_candidate, _patch_program,
@@ -90,6 +91,8 @@ def build_default_tool_registry(*, receipt_store=None) -> ToolRegistry:
     for definition in default_tool_definitions(generation):
         registry.register(definition)
     register_inspection_tools(registry)
+    for definition in live_editor_definitions():
+        registry.register(definition)
     if tuple(registry.names) != SAFE_TOOL_NAMES:
         raise RuntimeError("default PLC tool registry does not match its allow-list")
     return registry

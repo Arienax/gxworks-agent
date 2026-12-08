@@ -1,3 +1,6 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
 from dataclasses import dataclass
 
 import pytest
@@ -219,13 +222,16 @@ def test_simulation_inspection_binds_structured_program_without_enabling_csv(
                           implementation=implementation, language=language)
     monkeypatch.setattr(automation, '_child_window_titles', lambda _: [title])
     path = native_tree_path(('程序部件', '程序', 'SelectedProgram', '程序本体'), language)
-    def source(selected, *, exact):
-        assert selected == path and exact is True
-        return None if boundary == 'missing_source' else object()
-    tree = SimpleNamespace(control_id=lambda: 12051, get_item=source)
+    def source(actual, selected, *, owner, process_id):
+        assert actual is tree and selected == path and owner is window and process_id == 1
+        if boundary == 'missing_source':
+            raise IndexError(path)
+        return object()
+    tree = SimpleNamespace(control_id=lambda: 12051)
     trees = [tree, tree] if boundary == 'duplicate_tree' else [tree]
     window = SimpleNamespace(descendants=lambda **_: trees)
     monkeypatch.setattr(automation, '_main_window', lambda _: window)
+    monkeypatch.setattr('gxworks2.ui_automation.tree_item', source)
     profile = None if boundary == 'unknown_cpu' else native_project_profile(
         'LJ72MS15' if boundary == 'parameter_only' else 'Q03UDV')
     monkeypatch.setattr(automation, '_current_native_project_profile', lambda _: profile)

@@ -61,6 +61,18 @@
 | `read_native_device_assignments` | 旧后台地址分配查询，公开版返回 CAPABILITY_UNSUPPORTED。 |
 | `compare_native_compiled_code`, `locate_native_code_steps` | 旧后台代码比较与步号定位，公开版返回 CAPABILITY_UNSUPPORTED。 |
 
+## 活动窗口读写
+
+这六个工具仅由 `--mode local` 提供，无需选择 Agent 工程。写入成功表示已回读核对，编辑结果仍待保存。
+
+| 工具 | 用途 |
+| --- | --- |
+| `read_gxworks2_active_st`, `edit_st_selection` | 读取活动 ST 正文，以唯一的前缀、原文和后缀定位原 `RichEdit20W` 控件中的选区，局部替换并回读。 |
+| `read_live_ladder`, `apply_live_ladder_diff` | 读取活动简单 LD 的指令及可识别梯级。按原步号和相邻内容提出修改；写入时导入整份活动程序 CSV，随后独立导出核对。梯级增删仅限 FX3U/FX3UC。 |
+| `read_active_st`, `replace_active_st` | 在 GX Works3 以 UIA 读取活动 ST。写入要求目标窗口在前台，使用原生行跳转局部替换并回读正文。 |
+
+实测范围和拒绝条件见[活编辑工作流](workflows.md#活动窗口读写)。
+
 ## Simulator2
 
 `list_simulator_targets` 发现目标；`connect_simulator` 连接观察通道；`get_simulator_status`、`read_simulator_devices` 查看状态/值；`prepare_simulator_scenario` 准备计划；`start_simulator_trace`、`get_simulator_trace`、`stop_simulator_trace` 管理采样。上述能力不能推导为已下载、RUN 或写入设备。

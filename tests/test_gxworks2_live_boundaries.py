@@ -1,3 +1,6 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
 import os
 
 import pytest
@@ -77,8 +80,9 @@ def _fb_definition_navigation_double(monkeypatch, *, title='Logic [MAIN.Instance
             return True
     dialog = Dialog()
     documents = {10:Document(10), 11:Document(11)}
-    tree = SimpleNamespace(control_id=lambda:12051, is_visible=lambda:True, is_enabled=lambda:True,
-                           get_item=lambda path, exact: SimpleNamespace(elem=777))
+    tree = SimpleNamespace(control_id=lambda:12051, is_visible=lambda:True, is_enabled=lambda:True)
+    item = SimpleNamespace(element_info=SimpleNamespace(name='程序本体'))
+    monkeypatch.setattr('gxworks2.engineering_window.resolve_tree_item', lambda *args, **kwargs: item)
     driver = object.__new__(NativeEngineeringDriver)
     driver.session = SimpleNamespace(process_id=1234, window_handle=100)
     driver._idle = lambda: None
@@ -100,7 +104,8 @@ def _fb_definition_navigation_double(monkeypatch, *, title='Logic [MAIN.Instance
             return True
         return False
     driver.ui = SimpleNamespace(_activate_native_document=activate,
-        _select_native_tree_item=lambda tree,item:state.selected.append(item.elem), _send_tree_enter=lambda tree:None)
+        _select_native_tree_item=lambda tree,item,**kwargs:state.selected.append(item.element_info.name),
+        _send_tree_enter=lambda tree:None)
     def command(value):
         assert value == 0x4EF, 'Navigation must not save, compile, close, reopen or edit source'
         state.commands.append(value)
@@ -139,7 +144,7 @@ def test_fb_definition_navigation_clears_only_the_same_qualified_instance_once(m
     assert document.handle == 10
     assert document.window_text() == f'Logic [FB] 程序本体 [{language}]'
     assert state.commands == [0x4EF] and state.clicks == [(200,0x111,10001,201)]
-    assert state.activations and state.selected == [777]
+    assert state.activations and state.selected == ['程序本体']
     assert not state.dialog_live
 
 
@@ -1629,12 +1634,13 @@ def test_native_driver_invalidates_unsaved_project_language_change_without_waiti
     assert state.closed == 0
 
 
-def _current_project_options_driver(tmp_path, language, *, checked=0, damage=None):
+def _current_project_options_driver(tmp_path, monkeypatch, language, *, checked=0, damage=None):
     from types import SimpleNamespace
     from gxworks2.engineering_driver import NativeEngineeringDriver, NativeEngineeringDriverError
     from gxw.native_locale import ui_text
 
     driver = object.__new__(NativeEngineeringDriver)
+    driver.session = SimpleNamespace(process_id=41)
     driver.path, driver.native_ui_language = tmp_path / 'Owned.gxw', language
     state = SimpleNamespace(open=False, checked=checked, events=[])
     identity = dict(process_id=41, window_handle=42, process_started='43', executable='GX/GD2.exe',
@@ -1655,14 +1661,17 @@ def _current_project_options_driver(tmp_path, language, *, checked=0, damage=Non
             return value
         raise NativeEngineeringDriverError(message)
     driver._wait = wait
-    def node(path, *, exact):
-        assert exact is True
-        assert path in ([ui_text('options_project', language)],
-                        [ui_text('options_project', language), ui_text('options_common_setting', language)])
-        return SimpleNamespace(expand=lambda: state.events.append(('expand', path)),
-            select=lambda: state.events.append(('select', path)))
-    tree = SimpleNamespace(control_id=lambda: 11000, is_visible=lambda: True,
-        is_enabled=lambda: True, get_item=node)
+    def node(actual, path, *, owner, process_id):
+        assert actual is tree and owner is dialog and process_id == 41
+        assert path == [ui_text('options_project', language), ui_text('options_common_setting', language)]
+        return state.option
+    def select(actual, item, *, owner, process_id):
+        assert actual is tree and owner is dialog and process_id == 41 and item is state.option
+        state.events.append(('select', item))
+    state.option = object()
+    monkeypatch.setattr('gxworks2.engineering_driver.tree_item', node)
+    monkeypatch.setattr('gxworks2.engineering_driver.select_tree_item', select)
+    tree = SimpleNamespace(control_id=lambda: 11000, is_visible=lambda: True, is_enabled=lambda: True)
     def get_check(message, wparam, lparam):
         assert (message, wparam, lparam) == (0xF0, 0, 0)
         state.events.append(('BM_GETCHECK', state.checked))
@@ -1685,9 +1694,9 @@ def _current_project_options_driver(tmp_path, language, *, checked=0, damage=Non
 
 
 @pytest.mark.parametrize('language', ['zh-CN', 'en', 'ja'])
-def test_current_project_encoding_reads_fresh_option_and_cancels_after_unsaved_gb_switch(tmp_path, language):
+def test_current_project_encoding_reads_fresh_option_and_cancels_after_unsaved_gb_switch(tmp_path, monkeypatch, language):
     from gxworks2.engineering_driver import NativeEngineeringDriverError
-    driver, state, identity = _current_project_options_driver(tmp_path, language)
+    driver, state, identity = _current_project_options_driver(tmp_path, monkeypatch, language)
     observed = driver.verify_project_codepage()
     assert observed['project_codepage'] == 936 and observed['checked'] == 0
     assert observed['origin'] == 'current_native_project_options_BM_GETCHECK'
@@ -1705,9 +1714,9 @@ def test_current_project_encoding_reads_fresh_option_and_cancels_after_unsaved_g
 
 @pytest.mark.parametrize('language', ['zh-CN', 'en', 'ja'])
 @pytest.mark.parametrize('damage', ['disabled', 'caption', 'style', 'duplicate', 'indeterminate'])
-def test_current_project_encoding_rejects_unknown_control_and_always_cancels_owned_options(tmp_path, language, damage):
+def test_current_project_encoding_rejects_unknown_control_and_always_cancels_owned_options(tmp_path, monkeypatch, language, damage):
     from gxworks2.engineering_driver import NativeEngineeringDriverError
-    driver, state, _ = _current_project_options_driver(tmp_path, language,
+    driver, state, _ = _current_project_options_driver(tmp_path, monkeypatch, language,
         checked=2 if damage == 'indeterminate' else 0, damage=damage)
     with pytest.raises(NativeEngineeringDriverError, match='GB18030'):
         driver.verify_project_codepage()
@@ -1718,8 +1727,8 @@ def test_current_project_encoding_rejects_unknown_control_and_always_cancels_own
 
 
 @pytest.mark.parametrize('codepage', [932, 1252, 949])
-def test_current_project_encoding_uses_unambiguous_status_without_options(tmp_path, codepage):
-    driver, state, identity = _current_project_options_driver(tmp_path, 'en')
+def test_current_project_encoding_uses_unambiguous_status_without_options(tmp_path, monkeypatch, codepage):
+    driver, state, identity = _current_project_options_driver(tmp_path, monkeypatch, 'en')
     identity.update(project_codepage=codepage, project_language_observation=dict(codepage_candidates=[codepage]))
     assert driver.verify_project_codepage() == dict(status='matched', project_codepage=codepage,
         origin='current_native_project_language_status')
@@ -3428,12 +3437,14 @@ class _LiveNativePages:
     def _window(self):
         from types import SimpleNamespace
         state = self.context['inventory']
-        def item(path, **kwargs):
+        def item(path, process_id):
             choices = {('全局标签',):state['globals'],('程序部件','结构体'):state['structures'],
                        ('程序部件','程序'):[row['owner'] for row in state['pous'] if row['owner_kind']=='program'],
                        ('程序部件','FB/FUN'):[row['owner'] for row in state['pous'] if row['owner_kind']=='fb']}
-            return SimpleNamespace(children=lambda:[SimpleNamespace(text=lambda name=name:name) for name in choices[tuple(path)]])
-        tree=SimpleNamespace(control_id=lambda:12051,is_visible=lambda:True,is_enabled=lambda:True,get_item=item)
+            return SimpleNamespace(children=lambda **kw: [SimpleNamespace(element_info=SimpleNamespace(name=name),
+                process_id=lambda: process_id) for name in choices[tuple(path)]],
+                iface_expand_collapse=SimpleNamespace(CurrentExpandCollapseState=1))
+        tree=SimpleNamespace(control_id=lambda:12051,is_visible=lambda:True,is_enabled=lambda:True, item=item)
         return SimpleNamespace(descendants=lambda **kwargs:[tree])
 
     def _navigate(self, paths, pattern):
@@ -3510,13 +3521,16 @@ class _LiveNativePages:
         self.closes+=1
 
 
-def _live_pages_wrapper(tmp_path):
+def _live_pages_wrapper(tmp_path, monkeypatch, *, raw=None):
     from copy import deepcopy
     from gxworks2.live_driver import LiveEngineeringDriver
     from gxw.project_templates import blank_fbd_baseline
     from types import SimpleNamespace
-    raw=blank_fbd_baseline('FX3U/FX3UC')
+    if raw is None:
+        raw = blank_fbd_baseline('FX3U/FX3UC')
     pages=_LiveNativePages(tmp_path/'controlled.gxw',raw)
+    monkeypatch.setattr('gxworks2.live_driver.tree_item',
+                        lambda tree, path, *, owner, process_id: tree.item(path, process_id))
     adapter=SimpleNamespace(_pending={},pending_operations=lambda:[],
         read_graph=lambda driver,owner,kind:deepcopy(next(row for row in pages.context['graphs']
             if (row['owner'],row['owner_kind'])==(owner,kind))))
@@ -3570,9 +3584,9 @@ def test_live_driver_binds_saved_cpu_to_its_actual_merged_menu_without_rewriting
     assert path.read_bytes() == raw
 
 
-def test_live_driver_reads_actual_tree_and_pages_without_save_reopen_or_saved_source_fallback(tmp_path):
+def test_live_driver_reads_actual_tree_and_pages_without_save_reopen_or_saved_source_fallback(tmp_path, monkeypatch):
     from gxw.live_context import live_context_state
-    raw,pages,live=_live_pages_wrapper(tmp_path)
+    raw,pages,live=_live_pages_wrapper(tmp_path, monkeypatch)
     context=live.read_context()
     assert live_context_state(context)==live_context_state(pages.context)
     assert pages.saves==pages.reopens==pages.closes==0 and pages.path.read_bytes()==raw
@@ -3587,9 +3601,9 @@ def test_live_driver_reads_actual_tree_and_pages_without_save_reopen_or_saved_so
         live.rebind(context['identity'])
 
 
-def test_live_context_reprojects_original_native_grid_with_all_current_named_types(tmp_path):
+def test_live_context_reprojects_original_native_grid_with_all_current_named_types(tmp_path, monkeypatch):
     from gxw.active_context import read_active_label_grid
-    raw, pages, live = _live_pages_wrapper(tmp_path)
+    raw, pages, live = _live_pages_wrapper(tmp_path, monkeypatch)
     table = next(row for row in pages.context['tables'] if row['owner_kind'] == 'program')
     binding = table['source_binding']
     grid = dict(columns=['类','标签名','数据类型','\u3000','常量','注释'],
@@ -3608,12 +3622,12 @@ def test_live_context_reprojects_original_native_grid_with_all_current_named_typ
     assert pages.saves == pages.reopens == 0 and pages.path.read_bytes() == raw
 
 
-def test_live_driver_applies_current_labels_and_saves_exactly_once_at_explicit_phase(tmp_path):
+def test_live_driver_applies_current_labels_and_saves_exactly_once_at_explicit_phase(tmp_path, monkeypatch):
     from gxw.live_context import prepare_live_command,verify_live_change
     from gxw.fb_authoring import _context
     from gxw.declarations import edit_declarations,serialize_declarations
     from tests.test_gxw_object_model import replay_source_records
-    raw,pages,live=_live_pages_wrapper(tmp_path)
+    raw,pages,live=_live_pages_wrapper(tmp_path, monkeypatch)
     before=live.read_context()
     name=before['inventory']['globals'][0]
     command=dict(operation='edit_global_labels',source_name=name,declarations=[dict(name='LiveFlag',data_type='BOOL',device='M50')])
@@ -3636,10 +3650,10 @@ def test_live_driver_applies_current_labels_and_saves_exactly_once_at_explicit_p
 
 
 @pytest.mark.parametrize('damage',['external_source','disk','pending','identity'])
-def test_live_stage_save_refuses_unconfirmed_changes_before_dispatch(tmp_path,damage):
+def test_live_stage_save_refuses_unconfirmed_changes_before_dispatch(tmp_path, monkeypatch, damage):
     from tests.test_gxw_object_model import replay_source_records
     from gxw.fb_authoring import _context
-    raw,pages,live=_live_pages_wrapper(tmp_path)
+    raw,pages,live=_live_pages_wrapper(tmp_path, monkeypatch)
     before=live.read_context()
     if damage=='external_source':
         wires=pages.context['graphs'][0]['networks'][0]['wires']
@@ -3773,9 +3787,9 @@ def test_batch_explicit_save_is_dispatched_only_by_the_driver_once(tmp_path):
     assert saves == [True] and len(reads) == 3
 
 
-def test_batch_current_source_guard_rejects_unsaved_foreign_edits_without_saving(tmp_path):
+def test_batch_current_source_guard_rejects_unsaved_foreign_edits_without_saving(tmp_path, monkeypatch):
     from gxworks2.engineering_driver import NativeEngineeringDriver
-    raw, pages, live = _live_pages_wrapper(tmp_path)
+    raw, pages, live = _live_pages_wrapper(tmp_path, monkeypatch)
     pages.cpu = 'FX3U'
     assert NativeEngineeringDriver.verify_saved_source(pages, raw)['status'] == 'matched'
     wires = pages.context['graphs'][0]['networks'][0]['wires']
@@ -3833,7 +3847,7 @@ def test_reopen_only_reads_the_confirmed_file_and_never_saves(tmp_path, monkeypa
 
 def test_live_stage_save_status_is_read_only_and_cannot_promote_bytes_without_native_dispatch(tmp_path, monkeypatch):
     from gxworks2.engineering_driver import NativeEngineeringDriverError
-    raw, pages, live = _live_pages_wrapper(tmp_path)
+    raw, pages, live = _live_pages_wrapper(tmp_path, monkeypatch)
     before = live.read_context()
     monkeypatch.setattr(pages, 'snapshot', lambda **kwargs: raw)
     operation_id = 'c' * 32
@@ -3851,7 +3865,8 @@ def test_live_stage_save_status_is_read_only_and_cannot_promote_bytes_without_na
 
 @pytest.mark.parametrize('stage_save,commit',[(False,True),(False,False),(True,True)])
 def test_live_task_append_reopens_committed_cell_without_implicit_save(monkeypatch,stage_save,commit):
-    from gxworks2 import engineering_programs as owner
+    from contextlib import nullcontext
+    from gxworks2 import engineering_programs as owner, navigation
     from types import SimpleNamespace
     import sys
     import gxworks2.engineering_driver as module
@@ -3862,14 +3877,12 @@ def test_live_task_append_reopens_committed_cell_without_implicit_save(monkeypat
     grid=SimpleNamespace(is_visible=lambda:True,is_enabled=lambda:True,set_focus=lambda:None,
         descendants=lambda **kwargs:[editor])
     document=SimpleNamespace(window_text=lambda:'任务登录 Task_01',descendants=lambda **kwargs:[grid])
-    tree_item=SimpleNamespace(elem=41,ensure_visible=lambda:None,
-        text=lambda:'Task_01',children=lambda:[],
-        client_rect=lambda:SimpleNamespace(left=2,top=3,bottom=25))
-    resource_item=SimpleNamespace(text=lambda:'MAIN',children=lambda:[tree_item])
-    bucket_item=SimpleNamespace(text=lambda:'执行程序',children=lambda:[resource_item])
-    task_root=SimpleNamespace(children=lambda:[bucket_item])
+    selection=SimpleNamespace(CurrentIsSelected=False)
+    tree_item=SimpleNamespace(iface_scroll_item=SimpleNamespace(ScrollIntoView=lambda:None),
+        iface_selection_item=selection, rectangle=lambda:SimpleNamespace(left=204,top=306,right=244,bottom=350,
+            width=lambda:40,height=lambda:44))
     tree=SimpleNamespace(handle=12051,control_id=lambda:12051,is_visible=lambda:True,is_enabled=lambda:True,
-        set_focus=lambda:None,get_item=lambda *a,**k:task_root,send_message=lambda *a:41)
+        set_focus=lambda:None)
     window=SimpleNamespace(descendants=lambda **kwargs:[tree])
     def keys(value,**kwargs):
         state.keys.append(value)
@@ -3885,14 +3898,40 @@ def test_live_task_append_reopens_committed_cell_without_implicit_save(monkeypat
         if message==0x00C2:state.edit=lparam
         return 1
     native=SimpleNamespace(IsWindowVisible=lambda handle:state.popup if handle==81 else True,GetClassName=lambda handle:'XTPPopupBar',
-        EnumWindows=lambda callback,unused:callback(81,None),GetForegroundWindow=lambda:81,SendMessage=send)
+        EnumWindows=lambda callback,unused:callback(81,None),GetForegroundWindow=lambda:81,SendMessage=send,
+        GetClientRect=lambda handle:(0,0,100,100),ScreenToClient=lambda handle,point:point,
+        ClientToScreen=lambda handle,point:point)
+    def logical(handle, pointer):
+        assert handle == tree.handle
+        point = pointer._obj
+        point.x, point.y = (point.x - 200) // 2, (point.y - 300) // 2
+        return True
+    def physical(handle, pointer):
+        assert handle == tree.handle
+        point = pointer._obj
+        point.x, point.y = point.x * 2 + 200, point.y * 2 + 300
+        return True
+    def hit(point):
+        assert (point.x, point.y) == (224, 328)
+        return tree.handle
+    dpi = SimpleNamespace(PhysicalToLogicalPointForPerMonitorDPI=logical,
+                          LogicalToPhysicalPointForPerMonitorDPI=physical, WindowFromPhysicalPoint=hit)
+    monkeypatch.setattr(navigation, '_window_dpi_context', lambda handle: nullcontext(dpi))
     monkeypatch.setitem(sys.modules,'win32gui',native)
     monkeypatch.setitem(sys.modules,'win32process',SimpleNamespace(GetWindowThreadProcessId=lambda handle:(22,701)))
     monkeypatch.setitem(sys.modules,'pywinauto.keyboard',SimpleNamespace(send_keys=keys))
-    monkeypatch.setattr(owner,'_post_native_client_click',lambda *a,**k:None)
+    monkeypatch.setitem(sys.modules,'pywinauto.uia_defines',SimpleNamespace(NoPatternInterfaceError=LookupError))
+    def click(handle, x, y, *, right):
+        assert (handle, x, y, right) == (12051, 12, 14, True) and selection.CurrentIsSelected
+    monkeypatch.setattr(owner,'_post_native_client_click',click)
+    monkeypatch.setattr(owner,'verify_tree_item',lambda *args, **kwargs:None)
     driver=object.__new__(NativeEngineeringDriver)
     driver.session=SimpleNamespace(process_id=701,window_handle=9001)
-    driver.ui=SimpleNamespace(_select_native_tree_item=lambda *a:None,_activate_native_document=lambda *a:None)
+    driver._task_tree_item=lambda *args, **kwargs:tree_item
+    def select(actual, item, *, owner, process_id):
+        assert actual is tree and item is tree_item and owner is window and process_id == 701
+        selection.CurrentIsSelected=True
+    driver.ui=SimpleNamespace(_select_native_tree_item=select,_activate_native_document=lambda *a:None)
     driver._window=lambda:window;driver._active_document=lambda:document
     driver._idle=driver._foreground=lambda:None;driver.inspect=_active_read_identity
     driver._wait=lambda predicate,message:predicate() or (_ for _ in ()).throw(AssertionError(message))
@@ -3914,7 +3953,7 @@ def test_live_task_append_reopens_committed_cell_without_implicit_save(monkeypat
             assert result['expected_tasks'][0]['programs'][-1]==dict(name='LiveProgram',line=2)
 
 
-def test_live_graph_driver_reprepares_semantic_target_after_native_reconstruction_without_save(tmp_path):
+def test_live_graph_driver_reprepares_semantic_target_after_native_reconstruction_without_save(tmp_path, monkeypatch):
     from copy import deepcopy
     from types import SimpleNamespace
     from tests.test_gxw_object_model import live_graph_context_witness
@@ -3922,6 +3961,8 @@ def test_live_graph_driver_reprepares_semantic_target_after_native_reconstructio
     from gxw.live_context import prepare_live_command,verify_live_change
     raw,current=live_graph_context_witness()
     pages=_LiveNativePages(tmp_path/'graph.gxw',raw)
+    monkeypatch.setattr('gxworks2.live_driver.tree_item',
+                        lambda tree, path, *, owner, process_id: tree.item(path, process_id))
     pages.context['graphs']=deepcopy(current['graphs'])
     pages.context['graphs'][0]['identity']=pages.inspect()
     state=SimpleNamespace(rebuild=False,mutations=[])
@@ -3958,10 +3999,10 @@ def test_live_graph_driver_reprepares_semantic_target_after_native_reconstructio
 
 
 @pytest.mark.parametrize('damage',[None,'fields','identity'])
-def test_live_configuration_completion_closes_only_the_verified_unchanged_dialog(tmp_path,damage):
+def test_live_configuration_completion_closes_only_the_verified_unchanged_dialog(tmp_path, monkeypatch, damage):
     from copy import deepcopy
     from types import SimpleNamespace
-    _,pages,live=_live_pages_wrapper(tmp_path)
+    _,pages,live=_live_pages_wrapper(tmp_path, monkeypatch)
     live.read_context()
     state=SimpleNamespace(open=False,cancel=0)
     dialog=SimpleNamespace(handle=902,is_enabled=lambda:state.open)
@@ -3988,12 +4029,12 @@ def test_live_configuration_completion_closes_only_the_verified_unchanged_dialog
         assert state.cancel==1 and pages.saves==0
 
 
-def test_live_stage_save_uses_latest_saved_baseline_for_unobserved_initializers(tmp_path):
+def test_live_stage_save_uses_latest_saved_baseline_for_unobserved_initializers(tmp_path, monkeypatch):
     from gxw.live_context import prepare_live_command
     from gxw.fb_authoring import _context
     from gxw.declarations import edit_declarations,serialize_declarations
     from tests.test_gxw_object_model import replay_source_records
-    raw,pages,live=_live_pages_wrapper(tmp_path)
+    raw,pages,live=_live_pages_wrapper(tmp_path, monkeypatch)
     before=live.read_context();name=before['inventory']['globals'][0]
     command=dict(operation='edit_global_labels',source_name=name,declarations=[dict(name='LiveFlag',data_type='BOOL')])
     prepared=prepare_live_command(raw,before,command,device_profile='FX3U')
@@ -4269,11 +4310,12 @@ _TASK_BUCKET_CAPTIONS = {
 @pytest.mark.parametrize('language', ('zh-CN', 'en', 'ja'))
 @pytest.mark.parametrize('bucket_index', range(6))
 @pytest.mark.parametrize('damage', (None, 'duplicate', 'unknown_bucket', 'wrong_resource'))
-def test_task_page_resolution_binds_actual_execution_bucket_and_exact_resource_task(language, bucket_index, damage):
+def test_task_page_resolution_binds_actual_execution_bucket_and_exact_resource_task(monkeypatch, language, bucket_index, damage):
     from types import SimpleNamespace
     from gxworks2.engineering_driver import NativeEngineeringDriver, NativeEngineeringDriverError
     def node(text, children=()):
-        return SimpleNamespace(text=lambda:text, children=lambda:list(children))
+        return SimpleNamespace(element_info=SimpleNamespace(name=text), children=lambda **kwargs:list(children),
+            iface_expand_collapse=SimpleNamespace(CurrentExpandCollapseState=1))
     task = node('执行程序')  # User-owned names must remain untranslated.
     resource = node('程序', [task])
     root_caption, buckets = _TASK_BUCKET_CAPTIONS[language]
@@ -4283,18 +4325,22 @@ def test_task_page_resolution_binds_actual_execution_bucket_and_exact_resource_t
         children.append(node(buckets[(bucket_index + 1) % 6], [resource]))
     root = node(root_caption, children)
     calls = []
-    def get_item(path, *, exact):
-        calls.append((path, exact))
-        assert path == (root_caption,) and exact is True
+    def get_item(actual, path, *, owner, process_id):
+        calls.append(path)
+        assert actual is tree and path == (root_caption,) and owner is window and process_id == 1
         return root
     driver = object.__new__(NativeEngineeringDriver)
     driver.native_ui_language = language
-    tree = SimpleNamespace(get_item=get_item)
+    driver.session = SimpleNamespace(process_id=1)
+    tree = SimpleNamespace()
+    window = SimpleNamespace()
+    monkeypatch.setattr('gxworks2.engineering_programs.tree_item', get_item)
+    monkeypatch.setattr('gxworks2.engineering_programs.verify_tree_item', lambda *args, **kwargs:None)
     if damage:
         with pytest.raises(NativeEngineeringDriverError, match='执行类型归属'):
-            driver._task_tree_item(tree, 'another resource' if damage == 'wrong_resource' else '程序', '执行程序')
+            driver._task_tree_item(tree, 'another resource' if damage == 'wrong_resource' else '程序', '执行程序', owner=window)
     else:
-        assert driver._task_tree_item(tree, '程序', '执行程序') is task
+        assert driver._task_tree_item(tree, '程序', '执行程序', owner=window) is task
     assert len(calls) == 1
 
 

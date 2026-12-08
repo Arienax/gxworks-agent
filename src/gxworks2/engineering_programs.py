@@ -5,7 +5,8 @@
 from __future__ import annotations
 import re
 from .engineering_errors import NativeEngineeringDriverError
-from .engineering_files import _same_text
+from .rich_edit import editor_handle, normalized, read_text, replace_text
+from .navigation import accessible_children, tree_item, tree_item_client_point, verify_tree_item
 from .engineering_observations import _post_native_client_click
 
 class ProgramEditor:
@@ -66,32 +67,67 @@ class ProgramEditor:
         except GXWFormatError as error:
             raise NativeEngineeringDriverError(str(error)) from error
 
-    def _write_st(self, name, text, *, before=None, kind='fb'):
+    def _write_st(self, name, text, *, before=None, kind='fb', selection=None):
         import win32gui
+        identity = self.desktop.inspect()
         document = self.desktop._program_page(name, kind, 'st')
-        controls = [w for w in document.descendants(class_name='RichEdit20W') if w.control_id() == 100]
-        if len(controls) != 1:
-            raise NativeEngineeringDriverError('ST 编辑器的原生文本控件不明确。')
-        editor = controls[0]
-        if before is not None and not _same_text(editor.window_text(), before):
-            raise NativeEngineeringDriverError('活动 ST 正文与本步骤基础源码不同。')
-        win32gui.SendMessage(editor.handle, 0x00B1, 0, -1)
-        win32gui.SendMessage(editor.handle, 0x00C2, 1, text)
-        self.desktop._wait(lambda: _same_text(editor.window_text(), text), '原生 ST 编辑器回读与请求正文不同。')
-        return self.desktop._visible(name + ' ST 编辑器', native_text=editor.window_text())
+        title = document.window_text()
+        handle = editor_handle(document)
 
-    def _task_tree_item(self, tree, resource, task):
-        root = tree.get_item((self.desktop._text('nav_settings'),), exact=True)
+        def check_page():
+            self.desktop._verify_read_page(identity, document, title)
+            if (not win32gui.IsChild(document.handle, handle)
+                    or win32gui.GetClassName(handle) != 'RichEdit20W'
+                    or win32gui.GetDlgCtrlID(handle) != 100
+                    or not win32gui.IsWindowEnabled(handle)
+                    or win32gui.GetWindowLong(handle, -16) & 0x800):
+                raise NativeEngineeringDriverError('目标 ST 编辑器已改变或只读。')
+
+        span = None
+        if selection is not None:
+            check_page()
+            before = normalized(read_text(handle))
+            prefix, expected, suffix, replacement = selection
+            anchor = prefix + expected + suffix
+            match = before.find(anchor)
+            if (not anchor and before) or match < 0 or before.find(anchor, match + 1) >= 0:
+                raise NativeEngineeringDriverError('ST 旧值及上下文未唯一命中。')
+            start = match + len(prefix)
+            end = start + len(expected)
+            span = (start, end, replacement)
+            text = before[:start] + replacement + before[end:]
+        actual = replace_text(handle, before if before is not None else '', text, check_page, span=span)
+        if selection is not None:
+            return dict(owner=name, owner_kind=kind, document_handle=document.handle, editor_handle=handle,
+                        write_scope='selection', read_source='active_richedit', native_text=actual,
+                        save_performed=False, status='matched')
+        return self.desktop._visible(name + ' ST 编辑器', native_text=actual,
+                                     write_scope='selection', read_source='active_richedit')
+
+    def edit_st_selection(self, name, expected, replacement, *, prefix, suffix, kind='program'):
+        values = (prefix, expected, suffix, replacement)
+        if not all(isinstance(value, str) and '\0' not in value for value in values):
+            raise NativeEngineeringDriverError('ST 补丁需要明确的上下文、旧值和替换文本。')
+        if kind not in ('program', 'fb') or not isinstance(name, str) or not name:
+            raise NativeEngineeringDriverError('需要明确的 ST 程序或 FB 名称。')
+        return self._write_st(name, None, kind=kind, selection=tuple(map(normalized, values)))
+
+
+    def _task_tree_item(self, tree, resource, task, *, owner):
+        binding = dict(owner=owner, process_id=self.desktop.session.process_id)
+        root = tree_item(tree, (self.desktop._text('nav_settings'),), **binding)
         buckets = {self.desktop._text(key) for key in ('nav_execution', 'nav_initial_program',
             'nav_scan_program', 'nav_standby_program', 'nav_fixed_scan_program', 'nav_no_execution_type')}
         matches = []
-        for bucket in root.children():
-            for current_resource in bucket.children():
-                if current_resource.text() != resource:
+        for bucket in accessible_children(root):
+            verify_tree_item(tree, bucket, **binding)
+            for current_resource in accessible_children(bucket):
+                if current_resource.element_info.name != resource:
                     continue
-                for current_task in current_resource.children():
-                    if current_task.text() == task:
-                        matches.append((bucket.text(), current_task))
+                verify_tree_item(tree, current_resource, **binding)
+                for current_task in accessible_children(current_resource):
+                    if current_task.element_info.name == task:
+                        matches.append((bucket.element_info.name, current_task))
         if len(matches) != 1 or matches[0][0] not in buckets:
             raise NativeEngineeringDriverError('当前任务没有唯一且已识别的原生执行类型归属。')
         return matches[0][1]
@@ -109,24 +145,23 @@ class ProgramEditor:
             raise NativeEngineeringDriverError('原生任务登录行号不在已验证的范围内。')
         self.desktop._idle()
         self.desktop._foreground()
-        trees = [t for t in self.desktop._window().descendants(class_name='SysTreeView32')
+        owner = self.desktop._window()
+        binding = dict(owner=owner, process_id=self.desktop.session.process_id)
+        trees = [t for t in owner.descendants(class_name='SysTreeView32')
                  if t.control_id() == 12051 and t.is_visible() and t.is_enabled()]
         if len(trees) != 1:
             raise NativeEngineeringDriverError('原生任务导航树不明确。')
         tree = trees[0]
         tree.set_focus()
-        item = self.desktop._task_tree_item(tree, plan['resource'], plan['task'])
-        item.ensure_visible()
-        self.desktop.ui._select_native_tree_item(tree, item)
-        if tree.send_message(0x110A, 9, 0) != item.elem:
-            raise NativeEngineeringDriverError('当前选中任务与显式任务计划不同。')
-        rect = item.client_rect()
-        if rect is None:
-            raise NativeEngineeringDriverError('目标任务当前没有可见的原生树节点。')
+        item = self.desktop._task_tree_item(tree, plan['resource'], plan['task'], owner=owner)
+        self.desktop.ui._select_native_tree_item(tree, item, **binding)
         # Native right-click updates GX's own task context as well as the
         # TreeView caret. Keyboard WM_CONTEXTMENU can retain another object.
-        _post_native_client_click(tree.handle, rect.left + 3,
-                                  (rect.top + rect.bottom) // 2, right=True)
+        point = tree_item_client_point(tree, item)
+        verify_tree_item(tree, item, **binding)
+        if not item.iface_selection_item.CurrentIsSelected:
+            raise NativeEngineeringDriverError('当前选中任务与显式任务计划不同。')
+        _post_native_client_click(tree.handle, *point, right=True)
         def popup():
             handles = []
             def found(handle, _):

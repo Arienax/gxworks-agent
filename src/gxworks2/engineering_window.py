@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import time
+from .navigation import tree_item as resolve_tree_item
 from gxw.native_locale import label_title
 from .compile_timings import measure_phase
 from .engineering_errors import NativeEngineeringDriverError
@@ -328,8 +329,9 @@ class EngineeringWindow:
             matches = []
             for path in paths:
                 try:
-                    item = trees[0].get_item(self.desktop._tree_path(path), exact=True)
-                except (IndexError, RuntimeError):
+                    item = resolve_tree_item(trees[0], self.desktop._tree_path(path), owner=window,
+                                             process_id=self.desktop.session.process_id)
+                except IndexError:
                     continue
                 if item is not None:
                     matches.append(item)
@@ -348,7 +350,8 @@ class EngineeringWindow:
             # focus or reopening it (also while Simulator2 owns the desktop).
             return document
         self.desktop._foreground()
-        self.desktop.ui._select_native_tree_item(trees[0], item)
+        self.desktop.ui._select_native_tree_item(trees[0], item, owner=window,
+                                                 process_id=self.desktop.session.process_id)
         # Reading an already-open definition must not reopen its data object.
         # Native Enter can reload the RichEdit asynchronously even when the
         # caption and HWND are unchanged, invalidating the following read.

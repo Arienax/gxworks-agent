@@ -31,6 +31,18 @@ Batch receipts include `phase_timings_ms` for staging, launch and validation, pr
 
 `save_gxworks2_ui_profile` explicitly observes one live window and atomically merges its reusable samples into `gxworks2-ui-profile.json` in the user data directory. The executable path, software version, observed UI language, system ACP, system UI language and user UI language form the fingerprint. Mismatches report `stale`; a save under a new fingerprint starts a fresh profile. The cache stores window patterns, dialog text and button IDs, and status-bar samples. Live foreground and window identity remain in the live result. Neither tool changes focus, clicks controls or manages the GD2 process. Warm automation continues to verify its targets against the live desktop.
 
+### Active-window editing
+
+The six tools below are available in MCP `--mode local` on an interactive Windows desktop with a bound native window, project and editor. Verified writes leave changes in the editor for the operator to save. A complete read that exceeds the MCP response limit returns `READ_OBJECT_TOO_LARGE`.
+
+| Active editor | MCP tools | Write scope and observed limits |
+| --- | --- | --- |
+| GX Works2 ST | `read_gxworks2_active_st`, `edit_st_selection` | Replace the uniquely anchored selection in the original `RichEdit20W` control, then read the text back. The tool does not save the project. |
+| GX Works2 simple LD | `read_live_ladder`, `apply_live_ladder_diff` | Import the entire active program CSV, then independently export the same program and compare it. Rung insertion and deletion are limited to FX3U/FX3UC and refuse unconverted gray blocks, unknown instruction widths and attached rows that carry step numbers. Step-width changes involving `ADD` or `CMP` have offline unit-test coverage only. |
+| GX Works3 ST | `read_active_st`, `replace_active_st` | UI Automation reads the text. Foreground writes use the native Go To Line command, replace only the matched span and read back the full source. The write is refused if the clipboard contains non-text data that cannot be fully restored. GX Works3 1.128.0.1 was exercised up to 154 lines and 6,983 normalized characters. The truncation threshold has yet to be measured. |
+
+GX Works3 ordinary LD is experimental CLI only. It requires explicit native conversion followed by a fresh export and comparison. The GX Works3 FBD/LD network list uses a custom-drawn container and could not be located reliably in the native editor, so it has no MCP tool. GX Works3 `AttachProject` followed by XML import destroys the original editor page HWND and is excluded from in-place editor writes.
+
 ## Unsupported operations
 
 gxw2_headless_workspace covers the retired internal COM paths for project creation, editing, saving, compiling, checks, assignments, locations, references and tasks. gxw2_live_active_document covers the retired process-memory graph and label transport and persistent sessions that require it. Both return CAPABILITY_UNSUPPORTED and list supported alternatives. Existing Web routes and MCP names remain available for callers to receive that status.

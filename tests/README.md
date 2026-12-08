@@ -470,6 +470,8 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 | `tests/test_gxworks2_import.py` | GX Works2 import semantics and compatibility edge cases |
 | `tests/test_gxworks2_active_document.py` | retired active-document transport and explicit GUI label CSV operations |
 | `tests/test_gxworks2_live_boundaries.py` | focused coverage for gxworks2 live boundaries |
+| `tests/test_gxworks2_live_ladder.py` | active Ladder CSV readback, anchored edits, rung boundaries and FX step renumbering |
+| `tests/test_gxworks2_live_st_selection.py` | active ST selection replacement, real Windows RichEdit Unicode offsets and readback after dispatch |
 | `tests/test_live_engineering_session.py` | persistent native source revisions, paused steps, interrupted-operation reconciliation and stage-save delivery |
 | `tests/test_gxworks2_sftl_native_steps.py` | focused coverage for gxworks2 sftl native steps |
 | `tests/test_gxworks2_simulation.py` | focused coverage for gxworks2 simulation |
@@ -487,6 +489,7 @@ Owns GX Works3 installation discovery, native menus, isolated project operations
 | Test file | File-level focus |
 | --- | --- |
 | `tests/test_gxworks3_adapter.py` | file protocol, cache, project isolation, receipts and exact CPU operation evidence |
+| `tests/test_gxworks3_live.py` | active ST editor binding, anchored writes and clipboard restoration, plus experimental LD CSV validation |
 | `tests/test_gxworks3_native.py` | local GX Works3 catalog, creation, compile and cold reopen, and Simulator3 read |
 
 ### GX Works3 offline projects
@@ -549,6 +552,7 @@ Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and M
 | `tests/test_mcp_onboarding_routes.py` | focused coverage for mcp onboarding routes |
 | `tests/test_mcp_product_launcher.py` | focused coverage for mcp product launcher |
 | `tests/test_mcp_service.py` | focused coverage for mcp service |
+| `tests/test_live_editor_tools.py` | local-only active editor discovery, input schemas, read limits and write receipts |
 
 ### Web, desktop presentation and workbench application
 

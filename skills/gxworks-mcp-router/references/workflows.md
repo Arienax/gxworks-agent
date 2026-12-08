@@ -79,6 +79,15 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
 
 多程序文件用读取结果选程序；用户已经给了明确程序时不再提问。仅在真实歧义会改变修改对象时确认。失败或身份未知时保留原文件，不创建另一个同名工程来假装接管成功。
 
+## 活动窗口读写
+
+以下工具仅在 `--mode local` 可用，直接绑定本机打开的工程与活动程序。回读针对编辑器内容，修改仍待手动保存。完整读取超出 MCP 响应大小限制时返回 `READ_OBJECT_TOO_LARGE`。工具回执为拒绝、未确认或结果未知时，重新读取实际内容后再决定下一步，避免重复写入。
+
+- **GX Works2 ST**。用 `list_gxworks2_sessions` 取得同一 MCP 会话的 `session_id`，以工程绝对路径、CPU、`owner` 和实际 `kind` 调用 `read_gxworks2_active_st`。在返回的 `source` 中选定唯一的 `prefix + expected + suffix`，用 `edit_st_selection` 在原 `RichEdit20W` 的活动选区局部替换。以 `status=matched` 确认回读。工具不自动保存。
+- **GX Works2 简单 LD**。用相同的窗口发现方式绑定 `session_id`、工程绝对路径和 `program_name`，调用 `read_live_ladder`。用 `apply_live_ladder_diff` 提交基于原始步号、原内容和相邻内容的同类操作批次。指令替换使用相邻指令；梯级增删使用相邻完整梯级，边界传 `null`。插入的步号指向后续梯级首条指令，末尾插入用 `END` 步号，删除用被删梯级首条指令的步号。写入范围是整份活动程序 CSV，导入后独立重导并核对。梯级增删仅限 FX3U/FX3UC，遇未转换灰块、未知步宽或带步号的附属行会拒绝。涉及 `ADD` / `CMP` 的步宽变化目前仅有离线单测覆盖。
+- **GX Works3 ST**。指定 `GXW3.exe` PID、`.gx3` 工程绝对路径和活动 `program`，调用 `read_active_st` 以 UIA 读取 LF 归一化正文。GX Works3 1.128.0.1 上实测至 154 行、6,983 个归一化字符，截断上限未测得。用 `replace_active_st` 替换唯一匹配的 `old`，可将读到的完整 `source` 作为 `expected_source`。写入要求目标位于前台，经原生行跳转局部替换并回读；发现无法完整恢复的非纯文本剪贴板时会拒绝。
+- **GX Works3 其他活编辑路径**。普通 LD 仅保留实验 CLI，导入后须显式执行原生转换，再重新导出核对，未接入 MCP。GX3 FBD/LD 的自绘网络列表未通过真机定位核验，未接入 MCP。GX3 `AttachProject` 加 XML 导入会销毁原编辑页 HWND，未接入原页写入。
+
 ## GXW 离线交付与可见编译
 
 使用支持的离线 GXW 读写流程保存工程。`compile_project` 构建 Core 产物。需要厂商编译结果时在已绑定的可见 GX Works2 工程中使用 CompileInspector。界面状态不明确时，用 `list_gxworks2_sessions` 识别窗口，再用 `inspect_gxworks2_ui(mode="live")` 查看实际控件和状态栏。旧 `validate_project(native=true)` 与 `execute_native_engineering` 的 `background` 及依赖进程内存的 `live` 请求返回 `CAPABILITY_UNSUPPORTED`。可用范围见[原生能力](../../../docs/NATIVE-CAPABILITIES.md)。

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+from .navigation import tree_item, select_tree_item
 import threading
 import time
 from .finder import GXWorks2Finder
@@ -243,7 +244,11 @@ class NativeEngineeringDriver:
         if session is None:
             raise NativeEngineeringDriverError('明确指定的 GX Works2 进程不存在。')
         driver = cls(session, path, cpu, finder=finder, **options)
-        driver.inspect()
+        try:
+            driver.inspect()
+        except Exception:
+            driver.close()
+            raise
         return driver
 
     def _frame_identity(self):
@@ -536,8 +541,8 @@ class NativeEngineeringDriver:
                 self.ui.select_project_options(self, dialog, tree.handle)
             else:
                 path = [self._text('options_project'), self._text('options_common_setting')]
-                tree.get_item(path[:1], exact=True).expand()
-                tree.get_item(path, exact=True).select()
+                item = tree_item(tree, path, owner=dialog, process_id=self.session.process_id)
+                select_tree_item(tree, item, owner=dialog, process_id=self.session.process_id)
             def checkbox():
                 if warm:
                     self._assert_warm_target(dialog)
@@ -668,11 +673,15 @@ class NativeEngineeringDriver:
     def read_st(self, name, kind='program'):
         return ProgramEditor(self).read_st(name, kind)
 
+    def edit_st_selection(self, name, expected, replacement, *, prefix, suffix, kind='program'):
+        return ProgramEditor(self).edit_st_selection(name, expected, replacement,
+                                                     prefix=prefix, suffix=suffix, kind=kind)
+
     def _write_st(self, name, text, *, before=None, kind='fb'):
         return ProgramEditor(self)._write_st(name, text, before=before, kind=kind)
 
-    def _task_tree_item(self, tree, resource, task):
-        return ProgramEditor(self)._task_tree_item(tree, resource, task)
+    def _task_tree_item(self, tree, resource, task, *, owner):
+        return ProgramEditor(self)._task_tree_item(tree, resource, task, owner=owner)
 
     def _bind_program_task(self, plan, *, stage_save=True):
         return ProgramEditor(self)._bind_program_task(plan, stage_save=stage_save)

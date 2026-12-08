@@ -26,6 +26,10 @@ GXWORKS2_HEADER = [
     "注解",
 ]
 
+GXWORKS2_ENGLISH_HEADER = [
+    "Step No.", "Line Statement", "Instruction", "I/O(Device)", "Blank", "PI Statement", "Note",
+]
+
 GXWORKS2_COMMENT_HEADER = ["软元件名", "注释"]
 GXWORKS2_STATEMENT_MAX_BYTES = 64
 
@@ -33,7 +37,7 @@ GXWORKS2_STATEMENT_MAX_BYTES = 64
 class CSVManager:
     """Validate and stage immutable GX Works2 statement-list CSV files."""
 
-    def validate(self, csv_path):
+    def validate(self, csv_path, *, program_header=GXWORKS2_HEADER):
         path = Path(csv_path).expanduser()
         errors = []
         warnings = []
@@ -75,7 +79,7 @@ class CSVManager:
         if len(rows) < 4:
             errors.append("CSV缺少GX Works2标题或程序内容")
         normalized_header = rows[2][:7] if len(rows) > 2 else []
-        if normalized_header != GXWORKS2_HEADER:
+        if normalized_header != list(program_header):
             errors.append("CSV列标题不是GX Works2程序语句表格式")
         raw_bytes = path.read_bytes()
         if raw_bytes and b"\r\x00\n\x00" not in raw_bytes:

@@ -186,6 +186,10 @@ class ProgramInspectionService:
             original_session=self._ui_session(session_id, process_id, cache_only=mode == 'cache'),
             include_controls=include_controls, include_uia_statusbar=include_uia_statusbar)
 
+    def live_gxworks2_session(self, session_id):
+        """Return the short-lived session selected by local GX Works2 discovery."""
+        return self._ui_session(session_id, None)
+
     def save_gxworks2_ui_profile(self, *, session_id=None, process_id=None, note=None, reset=False):
         from application.gxw2_ui_profile import save_gxworks2_ui_profile
 

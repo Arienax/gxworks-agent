@@ -1,3 +1,6 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
 """Optional MCP tests: deterministic fixtures, no GUI, vendor software or network."""
 
 import copy
@@ -36,7 +39,7 @@ from plc.core import PLCCore
 from plc.ir import build_plc_ir, canonical_sha256
 from application.session import ProjectSession as SessionStore
 from agent_runtime.runtime import InProcessToolRuntime, build_default_tool_runtime
-from agent_runtime.tool_policy import GX3_LOCAL_TOOL_NAMES
+from agent_runtime.tool_policy import LOCAL_TOOL_NAMES
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1504,7 +1507,7 @@ def test_discovery_and_schemas_come_from_the_runtime(saved_project):
     runtime = build_default_tool_runtime()
     adapter = MCPToolAdapter(runtime, _provider(saved_project))
     tools = adapter.list_tools()
-    exposed = tuple(name for name in SAFE_TOOL_NAMES if name not in GX3_LOCAL_TOOL_NAMES)
+    exposed = tuple(name for name in SAFE_TOOL_NAMES if name not in LOCAL_TOOL_NAMES)
     assert tuple(tool.name for tool in tools) == (*exposed, "gxworks_read_context_unit")
     assert not {tool.name for tool in tools} & FORBIDDEN_TOOL_NAMES
     for tool, source in zip(tools, (row for row in runtime.list_tools() if row["function"]["name"] in exposed)):
@@ -1530,7 +1533,7 @@ def test_mcp_client_discovers_and_calls_the_shared_runtime(saved_project):
     async def exercise():
         async with Client(create_server(_provider(saved_project), runtime)) as client:
             discovered = await client.list_tools()
-            assert {tool.name for tool in discovered.tools} == set(SAFE_TOOL_NAMES) - set(GX3_LOCAL_TOOL_NAMES) | {"gxworks_read_context_unit"}
+            assert {tool.name for tool in discovered.tools} == set(SAFE_TOOL_NAMES) - set(LOCAL_TOOL_NAMES) | {"gxworks_read_context_unit"}
             for name, arguments in [
                 ("get_current_project", {}),
                 ("get_current_program_info", {}),
@@ -2436,7 +2439,7 @@ raise SystemExit(main())
                         assert "do not start an automatic repeated-submission loop" in initialized.instructions
                         assert "locate_native_code_steps" in initialized.instructions
                         assert initialized.capabilities.tools is not None
-                        assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) - set(GX3_LOCAL_TOOL_NAMES) | {"gxworks_read_context_unit"}
+                        assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) - set(LOCAL_TOOL_NAMES) | {"gxworks_read_context_unit"}
                         calls = [] if without_version else [
                             ("read_network", {"network_id": "N0001"}),
                             ("compile_project", {}),
@@ -2498,7 +2501,7 @@ def test_scriptable_stdio_smoke():
     assert result.returncode == 0, result.stderr
     summary = json.loads(result.stdout)
     assert summary["ok"] is True
-    assert summary["tool_count"] == len(set(SAFE_TOOL_NAMES) - set(GX3_LOCAL_TOOL_NAMES)) + 1
+    assert summary["tool_count"] == len(set(SAFE_TOOL_NAMES) - set(LOCAL_TOOL_NAMES)) + 1
     assert summary["called_tool"] == "read_network"
     assert summary["generation"] == {
         "called_tools": ["get_generation_context", "create_program_candidate"],

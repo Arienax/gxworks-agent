@@ -1,3 +1,6 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
 """Revision, interruption and stage-save contracts of a persistent native owner.
 
 Page fixtures exercise the real Core validators without controlling a desktop.
@@ -17,13 +20,15 @@ def authorize_offline_live_pages(identity, command):
     return dict(status='experimental_allowed', reason='offline_page_fixture', scope='isolated_test_fixture')
 
 
-def session_pages(tmp_path, *, operation_authorizer=authorize_offline_live_pages):
-    raw, pages, live = _live_pages_wrapper(tmp_path)
-    session = LiveEngineeringSession(pages, 'FX3U', raw, 'a' * 32, 'project1', 'version1', live_driver=live,
-                                     operation_authorizer=operation_authorizer)
-    # The real page wrapper reopens the target and confirms its visible state;
-    # this fixture records that completion without needing a native window.
-    return raw, pages, live, session
+@pytest.fixture
+def session_pages(tmp_path, monkeypatch):
+    def create(*, operation_authorizer=authorize_offline_live_pages):
+        raw, pages, live = _live_pages_wrapper(tmp_path, monkeypatch)
+        session = LiveEngineeringSession(pages, 'FX3U', raw, 'a' * 32, 'project1', 'version1', live_driver=live,
+                                         operation_authorizer=operation_authorizer)
+        return raw, pages, live, session
+
+    return create
 
 
 @pytest.mark.parametrize('profile', NATIVE_PROJECT_PROFILES,
@@ -213,11 +218,11 @@ def test_default_live_evidence_cannot_be_borrowed_for_another_version_or_scope(v
 
 
 @pytest.mark.parametrize('language,codepage', [('zh-CN', 936), ('en', 1252), ('ja', 932)])
-def test_live_session_publishes_real_language_codepage_and_operation_capabilities(tmp_path, language, codepage):
+def test_live_session_publishes_real_language_codepage_and_operation_capabilities(session_pages, language, codepage):
     from types import SimpleNamespace
     from application.live_engineering import live_engineering_summary
     from plc.target_support import DEFAULT_TARGET_SUPPORT
-    raw, pages, _, _ = session_pages(tmp_path)
+    raw, pages, _, _ = session_pages()
     pages.context['identity'].update(native_ui_language=language, project_codepage=codepage)
     capabilities = dict(compile=dict(status='verified', evidence=['not_registry_evidence']))
     live = SimpleNamespace(inspect=pages.inspect, capabilities=lambda: capabilities)
@@ -270,8 +275,8 @@ def forbid_live_dispatch(monkeypatch, pages, live):
     'create_st_fb', 'edit_st_fb', 'create_st_program', 'edit_st_program', 'configure_project',
     'create_fbd_call', 'edit_fbd_graph', 'compile', 'show_assignments', 'save', 'reopen'])
 def test_default_session_requires_verified_native_capability_before_any_page_action(
-        tmp_path, monkeypatch, operation):
-    raw, pages, live, session = session_pages(tmp_path, operation_authorizer=None)
+        session_pages, monkeypatch, operation):
+    raw, pages, live, session = session_pages(operation_authorizer=None)
     isolate_live_registry(monkeypatch, session)
     # Graph requests are split into individual operations before preflight.
     command = (dict(operation=operation, actions=[dict(action='move_node')])
@@ -288,8 +293,8 @@ def test_default_session_requires_verified_native_capability_before_any_page_act
     assert pages.saves == pages.reopens == 0 and pages.path.read_bytes() == raw
 
 
-def test_whole_sequence_is_authorized_before_the_first_verified_edit(tmp_path, monkeypatch):
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=None)
+def test_whole_sequence_is_authorized_before_the_first_verified_edit(session_pages, monkeypatch):
+    _, pages, live, session = session_pages(operation_authorizer=None)
     isolate_live_registry(monkeypatch, session, 'edit_global_labels')
     forbid_live_dispatch(monkeypatch, pages, live)
     result = session.run([label_edit(pages), dict(operation='save')])
@@ -301,9 +306,9 @@ def test_whole_sequence_is_authorized_before_the_first_verified_edit(tmp_path, m
 
 @pytest.mark.parametrize('advertises_verified', [False, True])
 def test_driver_capability_claim_or_missing_method_cannot_replace_registry_evidence(
-        tmp_path, monkeypatch, advertises_verified):
+        session_pages, monkeypatch, advertises_verified):
     from types import SimpleNamespace
-    raw, pages, _, _ = session_pages(tmp_path)
+    raw, pages, _, _ = session_pages()
     live = SimpleNamespace(inspect=pages.inspect)
     if advertises_verified:
         live.capabilities = lambda: dict(edit_global_labels=dict(status='verified', evidence=['driver_claim']))
@@ -317,8 +322,8 @@ def test_driver_capability_claim_or_missing_method_cannot_replace_registry_evide
 
 @pytest.mark.parametrize('changed', [dict(cpu='Q03UDV'), dict(software_version='1.635.0.2'),
     dict(native_ui_language='en'), dict(scope='another_scope'), dict(operation='save')])
-def test_controller_does_not_borrow_evidence_from_another_native_tuple(tmp_path, monkeypatch, changed):
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=None)
+def test_controller_does_not_borrow_evidence_from_another_native_tuple(session_pages, monkeypatch, changed):
+    _, pages, live, session = session_pages(operation_authorizer=None)
     isolate_live_registry(monkeypatch, session, 'edit_global_labels', **changed)
     forbid_live_dispatch(monkeypatch, pages, live)
     result = session.run([label_edit(pages)])
@@ -333,8 +338,8 @@ def test_controller_does_not_borrow_evidence_from_another_native_tuple(tmp_path,
     dict(status='experimental_allowed', reason='test', scope='fixture', bypass=True),
     dict(status='experimental_allowed', reason='test', scope='x' * 1025),
     dict(status='experimental_allowed', reason='test', scope='fixture\0foreign')])
-def test_internal_acceptance_policy_requires_explicit_bounded_experimental_scope(tmp_path, monkeypatch, accepted):
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=lambda *_: accepted)
+def test_internal_acceptance_policy_requires_explicit_bounded_experimental_scope(session_pages, monkeypatch, accepted):
+    _, pages, live, session = session_pages(operation_authorizer=lambda *_: accepted)
     isolate_live_registry(monkeypatch, session)
     forbid_live_dispatch(monkeypatch, pages, live)
     result = session.run([label_edit(pages)])
@@ -343,10 +348,10 @@ def test_internal_acceptance_policy_requires_explicit_bounded_experimental_scope
     assert result['error']['capability_authorization']['reason'] == 'invalid_internal_acceptance_authorization'
 
 
-def test_internal_acceptance_policy_failure_is_a_recorded_denial(tmp_path, monkeypatch):
+def test_internal_acceptance_policy_failure_is_a_recorded_denial(session_pages, monkeypatch):
     def broken_policy(identity, command):
         raise RuntimeError('Private policy detail that must not grant any operation')
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=broken_policy)
+    _, pages, live, session = session_pages(operation_authorizer=broken_policy)
     isolate_live_registry(monkeypatch, session)
     forbid_live_dispatch(monkeypatch, pages, live)
     result = session.run([label_edit(pages)])
@@ -355,12 +360,12 @@ def test_internal_acceptance_policy_failure_is_a_recorded_denial(tmp_path, monke
     assert 'Private policy detail' not in result['error']['message']
 
 
-def test_per_step_authorization_precedes_focus_and_inflight_dispatch(tmp_path, monkeypatch):
+def test_per_step_authorization_precedes_focus_and_inflight_dispatch(session_pages, monkeypatch):
     checks = []
     def expires_after_preflight(identity, command):
         checks.append(command['operation'])
         return authorize_offline_live_pages(identity, command) if len(checks) == 1 else False
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=expires_after_preflight)
+    _, pages, live, session = session_pages(operation_authorizer=expires_after_preflight)
     isolate_live_registry(monkeypatch, session)
     def forbidden(*args, **kwargs):
         pytest.fail('The per-step gate must run before focus or dispatch')
@@ -373,9 +378,9 @@ def test_per_step_authorization_precedes_focus_and_inflight_dispatch(tmp_path, m
     assert result['steps'][0]['capability_authorization']['status'] == 'rejected'
 
 
-def test_verified_capability_is_rechecked_after_each_completed_edit(tmp_path, monkeypatch):
+def test_verified_capability_is_rechecked_after_each_completed_edit(session_pages, monkeypatch):
     from plc import target_support
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=None)
+    _, pages, live, session = session_pages(operation_authorizer=None)
     isolate_live_registry(monkeypatch, session, 'edit_global_labels')
     applied, focused = [], []
     apply, focus = live.apply, live.focus_target
@@ -397,14 +402,14 @@ def test_verified_capability_is_rechecked_after_each_completed_edit(tmp_path, mo
     assert result['steps'][1]['capability_authorization']['status'] == 'rejected'
 
 
-def test_experimental_trial_is_visible_and_never_registered_as_verified(tmp_path, monkeypatch):
+def test_experimental_trial_is_visible_and_never_registered_as_verified(session_pages, monkeypatch):
     from application.live_engineering import live_engineering_summary
     def scoped_policy(identity, command):
         identity['cpu_menu'] = 'Q03UDV'
         command['declarations'][0]['name'] = 'PolicyMustNotChangeThis'
         return dict(status='experimental_allowed', reason='private_isolated_acceptance',
                     scope=r'D:\private\acceptance')
-    _, pages, _, session = session_pages(tmp_path, operation_authorizer=scoped_policy)
+    _, pages, _, session = session_pages(operation_authorizer=scoped_policy)
     isolate_live_registry(monkeypatch, session)
     command = label_edit(pages)
     result = session.run([command])
@@ -421,12 +426,12 @@ def test_experimental_trial_is_visible_and_never_registered_as_verified(tmp_path
     assert 'LiveFlag' in str(result['current_context']) and 'PolicyMustNotChangeThis' not in str(result['current_context'])
 
 
-def test_identity_is_checked_before_a_private_trial_is_authorized(tmp_path, monkeypatch):
+def test_identity_is_checked_before_a_private_trial_is_authorized(session_pages, monkeypatch):
     checks = []
     def policy(identity, command):
         checks.append(command)
         return authorize_offline_live_pages(identity, command)
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=policy)
+    _, pages, live, session = session_pages(operation_authorizer=policy)
     isolate_live_registry(monkeypatch, session)
     pages.context['identity']['process_started'] = 'another_process_start'
     forbid_live_dispatch(monkeypatch, pages, live)
@@ -435,9 +440,9 @@ def test_identity_is_checked_before_a_private_trial_is_authorized(tmp_path, monk
     assert checks == [] and result['capability_authorization']['status'] == 'not_checked'
 
 
-def test_resuming_paused_work_requires_fresh_whole_sequence_authorization(tmp_path, monkeypatch):
+def test_resuming_paused_work_requires_fresh_whole_sequence_authorization(session_pages, monkeypatch):
     from plc import target_support
-    _, pages, live, session = session_pages(tmp_path, operation_authorizer=None)
+    _, pages, live, session = session_pages(operation_authorizer=None)
     isolate_live_registry(monkeypatch, session, 'edit_global_labels')
     first = session.run([label_edit(pages), label_edit(pages, 'SecondFlag')], dict(step_mode=True))
     assert first['passed'] is True and first['pending_commands'] == 1 and first['revision'] == 1
@@ -448,8 +453,8 @@ def test_resuming_paused_work_requires_fresh_whole_sequence_authorization(tmp_pa
     assert resumed['executed_steps'] == [] and session._inflight is None
 
 
-def test_unverified_session_can_observe_an_empty_call_without_authorizing_operations(tmp_path, monkeypatch):
-    _, _, _, session = session_pages(tmp_path, operation_authorizer=None)
+def test_unverified_session_can_observe_an_empty_call_without_authorizing_operations(session_pages, monkeypatch):
+    _, _, _, session = session_pages(operation_authorizer=None)
     isolate_live_registry(monkeypatch, session)
     result = session.run([])
     assert result['passed'] is True and result['revision'] == 0
@@ -460,17 +465,17 @@ def test_unverified_session_can_observe_an_empty_call_without_authorizing_operat
 @pytest.mark.parametrize('metadata', [dict(native_ui_language='en'), dict(project_codepage=932),
     dict(native_ui_language='zh', project_codepage=936), dict(native_ui_language='en', project_codepage=True),
     dict(native_ui_language='ja', project_codepage=99999), dict(native_ui_language='ja', project_codepage=999)])
-def test_live_identity_refuses_partial_or_unknown_language_and_codepage(tmp_path, metadata):
+def test_live_identity_refuses_partial_or_unknown_language_and_codepage(session_pages, metadata):
     from application.native_engineering import _identity
-    _, pages, _, _ = session_pages(tmp_path)
+    _, pages, _, _ = session_pages()
     with pytest.raises(ValueError, match='language|codepage'):
         _identity({**pages.inspect(), **metadata}, 'FX3U')
 
 
 @pytest.mark.parametrize('selected', ['Q03UDV', 'L02', 'FX3G'])
-def test_live_baseline_uses_selected_cpu_instead_of_a_default_fx_target(tmp_path, selected):
+def test_live_baseline_uses_selected_cpu_instead_of_a_default_fx_target(session_pages, selected):
     from application.native_engineering import validate_native_baseline
-    raw, _, _, _ = session_pages(tmp_path)
+    raw, _, _, _ = session_pages()
     assert normalize_live_plan(dict(schema_version=1, mode='live', commands=[]), plc_model=selected)
     with pytest.raises(ValueError, match='CPU differs'):
         validate_native_baseline(raw, plc_model=selected)
@@ -600,8 +605,8 @@ def test_pre_session_failure_message_survives_public_live_projection():
     assert result['passed'] is False and 'session_id' not in result
 
 
-def test_unavailable_assignments_do_not_claim_or_restore_a_native_result_page(tmp_path, monkeypatch):
-    raw, pages, live, _ = session_pages(tmp_path)
+def test_unavailable_assignments_do_not_claim_or_restore_a_native_result_page(session_pages, monkeypatch):
+    raw, pages, live, _ = session_pages()
     calls = []
     monkeypatch.setattr(pages, 'show_assignments_completion', lambda result: calls.append(result), raising=False)
     observed = dict(status='unavailable', revision=0, results=[dict(status='unavailable',
@@ -612,8 +617,8 @@ def test_unavailable_assignments_do_not_claim_or_restore_a_native_result_page(tm
     assert calls == [] and pages.saves == pages.reopens == 0 and pages.path.read_bytes() == raw
 
 
-def test_reopen_completion_restores_last_verified_target_without_reopening_or_saving(tmp_path):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_reopen_completion_restores_last_verified_target_without_reopening_or_saving(session_pages):
+    raw, pages, live, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     target = deepcopy(live._last_target)
     completion = live.show_completion(dict(operation='reopen'), {})
@@ -628,8 +633,8 @@ def label_edit(pages, name='LiveFlag'):
                 declarations=[dict(name=name, data_type='BOOL', device='M50')])
 
 
-def test_edit_and_save_use_one_full_read_at_each_phase_boundary(tmp_path, monkeypatch):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_edit_and_save_use_one_full_read_at_each_phase_boundary(session_pages, monkeypatch):
+    raw, pages, live, session = session_pages()
     original, reads = live.read_context, []
     def read():
         reads.append(True)
@@ -677,9 +682,9 @@ def test_dependency_scope_preserves_reachable_project_types_without_visiting_unr
     check()
 
 
-def test_target_read_skips_unrelated_pages_and_full_boundary_detects_their_change(tmp_path):
+def test_target_read_skips_unrelated_pages_and_full_boundary_detects_their_change(session_pages):
     from gxw.live_context import live_context_state, verify_live_observations
-    raw, pages, live, session = session_pages(tmp_path)
+    raw, pages, live, session = session_pages()
     owner = pages.context['inventory']['pous'][0]['owner']
     extra_owner = 'Unrelated'
     extra_table = deepcopy(next(row for row in pages.context['tables'] if row['owner_kind'] == 'program'))
@@ -709,10 +714,10 @@ def test_target_read_skips_unrelated_pages_and_full_boundary_detects_their_chang
     assert pages.saves == 0 and pages.path.read_bytes() == raw
 
 
-def test_target_read_resolves_saved_source_roles_through_the_current_core_owner(tmp_path):
+def test_target_read_resolves_saved_source_roles_through_the_current_core_owner(session_pages):
     from gxworks2.live_driver import LiveEngineeringDriver
     from tests.test_gxw_object_model import project_rows_variant
-    raw, pages, original, session = session_pages(tmp_path)
+    raw, pages, original, session = session_pages()
     owner = pages.context['inventory']['pous'][0]['owner']
     alias = 'Localized.程序.pou'
     variant = project_rows_variant(raw, {owner + '.Program.pou': {'szName': alias}})
@@ -728,9 +733,9 @@ def test_target_read_resolves_saved_source_roles_through_the_current_core_owner(
 
 
 @pytest.mark.parametrize('active,requested', [(0, 0), (0, 1), (1, 0)])
-def test_live_network_focus_preserves_source_and_only_jumps_when_needed(tmp_path, monkeypatch, active, requested):
+def test_live_network_focus_preserves_source_and_only_jumps_when_needed(session_pages, monkeypatch, active, requested):
     from gxw.live_context import live_context_state
-    raw, pages, live, session = session_pages(tmp_path)
+    raw, pages, live, session = session_pages()
     graph = pages.context['graphs'][0]
     graph['networks'].append(dict(index=1, nodes=[], wires=[], junctions=[]))
     graph['active_network'] = active
@@ -751,9 +756,9 @@ def test_live_network_focus_preserves_source_and_only_jumps_when_needed(tmp_path
 
 
 @pytest.mark.parametrize('damage', ['range', 'wrong_owner', 'source_changed'])
-def test_live_network_focus_refuses_invalid_target_or_changed_source_before_edit(tmp_path, monkeypatch, damage):
+def test_live_network_focus_refuses_invalid_target_or_changed_source_before_edit(session_pages, monkeypatch, damage):
     from gxworks2.engineering_driver import NativeEngineeringDriverError
-    raw, pages, live, session = session_pages(tmp_path)
+    raw, pages, live, session = session_pages()
     graph = pages.context['graphs'][0]
     before = live.read_context()
     jumps = []
@@ -771,9 +776,9 @@ def test_live_network_focus_refuses_invalid_target_or_changed_source_before_edit
     assert jumps == [] and pages.saves == pages.reopens == 0 and pages.path.read_bytes() == raw
 
 
-def test_live_controller_confirms_focused_source_before_preparing_an_edit(tmp_path, monkeypatch):
+def test_live_controller_confirms_focused_source_before_preparing_an_edit(session_pages, monkeypatch):
     from gxw import live_context
-    raw, pages, live, session = session_pages(tmp_path)
+    raw, pages, live, session = session_pages()
     order = []
     original = live_context.prepare_live_command
     monkeypatch.setattr(live, 'focus_target', lambda command, context: order.append('focus') or context)
@@ -803,10 +808,10 @@ def current_saved_bytes(raw, pages):
     return replay_source_records(raw, replacements)
 
 
-def test_live_native_writer_keeps_status_pause_and_version_updates_responsive(tmp_path, monkeypatch):
+def test_live_native_writer_keeps_status_pause_and_version_updates_responsive(session_pages, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
-    _, pages, live, session = session_pages(tmp_path)
+    _, pages, live, session = session_pages()
     entered, release = threading.Event(), threading.Event()
     original = live.apply
     calls = []
@@ -840,10 +845,10 @@ def test_live_native_writer_keeps_status_pause_and_version_updates_responsive(tm
     assert resumed['passed'] and resumed['revision'] == 2 and len(calls) == 2
 
 
-def test_live_rebind_serializes_recovery_without_blocking_status(tmp_path, monkeypatch):
+def test_live_rebind_serializes_recovery_without_blocking_status(session_pages, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
-    _, _, live, session = session_pages(tmp_path)
+    _, _, live, session = session_pages()
     assert session.run([])['passed']
     original = live.rebind
     entered, release = threading.Event(), threading.Event()
@@ -864,8 +869,8 @@ def test_live_rebind_serializes_recovery_without_blocking_status(tmp_path, monke
         assert future.result(timeout=5)['passed']
 
 
-def test_live_calls_share_unsaved_revision_and_only_explicit_stage_returns_version_bytes(tmp_path):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_live_calls_share_unsaved_revision_and_only_explicit_stage_returns_version_bytes(session_pages):
+    raw, pages, live, session = session_pages()
     changed = session.run([label_edit(pages)])
     assert changed['passed'], changed.get('error')
     assert changed['revision'] == 1 and changed['saved_revision'] == changed['version_revision'] == 0
@@ -883,8 +888,8 @@ def test_live_calls_share_unsaved_revision_and_only_explicit_stage_returns_versi
     assert not session.run([], {'expected_revision': 1}).get('data')
 
 
-def test_live_single_step_and_pause_resume_never_replay_completed_changes(tmp_path):
-    _, pages, _, session = session_pages(tmp_path)
+def test_live_single_step_and_pause_resume_never_replay_completed_changes(session_pages):
+    _, pages, _, session = session_pages()
     first = session.run([label_edit(pages), label_edit(pages, 'SecondFlag')], {'step_mode': True})
     assert first['passed'] and first['status'] == 'paused' and first['pending_commands'] == 1
     assert first['revision'] == 1 and len(first['executed_steps']) == 1
@@ -909,8 +914,8 @@ def _restore_offline_live_session(raw, pages, live, session):
     return restored
 
 
-def test_live_checkpoint_restores_unsaved_pages_revision_and_pending_queue(tmp_path):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_live_checkpoint_restores_unsaved_pages_revision_and_pending_queue(session_pages):
+    raw, pages, live, session = session_pages()
     persisted = []
     session.checkpoint_callback = lambda: persisted.append(session.checkpoint())
     first = session.run([label_edit(pages), label_edit(pages, 'SecondFlag')], {'step_mode': True})
@@ -925,8 +930,8 @@ def test_live_checkpoint_restores_unsaved_pages_revision_and_pending_queue(tmp_p
     assert pages.saves == 0 and pages.path.read_bytes() == raw
 
 
-def test_live_checkpoint_recovers_saved_reply_loss_without_saving_twice(tmp_path, monkeypatch):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_live_checkpoint_recovers_saved_reply_loss_without_saving_twice(session_pages, monkeypatch):
+    raw, pages, live, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     pages.saved_output = current_saved_bytes(raw, pages)
     original = live.stage_save
@@ -943,8 +948,8 @@ def test_live_checkpoint_recovers_saved_reply_loss_without_saving_twice(tmp_path
     assert verified_live_data(result, raw) == pages.saved_output
 
 
-def test_live_checkpoint_after_completed_save_retains_uncommitted_version_delivery(tmp_path):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_live_checkpoint_after_completed_save_retains_uncommitted_version_delivery(session_pages):
+    raw, pages, live, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     pages.saved_output = current_saved_bytes(raw, pages)
     class ProcessStopped(BaseException):
@@ -963,9 +968,9 @@ def test_live_checkpoint_after_completed_save_retains_uncommitted_version_delive
     assert 'data' not in restored.rebind()
 
 
-def test_live_checkpoint_reconnects_existing_configuration_display_without_reopening_it(tmp_path):
+def test_live_checkpoint_reconnects_existing_configuration_display_without_reopening_it(session_pages):
     from types import SimpleNamespace
-    raw, pages, live, session = session_pages(tmp_path)
+    raw, pages, live, session = session_pages()
     fields = deepcopy(pages.context['configuration'])
     dialog = SimpleNamespace(handle=567, is_enabled=lambda: True)
     visible = [dialog]
@@ -1008,8 +1013,8 @@ def test_live_checkpoint_json_roundtrip_preserves_nested_binary_and_tuple_values
 
 
 @pytest.mark.parametrize('native_finished', [True, False])
-def test_live_edit_timeout_reconciles_actual_state_without_sending_the_edit_again(tmp_path, monkeypatch, native_finished):
-    _, pages, live, session = session_pages(tmp_path)
+def test_live_edit_timeout_reconciles_actual_state_without_sending_the_edit_again(session_pages, monkeypatch, native_finished):
+    _, pages, live, session = session_pages()
     original = live.apply
     calls = []
     def interrupted(command, prepared):
@@ -1032,8 +1037,8 @@ def test_live_edit_timeout_reconciles_actual_state_without_sending_the_edit_agai
     assert pages.saves == 0
 
 
-def test_incomplete_compile_cannot_be_classified_not_applied_from_unchanged_source(tmp_path, monkeypatch):
-    _, pages, _, session = session_pages(tmp_path)
+def test_incomplete_compile_cannot_be_classified_not_applied_from_unchanged_source(session_pages, monkeypatch):
+    _, pages, _, session = session_pages()
     def interrupted(plan):
         raise TimeoutError('compile reply interrupted')
     monkeypatch.setattr(pages, 'compile_current', interrupted, raising=False)
@@ -1046,8 +1051,8 @@ def test_incomplete_compile_cannot_be_classified_not_applied_from_unchanged_sour
 
 
 @pytest.mark.parametrize('interrupted', [False, True])
-def test_compile_line_reordering_does_not_advance_revision_or_require_replay(tmp_path, monkeypatch, interrupted):
-    _, pages, live, session = session_pages(tmp_path)
+def test_compile_line_reordering_does_not_advance_revision_or_require_replay(session_pages, monkeypatch, interrupted):
+    _, pages, live, session = session_pages()
     network = pages.context['graphs'][0]['networks'][0]
     network['wires'] = [dict(index=0, start=[5,3], end=[18,3]),
                         dict(index=1, start=[16,3], end=[16,8])]
@@ -1082,8 +1087,8 @@ def test_compile_line_reordering_does_not_advance_revision_or_require_replay(tmp
     assert result['pending_commands'] == 0 and pages.saves == pages.reopens == 0
 
 
-def test_compile_result_expires_on_the_next_edit_and_errors_do_not_undo_source(tmp_path, monkeypatch):
-    _, pages, live, session = session_pages(tmp_path)
+def test_compile_result_expires_on_the_next_edit_and_errors_do_not_undo_source(session_pages, monkeypatch):
+    _, pages, live, session = session_pages()
     def compiled(plan):
         return dict(command='rebuild_all', completed=True, pid=pages.inspect()['process_id'],
             revision=plan['revision'], compile_run_id='this-real-run',
@@ -1101,8 +1106,8 @@ def test_compile_result_expires_on_the_next_edit_and_errors_do_not_undo_source(t
     assert pages.saves == 0
 
 
-def test_stage_save_after_native_return_can_be_recovered_without_another_save(tmp_path, monkeypatch):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_stage_save_after_native_return_can_be_recovered_without_another_save(session_pages, monkeypatch):
+    raw, pages, live, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     pages.saved_output = current_saved_bytes(raw, pages)
     read = live.read_disk_change
@@ -1132,10 +1137,10 @@ def test_stage_save_after_native_return_can_be_recovered_without_another_save(tm
 @pytest.mark.parametrize('write_stage', ['driver_readback', 'controller_readback'])
 @pytest.mark.parametrize('damage', ['container_metadata', 'unobserved_parameter'])
 def test_late_native_save_write_requires_reconciliation_of_latest_bytes_without_replay(
-        tmp_path, monkeypatch, write_stage, damage):
+        session_pages, monkeypatch, write_stage, damage):
     from gxw.fb_authoring import _context
     from tests.test_gxw_object_model import replay_source_records
-    raw, pages, live, session = session_pages(tmp_path)
+    raw, pages, live, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     first = pages.saved_output = current_saved_bytes(raw, pages)
     if damage == 'container_metadata':
@@ -1175,8 +1180,8 @@ def test_late_native_save_write_requires_reconciliation_of_latest_bytes_without_
 
 
 @pytest.mark.parametrize('lost_reply', ['snapshot', 'post_save_read'])
-def test_reconciled_stage_save_keeps_this_build_allocations_for_next_query(tmp_path, monkeypatch, lost_reply):
-    raw, pages, live, session = session_pages(tmp_path)
+def test_reconciled_stage_save_keeps_this_build_allocations_for_next_query(session_pages, monkeypatch, lost_reply):
+    raw, pages, live, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     pages.saved_output = current_saved_bytes(raw, pages)
     monkeypatch.setattr(pages, 'compile_current', lambda plan: dict(command='rebuild_all', completed=True,
@@ -1238,8 +1243,8 @@ def test_live_plan_validates_revision_and_network_before_opening_a_native_owner(
 
 @pytest.mark.parametrize('second_result', ['failed', 'passed', 'timeout'])
 def test_second_compile_at_same_revision_expires_the_previous_address_result_and_saved_build(
-        tmp_path, monkeypatch, second_result):
-    raw, pages, live, session = session_pages(tmp_path)
+        session_pages, monkeypatch, second_result):
+    raw, pages, live, session = session_pages()
     compile_calls, assignment_contexts = [], []
     def compiled(plan):
         compile_calls.append(deepcopy(plan))
@@ -1292,8 +1297,8 @@ def test_second_compile_at_same_revision_expires_the_previous_address_result_and
 
 @pytest.mark.parametrize('operation', ['show_assignments', 'save', 'reopen'])
 def test_interrupted_auxiliary_operation_requires_its_own_receipt_despite_unchanged_source(
-        tmp_path, monkeypatch, operation):
-    _, pages, live, session = session_pages(tmp_path)
+        session_pages, monkeypatch, operation):
+    _, pages, live, session = session_pages()
     calls = []
     def interrupted(*args, **kwargs):
         calls.append((args, kwargs))
@@ -1324,18 +1329,12 @@ def test_interrupted_auxiliary_operation_requires_its_own_receipt_despite_unchan
 
 def test_rebind_cannot_call_an_edit_not_applied_when_observed_ports_contradict_the_original(
         tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from gxworks2.live_driver import LiveEngineeringDriver
-    from tests.test_gxworks2_live_boundaries import _LiveNativePages
     from tests.test_gxw_object_model import live_graph_context_witness
     raw, context = live_graph_context_witness()
-    pages = _LiveNativePages(tmp_path / 'controlled.gxw', raw)
+    _, pages, live = _live_pages_wrapper(tmp_path, monkeypatch, raw=raw)
     pages.context['graphs'] = deepcopy(context['graphs'])
     for graph in pages.context['graphs']:
         graph['identity'] = pages.inspect()
-    adapter = SimpleNamespace(_pending={}, pending_operations=lambda: [], read_graph=lambda driver, owner, kind:
-        deepcopy(next(row for row in pages.context['graphs'] if (row['owner'], row['owner_kind']) == (owner, kind))))
-    live = LiveEngineeringDriver(pages, raw, 'FX3U', adapter)
     session = LiveEngineeringSession(pages, 'FX3U', raw, 'a' * 32, 'project1', 'version1', live_driver=live,
                                      operation_authorizer=authorize_offline_live_pages)
     assert session.run([])['passed']
@@ -1351,8 +1350,8 @@ def test_rebind_cannot_call_an_edit_not_applied_when_observed_ports_contradict_t
     assert rebound['replayed'] is False and rebound['revision'] == 0 and len(calls) == 1
 
 
-def test_early_stage_save_and_later_edit_deliver_only_the_saved_revision_then_rebase_metadata(tmp_path):
-    raw, pages, _, session = session_pages(tmp_path)
+def test_early_stage_save_and_later_edit_deliver_only_the_saved_revision_then_rebase_metadata(session_pages):
+    raw, pages, _, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     first_saved = current_saved_bytes(raw, pages)
     pages.saved_output = first_saved
@@ -1380,8 +1379,8 @@ def test_early_stage_save_and_later_edit_deliver_only_the_saved_revision_then_re
 
 @pytest.mark.parametrize('prior_success', [False, True])
 def test_save_rebind_never_adopts_external_disk_change_rejected_before_native_dispatch(
-        tmp_path, monkeypatch, prior_success):
-    raw, pages, live, session = session_pages(tmp_path)
+        session_pages, monkeypatch, prior_success):
+    raw, pages, live, session = session_pages()
     operation_ids = []
     original = live.stage_save
     def save(context, **kwargs):
@@ -1420,8 +1419,8 @@ def test_save_rebind_never_adopts_external_disk_change_rejected_before_native_di
 
 @pytest.mark.parametrize('wrong_progress', [None, 'another_operation', 'not_dispatched'])
 def test_save_dispatched_before_reply_loss_recovers_only_the_same_operation_without_saving_again(
-        tmp_path, monkeypatch, wrong_progress):
-    raw, pages, live, session = session_pages(tmp_path)
+        session_pages, monkeypatch, wrong_progress):
+    raw, pages, live, session = session_pages()
     assert session.run([label_edit(pages)])['passed']
     pages.saved_output = current_saved_bytes(raw, pages)
     snapshot = pages.snapshot

@@ -3,6 +3,7 @@
 
 """Native engineering observations helpers."""
 from __future__ import annotations
+from contextlib import contextmanager
 import re
 from gxw.native_locale import rebuild_completion_markers, ui_text
 from .engineering_errors import (NativeEngineeringDriverError)
@@ -13,16 +14,11 @@ def _label_display_type(data_type):
     return {'BOOL': 'Bit', 'INT': 'Word[Signed]'}.get(data_type, data_type)
 
 
-def _post_native_client_click(handle, x, y, *, right=False):
-    """Send target-client coordinates in the target window's DPI context.
-
-    GX's tree item rectangles are in its DPI-unaware client units. Posting
-    them from an aware Python thread otherwise causes Windows to scale them
-    again and can select a different engineering object.
-    """
+@contextmanager
+def _window_dpi_context(handle):
     import ctypes
     from ctypes import wintypes
-    import win32gui
+
     api = ctypes.WinDLL('user32', use_last_error=True)
     api.GetWindowDpiAwarenessContext.argtypes = [wintypes.HWND]
     api.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
@@ -33,11 +29,19 @@ def _post_native_client_click(handle, x, y, *, right=False):
     if not previous:
         raise NativeEngineeringDriverError('无法确认原生坐标的 DPI 上下文。')
     try:
+        yield api
+    finally:
+        api.SetThreadDpiAwarenessContext(previous)
+
+
+def _post_native_client_click(handle, x, y, *, right=False):
+    """Send target-client coordinates in the target window's DPI context."""
+    import win32gui
+
+    with _window_dpi_context(handle):
         position = (int(y) << 16) | int(x)
         win32gui.PostMessage(handle, 0x0204 if right else 0x0201, 2 if right else 1, position)
         win32gui.PostMessage(handle, 0x0205 if right else 0x0202, 0, position)
-    finally:
-        api.SetThreadDpiAwarenessContext(previous)
 
 
 def _accessible_grid_rows(handle, *, native_ui_language='zh-CN'):

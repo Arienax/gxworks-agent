@@ -21,7 +21,7 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import (SAFE_TOOL_NAMES, READ_ONLY_TOOL_NAMES, DISCOVERY_TOOL_NAMES,
                                      ToolDefinition, ToolRegistry, build_tool_context)
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS
-from agent_runtime.tool_policy import GX3_LOCAL_TOOL_NAMES
+from agent_runtime.tool_policy import LIVE_EDITOR_TOOL_NAMES, LOCAL_TOOL_NAMES
 from agent_runtime.runtime import public_tool_result_data
 from application.workbench import WorkbenchService
 from application.design_session import DesignSession
@@ -164,7 +164,7 @@ class EngineeringSession:
     def list_tools(self, context=None):
         return self.registry.schemas() + [tool for tool in self.service.projects.runtime.list_tools()
             if tool['function']['name'] not in self.registry.names
-            and not (getattr(self, '_host_owned', False) and tool['function']['name'] in GX3_LOCAL_TOOL_NAMES)]
+            and not (getattr(self, '_host_owned', False) and tool['function']['name'] in LOCAL_TOOL_NAMES)]
 
     def check(self):
         """Read-only setup diagnostics; do not create state or inspect credentials."""
@@ -352,11 +352,12 @@ class EngineeringSession:
                 if call.name in {'configure_native_environment', 'save_gxworks2_ui_profile'}:
                     context = replace(build_tool_context({}), inspection=self.inspection)
                     return self.service.projects.runtime.invoke(call, context)
-                if call.name in GX3_LOCAL_TOOL_NAMES:
+                if call.name in LOCAL_TOOL_NAMES:
                     if getattr(self, '_host_owned', False):
-                        return self._error(call, 'PERMISSION_DENIED', 'This GX3 operation requires MCP --mode local.')
-                    context = replace(build_tool_context({}), inspection=self.inspection, allow_gx3_file_output=True,
-                                      allow_gx3_scenario=True)
+                        return self._error(call, 'PERMISSION_DENIED', 'This operation requires MCP --mode local.')
+                    live_editor = call.name in LIVE_EDITOR_TOOL_NAMES
+                    context = replace(build_tool_context({}), inspection=self.inspection, allow_live_editor=live_editor,
+                                      allow_gx3_file_output=not live_editor, allow_gx3_scenario=not live_editor)
                     return self.service.projects.runtime.invoke(call, context)
                 if (self.project_id and not getattr(self, 'host_direct', False)
                         and (call.name == 'get_generation_context' or new_candidate(call.name, arguments))):

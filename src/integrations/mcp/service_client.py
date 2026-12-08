@@ -21,7 +21,7 @@ import uuid
 from typing import Any
 
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, NATIVE_INSPECTION_TOOL_NAMES, SAFE_TOOL_NAMES
-from agent_runtime.tool_policy import GX3_LOCAL_TOOL_NAMES
+from agent_runtime.tool_policy import LOCAL_TOOL_NAMES
 from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.runtime import public_tool_result_data
 from gxw.protection import GXWProtectionError, GXW_PROTECTION_CODES
@@ -129,7 +129,7 @@ class ApplicationServiceClient:
             if not isinstance(function, dict) or not isinstance(function.get("parameters"), dict):
                 raise ServiceConnectionError("Local agent service returned an invalid tool definition.")
             name = function.get("name")
-            if name in SAFE_TOOL_NAMES and name not in FORBIDDEN_TOOL_NAMES and name not in GX3_LOCAL_TOOL_NAMES:
+            if name in SAFE_TOOL_NAMES and name not in FORBIDDEN_TOOL_NAMES and name not in LOCAL_TOOL_NAMES:
                 safe.append(copy.deepcopy(schema))
         return safe
 
@@ -139,7 +139,7 @@ class ApplicationServiceClient:
         return response.get('ok') is True
 
     def call_tool(self, name, arguments, call_id, *, project_id, version_id=None, defer_read=False):
-        if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in GX3_LOCAL_TOOL_NAMES:
+        if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
             raise ValueError("Tool is not in the shared safe tool list.")
         payload = {"project_id": project_id, "name": name, "arguments": arguments, "call_id": call_id}
         if version_id is not None:
@@ -206,7 +206,7 @@ class ServiceMCPToolAdapter:
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
         return [mcp_tool(schema, read_budget_tokens=budget)
                 for schema in [*self.client.list_tools(), restore_tool_schema()]
-                if schema["function"]["name"] not in GX3_LOCAL_TOOL_NAMES]
+                if schema["function"]["name"] not in LOCAL_TOOL_NAMES]
 
     def call_tool(self, name: str, arguments: Any, call_id: str, *, read_budget_tokens=None):
         from .tool_adapter import _error, to_mcp_result, restore_context_units, invoke_host_read
@@ -216,7 +216,7 @@ class ServiceMCPToolAdapter:
         call = ToolCall(call_id, name, arguments)
         if name == RESTORE_TOOL:
             return restore_context_units(self.read_units, call, budget)
-        if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in GX3_LOCAL_TOOL_NAMES:
+        if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
             return _error(call, "UNKNOWN_TOOL", "Tool is not in the shared safe tool list.")
         try:
             # MCP JSON-RPC ids often restart at 1 when the process restarts.
