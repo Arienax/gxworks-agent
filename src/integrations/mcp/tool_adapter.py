@@ -44,7 +44,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                     "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
                     "read_official_manual_pages",
                     "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",
-                    "inspect_gxworks2_csv_files", "get_generation_context", "get_fbd_catalog",
+                    "inspect_gxworks2_csv_files", "inspect_gxworks2_ui", "get_generation_context", "get_fbd_catalog",
                     "read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps",
                     "read_fbd_libraries",
                     "read_fbd_definition",

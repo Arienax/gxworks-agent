@@ -52,6 +52,8 @@ SAFE_TOOL_NAMES = (
     "configure_native_environment",
     "inspect_gxw_project",
     "list_gxworks2_sessions",
+    "inspect_gxworks2_ui",
+    "save_gxworks2_ui_profile",
     "read_gxworks2_snapshot",
     "inspect_gxworks2_csv_files",
     "list_simulator_targets",
@@ -82,7 +84,7 @@ READ_ONLY_TOOL_NAMES = frozenset({
     "read_fbd_definition",
     "read_sfc_project",
     "read_st_project",
-    "list_gxworks2_sessions", "inspect_native_environment", "read_gxworks2_snapshot", "inspect_gxw_project",
+    "list_gxworks2_sessions", "inspect_gxworks2_ui", "inspect_native_environment", "read_gxworks2_snapshot", "inspect_gxw_project",
     "inspect_gxworks2_csv_files",
     "list_simulator_targets", "get_simulator_status", "read_simulator_devices",
     "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
@@ -98,6 +100,7 @@ SOURCE_TOOL_NAMES = frozenset({"get_current_program_info", "read_network", "get_
 
 
 DISCOVERY_TOOL_NAMES = frozenset({"get_current_project", "list_gxworks2_sessions",
+                                "inspect_gxworks2_ui", "save_gxworks2_ui_profile",
                                 "read_official_manual_pages",
                                 "inspect_native_environment", "configure_native_environment",
                                 "inspect_gxw_project", "inspect_gxworks2_csv_files",

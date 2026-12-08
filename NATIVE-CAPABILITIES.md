@@ -23,6 +23,14 @@ inspect_native_environment reports schema version 2, four Providers and their av
 
 The live test covers the English GX Works2 interface with a CP936 FX3U project. When closing an already compiled managed revision, the workflow can discard unsaved compiler state after it verifies the observed English save prompt and its standard Yes and No buttons. Other save prompts require operator action. Keep the owned window reserved for the batch workflow while the session is open.
 
+Batch receipts include `phase_timings_ms` for staging, launch and validation, project close and open, codepage verification, rebuild and optional snapshot. Phases skipped by a batch report 0.0 ms. The existing top-level timings retain their scope.
+
+### GX Works2 UI diagnostics and local profiles
+
+`inspect_gxworks2_ui` reads bounded foreground, dialog, control and status-bar metadata using Win32 and UI Automation. `live` samples a visible window, `cache` checks local installation and Windows locale metadata, and `auto` uses a matching profile when there is no explicit target. Use `session_id` or `process_id` to select a window when more than one is visible. Cache mode can run with GX Works2 closed. Its UI language is the last observed value when the installation and locale fields match.
+
+`save_gxworks2_ui_profile` explicitly observes one live window and atomically merges its reusable samples into `gxworks2-ui-profile.json` in the user data directory. The executable path, software version, observed UI language, system ACP, system UI language and user UI language form the fingerprint. Mismatches report `stale`; a save under a new fingerprint starts a fresh profile. The cache stores window patterns, dialog text and button IDs, and status-bar samples. Live foreground and window identity remain in the live result. Neither tool changes focus, clicks controls or manages the GD2 process. Warm automation continues to verify its targets against the live desktop.
+
 ## Unsupported operations
 
 gxw2_headless_workspace covers the retired internal COM paths for project creation, editing, saving, compiling, checks, assignments, locations, references and tasks. gxw2_live_active_document covers the retired process-memory graph and label transport and persistent sessions that require it. Both return CAPABILITY_UNSUPPORTED and list supported alternatives. Existing Web routes and MCP names remain available for callers to receive that status.

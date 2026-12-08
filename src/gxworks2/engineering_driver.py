@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from .finder import GXWorks2Finder
+from .compile_timings import measure_phase
 from .project_profiles import GXWORKS2_NATIVE_VERSION, native_project_profile
 from .native_locale import (inspect_native_language, native_caption, native_tree_path,
                             NativeLanguageNotReadyError, standard_yes_no_captions)
@@ -314,11 +315,12 @@ class NativeEngineeringDriver:
         if foreground and win32process.GetWindowThreadProcessId(foreground)[1] != self.session.process_id:
             raise NativeEngineeringDriverError('GX Works2 前台焦点已转到其他进程。')
 
-    def _close_warm_project(self):
+    def _close_warm_project(self, *, phase_timings=None):
         """Close the bound revision, discarding only a known compile-only save prompt."""
         import win32gui
 
-        identity = self._command(0x401)
+        identity = self._command(0x401, close_timings=phase_timings)
+        sent_at = time.perf_counter()
         frame_handle = identity['window_handle']
         last_compile = getattr(self, '_last_compile_run', None)
         discard_compiler_state = (last_compile is not None and last_compile.get('completed') is True
@@ -352,37 +354,43 @@ class NativeEngineeringDriver:
                     and self._window().is_enabled()
                     and win32gui.GetForegroundWindow() == frame_handle)
 
-        self._wait(closed, 'GX Works2 上一个工程尚未关闭。')
+        try:
+            self._wait(closed, 'GX Works2 上一个工程尚未关闭。')
+        finally:
+            if phase_timings is not None:
+                phase_timings['close_project_ms'] += (time.perf_counter() - sent_at) * 1000
 
-    def switch_project(self, path, cpu):
+    def switch_project(self, path, cpu, *, phase_timings=None):
         """Close the previously managed project and open a fresh copy in this frame."""
-        if not self.owned or not getattr(self, '_warm_compile', False):
-            raise NativeEngineeringDriverError('切换工程需要自有的批量编译窗口。')
-        path = Path(path).resolve()
-        profile = native_project_profile(cpu)
-        if (path == self.path and self._frame_identity().project_open
-                or path.parent != self.path.parent or path.suffix.lower() != '.gxw'
-                or not path.is_file() or profile is None or not profile.program_supported):
-            raise NativeEngineeringDriverError('切换工程需要同一工作目录下的新 GXW 修订。')
-        saved = path.read_bytes()
-        current = self._frame_identity()
-        if not current.project_open and not self._empty_warm_frame(current):
-            raise NativeEngineeringDriverError('GX Works2 当前工程状态不明确。')
-        self._warm_dialog(lambda _: False)
-        EngineeringWindow(self)._foreground()
-        self._assert_warm_target()
+        with measure_phase(phase_timings, 'pre_switch_check_ms'):
+            if not self.owned or not getattr(self, '_warm_compile', False):
+                raise NativeEngineeringDriverError('切换工程需要自有的批量编译窗口。')
+            path = Path(path).resolve()
+            profile = native_project_profile(cpu)
+            if (path == self.path and self._frame_identity().project_open
+                    or path.parent != self.path.parent or path.suffix.lower() != '.gxw'
+                    or not path.is_file() or profile is None or not profile.program_supported):
+                raise NativeEngineeringDriverError('切换工程需要同一工作目录下的新 GXW 修订。')
+            saved = path.read_bytes()
+            current = self._frame_identity()
+            if not current.project_open and not self._empty_warm_frame(current):
+                raise NativeEngineeringDriverError('GX Works2 当前工程状态不明确。')
+            self._warm_dialog(lambda _: False)
+            EngineeringWindow(self)._foreground()
+            self._assert_warm_target()
 
         if current.project_open:
-            self._close_warm_project()
+            self._close_warm_project(phase_timings=phase_timings)
         if self._file_use is not None:
             self._file_use.close()
             self._file_use = None
         self.path, self.cpu, self._last_saved = path, profile.cpu, saved
         self._codepage_observation = self._last_compile_run = self._pending_compile_run = None
-        self._command(0x400, project=False)
-        opener = self._dialog('打开工程')
-        open_handle = opener.handle
-        self._file_name(opener, path)
+        with measure_phase(phase_timings, 'open_dialog_ms'):
+            self._command(0x400, project=False)
+            opener = self._dialog('打开工程')
+            open_handle = opener.handle
+            self._file_name(opener, path)
 
         def project_opened():
             import win32gui
@@ -395,9 +403,11 @@ class NativeEngineeringDriver:
             return (dialog is None and frame.project_open and self._window().is_enabled()
                     and win32gui.GetForegroundWindow() == frame.window_handle)
 
-        self._wait(project_opened, 'GX Works2 未打开本次托管修订。')
-        self._assert_warm_target()
-        return self.inspect()
+        with measure_phase(phase_timings, 'open_wait_ms'):
+            self._wait(project_opened, 'GX Works2 未打开本次托管修订。')
+            self._assert_warm_target()
+        with measure_phase(phase_timings, 'post_open_inspect_ms'):
+            return self.inspect()
 
     def close_owned_window(self):
         import win32gui
@@ -569,8 +579,9 @@ class NativeEngineeringDriver:
                 observation={**observation, 'saved_project_codepage': before['project_codepage']})
         return dict(status='matched', **observation)
 
-    def _command(self, command, *, allow_dialog=False, project=True):
-        return EngineeringWindow(self)._command(command, allow_dialog=allow_dialog, project=project)
+    def _command(self, command, *, allow_dialog=False, project=True, close_timings=None):
+        return EngineeringWindow(self)._command(command, allow_dialog=allow_dialog, project=project,
+                                                close_timings=close_timings)
 
     def _wait(self, predicate, message, *, timeout=None):
         return EngineeringWindow(self)._wait(predicate, message, timeout=timeout)
@@ -720,8 +731,8 @@ class NativeEngineeringDriver:
     def _configure(self, plan):
         return AllocationEditor(self)._configure(plan)
 
-    def compile_current(self, plan):
-        return CompileInspector(self).compile_current(plan)
+    def compile_current(self, plan, *, phase_timings=None):
+        return CompileInspector(self).compile_current(plan, phase_timings=phase_timings)
 
     def _read_compile_diagnostics(self, summary, run):
         return CompileInspector(self)._read_compile_diagnostics(summary, run)

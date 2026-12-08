@@ -12,6 +12,7 @@ from gxw.offline_edit import prepare_offline_edit
 from gxw.offline_project import read_offline_project
 from gxw.project_writer import write_prepared_project
 from gxworks2.engineering_errors import NativeEngineeringDriverError
+from gxworks2.compile_timings import new_phase_timings
 from gxworks2.project_profiles import native_project_profile
 from gxworks2.warm_compile_session import WarmCompileSession
 
@@ -58,6 +59,7 @@ def batch_edit_and_compile(baseline, *, edits, declaration_edits=None, cpu, sess
                     findings=getattr(error, 'findings', []),
                     offline_ms=(time.perf_counter() - started) * 1000,
                     switch_ms=0.0, compile_ms=0.0, reused_warm_window=False,
+                    phase_timings_ms=new_phase_timings(),
                     compile=None, diagnostics=None, compiled_snapshot=None)
 
     offline_ms = (time.perf_counter() - started) * 1000

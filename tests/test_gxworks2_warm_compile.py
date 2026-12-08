@@ -1,4 +1,5 @@
 import csv
+from dataclasses import replace
 import os
 from pathlib import Path
 from pprint import pprint
@@ -6,17 +7,21 @@ import subprocess
 import sys
 import tempfile
 import threading
+from time import perf_counter
 from types import SimpleNamespace
 
 import pytest
 
 from application import gxw2_batch_compile as batch
+from application import gxw2_ui_profile as ui_profile
+from agent_runtime.tool_errors import ToolPreconditionError
 from gxw.models import GXWFormatError
 from gxw.native_locale import rebuild_completion_markers, ui_text
 from gxworks2 import engineering_driver as engineering
 from gxworks2 import warm_compile_session as warm
 from gxworks2.engineering_window import EngineeringWindow
 from gxworks2.finder import GXWorks2Finder
+from gxworks2.models import GXWorks2Session
 
 
 CPU = 'FX3U/FX3UC'
@@ -285,6 +290,15 @@ def test_batches_prepare_once_each_and_reuse_one_pid(mock_desktop, monkeypatch, 
         assert all(receipt['compiled_snapshot'] == baseline for receipt in receipts)
         assert all(receipt['status'] == 'compiled' and receipt['diagnostics']['status'] == 'observed'
                    for receipt in receipts)
+        cold, hot = (receipt['phase_timings_ms'] for receipt in receipts[:2])
+        assert set(cold) == set(hot) == {
+            'stage_revision_ms', 'launch_ms', 'pre_switch_check_ms', 'close_inspect_ms',
+            'close_project_ms', 'open_dialog_ms', 'open_wait_ms', 'post_open_inspect_ms',
+            'codepage_verify_ms', 'rebuild_ms', 'save_snapshot_ms',
+        }
+        assert cold['launch_ms'] > 0 and cold['close_inspect_ms'] == cold['close_project_ms'] == 0
+        assert hot['launch_ms'] == 0 and hot['close_inspect_ms'] > 0 and hot['close_project_ms'] > 0
+        assert all(value > 0 for key, value in hot.items() if key != 'launch_ms')
         assert [item[3] for item in desktop.commands if item[2] == 0x0111] == [
             0x400, 0x4A1, 0x401, 0x400, 0x4A1, 0x401, 0x400, 0x4A1]
     assert not desktop.directory.exists() and desktop.closed.is_set()
@@ -328,6 +342,7 @@ def test_failed_offline_check_has_no_gui_or_staging(mock_desktop, monkeypatch, b
         result = batch.batch_edit_and_compile(baseline, edits=[], cpu=CPU, session=session)
         assert result['status'] == 'precheck_failed'
         assert result['switch_ms'] == result['compile_ms'] == 0
+        assert result['phase_timings_ms'] and all(value == 0.0 for value in result['phase_timings_ms'].values())
         assert session._thread is None
     assert not desktop.launches and not desktop.commands and desktop.directory is None
 
@@ -400,6 +415,7 @@ def test_native_compile_errors_return_real_rows_and_never_request_save(mock_desk
         assert receipt['summary_counts']['Error'] == 1
         assert receipt['diagnostics']['rows'] == [{'severity': 'Error'}]
         assert receipt['compiled_snapshot'] is None
+        assert receipt['phase_timings_ms']['save_snapshot_ms'] == 0
 
 
 @pytest.mark.parametrize('returns', [True, False])
@@ -454,11 +470,123 @@ def test_project_switch_waits_for_native_close_focus_handoff(mock_desktop, basel
         assert result['reused_warm_window'] and result['status'] == 'compiled'
 
 
+@pytest.fixture
+def ui_profile_env(tmp_path, monkeypatch):
+    exe = tmp_path / 'GD2.exe'
+    exe.touch()
+    target = GXWorks2Session(701, 100, 'MELSOFT Series GX Works2 C:/tmp/demo.gxw',
+        str(exe), True, 'C:/tmp/demo.gxw', True, '12345', '1.635.0.1')
+    state = SimpleNamespace(version=target.software_version, targets=[target], live_calls=[],
+        title=target.title, dialogs=[dict(handle=200, process_id=701, class_name='#32770', title='Open',
+            enabled=True, static_text=['Choose C:\\tmp\\demo.gxw'], controls=[
+                dict(control_id=1, class_name='Button', text='Open', visible=True, enabled=True),
+                dict(control_id=1152, class_name='Edit', text='C:\\tmp\\demo.gxw', visible=True, enabled=True)])])
+
+    class Finder:
+        def list_running(self, *, process_id=None):
+            return [item for item in state.targets if process_id is None or item.process_id == process_id]
+
+        def find_executable(self, *, sessions, remember):
+            assert sessions == () and remember is False
+            return exe
+
+        def _file_version(self, executable):
+            assert Path(executable) == exe
+            return state.version
+
+    def live(session, *, include_controls, include_uia_statusbar):
+        state.live_calls.append(session.process_id)
+        dialogs = state.dialogs if include_controls else [{**row, 'controls': []} for row in state.dialogs]
+        return dict(foreground={'handle': 200},
+            session=dict(title=state.title, project_open=True, native_ui_language='en'),
+            dialogs=dialogs, statusbar=dict(status='observed', texts=[CPU, 'Chinese (Simplified)'],
+                cpu_candidates=[CPU], codepage_candidates=[936, 54936]) if include_uia_statusbar else None)
+
+    monkeypatch.setattr(ui_profile, 'GXWorks2Finder', Finder)
+    monkeypatch.setattr(ui_profile, 'host_locale', lambda: dict(system_acp=936, system_ui_language=2052,
+                                                              user_ui_language=2052))
+    monkeypatch.setattr(ui_profile, 'read_live_ui', live)
+    monkeypatch.setattr(ui_profile, 'user_data_dir', lambda: tmp_path / 'user')
+    return state
+
+
+def test_ui_profile_cache_miss_hit_and_stale_without_desktop_access(ui_profile_env, monkeypatch):
+    state = ui_profile_env
+    assert ui_profile.inspect_gxworks2_ui(mode='cache')['cache_status'] == 'miss'
+    assert not ui_profile._profile_path().parent.exists()
+    saved = ui_profile.save_gxworks2_ui_profile()
+    assert Path(saved['profile_path']).is_file() and state.live_calls == [701]
+
+    def no_desktop(*args, **kwargs):
+        pytest.fail('cache mode accessed the desktop')
+
+    monkeypatch.setattr(ui_profile.GXWorks2Finder, 'list_running', no_desktop)
+    monkeypatch.setattr(ui_profile, 'read_live_ui', no_desktop)
+    cached = ui_profile.inspect_gxworks2_ui(mode='cache')
+    assert cached['cache_status'] == 'hit' and cached['live_snapshot'] is None
+    assert cached['native_ui_language_observed_live'] is False
+    state.version = '1.636.0.0'
+    assert ui_profile.inspect_gxworks2_ui(mode='cache')['cache_status'] == 'stale'
+    state.version = '1.635.0.1'
+    monkeypatch.setattr(ui_profile, 'host_locale', lambda: dict(system_acp=1252, system_ui_language=2052,
+                                                              user_ui_language=2052))
+    assert ui_profile.inspect_gxworks2_ui(mode='cache')['cache_status'] == 'stale'
+
+
+def test_ui_profile_live_target_ambiguity_and_explicit_diagnostics(ui_profile_env):
+    state = ui_profile_env
+    second = replace(state.targets[0], process_id=702, window_handle=101)
+    state.targets.append(second)
+    for call in (lambda: ui_profile.inspect_gxworks2_ui(mode='live'), ui_profile.save_gxworks2_ui_profile):
+        with pytest.raises(ToolPreconditionError) as raised:
+            call()
+        assert raised.value.code == 'AMBIGUOUS_NATIVE_TARGET'
+        assert not ui_profile._profile_path().exists()
+
+    observed = ui_profile.inspect_gxworks2_ui(mode='live', process_id=701)
+    assert observed['cache_status'] == 'miss' and observed['mode_used'] == 'live'
+    assert observed['live_snapshot']['dialogs'][0]['controls'][0]['control_id'] == 1
+    assert observed['live_snapshot']['statusbar']['codepage_candidates'] == [936, 54936]
+    assert not ui_profile._profile_path().exists()
+
+    ui_profile.save_gxworks2_ui_profile(process_id=701)
+    explicit = ui_profile.inspect_gxworks2_ui(process_id=701, include_controls=False, include_uia_statusbar=False)
+    assert explicit['cache_status'] == 'hit' and explicit['mode_used'] == 'live'
+    assert explicit['live_snapshot']['dialogs'][0]['controls'] == []
+    assert explicit['live_snapshot']['statusbar'] is None
+    state.targets.pop()
+    assert ui_profile.inspect_gxworks2_ui()['mode_used'] == 'cache'
+    state.targets.clear()
+    assert ui_profile.inspect_gxworks2_ui()['cache_status'] == 'hit'
+    with pytest.raises(ToolPreconditionError) as raised:
+        ui_profile.save_gxworks2_ui_profile()
+    assert raised.value.code == 'NATIVE_NOT_RUNNING'
+
+
+def test_ui_profile_save_merges_deduplicates_and_resets_only_stable_samples(ui_profile_env):
+    state = ui_profile_env
+    first = ui_profile.save_gxworks2_ui_profile(note='initial sample')
+    second = ui_profile.save_gxworks2_ui_profile()
+    assert first['sample_counts'] == second['sample_counts'] == {
+        'title_patterns': 1, 'dialog_samples': 1, 'statusbar_samples': 1,
+    }
+    state.dialogs = [{**state.dialogs[0], 'title': 'Close'}]
+    third = ui_profile.save_gxworks2_ui_profile()
+    assert third['sample_counts']['dialog_samples'] == 2
+    profile = ui_profile.inspect_gxworks2_ui(mode='cache')['cached_profile']
+    assert profile['note'] == 'initial sample'
+    assert profile['dialog_samples'][0] == {'title': 'Open', 'static_text': ['Choose <path>'],
+                                            'buttons': [{'control_id': 1, 'text': 'Open'}]}
+    assert 'foreground' not in profile and 'session' not in profile
+    assert ui_profile.save_gxworks2_ui_profile(reset=True)['sample_counts']['dialog_samples'] == 1
+
+
 @pytest.mark.skipif(
     os.name != 'nt' or os.environ.get('GXWORKS2_WARM_LIVE_TEST') != '1',
     reason='set GXWORKS2_WARM_LIVE_TEST=1 on the interactive Windows desktop',
 )
-def test_live_warm_compile(baseline):
+def test_live_warm_compile(baseline, monkeypatch, tmp_path):
+    from application.program_inspection import ProgramInspectionService
     from gxw.ladder_lowering import fbd_topology_from_context
     from gxw.object_model import read_project_context
 
@@ -487,7 +615,7 @@ def test_live_warm_compile(baseline):
             cpu=CPU, session=session, save_compiled=save_compiled)
         print(f'Batch {number}')
         pprint({**{key: receipt[key] for key in ('status', 'revision_path', 'offline_ms', 'switch_ms',
-                                                'compile_ms', 'reused_warm_window')},
+                                                'compile_ms', 'phase_timings_ms', 'reused_warm_window')},
                 'pid': (receipt.get('compile') or {}).get('pid'),
                 'identity': (receipt.get('compile') or {}).get('identity'),
                 'summary_counts': receipt.get('summary_counts'),
@@ -499,6 +627,7 @@ def test_live_warm_compile(baseline):
         return receipt
 
     assert not gd2_pids(), 'close the existing GX Works2 instance before the live test'
+    monkeypatch.setenv('PLC_AI_DATA_DIR', str(tmp_path / 'user-data'))
     finder = GXWorks2Finder()
     executable = finder.find_executable(sessions=(), remember=False)
     assert executable is not None and finder._file_version(str(executable)) == '1.635.0.1'
@@ -506,6 +635,7 @@ def test_live_warm_compile(baseline):
     existing_workdirs = workdirs()
     context = read_project_context(baseline)
     session = warm.WarmCompileSession()
+    inspection = ProgramInspectionService()
     try:
         with session:
             rejected = batch.batch_edit_and_compile(baseline, edits=[dict(
@@ -527,10 +657,25 @@ def test_live_warm_compile(baseline):
             assert any(row.name == 'WarmFlag1'
                        for row in saved.sources.declarations[context.sources.local_table].rows)
 
+            live = inspection.inspect_gxworks2_ui(mode='live', process_id=pid)
+            profile_receipt = inspection.save_gxworks2_ui_profile()
+            cached = inspection.inspect_gxworks2_ui(mode='cache')
+            print('Live and cached UI diagnostics')
+            pprint(dict(live=live, profile_receipt=profile_receipt, cached=cached))
+            assert live['cache_status'] == 'miss' and live['live_snapshot']['session']['process_id'] == pid
+            statusbar = live['live_snapshot']['statusbar']
+            assert statusbar['status'] == 'observed' and CPU in statusbar['cpu_candidates']
+            assert 936 in statusbar['codepage_candidates']
+            assert Path(profile_receipt['profile_path']).parent == tmp_path / 'user-data'
+            assert cached['cache_status'] == 'hit' and cached['live_snapshot'] is None
+            assert cached['fingerprint'] == live['fingerprint'] == profile_receipt['fingerprint']
+
             reused = run_batch(2, 'M121', 'M123', save_compiled=False)
             assert reused['reused_warm_window'] is True
             assert reused['compile']['pid'] == pid and gd2_pids() == {pid}
             assert Path(reused['revision_path']).parent == Path(cold['revision_path']).parent
+            closing = perf_counter()
+        print(f'close_session_ms {((perf_counter() - closing) * 1000):.3f}')
     except engineering.NativeEngineeringDriverError as error:
         print('GX Works2 native failure observation')
         pprint(error.observation)

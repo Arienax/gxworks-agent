@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import time
 from gxw.native_locale import label_title
+from .compile_timings import measure_phase
 from .engineering_errors import NativeEngineeringDriverError
 
 class EngineeringWindow:
@@ -96,10 +97,11 @@ class EngineeringWindow:
         if not self.desktop._window().is_enabled():
             raise NativeEngineeringDriverError('GX Works2 工程窗口尚未返回可编辑状态。')
 
-    def _command(self, command, *, allow_dialog=False, project=True):
+    def _command(self, command, *, allow_dialog=False, project=True, close_timings=None):
         identity = None
         if project:
-            identity = self.desktop.inspect()
+            with measure_phase(close_timings, 'close_inspect_ms'):
+                identity = self.desktop.inspect()
         else:
             self.desktop._frame_identity()
         if not allow_dialog and self.desktop._dialogs():

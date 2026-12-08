@@ -2714,6 +2714,68 @@ def test_gxworks2_window_without_a_project_keeps_installation_visible(tmp_path):
     assert [window["project_open"] for window in data["sessions"]] == [False, None]
 
 
+def test_inspect_gxworks2_ui_and_save_gxworks2_ui_profile_mcp_contract(tmp_path, monkeypatch):
+    from dataclasses import replace
+    import jsonschema
+
+    from agent_runtime.tool_policy import DISCOVERY_TOOL_NAMES, READ_ONLY_TOOL_NAMES
+    from application import gxw2_ui_profile
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+
+    session, native = _inspection_session(tmp_path)
+    executable = tmp_path / "GD2.exe"
+    selected = replace(native.current[0], executable=str(executable), title="MELSOFT Series GX Works2 Warehouse.gxw")
+    native.current = [selected, native.current[1]]
+    monkeypatch.setenv("PLC_AI_DATA_DIR", str(tmp_path / "user"))
+
+    class Finder:
+        def list_running(self, *, process_id=None):
+            return [item for item in native.current if process_id is None or item.process_id == process_id]
+
+        def find_executable(self, *, sessions, remember):
+            assert not sessions and not remember
+            return executable
+
+        def _file_version(self, _):
+            return selected.software_version
+
+    monkeypatch.setattr(gxw2_ui_profile, "GXWorks2Finder", Finder)
+    monkeypatch.setattr(gxw2_ui_profile, "host_locale", lambda: {
+        "system_acp": 936, "system_ui_language": 2052, "user_ui_language": 2052})
+    window = {"handle": selected.window_handle, "process_id": selected.process_id,
+              "class_name": "GXW2FrameWnd", "title": selected.title}
+    monkeypatch.setattr(gxw2_ui_profile, "read_live_ui", lambda target, **options: {
+        "foreground": window, "session": {**window, "project_open": True, "native_ui_language": "en"},
+        "dialogs": [], "statusbar": {"status": "observed", "texts": ["FX3U/FX3UC", "Chinese (Simplified)"],
+                                    "cpu_candidates": ["FX3U/FX3UC"], "codepage_candidates": [936, 54936]}})
+    adapter = LocalMCPToolAdapter(session)
+    tools = {tool.name: tool for tool in adapter.list_tools()}
+    inspect_name, save_name = "inspect_gxworks2_ui", "save_gxworks2_ui_profile"
+    assert tools[inspect_name].annotations.read_only_hint is True
+    assert tools[save_name].annotations.read_only_hint is False
+    assert {inspect_name, save_name} <= DISCOVERY_TOOL_NAMES
+    assert inspect_name in READ_ONLY_TOOL_NAMES and save_name not in READ_ONLY_TOOL_NAMES
+
+    def call(name, arguments):
+        result = adapter.call_tool(name, arguments, "ui-profile")
+        body = _mcp_body(result)
+        assert not result.is_error, body
+        jsonschema.validate(body, tools[name].output_schema)
+        return body["data"]
+
+    ref = call("list_gxworks2_sessions", {})["sessions"][0]["session_id"]
+    live = call(inspect_name, {"session_id": ref, "mode": "live"})
+    assert live["live_snapshot"]["session"]["process_id"] == selected.process_id
+    assert live["cache_status"] == "miss"
+    saved = call(save_name, {"session_id": ref, "note": "test"})
+    assert Path(saved["profile_path"]).is_file()
+    cached = call(inspect_name, {"mode": "cache"})
+    assert cached["cache_status"] == "hit" and cached["live_snapshot"] is None
+    assert cached["cached_profile"]["note"] == "test" and session.project_id is None
+    invalid = adapter.call_tool(inspect_name, {"session_id": ref, "process_id": 11}, "invalid")
+    assert invalid.is_error and _mcp_body(invalid)["error"]["code"] == "INVALID_ARGUMENTS"
+
+
 def test_unselected_mcp_discovers_and_analyzes_explicit_native_source_without_saving(tmp_path):
     import jsonschema
     from integrations.mcp.local_adapter import LocalMCPToolAdapter

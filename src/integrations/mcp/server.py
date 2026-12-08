@@ -96,6 +96,8 @@ WORKFLOW_INSTRUCTIONS = (
     "for a startup snapshot on an isolated Simulator3 copy. Check simulation.stopped and any native_diagnostic. "
     "Use list_gxworks2_sessions to check installation and the executable path, including when no window is open. "
     "Use gx_works2_installed and gx_works2_executable for installation, and sessions for visible windows. "
+    "Use inspect_gxworks2_ui for read-only live window diagnostics or an installation-scoped cached profile. "
+    "Use save_gxworks2_ui_profile only to explicitly persist UI samples for a single visible GX Works2 window. "
     "For an already-open/imported program, call list_gxworks2_sessions, explicitly choose the matching session_id, "
     "then read_gxworks2_snapshot. Use its source_ref with get_current_program_info/read_network and static checks. "
     "When GX Works2 is not running but the exported program CSV and comment CSV are at hand, call "

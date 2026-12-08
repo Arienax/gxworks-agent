@@ -16,6 +16,7 @@ import threading
 import time
 
 from .engineering_driver import NativeEngineeringDriver
+from .compile_timings import measure_phase, new_phase_timings
 from .engineering_errors import NativeEngineeringDriverError
 from .engineering_observations import _compile_summary_counts
 from .finder import GXWorks2Finder
@@ -238,6 +239,7 @@ class WarmCompileSession:
     def _compile(self, data, cpu, save_compiled):
         started = time.perf_counter()
         timings = dict(switch_ms=0.0, compile_ms=0.0)
+        phases = new_phase_timings()
         stage = 'bind_window'
         reused = self._driver is not None
         revision = None
@@ -245,18 +247,21 @@ class WarmCompileSession:
         try:
             stage = 'stage_revision'
             self._revision += 1
-            revision = self._stage_revision(data)
+            with measure_phase(phases, 'stage_revision_ms'):
+                revision = self._stage_revision(data)
             stage = 'bind_window'
-            reused = self._existing_driver() is not None
+            with measure_phase(phases, 'pre_switch_check_ms'):
+                reused = self._existing_driver() is not None
             if not reused:
-                self._driver = self._launch(revision, cpu)
+                with measure_phase(phases, 'launch_ms'):
+                    self._driver = self._launch(revision, cpu)
             stage = 'switch_project'
-            self._driver.switch_project(revision, cpu)
+            self._driver.switch_project(revision, cpu, phase_timings=phases)
             timings['switch_ms'] = _elapsed_ms(started)
             compiling = time.perf_counter()
             stage = 'compile'
             try:
-                compile_receipt = self._driver.compile_current({'revision': self._revision})
+                compile_receipt = self._driver.compile_current({'revision': self._revision}, phase_timings=phases)
             finally:
                 timings['compile_ms'] = _elapsed_ms(compiling)
             counts = _compile_summary_counts(compile_receipt.get('output'),
@@ -265,8 +270,11 @@ class WarmCompileSession:
             if not compile_receipt.get('completed') or counts is None:
                 raise NativeEngineeringDriverError('GX Works2 编译未返回可确认的本次摘要。')
             stage = 'save'
-            snapshot = self._driver.snapshot() if save_compiled and counts['Error'] == 0 else None
-            return {**timings, 'reused_warm_window': reused, 'revision_path': str(revision),
+            snapshot = None
+            if save_compiled and counts['Error'] == 0:
+                with measure_phase(phases, 'save_snapshot_ms'):
+                    snapshot = self._driver.snapshot()
+            return {**timings, 'phase_timings_ms': phases, 'reused_warm_window': reused, 'revision_path': str(revision),
                     'status': 'compile_failed' if counts['Error'] else 'compiled',
                     'compile': compile_receipt, 'summary_counts': counts,
                     'diagnostics': compile_receipt['diagnostics'], 'compiled_snapshot': snapshot}
@@ -275,7 +283,7 @@ class WarmCompileSession:
                 timings['switch_ms'] = _elapsed_ms(started)
             if stage != 'stage_revision':
                 self._quarantined = self._running()
-            raise self._failure(error, stage, reused, **timings,
+            raise self._failure(error, stage, reused, **timings, phase_timings_ms=phases,
                 revision_path=str(revision) if revision is not None else None,
                 native_operation_may_have_run=stage in ('switch_project', 'compile', 'save'),
                 compile=compile_receipt) from error

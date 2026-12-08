@@ -165,6 +165,33 @@ class ProgramInspectionService:
                 "next_actions": [{"tool": "read_gxworks2_snapshot", "required_arguments": ["session_id"]}]
                                  if candidates else []}
 
+    def _ui_session(self, session_id, process_id, *, cache_only=False):
+        if session_id is None:
+            return None
+        if process_id is not None:
+            raise ToolPreconditionError('INVALID_ARGUMENTS', 'session_id 与 process_id 最多提供一个。')
+        if cache_only:
+            return None
+        entry = self._sessions.get(session_id)
+        if entry is None or self._clock() - entry['created'] > self.ttl:
+            raise ToolPreconditionError('STALE_NATIVE_SESSION', '原生会话引用不存在或已过期。',
+                                        next_actions=({'tool': 'list_gxworks2_sessions'},))
+        return entry['session']
+
+    def inspect_gxworks2_ui(self, *, session_id=None, process_id=None, mode='auto',
+                           include_controls=True, include_uia_statusbar=True):
+        from application.gxw2_ui_profile import inspect_gxworks2_ui
+
+        return inspect_gxworks2_ui(mode=mode, process_id=process_id,
+            original_session=self._ui_session(session_id, process_id, cache_only=mode == 'cache'),
+            include_controls=include_controls, include_uia_statusbar=include_uia_statusbar)
+
+    def save_gxworks2_ui_profile(self, *, session_id=None, process_id=None, note=None, reset=False):
+        from application.gxw2_ui_profile import save_gxworks2_ui_profile
+
+        return save_gxworks2_ui_profile(process_id=process_id,
+            original_session=self._ui_session(session_id, process_id), note=note, reset=reset)
+
     def _session(self, session_id, program):
         entry = self._sessions.get(session_id)
         if entry is None or self._clock() - entry["created"] > self.ttl:

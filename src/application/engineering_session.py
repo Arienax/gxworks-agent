@@ -349,8 +349,9 @@ class EngineeringSession:
             with self._call_lock:
                 if self._closed:
                     return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
-                if call.name == 'configure_native_environment':
-                    return self.service.projects.runtime.invoke(call, build_tool_context({}))
+                if call.name in {'configure_native_environment', 'save_gxworks2_ui_profile'}:
+                    context = replace(build_tool_context({}), inspection=self.inspection)
+                    return self.service.projects.runtime.invoke(call, context)
                 if call.name in GX3_LOCAL_TOOL_NAMES:
                     if getattr(self, '_host_owned', False):
                         return self._error(call, 'PERMISSION_DENIED', 'This GX3 operation requires MCP --mode local.')

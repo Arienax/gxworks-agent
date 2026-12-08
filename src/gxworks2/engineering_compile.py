@@ -4,6 +4,7 @@
 """CompileInspector operations on an explicitly bound native desktop."""
 from __future__ import annotations
 import re
+from .compile_timings import measure_phase
 from .engineering_errors import (NativeEngineeringDriverError)
 from .engineering_observations import (_accessible_compile_diagnostic_rows, _compile_summary_counts)
 
@@ -12,10 +13,12 @@ class CompileInspector:
     def __init__(self, desktop):
         self.desktop = desktop
 
-    def compile_current(self, plan):
+    def compile_current(self, plan, *, phase_timings=None):
         """Compile the live revision; GX itself may save, this driver does not."""
-        self.desktop.verify_project_codepage()
-        return self.desktop._compile(plan, legacy_save=False)
+        with measure_phase(phase_timings, 'codepage_verify_ms'):
+            self.desktop.verify_project_codepage()
+        with measure_phase(phase_timings, 'rebuild_ms'):
+            return self.desktop._compile(plan, legacy_save=False)
 
     def _warm_compile_progress(self, dialog):
         import win32gui

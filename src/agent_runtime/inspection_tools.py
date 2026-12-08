@@ -12,6 +12,7 @@ def register_inspection_tools(registry):
     from simulator.models import MAX_TRACE_DEVICES
     from simulator.signals import SIGNAL_TYPES
     ref = {"type": "string", "minLength": 1, "maxLength": 128}
+    gxw2_target = {"session_id": ref, "process_id": {"type": "integer", "minimum": 1, "maximum": 4294967295}}
     value = {"type": ["boolean", "number"]}
     inputs = {"type": "object", "additionalProperties": value,
               "description": "按 signals.id 填写 role=input 的信号值；BOOL 用 true/false 或 0/1，数值信号按声明类型填写。"}
@@ -52,6 +53,13 @@ def register_inspection_tools(registry):
           'program': {'type': 'string', 'minLength': 1, 'maxLength': 512}}, (), 'inspect_gxw_project'),
         ("list_gxworks2_sessions", "检测本机 GX Works2 安装和 GD2.exe 实际路径，同时列出可见窗口及其工程状态。空窗口列表只表示没有发现窗口。无需选择 Agent 工程。",
          {}, (), "list_gxworks2_sessions"),
+        ("inspect_gxworks2_ui", "只读查看本机 GX Works2 的实时 Win32/UIA 现场或本地 UI 画像。live 强制采集，cache 只核对安装与宿主信息，auto 优先复用匹配画像。无需选择 Agent 工程。",
+         {**gxw2_target, "mode": {"enum": ["auto", "cache", "live"], "default": "auto"},
+          "include_controls": {"type": "boolean", "default": True},
+          "include_uia_statusbar": {"type": "boolean", "default": True}}, (), "inspect_gxworks2_ui"),
+        ("save_gxworks2_ui_profile", "只读采集单一 GX Works2 窗口后，显式原子保存非瞬态 UI 样本到用户数据目录。reset 清空旧样本。无需选择 Agent 工程。",
+         {**gxw2_target, "note": {"type": "string", "maxLength": 160},
+          "reset": {"type": "boolean", "default": False}}, (), "save_gxworks2_ui_profile"),
         ("read_gxworks2_snapshot", "按发现返回的 session_id 读取指定程序及注释的只读分析快照；默认 MAIN。生成临时导出，不保存原工程或 Agent 版本；返回 source_ref、CPU、来源和解析覆盖。",
          {"session_id": ref, "program": {"type": "string", "minLength": 1, "maxLength": 64,
                                          "pattern": "[^\\x00-\\x1f\\x7f]{1,64}"}},
@@ -89,8 +97,10 @@ def register_inspection_tools(registry):
             if context.inspection is None:
                 raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供原生发现和快照服务。")
             return getattr(context.inspection, method)(**arguments)
+        constraints = ({"not": {"required": ["session_id", "process_id"]}}
+                       if name in {"inspect_gxworks2_ui", "save_gxworks2_ui_profile"} else {})
         registry.register(ToolDefinition(name, description, {
-            "type": "object", "properties": properties, "required": list(required),
+            "type": "object", "properties": properties, "required": list(required), **constraints,
             "additionalProperties": False}, handler))
     text = {"type": "string", "minLength": 1, "maxLength": 512}
     program = {"type": "string", "minLength": 1, "maxLength": 512}
@@ -346,6 +356,49 @@ def _register_gx3_authoring_tools(registry):
         }, handler))
 
 
+def _gxw2_ui_properties(name):
+    text = {"type": "string", "maxLength": 512}
+    optional_text = {"type": ["string", "null"], "maxLength": 512}
+    flag = {"type": "boolean"}
+    locale = {key: {"type": ["integer", "null"]} for key in
+              ("system_acp", "system_ui_language", "user_ui_language")}
+    fingerprint = {**locale, "executable": {"type": ["string", "null"]},
+                   "software_version": optional_text, "native_ui_language": optional_text}
+
+    def record(fields, *, nullable=False):
+        return {"type": ["object", "null"] if nullable else "object",
+                "required": list(fields), "properties": fields}
+
+    def rows(items, limit):
+        return {"type": "array", "items": items, "maxItems": limit}
+
+    status_sample = {"texts": rows(text, 16), "cpu_candidates": rows(text, 16),
+                     "codepage_candidates": rows({"type": "integer"}, 16)}
+    if name == "save_gxworks2_ui_profile":
+        return {"profile_path": {"type": "string"}, "fingerprint": record(fingerprint),
+                "updated_at": text, "sample_counts": record({key: {"type": "integer", "minimum": 0, "maximum": 12}
+                    for key in ("title_patterns", "dialog_samples", "statusbar_samples")}),
+                "read_only": {"const": False}, "diagnostics_only": {"const": True}}
+    window = {"handle": {"type": "integer"}, "process_id": {"type": "integer"},
+              "class_name": text, "title": optional_text}
+    button = {"control_id": {"type": "integer"}, "text": text}
+    dialog_sample = {"title": text, "static_text": rows(text, 16), "buttons": rows(record(button), 16)}
+    dialog = {**window, "static_text": rows(text, 16), "enabled": flag, "controls": rows(record({
+        **button, "text": optional_text, "class_name": text, "enabled": flag, "visible": flag}), 16)}
+    snapshot = {"foreground": record(window, nullable=True),
+                "session": record({**window, "project_open": flag, "native_ui_language": optional_text}),
+                "dialogs": rows(record(dialog), 8),
+                "statusbar": record({**status_sample, "status": {"enum": ["observed", "unavailable"]}}, nullable=True)}
+    profile = {"schema_version": {"const": 1}, "fingerprint": record(fingerprint), "updated_at": text,
+               "title_patterns": rows(text, 12), "dialog_samples": rows(record(dialog_sample), 12),
+               "statusbar_samples": rows(record(status_sample), 12)}
+    return {"mode_used": {"enum": ["live", "cache"]}, "host_locale": record(locale),
+            "cache_status": {"enum": ["hit", "miss", "stale"]}, "fingerprint": record(fingerprint),
+            "native_ui_language_observed_live": flag, "cached_profile": record(profile, nullable=True),
+            "live_snapshot": record(snapshot, nullable=True), "read_only": {"const": True},
+            "diagnostics_only": {"const": True}}
+
+
 def output_schema(name):
     """MCP output contracts; provider function schemas remain unchanged."""
     data_properties = {
@@ -386,7 +439,8 @@ def output_schema(name):
         "read_simulator_devices": {"target_ref": {"type": "string"}, "values": {"type": "object"},
             "program_correspondence": {"const": "unverified"}},
     }
-    properties = data_properties.get(name, {})
+    properties = (_gxw2_ui_properties(name) if name in {"inspect_gxworks2_ui", "save_gxworks2_ui_profile"}
+                  else data_properties.get(name, {}))
     from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_SCENARIO_TOOL
     if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL):
         from .gx3_output_schema import gx3_output_schema
