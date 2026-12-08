@@ -22,7 +22,7 @@ from .warm_window import WarmWindowAutomation
 @dataclass(frozen=True)
 class _ProgramEditorText:
     write_mode: str
-    read_mode: str
+    read_modes: tuple[str, ...]
     step_suffix: str
     export_prompt: str
     import_prompt: str
@@ -34,7 +34,7 @@ class _ProgramEditorText:
 
 _EDITOR_TEXT = {
     "zh-CN": _ProgramEditorText(
-        "写入", "读出", "步",
+        "写入", ("读出", "读取"), "步",
         "将当前显示的梯形图写入至CSV文件。 确定吗？",
         "读取指定的文件内容。 确定吗？",
         "注意 ·当前程序编辑器的设置内容将被放弃。 "
@@ -44,7 +44,7 @@ _EDITOR_TEXT = {
         "文件读入中...",
     ),
     "en": _ProgramEditorText(
-        "Write", "Read", "Step",
+        "Write", ("Read",), "Step",
         "Currently displayed ladder will be written to CSV file. Are you sure you want to continue?",
         "Read from the specified file. Are you sure you want to continue?",
         "Caution - Current setting contents for program editor will be discarded. "
@@ -54,7 +54,7 @@ _EDITOR_TEXT = {
         "Reading from file...",
     ),
     "ja": _ProgramEditorText(
-        "書込", "読出", "ステップ",
+        "書込", ("読出",), "ステップ",
         "表示中の回路をCSVファイルへ書き込みます。 よろしいですか？",
         "指定されたファイルの内容を読み出します。 よろしいですか?",
         "注意 ・現在のプログラムエディタの設定内容は破棄されます。 "
@@ -151,9 +151,10 @@ class LiveLadderWindow(WarmWindowAutomation):
     @staticmethod
     def _page_pattern(program, language, *, writable):
         labels = _EDITOR_TEXT[language]
-        mode = labels.write_mode if writable else labels.read_mode
+        modes = (labels.write_mode,) if writable else labels.read_modes
+        mode_pattern = "|".join(re.escape(mode) for mode in modes)
         read_only_suffix = "" if writable else r"(?:\s+\((?:Read Only|只读|読み取り専用)\))?"
-        return re.compile(r"\[PRG\]\s*" + re.escape(mode) + r"\s+" + program
+        return re.compile(r"\[PRG\]\s*(?:" + mode_pattern + r")\s+" + program
                           + read_only_suffix + r"\s+[0-9]+\s*" + re.escape(labels.step_suffix) + r"s?", re.I)
 
     def _active_document_handle(self, session, program, language):

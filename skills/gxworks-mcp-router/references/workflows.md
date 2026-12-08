@@ -86,9 +86,11 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
 - **GX Works2 ST**。用 `list_gxworks2_sessions` 取得同一 MCP 会话的 `session_id`，以工程绝对路径、CPU、`owner` 和 `kind=program|fb|function` 调用 `read_gxworks2_active_st`。1.635.0.1 英文界面实测 BOOL、INT、DINT、REAL 和 STRING(32) 函数，简中和日文界面各实测 BOOL 函数。大正文可传从 1 开始的 `start_line`、`max_lines`，按 `next_start_line` 续读，同一版本的 `source_sha256` 一致，各页 `source` 可直接拼接。用 `edit_st_selection` 和唯一的 `prefix + expected + suffix` 在原 `RichEdit20W` 中替换。可用 `expected_sha256` 核对完整读取版本，或用 `syntax_check=true` 在写前检查候选语法，范围为 `syntax_only`。以 `status=matched` 确认回读，正文留在编辑器中待保存。
 - **GX Works2 简单 LD**。用相同的窗口发现方式绑定 `session_id`、工程绝对路径和 `program_name`，调用 `read_live_ladder`。工具可通过工程树打开目标页，并再次核对离线写入标题。读出、监视、模拟、RUN 中写入和未转换状态各有独立拒绝码。用 `apply_live_ladder_diff` 提交基于原始步号、原内容和相邻内容的同类操作批次。指令替换锚点只传 `op` 和 `args`。梯级增删使用相邻梯级或程序控制边界的完整指令数组，程序首尾缺少锚点时传 `null`。插入步号指向后续梯级的首条指令或 `END`，可附单行 `statement`。删除步号指向被删梯级的首条指令。导入后独立重导同一页，逐行核对步号、指令、声明与注解。支持 FX3U/FX3UC、FX3G/FX3GC、FX3S、Q03UDV 的已确认步宽。指针和子程序边界、归属不明的附属行，以及无法确认步宽的形式会安全拒绝。
 - **GX Works3 ST**。指定 `GXW3.exe` PID、`.gx3` 工程绝对路径和活动 `program`，调用 `read_active_st` 以 UIA 读取 LF 归一化正文。GX Works3 1.128.0.1 上实测至 154 行、6,983 个归一化字符，截断上限未测得。用 `replace_active_st` 替换唯一匹配的 `old`，可将读到的完整 `source` 作为 `expected_source`。写入要求目标位于前台，经原生行跳转局部替换并回读；发现无法完整恢复的非纯文本剪贴板时会拒绝。
-
-GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verified` 表示真机版本 1.635.0.1，英文、简中和日文应用界面均已执行 LD 或 ST 活编辑。`adapted` 表示其他 1.x 运行时的控件、标题和所需菜单或对话框符合结构检查。1.615.0.1 和 1.640.0.1 目前只有离线结构模拟。日文 LD 真机验证使用简中 Windows 文件选择框。内部 ABI 与受管工程操作沿用原版本限制。
 - **GX Works3 其他活编辑路径**。普通 LD 仅保留实验 CLI，导入后须显式执行原生转换，再重新导出核对，未接入 MCP。GX3 FBD/LD 的自绘网络列表未通过真机定位核验，未接入 MCP。GX3 `AttachProject` 加 XML 导入会销毁原编辑页 HWND，未接入原页写入。
+
+GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verified` 表示真机版本 1.635.0.1，英文、简中和日文应用界面均已执行 LD 或 ST 活编辑。`adapted` 表示其他 1.x 运行时的控件、标题和所需菜单或对话框符合结构检查。日文 LD 真机验证使用简中 Windows 文件选择框。内部 ABI 与受管工程操作沿用原版本限制。
+
+在 VMware 隔离离线工程中，1.576.0.1 和 1.615.0.1 的简中界面、FX3U/FX3UC 均返回 `adapted`。两版实测了从软元件注释切到 MAIN、带行声明的 LD 梯级 CSV 编辑与重导回读，以及 ST Program 正文局部替换和全文回读。简中原生 LD 标题为 `[PRG]读取 MAIN (只读) 3步` 时，读取和编辑均返回 `read_only_mode`。1.640.0.1 目前只有离线结构模拟。
 
 ## GXW 离线交付与可见编译
 

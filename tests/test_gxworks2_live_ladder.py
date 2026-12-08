@@ -292,6 +292,17 @@ def test_live_ladder_classifies_blocked_editor_titles(title, code):
     assert editor_blocked_state(["[PRG]Write MAIN 2 Step", title])[0] == code
 
 
+@pytest.mark.parametrize("caption", ["[PRG]读取 MAIN (只读) 3步", "[PRG]读出 MAIN 3步"])
+def test_live_ladder_refuses_simplified_chinese_read_only_program(monkeypatch, caption):
+    window = LiveLadderWindow(None, program="MAIN")
+    monkeypatch.setattr(window, "_require_offline", lambda session: None)
+    monkeypatch.setattr(window, "_mdi_state", lambda session: (11, 12))
+    monkeypatch.setitem(sys.modules, "win32gui", SimpleNamespace(GetWindowText=lambda handle: caption))
+    with pytest.raises(LiveLadderDiffError) as failure:
+        window._active_document_handle("session", "MAIN", "zh-CN")
+    assert failure.value.code == "read_only_mode"
+
+
 @pytest.mark.parametrize("version", ["1.615.0.1", "1.640.0.1"])
 @pytest.mark.parametrize("damage,code", [
     (None, None), ("mdi", "unsupported_window"), ("tree", "unsupported_window"),
