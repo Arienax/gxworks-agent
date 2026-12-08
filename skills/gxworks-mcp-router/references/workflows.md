@@ -85,17 +85,20 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
 
 - **GX Works2 ST**。用 `list_gxworks2_sessions` 取得同一 MCP 会话的 `session_id`，以工程绝对路径、CPU、`owner` 和 `kind=program|fb|function` 调用 `read_gxworks2_active_st`。1.635.0.1 英文界面实测 BOOL、INT、DINT、REAL 和 STRING(32) 函数，简中和日文界面各实测 BOOL 函数。大正文可传从 1 开始的 `start_line`、`max_lines`，按 `next_start_line` 续读，同一版本的 `source_sha256` 一致，各页 `source` 可直接拼接。用 `edit_st_selection` 和唯一的 `prefix + expected + suffix` 在原 `RichEdit20W` 中替换。可用 `expected_sha256` 核对完整读取版本，或用 `syntax_check=true` 在写前检查候选语法，范围为 `syntax_only`。以 `status=matched` 确认回读，正文留在编辑器中待保存。
 - **GX Works2 简单 LD**。仅在用户明确要求在线或前台操作时使用，默认走离线源码编辑。绑定 `session_id`、工程绝对路径和 `program_name`，可用 `read_live_ladder` 读取活动程序并获取步号与相邻锚点。该读取工具使用 CSV。活动差分的写入范围以 `apply_live_ladder_diff` 回执的 `write_scope` 为准。
-  - 默认 `write_mode="auto"`。已验证版本和界面中，单指令走 `ladder_block_list`，整块增删换走 `ladder_block_native`。这两种写入各自独立重开列表回读，写入调用内无活动程序 CSV 导出或导入。合法的批量差分可走 `active_program_csv`，该路径导入后独立重导整页。它支持 FX3U/FX3UC、FX3G/FX3GC、FX3S、Q03UDV 的已确认步宽。
+  - 默认 `write_mode="auto"`。满足运行时条件时，单指令走 `ladder_block_list`，整块增删换走 `ladder_block_native`。这两种写入各自独立重开列表回读，写入调用内无活动程序 CSV 导出或导入。合法的批量差分可走 `active_program_csv`，该路径导入后独立重导整页。它支持 FX3U/FX3UC、FX3G/FX3GC、FX3S、Q03UDV 的已确认步宽。
   - `write_mode="local_block"` 限定物理局部编辑，条件不满足时显式拒绝。`write_mode="csv"` 选择原活动程序 CSV 路径。无写入时 `write_scope="none"`。指令锚点传 `op` 和 `args`，梯级锚点传完整指令数组，程序首尾缺少锚点传 `null`。可加 `expected_block` 精确核对旧梯块的 Unicode TSV，包含步号、声明和注解。
   - `insert_instruction` 在 `step` 对应的 `expected` 指令前插入 `replacement`，`delete_instruction` 从梯块列表删除该指令。整块插入的步号指向后续梯级或 `END`，整块删除与 `replace_rung` 指向旧块首步。替换沿用删除的邻块锚点并附完整 `replacement`。新梯块可附 `statement` 和逐指令的 `notes` 数组，空注解用 `null`。
   - 工具先检查整个程序的未转换状态。出现丢弃提示时选 No，返回 `unconverted_program`。写入拒绝读出、监视、模拟、RUN 中写入、受保护指针/控制边界，以及无法确认的原生梯块。整块替换先粘贴并回读，再剪切移位后的旧块。用 `completed_phases`、`pending_phase` 和 `current_state` 判读失败现场。`atomic_undo=false`，`clipboard_status` 报告纯文本剪贴板恢复结果。供体为工具启动的单独隔离工程，验证新块后关闭。
-  - 英文 GX Works2 1.635.0.1 的 FX3U 混合工程中，单指令替换、插入、删除分别约 5.21、5.27、4.11 秒，整块插入、剪切、两阶段替换约 15.03、6.68、19.17 秒。计时含独立回读，整块插入及替换还含供体启动和退出。简中、日文应用界面及 Q 系列的活动 LD 沿用已有 CSV 适用范围。
+  - 物理局部通道标记为 FX、Q、L 全型号适配，实际写入按原生布局和工程条件核对。命令来自已加载的英文、简中或日文菜单。Q/L 使用工程保存的软元件分配核对步宽。原生列表提交和剪贴板粘贴可改变注解占用的步数，工具会核对注解正文、步号和相邻梯块。单程序工程的受管供体只含目标新块和 END。多程序工程要求能取得匹配的空白供体和软元件分配。
+  - 英文 GX Works2 1.635.0.1 的 FX3U 混合工程中，单指令替换、插入、删除分别约 5.21、5.27、4.11 秒，整块插入、剪切、两阶段替换约 15.03、6.68、19.17 秒。计时含独立回读，整块插入及替换还含供体启动和退出。
 - **GX Works3 ST**。指定 `GXW3.exe` PID、`.gx3` 工程绝对路径和活动 `program`，调用 `read_active_st` 以 UIA 读取 LF 归一化正文。GX Works3 1.128.0.1 上实测至 154 行、6,983 个归一化字符，截断上限未测得。用 `replace_active_st` 替换唯一匹配的 `old`，可将读到的完整 `source` 作为 `expected_source`。写入要求目标位于前台，经原生行跳转局部替换并回读；发现无法完整恢复的非纯文本剪贴板时会拒绝。
 - **GX Works3 其他活编辑路径**。普通 LD 仅保留实验 CLI，导入后须显式执行原生转换，再重新导出核对，未接入 MCP。GX3 FBD/LD 的自绘网络列表未通过真机定位核验，未接入 MCP。GX3 `AttachProject` 加 XML 导入会销毁原编辑页 HWND，未接入原页写入。
 
 GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verified` 表示真机版本 1.635.0.1，英文、简中和日文应用界面均已执行 LD 或 ST 活编辑。`adapted` 表示其他 1.x 运行时的控件、标题和所需菜单或对话框符合结构检查。日文 LD 真机验证使用简中 Windows 文件选择框。内部 ABI 与受管工程操作沿用原版本限制。
 
 在 VMware 隔离离线工程中，1.576.0.1 和 1.615.0.1 的简中界面、FX3U/FX3UC 均返回 `adapted`。两版实测了从软元件注释切到 MAIN、带行声明的 LD 梯级 CSV 编辑与重导回读，以及 ST Program 正文局部替换和全文回读。简中原生 LD 标题为 `[PRG]读取 MAIN (只读) 3步` 时，读取和编辑均返回 `read_only_mode`。1.640.0.1 目前只有离线结构模拟。
+
+物理局部通道在两个 VMware 版本上分别通过 FX3U/FX3UC、Q03UDV、L02/L02-P 的列表替换和两阶段整块替换，均为 `adapted`，独立回读匹配且零 CSV 传输。宿主机 1.635.0.1 的九个型号菜单项在英文和简中均通过。日文界面通过七个，Q03UDV 和 Q06UDV 的本机日文安装在打开工程时返回 `ES:03ff0004`。
 
 ## GXW 离线交付与可见编译
 

@@ -68,7 +68,7 @@
 | 工具 | 用途 |
 | --- | --- |
 | `read_gxworks2_active_st`, `edit_st_selection` | 分页读取活动 ST，按唯一锚点替换选区并回读。可校验完整正文版本和预检语法，回执含实际版本与适配等级。 |
-| `read_live_ladder`, `apply_live_ladder_diff` | 仅在用户明确要求在线或前台操作时使用。按原步号及相邻内容编辑已绑定的离线简单 LD。默认 `write_mode="auto"`，支持限定物理局部的 `local_block` 和活动程序 CSV 的 `csv`。按 `write_scope` 与 `readback` 判读实际路径。物理局部写入要求全程序已转换，回执含版本、剪贴板状态和 `atomic_undo=false`。 |
+| `read_live_ladder`, `apply_live_ladder_diff` | 仅在用户明确要求在线或前台操作时使用。按原步号及相邻内容编辑已绑定的离线简单 LD。默认 `write_mode="auto"`，支持限定物理局部的 `local_block` 和活动程序 CSV 的 `csv`。FX、Q、L 物理局部路径按英文、简中或日文的实际原生菜单及工程条件识别。按 `write_scope` 与 `readback` 判读实际路径。物理局部写入要求全程序已转换，回执含版本、剪贴板状态和 `atomic_undo=false`。 |
 | `read_active_st`, `replace_active_st` | 在 GX Works3 以 UIA 读取活动 ST。写入要求目标窗口在前台，使用原生行跳转局部替换并回读正文。 |
 
 实测范围和拒绝条件见[活编辑工作流](workflows.md#活动窗口读写)。

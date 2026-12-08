@@ -13,6 +13,7 @@ import shutil
 from tempfile import mkdtemp
 
 from application.execution import DesktopResourceLock
+from plc.target_identity import target_family
 
 from .csv_manager import (CSVManager, GXWORKS2_ENGLISH_HEADER, GXWORKS2_HEADER,
                           GXWORKS2_JAPANESE_HEADER, GXWORKS2_STATEMENT_MAX_BYTES)
@@ -107,6 +108,7 @@ def _same_program_csv(expected, observed):
 
 
 def _instructions(rows, cpu=None, codepages=()):
+    separate_text_steps = target_family(cpu) in {"Q", "L"}
     result = []
     for index, row in enumerate(rows[3:], 3):
         step, statement, opcode, operands, blank, pi, note = _columns(row)
@@ -144,10 +146,10 @@ def _instructions(rows, cpu=None, codepages=()):
             step, statement, opcode, operands, blank, pi, note = _columns(rows[number])
             if (not statement or (statement.startswith("*") and not statement.startswith("**"))
                     or (step and (not step.isdecimal() or int(step) > item.step
-                                  or (cpu not in _Q_TARGETS and int(step) != item.step)))
+                                  or (not separate_text_steps and int(step) != item.step)))
                     or any((opcode, operands, blank, pi, note))):
                 break
-            if cpu in _Q_TARGETS:
+            if separate_text_steps:
                 try:
                     expected_step -= _annotation_width(statement, cpu, codepages)
                 except LiveLadderDiffError:
@@ -223,6 +225,7 @@ def _editable_instruction(signature, cpu, storage_context):
     from plc.validation import _validate_element, _validate_writable_device, is_bit_device, parse_device_address
 
     op = signature["op"]
+    fx = target_family(cpu) == "FX"
     args = [arg.strip() if arg.strip().startswith('"') else arg.strip().upper() for arg in signature["args"]]
     if any(not _OPERANDS.fullmatch(arg) or any(char in arg for char in "\r\n\t\0") for arg in args):
         raise LiveLadderDiffError("unsupported_edit", f"{op} 包含无法写入一条原生操作数行的操作数。")
@@ -233,14 +236,14 @@ def _editable_instruction(signature, cpu, storage_context):
     try:
         if role is None:
             raise ValueError("需要可识别的触点、比较条件或输出指令")
-        if cpu in _FX_TARGETS and (error := fx_out_preset_error(op, args)):
+        if fx and (error := fx_out_preset_error(op, args)):
             raise ValueError(error)
         if op in _CONTACTS:
             if (len(args) != 1 or not _BIT_ADDRESS.fullmatch(args[0]) or not is_bit_device(args[0], cpu)):
                 raise ValueError("触点需要直接位软元件")
         elif op in _COIL_ACTIONS:
             target = parse_device_address(args[0], cpu) if len(args) == 1 and _BIT_ADDRESS.fullmatch(args[0]) else None
-            allowed = _COIL_ACTIONS[op] if cpu in _FX_TARGETS else {"Y", "M"}
+            allowed = _COIL_ACTIONS[op] if fx else {"Y", "M"}
             if not target or target[0] not in allowed:
                 raise ValueError("线圈动作需要已知的直接软元件")
             _validate_writable_device(args[0], op, cpu, opcode=op)
@@ -253,12 +256,12 @@ def _editable_instruction(signature, cpu, storage_context):
             if len(args) == 2:
                 fields["value"] = args[1]
             _validate_element(fields, "OUT", {element}, is_output=True, plc_model=cpu)
-            if len(args) == 2 and cpu in _FX_TARGETS:
+            if len(args) == 2 and fx:
                 validate_ordered_rung({"rung_id": 0, "ordered_instructions": [{"op": op, "args": args}]},
                                       plc_model=cpu, check_stack=False)
             elif len(args) == 2 and not re.fullmatch(r"K[0-9]+", args[1]):
                 raise ValueError("该 CPU 仅验证了直接定时器或计数器的 K 常数预置")
-        elif op == "ZRST" and cpu in _FX_TARGETS:
+        elif op == "ZRST" and fx:
             devices = [parse_device_address(arg, cpu) if _BIT_ADDRESS.fullmatch(arg) else None for arg in args]
             if (len(devices) != 2 or not all(devices) or devices[0][0] != devices[1][0]
                     or devices[0][0] not in {"M", "Y", "S", "T", "C", "D"}
@@ -714,7 +717,7 @@ class LiveLadderDiff:
             if unattached := [{"row": number + 1, "cells": row}
                               for number, row in _unbound_rows(rows, instructions)]:
                 result["unbound_rows"] = unattached
-            if target.cpu in _FX_TARGETS | _Q_TARGETS:
+            if target_family(target.cpu) in {"FX", "Q", "L"}:
                 result["rungs"] = [{"step": rung[0].step, "instructions": [item.signature for item in rung]}
                                    for rung in _partition_rungs(instructions)]
             return result

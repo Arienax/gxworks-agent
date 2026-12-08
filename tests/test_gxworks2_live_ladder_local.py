@@ -9,8 +9,13 @@ from unittest.mock import Mock
 import pytest
 
 from gxworks2.live_ladder import LiveLadderDiff, LiveLadderDiffError
-from gxworks2.live_ladder_local import Block, apply_local
-from gxworks2.live_ladder_local_ui import LocalLadderWindow, _Clipboard, _new_sequence
+from gxworks2.live_ladder_local import (
+    Block, BlockLayout, _Progress, _native_apply, _new_block, _pasted_block, apply_local, local_operation,
+)
+from gxworks2.live_ladder_local_ui import (
+    LocalLadderWindow, _Clipboard, _OPEN_SECURITY_NOTICE, _SHORTCUT_NOTICE_BITS,
+    _acknowledge_owned_open, _new_sequence,
+)
 
 
 def sig(op, *args):
@@ -186,6 +191,48 @@ def test_list_keeps_semicolons_inside_quoted_operands_and_notes():
     assert row.enter_text == 'ASC "A;*B" D0;中文;注解'
 
 
+@pytest.mark.parametrize("cpu", ["Q03UDV", "L02/L02-P"])
+def test_ql_donor_and_pasted_block_keep_unicode_at_the_native_steps(cpu):
+    layout = BlockLayout(cpu, (936,))
+    edit = {"replacement": [sig("LD", "M3"), sig("OUT", "M5")],
+            "statement": "追加", "notes": [None, "確認"]}
+    donor = _new_block(edit, 20, layout)
+    assert donor.text == "20\t;追加\n24\tLD M3\n25\tOUT M5;確認\n"
+    assert layout.widths(donor, 26) == (4, 1, 1)
+    assert layout.widths(donor, 30) == (4, 1, 5)
+    pasted, width = _pasted_block(donor, layout)
+    assert pasted.text == "20\t;追加\n24\tLD M3\n25\tOUT M5;*確認\n"
+    assert width == 7
+    assert layout.widths(pasted, 27) == (4, 1, 2)
+
+
+def test_ql_cut_selects_the_first_instruction_instead_of_the_statement_step():
+    layout = BlockLayout("Q03UDV", (936,))
+    old = Block.parse("0\t;追加\n4\tLD M3\n5\tOUT M5;*確認\n")
+    next_block = Block.parse("7\tLD M1\n8\tOUT M2\n")
+    transport = Mock()
+    transport.assert_total = Mock()
+    transport.read.side_effect = [old, next_block, old, next_block.shift(-7)]
+
+    def cut(step, dispatch):
+        assert step == 4
+        dispatch()
+
+    transport.cut.side_effect = cut
+    progress = _Progress()
+    edit = {"step": 4, "expected": old.signatures, "before": None, "after": next_block.signatures}
+    _native_apply(transport, layout, edit, "delete_rung", old, 11, progress)
+    assert progress.completed == ["cut_verified"]
+
+
+@pytest.mark.parametrize("cpu", ["FX3S", "Q00U", "L06/L06-P"])
+@pytest.mark.parametrize("language", ["en", "ja", "zh-CN"])
+def test_local_routing_uses_the_bound_layout_and_cpu_family(cpu, language):
+    target = SimpleNamespace(cpu=cpu, language=language, software_version="1.599.0.1",
+                             version_support_tier="adapted")
+    assert local_operation([REPLACE_INSTRUCTION], target) == "replace_instruction"
+
+
 def test_native_modal_uses_idno_and_never_accepts_grey_discard(monkeypatch):
     gui = SimpleNamespace(GetForegroundWindow=lambda: 33, GetWindowText=lambda _: "MELSOFT Series GX Works2",
                           IsWindowVisible=lambda _: False, IsWindowEnabled=lambda _: True,
@@ -194,12 +241,46 @@ def test_native_modal_uses_idno_and_never_accepts_grey_discard(monkeypatch):
     win = SimpleNamespace(_read_control_text=lambda _: "Do you want to discard unconverted ladders to continue?",
                           _children_with_class=lambda *_: [34])
     local = LocalLadderWindow(win, SimpleNamespace(window_handle=30), TARGET)
-    local._modal = Mock()
+    local._modal_ready = Mock(return_value=True)
     local._press = Mock()
     with pytest.raises(LiveLadderDiffError) as failure:
         local._active_modal(allow_end=True)
     assert failure.value.code == "unconverted_program"
     local._press.assert_called_once_with(33, 7)
+
+
+def test_list_commit_waits_for_dirty_title_after_enter_list_closes(monkeypatch):
+    monkeypatch.setitem(sys.modules, "win32gui", SimpleNamespace())
+    local = LocalLadderWindow(None, SimpleNamespace(window_handle=30), TARGET)
+    title = "Edit List of Ladder Block"
+    local._active_modal = Mock(side_effect=[(32, "Enter List"), (31, title), (31, title + " *")])
+    assert local._wait_modal({title + " *"}, closing=32, list_transition=31) == (31, title + " *")
+
+
+@pytest.mark.parametrize("owner,message,button_ids,expected_button", [
+    (30, _OPEN_SECURITY_NOTICE, (6, 7), 39),
+    (30, _OPEN_SECURITY_NOTICE, (1, 15336), None),
+    (30, "\n".join(_SHORTCUT_NOTICE_BITS), (1, 15336), 40),
+    (31, _OPEN_SECURITY_NOTICE, (6, 7), None),
+    (30, "是否启用工程的安全性检查并保存？", (6, 7), None),
+    (30, "用户认证", (6, 7), None),
+])
+def test_owned_open_only_handles_recognized_prompts(monkeypatch, owner, message, button_ids, expected_button):
+    dialog, yes, no = 38, 39, 40
+    titles = {dialog: "MELSOFT系列 GX Works2", yes: "是(&Y)", no: "否(&N)"}
+    gui = SimpleNamespace(GetWindowText=titles.__getitem__, IsWindowVisible=lambda _: True,
+                          IsWindowEnabled=lambda _: True, GetClassName=lambda _: "#32770",
+                          GetAncestor=lambda *_: owner, GetDlgCtrlID=dict(zip((yes, no), button_ids)).__getitem__,
+                          PostMessage=Mock())
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    monkeypatch.setattr("gxworks2.live_ladder_local_ui._pid", lambda _: 37)
+    w = SimpleNamespace(_read_control_text=lambda _: message,
+                        _children_with_class=lambda _, cls: [41] if cls == "Static" else [yes, no])
+    assert _acknowledge_owned_open(w, SimpleNamespace(process_id=37, window_handle=30), dialog) is bool(expected_button)
+    if expected_button:
+        gui.PostMessage.assert_called_once_with(expected_button, 0x00F5, 0, 0)
+    else:
+        gui.PostMessage.assert_not_called()
 
 
 def test_native_cut_requires_fresh_gutter_copy_and_only_sends_cut():

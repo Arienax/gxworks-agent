@@ -107,6 +107,54 @@ def native_resource_path(process_id, executable, stem):
     return matches.pop()
 
 
+def native_menu_command(session, captions):
+    """Resolve a localized command path from the active frame or its loaded menu resources."""
+    import ctypes
+    from ctypes import wintypes
+    import win32api
+    import win32gui
+
+    def canonical(text):
+        caption = text.split('\t', 1)[0].strip().removesuffix('...').removesuffix('…')
+        return re.sub(r'\s*\(&[A-Za-z]\)$', '', caption).replace('&', '').strip()
+
+    lookup = ctypes.windll.user32.GetMenuStringW
+    lookup.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+    lookup.restype = ctypes.c_int
+
+    def find(menu, path):
+        for index in range(win32gui.GetMenuItemCount(menu)):
+            label = ctypes.create_unicode_buffer(256)
+            if not lookup(menu, index, label, len(label), 0x0400) or canonical(label.value) != path[0]:
+                continue
+            command = win32gui.GetMenuItemID(menu, index)
+            child = win32gui.GetSubMenu(menu, index)
+            if len(path) == 1 and 0 < command < 65536 and not child:
+                yield command
+            elif child and len(path) > 1:
+                yield from find(child, path[1:])
+
+    active = win32gui.GetMenu(session.window_handle)
+    if active:
+        commands = set(find(active, captions))
+    else:
+        resource = native_resource_path(session.process_id, session.executable, 'GD2')
+        module = win32api.LoadLibraryEx(str(resource), 0, 0x2 | 0x20)
+        try:
+            commands = set()
+            for name in win32api.EnumResourceNames(module, 4):
+                menu = win32gui.LoadMenu(module, name)
+                try:
+                    commands.update(find(menu, captions))
+                finally:
+                    win32gui.DestroyMenu(menu)
+        finally:
+            win32api.FreeLibrary(module)
+    if len(commands) != 1:
+        raise GXWFormatError('GX Works2 原生菜单中没有唯一匹配的命令路径。')
+    return commands.pop()
+
+
 def native_edit_menu_commands(session, language, expected):
     """Confirm exact Edit labels and IDs in the active frame or its loaded RT_MENU."""
     import ctypes
@@ -201,7 +249,7 @@ def native_caption(chinese, language):
 def standard_yes_no_captions(yes, no):
     """A Windows message box may use the host UI language inside another IDE UI.
 
-    The caller must already bind the exact message, owner and IDYES/IDNO
+    The caller must bind the exact message, owner and affirmative/negative
     controls. Both captions must be one coherent supported language pair.
     """
     return (yes, no) in {

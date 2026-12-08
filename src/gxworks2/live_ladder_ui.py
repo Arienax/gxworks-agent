@@ -119,7 +119,7 @@ class LiveLadderWindow(WarmWindowAutomation):
         if (context.get("native_project_type") != "simple" or context.get("use_labels") is not False
                 or source["unit_kind"] != "program"):
             raise LocalLadderUnsupported("物理局部编辑要求无标签的简单 LD 工程。")
-        return LocalLadderWindow(self, session, target)
+        return LocalLadderWindow(self, session, target, project=project)
 
     def _frame(self, session, path):
         current = self._finder.find_running(process_id=session.process_id)
