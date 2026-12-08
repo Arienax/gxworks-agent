@@ -71,6 +71,7 @@ def _edit_ladder(context, arguments):
     else:
         raise ToolPreconditionError('GX2_LADDER_UNCONFIRMED', '无法确认活动梯形图编辑回执。')
     return {**receipt, 'project_saved': False,
+            **{key: result[key] for key in ('software_version', 'version_support_tier') if key in result},
             **({'work_directory': result['work_directory']} if result.get('work_directory') else {}),
             **({'import_diagnostic': result['import_diagnostic'][:500]} if 'import_diagnostic' in result else {})}
 
@@ -112,7 +113,8 @@ def _edit_gx2_st(context, arguments):
     if result.get('status') != 'matched':
         raise ToolPreconditionError('GX2_ST_READBACK_UNCONFIRMED', '无法确认活动 ST 与预期结果一致。')
     return {key: result[key] for key in ('status', 'owner', 'owner_kind', 'write_scope', 'read_source',
-                                        'save_performed', 'validation_scope') if key in result}
+                                        'save_performed', 'validation_scope', 'software_version',
+                                        'version_support_tier') if key in result}
 
 
 def _gx3_st(context, arguments, *, write=False):

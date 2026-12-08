@@ -29,6 +29,9 @@ GXWORKS2_HEADER = [
 GXWORKS2_ENGLISH_HEADER = [
     "Step No.", "Line Statement", "Instruction", "I/O(Device)", "Blank", "PI Statement", "Note",
 ]
+GXWORKS2_JAPANESE_HEADER = [
+    "ステップ番号", "行間ステートメント", "命令", "I/O(デバイス)", "空欄", "PIステートメント", "ノート",
+]
 
 GXWORKS2_COMMENT_HEADER = ["软元件名", "注释"]
 GXWORKS2_STATEMENT_MAX_BYTES = 64

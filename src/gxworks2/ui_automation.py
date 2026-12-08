@@ -354,6 +354,34 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         tree.send_message(0x0101, 0x0D, 0)  # WM_KEYUP / VK_RETURN
 
     @staticmethod
+    def activate_bound_live_document(session, mdi, pattern):
+        """Activate one direct MDI child using a bounded public window message."""
+        import win32gui
+        import win32process
+        from .live_ladder_ui import LiveLadderWindow
+
+        candidates = []
+        child = win32gui.FindWindowEx(mdi, 0, None, None)
+        while child:
+            if pattern.fullmatch(win32gui.GetWindowText(child).strip()):
+                candidates.append(child)
+            child = win32gui.FindWindowEx(mdi, child, None, None)
+        if not candidates:
+            return False
+        if len(candidates) != 1:
+            raise RuntimeError('GX Works2 中有多个同名的目标 MDI 页面。')
+        document, = candidates
+        if (win32gui.GetParent(mdi) != session.window_handle
+                or win32gui.GetParent(document) != mdi
+                or any(win32process.GetWindowThreadProcessId(hwnd)[1] != session.process_id
+                       for hwnd in (mdi, document))):
+            raise RuntimeError('GX Works2 目标 MDI 页面身份发生改变。')
+        LiveLadderWindow._send_with_timeout(mdi, 0x0222, document)  # WM_MDIACTIVATE
+        if LiveLadderWindow._send_with_timeout(mdi, 0x0229) != document:  # WM_MDIGETACTIVE
+            raise RuntimeError('GX Works2 未确认目标 MDI 页面已激活。')
+        return True
+
+    @staticmethod
     def _send_popup_access_key(accelerator):
         from pywinauto.keyboard import send_keys
 

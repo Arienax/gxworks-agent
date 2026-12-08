@@ -23,6 +23,33 @@ def visible_engineering_layout_supported(software_version):
     return software_version == _UI_LAYOUT_VERSION
 
 
+def live_editor_version_tier(software_version):
+    """Classify the public window transport candidate before checking its structure."""
+    if software_version == _UI_LAYOUT_VERSION:
+        return 'verified'
+    if isinstance(software_version, str) and re.fullmatch(r'1(?:\.(?:0|[1-9][0-9]{0,4})){3}', software_version):
+        if all(int(field) <= 65535 for field in software_version.split('.')):
+            return 'adapted'
+    return None
+
+
+def require_adapted_live_layout(session, language):
+    from application.gxw2_ui_profile import matching_live_editor_profile
+    from gxw.native_locale import ui_text
+    from .ui_diagnostics import language_from_title, live_editor_layout
+
+    if language_from_title(session.title) != language:
+        raise RuntimeError('GX Works2 标题与已加载界面资源语言不一致。')
+    layout = live_editor_layout(session)
+    profile = matching_live_editor_profile(session, language)
+    if profile is not None:
+        titles = profile['title_patterns']
+        expected = ui_text('application', language)
+        if any(title not in (expected, expected + ' <project>') for title in titles):
+            raise RuntimeError('同版本 GX Works2 UI Profile 的窗口标题结构不匹配。')
+    return layout
+
+
 def native_allocation_controls(control_profile: str) -> dict:
     """Static three-language resource schemas, not CPU dispatch evidence.
 

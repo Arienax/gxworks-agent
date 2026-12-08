@@ -67,8 +67,8 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `read_gxworks2_active_st`, `edit_st_selection` | 按行分页读取活动 ST 正文，以唯一前缀、原文和后缀定位选区并回读。可校验完整正文版本并在写前检查候选语法。 |
-| `read_live_ladder`, `apply_live_ladder_diff` | 定位离线写入的简单 LD 页，读取指令、梯级和附属文本。按原步号和相邻内容替换指令或增删独立梯级，导入后逐行核对整份 CSV。 |
+| `read_gxworks2_active_st`, `edit_st_selection` | 分页读取活动 ST，按唯一锚点替换选区并回读。可校验完整正文版本和预检语法，回执含实际版本与适配等级。 |
+| `read_live_ladder`, `apply_live_ladder_diff` | 定位离线写入的简单 LD 页，读取指令、梯级和附属文本。按原步号和相邻内容编辑，独立重导并逐行核对 CSV，回执含实际版本与适配等级。 |
 | `read_active_st`, `replace_active_st` | 在 GX Works3 以 UIA 读取活动 ST。写入要求目标窗口在前台，使用原生行跳转局部替换并回读正文。 |
 
 实测范围和拒绝条件见[活编辑工作流](workflows.md#活动窗口读写)。

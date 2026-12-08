@@ -15,6 +15,20 @@ def editor_handle(document):
     return controls[0].handle
 
 
+def require_writable_editor(document, editor, process_id):
+    import win32gui
+    import win32process
+
+    if (not win32gui.IsChild(document.handle, editor)
+            or win32gui.GetClassName(editor) != 'RichEdit20W'
+            or win32gui.GetDlgCtrlID(editor) != 100
+            or win32process.GetWindowThreadProcessId(editor)[1] != process_id
+            or not win32gui.IsWindowEnabled(editor)
+            or win32gui.GetWindowLong(editor, -16) & 0x800):  # ES_READONLY
+        raise NativeEngineeringDriverError('目标 ST 编辑器结构、进程或写入状态无法确认。',
+                                           observation={'code': 'GX2_ST_UI_LAYOUT_UNCONFIRMED'})
+
+
 @lru_cache(maxsize=1)
 def _timeout_message():
     send = ctypes.WinDLL('user32', use_last_error=True).SendMessageTimeoutW

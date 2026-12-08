@@ -5,7 +5,7 @@
 from __future__ import annotations
 import re
 from .engineering_errors import NativeEngineeringDriverError
-from .rich_edit import editor_handle, normalized, read_text, replace_text
+from .rich_edit import editor_handle, normalized, read_text, replace_text, require_writable_editor
 from .navigation import accessible_children, tree_item, tree_item_client_point, verify_tree_item
 from .engineering_observations import _post_native_client_click
 
@@ -85,6 +85,9 @@ class ProgramEditor:
                           *self.desktop.ui._child_window_titles(self.desktop.session)]
                 if state := editor_blocked_state(titles):
                     raise NativeEngineeringDriverError(state[1], observation={'code': state[0]})
+            if getattr(self.desktop, 'live_st_adapted', False):
+                require_writable_editor(document, handle, self.desktop.session.process_id)
+                return
             if (not win32gui.IsChild(document.handle, handle)
                     or win32gui.GetClassName(handle) != 'RichEdit20W'
                     or win32gui.GetDlgCtrlID(handle) != 100

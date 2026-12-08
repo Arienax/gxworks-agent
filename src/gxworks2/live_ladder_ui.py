@@ -13,8 +13,9 @@ from gxw.native_locale import ui_text
 
 from .engineering_files import _NativeFileUse, _abbreviated_project_path
 from .live_ladder import LiveLadderDiffError, _session_identity
-from .native_locale import inspect_native_language
+from .native_locale import inspect_native_language, native_edit_menu_commands
 from .ui_automation import PywinautoGXWorks2UIAutomation
+from .ui_observations import live_editor_version_tier, require_adapted_live_layout
 from .warm_window import WarmWindowAutomation
 
 
@@ -52,16 +53,27 @@ _EDITOR_TEXT = {
         "Writing program to CSV file...",
         "Reading from file...",
     ),
+    "ja": _ProgramEditorText(
+        "書込", "読出", "ステップ",
+        "表示中の回路をCSVファイルへ書き込みます。 よろしいですか？",
+        "指定されたファイルの内容を読み出します。 よろしいですか?",
+        "注意 ・現在のプログラムエディタの設定内容は破棄されます。 "
+        "・開いているウィンドウが多い場合、読み出しに時間がかかる場合があります。 "
+        "・読み出し後にプログラムチェックを行ってください。",
+        (),
+        "プログラム書込中...",
+        "ファイル読込中...",
+    ),
 }
 _PROGRESS_TRANSITION = object()
 _BLOCKED_STATES = (
-    ("run_write_active", r"RUN\s*中写入|Write\s+during\s+RUN", "工程处于 RUN 中写入状态。"),
-    ("simulation_active", r"模拟中|仿真中|\(Simulating\)|\[PRG\]\s*Simulat", "工程处于模拟状态。"),
-    ("monitoring_active", r"监视中|\(Monitoring\)|\[PRG\]\s*(?:监视|Monitor)", "工程处于监视状态。"),
-    ("unconverted_program", r"未转换\s*[:：]|Unconverted\s*:", "工程存在未转换梯形图。"),
+    ("run_write_active", r"RUN\s*中(?:写入|書込)|Write\s+during\s+RUN", "工程处于 RUN 中写入状态。"),
+    ("simulation_active", r"模拟中|仿真中|シミュレーション中|\(Simulating\)|\[PRG\]\s*Simulat", "工程处于模拟状态。"),
+    ("monitoring_active", r"监视中|モニタ中|\(Monitoring\)|\[PRG\]\s*(?:监视|Monitor|モニタ)", "工程处于监视状态。"),
+    ("unconverted_program", r"(?:未转换|未変換)\s*[:：]|Unconverted\s*:", "工程存在未转换梯形图。"),
 )
-_COMMENT_PAGE = re.compile(r"^(?:Device Comment\s+|软元件注释\s*).+\s*$", re.I)
-_UNCONVERTED_NOTICE = re.compile(r"未转换|\bunconverted\b|\bnot (?:been )?converted\b", re.I)
+_COMMENT_PAGE = re.compile(r"^(?:Device Comment\s+|软元件注释\s*|デバイスコメント\s+).+\s*$", re.I)
+_UNCONVERTED_NOTICE = re.compile(r"未转换|未変換|\bunconverted\b|\bnot (?:been )?converted\b", re.I)
 
 
 def editor_blocked_state(titles):
@@ -79,6 +91,8 @@ class _Target:
     document: int
     language: str
     codepages: tuple[int, ...] = ()
+    software_version: str = ""
+    version_support_tier: str = ""
 
 
 class LiveLadderWindow(WarmWindowAutomation):
@@ -138,7 +152,7 @@ class LiveLadderWindow(WarmWindowAutomation):
     def _page_pattern(program, language, *, writable):
         labels = _EDITOR_TEXT[language]
         mode = labels.write_mode if writable else labels.read_mode
-        read_only_suffix = "" if writable else r"(?:\s+\((?:Read Only|只读)\))?"
+        read_only_suffix = "" if writable else r"(?:\s+\((?:Read Only|只读|読み取り専用)\))?"
         return re.compile(r"\[PRG\]\s*" + re.escape(mode) + r"\s+" + program
                           + read_only_suffix + r"\s+[0-9]+\s*" + re.escape(labels.step_suffix) + r"s?", re.I)
 
@@ -191,19 +205,33 @@ class LiveLadderWindow(WarmWindowAutomation):
             raise LiveLadderDiffError("unbound_project", "请指定当前工程文件的绝对 GXW 路径。")
         path = path.resolve()
         current = self._frame(session, path)
-        language = inspect_native_language(current.process_id, current.executable)
-        if current.software_version != "1.635.0.1" or language not in _EDITOR_TEXT:
-            raise LiveLadderDiffError("unsupported_window", "此入口支持 1.635.0.1 简体中文和英文界面。")
+        try:
+            language = inspect_native_language(current.process_id, current.executable)
+        except (OSError, ValueError) as error:
+            raise LiveLadderDiffError("unsupported_window", "当前 GX Works2 界面资源语言无法确认。") from error
+        tier = live_editor_version_tier(current.software_version)
+        if tier is None or language not in _EDITOR_TEXT:
+            raise LiveLadderDiffError("unsupported_window", "当前软件版本或界面语言超出活编辑范围。")
         if self._dialogs(current) or not win32gui.IsWindowEnabled(current.window_handle):
             raise LiveLadderDiffError("window_busy", "GX Works2 当前有未完成的操作或原生对话框。")
         self._require_offline(current)
+        layout = None
+        if tier == "adapted":
+            try:
+                layout = require_adapted_live_layout(current, language)
+                self._verify_csv_menu(current, language)
+            except (OSError, RuntimeError, ValueError) as error:
+                raise LiveLadderDiffError("unsupported_window", str(error)) from error
         window = self._main_window(current)
-        paths = (("POU", "Program", program_name),) if language == "en" else (
-            ("程序部件", "程序", program_name), ("程序", program_name))
+        root, group = ui_text("nav_pous", language), ui_text("nav_programs", language)
+        paths = ((root, group, program_name), (group, program_name)) if language != "en" else (
+            (root, group, program_name),)
         try:
             tree, item = self._find_project_tree_item(window, current.process_id, paths)
         except (RuntimeError, IndexError) as error:
             raise LiveLadderDiffError("unbound_document", "无法在原生工程导航中唯一定位目标程序。") from error
+        if layout is not None and (self._mdi_state(current)[0], tree.handle) != layout:
+            raise LiveLadderDiffError("unbound_document", "活编辑容器或工程树身份已改变。")
         try:
             document = self._active_document_handle(current, program_name, language)
         except LiveLadderDiffError as error:
@@ -214,7 +242,13 @@ class LiveLadderWindow(WarmWindowAutomation):
         if profile is None or not profile.program_supported:
             raise LiveLadderDiffError("unknown_cpu", "无法从原生状态栏确认梯形图 CPU。")
         return _Target(path, program_name, profile.cpu, document, language,
-                       tuple(project_language["codepage_candidates"]))
+                       tuple(project_language["codepage_candidates"]), current.software_version, tier)
+
+    def _verify_csv_menu(self, session, language):
+        native_edit_menu_commands(session, language, {
+            ui_text("dialog_csv_read", language): self.READ_CSV_COMMAND,
+            ui_text("dialog_csv_write", language): self.WRITE_CSV_COMMAND,
+        })
 
     def _open_program_page(self, session, path, language, program, window, tree, item):
         import win32gui
@@ -333,17 +367,25 @@ class LiveLadderWindow(WarmWindowAutomation):
                 permitted.add(" ".join((labels.import_prompt, settings, labels.import_notice)))
                 permitted.add(" ".join((labels.import_prompt, labels.import_notice, settings)))
         recognized = content in permitted or (
-            importing and target.language == "en" and self._is_english_import_confirmation(dialog, texts, labels)
+            importing and self._is_split_import_confirmation(dialog, texts, labels, target.language)
         )
         if title not in {ui_text("application", target.language), caption} or not recognized:
             raise LiveLadderDiffError("unexpected_dialog", f"GX Works2 显示了不同的 CSV 提示：{title} {content}")
-        self._click_known(session, target, dialog, {"确定", "是", "Yes", "OK"})
+        captions = {"确定", "是", "Yes", "OK"}
+        if target.language == "ja":
+            captions.add("はい")
+        self._click_known(session, target, dialog, captions)
 
-    def _is_english_import_confirmation(self, dialog, texts, labels):
+    def _is_split_import_confirmation(self, dialog, texts, labels, language):
         import win32gui
 
-        expected = {40007: labels.import_prompt, 40008: "- Set Extension Setting as required. (",
-                    40009: "Default", 40010: "/", 40011: "Changed", 40012: ")",
+        settings, default, changed, extension_label = {
+            "zh-CN": ("·必要时进行扩展设置。(", "默认", "有更改", "扩展设置..."),
+            "ja": ("・拡張設定は必要に応じ設定してください。(", "デフォルト", "変更あり", "拡張設定..."),
+            "en": ("- Set Extension Setting as required. (", "Default", "Changed", "Extension Setting..."),
+        }[language]
+        expected = {40007: labels.import_prompt, 40008: settings,
+                    40009: default, 40010: "/", 40011: changed, 40012: ")",
                     40013: labels.import_notice}
         visible = [(win32gui.GetDlgCtrlID(handle), value) for handle, value in texts if value]
         # Some Windows configurations hide the alternative-setting indicator.
@@ -352,7 +394,7 @@ class LiveLadderWindow(WarmWindowAutomation):
             return False
         extension = win32gui.GetDlgItem(dialog, 40014)
         return (extension in self._children_with_class(dialog, "Button")
-                and _caption_matches(win32gui.GetWindowText(extension), {"Extension Setting..."}))
+                and _caption_matches(win32gui.GetWindowText(extension), {extension_label}))
 
     def _read_control_text(self, handle):
         import ctypes
@@ -525,8 +567,12 @@ class LiveLadderWindow(WarmWindowAutomation):
         self._choose_csv(session, target, dialog, source, importing=True)
         confirmation = self._next_dialog(session, target, dialog)
         self._confirm_csv(session, target, confirmation, importing=True)
-        self._finish(session, target, confirmation)
+        try:
+            self._finish(session, target, confirmation)
+        except LiveLadderDiffError as error:
+            error.outcome = "unknown"
+            raise
 
 
 def _caption_matches(caption, accepted):
-    return re.sub(r"\s*\(&[A-Za-z]\)\s*$", "", caption.strip()).replace("&", "") in accepted
+    return re.sub(r"\s*\(&[A-Za-z]\)(?=\s*(?:\.\.\.)?$)", "", caption.strip()).replace("&", "") in accepted

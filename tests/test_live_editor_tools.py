@@ -85,7 +85,8 @@ def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path
         assert actual is target
         assert arguments.pop('edits') in (DIFF, [INSERT, DELETE])
         assert arguments == {key: LADDER[key] for key in ('project_path', 'program_name')}
-        return {'status': 'applied', 'submitted': True, 'verified': True}
+        return {'status': 'applied', 'submitted': True, 'verified': True,
+                'software_version': '1.615.0.1', 'version_support_tier': 'adapted'}
 
     def edit_st(pid, path, cpu, owner, expected, replacement, *, prefix, suffix, kind, target_session,
                 expected_sha256, syntax_check):
@@ -94,7 +95,8 @@ def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path
             GX2_TARGET['project_path'], 'Q03UDV', 'Main', '0', '1', 'A := ', ';', 'program')
         assert expected_sha256 == 'a' * 64 and syntax_check is True
         return {'status': 'matched', 'owner': owner, 'owner_kind': kind, 'write_scope': 'selection',
-                'read_source': 'active_richedit', 'save_performed': False, 'native_text': 'A := 1;'}
+                'read_source': 'active_richedit', 'save_performed': False, 'native_text': 'A := 1;',
+                'software_version': '1.635.0.1', 'version_support_tier': 'verified'}
 
     def read_st(**arguments):
         assert arguments == GX3_TARGET
@@ -135,9 +137,11 @@ def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path
         for edits in (DIFF, [INSERT, DELETE]):
             assert call('apply_live_ladder_diff', {**LADDER, 'edits': edits})['data'] == {
                 'status': 'applied', 'submitted': True, 'verified': True, 'project_saved': False,
+                'software_version': '1.615.0.1', 'version_support_tier': 'adapted',
                 'write_scope': 'active_program_csv', 'readback': {'source': 'independent_csv_export', 'status': 'matched'}}
         receipt = call('edit_st_selection', {**GX2_ST, 'expected_sha256': 'a' * 64, 'syntax_check': True})['data']
         assert receipt['status'] == 'matched' and receipt['save_performed'] is False and 'native_text' not in receipt
+        assert (receipt['software_version'], receipt['version_support_tier']) == ('1.635.0.1', 'verified')
         assert call('read_gxworks2_active_st', GX2_ST_READ)['data']['source'] == '(* 注释 😀 *)\r\nA := 0;'
         first = call('read_gxworks2_active_st', {**GX2_ST_READ, 'max_lines': 1})['data']
         second = call('read_gxworks2_active_st', {**GX2_ST_READ, 'start_line': first['next_start_line']})['data']

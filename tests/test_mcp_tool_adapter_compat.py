@@ -1,0 +1,25 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+"""Exercise the Tool wire schema under either installed MCP SDK."""
+from jsonschema import Draft202012Validator
+
+
+def test_installed_mcp_constructs_all_local_tool_wire_schemas(tmp_path):
+    from mcp.types import Tool
+    from agent_runtime.plc_tools import SAFE_TOOL_NAMES
+    from application.context_units import RESTORE_TOOL
+    from application.engineering_session import EngineeringSession, SESSION_TOOL_NAMES
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        definitions = LocalMCPToolAdapter(session).list_tools()
+    assert {item.name for item in definitions} == set(SAFE_TOOL_NAMES) | {RESTORE_TOOL} | set(SESSION_TOOL_NAMES)
+    assert len(definitions) == 76
+    for definition in definitions:
+        assert isinstance(definition, Tool)
+        wire = definition.model_dump(by_alias=True, exclude_none=True)
+        Draft202012Validator.check_schema(wire['inputSchema'])
+        if 'outputSchema' in wire:
+            Draft202012Validator.check_schema(wire['outputSchema'])
+        assert 'input_schema' not in wire and 'output_schema' not in wire

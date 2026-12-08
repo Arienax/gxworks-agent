@@ -14,7 +14,8 @@ from tempfile import mkdtemp
 
 from application.execution import DesktopResourceLock
 
-from .csv_manager import CSVManager, GXWORKS2_ENGLISH_HEADER, GXWORKS2_HEADER, GXWORKS2_STATEMENT_MAX_BYTES
+from .csv_manager import (CSVManager, GXWORKS2_ENGLISH_HEADER, GXWORKS2_HEADER,
+                          GXWORKS2_JAPANESE_HEADER, GXWORKS2_STATEMENT_MAX_BYTES)
 from .project_profiles import plc_info_target
 
 
@@ -81,7 +82,7 @@ def _session_identity(session):
 
 def _read_rows(path, cpu, language):
     try:
-        header = GXWORKS2_ENGLISH_HEADER if language == "en" else GXWORKS2_HEADER
+        header = {"en": GXWORKS2_ENGLISH_HEADER, "ja": GXWORKS2_JAPANESE_HEADER, "zh-CN": GXWORKS2_HEADER}[language]
         valid = CSVManager().validate(path, program_header=header)
         if valid.valid and plc_info_target(valid.plc_info) == cpu:
             with path.open(encoding="utf-16", newline="") as handle:
@@ -705,7 +706,7 @@ class LiveLadderDiff:
             rows = self._export(original, target, files, "program.csv")
             instructions = _instructions(rows, target.cpu, getattr(target, "codepages", ()))
             result = {"project_path": str(target.project_path), "program_name": target.program_name,
-                      "cpu": target.cpu, "instructions": [
+                      "cpu": target.cpu, **_version_receipt(target), "instructions": [
                           {"step": item.step, **item.signature, **_instruction_text(rows, item)}
                           for item in instructions
                       ]}
@@ -724,7 +725,7 @@ class LiveLadderDiff:
             storage_context = _storage_context(target)
             candidate = _plan_edits(initial, edits, target.cpu, storage_context, getattr(target, "codepages", ()))
             if candidate == initial:
-                return {"status": "unchanged", "submitted": False, "verified": True}
+                return {"status": "unchanged", "submitted": False, "verified": True, **_version_receipt(target)}
             candidate_path = files.path / "candidate.csv"
             with candidate_path.open("w", encoding="utf-16", newline="") as handle:
                 csv.writer(handle, delimiter="\t", quoting=csv.QUOTE_ALL,
@@ -743,6 +744,10 @@ class LiveLadderDiff:
             files.retain = True
             try:
                 self.automation.import_live_ladder_program(session, candidate_path, target=target)
+            except LiveLadderDiffError as error:
+                if error.outcome == "not_submitted":
+                    raise
+                submit_error = error
             except Exception as error:
                 submit_error = error
             else:
@@ -758,6 +763,7 @@ class LiveLadderDiff:
                 ) from error
             if _same_program_csv(candidate, observed):
                 return {"status": "applied", "submitted": True, "verified": True,
+                        **_version_receipt(target),
                         **({"import_diagnostic": str(submit_error), "work_directory": str(files.path)}
                            if submit_error else {})}
             if observed == initial:
@@ -768,3 +774,8 @@ class LiveLadderDiff:
             files.retain = True
             raise LiveLadderDiffError("readback_mismatch", "重新导出的程序与完整写回计划不同。",
                                       outcome="different_content_observed") from submit_error
+
+
+def _version_receipt(target):
+    return {key: getattr(target, key) for key in ("software_version", "version_support_tier")
+            if getattr(target, key, None)}

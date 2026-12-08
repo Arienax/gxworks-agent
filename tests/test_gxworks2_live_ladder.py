@@ -192,6 +192,21 @@ def test_live_ladder_keeps_pending_import_files_without_exporting_through_its_di
     assert window.imports == ["candidate.csv"]
 
 
+def test_live_ladder_propagates_an_import_dialog_rejection_before_dispatch(tmp_path, monkeypatch):
+    service, window, session = _service(tmp_path, monkeypatch)
+
+    def reject(*args, **kwargs):
+        raise LiveLadderDiffError("unexpected_dialog", "The confirmation text changed")
+
+    monkeypatch.setattr(window, "import_live_ladder_program", reject)
+    with pytest.raises(LiveLadderDiffError) as failure:
+        _apply(service, window, session)
+    assert failure.value.code == "unexpected_dialog"
+    assert failure.value.outcome == "not_submitted"
+    assert window.exports == ["original.csv", "before_submit.csv"]
+    assert window.rows == _program_rows()
+
+
 @pytest.mark.parametrize("message,permitted", [
     ("将当前显示的梯形图写入至CSV文件。\n确定吗？", True),
     ("将当前显示的梯形图写入至CSV文件。\n确定吗？\n放弃未转换梯形图。", False),
@@ -275,6 +290,58 @@ def test_live_ladder_matches_the_english_program_import_confirmation(monkeypatch
 ])
 def test_live_ladder_classifies_blocked_editor_titles(title, code):
     assert editor_blocked_state(["[PRG]Write MAIN 2 Step", title])[0] == code
+
+
+@pytest.mark.parametrize("version", ["1.615.0.1", "1.640.0.1"])
+@pytest.mark.parametrize("damage,code", [
+    (None, None), ("mdi", "unsupported_window"), ("tree", "unsupported_window"),
+    ("profile", "unsupported_window"), ("menu", "unsupported_window"), ("title", "document_not_writable"),
+])
+def test_alternate_live_ld_requires_bound_layout_profile_menu_and_title(tmp_path, monkeypatch, version, damage, code):
+    from gxworks2 import live_ladder_ui
+    from gxworks2.finder import GXWorks2Finder
+    from application import gxw2_ui_profile
+
+    path = tmp_path / "MAIN.gxw"
+    path.touch()
+    session = SimpleNamespace(window_handle=10, process_id=23, software_version=version, executable="GD2.exe",
+                              title="MELSOFT Series GX Works2 MAIN.gxw")
+    window = LiveLadderWindow(GXWorks2Finder(), program="MAIN")
+    monkeypatch.setattr(window, "_frame", lambda *args: session)
+    monkeypatch.setattr(window, "_dialogs", lambda *args: [])
+    monkeypatch.setattr(window, "_child_window_titles", lambda *args: [])
+    monkeypatch.setattr(window, "_main_window", lambda *args: None)
+    monkeypatch.setattr(window, "_find_project_tree_item", lambda *args: (SimpleNamespace(handle=13), None))
+    monkeypatch.setattr(window, "_mdi_state", lambda *args: (11, 12))
+    monkeypatch.setattr(window, "project_status", lambda *args:
+                        (SimpleNamespace(cpu="FX3U", program_supported=True), {"codepage_candidates": [1252]}))
+    monkeypatch.setattr(live_ladder_ui, "inspect_native_language", lambda *args: "en")
+    monkeypatch.setattr(gxw2_ui_profile, "matching_live_editor_profile", lambda *args: {
+        "title_patterns": ["wrong cached title" if damage == "profile" else "MELSOFT Series GX Works2 <project>"]})
+    monkeypatch.setitem(sys.modules, "win32gui", SimpleNamespace(
+        IsWindow=lambda h: True, IsWindowEnabled=lambda h: True,
+        GetClassName={10: "GXW2FrameWnd", 13: "SysTreeView32" if damage != "tree" else "ListBox"}.__getitem__,
+        FindWindowEx=lambda frame, after, *args: 0 if after or damage == "mdi" else 11,
+        EnumChildWindows=lambda frame, callback, extra: callback(13, extra),
+        GetDlgCtrlID=lambda h: 12051,
+        GetWindowText=lambda h: "[PRG]Write MAIN 1 Step" if damage != "title" else "[PRG]Unknown MAIN 1 Step"))
+    monkeypatch.setitem(sys.modules, "win32process",
+                        SimpleNamespace(GetWindowThreadProcessId=lambda hwnd: (1, 23)))
+
+    def menu(observed, language, commands):
+        assert observed is session and language == "en"
+        assert commands == {"Read from CSV File": 0x755, "Write to CSV File": 0x756}
+        if damage == "menu":
+            raise ValueError("CSV menu commands differ")
+
+    monkeypatch.setattr(live_ladder_ui, "native_edit_menu_commands", menu)
+    if code:
+        with pytest.raises(LiveLadderDiffError) as error:
+            window.inspect_live_ladder_target(session, project_path=path, program_name="MAIN")
+        assert error.value.code == code
+    else:
+        target = window.inspect_live_ladder_target(session, project_path=path, program_name="MAIN")
+        assert target.software_version == version and target.version_support_tier == "adapted"
 
 
 def test_live_ladder_detects_unconverted_notice_in_place_of_the_save_dialog(monkeypatch, tmp_path):

@@ -2,6 +2,7 @@
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 import ctypes
+import re
 import sys
 from types import SimpleNamespace
 
@@ -12,6 +13,55 @@ from gxworks2.engineering_errors import NativeEngineeringDriverError
 from gxworks2.engineering_programs import ProgramEditor
 from gxworks2.live_st import page_st_source, source_digest
 from agent_runtime.tool_errors import ToolPreconditionError
+from gxw.native_locale import function_st_title_pattern
+
+
+@pytest.mark.parametrize(("locale", "title"), [
+    ("en", "F [FUN: Bit] Program [ST] "),
+    ("en", "F [FUN: Double Word[Signed]] Program [ST]"),
+    ("en", "F [FUN: FLOAT (Single Precision)] Program [ST]"),
+    ("en", "F [FUN: String(32)] Program [ST]"),
+    ("zh-CN", "F [FUN: Bit] 程序本体 [ST]"),
+    ("ja", "F [FUN: ビット] プログラム本体 [ST]"),
+])
+def test_native_st_function_title_uses_exact_owner_type_language_and_body(locale, title):
+    pattern = function_st_title_pattern("F", language=locale)
+    assert re.fullmatch(pattern, title)
+    for mismatched in ("Foreign" + title[1:], title.replace("[FUN: ", "[FB: "),
+                       title.replace("[ST]", "[LD]"), title.replace("F [FUN: ", "F [FUN: Unknown ")):
+        assert not re.fullmatch(pattern, mismatched)
+
+
+@pytest.mark.parametrize("version", ["1.615.0.1", "1.640.0.1"])
+def test_unknown_native_version_can_only_create_a_public_live_st_driver(tmp_path, monkeypatch, version):
+    from gxworks2 import engineering_driver
+    from gxworks2.ui_observations import live_editor_version_tier, visible_engineering_layout_supported
+
+    monkeypatch.setattr(engineering_driver, "inspect_native_language", lambda *args: "en")
+    session = SimpleNamespace(process_id=1, window_handle=2, process_started="created",
+                              executable="GD2.exe", software_version=version)
+    options = (session, tmp_path / "project.gxw", "FX3U")
+    with pytest.raises(NativeEngineeringDriverError, match="软件|版本"):
+        engineering_driver.NativeEngineeringDriver(*options)
+    assert engineering_driver.NativeEngineeringDriver(*options, _live_st=True).live_st_adapted
+    assert live_editor_version_tier(version) == "adapted"
+    assert not visible_engineering_layout_supported(version)
+
+
+@pytest.mark.parametrize("damage", [None, "class", "id", "foreign", "readonly"])
+def test_adapted_st_editor_requires_writable_process_owned_richedit(monkeypatch, damage):
+    monkeypatch.setitem(sys.modules, "win32gui", SimpleNamespace(
+        IsChild=lambda *args: True, GetClassName=lambda h: "Edit" if damage == "class" else "RichEdit20W",
+        GetDlgCtrlID=lambda h: 101 if damage == "id" else 100, IsWindowEnabled=lambda h: True,
+        GetWindowLong=lambda *args: 0x800 if damage == "readonly" else 0))
+    monkeypatch.setitem(sys.modules, "win32process",
+                        SimpleNamespace(GetWindowThreadProcessId=lambda hwnd: (1, 2 if damage == "foreign" else 3)))
+    if damage:
+        with pytest.raises(NativeEngineeringDriverError) as error:
+            rich_edit.require_writable_editor(SimpleNamespace(handle=5), 6, 3)
+        assert error.value.observation["code"] == "GX2_ST_UI_LAYOUT_UNCONFIRMED"
+    else:
+        rich_edit.require_writable_editor(SimpleNamespace(handle=5), 6, 3)
 
 
 def test_st_pages_join_exact_native_lines_and_stay_within_the_read_budget():

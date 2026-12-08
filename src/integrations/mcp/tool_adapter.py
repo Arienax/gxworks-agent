@@ -27,6 +27,13 @@ from .context_provider import ToolContextProvider
 from agent_runtime.inspection_tools import output_schema
 
 
+def _sdk_field(model, snake_case, camel_case):
+    for field in (snake_case, camel_case):
+        if field in model.model_fields:
+            return field
+    raise TypeError(f'{model.__name__} has no supported field for {snake_case}')
+
+
 def mcp_tool(schema, *, read_budget_tokens=None):
     function = schema["function"]
     name = function["name"]
@@ -37,10 +44,14 @@ def mcp_tool(schema, *, read_budget_tokens=None):
         parameters["properties"].pop("read_budget_tokens", None)
         description = description.split(" 默认直接读取 data.document")[0]
         description += " 宿主负责交付预算和正文组装。默认直接读取完整结果。"
-    return Tool(name=name, description=description,
-                input_schema=parameters,
-                output_schema=(None if function["name"] in {"search_plc_manual", "get_generation_context", "get_fbd_catalog", "get_design_context", RESTORE_TOOL, *LIVE_EDITOR_READ_TOOL_NAMES}
-                               else output_schema(function["name"])),
+    schemas = {
+        _sdk_field(Tool, 'input_schema', 'inputSchema'): parameters,
+        _sdk_field(Tool, 'output_schema', 'outputSchema'):
+            None if name in {"search_plc_manual", "get_generation_context", "get_fbd_catalog",
+                             "get_design_context", RESTORE_TOOL, *LIVE_EDITOR_READ_TOOL_NAMES}
+            else output_schema(name),
+    }
+    return Tool(name=name, description=description, **schemas,
                 annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES, *LIVE_EDITOR_READ_TOOL_NAMES,
                     "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
                     "read_official_manual_pages",

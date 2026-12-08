@@ -44,7 +44,7 @@ class NativeEngineeringDriver:
     VERSION = '.'.join(map(str, GXWORKS2_NATIVE_VERSION))
 
     def __init__(self, session, path, cpu, *, timeout=30, progress=None,
-                 evidence_directory=None, finder=None, automation=None, owned=False):
+                 evidence_directory=None, finder=None, automation=None, owned=False, _live_st=False):
         self.finder = finder or GXWorks2Finder()
         self.ui = automation or PywinautoGXWorks2UIAutomation(timeout=timeout)
         self.session = session
@@ -67,7 +67,11 @@ class NativeEngineeringDriver:
         self._transfers = 0
         self._closed = False
         self._file_use = None
-        if not all(self._binding) or session.software_version != self.VERSION:
+        from .ui_observations import live_editor_version_tier
+
+        self.live_st_adapted = (_live_st and not owned
+                                and live_editor_version_tier(session.software_version) == 'adapted')
+        if not all(self._binding) or (session.software_version != self.VERSION and not self.live_st_adapted):
             raise NativeEngineeringDriverError('无法确认 GX Works2 进程启动身份和已验证版本。')
         try:
             self.native_ui_language = inspect_native_language(session.process_id, session.executable)

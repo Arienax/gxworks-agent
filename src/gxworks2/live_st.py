@@ -8,7 +8,8 @@ import re
 
 from .engineering_driver import NativeEngineeringDriver
 from .engineering_errors import NativeEngineeringDriverError
-from .rich_edit import editor_handle, read_text
+from .rich_edit import editor_handle, read_text, require_writable_editor
+from .ui_observations import live_editor_version_tier
 
 
 def source_digest(source):
@@ -85,7 +86,7 @@ def _open_editor(process_id, project_path, cpu, target_session):
     from application.execution import DesktopResourceLock
 
     with DesktopResourceLock():
-        driver = NativeEngineeringDriver.attach(process_id, project_path, cpu)
+        driver = NativeEngineeringDriver.attach(process_id, project_path, cpu, _live_st=True)
         try:
             if target_session is not None and any(getattr(driver.session, key) != getattr(target_session, key)
                     for key in ('process_id', 'window_handle', 'process_started', 'executable', 'software_version')):
@@ -103,13 +104,17 @@ def read_st_source(process_id, project_path, cpu, owner, *, kind='program', targ
         document = driver._program_page(owner, kind, 'st')
         title = document.window_text()
         editor = editor_handle(document)
+        if driver.live_st_adapted:
+            require_writable_editor(document, editor, driver.session.process_id)
         source = read_text(editor)
         driver._verify_read_page(identity, document, title)
+        if driver.live_st_adapted:
+            require_writable_editor(document, editor, driver.session.process_id)
         if editor_handle(document) != editor or read_text(editor) != source:
             raise NativeEngineeringDriverError('目标 ST 正文在读取期间改变。')
         return dict(status='read', owner=owner, owner_kind=kind, source=source, project_path=str(driver.path),
                     document_handle=document.handle, editor_handle=editor, read_source='active_richedit',
-                    save_performed=False)
+                    save_performed=False, **_version_receipt(driver))
 
 
 def edit_st_selection(process_id, project_path, cpu, owner, expected, replacement, *,
@@ -117,5 +122,11 @@ def edit_st_selection(process_id, project_path, cpu, owner, expected, replacemen
                       expected_sha256=None, syntax_check=False):
     validate_selection_options(expected_sha256, syntax_check)
     with _open_editor(process_id, project_path, cpu, target_session) as driver:
-        return driver.edit_st_selection(owner, expected, replacement, prefix=prefix, suffix=suffix, kind=kind,
-                                        expected_sha256=expected_sha256, syntax_check=syntax_check)
+        result = driver.edit_st_selection(owner, expected, replacement, prefix=prefix, suffix=suffix, kind=kind,
+                                          expected_sha256=expected_sha256, syntax_check=syntax_check)
+        return {**result, **_version_receipt(driver)}
+
+
+def _version_receipt(driver):
+    version = driver.session.software_version
+    return {'software_version': version, 'version_support_tier': live_editor_version_tier(version)}
