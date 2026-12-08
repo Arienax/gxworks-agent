@@ -27,6 +27,7 @@ class LiveLadderDiffError(RuntimeError):
         self.code = code
         self.outcome = outcome
         self.work_directory = None
+        self.receipt = {}
 
 
 @dataclass
@@ -718,9 +719,54 @@ class LiveLadderDiff:
                                    for rung in _partition_rungs(instructions)]
             return result
 
-    def apply(self, original, *, project_path, program_name, edits):
-        with DesktopResourceLock(), _transfer_files() as files:
-            _, target = self._bind(original, project_path, program_name, activate=True)
+    def apply(self, original, *, project_path, program_name, edits, write_mode="auto"):
+        from .live_ladder_local import NEW_OPERATIONS, LocalLadderUnsupported, apply_local, local_operation
+        from .ui_observations import live_editor_version_tier
+
+        version = getattr(original, "software_version", None)
+        receipt = {"software_version": version, "version_support_tier": live_editor_version_tier(version),
+                   "write_scope": "none", "readback": {"status": "not_attempted"},
+                   "atomic_undo": False, "clipboard_status": "unchanged"}
+        local_only = isinstance(edits, (list, tuple)) and any(
+            isinstance(edit, dict) and ({"expected_block", "notes"} & edit.keys()
+                                       or edit.get("operation") in NEW_OPERATIONS) for edit in edits)
+        try:
+            if write_mode not in ("auto", "local_block", "csv"):
+                raise LiveLadderDiffError("invalid_edit", "write_mode 须为 auto、local_block 或 csv。")
+            with DesktopResourceLock():
+                session, target = self._bind(original, project_path, program_name, activate=True)
+                receipt.update(_version_receipt(target))
+                if write_mode != "csv":
+                    try:
+                        operation = local_operation(edits, target)
+                        if not hasattr(self.automation, "local_ladder"):
+                            raise LocalLadderUnsupported("此编辑器未提供物理局部通道。")
+                        return apply_local(self.automation.local_ladder(session, target), edits[0], operation)
+                    except LocalLadderUnsupported as error:
+                        if (write_mode == "local_block" or local_only or error.outcome != "not_submitted"
+                                or error.receipt.get("clipboard_status") not in (None, "restored", "unchanged")):
+                            raise
+                        if error.receipt:
+                            receipt["clipboard_status"] = error.receipt["clipboard_status"]
+                if local_only:
+                    raise LocalLadderUnsupported("该编辑需要原生梯块列表，无法通过整程序 CSV 提交。")
+                result = self._apply_csv(original, target, edits)
+                if result["submitted"]:
+                    receipt.update(write_scope="active_program_csv",
+                                   readback={"source": "independent_csv_export", "status": "matched"})
+                else:
+                    receipt["readback"] = {"status": "not_required"}
+                return {**receipt, **result}
+        except LiveLadderDiffError as error:
+            if not error.receipt and error.outcome in {"unknown", "original_observed", "different_content_observed"}:
+                readback = "unavailable" if error.outcome == "unknown" else error.outcome
+                receipt.update(write_scope="active_program_csv",
+                               readback={"source": "independent_csv_export", "status": readback})
+            error.receipt = {**receipt, **error.receipt}
+            raise
+
+    def _apply_csv(self, original, target, edits):
+        with _transfer_files() as files:
             initial = self._export(original, target, files, "original.csv")
             storage_context = _storage_context(target)
             candidate = _plan_edits(initial, edits, target.cpu, storage_context, getattr(target, "codepages", ()))

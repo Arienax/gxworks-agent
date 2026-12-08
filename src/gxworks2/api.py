@@ -154,7 +154,7 @@ def read_live_ladder(target_session, *, project_path, program_name):
     )
 
 
-def apply_live_ladder_diff(target_session, *, project_path, program_name, edits):
+def apply_live_ladder_diff(target_session, *, project_path, program_name, edits, write_mode="auto"):
     """Apply one batch of source-bound ladder changes and read back the program.
 
     Use the instruction rows from `read_live_ladder` with the same session.
@@ -168,13 +168,17 @@ def apply_live_ladder_diff(target_session, *, project_path, program_name, edits)
     or `expected` (deletion) are complete lists of instructions in native order.
     For insertion, `after` is the rung currently at the specified step.
     For deletion, `after` is the rung following the one being deleted.
+    `replace_rung` uses the deletion anchors and adds `replacement`. For
+    `insert_instruction`, insert before the anchored instruction at `step`.
+    `delete_instruction` uses the instruction anchors without `replacement`.
+    `write_mode` selects automatic routing, physical local only, or CSV.
     """
     from .live_ladder import LiveLadderDiff
     from .live_ladder_ui import LiveLadderWindow
 
     finder = GXWorks2Finder()
     return LiveLadderDiff(finder, LiveLadderWindow(finder, program=program_name)).apply(
-        target_session, project_path=project_path, program_name=program_name, edits=edits,
+        target_session, project_path=project_path, program_name=program_name, edits=edits, write_mode=write_mode,
     )
 
 

@@ -68,6 +68,14 @@ def test_live_editor_tools_require_local_permission_and_validate_shapes():
     for edits in ([INSERT, *DIFF], [{**DELETE, 'replacement': RUNG}], [{**INSERT, 'after': LD}]):
         assert registry.call('apply_live_ladder_diff', {**LADDER, 'edits': edits}, context)[
             'error']['code'] == 'INVALID_ARGUMENTS'
+    for mode in ('auto', 'local_block', 'csv'):
+        assert registry.call('apply_live_ladder_diff', {**LADDER, 'edits': DIFF, 'write_mode': mode}, context)[
+            'error']['code'] == 'PERMISSION_DENIED'
+    assert registry.call('apply_live_ladder_diff', {**LADDER, 'edits': DIFF, 'write_mode': 'native'}, context)[
+        'error']['code'] == 'INVALID_ARGUMENTS'
+    replace_rung = {**DELETE, 'operation': 'replace_rung', 'replacement': RUNG, 'notes': [None, '线圈注解']}
+    assert registry.call('apply_live_ladder_diff', {**LADDER, 'edits': [replace_rung]}, context)[
+        'error']['code'] == 'PERMISSION_DENIED'
 
 
 def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path):
@@ -139,6 +147,17 @@ def test_local_mcp_dispatches_only_source_bound_live_edits(monkeypatch, tmp_path
                 'status': 'applied', 'submitted': True, 'verified': True, 'project_saved': False,
                 'software_version': '1.615.0.1', 'version_support_tier': 'adapted',
                 'write_scope': 'active_program_csv', 'readback': {'source': 'independent_csv_export', 'status': 'matched'}}
+        def local_ladder(actual, **arguments):
+            assert actual is target and arguments['write_mode'] == 'local_block'
+            return {'status': 'applied', 'submitted': True, 'verified': True, 'atomic_undo': False,
+                    'write_scope': 'ladder_block_list', 'clipboard_status': 'restored',
+                    'readback': {'source': 'independent_ladder_block_list', 'status': 'matched'}}
+
+        monkeypatch.setattr(gx2, 'apply_live_ladder_diff', local_ladder)
+        local_receipt = call('apply_live_ladder_diff', {**LADDER, 'edits': DIFF, 'write_mode': 'local_block'})['data']
+        assert local_receipt['write_scope'] == 'ladder_block_list'
+        assert local_receipt['readback']['source'] == 'independent_ladder_block_list'
+        assert local_receipt['atomic_undo'] is False and local_receipt['clipboard_status'] == 'restored'
         receipt = call('edit_st_selection', {**GX2_ST, 'expected_sha256': 'a' * 64, 'syntax_check': True})['data']
         assert receipt['status'] == 'matched' and receipt['save_performed'] is False and 'native_text' not in receipt
         assert (receipt['software_version'], receipt['version_support_tier']) == ('1.635.0.1', 'verified')

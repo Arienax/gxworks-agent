@@ -100,6 +100,27 @@ class LiveLadderWindow(WarmWindowAutomation):
         super().__init__(program=program)
         self._finder = finder
 
+    def local_ladder(self, session, target):
+        from gxw.offline_project import read_offline_project
+        from gxw.models import GXWFormatError
+        from gxw.project_metadata import read_project_settings
+        from .live_ladder_local import LocalLadderUnsupported
+        from .live_ladder_local_ui import LocalLadderWindow
+
+        try:
+            project = read_offline_project(target.project_path.read_bytes())
+            metadata, = (value for name, value in project.streams.items() if name.endswith(".prj"))
+            info, = (value for name, value in project.streams.items() if name.endswith(".pji"))
+            context = read_project_settings(metadata, info)
+            source, = (source for source in project.sources()
+                       if source["name"] == target.program_name and source["language"] == "ladder")
+        except (GXWFormatError, OSError, ValueError) as error:
+            raise LocalLadderUnsupported("无法从已绑定工程确认简单 LD 工程类型。") from error
+        if (context.get("native_project_type") != "simple" or context.get("use_labels") is not False
+                or source["unit_kind"] != "program"):
+            raise LocalLadderUnsupported("物理局部编辑要求无标签的简单 LD 工程。")
+        return LocalLadderWindow(self, session, target)
+
     def _frame(self, session, path):
         current = self._finder.find_running(process_id=session.process_id)
         if current is None or _session_identity(current) != _session_identity(session):

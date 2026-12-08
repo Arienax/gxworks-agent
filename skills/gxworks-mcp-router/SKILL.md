@@ -27,7 +27,7 @@ metadata:
 | 修改或确认需求规格 | `get_project_spec` → `update_project_spec`；用户明确确认展示的草稿后才用 `confirm_project_spec`。普通 Direct 生成不额外插入规格确认流程。 |
 | 只读分析外部文件/已打开工程 | `.gxw` 用 `inspect_gxw_project`；CSV 用 `inspect_gxworks2_csv_files`；窗口用 `list_gxworks2_sessions` → `read_gxworks2_snapshot`。不为只读分析创建无关工程。 |
 | 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，再用 `gx3_ref` 调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读；受保护时报告证据边界。 |
-| 读取或编辑活动窗口中的程序 | 仅 `--mode local`。GX Works2 ST 用 `read_gxworks2_active_st` → `edit_st_selection`，简单 LD 用 `read_live_ladder` → `apply_live_ladder_diff`；GX Works3 ST 用 `read_active_st` → `replace_active_st`。先绑定实际窗口与活动程序，按[活编辑工作流](references/workflows.md#活动窗口读写)核对结果。 |
+| 读取或编辑活动窗口中的程序 | 仅在用户明确要求在线或前台操作时使用，且要求 `--mode local`。GX Works2 ST 用 `read_gxworks2_active_st` → `edit_st_selection`，简单 LD 用 `read_live_ladder` → `apply_live_ladder_diff`；GX Works3 ST 用 `read_active_st` → `replace_active_st`。先绑定实际窗口与活动程序，按[活编辑工作流](references/workflows.md#活动窗口读写)核对结果。默认使用离线源码编辑。 |
 | 在 Simulator3 读取 GX3 上电快照 | 支持采样的 CPU 先编译，再调用 `read_gx3_simulator_devices`。D 返回无符号 16 位字，M/Y/SM 返回 0 或 1。检查 `simulation.stopped`。 |
 | 在 Simulator3 验证顺控和联锁 | 仅 local 模式对已编译的可编程非安全 iQ-F/iQ-R 工程调用 `run_gx3_simulator_scenario`。先验证正常流程，再根据 `coverage` 检查联锁和故障响应。逐步采样并断言，核对 `steps`、`failed_step` 和 `simulation.stopped`。写入只发生于本次启动的隔离 Simulator3。 |
 | 编写与交付 GX Works3 工程 | 用 `validate_gx3_ladder` 按 iQ-F/iQ-R 型号预检梯形图 JSON，ST 则用 `validate_gx3_st`。在 local 模式新建或编辑。回执为 `stale` 时调用 `compile_gx3_project`，原生 `bodyMLD` 写入成功会直接返回 `compiled`。用新的 `gx3_ref` 检查源码。输出传尚不存在的 `.gx3` 绝对路径。 |

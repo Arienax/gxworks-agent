@@ -116,7 +116,10 @@ def test_live_ladder_reads_and_replaces_only_after_complete_program_comparison(t
     window.exports.clear()
     result = _apply(service, window, session)
     expected[4][2:4] = ["LDI", "X1"]
-    assert result == {"status": "applied", "submitted": True, "verified": True}
+    assert result == {"status": "applied", "submitted": True, "verified": True,
+                      "write_scope": "active_program_csv", "atomic_undo": False, "clipboard_status": "unchanged",
+                      "readback": {"source": "independent_csv_export", "status": "matched"},
+                      "software_version": "1.635.0.1", "version_support_tier": "verified"}
     assert window.rows == expected
     assert window.exports == ["original.csv", "before_submit.csv", "after_submit.csv"]
     assert window.imports == ["candidate.csv"]

@@ -51,7 +51,8 @@ def _edit_ladder(context, arguments):
     target = _gx2_target(context, arguments['session_id'])
     try:
         result = apply_live_ladder_diff(target, project_path=arguments['project_path'],
-                                        program_name=arguments['program_name'], edits=arguments['edits'])
+                                        program_name=arguments['program_name'], edits=arguments['edits'],
+                                        **({'write_mode': arguments['write_mode']} if 'write_mode' in arguments else {}))
     except LiveLadderDiffError as error:
         readback = {'unknown': 'unavailable', 'original_observed': 'original_observed',
                     'different_content_observed': 'different_content_observed'}.get(error.outcome)
@@ -61,6 +62,7 @@ def _edit_ladder(context, arguments):
         if readback is not None:
             details.update(write_scope='active_program_csv',
                            readback={'source': 'independent_csv_export', 'status': readback})
+        details.update(error.receipt)
         raise ToolPreconditionError(error.code, str(error)[:500], details=details) from error
     receipt = {key: result.get(key) for key in ('status', 'submitted', 'verified')}
     if receipt['status'] == 'applied' and receipt['submitted'] is True and receipt['verified'] is True:
@@ -70,8 +72,11 @@ def _edit_ladder(context, arguments):
         receipt.update(write_scope='none', readback={'status': 'not_required'})
     else:
         raise ToolPreconditionError('GX2_LADDER_UNCONFIRMED', '无法确认活动梯形图编辑回执。')
+    fields = ('write_scope', 'readback', 'software_version', 'version_support_tier', 'atomic_undo', 'clipboard_status',
+              'elapsed_ms', 'completed_phases', 'pending_phase', 'current_state', 'last_verified_block',
+              'csv_exports', 'csv_imports', 'donor_pid', 'donor_exited', 'donor_exit')
     return {**receipt, 'project_saved': False,
-            **{key: result[key] for key in ('software_version', 'version_support_tier') if key in result},
+            **{key: result[key] for key in fields if key in result},
             **({'work_directory': result['work_directory']} if result.get('work_directory') else {}),
             **({'import_diagnostic': result['import_diagnostic'][:500]} if 'import_diagnostic' in result else {})}
 
@@ -149,19 +154,32 @@ def live_editor_definitions():
     instruction = obj({'op': name, 'args': {'type': 'array', 'items': name}}, 'op', 'args')
     neighbor = {**instruction, 'type': ['object', 'null']}
     step = {'type': 'integer', 'minimum': 0, 'maximum': 2147483647}
-    replace_instruction = obj({'step': step, 'expected': instruction, 'replacement': instruction,
-        'before': neighbor, 'after': neighbor}, 'step', 'expected', 'replacement', 'before', 'after')
+    expected_block = {**source, 'minLength': 1, 'description': '完整原生梯块列表的 Unicode TSV 文本。'}
+    instruction_anchor = {'step': step, 'expected': instruction, 'before': neighbor, 'after': neighbor}
+    replace_instruction = obj({**instruction_anchor, 'replacement': instruction, 'expected_block': expected_block},
+                              *instruction_anchor, 'replacement')
+    local_instruction = [obj({**instruction_anchor, 'operation': {'enum': [mode]},
+                              'expected_block': expected_block,
+                              **({'replacement': instruction} if mode == 'insert_instruction' else {})},
+                             *instruction_anchor, 'operation', *(['replacement'] if mode == 'insert_instruction' else []))
+                         for mode in ('insert_instruction', 'delete_instruction')]
     rung = {'type': 'array', 'minItems': 2, 'items': instruction,
             'description': '按原生指令顺序提供完整梯级，须包含条件和输出或应用指令。'}
     adjacent_rung = {**rung, 'type': ['array', 'null'], 'minItems': 1}
-    rung_operations = [obj({'operation': {'enum': [mode]}, 'step': step,
-        'before': adjacent_rung, 'after': adjacent_rung, change: rung,
-        **({'statement': {**source, 'minLength': 1}} if mode == 'insert_rung' else {})},
-        'operation', 'step', 'before', 'after', change)
-        for mode, change in (('insert_rung', 'replacement'), ('delete_rung', 'expected'))]
+    rung_anchor = {'step': step, 'before': adjacent_rung, 'after': adjacent_rung}
+    annotations = {'statement': {**source, 'minLength': 1},
+                   'notes': {'type': 'array', 'items': {**source, 'type': ['string', 'null'], 'minLength': 1}}}
+    insert_rung = obj({**rung_anchor, 'operation': {'enum': ['insert_rung']}, 'expected_block': expected_block,
+                      'replacement': rung, **annotations}, *rung_anchor, 'operation', 'replacement')
+    delete_rung = obj({**rung_anchor, 'operation': {'enum': ['delete_rung']}, 'expected_block': expected_block,
+                      'expected': rung}, *rung_anchor, 'operation', 'expected')
+    replace_rung = obj({**rung_anchor, 'operation': {'enum': ['replace_rung']}, 'expected_block': expected_block,
+                       'expected': rung, 'replacement': rung, **annotations},
+                      *rung_anchor, 'operation', 'expected', 'replacement')
     batch = {'type': 'array', 'minItems': 1, 'maxItems': 128}
     edits = {**batch, 'oneOf': [{**batch, 'items': replace_instruction},
-                               {**batch, 'items': {'oneOf': rung_operations}}]}
+                               {**batch, 'items': {'oneOf': [insert_rung, delete_rung]}},
+                               {**batch, 'maxItems': 1, 'items': {'oneOf': [*local_instruction, replace_rung]}}]}
     gx3 = {'process_id': {'type': 'integer', 'minimum': 1, 'maximum': 4294967295},
            'project_path': path, 'program': name}
 
@@ -189,8 +207,10 @@ def live_editor_definitions():
         '按 read_live_ladder 的原始 step 替换受支持的指令，或增删可确定范围与步宽的完整梯级。'
         '替换批次提供原指令、替换指令和相邻指令的 op 与 args。梯级批次提供相邻完整梯级，程序首尾缺少锚点时用 null。'
         'insert_rung 的 step 指向随后梯级首条指令或 END，可附单行 statement。delete_rung 的 step 指向被删梯级首条指令。'
-        '写入使用单个活动程序 CSV，提交后重新导出同一活动程序并独立核对。工程保留在编辑器中待保存。',
-        obj({**ladder, 'edits': edits}, *ladder, 'edits'), _edit_ladder)
+        '用户明确要求前台编辑时使用。auto 优先独立回读的物理局部编辑，local_block 限定局部写入，csv 使用活动程序 CSV。'
+        'replace_rung 先插入回读再剪切旧块。任何物理局部写入都要求全程序已转换，且不可原子撤销。工程保留在编辑器中待保存。',
+        obj({**ladder, 'edits': edits,
+             'write_mode': {'enum': ['auto', 'local_block', 'csv'], 'default': 'auto'}}, *ladder, 'edits'), _edit_ladder)
     yield ToolDefinition('replace_active_st',
         '替换本地 GX Works3 活动 ST 中唯一匹配的旧片段并回读。可提供 read_active_st 的完整 source 作为 expected_source。结果保留在编辑器中待保存。',
         obj({**gx3, 'old': {**source, 'minLength': 1}, 'new': source, 'expected_source': source}, *gx3, 'old', 'new'),
