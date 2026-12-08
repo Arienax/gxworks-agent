@@ -32,7 +32,7 @@ def audit(package, component):
     from runtime_knowledge_resources import audit_packaged_knowledge
     audit_packaged_knowledge(package, profile=package_profile(package))
     required = {"LICENSE", "NOTICE", "LICENSE-SCOPE.md", "THIRD_PARTY_NOTICES.md",
-                "INTERFACE-PROVENANCE.md", "INTEROPERABILITY-POLICY.md", "NATIVE-CAPABILITIES.md",
+                "docs/INTEROPERABILITY.md", "docs/INTERFACE-PROVENANCE.md", "docs/NATIVE-CAPABILITIES.md",
                 "THIRD_PARTY_LICENSES/README.md", "gxw/templates/fx3u.gxw",
                 "gxw/templates/blank-fbd-projects.zip.xz",
     "gxw/templates/blank-ladder-projects.zip.xz",

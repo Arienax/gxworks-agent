@@ -10,12 +10,17 @@ def test_default_providers_expose_distinct_provenance():
     }}
     registry = providers.build_default_registry(compatibility)
     summary = registry.summary()
-    assert set(summary['providers']) == {'offline_project', 'official_com_sdk', 'official_import_export', 'ui_automation'}
+    assert set(summary['providers']) == {
+        'offline_project', 'official_com_sdk', 'registered_com', 'official_import_export', 'ui_automation',
+    }
+    assert set(summary['providers']['official_com_sdk']) == {'mx_simulator2', 'mx_hardware_read'}
+    assert set(summary['providers']['registered_com']) == {'gxw3_com'}
     for name, tier in {
         'gxw2_offline_read': 'self_authored_offline',
         'gxw3_offline_write': 'self_authored_offline',
         'mx_simulator2': 'vendor_documented_sdk',
-        'gxw3_com': 'registered_typelib_unlicensed',
+        'mx_hardware_read': 'vendor_documented_sdk',
+        'gxw3_com': 'vendor_registered_typelib',
         'gxw2_csv': 'official_file_exchange',
         'gxw3_plcopen_xml': 'official_file_exchange',
         'gxw2_gui_compile': 'ui_automation',

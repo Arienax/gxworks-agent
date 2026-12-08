@@ -22,4 +22,4 @@ included. Installed npm/Python dependencies retain their own licenses; see
 许可的文件除外。随源码提供的 GXW 工程模板是运行必需资源，不包含三菱手册或
 第三方示例程序。AGPL-3.0 覆盖贡献者拥有的权利。GX Works2、GX Works3、MX Component、三菱商标和原生工程中的第三方内容继续适用各自的许可与权利。旧版本仍适用其发布时的许可。
 
-See [interface provenance](INTERFACE-PROVENANCE.md), [interoperability policy](INTEROPERABILITY-POLICY.md), and [native capabilities](NATIVE-CAPABILITIES.md).
+See [interface provenance](docs/INTERFACE-PROVENANCE.md), the [interoperability principles](docs/INTEROPERABILITY.md), and [native capabilities](docs/NATIVE-CAPABILITIES.md).

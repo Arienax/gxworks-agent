@@ -106,7 +106,7 @@ Web 工作台统一 GXW 导入入口，支持混合语言 POU 切换和跨语言
 .\gxworks-agent-mcp.exe configure_native_environment --installation 'D:\GXWorks2'
 ```
 
-[NATIVE-CAPABILITIES.md](NATIVE-CAPABILITIES.md) · [INTERFACE-PROVENANCE.md](INTERFACE-PROVENANCE.md)
+[原生能力](docs/NATIVE-CAPABILITIES.md) · [接口来源](docs/INTERFACE-PROVENANCE.md) · [互操作原则](docs/INTEROPERABILITY.md)
 
 <a name="gxworks3"></a>
 
@@ -114,7 +114,7 @@ Web 工作台统一 GXW 导入入口，支持混合语言 POU 切换和跨语言
 
 GX Works3 使用独立的 MCP 文件工作流，占 `local` 模式 68 个 MCP 工具中的 11 个。Web 常规建工程使用 GX Works2。离线盘点支持 7z 封装的 `.gx3`。原生操作需使用 Windows 和本机 GX Works3。Windows 发行包已内置 `PlcAi.GxWorks3Adapter.exe`。从源码运行时可使用[适配器构建脚本](tools/build_gxworks3_adapter.ps1)，或用 `GXWORKS3_ADAPTER_EXE` 指定适配器。
 
-GX Works3 COM 通过本机注册 TypeLib 绑定。授权状态、签名校验和下载记录布局见[接口来源](INTERFACE-PROVENANCE.md)。
+GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认。详见 [GX Works3 接口来源](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)。
 
 **型号范围。** GX Works3 `1.128.0.1` 下，**21 款可编程非安全 CPU** 支持编写、编译、冷重开与 Simulator3 仿真。iQ-F 共 4 款（FX5S、FX5U、FX5UC、FX5UJ），其中 FX5UC 使用 FX5U 新建菜单，保存及在线识别均为 FX5U。iQ-R 共 17 款（8 款标准型、5 款内置以太网型、4 款过程控制型）。[完整型号与工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 

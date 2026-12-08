@@ -18,11 +18,13 @@ Status = Literal['available', 'unavailable', 'unsupported']
 
 
 class ProvenanceTier(str, Enum):
+    """Identify the interface source independently of local licensing and integration authorization."""
+
     SELF_AUTHORED_OFFLINE = 'self_authored_offline'
     VENDOR_DOCUMENTED_SDK = 'vendor_documented_sdk'
     OFFICIAL_FILE_EXCHANGE = 'official_file_exchange'
     UI_AUTOMATION = 'ui_automation'
-    REGISTERED_TYPELIB_UNLICENSED = 'registered_typelib_unlicensed'
+    VENDOR_REGISTERED_TYPELIB = 'vendor_registered_typelib'
 
 
 @dataclass(frozen=True)
@@ -74,7 +76,13 @@ class OfficialComSdkProvider:
                           _registered(compatibility, 'mx_simulator2'), 'x86 ActProgType registration is unavailable.'),
             _availability('mx_hardware_read', tier, ('x86 MX Component ActUtlType', 'configured logical station'),
                           _registered(compatibility, 'mx_hardware_read'), 'x86 ActUtlType registration is unavailable.'),
-            _availability('gxw3_com', ProvenanceTier.REGISTERED_TYPELIB_UNLICENSED,
+        ))
+
+
+class RegisteredComProvider:
+    def probe(self, compatibility):
+        return ProviderStatus('registered_com', (
+            _availability('gxw3_com', ProvenanceTier.VENDOR_REGISTERED_TYPELIB,
                           ('GX Works3 x86', 'matching GXW3CallLib and COM registration'),
                           _registered(compatibility, 'gxw3_com'), 'Matching GX Works3 COM registration is unavailable.',
                           ('gxw3_offline_read', 'gxw3_offline_write', 'gxw3_plcopen_xml')),
@@ -147,5 +155,5 @@ class CapabilityRegistry:
 
 
 def build_default_registry(compatibility: Mapping | None = None) -> CapabilityRegistry:
-    return CapabilityRegistry((OfflineProjectProvider(), OfficialComSdkProvider(),
+    return CapabilityRegistry((OfflineProjectProvider(), OfficialComSdkProvider(), RegisteredComProvider(),
                                OfficialImportExportProvider(), UiAutomationProvider()), compatibility)

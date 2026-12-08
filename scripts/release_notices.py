@@ -13,8 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def stage(package: Path, component: str, *, profile: str = 'references_only'):
+    (package / 'docs').mkdir(exist_ok=True)
     for name in ('LICENSE', 'NOTICE', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md',
-                 'INTERFACE-PROVENANCE.md', 'INTEROPERABILITY-POLICY.md', 'NATIVE-CAPABILITIES.md',
+                 'docs/INTEROPERABILITY.md', 'docs/INTERFACE-PROVENANCE.md', 'docs/NATIVE-CAPABILITIES.md',
                  'README.md', 'README.zh-CN.md', 'README.ja.md', 'CHANGELOG.md'):
         shutil.copyfile(ROOT / name, package / name)
     if component == 'full':

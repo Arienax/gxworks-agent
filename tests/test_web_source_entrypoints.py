@@ -84,9 +84,10 @@ def test_settings_selftest_uses_only_disposable_state(monkeypatch, capsys):
 def test_release_notices_keep_working_demos_and_component_launchers(tmp_path, monkeypatch, component):
     from scripts import release_notices
     source = tmp_path / 'source'
-    source.mkdir()
-    for name in ('LICENSE', 'NOTICE', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md',
-                 'README.md', 'README.zh-CN.md', 'README.ja.md', 'CHANGELOG.md'):
+    (source / 'docs').mkdir(parents=True)
+    notices = ('LICENSE', 'NOTICE', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md',
+               'docs/INTEROPERABILITY.md', 'docs/INTERFACE-PROVENANCE.md', 'docs/NATIVE-CAPABILITIES.md')
+    for name in (*notices, 'README.md', 'README.zh-CN.md', 'README.ja.md', 'CHANGELOG.md'):
         (source / name).write_text(f'{name}\nCopyright 2026 Arienax · 原作者\n![Demo](resources/assets/demo.gif)\n', encoding='utf-8')
     (source / 'resources/assets').mkdir(parents=True)
     (source / 'resources/assets/demo.gif').write_bytes(b'GIF89a')
@@ -96,7 +97,7 @@ def test_release_notices_keep_working_demos_and_component_launchers(tmp_path, mo
     monkeypatch.setattr(release_notices.metadata, 'distributions', lambda: [])
     release_notices.stage(package, component)
     assert not tuple(package.glob('*.cmd'))
-    for name in ('LICENSE', 'NOTICE', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md'):
+    for name in notices:
         assert (package / name).read_bytes() == (source / name).read_bytes()
     for name in ('README.md', 'README.zh-CN.md', 'README.ja.md'):
         readme = (package / name).read_text(encoding='utf-8')
