@@ -1,6 +1,10 @@
+import csv
+import os
 from pathlib import Path
+from pprint import pprint
 import subprocess
 import sys
+import tempfile
 import threading
 from types import SimpleNamespace
 
@@ -54,6 +58,8 @@ class Dialog(Control):
 
     def child_window(self, *, control_id, class_name):
         assert class_name == 'Button'
+        if control_id in (6, 7):
+            return Control(self.handle + control_id, ui_text('yes' if control_id == 6 else 'no', 'zh-CN'))
         return Control(self.handle + control_id)
 
 
@@ -68,6 +74,10 @@ class Desktop:
         self.opened = None
         self.focus = 0
         self.failure = None
+        self.open_focus_transition = 0
+        self.close_focus_transition = 0
+        self.progress_polls = 0
+        self.offer_save_on_close = False
         self.drift = False
         self.pid_drift = False
         self.error_count = 0
@@ -94,7 +104,7 @@ class Desktop:
                 select_project_options=lambda driver, dialog, handle: driver._assert_warm_target(dialog)),
             owned=True)
         driver._warm_compile = True
-        driver._dialogs = lambda: self.dialogs
+        driver._dialogs = self.list_dialogs
         driver._window = lambda: Control(100)
         driver._dialog_text = lambda dialog: dialog.message
         driver._owned_control_handles = lambda *_, **__: [self.summary.handle]
@@ -114,6 +124,23 @@ class Desktop:
             project_open=self.opened is not None, project_name=str(self.opened or ''),
             project_state_known=self.opened is None, title=ui_text('application', self.language))
 
+    def foreground(self):
+        if self.opened is not None and self.open_focus_transition:
+            self.open_focus_transition -= 1
+            return 600
+        if self.opened is None and self.close_focus_transition:
+            self.close_focus_transition -= 1
+            return 600
+        return self.focus
+
+    def list_dialogs(self):
+        if self.progress_polls:
+            self.progress_polls -= 1
+            if not self.progress_polls:
+                self.dialogs = []
+                self.focus = 100
+        return self.dialogs
+
     def post(self, target, message, command, lparam):
         self.commands.append((self.pid, target, message, command))
         if message == 0x0010:
@@ -125,6 +152,10 @@ class Desktop:
         elif command == 0x401:
             if self.failure == 'close_modal':
                 self.dialogs = [Dialog(400, 'Save changes?', 'unexpected project changes')]
+                self.focus = 400
+            elif self.offer_save_on_close:
+                self.dialogs = [Dialog(400, ui_text('application', self.language),
+                                       'Do you want to save the project?')]
                 self.focus = 400
             else:
                 self.opened = None
@@ -161,6 +192,16 @@ class Desktop:
             self.summary.title = rebuild_completion_markers(self.language)[0] + f' Error: {self.error_count} Warning: 0'
             self.focus = 100
             self.dialogs = []
+            if self.failure in ('progress', 'gone_progress', 'unexpected_progress'):
+                message = ('Checking global label definition...\n99 %' if self.failure == 'progress'
+                           else 'Unable to compile the project.')
+                self.dialogs = [Dialog(450, ui_text('compile_rebuild', self.language), message)]
+                self.progress_polls = 3
+                self.focus = 450
+        elif message == 0x00F5 and target == 407:
+            self.opened = None
+            self.focus = 100
+            self.dialogs = []
         elif message == 0x00F5 and target == 502:
             self.focus = 100
             self.dialogs = []
@@ -193,9 +234,12 @@ def mock_desktop(monkeypatch):
         monkeypatch.setattr(engineering, 'inspect_native_language', lambda *_: language)
         monkeypatch.setattr(EngineeringWindow, '_foreground', lambda self: None)
         monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(
-            PostMessage=desktop.post, GetForegroundWindow=lambda: desktop.focus,
-            IsWindowEnabled=lambda *_: True, IsWindowVisible=lambda *_: True,
-            IsChild=lambda dialog, child: child - dialog in (1, 2, 100),
+            PostMessage=desktop.post, GetForegroundWindow=desktop.foreground,
+            IsWindowEnabled=lambda *_: True,
+            IsWindowVisible=lambda hwnd: hwnd != 450 or desktop.failure != 'gone_progress',
+            GetWindowText=lambda hwnd: next((dialog.title for dialog in desktop.dialogs if dialog.handle == hwnd), ''),
+            IsChild=lambda dialog, child: child - dialog in (1, 2, 7, 100),
+            GetAncestor=lambda hwnd, flag: 100,
             SendMessageTimeout=desktop.set_control_text,
             SendMessage=lambda *args: setattr(desktop.summary, 'title', '')))
         monkeypatch.setitem(sys.modules, 'win32con', SimpleNamespace(WM_CLOSE=0x0010))
@@ -356,3 +400,143 @@ def test_native_compile_errors_return_real_rows_and_never_request_save(mock_desk
         assert receipt['summary_counts']['Error'] == 1
         assert receipt['diagnostics']['rows'] == [{'severity': 'Error'}]
         assert receipt['compiled_snapshot'] is None
+
+
+@pytest.mark.parametrize('returns', [True, False])
+def test_open_waits_passively_for_file_picker_focus_handoff(mock_desktop, baseline, returns):
+    desktop = mock_desktop()
+    desktop.open_focus_transition = 2 if returns else 100
+    with warm.WarmCompileSession(timeout=.3) as session:
+        if returns:
+            assert session.compile_prechecked(baseline, cpu=CPU)['status'] == 'compiled'
+        else:
+            with pytest.raises(engineering.NativeEngineeringDriverError) as raised:
+                session.compile_prechecked(baseline, cpu=CPU)
+            assert raised.value.observation['stage'] == 'switch_project'
+            assert 0x4A1 not in [command for _, _, _, command in desktop.commands]
+            desktop.process.returncode = 0
+
+
+@pytest.mark.parametrize('mode', ['progress', 'gone_progress', 'unexpected_progress'])
+def test_only_bound_rebuild_progress_is_observed_without_clicking(mock_desktop, baseline, mode):
+    desktop = mock_desktop('en')
+    desktop.failure = mode
+    with warm.WarmCompileSession() as session:
+        if mode != 'unexpected_progress':
+            assert session.compile_prechecked(baseline, cpu=CPU)['status'] == 'compiled'
+        else:
+            with pytest.raises(engineering.NativeEngineeringDriverError) as raised:
+                session.compile_prechecked(baseline, cpu=CPU)
+            assert raised.value.observation['stage'] == 'compile'
+            assert raised.value.observation['unexpected_dialogs'][0]['message'] == 'Unable to compile the project.'
+            desktop.process.returncode = 0
+        assert [target for _, target, message, _ in desktop.commands if message == 0x00F5] == [201, 301]
+
+
+def test_close_prompt_discards_only_the_completed_managed_revision(mock_desktop, baseline):
+    desktop = mock_desktop('en')
+    desktop.offer_save_on_close = True
+    with warm.WarmCompileSession() as session:
+        for _ in range(2):
+            assert session.compile_prechecked(baseline, cpu=CPU)['status'] == 'compiled'
+    assert [target for _, target, message, _ in desktop.commands if message == 0x00F5] == [
+        201, 301, 407, 201, 301, 407,
+    ]
+    assert desktop.closed.is_set()
+
+
+def test_project_switch_waits_for_native_close_focus_handoff(mock_desktop, baseline):
+    desktop = mock_desktop()
+    with warm.WarmCompileSession() as session:
+        session.compile_prechecked(baseline, cpu=CPU)
+        desktop.close_focus_transition = 2
+        result = session.compile_prechecked(baseline, cpu=CPU)
+        assert result['reused_warm_window'] and result['status'] == 'compiled'
+
+
+@pytest.mark.skipif(
+    os.name != 'nt' or os.environ.get('GXWORKS2_WARM_LIVE_TEST') != '1',
+    reason='set GXWORKS2_WARM_LIVE_TEST=1 on the interactive Windows desktop',
+)
+def test_live_warm_compile(baseline):
+    from gxw.ladder_lowering import fbd_topology_from_context
+    from gxw.object_model import read_project_context
+
+    def gd2_pids():
+        result = subprocess.check_output(
+            ('tasklist', '/FI', 'IMAGENAME eq GD2.exe', '/FO', 'CSV', '/NH'),
+            encoding='oem', errors='replace',
+        )
+        return {int(row[1]) for row in csv.reader(result.splitlines())
+                if row and row[0].casefold() == 'gd2.exe'}
+
+    def workdirs():
+        return set(Path(tempfile.gettempdir()).glob('gxw2-compile-*'))
+
+    def run_batch(number, input_device, output_device, *, save_compiled):
+        model = fbd_topology_from_context(context)
+        model['networks'].append(dict(
+            nodes=[dict(id='input', template='input', symbol=input_device),
+                   dict(id='output', template='output', symbol=output_device)],
+            wires=[{'from': 'input.OUT', 'to': 'output.IN'}],
+        ))
+        receipt = batch.batch_edit_and_compile(baseline,
+            edits=[dict(source_name=context.program.logical_name, command=dict(model=model))],
+            declaration_edits={context.sources.local_table: {
+                'upserts': [dict(name=f'WarmFlag{number}', data_type='BOOL')]}},
+            cpu=CPU, session=session, save_compiled=save_compiled)
+        print(f'Batch {number}')
+        pprint({**{key: receipt[key] for key in ('status', 'revision_path', 'offline_ms', 'switch_ms',
+                                                'compile_ms', 'reused_warm_window')},
+                'pid': (receipt.get('compile') or {}).get('pid'),
+                'identity': (receipt.get('compile') or {}).get('identity'),
+                'summary_counts': receipt.get('summary_counts'),
+                'diagnostics': receipt.get('diagnostics'),
+                'compiled_snapshot_bytes': len(receipt.get('compiled_snapshot') or b'')})
+        assert receipt['status'] == 'compiled', receipt.get('compile') or receipt
+        assert receipt['summary_counts']['Error'] == 0, receipt['compile']
+        assert Path(receipt['revision_path']).name == f'rev-{number:04d}.gxw'
+        return receipt
+
+    assert not gd2_pids(), 'close the existing GX Works2 instance before the live test'
+    finder = GXWorks2Finder()
+    executable = finder.find_executable(sessions=(), remember=False)
+    assert executable is not None and finder._file_version(str(executable)) == '1.635.0.1'
+    print(f'GX Works2 executable {executable}')
+    existing_workdirs = workdirs()
+    context = read_project_context(baseline)
+    session = warm.WarmCompileSession()
+    try:
+        with session:
+            rejected = batch.batch_edit_and_compile(baseline, edits=[dict(
+                source_name=context.program.logical_name, command=dict(model={'program': 'wrong-source'}))],
+                cpu=CPU, session=session)
+            assert rejected['status'] == 'precheck_failed', rejected
+            assert rejected['reused_warm_window'] is False
+            assert not gd2_pids() and workdirs() == existing_workdirs
+            print(f'Offline rejection {rejected["error"]}')
+
+            cold = run_batch(1, 'M120', 'M122', save_compiled=True)
+            process = session._process()
+            pid = cold['compile']['pid']
+            assert gd2_pids() == {pid}
+            assert process.pid == pid and cold['reused_warm_window'] is False
+            assert cold['compiled_snapshot']
+            saved = read_project_context(cold['compiled_snapshot'])
+            assert any(node.symbol == 'M120' for node in saved.program.nodes)
+            assert any(row.name == 'WarmFlag1'
+                       for row in saved.sources.declarations[context.sources.local_table].rows)
+
+            reused = run_batch(2, 'M121', 'M123', save_compiled=False)
+            assert reused['reused_warm_window'] is True
+            assert reused['compile']['pid'] == pid and gd2_pids() == {pid}
+            assert Path(reused['revision_path']).parent == Path(cold['revision_path']).parent
+    except engineering.NativeEngineeringDriverError as error:
+        print('GX Works2 native failure observation')
+        pprint(error.observation)
+        raise
+    finally:
+        print(f'Post-session GD2 PIDs {gd2_pids()}')
+        print(f'Post-session workdirs {workdirs() - existing_workdirs}')
+    assert process.poll() == 0
+    assert not gd2_pids() and workdirs() == existing_workdirs

@@ -72,7 +72,16 @@ class EngineeringWindow:
                 if hwnd not in handles:
                     handles.append(hwnd)
         win32gui.EnumWindows(visit, None)
-        return [self.desktop.ui._application(self.desktop.session).window(handle=h) for h in handles]
+        application = self.desktop.ui._application(self.desktop.session)
+        dialogs = []
+        for handle in handles:
+            dialog = application.window(handle=handle)
+            if getattr(self.desktop, '_warm_compile', False):
+                # Keep the enumerated HWND even if the dialog closes before a
+                # pywinauto specification could resolve its wrapper.
+                dialog.handle = handle
+            dialogs.append(dialog)
+        return dialogs
 
     @staticmethod
     def _dialog_text(dialog):
@@ -88,8 +97,9 @@ class EngineeringWindow:
             raise NativeEngineeringDriverError('GX Works2 工程窗口尚未返回可编辑状态。')
 
     def _command(self, command, *, allow_dialog=False, project=True):
+        identity = None
         if project:
-            self.desktop.inspect()
+            identity = self.desktop.inspect()
         else:
             self.desktop._frame_identity()
         if not allow_dialog and self.desktop._dialogs():
@@ -103,6 +113,7 @@ class EngineeringWindow:
             win32gui.PostMessage(self.desktop.session.window_handle, 0x0111, command, 0)
         else:
             self.desktop.ui._post_native_command(self.desktop.session, command)
+        return identity
 
     def _wait(self, predicate, message, *, timeout=None):
         deadline = time.monotonic() + (self.desktop.timeout if timeout is None else timeout)

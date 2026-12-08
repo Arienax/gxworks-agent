@@ -21,6 +21,8 @@ inspect_native_environment reports schema version 2, four Providers and their av
 
 `WarmCompileSession` accepts an idle timeout in seconds and supports explicit `close()`. The default shared session uses 300 seconds. The working directory is temporary and is removed after verified cleanup. A modal dialog, lost focus or uncertain process identity can stop automation and leave the working copy available until the original process exits. The workflow requires an interactive Windows desktop and uses the existing Simplified Chinese, English and Japanese vocabulary for dialog matching. It remains an explicit GUI workflow.
 
+The live test covers the English GX Works2 interface with a CP936 FX3U project. When closing an already compiled managed revision, the workflow can discard unsaved compiler state after it verifies the observed English save prompt and its standard Yes and No buttons. Other save prompts require operator action. Keep the owned window reserved for the batch workflow while the session is open.
+
 ## Unsupported operations
 
 gxw2_headless_workspace covers the retired internal COM paths for project creation, editing, saving, compiling, checks, assignments, locations, references and tasks. gxw2_live_active_document covers the retired process-memory graph and label transport and persistent sessions that require it. Both return CAPABILITY_UNSUPPORTED and list supported alternatives. Existing Web routes and MCP names remain available for callers to receive that status.

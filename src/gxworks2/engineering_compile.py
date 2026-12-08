@@ -3,6 +3,7 @@
 
 """CompileInspector operations on an explicitly bound native desktop."""
 from __future__ import annotations
+import re
 from .engineering_errors import (NativeEngineeringDriverError)
 from .engineering_observations import (_accessible_compile_diagnostic_rows, _compile_summary_counts)
 
@@ -15,6 +16,18 @@ class CompileInspector:
         """Compile the live revision; GX itself may save, this driver does not."""
         self.desktop.verify_project_codepage()
         return self.desktop._compile(plan, legacy_save=False)
+
+    def _warm_compile_progress(self, dialog):
+        import win32gui
+
+        handle = dialog.handle
+        if (win32gui.GetWindowText(handle) != self.desktop._text('compile_rebuild')
+                or win32gui.GetAncestor(handle, 3) != self.desktop.session.window_handle):
+            return False
+        # GX Works2 shows a separate Rebuild All progress window. Its status
+        # text changes as compilation advances. Never send it any messages.
+        return any(re.fullmatch(r'(?:100|[0-9]{1,2})\s*%', line.strip())
+                   for line in self.desktop._dialog_text(dialog).splitlines())
 
     def _read_compile_diagnostics(self, summary, run):
         from copy import deepcopy
@@ -128,8 +141,10 @@ class CompileInspector:
         def completed():
             if warm:
                 self.desktop._warm_focus_is_owned()
+                # The already authenticated dialog can be disabled while GD2
+                # dismisses it. Observe only during that transition.
                 self.desktop._warm_dialog(lambda item: item.handle == pending['confirmation_handle']
-                    and self.desktop._text('compile_confirm') in self.desktop._dialog_text(item).splitlines())
+                    or self._warm_compile_progress(item), require_enabled=False)
             output = summary.window_text()
             dialogs = self.desktop._dialogs()
             if not any(d.handle == pending['confirmation_handle'] for d in dialogs):

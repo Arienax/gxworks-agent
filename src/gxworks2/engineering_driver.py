@@ -13,7 +13,8 @@ import threading
 import time
 from .finder import GXWorks2Finder
 from .project_profiles import GXWORKS2_NATIVE_VERSION, native_project_profile
-from .native_locale import inspect_native_language, native_caption, native_tree_path, NativeLanguageNotReadyError
+from .native_locale import (inspect_native_language, native_caption, native_tree_path,
+                            NativeLanguageNotReadyError, standard_yes_no_captions)
 from .ui_automation import PywinautoGXWorks2UIAutomation
 from gxw.native_locale import label_title, program_title, ui_text
 from .engineering_errors import (NativeEngineeringDriverError)
@@ -264,13 +265,34 @@ class NativeEngineeringDriver:
         return (not session.project_open and session.project_state_known
                 and session.title == self._text('application'))
 
-    def _warm_dialog(self, matches):
-        dialogs = self._dialogs()
+    def _warm_dialog(self, matches, *, require_enabled=True):
+        import win32gui
+
+        dialogs = [item for item in self._dialogs() if win32gui.IsWindowVisible(item.handle)]
         if not dialogs:
             return None
-        if len(dialogs) == 1 and dialogs[0].is_enabled() and matches(dialogs[0]):
-            return dialogs[0]
-        raise NativeEngineeringDriverError('GX Works2 出现未预期的对话框。')
+        if len(dialogs) == 1:
+            dialog, = dialogs
+            try:
+                if (not require_enabled or win32gui.IsWindowEnabled(dialog.handle)) and matches(dialog):
+                    return dialog
+            except Exception:
+                if win32gui.IsWindowVisible(dialog.handle):
+                    raise
+        observed = []
+        for dialog in dialogs:
+            if not win32gui.IsWindowVisible(dialog.handle):
+                continue
+            try:
+                observed.append({'handle': dialog.handle, 'title': win32gui.GetWindowText(dialog.handle),
+                                 'enabled': win32gui.IsWindowEnabled(dialog.handle),
+                                 'message': self._dialog_text(dialog)})
+            except Exception as error:
+                observed.append({'handle': dialog.handle, 'observation_error': str(error)})
+        if not observed:
+            return None
+        raise NativeEngineeringDriverError('GX Works2 出现未预期的对话框。',
+                                           observation={'unexpected_dialogs': observed})
 
     def _assert_warm_target(self, dialog=None):
         import win32gui
@@ -292,6 +314,46 @@ class NativeEngineeringDriver:
         if foreground and win32process.GetWindowThreadProcessId(foreground)[1] != self.session.process_id:
             raise NativeEngineeringDriverError('GX Works2 前台焦点已转到其他进程。')
 
+    def _close_warm_project(self):
+        """Close the bound revision, discarding only a known compile-only save prompt."""
+        import win32gui
+
+        identity = self._command(0x401)
+        frame_handle = identity['window_handle']
+        last_compile = getattr(self, '_last_compile_run', None)
+        discard_compiler_state = (last_compile is not None and last_compile.get('completed') is True
+                                  and last_compile.get('identity') == identity
+                                  and getattr(self, '_pending_compile_run', None) is None)
+        accepted_prompt = None
+
+        def save_prompt(dialog):
+            return (discard_compiler_state and self.native_ui_language == 'en'
+                    and dialog.window_text() == self._text('application')
+                    and win32gui.GetAncestor(dialog.handle, 3) == frame_handle
+                    and self._dialog_text(dialog) == 'Do you want to save the project?')
+
+        def closed():
+            nonlocal accepted_prompt
+            # Closing can briefly transfer foreground ownership while GD2
+            # removes the MDI child. Wait for the exact target before acting.
+            if accepted_prompt is not None:
+                dialog = self._warm_dialog(lambda item: item.handle == accepted_prompt,
+                                           require_enabled=False)
+            else:
+                dialog = self._warm_dialog(save_prompt)
+                if dialog is not None and win32gui.GetForegroundWindow() == dialog.handle:
+                    yes = dialog.child_window(control_id=6, class_name='Button')
+                    no = dialog.child_window(control_id=7, class_name='Button')
+                    if not standard_yes_no_captions(yes.window_text(), no.window_text()):
+                        raise NativeEngineeringDriverError('GX Works2 关闭提示的保存按钮不明确。')
+                    self._click(dialog, 7)
+                    accepted_prompt = dialog.handle
+            return (dialog is None and self._empty_warm_frame(self._frame_identity())
+                    and self._window().is_enabled()
+                    and win32gui.GetForegroundWindow() == frame_handle)
+
+        self._wait(closed, 'GX Works2 上一个工程尚未关闭。')
+
     def switch_project(self, path, cpu):
         """Close the previously managed project and open a fresh copy in this frame."""
         if not self.owned or not getattr(self, '_warm_compile', False):
@@ -304,22 +366,14 @@ class NativeEngineeringDriver:
             raise NativeEngineeringDriverError('切换工程需要同一工作目录下的新 GXW 修订。')
         saved = path.read_bytes()
         current = self._frame_identity()
-        if current.project_open:
-            self._idle()
-        elif not self._empty_warm_frame(current):
+        if not current.project_open and not self._empty_warm_frame(current):
             raise NativeEngineeringDriverError('GX Works2 当前工程状态不明确。')
         self._warm_dialog(lambda _: False)
         EngineeringWindow(self)._foreground()
         self._assert_warm_target()
 
-        def project_closed():
-            self._warm_focus_is_owned()
-            self._warm_dialog(lambda _: False)
-            return self._empty_warm_frame(self._frame_identity()) and self._window().is_enabled()
-
         if current.project_open:
-            self._command(0x401)
-            self._wait(project_closed, 'GX Works2 上一个工程尚未关闭。')
+            self._close_warm_project()
         if self._file_use is not None:
             self._file_use.close()
             self._file_use = None
@@ -331,10 +385,15 @@ class NativeEngineeringDriver:
         self._file_name(opener, path)
 
         def project_opened():
-            self._warm_focus_is_owned()
+            import win32gui
+
+            # The Windows file picker can briefly yield the foreground during
+            # its handoff to GD2. Observe without activating another window.
             dialog = self._warm_dialog(lambda item: item.handle == open_handle
                                        and item.window_text() == self._text('dialog_open'))
-            return dialog is None and self._frame_identity().project_open and self._window().is_enabled()
+            frame = self._frame_identity()
+            return (dialog is None and frame.project_open and self._window().is_enabled()
+                    and win32gui.GetForegroundWindow() == frame.window_handle)
 
         self._wait(project_opened, 'GX Works2 未打开本次托管修订。')
         self._assert_warm_target()
@@ -349,7 +408,10 @@ class NativeEngineeringDriver:
             raise NativeEngineeringDriverError('没有可关闭的自有 GX Works2 窗口。')
         current = self._frame_identity()
         if current.project_open:
-            self._idle()
+            if win32gui.GetForegroundWindow() == current.window_handle:
+                self._close_warm_project()
+            else:
+                self._idle()
         elif not self._empty_warm_frame(current):
             raise NativeEngineeringDriverError('关闭前无法确认 GX Works2 工程状态。')
         self._warm_dialog(lambda _: False)
