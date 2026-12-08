@@ -1141,7 +1141,7 @@ class GxWorks3Adapter:
         timeout: float = DEFAULT_TIMEOUT, keep_diagnostics: bool = False, check_program: bool = True,
         expected_comments: Mapping[str, str] | None = None, comment_context: str = "MAIN",
     ) -> CompileAndReopenReceipt:
-        """Rebuild a copy and verify its compiled state, POU identities and required FB/FUN download files."""
+        """Rebuild a copy and verify its compiled state and POU identities, with opt-in download checks."""
         from gx3.models import GX3FormatError
 
         timeout = _timeout_seconds(timeout)
@@ -1261,7 +1261,7 @@ class GxWorks3Adapter:
     @staticmethod
     def _ladder_export_available(result):
         # A staging copy can export valid LD even if an uncalled FB/FUN has no download code yet.
-        # The final authored project still has to pass the full download verification.
+        # An enabled download check applies to the final authored project.
         return (result.compile.status == result.save.status == result.cold_reopen.status ==
                 result.xml_export.cold_reopen.status == "passed")
 
@@ -1297,7 +1297,9 @@ class GxWorks3Adapter:
             xml = project.with_name("functions.xml" if refreshed_files else "ladder.xml")
             xml.write_bytes(payload)
             arguments["declaration_import_path"] = _windows_path(xml)
-        if verify_warm_download and installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL:
+        packed_download_enabled = (installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL
+                                   and os.environ.get("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") == "1")
+        if verify_warm_download and packed_download_enabled:
             arguments["include_download_files"] = True
         warm = self._run(
             installation, project.parent, "compile_and_verify", timeout, project_path=_windows_path(project),
@@ -1317,7 +1319,7 @@ class GxWorks3Adapter:
             except GX3FormatError:
                 required = ()
                 pou_download = PouDownloadReceipt("failed", "pou_download_unverified")
-            verify_download = bool(required and installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL)
+            verify_download = bool(required and packed_download_enabled)
             cold_project = directory / "cold" / "compiled.gx3"
             cold_xml = cold_project.with_suffix(".xml")
             cold_project.parent.mkdir()
@@ -1329,7 +1331,9 @@ class GxWorks3Adapter:
                 **({"include_download_files": True} if verify_download else {}),
             )
             cold_result = _cold_receipt(warm, cold, expected_comments)
-            if {name.casefold() for name in refreshed_files} - {name.casefold() for name in required}:
+            if pou_download.status == "skipped" and not packed_download_enabled and (required or verify_warm_download):
+                pou_download = PouDownloadReceipt("unsupported", "download_layout_unconfirmed", required)
+            elif {name.casefold() for name in refreshed_files} - {name.casefold() for name in required}:
                 pou_download = PouDownloadReceipt("failed", "pou_download_unverified", required,
                                                   call=cold.call("GetFileListForDownload"))
             elif required:
@@ -1338,12 +1342,14 @@ class GxWorks3Adapter:
                 warm_download = _pou_download_receipt(required, warm)
                 if warm_download.status != "passed":
                     pou_download = warm_download
-            elif verify_warm_download and not required and pou_download.status != "failed":
+            elif verify_warm_download and pou_download.status == "skipped":
                 pou_download = PouDownloadReceipt("failed", "pou_download_unverified",
                                                   call=warm.call("GetFileListForDownload"))
             if export_xml:
                 cold_export = _xml_receipt(cold, cold_xml, keep=keep_diagnostics)
-        code = warm.code or compile_result.code or save.code or cold_result.code or pou_download.code
+        code = warm.code or compile_result.code or save.code or cold_result.code
+        if code is None and pou_download.status == "failed":
+            code = pou_download.code
         if code is None and cold_result.status != "passed":
             code = "cold_verification_skipped"
         if export_xml and code is None and (warm_export.status != "passed" or cold_export.status != "passed"):

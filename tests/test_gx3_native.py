@@ -91,14 +91,24 @@ def test_native_bodymld_types_branches_and_interrupts(tmp_path, cpu):
 
 @pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
                     reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
-@pytest.mark.parametrize(("cpu", "scope"), [("FX5U", "local"), ("R04CPU", "global")])
-def test_native_bodymld_calls_fb_and_fun(tmp_path, cpu, scope):
+@pytest.mark.parametrize(("cpu", "scope", "packed_download"), [
+    pytest.param("FX5U", "local", False, id="FX5U-local-default"),
+    pytest.param("FX5U", "local", True, id="FX5U-local-packed"),
+    pytest.param("R04CPU", "global", True, id="R04CPU-global-packed"),
+])
+def test_native_bodymld_calls_fb_and_fun(tmp_path, monkeypatch, cpu, scope, packed_download):
     from application.gx3_authoring import GX3Authoring
     from application.gx3_inspection import GX3Inspection
 
     installation = find_gxworks3()
     if installation is None or installation.executable_version != "1.128.0.1":
         pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    if packed_download:
+        if installation.call_dll_version != "1.28.5.1":
+            pytest.skip("packed download checks require GXW3Call.dll 1.28.5.1")
+        monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
+    else:
+        monkeypatch.delenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", raising=False)
     assert not _gxworks3_processes(installation)
     authoring = GX3Authoring(GX3Inspection(monotonic, 60))
     source, project = tmp_path / "source.gx3", tmp_path / "fb.gx3"
@@ -136,14 +146,23 @@ def test_native_bodymld_calls_fb_and_fun(tmp_path, cpu, scope):
         assert compiled["xml_import"] == dict(hresult=0, return_code=0, errors=0), compiled
         native = compiled["compile"]
         assert (native["errors"], native["warnings"], native["check_warnings"]) == (0, 0, 0), compiled
-        assert compiled["cold_reopen"]["status"] == compiled["pou_download"]["status"] == "passed", compiled
-        download = compiled["warm_pou_download"]
-        assert download["hresult"] == download["return_code"] == 0, download
-        assert {row["name"] for row in download["files"] if row["bytes"] > 0} == {"FBFILE", "FUNFILE"}, download
+        assert compiled["cold_reopen"]["status"] == "passed", compiled
+        assert {"ProgPou", "CalcFB", "CalcFun", "BitFun"} <= set(compiled["cold_reopen"]["pous"]), compiled
+        assert all(item["status"] == "passed" for item in compiled["xml_export"].values()), compiled
         source = read_gx3_project(project)["sources"][0]
         assert source["analysis_state"].status == "partial"
         operators = {cell["operator"] for block in source["blocks"] for cell in block["cells"] if cell["kind"] == "opaque"}
         assert {"CalcFB", "CalcFun", "BitFun"} <= operators
+        if not packed_download:
+            assert compiled["pou_download"]["status"] == "unsupported", compiled
+            assert compiled["pou_download"]["code"] == "download_layout_unconfirmed", compiled
+            assert compiled["pou_download"]["required_count"] > 0, compiled
+            assert "warm_pou_download" not in compiled
+            return
+        assert compiled["pou_download"]["status"] == "passed", compiled
+        download = compiled["warm_pou_download"]
+        assert download["hresult"] == download["return_code"] == 0, download
+        assert {row["name"] for row in download["files"] if row["bytes"] > 0} == {"FBFILE", "FUNFILE"}, download
         cases = [(dict(X0=1, X2=0, D0=10), dict(Y0=0, Y1=0, Y2=1, D10=0, D11=27)),
                  (dict(X2=1), dict(Y0=1, Y1=1, Y2=1, D10=13, D11=27)),
                  (dict(X0=0, D0=21), dict(Y0=0, Y1=1, Y2=0, D10=24, D11=38))]

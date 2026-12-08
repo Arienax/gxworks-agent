@@ -52,6 +52,15 @@ def main():
             names = ["Unexpected"] if mode == "wrong_pou" and operation == "inspect_cold" else ["ProgPou", "FB"]
             call("GetPOUNames", filter=0, count=len(names), names=names)
 
+        def download_files():
+            if data.get("include_download_files"):
+                missing_fun = mode == "missing_pou_download" or (
+                    mode == "refresh_pou_download" and not (Path.cwd().parent / "compile" / "functions.xml").is_file()
+                )
+                files = [{"name": "FBFILE", "type": 16, "bytes": 0 if mode == "missing_fb_download" else 3596},
+                         {"name": "FUNFILE", "type": 36, "bytes": 0 if missing_fun else 3760}]
+                call("GetFileListForDownload", count=12, valid=True, files=files)
+
         def export():
             if data.get("xml_path"):
                 path = local_path(data["xml_path"])
@@ -101,6 +110,7 @@ def main():
                 call("RebuildProject", errors=0, warnings=1, checkWarnings=2 if check_program else 0, **observed)
                 compiled("after_rebuild", True)
                 describe()
+                download_files()
                 saved = local_path(data["save_path"])
                 assert saved.parent == project.parent and saved != project
                 saved.write_bytes(b"compiled")
@@ -110,13 +120,7 @@ def main():
                 assert opened in (b"compiled", b"uncompiled")
                 compiled("open", opened == b"compiled" and mode != "cold_uncompiled")
                 describe()
-                if data.get("include_download_files"):
-                    missing_fun = mode == "missing_pou_download" or (
-                        mode == "refresh_pou_download" and not (Path.cwd().parent / "compile" / "functions.xml").is_file()
-                    )
-                    files = [{"name": "FBFILE", "type": 16, "bytes": 0 if mode == "missing_fb_download" else 3596},
-                             {"name": "FUNFILE", "type": 36, "bytes": 0 if missing_fun else 3760}]
-                    call("GetFileListForDownload", count=12, valid=True, files=files)
+                download_files()
                 export()
                 for device in data.get("devices") or ():
                     text = "visible" if device == "M0" else None

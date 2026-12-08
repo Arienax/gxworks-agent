@@ -67,7 +67,7 @@ R04CPU 默认的 `ST` 与文件寄存器 `R` 分配为零。默认工程上的 `
 
 SFCPU 和 PSFCPU 无头新建返回受保护空工程的 `output_path`，`gx3_ref` 为 `null`。编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`。在 GX Works3 中打开后继续操作。`RJ72GF15-T2`、`RJ72GF15-T2(SR)` 和 `RJ72GF15-T2(LR)` 的程序新建返回 `parameter_only_target`。
 
-可先用 `new_pous` 保存 FB/FUN，再对新 `gx3_ref` 用 `st_edits` 补齐扫描程序里的调用。新增 FB/FUN 必须在编译前被扫描程序调用。缺失或 0 字节的必需下载文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。
+可先用 `new_pous` 保存 FB/FUN，再对新 `gx3_ref` 用 `st_edits` 补齐扫描程序里的调用。默认模式下，编译和冷重开可完成，下载列表未验证时 `pou_download.status` 为 `unsupported`。在受支持版本显式开启下载检查后，缺失或 0 字节的必需文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。[接口来源与下载列表布局](../../../INTERFACE-PROVENANCE.md#download-record-alignment)
 
 LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 `{conditions, fb_call:{instance, inputs, outputs, eno}}`。`inputs` 和 `outputs` 以引脚名为键、设备或标签为值。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 用 `conditions` 接 EN、`eno` 接 ENO，省略 `conditions` 或传 `[]` 时用 `SM400` 接 EN。ST / Inline ST 无条件调用此类 FB 时显式传 `EN := TRUE`，有条件调用时传入相应 BOOL。调用无 EN/ENO 的自定义 FUN 使用 `{fun_call:{function, inputs, result}}`，绑定全部输入及一个返回值。编译回执可核对同会话的 `warm_pou_download` 与冷重开的 `pou_download`。
 

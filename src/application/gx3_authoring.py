@@ -275,6 +275,8 @@ def _pou_download_summary(download):
 
 
 def _pou_download_message(download):
+    if download.status == "unsupported":
+        return "FB/FUN 下载列表布局尚未确认，下载文件未验证。"
     if download.missing:
         return "CPU 参数仍引用缺少可下载代码的 FB/FUN 文件。"
     return "GX Works3 无头适配器无法核对 CPU 参数引用的 FB/FUN 下载文件。"
@@ -294,7 +296,7 @@ def _compile_result(receipt):
     download = receipt.pou_download
     if download.status != "skipped":
         result["pou_download"] = _pou_download_summary(download)
-        if download.status == "failed":
+        if download.status == "failed" or (download.status == "unsupported" and passed):
             result["message"] = _pou_download_message(download)
     return result
 
@@ -709,8 +711,8 @@ class GX3Authoring:
                                                  for line in ladder.instructions)
             boundary.extend(_check_warning_evidence(evidence["compile"]))
         elif any(spec["pou_type"] in {"function", "function_block"} for spec in new_pous or ()):
-            boundary.append("新增 FB/FUN 必须在编译前由扫描程序调用，否则 compile_gx3_project 会返回 "
-                            "incomplete_pou_download 并拒绝发布，以免 PLC 启动时因 21A0H 停机。")
+            boundary.append("新增 FB/FUN 须由扫描程序调用。请核对编译回执中的 pou_download 状态，"
+                            "默认模式下下载文件保持未验证。")
         return dict(status="passed", code=None, **published, **evidence,
                     changed_members=_part(changed, 20, lambda name: _short(name, 150), budget=500),
                     changed_member_count=len(changed),

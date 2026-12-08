@@ -24,6 +24,7 @@ def fake_adapter(tmp_path, monkeypatch):
     trace = tmp_path / "trace.ndjson"
     monkeypatch.setenv("GX3_FAKE_TRACE", str(trace))
     monkeypatch.delenv("GX3_FAKE_MODE", raising=False)
+    monkeypatch.delenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", raising=False)
     normalize = adapter._windows_path
     if os.name != "nt":
         monkeypatch.setattr(adapter, "_windows_path", lambda path: normalize("C:" + str(Path(path).resolve())))
@@ -196,6 +197,7 @@ def test_compile_checks_pou_download_files_before_publish(fake_adapter, tmp_path
     source = tmp_path / "original.gx3"
     source.write_bytes(b"uncompiled")
     output = tmp_path / "published.gx3"
+    monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
     monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((0x09, "FBFILE"), (0x0A, "FUNFILE")))
     if missing:
         monkeypatch.setenv("GX3_FAKE_MODE", "missing_fb_download" if missing == "FBFILE" else "missing_pou_download")
@@ -207,6 +209,60 @@ def test_compile_checks_pou_download_files_before_publish(fake_adapter, tmp_path
     assert result.code == ("incomplete_pou_download" if missing else None)
     assert result.status == ("failed" if missing else "passed")
     assert output.exists() == (not missing)
+
+
+def test_compile_publishes_fb_and_fun_when_download_layout_is_unconfirmed(fake_adapter, tmp_path, monkeypatch):
+    from application.gx3_authoring import _compile_result
+
+    controller, requests = fake_adapter
+    source = tmp_path / "original.gx3"
+    source.write_bytes(b"uncompiled")
+    output = tmp_path / "published.gx3"
+    monkeypatch.setenv("GX3_FAKE_MODE", "refresh_pou_download")
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((0x09, "FBFILE"), (0x0A, "FUNFILE")))
+
+    result = controller.compile_and_reopen_gx3(source, save_output_path=output, export_xml=True)
+
+    assert result.status == result.compile.status == result.save.status == result.cold_reopen.status == "passed"
+    assert result.code is None and result.cold_reopen.cpu == "FX5U"
+    assert result.cold_reopen.pous == ("ProgPou", "FB")
+    assert result.xml_export.compile.status == result.xml_export.cold_reopen.status == "passed"
+    assert not any(request.get("include_download_files") for request in requests())
+    assert result.worker.call("ImportProjectXml").succeeded()
+    assert result.pou_download == adapter.PouDownloadReceipt(
+        "unsupported", "download_layout_unconfirmed", ("FBFILE", "FUNFILE"))
+    public = _compile_result(result)
+    assert public["status"] == "passed" and public["pou_download"]["status"] == "unsupported"
+    assert public["pou_download"]["code"] == "download_layout_unconfirmed" and "未验证" in public["message"]
+    assert output.read_bytes() == b"compiled" and source.read_bytes() == b"uncompiled"
+
+
+@pytest.mark.parametrize(("opt_in", "dll_version", "required", "enabled"), [
+    (None, "1.28.5.1", (), False),
+    ("1", "1.28.5.1", ("FBFILE",), True),
+    ("1", "1.29.0.0", ("FBFILE",), False),
+])
+def test_warm_download_request_requires_opt_in_and_matching_dll(
+        fake_adapter, tmp_path, monkeypatch, opt_in, dll_version, required, enabled):
+    controller, requests = fake_adapter
+    installation = replace(controller._installation(), call_dll_version=dll_version)
+    source = tmp_path / "original.gx3"
+    source.write_bytes(b"uncompiled")
+    if opt_in is not None:
+        monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", opt_in)
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: tuple((0x09, name) for name in required))
+
+    result, _ = controller._compile_copy(installation, tmp_path, source, 10, export_xml=True, check_program=True,
+                                         expected_comments={}, comment_context="MAIN", keep_diagnostics=False,
+                                         verify_warm_download=True)
+
+    assert result.status == result.cold_reopen.status == "passed"
+    assert [request.get("include_download_files", False) for request in requests()] == [enabled, enabled]
+    if enabled:
+        assert result.pou_download.status == "passed" and result.pou_download.call.succeeded()
+        assert result.worker.call("GetFileListForDownload").succeeded()
+    else:
+        assert result.pou_download == adapter.PouDownloadReceipt("unsupported", "download_layout_unconfirmed", required)
 
 
 def test_unconfirmed_download_layout_is_reported_without_download_evidence():
@@ -233,6 +289,7 @@ def test_compile_reimports_function_in_the_rebuild_session(fake_adapter, tmp_pat
     source = tmp_path / "original.gx3"
     source.write_bytes(b"uncompiled")
     output = tmp_path / "published.gx3"
+    monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
     monkeypatch.setenv("GX3_FAKE_MODE", "refresh_pou_download")
     monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((0x0A, "FUNFILE"),))
     result = controller.compile_and_reopen_gx3(source, save_output_path=output)
@@ -250,6 +307,7 @@ def test_compile_verifies_fb_download_without_exporting_functions(fake_adapter, 
     controller, requests = fake_adapter
     source = tmp_path / "original.gx3"
     source.write_bytes(b"uncompiled")
+    monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
     monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((0x09, "FBFILE"),))
     result = controller.compile_and_reopen_gx3(source)
     assert result.status == result.pou_download.status == "passed"

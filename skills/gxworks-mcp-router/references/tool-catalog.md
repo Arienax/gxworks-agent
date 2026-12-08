@@ -54,7 +54,7 @@
 | `validate_gx3_ladder` | 按 iQ-F/iQ-R 型号预检梯形图 JSON。查看 `write_path`、离线 `supported_ops` 或原生 `body_mld_capabilities`。FX5U、R04CPU 的浮点比较及 `EMOV` 实数源接受 JSON `60`、`75.5` 或 `E60`、`E75.5` 字符串。 |
 | `create_gx3_project` | local 模式按本机 CPU 和语言菜单新建 GX3。交付 LD/ST 时传 `device_comments`，LD 的 `initial_rungs` 还应填写梯级 `comment`。SFCPU/PSFCPU 返回受保护空工程路径。 |
 | `edit_gx3_project` | local 模式编辑源码、声明和注释。ST 或 LD Program 的局部 `VAR` 可独立用 `local_labels` 修改。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。新增 FB/FUN 必须在编译前由扫描程序调用。 |
-| `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 发布通过的成品。若新增 FB/FUN 未被扫描程序调用，导致下载文件缺失或为 0 字节，返回 `incomplete_pou_download` 并拒绝发布。 |
+| `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 保存通过的工程。需要下载列表核验时单独查看 `pou_download`。默认模式下该核验返回 `unsupported`。 |
 | `list_gxworks2_sessions`, `read_gxworks2_snapshot` | 窗口发现及绑定快照；不等同于持续编辑会话。 |
 | `read_native_device_assignments` | 旧后台地址分配查询，公开版返回 CAPABILITY_UNSUPPORTED。 |
 | `compare_native_compiled_code`, `locate_native_code_steps` | 旧后台代码比较与步号定位，公开版返回 CAPABILITY_UNSUPPORTED。 |
