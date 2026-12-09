@@ -1016,13 +1016,13 @@ def _single_label_import_driver(tmp_path, monkeypatch, language, source, *, evid
                 (transfer_directory / 'change.csv').unlink(missing_ok=True)
                 transfer_directory.rmdir()
         monkeypatch.setattr(owner.tempfile, 'TemporaryDirectory', temporary_directory)
-    observed = dict(raw_bytes=source, origin='active_native_labels', read_transport='native_label_table')
-    def read_labels(name, scope):
-        events.append(('read_labels', name, scope))
+    observed = dict(raw_bytes=source)
+    def export_labels(name, scope):
+        events.append(('export_labels', name, scope))
         assert not transfer_directory.exists()
         return copy.deepcopy(observed)
-    driver.read_labels = read_labels
-    driver._export_label_csv = lambda *args, **kwargs: pytest.fail('Label import must not export the current table')
+    driver._export_label_csv = export_labels
+    driver.read_labels = lambda *args, **kwargs: pytest.fail('Label import must not use the retired active-grid transport')
     driver.snapshot = lambda *args, **kwargs: pytest.fail('Label import must not save a project')
     def command(value):
         assert value == 102
@@ -1058,7 +1058,7 @@ def _single_label_import_driver(tmp_path, monkeypatch, language, source, *, evid
     ('fb', 'Logic', 1, 'VAR'), ('structure', 'Config', 1, None),
 ])
 @pytest.mark.parametrize('evidence', [False, True])
-def test_native_label_import_reads_current_table_once_and_only_transfers_one_import(
+def test_native_label_import_exports_current_table_once_and_only_transfers_one_import(
         tmp_path, monkeypatch, language, scope, owner, class_code, class_name, evidence):
     columns = _SINGLE_IMPORT_HEADERS[language]
     indices = [1, 2, 3, 6] if scope == 'structure' else list(range(11))
@@ -1083,12 +1083,12 @@ def test_native_label_import_reads_current_table_once_and_only_transfers_one_imp
     assert list(tmp_path.rglob('*.csv')) == ([change] if evidence else [])
     assert not list(tmp_path.rglob('before.csv'))
     assert driver._transfers == 1 and rows == original_rows and observed['raw_bytes'] == source
-    assert [event for event in events if event[0] == 'read_labels'] == [('read_labels', owner, scope)]
+    assert [event for event in events if event[0] == 'export_labels'] == [('export_labels', owner, scope)]
     assert [event for event in events if event[0] == 'command'] == [('command', 102)]
     assert [event for event in events if event[0] == 'file_name'] == [('file_name', '从CSV文件读取', str(change))]
     assert [event for event in events if event[0] == 'confirm'] == [('confirm', '读取指定的文件内容。', 6)]
     assert [event for event in events if event[0] == 'wait'] == [('wait',)]
-    assert events[0] == ('read_labels', owner, scope) and events[-1] == ('labels_page', owner, scope)
+    assert events[0] == ('export_labels', owner, scope) and events[-1] == ('labels_page', owner, scope)
     assert len([event for event in events if event[0] == 'temporary_directory']) == (0 if evidence else 1)
     page = '全局标签表' if scope == 'global' else owner + (' 结构体成员表' if scope == 'structure' else ' 局部标签表')
     assert result == dict(completed=True, page=page, transfer_file=str(change))
@@ -1105,7 +1105,7 @@ def test_native_label_import_reads_current_table_once_and_only_transfers_one_imp
 
 @pytest.mark.parametrize('language', ['zh-CN', 'en', 'ja'])
 @pytest.mark.parametrize('scope', ['global', 'program', 'fb', 'structure'])
-def test_native_label_import_rejects_unknown_observed_columns_before_creating_or_dispatching_import(
+def test_native_label_import_rejects_unknown_exported_columns_before_creating_or_dispatching_import(
         tmp_path, monkeypatch, language, scope):
     from gxworks2.engineering_driver import NativeEngineeringDriverError
     indices = [1, 2, 3, 6] if scope == 'structure' else list(range(11))
@@ -1114,6 +1114,6 @@ def test_native_label_import_rejects_unknown_observed_columns_before_creating_or
     driver, events, observed, transfer_directory = _single_label_import_driver(tmp_path, monkeypatch, language, source)
     with pytest.raises(NativeEngineeringDriverError, match='列尚未验证'):
         driver._csv_labels('Owner', scope, [])
-    assert events == [('read_labels', 'Owner', scope)]
+    assert events == [('export_labels', 'Owner', scope)]
     assert observed['raw_bytes'] == source and driver._transfers == 0
     assert not transfer_directory.exists() and list(tmp_path.iterdir()) == []

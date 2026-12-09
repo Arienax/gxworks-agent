@@ -1296,7 +1296,8 @@ def test_visible_fbd_call_verifies_actual_formal_connectivity_in_frozen_native_g
     import zipfile
     from tools.offline_inputs import private_path
     from gxw.models import GXWFormatError
-    from gxw.object_model import generate_object_project, read_project_context
+    from gxw.object_model import generate_object_project, prepare_object_project, read_project_context
+    from gxw.project_writer import write_prepared_project
     from gxw.visible_engineering import verify_fbd_call
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-fb-authoring-mcp-20261015.zip')) as archive:
         after = archive.read('versions/v0007/program.gxw')
@@ -1318,7 +1319,9 @@ def test_visible_fbd_call_verifies_actual_formal_connectivity_in_frozen_native_g
     elif damage == 'disconnect_input':
         # Keep exactly the same nodes and terminals; alter only a real net.
         model['wires'] = [wire for wire in model['wires'] if wire['start'] != [2, 13]]
-        after = generate_object_project(model, baseline=after).data
+        # Construct an intentionally invalid observation for the verifier.
+        # The checked authoring path still rejects the damaged graph.
+        after = write_prepared_project(prepare_object_project(model, baseline=after, save_policy='draft')).data
     if damage is None:
         checked = verify_fbd_call(before, command, after, {'caller': model['program']})
         assert [(row['formal'], row['symbol']) for row in checked['connections']] == [

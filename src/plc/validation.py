@@ -913,7 +913,8 @@ def _validate_reviewed_integer_literal_width(spec, index, value, path):
 
 
 def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_indexed_literals=False,
-                                   allow_buffer_references=False, allow_unverified_devices=False):
+                                   allow_buffer_references=False, allow_unverified_devices=False,
+                                   allow_stored_text_form=False):
     """Validate only dimensions actually reviewed for this CPU/form."""
     if spec is None:
         return
@@ -928,6 +929,15 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     string_branches = set()
     metadata_selectors = set()
     module_selectors = set()
+
+    if (allow_stored_text_form and spec.mnemonic in {'$MOV', '$MOVP'} and len(operands) == 2
+            and re.fullmatch(r'"[^"\r\n]*"', str(operands[0]).strip())):
+        from plc.instruction_steps import instruction_step_width
+        width = instruction_step_width(spec.mnemonic, operands, plc_model=plc_model)
+        # The observed native form admits text input. The saved project's code
+        # page is needed for its size and stays unresolved in the width report.
+        if width.requirements == ('text_encoding',):
+            string_branches.add(0)
 
     for index, descriptions in enumerate(parameters):
         if _validate_reviewed_direct_access_output(spec, operands, index, f'{path}.operands[{index}]',
