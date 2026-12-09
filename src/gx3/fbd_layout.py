@@ -79,7 +79,7 @@ def _network(model, specs, seen):
     return nodes, shapes, links
 
 
-def _columns(nodes, shapes, links):
+def _columns(nodes, shapes, links, *, spread_fanout=False):
     inputs, outputs = defaultdict(list), defaultdict(list)
     for source, target in links:
         inputs[target[0]].append((source, target[1]))
@@ -105,9 +105,15 @@ def _columns(nodes, shapes, links):
         # Draw an independent operand beside its first consumer. A long incoming
         # data wire would otherwise have to cross the preceding control branches.
         if nodes[node]["kind"] == "inVariable" and outputs[node]:
-            levels[node] = min(levels[target] for (target, _), _ in outputs[node]) - 1
+            destinations = [levels[target] for (target, _), _ in outputs[node]]
+            levels[node] = min(destinations) - 1
+            if spread_fanout and min(destinations) != max(destinations):
+                levels[node] -= 1
         columns[levels[node]].append(node)
-    layers = [columns[level] for level in sorted(columns)]
+    column_levels = sorted(columns)
+    layers = [columns[level] for level in column_levels]
+    indices = {level: index for index, level in enumerate(column_levels)}
+    levels = {node: indices[level] for node, level in levels.items()}
     for reverse, adjacent, side in ((False, inputs, "output"), (True, outputs, "input"), (False, inputs, "output")):
         rows = {key: row for column in layers for row, key in enumerate(column)}
         for column in reversed(layers) if reverse else layers:
@@ -256,7 +262,7 @@ def _route(start, end, obstacles, occupied, net, lanes, left_gap, right_gap):
     return best_path, best_score
 
 
-def _route_links(links, layers, shapes, levels, positions, boxes):
+def _route_links(links, layers, shapes, levels, positions, boxes, *, try_lower_channel=False):
     nets = _net_ids(links)
     occupied, routed = [], {}
     bottom = max(box[3] for box in boxes.values())
@@ -281,6 +287,12 @@ def _route_links(links, layers, shapes, levels, positions, boxes):
             if path is None:
                 raise GX3FormatError(f"No isolated orthogonal FBD route between {source} and {target}")
             counts["bottom_bus_fallbacks"] += 1
+        elif try_lower_channel and score[0] and bottom < _GRID_MAX:
+            detour, detour_score = _route(start, end, obstacles, occupied, nets[index],
+                                         (bottom + 1,), left_gap, right_gap)
+            if detour is not None and detour_score[0] < score[0]:
+                path, score = detour, detour_score
+                counts["bottom_bus_fallbacks"] += 1
         crossings, length, points = score
         counts["crossings"] += crossings
         counts["total_wire_length"] += length
@@ -302,6 +314,16 @@ def _existing_extents(existing):
     return (max(8, max(rows) + _NETWORK_GAP) if rows else 8), max(0, order)
 
 
+def _network_geometry(nodes, shapes, links, top, *, spread_fanout=False):
+    layers, inputs, outputs, levels = _columns(nodes, shapes, links, spread_fanout=spread_fanout)
+    positions = _place(layers, shapes, inputs, outputs, top)
+    boxes = {node: (x, y, x + shapes[node][0], y + shapes[node][1]) for node, (x, y) in positions.items()}
+    if any(max(box) > _GRID_MAX for box in boxes.values()):
+        raise GX3FormatError("FBD layout exceeds the coordinate range")
+    wires, counts = _route_links(links, layers, shapes, levels, positions, boxes, try_lower_channel=spread_fanout)
+    return layers, positions, boxes, wires, counts
+
+
 def layout_fbddb(networks, *, specs, existing=None):
     """Place each independent network and return geometry plus ordered worksheet edits."""
     if not isinstance(networks, (list, tuple)) or not networks:
@@ -312,13 +334,22 @@ def layout_fbddb(networks, *, specs, existing=None):
     top, order = _existing_extents(existing or {})
     for model in networks:
         declarations, shapes, links = _network(model, specs, seen)
-        layers, inputs, outputs, levels = _columns(declarations, shapes, links)
-        positions = _place(layers, shapes, inputs, outputs, top)
-        boxes = {node: (x, y, x + shapes[node][0], y + shapes[node][1]) for node, (x, y) in positions.items()}
-        if any(max(box) > _GRID_MAX for box in boxes.values()) or order + len(boxes) > _GRID_MAX:
-            raise GX3FormatError("FBD layout exceeds the coordinate or execution order range")
-        network_wires, counts = _route_links(links, layers, shapes, levels, positions, boxes)
-        for column in layers:
+        if order + len(declarations) > _GRID_MAX:
+            raise GX3FormatError("FBD layout exceeds the execution order range")
+        geometry = _network_geometry(declarations, shapes, links, top)
+        execution_columns = geometry[0]
+        if geometry[-1]["crossings"]:
+            # A long branch from a shared operand may need room before the
+            # first consumer's neighbors and below the last consumer's inputs.
+            try:
+                alternate = _network_geometry(declarations, shapes, links, top, spread_fanout=True)
+            except GX3FormatError:
+                pass
+            else:
+                if alternate[-1]["crossings"] < geometry[-1]["crossings"]:
+                    geometry = alternate
+        _, positions, boxes, network_wires, counts = geometry
+        for column in execution_columns:
             for node in column:
                 order += 1
                 position = positions[node]

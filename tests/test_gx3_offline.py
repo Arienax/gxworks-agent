@@ -294,6 +294,30 @@ def _flow_link(source, target, source_port=None, target_port=None):
     return dict(source=a, target=b)
 
 
+@pytest.mark.parametrize("cpu", ("FX5UJ", "R04ENCPU"))
+def test_fbd_layout_routes_shared_divisor_past_the_comparison(cpu):
+    from gx3.fbd_edits import _block_specs
+    from gx3.fbd_layout import layout_fbddb
+
+    nodes = [dict(key=key, kind="inVariable", symbol=symbol)
+             for key, symbol in (("den", "iDen"), ("zero", "iZero"), ("num", "iNum"))]
+    nodes.extend([dict(key="guard", kind="block", type_name="NE"),
+                  dict(key="divide", kind="block", type_name="DIV_E"),
+                  dict(key="valid", kind="outVariable", symbol="bValid"),
+                  dict(key="quot", kind="outVariable", symbol="iQuot")])
+    wires = [_flow_link("den", "guard", target_port="IN1"), _flow_link("zero", "guard", target_port="IN2"),
+             _flow_link("guard", "divide", "NE", "EN"), _flow_link("num", "divide", target_port="IN1"),
+             _flow_link("den", "divide", target_port="IN2"), _flow_link("divide", "valid", "ENO"),
+             _flow_link("divide", "quot", "DIV_E")]
+    layout = layout_fbddb([dict(nodes=nodes, connections=wires)], specs=_block_specs((), cpu=cpu))
+
+    assert [layout["metrics"][key] for key in ("crossings", "node_overlaps", "wire_node_collisions")] == [0, 0, 0]
+    assert [(wire["source"], wire["target"]) for wire in layout["wires"]] == [
+        (wire["source"]["node"], wire["target"]["node"]) for wire in wires]
+    assert len({wire["source_anchor"] for wire in layout["wires"] if wire["source"] == "den"}) == 1
+    assert [node["key"] for node in layout["nodes"]] == ["den", "zero", "guard", "num", "divide", "valid", "quot"]
+
+
 @pytest.mark.parametrize("count", [2, 3, 4, 28])
 def test_fbd_mux_variant_layout_and_write_use_selected_pins(tmp_path, count):
     from gx3.fbd_edits import _block_specs
