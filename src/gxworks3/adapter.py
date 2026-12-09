@@ -1032,6 +1032,7 @@ class GxWorks3Adapter:
     def import_project_declarations(
         self, source_path: PathArg, output_path: PathArg, *, plc_model: str,
         structs=(), global_labels=(), local_labels=(), new_pous=(), timeout: float = DEFAULT_TIMEOUT,
+        fbd_library_types=(),
     ) -> SaveReceipt:
         """Merge declarations and add ST POUs via an isolated GX Works3 XML import."""
         from gx3.offline_project import read_gx3_project
@@ -1085,7 +1086,8 @@ class GxWorks3Adapter:
                     root = ElementTree.parse(compiled_dir / "cold" / "compiled.xml",
                                              parser=ElementTree.XMLParser(target=_ExportTreeBuilder())).getroot()
                 payload = declaration_import_xml(root, identity[1], structs=structs, global_labels=global_labels,
-                                                 local_labels=local_labels, new_pous=new_pous)
+                                                 local_labels=local_labels, new_pous=new_pous,
+                                                 fbd_library_types=fbd_library_types)
             except (ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
                 raise GxWorks3Error("invalid_declarations", str(error)) from error
             change.write_bytes(payload)
@@ -1140,6 +1142,7 @@ class GxWorks3Adapter:
         self, source_path: PathArg, *, save_output_path: PathArg | None = None, export_xml: bool = False,
         timeout: float = DEFAULT_TIMEOUT, keep_diagnostics: bool = False, check_program: bool = True,
         expected_comments: Mapping[str, str] | None = None, comment_context: str = "MAIN",
+        before_publish=None, include_pou_download_metadata: bool = True,
     ) -> CompileAndReopenReceipt:
         """Rebuild a copy and verify its compiled state and POU identities, with opt-in download checks."""
         from gx3.models import GX3FormatError
@@ -1168,8 +1171,15 @@ class GxWorks3Adapter:
                     function_import = self._export_function_import(installation, directory / "function-export", source,
                                                                    timeout, registered)
             result, saved = self._compile_copy(installation, directory, source, timeout,
-                                               project_import=function_import, **options)
-            if result.cold_reopen.status == "passed" and result.pou_download.status != "failed" and output is not None:
+                                               project_import=function_import,
+                                               include_pou_download_metadata=include_pou_download_metadata, **options)
+            if before_publish is not None and result.status == "passed":
+                cold_path = directory / "cold" / "compiled.gx3"
+                if not before_publish(cold_path, result):
+                    result = replace(result, status="failed", code="cold_source_mismatch")
+            publish = (result.status == "passed" if before_publish is not None else
+                       result.cold_reopen.status == "passed" and result.pou_download.status != "failed")
+            if publish and output is not None:
                 publish_new_gx3(saved, output)
                 result = replace(result, save=replace(result.save, artifact=replace(result.save.artifact, path=output)))
             return replace(result, diagnostics_directory=directory if keep_diagnostics else None)
@@ -1282,7 +1292,8 @@ class GxWorks3Adapter:
             return None
 
     def _compile_copy(self, installation, directory, source, timeout, *, export_xml, check_program,
-                      expected_comments, comment_context, keep_diagnostics, project_import=None, verify_warm_download=False):
+                      expected_comments, comment_context, keep_diagnostics, project_import=None, verify_warm_download=False,
+                      include_pou_download_metadata=True):
         from gx3.models import GX3FormatError
 
         project = directory / "compile" / "input.gx3"
@@ -1297,7 +1308,8 @@ class GxWorks3Adapter:
             xml = project.with_name("functions.xml" if refreshed_files else "ladder.xml")
             xml.write_bytes(payload)
             arguments["declaration_import_path"] = _windows_path(xml)
-        packed_download_enabled = (installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL
+        packed_download_enabled = (include_pou_download_metadata
+                                   and installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL
                                    and os.environ.get("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") == "1")
         if verify_warm_download and packed_download_enabled:
             arguments["include_download_files"] = True

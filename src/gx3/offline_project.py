@@ -82,7 +82,7 @@ def read_gx3_project(source: bytes | str | Path):
 
     blocks = [block for item in sources if item["language"] == "LD" for block in item.get("blocks", ())]
     dirty = [block["id"] for block in blocks if block["compile_state"] == "stale"]
-    if dirty:
+    if dirty or any(item.get("compile_state") == "stale" for item in sources if item["language"] == "FBD"):
         compile_state = "stale"
     elif blocks and all(item["language"] == "LD" and "blocks" in item for item in sources):
         compile_state = "translated"

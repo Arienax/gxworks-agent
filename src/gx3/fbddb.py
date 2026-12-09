@@ -4,10 +4,14 @@
 """Decode GX Works3 worksheet geometry, retaining the original SQLite image."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import json
+from pathlib import Path
 import re
+from uuid import NAMESPACE_OID, uuid5
 from xml.etree import ElementTree as ET
 
-from .container import read_database
+from .container import read_container, read_database
+from .metadata import normalize_guid, pou_names, read_metadata
 from .models import AnalysisState, GX3FormatError
 
 
@@ -56,6 +60,76 @@ class FBDDatabase:
     schema: tuple[dict, ...]
     worksheets: tuple[dict, ...]
     extra_columns: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FBDEditPlan:
+    source_fingerprint: str
+    cpu: str
+    member: str
+    worksheet_id: str
+    canvas_index: int
+    create: bool
+    storage: str
+    xml: str
+    assigned_ids: dict[str, str]
+    untouched_node_ids: tuple[str, ...]
+    program: str | None
+    declarations_json: str
+
+
+def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, create=False,
+                     canvas_index=0, program=None, local_labels=(), new_pous=()):
+    """Plan explicit FBD/LD edits against a single version of a native ZIP project."""
+    from xml.parsers.expat import ExpatError
+
+    from .fbd_edits import EMPTY_CANVAS, edit_canvas
+
+    try:
+        raw = project if isinstance(project, bytes) else Path(project).read_bytes()
+        container = read_container(raw)
+        metadata = read_metadata(container)
+        cpu = metadata["cpu"]
+        if container.kind != "zip" or cpu not in {"FX5U", "R04CPU"}:
+            raise GX3FormatError("FBD edits require a GX3 ZIP for FX5U or R04CPU")
+        members = container.with_suffix("_FBDDB.db")
+        if member is None and len(members) == 1:
+            member = members[0]
+        if member not in members:
+            raise GX3FormatError("Select one FBDDB member")
+        if type(canvas_index) is not int or canvas_index < 0 or not edits:
+            raise GX3FormatError("Select a canvas and supply FBD edits")
+        database = deserialize_fbddb(container.members[member], member)
+        if create:
+            if database.worksheets or database.extra_columns:
+                raise GX3FormatError("Creating a worksheet requires an empty native FBDDB")
+            key = "_guid/" + str(uuid5(NAMESPACE_OID, container.fingerprint + member))
+            if worksheet_id not in (None, key):
+                raise GX3FormatError("The planner assigns the new worksheet ID")
+            xml, storage = EMPTY_CANVAS, "blob"
+        else:
+            sheets = [s for s in database.worksheets if worksheet_id in (None, s["id"])]
+            if len(sheets) != 1:
+                raise GX3FormatError("Select one existing FBD worksheet")
+            sheet = sheets[0]
+            key, xml, storage = sheet["id"], sheet["xml"], sheet["storage"]
+        if local_labels or new_pous:
+            if not isinstance(program, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", program):
+                raise GX3FormatError("Declarations require the owning FBD Program name")
+            if create:
+                if len(members) != 1 or any(container.with_suffix(suffix) for suffix in ("_LDDB.db", "_STDB.db")):
+                    raise GX3FormatError("Blank-canvas declarations require a single source body")
+            elif pou_names(metadata, (normalize_guid(key),)) != [program]:
+                raise GX3FormatError("The selected worksheet has no verified association with that Program")
+        payload, ids, untouched = edit_canvas(xml, canvas_index, edits, local_labels, new_pous)
+        declarations = json.dumps(dict(local_labels=list(local_labels), new_pous=list(new_pous)),
+                                  ensure_ascii=False, sort_keys=True)
+        if payload == xml and not (local_labels or new_pous):
+            raise GX3FormatError("FBD plan does not change the selected worksheet")
+        return FBDEditPlan(container.fingerprint, cpu, member, key, canvas_index, bool(create), storage,
+                           payload, ids, untouched, program, declarations)
+    except (OSError, TypeError, KeyError, AttributeError, ET.ParseError, ExpatError, RecursionError) as error:
+        raise GX3FormatError(f"Invalid FBD edit plan: {error}") from error
 
 
 def _tag(element):
@@ -262,8 +336,10 @@ def serialize_fbddb_unchanged(database: FBDDatabase) -> bytes:
 def _mil_label_refs(data, member):
     refs = defaultdict(set)
     with read_database(data, member) as db:
-        for key, text in db.execute("SELECT id, data FROM MIL WHERE ConvTarget=1 AND typeof(data)='text'"):
-            refs[key].update((group, int(row)) for group, row in _LABEL_REFERENCE.findall(text))
+        for key, text in db.execute(
+            "SELECT id, CASE WHEN ConvTarget=1 AND typeof(data)='text' THEN data END FROM MIL"
+        ):
+            refs[key].update((group, int(row)) for group, row in _LABEL_REFERENCE.findall(text or ""))
     return refs
 
 
@@ -299,18 +375,24 @@ def read_fbddb(data, member, *, mil_data=None, label_rows=None, instance_rows=()
     database = deserialize_fbddb(data, member)
     worksheets = list(database.worksheets)
     reasons = ["FBD variable effects are not decoded"]
-    if mil_data is not None and label_rows:
+    compile_state = "unconfirmed_offline"
+    if mil_data is not None:
         mil_member = member[:-len("_FBDDB.db")] + "_MilDB.db"
         try:
             refs = _mil_label_refs(mil_data, mil_member)
         except GX3FormatError as error:
             reasons.append(str(error))
         else:
+            stale = [sheet["id"] for sheet in worksheets if sheet["id"] not in refs]
+            if stale:
+                compile_state = "stale"
+                reasons.append("FBD worksheet has no current row in the body MIL table")
             instances = defaultdict(list)
             for row in instance_rows:
                 instances[(row["RootLabelID"], row["RootRowID"])].append(row)
-            for sheet in worksheets:
-                _bind_labels(sheet, refs[sheet["id"]], label_rows, instances)
+            if label_rows:
+                for sheet in worksheets:
+                    _bind_labels(sheet, refs.get(sheet["id"], ()), label_rows, instances)
     if any(sheet["unresolved_edges"] or sheet["duplicate_ids"] or
            any(not wire["resolved"] for wire in sheet["wires"]) for sheet in worksheets):
         reasons.append("FBD worksheet includes unresolved connection references")
@@ -320,4 +402,4 @@ def read_fbddb(data, member, *, mil_data=None, label_rows=None, instance_rows=()
     return dict(member=member, name=member, language="FBD", worksheets=worksheets,
                 database_schema=list(database.schema), opaque_schema=opaque_schema,
                 extra_worksheet_columns=list(database.extra_columns),
-                analysis_state=AnalysisState("partial", tuple(reasons)), compile_state="unconfirmed_offline")
+                analysis_state=AnalysisState("partial", tuple(reasons)), compile_state=compile_state)

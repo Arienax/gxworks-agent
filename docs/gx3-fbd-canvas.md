@@ -66,7 +66,7 @@ FX5U 和 R04CPU 的 S1–S4 均完成原样回写 → `PlcAi.GxWorks3Adapter.exe
 
 ### 本机原始数据
 
-本机资料目录为 `D:\gxworks-agent-private\research\gx3\fbd-canvas-phase1-20261209`。各 `<CPU>/S<n>/` 下的对应文件如下。
+阶段 1 交付的证据目录按 `<CPU>/S<n>/` 组织。
 
 | 用途 | 文件 |
 | --- | --- |
@@ -77,8 +77,41 @@ FX5U 和 R04CPU 的 S1–S4 均完成原样回写 → `PlcAi.GxWorks3Adapter.exe
 
 资料目录根部的 `roundtrip-summary.json` 汇集 8 份工程的编译进程 ID、冷重开进程 ID、诊断计数与二次读回结果。
 
-## 阶段 2 接口设计
+## 阶段 2 确定性写入
 
-1. `plan_fbddb_edits(project, member, worksheet_id, edits)` 返回基于该 worksheet 的变更计划。节点以画布和 `localId` 定位，引脚以方向、名称和原生参数 ID 定位。连接操作显式提交端点与折点。新增 worksheet 使用独立的创建操作，由写器按已验证的 ID 规则分配标识。
-2. `apply_fbddb_edits(project, plan)` 检查源 worksheet 与计划读入时一致，校验端点及悬空引用，再一次写入所选记录。对同一变更同时涉及的标签、实例和 POU 绑定建立单次事务。复制其他成员并将受影响的编译状态标记为待验证。
-3. `validate_fbddb_edits(source, result)` 对候选调用现有原生编译与冷重开，比较节点、引脚、路由、标签和未编辑 POU，再交付候选工程。首批操作覆盖 FX5U/R04CPU 已建立原生样本的增量修改。新对象或关联字段经原生增量样本核实后再开放。
+| 接口 | 契约 |
+| --- | --- |
+| `gx3.fbddb.plan_fbddb_edits(project, member, worksheet_id, edits, *, create, canvas_index, program, local_labels, new_pous)` | 输入网格位置、执行号与具名端点，可用新节点键或已有 `localId` 引用。空表创建时分配稳定的 worksheet GUID。节点与引脚 ID 分配在原画布使用的 ID 上界之后。 |
+| `gx3.writer.apply_fbddb_edits(project, plan, *, adapter)` | 核对来源版本，只在临时 SQLite 事务中写目标 worksheet。标签和新 ST FB 由注入的 GX Works3 适配器先在隔离工程导入声明。目标画布仍从原源数据库的字节范围增量写入。 |
+| `gx3.writer.validate_fbddb_edits(source, result, *, adapter, output_path, timeout)` | 用 GX Works3 1.128.0.1 按程序检查重编译，再在独立进程冷重开。比较目标 XML、所有源数据库和类型声明，编译、警告、检查警告及冷读条件全部满足后发布。调用方可传入 `GxWorks3Adapter()`。 |
+
+首批操作为 `add_node`、`set_symbol`、`move_node`、`connect`、`disconnect`。折点以目标到源的顺序提交，首尾由引脚锚点生成。移动节点时，同一计划应拆下并重新连接受影响的线路。离线规划检查引脚、执行顺序、重叠、悬空输入及折线路径。分支由同一目标引脚的多条连接记录表达。
+
+支持左母线、触点、线圈、输入和输出变量，以及 FX5U/R04CPU 样本验证过的 MOV、TON 和本次声明的自定义 ST FB。未编辑的节点、线及扩展保留原有 XML 字节范围。改写已有 worksheet 后删除对应的 MIL 生成行。结果标为 `stale`，重新读取含 MIL 表的工程时也能识别这项失效。原生全工程编译标志由现有适配器的显式重建刷新。
+
+### 阶段 2 原生验证
+
+| 场景 | CPU | 节点 / 连线 | 错误 / 警告 / 检查警告 | 冷读及 SVG |
+| --- | --- | ---: | ---: | --- |
+| W1 · 常开触点和线圈 | FX5U、R04CPU | 3 / 2 | 0 / 0 / 0 | 一致 |
+| W2 · 并联、常闭、上升沿、SET/RESET | FX5U、R04CPU | 10 / 8 | 0 / 0 / 0 | 一致 |
+| W3 · MOV、TON，INT/TIME 标签和定时器实例 | FX5U、R04CPU | 21 / 17 | 0 / 0 / 0 | 一致 |
+| W4 · 双 ST FB 实例及独立保护触点 | FX5U、R04CPU | 33 / 27 | 0 / 0 / 0 | 一致 |
+| W5 · 修改局部触点并追加 MOV 网络 | FX5U | 33 / 27 | 0 / 0 / 0 | 一致，26 个原节点逐字节相同 |
+| W6 · 修改局部触点并追加 MOV 网络 | R04CPU | 33 / 27 | 0 / 0 / 0 | 一致，26 个原节点逐字节相同 |
+
+各场景以实际冷重开导出的 PLCopen XML 核对 JSON 与 SVG 的几何、节点序列和连线路径。W5/W6 的补充验证在源工程副本中加入不透明 XML 扩展及 SQLite 表，两者通过直接增量写入和原生冷重开后均相同。跳转、显式连接符及跨页引用的写入仍需对应原生格式证据。
+
+每个场景有 `source.gx3`、`request.json`、`plan.json`、`candidate.gx3`、`validated.gx3`、`validation.json`、`native-cold-export.xml`、`compiled-diagnostics/` 与 `native-svg-comparison.json`。证据总表为 `native-summary.json`。
+
+### 阶段 2 回归
+
+- 源码布局和架构约束合计 230 项通过。主运行通过 229 项，另 1 项能力清单检查以本地资料补跑通过。
+- GX3 与适配器常规套件 509 项通过、33 项依 opt-in 条件跳过、1 项按受保护示例限制排除。沿用 `tests/test_gx3_offline.py` 的所有权登记。
+- GX2 快速套件 338 项通过、1 项已知失败，与阶段 1 回执一致。失败用例仍为 `test_csv_analysis_keeps_the_ordered_ir_when_the_drawing_preview_fails`。
+
+### 阶段 3 衔接
+
+1. 让自由画布布局器输出节点位置、引脚锚点及折点，调用阶段 2 的计划器检查布局后再写入。
+2. 让 `catalog_cache` 以实际 CPU、GX Works3 版本和指令形态给出准入、引脚和类型，再扩展当前经原生实测的块接口。
+3. 在 `gx3_authoring` 将明确的 FBD/LD 计划接入 MCP，沿用候选保存、原生验收、诊断投影及适配器隔离。新增自然语言生成可先输出布局和变更计划，再沿同一链路提交。

@@ -5,6 +5,7 @@
 import io
 import json
 import sqlite3
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import py7zr
@@ -13,10 +14,12 @@ import pytest
 from application.offline_project import inspect_project_container
 from gx3.analysis import build_gx3_xref, diff_gx3_projects, lint_gx3_project, trace_gx3_device
 from gx3.container import read_container, read_database
+from gx3.fbddb import plan_fbddb_edits, read_fbddb
 from gx3.lddb import parse_ladder, verify_lddb_roundtrip
 from gx3.models import GX3FormatError, GX3ProtectionError
 from gx3.offline_project import read_gx3_project, read_gx3_source
 from gx3.writer import edit_device_comments, edit_inline_st_source, edit_ld_operand, edit_st_source, reconcile_comment_import
+from gx3.writer import apply_fbddb_edits, validate_fbddb_edits
 
 
 RUNG = "00000000-0000-0000-0000-000000000005"
@@ -180,6 +183,184 @@ def test_fbd_noop_keeps_unknown_storage_and_other_pous(tmp_path):
     result = roundtrip_fbddb(source)
     assert result.raw == source and result.changed_member == member
     assert result.compile_state == "unconfirmed_offline"
+
+
+FBD_MEMBER = "body_FBDDB.db"
+FBD_MIL_MEMBER = "body_MilDB.db"
+FBD_SCHEMA = "CREATE TABLE worksheet (id text primary key, data TEXT)"
+
+
+def test_fbd_blank_plan_allocates_worksheet_node_and_rail_pin_ids_deterministically(tmp_path):
+    source = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "blank", FBD_SCHEMA)})
+    edits = [
+        dict(op="add_node", kind="leftPowerRail", key="rail", position=(5, 8), execution_order=1),
+        dict(op="add_node", kind="contact", key="contact", position=(11, 8), execution_order=2, symbol="M0"),
+        dict(op="add_node", kind="coil", key="coil", position=(31, 8), execution_order=3, symbol="M10"),
+        dict(op="connect", source={"node": "rail", "port": "2"}, target={"node": "contact"}),
+        dict(op="connect", source={"node": "contact"}, target={"node": "coil"}),
+    ]
+    plan = plan_fbddb_edits(source, edits=edits, create=True)
+    repeat = plan_fbddb_edits(source, edits=edits, create=True)
+    assert plan == repeat
+    assert plan.worksheet_id.startswith("_guid/")
+    assert plan.assigned_ids == {"rail": "1", "contact": "3", "coil": "4"}
+    result = apply_fbddb_edits(source, plan)
+    assert result.raw == apply_fbddb_edits(source, repeat).raw
+    assert result.changed_members == (FBD_MEMBER,)
+    assert result.compile_state == "stale"
+    sheet, = read_fbddb(read_container(result.raw).members[FBD_MEMBER], FBD_MEMBER)["worksheets"]
+    assert (sheet["id"], sheet["storage"]) == (plan.worksheet_id, "blob")
+    assert sheet["nodes"][0]["ports"][0]["formal_parameter"] == "2"
+    assert [(wire["source"], wire["target"], wire["positions"]) for wire in sheet["wires"]] == [
+        ("1", "3", [(11, 10), (9, 10)]), ("3", "4", [(31, 10), (24, 10)]),
+    ]
+    move = dict(op="move_node", node="3", position=(11, 12))
+    with pytest.raises(GX3FormatError, match="without a matching route"):
+        plan_fbddb_edits(result.raw, edits=[move])
+    links = [
+        dict(source={"node": "1", "port": "2"}, target={"node": "3"}, bends=[(10, 14), (10, 10)]),
+        dict(source={"node": "3"}, target={"node": "4"}, bends=[(27, 10), (27, 14)]),
+    ]
+    reroute = plan_fbddb_edits(result.raw, edits=[
+        *(dict(op="disconnect", source=link["source"], target=link["target"]) for link in links),
+        move,
+        *(dict(op="connect", **link) for link in links),
+    ])
+    patched = apply_fbddb_edits(result.raw, reroute)
+    sheet, = read_fbddb(read_container(patched.raw).members[FBD_MEMBER], FBD_MEMBER)["worksheets"]
+    assert reroute.untouched_node_ids == ("1",)
+    assert [wire["positions"] for wire in sheet["wires"]] == [
+        [(11, 14), (10, 14), (10, 10), (9, 10)], [(31, 10), (27, 10), (27, 14), (24, 14)],
+    ]
+
+    with pytest.raises(GX3FormatError, match="output pin"):
+        bad_pin = {**edits[3], "source": {"node": "rail", "port": "9"}}
+        plan_fbddb_edits(source, edits=[*edits[:3], bad_pin, edits[4]], create=True)
+    with pytest.raises(GX3FormatError, match="overlaps"):
+        plan_fbddb_edits(source, edits=[edits[0], {
+            **edits[1], "kind": "inVariable", "position": (6, 8),
+        }], create=True)
+    changed = archive({**read_container(source).members, "opaque": b"different revision"})
+    with pytest.raises(GX3FormatError, match="different project revision"):
+        apply_fbddb_edits(changed, plan)
+
+
+def test_fbd_edit_preserves_opaque_records_and_invalidates_only_the_edited_mil_row(tmp_path):
+    opaque = '<futureShape localId="90" privateId="42"><payload /></futureShape>'
+    xml = ('<body><LD>' + opaque + '<contact localId="1"><variable>M0</variable></contact></LD></body>')
+    payload = ("\ufeff" + xml).encode("utf-16-le")
+    other = b"<\x00L\x00D\x00/\x00>\x00"
+    worksheet = db(tmp_path, "worksheets", """
+        CREATE TABLE worksheet (id text primary key, data TEXT, future BLOB);
+        CREATE TABLE FutureData (payload BLOB);
+        INSERT INTO FutureData VALUES (X'1234');
+    """, [("INSERT INTO worksheet VALUES (?, ?, ?)", [
+        ("target", payload, b"\x00\xff"), ("other", other, b"\xff\x00"),
+    ])])
+    mil_schema = "CREATE TABLE MIL (id text primary key, pos REAL, data TEXT, ConvTarget INTEGER)"
+    sibling_mil = ("other", 2.0, "compiled other", 1)
+    mil = db(tmp_path, "mil", mil_schema, [("INSERT INTO MIL VALUES (?, ?, ?, ?)", [
+        ("target", 1.0, "compiled target", 1), sibling_mil,
+    ])])
+    source = archive({"Config.xml": config(), FBD_MEMBER: worksheet, FBD_MIL_MEMBER: mil,
+                      "other_FBDDB.db": worksheet, "other_MilDB.db": mil, "_Project.txc": b"opaque"})
+    plan = plan_fbddb_edits(source, FBD_MEMBER, "target", [dict(op="set_symbol", node="1", symbol="M2")])
+    result = apply_fbddb_edits(source, plan)
+    assert result.changed_members == (FBD_MEMBER, FBD_MIL_MEMBER)
+    assert plan.untouched_node_ids == ("90",)
+    original, updated = read_container(source), read_container(result.raw)
+    assert read_gx3_project(result.raw)["compile_state"] == "stale"
+    for name in original.members.keys() - set(result.changed_members):
+        assert updated.members[name] == original.members[name]
+    with read_database(updated.members[FBD_MEMBER], FBD_MEMBER) as connection:
+        rows = [tuple(row) for row in connection.execute("SELECT * FROM worksheet ORDER BY id")]
+        assert rows == [
+            ("other", other, b"\xff\x00"),
+            ("target", payload.replace("M0".encode("utf-16-le"), "M2".encode("utf-16-le")), b"\x00\xff"),
+        ]
+        assert connection.execute("SELECT payload FROM FutureData").fetchone()[0] == b"\x12\x34"
+    with read_database(updated.members[FBD_MIL_MEMBER], FBD_MIL_MEMBER) as connection:
+        assert [tuple(row) for row in connection.execute("SELECT * FROM MIL")] == [sibling_mil]
+
+
+@pytest.mark.parametrize("failure", [None, "warning", "worksheet"], ids=["clean", "warning", "worksheet-mismatch"])
+def test_fbd_declarations_and_cold_readback_control_publication(tmp_path, monkeypatch, failure):
+    from gxworks3.adapter import (
+        ColdReopenReceipt, CompileAndReopenReceipt, CompileReceipt, GxWorks3Adapter, ProjectArtifact,
+        SaveReceipt, StageReceipt, WorkerReceipt,
+    )
+
+    empty = db(tmp_path, "blank-declarations", FBD_SCHEMA)
+    source = archive({"Config.xml": config(), FBD_MEMBER: empty})
+    labels = db(tmp_path, "local-labels", """
+        CREATE TABLE ColumnDefineMst (ColumnID INTEGER, ColumnType INTEGER);
+        CREATE TABLE ColumnMappingMst (LabelTypeID INTEGER, ColumnID INTEGER);
+        CREATE TABLE LabelTbl (LabelID TEXT, LabelTypeID INTEGER);
+        CREATE TABLE ColumnDataTbl (LabelID TEXT, RowID INTEGER, ColumnID INTEGER,
+            ColumnStrValue TEXT, ColumnIntValue INTEGER);
+        CREATE TABLE ArrayInfoTbl (LabelID TEXT, RowID INTEGER, ArrayNo INTEGER, StartNo INTEGER, ArrayCount INTEGER);
+        CREATE TABLE RowRelationTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT);
+        CREATE TABLE DeviceAssignTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT, RelatedRowID INTEGER,
+            MELSECDevice TEXT);
+        CREATE TABLE InstanceLayerTbl (LabelID TEXT, RowID INTEGER, ParentInstanceID INTEGER);
+        CREATE TABLE StructureLayerTbl (LabelID TEXT, RowID INTEGER, LeftPt INTEGER, RightPt INTEGER);
+        CREATE TABLE RowTbl (LabelID TEXT, RowID INTEGER, RowNo INTEGER);
+        INSERT INTO LabelTbl VALUES ('101', 5121);
+        INSERT INTO RowTbl VALUES ('101', 1, 1);
+        INSERT INTO ColumnDataTbl VALUES ('101', 1, 2, 'LocalInput', 0), ('101', 1, 3, '', 4);
+    """)
+    adapter = GxWorks3Adapter(installation=SimpleNamespace(executable_version="1.128.0.1", call_dll_version="test"))
+    declaration = dict(name="LocalInput", data_type="INT", **{"class": "VAR"})
+
+    def fake_import(path, output, *, plc_model, local_labels, new_pous, fbd_library_types):
+        assert path.read_bytes() == source
+        assert (plc_model, local_labels, new_pous, fbd_library_types) == (
+            "FX5U", [dict(pou="ProgPou", declarations=[declaration])], [], (),
+        )
+        output.write_bytes(archive({**read_container(path).members, "LabelData.db": labels}))
+        return StageReceipt("passed")
+
+    monkeypatch.setattr(adapter, "import_project_declarations", fake_import)
+    plan = plan_fbddb_edits(source, edits=[
+        dict(op="add_node", kind="inVariable", key="value", position=(5, 8), execution_order=1, symbol="LocalInput"),
+    ], create=True, program="ProgPou", local_labels=[declaration])
+    result = apply_fbddb_edits(source, plan, adapter=adapter)
+    assert result.declaration_receipt.status == "passed"
+    assert read_container(result.raw).members["LabelData.db"] == labels
+
+    def fake_compile(_installation, directory, candidate, _timeout, **options):
+        assert candidate.read_bytes() == result.raw
+        assert options["export_xml"] and options["check_program"]
+        cold = directory / "cold" / "compiled.gx3"
+        cold.parent.mkdir()
+        cold.write_bytes(archive({**read_container(candidate).members, FBD_MEMBER: empty})
+                         if failure == "worksheet" else candidate.read_bytes())
+        cold.with_suffix(".xml").write_text("<project/>", encoding="utf-16")
+        return CompileAndReopenReceipt(
+            "passed",
+            compile=CompileReceipt("passed", compiled_after=True, errors=0, warnings=int(failure == "warning"),
+                                   check_warnings=0),
+            save=SaveReceipt("passed", artifact=ProjectArtifact(cold.stat().st_size, "", cold)),
+            cold_reopen=ColdReopenReceipt("passed", compiled=True,
+                                          worker=WorkerReceipt("inspect_cold", 2, 0, 0, None, None)),
+            worker=WorkerReceipt("compile", 1, 0, 0, None, None),
+        ), cold
+
+    monkeypatch.setattr(adapter, "_compile_copy", fake_compile)
+    output = tmp_path / "published.gx3"
+    verified = validate_fbddb_edits(source, result, output_path=output, adapter=adapter)
+    assert verified.cold_export_xml == "<project/>"
+    assert verified.comparison["independent_cold_process"]
+    assert verified.comparison["declarations_match"]
+    assert verified.comparison["rebuilt"] is (failure != "warning")
+    assert verified.comparison["worksheet_matches"] is (failure != "worksheet")
+    if failure is None:
+        assert verified.status == "passed"
+        assert output.read_bytes() == result.raw
+    else:
+        assert verified.status == "failed"
+        assert verified.native.code == "cold_source_mismatch"
+        assert not output.exists()
 
 
 @pytest.mark.parametrize('edge, expected', [('p', 'rising'), ('f', 'falling')])
