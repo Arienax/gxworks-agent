@@ -237,7 +237,7 @@ def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None
         model = copy.deepcopy(options.get('model', candidate))
         model['program'] = name
         if baseline is None and isinstance(model.get('declaration_edits'), dict):
-            target_ctx = read_project_context(raw, name)
+            target_ctx = read_project_context(raw, name, target_model=cpu)
             local_table = target_ctx.sources.local_table
             edits = model['declaration_edits']
             foreign_locals = [
@@ -291,7 +291,7 @@ def source_candidate_action(context, arguments, mode):
         catalog = _target_baseline(None, context.plc_model)
         model = copy.deepcopy(candidate['model'])
         model['program'] = read_offline_project(catalog).select(None)['source_name']
-        catalog_ctx = read_project_context(catalog, model['program'])
+        catalog_ctx = read_project_context(catalog, model['program'], target_model=context.plc_model)
         if isinstance(model.get('declaration_edits'), dict):
             local_table = catalog_ctx.sources.local_table
             edits = model['declaration_edits']

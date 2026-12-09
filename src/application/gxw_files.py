@@ -289,7 +289,7 @@ def transaction_candidate(context, arguments):
     result = edit_offline_project(raw, arguments.get('edits', []),
         declaration_edits=arguments.get('declaration_edits'),
         device_comments=arguments.get('device_comments'), comment_table=arguments.get('comment_table'),
-        save_policy=arguments.get('save_policy', 'draft'))
+        save_policy=arguments.get('save_policy', 'draft'), target_model=context.plc_model)
     program = arguments.get('program') or (context.version or {}).get('program_name')
     from agent_runtime.tool_context import _generation_spec
     spec = _generation_spec(context)

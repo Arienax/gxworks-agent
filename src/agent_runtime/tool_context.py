@@ -47,11 +47,17 @@ class ToolContext:
 
     @property
     def plc_model(self) -> str:
-        return str(
-            (self.version or {}).get("plc_model")
-            or self.project.get("plc_model")
-            or "FX3U"
-        ).upper()
+        version_model = str((self.version or {}).get("plc_model") or "").upper()
+        project_model = str(self.project.get("plc_model") or "").upper()
+        mode = (self.version or {}).get("target_mode") or self.project.get("target_mode")
+        if mode == 'fbd' and '/' in version_model and project_model and '/' not in project_model:
+            from gxworks2.project_profiles import native_project_profile
+            profile = native_project_profile(project_model)
+            if profile is not None and profile == native_project_profile(version_model):
+                # Older imported versions recorded the shared native menu.
+                # The project's selected concrete member still owns FBD admission.
+                return project_model
+        return version_model or project_model or 'FX3U'
 
 
 def build_tool_context(

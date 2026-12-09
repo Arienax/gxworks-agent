@@ -66,6 +66,7 @@ def _source_label_device(value, pin, word_count):
 
 
 def inspect_graph(program, sources, *, include_quality=False):
+    cpu = sources.effective_model
     findings, contracts, endpoints, calls, actuals = [], {}, {}, {}, {}
     source_device_views = []
     memberships = {n.offset: index for index, view in enumerate(program.block_views()) for n in view.nodes}
@@ -73,12 +74,12 @@ def inspect_graph(program, sources, *, include_quality=False):
     rules = {}
     for target in ('FBD.LITERALS', 'FBD.TYPES', 'FBD.OPERATORS', 'FBD.CALL.BINDING', 'FBD.TIMERS'):
         try:
-            rules[target] = language_rules(target, sources.cpu)
+            rules[target] = language_rules(target, cpu)
         except FBDSemanticError as error:
             if target != 'FBD.TIMERS':
                 findings.append(dict(error.finding, source_name=program.logical_name, rule=target))
             rules[target] = {}
-    supported_types = available_types(sources.cpu, rules['FBD.TYPES'])
+    supported_types = available_types(cpu, rules['FBD.TYPES'])
 
     def add(code, message, *, node=None, severity='error', **details):
         row = dict(code=code, severity=severity, message=message, source_name=program.logical_name, **details)
@@ -171,7 +172,7 @@ def inspect_graph(program, sources, *, include_quality=False):
                 filtered = [kind for kind in types if kind in supported_types or kind.startswith(('STRUCT:', 'FB:', 'ARRAY'))]
                 if not filtered:
                     add('fbd_type_not_supported', 'The declared value type is unavailable for the selected CPU members',
-                        node=node, port=port['name'], actual_types=list(types), plc_model=sources.cpu)
+                        node=node, port=port['name'], actual_types=list(types), plc_model=cpu)
                 endpoints[key]['types'] = filtered
             source_pin = source_block_pin(calls.get(node.offset),
                                           port.get('formal_name') or port.get('name'))
@@ -200,7 +201,7 @@ def inspect_graph(program, sources, *, include_quality=False):
             from plc.instruction_constraints import _cpu_members
             operator = re.sub(r'-\d+$', '', node.symbol.upper().lstrip('@'))
             conflict = rules['FBD.OPERATORS'].get('source_conflicts', {}).get(operator)
-            if conflict and set(_cpu_members(sources.cpu)).intersection(conflict['models']):
+            if conflict and set(_cpu_members(cpu)).intersection(conflict['models']):
                 add('fbd_operator_source_conflict', 'Operator typing has an unresolved source difference',
                     node=node, severity='unverified', rule='FBD.OPERATORS',
                     source_difference=conflict['reason'])
@@ -364,7 +365,7 @@ def inspect_graph(program, sources, *, include_quality=False):
                     from plc.validation import (parse_device_address, _validate_device_address, _validate_writable_device,
                                                 device_address_radix, is_bit_device)
                     device = label_device or value['text']
-                    prefix, index = parse_device_address(device, sources.cpu)
+                    prefix, index = parse_device_address(device, cpu)
                     if label_device and prefix in ('T', 'C'):
                         add('fbd_device_value_view_coverage',
                             'Timer/counter label storage needs the selected device contract.',
@@ -372,22 +373,22 @@ def inspect_graph(program, sources, *, include_quality=False):
                         continue
                     if isinstance(layout, dict):
                         storage_bits = 16 if label_device else (value.get('storage') or {}).get('bits')
-                        if storage_bits != source_unit_bits or is_bit_device(device, sources.cpu):
+                        if storage_bits != source_unit_bits or is_bit_device(device, cpu):
                             add('fbd_source_device_layout_mismatch',
                                 'The actual device does not have the source-required word width.',
                                 node=call_node, formal=formal.get('formal_name'), expression=value['text'],
                                 expected_device_unit_bits=source_unit_bits, actual_storage_bits=storage_bits)
                             continue
-                        radix = device_address_radix(prefix, sources.cpu)
+                        radix = device_address_radix(prefix, cpu)
                         addresses = []
                         for word_offset in range(source_word_count):
                             current = index + word_offset
                             suffix = format(current, 'X') if radix == 16 else format(current, 'o') if radix == 8 else str(current)
                             address = prefix + suffix
-                            _validate_device_address(address, '$.fbd.source_device_layout', sources.cpu,
+                            _validate_device_address(address, '$.fbd.source_device_layout', cpu,
                                                      expected_prefixes={prefix})
                             if source_pin.get('direction') in {'output', 'in_out'}:
-                                _validate_writable_device(address, '$.fbd.source_device_layout', sources.cpu)
+                                _validate_writable_device(address, '$.fbd.source_device_layout', cpu)
                             addresses.append(address)
                         source_domain = type_domain(source_pin.get('type'), rules['FBD.TYPES'])
                         actual_domain = set(value.get('types') or ())
@@ -434,9 +435,9 @@ def inspect_graph(program, sources, *, include_quality=False):
                                 actual_storage_bits=(value.get('storage') or {}).get('bits'))
                         continue
                     last = index + width // 16 - 1
-                    radix = device_address_radix(prefix, sources.cpu)
+                    radix = device_address_radix(prefix, cpu)
                     suffix = format(last, 'X') if radix == 16 else format(last, 'o') if radix == 8 else str(last)
-                    _validate_device_address(prefix + suffix, '$.fbd.device_span', sources.cpu)
+                    _validate_device_address(prefix + suffix, '$.fbd.device_span', cpu)
                     endpoints[terminal_key]['types'] = (
                         [source_operation_type] if source_operation_type in {'DINT', 'DWORD', 'REAL', 'LREAL'}
                         else ['INT','WORD'] if width == 16 else ['DINT','DWORD','REAL'])
@@ -558,7 +559,7 @@ def inspect_graph(program, sources, *, include_quality=False):
             ) or None
             overlap = explicit_device_pool_overlap(
                 value['text'],
-                cpu=sources.cpu,
+                cpu=cpu,
                 system_variable_ranges=pool_ranges,
                 data_type=value.get('data_type') or 'BOOL',
                 view_bits=view_bits,
@@ -602,10 +603,10 @@ def inspect_graph(program, sources, *, include_quality=False):
         for output in outputs:
             for input_ in inputs:
                 if output[0] in actuals and input_[0] in calls:
-                    access[input_[0]]['read'].update(storage_keys(actuals[output[0]], plc_model=sources.cpu,
+                    access[input_[0]]['read'].update(storage_keys(actuals[output[0]], plc_model=cpu,
                         view_bits=endpoints[output].get('storage_view_bits')))
                 if input_[0] in actuals and output[0] in calls:
-                    access[output[0]]['write'].update(storage_keys(actuals[input_[0]], plc_model=sources.cpu,
+                    access[output[0]]['write'].update(storage_keys(actuals[input_[0]], plc_model=cpu,
                         view_bits=endpoints[input_].get('storage_view_bits')))
     for index, earlier in enumerate(ordered):
         for later in ordered[index + 1:]:

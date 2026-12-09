@@ -484,7 +484,8 @@ def _check_st_reference_bindings(text, before_sources, after_sources):
     return findings
 
 
-def _check_graphs(baseline, streams, groups, sources, documents, programs, *, edited_definitions=()):
+def _check_graphs(baseline, streams, groups, sources, documents, programs, *,
+                  edited_definitions=(), target_model=None):
     from .object_model import read_project_context, source_checks
     from .fbd_validation import inspect_graph, introduced_findings
     from .fbd_lint import blocking_findings
@@ -496,7 +497,7 @@ def _check_graphs(baseline, streams, groups, sources, documents, programs, *, ed
     for logical in groups:
         if streams[logical][source_payload_offset(streams[logical])] != 208:
             continue
-        context = read_project_context(baseline, logical)
+        context = read_project_context(baseline, logical, target_model=target_model)
         before_sources = context.sources
         after_sources = before_sources.with_declarations(documents)
         after_sources.source_streams = streams
@@ -844,7 +845,7 @@ def _draft_declaration_checks(before, documents, changed, *, cpu):
 
 
 def check_project_draft(baseline: bytes, *, source_replacements=None, declarations=None, programs=None,
-                        save_policy='checked'):
+                        save_policy='checked', target_model=None):
     """Check the complete in-memory draft, after all source/table edits merge.
 
     A draft may retain source syntax/type/call errors. Malformed or foreign
@@ -908,7 +909,7 @@ def check_project_draft(baseline: bytes, *, source_replacements=None, declaratio
         try:
             if kind == 208:
                 checks.extend(_check_graphs(baseline, draft_streams, {name: groups[name]}, sources, documents, programs,
-                                            edited_definitions=edited_definitions))
+                                            edited_definitions=edited_definitions, target_model=target_model))
             elif kind in (1, 240):
                 checks.extend(_token_checks(draft_streams, {name: groups[name]}, sources, documents,
                     text_encoding=config['text_encoding'], bind_sources=selected))

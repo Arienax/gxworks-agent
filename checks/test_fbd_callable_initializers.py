@@ -46,6 +46,41 @@ def test_fbd_mov_reads_its_bundled_interface_on_explicit_fx3u_target(monkeypatch
     assert [port['name'] for port in call['ports']] == ['EN', 's', 'ENO', 'd']
 
 
+@pytest.mark.parametrize('cpu', ['FX3U', 'Q03UDV', 'L02'])
+def test_fbd_catalog_precheck_and_saved_mov_share_cpu(cpu, tmp_path, monkeypatch):
+    from application.fbd import catalog_snapshot, prepare_candidate, prepare_generated_graph
+    from agent_runtime.tool_context import build_tool_context
+    from gxw.callable_sources import ProjectCallableSources
+
+    original = ProjectCallableSources.fbd_instruction_block_contract
+    checked_cpus = []
+
+    def record_move(sources, opcode):
+        if opcode.upper() == 'MOV':
+            checked_cpus.append(sources.effective_model)
+        return original(sources, opcode)
+
+    monkeypatch.setattr(ProjectCallableSources, 'fbd_instruction_block_contract', record_move)
+    raw = blank_fbd_baseline(cpu)
+    context = read_project_context(raw, target_model=cpu)
+    imported = build_tool_context({'target_mode': 'fbd', 'plc_model': cpu}, version={
+        'target_mode': 'fbd', 'plc_model': context.sources.cpu})
+    assert imported.plc_model == cpu
+    catalog = catalog_snapshot(raw, target_model=cpu)
+    mov, = (row for row in catalog['nodes'] if row['template'] == 'function:MOV')
+    assert [port['name'] for port in mov['ports']] == ['EN', 's', 'ENO', 'd']
+    for definition in ('ANDP', 'ANDF'):
+        if len(context.sources.catalog.get(definition.casefold(), ())) > 1:
+            assert f'function:{definition}' not in {row['template'] for row in catalog['nodes']}
+    model = {'program': catalog['program'], 'networks': [{'block_comment': 'Copy when transfer is permitted',
+        'nodes': [{'id': 'move', 'template': 'function:MOV', 'symbol': 'MOV',
+                   'arguments': {'EN': 'X0', 's': 'K1', 'd': 'D12'}}]}]}
+    prepare_generated_graph(model, context)
+    candidate = prepare_candidate(tmp_path, model=model, baseline=raw, plc_model=cpu)
+    assert candidate['metadata']['validation']['status'] != 'failed'
+    assert set(checked_cpus) == {cpu}
+
+
 def test_project_label_initializers_remain_distinct_from_input_optionality():
     from types import SimpleNamespace
     row = SimpleNamespace(name='Input', class_code=3, data_type='INT', offset=42,

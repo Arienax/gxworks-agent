@@ -188,16 +188,16 @@ def decode_candidate_upload(value):
     return raw
 
 
-def read_snapshot(raw, program_name=None):
+def read_snapshot(raw, program_name=None, *, target_model=None):
     """One shared source projection for Web and tool clients; no native calls."""
-    context = read_project_context(raw, program_name)
+    context = read_project_context(raw, program_name, target_model=target_model)
     return {'programs': list(context.fbd_programs), 'model': context.object_model(),
             'svg': context.svg(), 'gx_compile': 'not_run'}
 
 
-def catalog_snapshot(raw, program_name=None):
+def catalog_snapshot(raw, program_name=None, *, target_model=None):
     from gxw.editor import editor_catalog
-    return editor_catalog(read_project_context(raw, program_name))
+    return editor_catalog(read_project_context(raw, program_name, target_model=target_model))
 
 
 def libraries_snapshot(raw, library_name=None, *, include_source=False):
@@ -326,8 +326,8 @@ def version_requires_native_save(version):
 
 
 def _write_candidate(model, baseline=None, *, native_save=False, device_comments=None, comment_table=None,
-                     save_policy='checked'):
-    prepared = prepare_object_project(model, baseline=baseline, save_policy=save_policy)
+                     save_policy='checked', target_model=None):
+    prepared = prepare_object_project(model, baseline=baseline, save_policy=save_policy, target_model=target_model)
     changed = any(old != new for _, old, new in prepared.replacements.values())
     if native_save and changed:
         if device_comments:
@@ -428,7 +428,7 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
         result = (_prepared_result if _prepared_result is not None else
                   _write_candidate(model, baseline=baseline, native_save=native_save,
                                    device_comments=device_comments, comment_table=comment_table,
-                                   save_policy=save_policy))
+                                   save_policy=save_policy, target_model=plc_model))
         raw, report = result.data, result.report
         program_name = result.saved_object_name(model.get("program"))
     else:
@@ -650,7 +650,8 @@ def build_fbd_generation_context(request, *, plc_model, confirmed_spec=None, cat
 
 def prepare_generated_graph(model, source_context):
     """Validate and describe the graph before a generated source is delivered."""
-    prepared = prepare_object_project(model, baseline=source_context.raw)
+    prepared = prepare_object_project(model, baseline=source_context.raw,
+                                      target_model=source_context.sources.target_model)
     program = prepared.programs[source_context.program.logical_name]
     declarations = {**source_context.declarations, **prepared.declarations}
     from gxw.fbd_validation import inspect_graph
@@ -731,15 +732,16 @@ class FBDService:
         self._prepared_preview = None
 
     def _preview_result(self, project_id, version_id, baseline, model, native_save, *, create=False,
-                        save_policy='checked'):
+                        save_policy='checked', target_model=None):
         model_key = json.dumps(model, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
-        key = (project_id, version_id, baseline, model_key, native_save, save_policy)
+        key = (project_id, version_id, baseline, model_key, native_save, save_policy, target_model)
         cached = self._prepared_preview
         if cached is not None and time.monotonic() < cached['expires'] and cached['key'] == key:
             return copy.deepcopy(cached['result'])
         if not create:
             return None
-        result = _write_candidate(model, baseline=baseline, native_save=native_save, save_policy=save_policy)
+        result = _write_candidate(model, baseline=baseline, native_save=native_save, save_policy=save_policy,
+                                  target_model=target_model)
         # Baseline and output are immutable bytes; the model/report need their
         # own copies so caller edits cannot change this artifact's binding.
         self._prepared_preview = (dict(key=copy.deepcopy(key), result=copy.deepcopy(result),
@@ -808,12 +810,13 @@ class FBDService:
         wb = self.workbench
         with wb.lock.thread_lock if wb.lock else nullcontext():
             try:
-                baseline = self._context(project_id, version_id, model.get('program')).raw
+                original = self._context(project_id, version_id, model.get('program'))
+                target_model = original.sources.target_model
                 version = wb.projects.raw_version(project_id, version_id) if version_id else None
-                result = self._preview_result(project_id, version_id, baseline, model,
-                    version_requires_native_save(version), create=True, save_policy=save_policy)
-                context = read_project_context(result.data, result.saved_object_name(model.get('program')))
-                original = read_project_context(baseline, model.get('program'))
+                result = self._preview_result(project_id, version_id, original.raw, model,
+                    version_requires_native_save(version), create=True, save_policy=save_policy, target_model=target_model)
+                context = read_project_context(result.data, result.saved_object_name(model.get('program')),
+                                               target_model=target_model)
                 checked = source_checks(context, lint_before=original.program, lint_edit=True)
                 return {"model_sha256": canonical_hash(model),
                         "gxw_sha256": hashlib.sha256(result.data).hexdigest(),
@@ -954,7 +957,8 @@ class FBDService:
                 if operation in ('edit', 'generate') and not command.get('device_comments'):
                     source = baseline if baseline is not None else _target_baseline(None, args['plc_model'])
                     prepared = self._preview_result(project_id, base_id, source, command.get('model'),
-                                                    args.get('native_save') is True, save_policy=save_policy)
+                                                    args.get('native_save') is True, save_policy=save_policy,
+                                                    target_model=args['plc_model'])
                     if prepared is not None:
                         args['_prepared_result'] = prepared
                 payload = prepare_candidate(directory, **args)

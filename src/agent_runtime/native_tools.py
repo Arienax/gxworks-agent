@@ -129,7 +129,7 @@ def _get_fbd_catalog(context: ToolContext, arguments: Mapping[str, Any]) -> Dict
             if len(candidates) != 1:
                 raise ValueError('Select an existing FBD Program for this project; available: ' + ', '.join(candidates))
             program = candidates[0]
-    snapshot = catalog_snapshot(raw, program)
+    snapshot = catalog_snapshot(raw, program, target_model=context.plc_model)
     scope = str(arguments.get('catalog_scope') or 'full')
     if scope not in CATALOG_SCOPES:
         raise ValueError('catalog_scope must be task or full')
@@ -187,9 +187,10 @@ def _read_fbd_project(context: ToolContext, arguments: Mapping[str, Any]) -> Dic
         names = inspect_upload(uploaded)['programs']
         if len(names) != 1:
             return {'available': False, 'programs': names, 'message': '请指定要读取的 Program.pou。'}
+    program = arguments.get('program') or (((context.version or {}).get('program_name')
+        or (context.analysis_source or {}).get('program_name')) if uploaded is None else None)
     return {'available': True, 'version_id': context.version_id or None,
-            **read_snapshot(raw, arguments.get('program') or (((context.version or {}).get('program_name')
-                or (context.analysis_source or {}).get('program_name')) if uploaded is None else None))}
+            **read_snapshot(raw, program, target_model=context.plc_model if uploaded is None else None)}
 
 
 def _read_fbd_libraries(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:

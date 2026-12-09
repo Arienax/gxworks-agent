@@ -225,6 +225,21 @@ def catalog_description(*, sources=None, program=None):
     for entry in result:
         if entry['kind'] in ('function', 'function_block'):
             _catalog_origin(entry, sources)
+    if sources is not None:
+        # The legacy templates describe geometry even when the target cannot
+        # bind their callable interface. Keep that fallback for imported
+        # objects, but only offer source-bindable templates for new calls.
+        seeded = set(native_catalog())
+        available = []
+        for entry in result:
+            if (entry['kind'] in ('function', 'function_block')
+                    and entry['template'] in seeded and 'prototype_offset' not in entry):
+                try:
+                    sources.callable(source_node_template(entry['template'], sources), bind_instance=False)
+                except GXWFormatError:
+                    continue
+            available.append(entry)
+        return available
     return result
 
 
@@ -993,7 +1008,7 @@ def build_object_program(source, model, *, sources=None, original_sources=None, 
 
 
 def prepare_object_project(model, *, baseline=None, save_policy='checked', declarations=None,
-                           defer_project_checks=False):
+                           defer_project_checks=False, target_model=None):
     """Apply the existing editor rules before selecting a project save backend."""
     if save_policy not in ('draft', 'checked'):
         raise GXWFormatError('save_policy must be draft or checked')
@@ -1015,14 +1030,14 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     raw = default_baseline() if baseline is None else baseline
     if 'networks' in model:
         from .ladder_lowering import fbd_topology_to_object_model
-        lowering_context = read_project_context(raw, model.get('program'))
+        lowering_context = read_project_context(raw, model.get('program'), target_model=target_model)
         if declarations:
             final_documents = {**lowering_context.declarations, **declarations}
             lowering_context = replace(lowering_context, declarations=final_documents,
                 sources=lowering_context.sources.with_declarations(final_documents))
         model = fbd_topology_to_object_model(model, lowering_context)
     if model.get('schema_version') == 2:
-        context = read_project_context(raw, model.get('program'))
+        context = read_project_context(raw, model.get('program'), target_model=target_model)
         source, documents, program_names, sources = context.program, context.declarations, context.programs, context.sources
     else:
         source, documents, program_names = read_project(raw, model.get('program'))
@@ -1048,11 +1063,13 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
         from .offline_authoring import _edited_document
         from .offline_project import read_offline_project
         changed[logical] = _edited_document(read_offline_project(raw).context,
-            sources or ProjectCallableSources.from_project(raw, source.logical_name, documents),
+            sources or ProjectCallableSources.from_project(raw, source.logical_name, documents,
+                                                           target_model=target_model),
             documents[logical], patch)
         if not defer_project_checks and save_policy == 'checked' and patch.get('renames') and documents[logical].scope == 'global' and len(program_names) > 1:
             raise GXWFormatError('global label rename requires all program references; this edit is bound to one Program.pou')
-    context = (sources or ProjectCallableSources.from_project(raw, source.logical_name, documents)).with_declarations(
+    context = (sources or ProjectCallableSources.from_project(raw, source.logical_name, documents,
+                                                             target_model=target_model)).with_declarations(
         {**documents, **changed}) if changed else sources
     program = build_object_program(source, model, sources=context if sources is not None else None,
                                    original_sources=sources if changed else None, save_policy=save_policy)
@@ -1064,7 +1081,8 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
                 continue
             reference = re.compile(r'(?<!\w)' + re.escape(old_name) + r'(?!\w)', re.IGNORECASE)
             if any(node.kind != NodeKind.FUNCTION and reference.search(node.symbol) for node in program.nodes):
-                original_sources = sources or ProjectCallableSources.from_project(raw, source.logical_name, documents)
+                original_sources = sources or ProjectCallableSources.from_project(
+                    raw, source.logical_name, documents, target_model=target_model)
                 binding = original_sources.label(old_name)
                 if binding is None or binding[0] == logical:
                     raise GXWFormatError('renamed label still has a graph reference; update graph and declaration together: ' + old_name)
@@ -1081,7 +1099,8 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     # Synchronize only explicitly new/renamed/retyped instances. Imported
     # unresolved instances are read issues, not permission to repair their
     # declarations during a no-op or an unrelated graph edit.
-    current = context or ProjectCallableSources.from_project(raw, source.logical_name, documents)
+    current = context or ProjectCallableSources.from_project(raw, source.logical_name, documents,
+                                                             target_model=target_model)
     originals = {node.offset: node for node in source.nodes}
     instance_types = {}
     for node in program.nodes:
@@ -1127,7 +1146,7 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
             current.source_prototype(node)
     if not defer_project_checks:
         from .fbd_validation import inspect_graph, require_graph_checks
-        before_context = read_project_context(raw, source.logical_name)
+        before_context = read_project_context(raw, source.logical_name, target_model=target_model)
         before = source_checks(before_context, semantic=inspect_graph(source, before_context.sources))
         after_context = replace(before_context, program=program, declarations={**documents, **changed}, sources=current)
         from .fbd_lint import require_lint

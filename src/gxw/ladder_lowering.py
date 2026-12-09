@@ -422,7 +422,7 @@ def fbd_topology_to_object_model(value, context):
             try:
                 value = sources.actual_value(nodes[name]['symbol'])
                 bits = sources.call_storage_bits(templates[call], formal) if value.get('kind') == 'device' else None
-                return storage_keys(value, plc_model=sources.cpu, view_bits=bits)
+                return storage_keys(value, plc_model=sources.effective_model, view_bits=bits)
             except ValueError:
                 return {'unresolved:' + nodes[name]['symbol'].casefold()}
         for wire in wires:

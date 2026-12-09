@@ -509,12 +509,16 @@ class ProjectCallableSources:
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
         return DEFAULT_INSTRUCTION_REGISTRY
 
+    @property
+    def effective_model(self):
+        return self.target_model or self.cpu
+
     def fbd_instruction_block_contract(self, opcode):
         """Return one exact FBD contract, or None when no owner is present."""
         name = str(opcode or '').strip().upper()
         if not name:
             return None
-        model = self.target_model or self.cpu
+        model = self.effective_model
         registry = self._instruction_registry()
         entry = registry.definition_entry(name, cpu=model, vendor='mitsubishi')
         if entry is None:
@@ -558,7 +562,7 @@ class ProjectCallableSources:
         if not name or not isinstance(contract, dict) or contract.get('opcode') != name:
             return None
         contract_model = str(contract.get('model') or '').strip().upper()
-        selected_model = self.target_model or str(self.cpu or '').strip().upper()
+        selected_model = str(self.effective_model or '').strip().upper()
         if not contract_model or contract_model != selected_model:
             return None
         from gxworks2.project_profiles import native_project_profile
@@ -639,10 +643,10 @@ class ProjectCallableSources:
                                     _validate_writable_device, device_address_radix, DEVICE_ADDRESS_RE,
                                     device_address_status)
         def checked_address(address):
-            if device_address_status(address, self.cpu) == 'unverified':
+            if device_address_status(address, self.effective_model) == 'unverified':
                 raise FBDSemanticError('fbd_device_coverage', 'Device namespace is absent from the current CPU rule subset',
-                                       severity='unverified', expression=text, device=address, plc_model=self.cpu)
-            _validate_device_address(address, '$.fbd.actual', self.cpu)
+                                       severity='unverified', expression=text, device=address, plc_model=self.effective_model)
+            _validate_device_address(address, '$.fbd.actual', self.effective_model)
         text = str(symbol).strip()
         local = self.declarations.get(self.local_table)
         if (local is not None and local.owner_pou_type == 0x01000003
@@ -686,7 +690,7 @@ class ProjectCallableSources:
                             if index_binding is None or index_binding[1].class_code not in (2, 9):
                                 raise FBDSemanticError('fbd_actual_index_coverage', 'Index requires a known integer constant',
                                                        severity='unverified', expression=text, index=token)
-                            value = parse_literal(index_binding[1].initial_value, self.cpu, rules=literal_rules)
+                            value = parse_literal(index_binding[1].initial_value, self.effective_model, rules=literal_rules)
                             if not value or type(value.get('value')) is not int:
                                 raise FBDSemanticError('fbd_actual_subscript', 'Array index constant is not an integer', expression=text)
                             indices.append(value['value'])
@@ -733,7 +737,7 @@ class ProjectCallableSources:
                 result['string_capacity'] = int(capacity[1])
             result['types'] = [self.value_type_identity(current_type)]
             if constant and not result['member_path']:
-                value = parse_literal(declaration.initial_value, self.cpu, rules=literal_rules)
+                value = parse_literal(declaration.initial_value, self.effective_model, rules=literal_rules)
                 if value is not None:
                     if base.upper() not in value['types']:
                         raise FBDSemanticError('fbd_constant_type', 'Declared constant initializer does not fit its type', expression=text)
@@ -746,32 +750,32 @@ class ProjectCallableSources:
         if grouped:
             address, digits = grouped[2].upper(), int(grouped[1])
             checked_address(address)
-            if not is_bit_device(address, self.cpu):
+            if not is_bit_device(address, self.effective_model):
                 raise FBDSemanticError('fbd_actual_device_group', 'Digit specification needs a bit device', expression=text)
-            prefix, index = parse_device_address(address, self.cpu)
+            prefix, index = parse_device_address(address, self.effective_model)
             last = index + digits * 4 - 1
-            radix = device_address_radix(prefix, self.cpu)
+            radix = device_address_radix(prefix, self.effective_model)
             suffix = format(last, 'X') if radix == 16 else format(last, 'o') if radix == 8 else str(last)
             checked_address(prefix + suffix)
             types = ['INT', 'WORD'] if digits <= 4 else ['DINT', 'DWORD']
             writable = True
             try:
-                _validate_writable_device(address, '$.fbd.actual', self.cpu)
+                _validate_writable_device(address, '$.fbd.actual', self.effective_model)
             except ValueError:
                 writable = False
             return dict(text=text, kind='device_group', types=types, constant=False, readable=True, writable=writable,
                         storage=dict(first=address, last=prefix + suffix, bits=digits * 4), shape=[], issues=[])
-        literal = parse_literal(text, self.cpu, rules=literal_rules)
+        literal = parse_literal(text, self.effective_model, rules=literal_rules)
         if literal is not None:
             return literal
         if DEVICE_ADDRESS_RE.fullmatch(text):
             checked_address(text)
-        if parse_device_address(text, self.cpu) is not None:
-            _validate_device_address(text, '$.fbd.actual', self.cpu)
-            bit = is_bit_device(text, self.cpu)
+        if parse_device_address(text, self.effective_model) is not None:
+            _validate_device_address(text, '$.fbd.actual', self.effective_model)
+            bit = is_bit_device(text, self.effective_model)
             writable = True
             try:
-                _validate_writable_device(text, '$.fbd.actual', self.cpu)
+                _validate_writable_device(text, '$.fbd.actual', self.effective_model)
             except ValueError:
                 writable = False
             return dict(text=text, kind='device', types=['BOOL'] if bit else ['INT', 'WORD'],
@@ -792,10 +796,11 @@ class ProjectCallableSources:
             return None
         if formal is not None:
             from plc.fbd_semantics import language_rules
-            return language_rules('FBD.TYPES', self.cpu).get('generic_storage_bits', {}).get(formal.get('data_type'))
+            return language_rules('FBD.TYPES', self.effective_model).get('generic_storage_bits', {}).get(formal.get('data_type'))
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
         from plc.instruction_constraints import _cpu_members
-        forms = [DEFAULT_INSTRUCTION_REGISTRY.resolve_form(node.symbol, cpu=cpu) for cpu in _cpu_members(self.cpu)]
+        forms = [DEFAULT_INSTRUCTION_REGISTRY.resolve_form(node.symbol, cpu=cpu)
+                 for cpu in _cpu_members(self.effective_model)]
         if any(not form or 'instruction_width' not in form.spec.verified_fields for form in forms):
             return None
         widths = {form.spec.instruction_width for form in forms}
@@ -1103,6 +1108,9 @@ class ProjectCallableSources:
                 or contract_mapping.get('instance_required') is not True
                 or contract_mapping.get('returns') is not None):
             return None
+        # An explicitly bound CPU requires the same concrete contract identity.
+        if self.target_model and str(contract_mapping.get('model') or '').strip().upper() != self.target_model:
+            return None
         # Compare actual native menu identities.  Concrete members of one
         # merged menu (for example FX3U and FX3UC) normalize to the same
         # profile; a contract from another menu cannot borrow this IEC entry.
@@ -1180,7 +1188,7 @@ class ProjectCallableSources:
             'definition': source['definition'],
             'definition_offset': source['definition_offset'],
             'kind': source['kind'],
-            'target_model': self.cpu,
+            'target_model': self.effective_model,
             'binding': 'exact_parameter_name_direction_type',
             'inputs': [{'name': row['name'], 'type': row['declared_type']}
                        for row in source['inputs']],
