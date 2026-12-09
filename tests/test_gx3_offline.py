@@ -207,14 +207,20 @@ def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu):
     specs = _block_specs((), cpu=cpu, version=FBD_VERSION)
     expected = {"MOV", "TON", "TOF", "CTU", "GE", "SEL", "LIMIT", "TP", "CTD", "CTUD", "R_TRIG", "F_TRIG",
                 "EQ", "NE", "GT", "LE", "LT", "ADD", "SUB", "MUL", "DIV", "MAX", "MIN", "MUX"}
+    conditional = {"ADD", "SUB", "MUL", "DIV", "EQ", "NE", "GT", "GE", "LT", "LE",
+                   "MAX", "MIN", "SEL", "LIMIT", "MUX"}
+    expected |= {name + "_E" for name in conditional}
+    expected |= {"INT_TO_REAL", "REAL_TO_INT", "INT_TO_DINT", "DINT_TO_INT", "DINT_TO_REAL", "REAL_TO_DINT"}
     assert catalog.keys() == specs.keys() == expected
     assert all(tuple(pin["name"] for pin in form["inputs"]) == specs[name][0] and
                tuple(pin["name"] for pin in form["outputs"]) == specs[name][1]
                for name, form in catalog.items())
     assert {p["name"]: p["type"] for p in catalog["CTU"]["inputs"]} == {"CU": "BOOL", "R": "BOOL", "PV": "INT"}
     assert catalog["MOV"]["en_eno"] and catalog["MOV"]["library"] == "mitsubishi"
-    assert all(not catalog[name]["en_eno"] and catalog[name]["library"] == "standard"
+    assert all(catalog[name]["en_eno"] == name.endswith("_E") and catalog[name]["library"] == "standard"
                for name in expected - {"MOV"})
+    assert catalog["DIV_E"]["value_types"] == ("INT", "DINT", "REAL")
+    assert [(p["name"], p["type"]) for p in catalog["INT_TO_REAL"]["outputs"]] == [("INT_TO_REAL", "REAL")]
     assert [pin["name"] for pin in catalog["CTUD"]["inputs"]] == ["CU", "CD", "R", "LD", "PV"]
     assert not fbd_block_catalog(cpu, "1.127.0.1")
     assert not _block_specs((), cpu="R08CPU", version=FBD_VERSION)
@@ -424,6 +430,39 @@ def test_fbd_blank_plan_allocates_worksheet_node_and_rail_pin_ids_deterministica
         apply_fbddb_edits(changed, plan)
 
 
+def test_fbd_appends_a_scalar_to_a_registered_global_group_without_an_adapter(tmp_path):
+    labels = db(tmp_path, "registered-global-labels", """
+        CREATE TABLE ColumnDefineMst (ColumnID INTEGER);
+        CREATE TABLE ColumnMappingMst (LabelTypeID INTEGER);
+        CREATE TABLE LabelTbl (LabelID TEXT, LabelTypeID INTEGER);
+        CREATE TABLE ColumnDataTbl (LabelID TEXT, RowID INTEGER, ColumnID INTEGER, ColumnStrValue TEXT, ColumnIntValue INTEGER);
+        CREATE TABLE ArrayInfoTbl (LabelID TEXT, RowID INTEGER, ArrayNo INTEGER, StartNo INTEGER, ArrayCount INTEGER);
+        CREATE TABLE RowRelationTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT);
+        CREATE TABLE StructureLayerTbl (LabelID TEXT);
+        CREATE TABLE InstanceLayerTbl (InstanceID INTEGER, RootLabelID TEXT, RootRowID INTEGER, LayerLevel INTEGER,
+            ParentLabelID TEXT, ParentRowID INTEGER, LabelID TEXT, RowID INTEGER, ParentInstanceID INTEGER);
+        CREATE TABLE DeviceAssignTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT, RelatedRowID INTEGER,
+            InstanceID INTEGER, MELSECDevice TEXT, IECAddress TEXT, InitialValue TEXT, Offset INTEGER, UseBit INTEGER,
+            BaseRegister INTEGER, BaseRegisterNo INTEGER, BaseRegisterOffset INTEGER, BaseRegisterBitPosition INTEGER,
+            AliasInstanceID INTEGER, ManualSet INTEGER);
+        CREATE TABLE RowTbl (LabelID TEXT, RowID INTEGER, RowNo INTEGER, VarType INTEGER, BitCount TEXT,
+            StateFlag INTEGER, CheckerState INTEGER);
+        INSERT INTO LabelTbl VALUES ('101', 5122);
+    """)
+    xml = '<body><LD><inVariable localId="1"><expression>D0</expression></inVariable></LD></body>'
+    worksheet = db(tmp_path, "populated", FBD_SCHEMA, [("INSERT INTO worksheet VALUES (?,?)", [("one", xml)])])
+    source = archive({"Config.xml": config(), "LabelData.db": labels, FBD_MEMBER: worksheet, "_Project.txc": b"registered"})
+    plan = plan_fbddb_edits(source, FBD_MEMBER, "one", [dict(op="set_symbol", node="1", symbol="rSample")],
+                           global_labels=[dict(name="rSample", data_type="REAL", initial=12.5, device="D062")])
+    assert plan.declaration_mode == "offline_scalar_in_registered_group"
+    written = apply_fbddb_edits(source, plan)
+    assert written.declaration_receipt is None
+    assert written.changed_members == ("LabelData.db", FBD_MEMBER)
+    assert read_container(written.raw).members["_Project.txc"] == b"registered"
+    row, = read_gx3_project(written.raw)["labels"]["groups"]["101"]["rows"]
+    assert (row["name"], row["type"], row["initial"], row["device"]) == ("rSample", "REAL", "12.5", "D62")
+
+
 def test_fbd_edit_preserves_opaque_records_and_invalidates_only_the_edited_mil_row(tmp_path):
     opaque = '<futureShape localId="90" privateId="42"><payload /></futureShape>'
     xml = ('<body><LD>' + opaque + '<contact localId="1"><variable>M0</variable></contact></LD></body>')
@@ -491,7 +530,7 @@ def test_fbd_declarations_and_cold_readback_control_publication(tmp_path, monkey
     adapter = GxWorks3Adapter(installation=SimpleNamespace(executable_version="1.128.0.1", call_dll_version="test"))
     declaration = dict(name="LocalInput", data_type="INT", **{"class": "VAR"})
 
-    def fake_import(path, output, *, plc_model, local_labels, new_pous, fbd_library_types):
+    def fake_import(path, output, *, plc_model, local_labels, new_pous, global_labels, fbd_library_types):
         assert path.read_bytes() == source
         assert (plc_model, local_labels, new_pous, fbd_library_types) == (
             "FX5U", [dict(pou="ProgPou", declarations=[declaration])], [], (),

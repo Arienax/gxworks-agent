@@ -300,6 +300,8 @@ def _register_gx3_authoring_tools(registry):
         "nodes": edits({"key": text, "kind": {"enum": ["leftPowerRail", "contact", "coil", "inVariable", "outVariable", "block"]},
                         "symbol": text, "negated": {"type": "boolean"}, "edge": {"enum": ["rising", "falling"]},
                         "storage": {"enum": ["set", "reset"]}, "type_name": text, "instance_name": text,
+                        "data_type": {"enum": ["INT", "DINT", "REAL"],
+                                      "description": "可重载块的数值签名，从目录 value_types 选取。默认 INT。"},
                         "input_count": {"type": "integer", "minimum": 2,
                                         "description": "可变输入块的数据路数，从目录 input_variants.counts 取值。"
                                                        "MUX 的选择引脚 K 不计入。"}}, ["key", "kind"]),
@@ -311,12 +313,14 @@ def _register_gx3_authoring_tools(registry):
            for key in ("visible_blocks", "protection_symbols", "output_symbols")},
     }
     fbd_pous = edits({"name": label["name"], "pou_type": {"const": "function_block"},
-                      "language": {"const": "st", "default": "st"}, "st_text": st,
+                      "language": {"const": "st", "default": "st"},
+                      "st_text": {**st, "description": "只填写可执行 ST 语句。FB 类型和声明由其他字段提供。"},
                       "local_labels": local}, ["name", "pou_type", "st_text"])
     fbd_candidate = {"type": "object", "additionalProperties": False,
                      "anyOf": [{"required": ["networks"]}, {"required": ["symbol_edits"]}], "properties": {
                          "networks": {**fbd_networks, "minItems": 0}, "new_pous": {**fbd_pous, "minItems": 0},
                          "local_labels": {**local, "minItems": 0},
+                         "global_labels": {**declarations["global_labels"], "minItems": 0},
                          "symbol_edits": {**edits({"node": text, "symbol": text}, ["node", "symbol"]), "minItems": 0},
                          "reuse_requirements": {**edits(fbd_issue_requirements, []), "minItems": 0},
                      }}

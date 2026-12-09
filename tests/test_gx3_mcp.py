@@ -386,14 +386,60 @@ def test_gx3_fbd_context_ranks_new_blocks_by_process_intent():
         return build_gx3_fbd_context("FX5U", "1.128.0.1", requirement)
 
     down = context("下降沿减计数，等于零时产生单脉冲。")
-    assert [block["name"] for block in down["blocks"][:4]] == ["F_TRIG", "CTD", "TP", "EQ"]
-    assert down["intents"][0]["blocks"] == ["F_TRIG", "CTD"]
+    assert [block["name"] for block in down["blocks"][:5]] == ["F_TRIG", "CTD", "EQ", "TP", "GT"]
+    assert down["intents"][0]["intent"] == "count_to_zero_pulse"
+    assert down["intents"][1]["blocks"] == ["F_TRIG", "CTD"]
     recipe = context("四路配方选择后条件传送")
     assert recipe["blocks"][0]["name"] == "MUX"
     assert recipe["blocks"][0]["input_variants"]["counts"] == list(range(2, 29))
     assert "从 0 开始" in recipe["intents"][0]["conditions"]
     scale = context("区间比较，模拟量线性换算和四则运算")
     assert set(block["name"] for block in scale["blocks"][:8]) == {"GE", "LE", "GT", "LT", "ADD", "SUB", "MUL", "DIV"}
+
+
+def test_gx3_fbd_unpowered_contact_reports_rail_at_the_root():
+    from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+
+    ctx = build_gx3_fbd_context("FX5U", "1.128.0.1", "启动触点驱动输出")
+    assert "leftPowerRail" in ctx["authoring_rules"][0]
+    assert ctx["declaration_support"]["new_local_labels"] == "offline_scalar_in_registered_group"
+    nodes = [dict(key="start", kind="contact", symbol="X0"), dict(key="run", kind="coil", symbol="Y0")]
+    links = [dict(source=dict(node="start"), target=dict(node="run"))]
+    candidate = dict(networks=[dict(nodes=nodes, connections=links)])
+    issue, = lint_gx3_fbd_candidate(candidate, ctx)
+    assert (issue["code"], issue["path"]) == ("FBD_LD_ROOT_UNPOWERED", "networks[0].nodes[0]")
+    nodes.append(dict(key="rail", kind="leftPowerRail"))
+    links.append(dict(source=dict(node="rail"), target=dict(node="start")))
+    assert lint_gx3_fbd_candidate(candidate, ctx) == []
+
+
+def test_gx3_fbd_lint_requires_wired_physical_io_instead_of_an_alias_comment():
+    from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+
+    ctx = build_gx3_fbd_context("FX5U", "1.128.0.1", "X0 接通时使能条件传送")
+    nodes = [dict(key="rail", kind="leftPowerRail"), dict(key="enable", kind="contact", symbol="bEnable"),
+             dict(key="output", kind="coil", symbol="Y0")]
+    links = [dict(source=dict(node="rail"), target=dict(node="enable")),
+             dict(source=dict(node="enable"), target=dict(node="output"))]
+    candidate = dict(networks=[dict(nodes=nodes, connections=links)],
+                     global_labels=[dict(name="bEnable", data_type="BOOL", comment="使能 X0")])
+    issue, = lint_gx3_fbd_candidate(candidate, ctx)
+    assert issue["code"] == "FBD_ADDRESS_IN_LABEL_COMMENT"
+    assert issue["evidence"]["addresses"] == ["X0"]
+    nodes[1]["symbol"] = "X0"
+    assert lint_gx3_fbd_candidate(candidate, ctx) == []
+
+
+def test_gx3_fbd_lint_repairs_fx5u_integer_constants():
+    from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+
+    ctx = build_gx3_fbd_context("FX5U", "1.128.0.1", "小于固定阈值 12")
+    operand = dict(key="threshold", kind="inVariable", symbol="INT#12")
+    candidate = dict(networks=[dict(nodes=[operand], connections=[])])
+    issue, = lint_gx3_fbd_candidate(candidate, ctx)
+    assert issue["code"] == "FBD_INT_LITERAL_SYNTAX" and "K12" in issue["repair"]
+    operand["symbol"] = "K12"
+    assert lint_gx3_fbd_candidate(candidate, ctx) == []
 
 
 def test_gx3_fbd_lint_checks_mux_arity_and_pin_types():
@@ -435,6 +481,28 @@ def test_gx3_fbd_lint_checks_mux_arity_and_pin_types():
     connections.append(dict(source=dict(node="rail"), target=dict(node="data")))
     issue, = lint_gx3_fbd_candidate(candidate, ctx)
     assert (issue["code"], issue["path"]) == ("FBD_INVALID_SIGNAL_DIRECTION", "networks[0].connections[4].target")
+
+
+def test_gx3_lint_checks_explicit_wide_numeric_signature():
+    from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+
+    ctx = build_gx3_fbd_context("R04CPU", "1.128.0.1", "模拟量 REAL 换算与限幅")
+    nodes = [dict(key="raw", kind="inVariable", symbol="D0"),
+             dict(key="mul", kind="block", type_name="MUL", data_type="REAL"),
+             dict(key="result", kind="outVariable", symbol="scaledValue")]
+    wires = [dict(source=dict(node="raw"), target=dict(node="mul", port=pin)) for pin in ("IN1", "IN2")]
+    wires.append(dict(source=dict(node="mul", port="MUL"), target=dict(node="result")))
+    candidate = dict(networks=[dict(nodes=nodes, connections=wires)],
+                     global_labels=[dict(name="scaledValue", data_type="REAL", device="D10")])
+    issue, = lint_gx3_fbd_candidate(candidate, ctx)
+    assert issue["code"] == "FBD_WIDE_TYPE_NEEDS_TYPED_INPUT"
+    nodes[0]["symbol"] = "rawValue"
+    candidate["local_labels"] = [dict(name="rawValue", data_type="DINT")]
+    assert {item["code"] for item in lint_gx3_fbd_candidate(candidate, ctx)} == {
+        "FBD_PORT_TYPE_MISMATCH", "FBD_WIDE_TYPE_NEEDS_TYPED_INPUT",
+    }
+    candidate["local_labels"][0]["data_type"] = "REAL"
+    assert lint_gx3_fbd_candidate(candidate, ctx) == []
 
 
 def test_gx3_fbd_context_saved_fb_uses_observed_pins():

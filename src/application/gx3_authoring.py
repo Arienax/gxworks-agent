@@ -13,7 +13,7 @@ from threading import Lock
 from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
-from application.gx3_inspection import _fbd_node, _part, _select_source, _short
+from application.gx3_inspection import _fbd_node, _part, _select_source, _short, _size
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
 
@@ -450,15 +450,23 @@ class GX3Authoring:
         context = build_gx3_fbd_context(cpu, _FBD_VERSION, requirement, entry.project if entry else None,
                                         new_pous=new_pous, member=body["member"] if body else None,
                                         worksheet_id=sheet["id"] if sheet else None)
-        blocks = context["blocks"]
-        page = _part(blocks[block_offset:], 100, lambda row: row, budget=4200)
-        end = block_offset + len(page)
-        context.update(blocks=page, total_blocks=len(blocks), block_offset=block_offset,
-                       next_block_offset=end if page and end < len(blocks) else None)
+        blocks = context.pop("blocks")
+        for key in ("local_labels", "global_labels"):
+            rows = context[key]
+            context[key] = _part(rows, 60, lambda row: row, budget=1100)
+            if len(context[key]) < len(rows):
+                context[f"total_{key}"] = len(rows)
+        context.update(blocks=[], total_blocks=len(blocks), block_offset=block_offset, next_block_offset=None)
         reply = dict(status="ready", cpu=cpu, version=_FBD_VERSION, gx3_ref=entry.ref if entry else None,
                      target=target, context=context, evidence_boundary=[_FBD_STATIC], next_actions=[])
         if entry is not None and sheet is not None:
             reply["next_actions"].append(_action("read_gx3_source", dict(gx3_ref=entry.ref, source=source_id, kind="fbd")))
+        # Leave room for the MCP envelope and the next offset itself.
+        page = _part(blocks[block_offset:], 100, lambda row: row, budget=7600 - _size(reply))
+        end = block_offset + len(page)
+        if not page and block_offset < len(blocks):
+            raise ToolPreconditionError("GX3_FBD_CONTEXT_PAGE_TOO_LARGE", "当前需求和画布摘要过长，无法返回块接口。")
+        context.update(blocks=page, next_block_offset=end if end < len(blocks) else None)
         return reply
 
     def author_gx3_fbd(self, *, requirement, candidate, plc_model, output_path, gx3_ref=None, path=None,
@@ -478,6 +486,7 @@ class GX3Authoring:
                      compile_state=None, diagnostics=[], diagnostic_count=0, evidence_boundary=[_FBD_STATIC], next_actions=[])
         new_pous = candidate.get("new_pous", ())
         local_labels = candidate.get("local_labels", ())
+        global_labels = candidate.get("global_labels", ())
         symbol_edits = candidate.get("symbol_edits", ())
         networks = candidate.get("networks", ())
         context_args = dict(plc_model=cpu, requirement=requirement)
@@ -519,9 +528,10 @@ class GX3Authoring:
         saved_pous, _ = fbd_project_interfaces(entry.project, member=body["member"],
                                                 worksheet_id=sheet["id"] if sheet else None) if entry else ((), ())
         try:
-            preflight_declarations(cpu, local_labels=[dict(declarations=local_labels)], new_pous=new_pous)
+            preflight_declarations(cpu, local_labels=[dict(declarations=local_labels)],
+                                   global_labels=global_labels, new_pous=new_pous)
         except (KeyError, TypeError, ValueError) as error:
-            return reject("GX3_FBD_DECLARATIONS_INVALID", error, "candidate", "请校对局部标签和 ST 功能块声明。")
+            return reject("GX3_FBD_DECLARATIONS_INVALID", error, "candidate", "请校对标签和 ST 功能块声明，并按原始诊断修正名称或类型。")
         try:
             specs = _block_specs(new_pous, cpu=cpu, version=_FBD_VERSION, saved_pous=saved_pous)
             layout = layout_fbddb(networks, specs=specs, existing=canvas) if networks else dict(
@@ -534,7 +544,8 @@ class GX3Authoring:
 
         def plan(raw, body, sheet, program):
             return plan_fbddb_edits(raw, body["member"], sheet["id"] if sheet else None, edits, create=sheet is None,
-                                   canvas_index=canvas_index, program=program, local_labels=local_labels, new_pous=new_pous)
+                                   canvas_index=canvas_index, program=program, local_labels=local_labels,
+                                   global_labels=global_labels, new_pous=new_pous)
 
         if entry is not None:
             raw = self.inspection.project_bytes(entry)

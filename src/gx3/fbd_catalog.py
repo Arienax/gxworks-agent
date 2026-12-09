@@ -22,6 +22,19 @@ def _mux_inputs(choices):
     return (("K", "INT"), *((f"IN{i}", "INT") for i in range(choices)))
 
 
+def _conditional(form):
+    name = form["name"] + "_E"
+    outputs = tuple((name if pin == form["name"] else pin, dtype) for pin, dtype in form["outputs"])
+    negatable = tuple(name if pin == form["name"] else pin for pin in form["negatable"])
+    return _form(name, (("EN", "BOOL"), *form["inputs"]), (("ENO", "BOOL"), *outputs),
+                 negatable=("EN", "ENO", *negatable), hidden=(name,), extensible=form["extensible"], image=form["image"])
+
+
+def _conversion(source, target):
+    name = f"{source}_TO_{target}"
+    return _form(name, (("IN", source),), ((name, target),), hidden=(name,))
+
+
 _FORMS = (
     _form("MOV", (("EN", "BOOL"), ("s", "INT")), (("ENO", "BOOL"), ("d", "INT")),
           negatable=("EN", "ENO"), library="mitsubishi"),
@@ -52,6 +65,20 @@ _FORMS = (
     _form("MUX", _mux_inputs(2), (("MUX", "INT"),), hidden=("MUX",), extensible=True, image=True,
           input_variants={str(count): _mux_inputs(count) for count in range(2, 29)}),
 )
+
+_CONDITIONAL = {"ADD", "SUB", "MUL", "DIV", "EQ", "NE", "GT", "GE", "LT", "LE",
+                "MAX", "MIN", "SEL", "LIMIT", "MUX"}
+_FORMS += (
+    *(_conditional(form) for form in _FORMS if form["name"] in _CONDITIONAL),
+    *(_conversion(source, target) for source, target in (
+        ("INT", "REAL"), ("REAL", "INT"), ("INT", "DINT"), ("DINT", "INT"), ("DINT", "REAL"), ("REAL", "DINT"),
+    )),
+)
+
+# The numeric overloads retain exactly the same canvas pin names.
+_NUMERIC = _CONDITIONAL | {name + "_E" for name in _CONDITIONAL}
+_FORMS = tuple(dict(form, value_types=("INT", "DINT", "REAL")) if form["name"] in _NUMERIC else form
+               for form in _FORMS)
 
 _ADMITTED = {
     (cpu, FBD_VERSION): tuple(form["name"] for form in _FORMS)

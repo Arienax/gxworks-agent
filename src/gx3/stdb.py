@@ -153,6 +153,16 @@ def parse_st(source, interfaces=None):
     return dict(ast=ast, units=units, references=refs.references, analysis_state=state, backend=BACKEND)
 
 
+def matches_st_fb_bodies(sources, declarations):
+    """Compare the explicit ST bodies recovered from the selected project."""
+    def normalize(text):
+        return text.replace("\r\n", "\n").strip()
+
+    bodies = {source["name"]: normalize("\n".join(block["source"] for block in source["blocks"]))
+              for source in sources if source["language"] == "ST" and source.get("kind") == "FUNCTION_BLOCK"}
+    return all(bodies.get(row["name"]) == normalize(row["st_text"]) for row in declarations)
+
+
 def read_stdb(data, member, metadata, interfaces):
     with read_database(data, member) as db:
         blocks = []

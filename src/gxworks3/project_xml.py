@@ -6,6 +6,7 @@ from copy import deepcopy
 import re
 from xml.etree import ElementTree as ET
 
+from gx3.labels import DECLARATION_PRIMITIVES as _PRIMITIVES, validate_declaration_name as _identifier
 from gx3.ld_mld import LadderFbCall, LadderFunCall
 from gx3.native_support import DECLARATION_CPUS
 from plc.st_frontend import STParseError, parse_body, parse_initializer
@@ -16,17 +17,7 @@ _PLCOPEN = "http://www.plcopen.org/xml/tc6_0201"
 _MITSUBISHI = "http://www.mitsubishielectric.com/xml/"
 _XHTML = "http://www.w3.org/1999/xhtml"
 _SPACE = "{http://www.w3.org/XML/1998/namespace}space"
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 _ARRAY = re.compile(r"ARRAY\s*\[\s*(-?\d{1,6})\s*\.\.\s*(-?\d{1,6})\s*\]\s+OF\s+([A-Za-z_][A-Za-z0-9_]*)", re.I | re.ASCII)
-_PRIMITIVES = frozenset({"BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"})
-_RESERVED = _PRIMITIVES | frozenset(
-    ("ARRAY OF STRUCT END_STRUCT TYPE END_TYPE TRUE FALSE VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT VAR_GLOBAL END_VAR "
-     "PROGRAM END_PROGRAM FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK "
-     "IF THEN ELSE ELSIF END_IF CASE END_CASE FOR TO BY DO END_FOR WHILE END_WHILE REPEAT UNTIL END_REPEAT "
-     "RETURN EXIT CONTINUE AND OR XOR NOT MOD").split()
-)
-# These IEC functions are reserved by GX Works3 and absent from the catalog.
-_IEC_FUNCTIONS = frozenset({"MAX", "MIN"})
 _CLASSES = {"VAR": "localVars", "VAR_INPUT": "inputVars", "VAR_OUTPUT": "outputVars", "VAR_IN_OUT": "inOutVars"}
 _POU_TYPES = {"program": "program", "function_block": "functionBlock", "function": "function"}
 _PIN_MOVE = {"INT": "MOV", "WORD": "MOV", "DINT": "DMOV", "DWORD": "DMOV", "REAL": "EMOV"}
@@ -62,33 +53,19 @@ def _by_name(parent, tag):
     return {node.get("name", "").casefold(): node for node in parent.findall(_tag(tag))}
 
 
-def _identifier(value, cpu):
-    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value) or value == "_":
-        raise ValueError(f"Invalid GX Works3 identifier: {value!r}.")
-    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
-
-    token = value.upper()
-    if token in _RESERVED:
-        conflict = "reserved word"
-    elif token in _IEC_FUNCTIONS:
-        conflict = "built-in GX Works3 function"
-    elif DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(token, cpu=cpu) is not None:
-        # The catalog's CPU support covers instruction execution. GX Works3
-        # can reserve a mnemonic even when the catalog has no contract for this CPU.
-        conflict = "built-in Mitsubishi instruction"
-    else:
-        if parse_device_reference(value, cpu) is not None:
-            raise ValueError(f"Invalid GX Works3 identifier: {value!r}.")
-        return value
-    suggestion = f"i{value[0].upper()}{value[1:]}"
-    raise ValueError(f"GX Works3 identifier {value!r} conflicts with {conflict} {token}. "
-                     f"Use a name with a type prefix, such as {suggestion!r}.")
-
-
 def _require_function_input(spec):
     if not any(row.get("class") == "VAR_INPUT" for row in spec.get("local_labels") or ()):
         raise ValueError(f"GX Works3 Function {spec['name']!r} requires at least one VAR_INPUT. "
                          "Declare an input in local_labels before calling the function.")
+
+
+def _check_st_fb_input_names(cpu, spec):
+    if cpu != "FX5U" or spec["pou_type"] != "function_block":
+        return
+    for row in spec.get("local_labels") or ():
+        if row.get("class") == "VAR_INPUT" and str(row.get("name", "")).upper() == "STOP":
+            raise ValueError("FX5U ST function block input 'Stop' conflicts with native mnemonic STOP. "
+                             "Use a descriptive name such as 'bStopRequest'.")
 
 
 def preflight_declarations(cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=()):
@@ -101,6 +78,7 @@ def preflight_declarations(cpu, *, structs=(), global_labels=(), local_labels=()
         for spec in rows:
             _identifier(spec.get("name"), cpu)
     for spec in new_pous:
+        _check_st_fb_input_names(cpu, spec)
         if spec["pou_type"] == "function":
             _require_function_input(spec)
 
@@ -294,6 +272,7 @@ def _new_pou(target, spec, *, cpu, type_names, folders):
     if kind == "function_block":
         allowed.update(("VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"))
     if spec.get("local_labels"):
+        _check_st_fb_input_names(cpu, spec)
         _local_rows(pou, spec["local_labels"], cpu, type_names, allowed)
     body = _add(pou, "body")
     ET.SubElement(_add(body, "ST"), f"{{{_XHTML}}}html", {_SPACE: "preserve"}).text = text

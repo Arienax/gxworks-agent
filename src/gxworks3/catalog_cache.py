@@ -22,7 +22,7 @@ from .finder import GxWorks3Installation
 
 
 def fbd_block_catalog(cpu: str, version: str) -> dict:
-    """Return the exact CPU/version call forms accepted by the FBD writer."""
+    """Project the writer’s verified CPU/version FBD pins and numeric overloads."""
     result = fbd_forms(cpu, version)
     for form in result.values():
         for key in ("inputs", "outputs"):
