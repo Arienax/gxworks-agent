@@ -651,10 +651,49 @@ def test_fbd_common_catalog_uses_cpu_entries_and_respects_their_bound_owners():
         {'template': 'coil_set', 'kind': 'coil_set'},
     ]}
     task = select_task_catalog(cpu_catalog)
-    assert set(task['selected']) == {'function:MOV_E', 'function_block:TON_10', 'contact_rising', 'coil_set'}
+    assert set(task['selected']) == {'function:MOV_E', 'function_block:TON_10', 'contact_rising', 'coil_set',
+                                     'function_block:TOF'}
+    assert task['selected']['function_block:TOF'] == 'project_definition'
+    assert 'function_block:TOF' not in task['preferred_templates']
     assert 'function:MOVE_E' in task['common_templates_unavailable']
     explicit = select_task_catalog(cpu_catalog, templates=['function_block:TOF'])
     assert explicit['selected'] == {'function_block:TOF': 'explicitly_requested'}
+
+
+@pytest.mark.parametrize('cpu', ['FX3U', 'Q03UDV'])
+def test_fbd_value_behavior_uses_live_official_interfaces(cpu):
+    from application.fbd import catalog_snapshot
+    from application.fbd_context import select_task_catalog
+    from gxw.project_templates import blank_fbd_baseline
+
+    catalog = catalog_snapshot(blank_fbd_baseline(cpu), target_model=cpu)
+    selection = select_task_catalog(catalog, request='二选一、多路选择、模拟量上下限限幅，X0 为真时才传送。')
+    available = {node['template']: node for node in catalog['nodes']}
+    preferred = {node['template']: node for node in selection['nodes'] if node.get('task_behaviors')}
+    assert {'function:SEL', 'function:MUX-2', 'function:LIMITATION', 'function:LIMIT_E',
+            'function:MAX_E-2', 'function:MIN_E-2', 'function:MOV', 'function:MOVE_E'} <= set(preferred)
+    assert {'function:MOVE', 'function:MAX', 'function:MIN'}.isdisjoint(preferred)
+    for template, row in preferred.items():
+        assert row['ports'] == available[template]['ports']
+    assert [port['name'] for port in preferred['function:MOV']['ports']] == ['EN', 's', 'ENO', 'd']
+    assert [port['name'] for port in preferred['function:MOVE_E']['ports']] == ['EN', '_IN', 'ENO', 'MOVE_E']
+
+
+def test_unreferenced_saved_fbd_definition_publishes_only_its_interface():
+    from application.fbd import catalog_snapshot
+    from application.fbd_context import select_task_catalog
+    from gxw.object_model import generate_object_project
+    from tests.test_gxw_offline_authoring import native_project
+
+    program = 'POU_01.Program.pou'
+    raw = generate_object_project({'program': program, 'networks': []}, baseline=native_project()).data
+    catalog = catalog_snapshot(raw, program, target_model='FX3U')
+    result = select_task_catalog(catalog, request='组织三套同型设备控制')
+    row, = (row for row in result['nodes']
+            if row['template'] == 'function_block:ScaleValue' and 'prototype_offset' not in row)
+    assert row['origin']['kind'] == 'project_custom'
+    assert {'Enabled', 'InValue', 'OutValue'} == {port['name'] for port in row['ports']}
+    assert 'st_text' not in row
 
 
 def test_fbd_saved_engineering_input_is_identical_for_web_and_mcp():

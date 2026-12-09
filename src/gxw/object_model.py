@@ -201,6 +201,18 @@ def catalog_description(*, sources=None, program=None):
                             fact_ids=contract['fact_ids'], conditions=contract['conditions'],
                             conditions_status=contract['conditions_status'])
             result.append(item)
+            if key in ('function:MUX-2', 'function:MUX_E-2') and matches[0][0].casefold() in {
+                    'iec.lif', 'iecfunction.lif'}:
+                for arity in (3, 4):
+                    expanded = key.removesuffix('-2') + f'-{arity}'
+                    try:
+                        variant = source_node_template(expanded, sources)
+                        variant_ports = sources.callable(variant, bind_instance=False)['ports']
+                    except GXWFormatError:
+                        continue
+                    result.append({**item, 'template': expanded, 'symbol': variant.symbol,
+                                   'width': variant.bbox.right, 'height': variant.bbox.bottom,
+                                   'ports': variant_ports})
     if sources is not None and program is not None:
         for node in program.nodes:
             if node.kind not in (NodeKind.FUNCTION, NodeKind.FUNCTION_BLOCK):

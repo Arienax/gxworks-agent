@@ -78,6 +78,17 @@ _COMMON_TEMPLATES = (
 
 _STANDARD_LIBRARY_STREAMS = frozenset({"iec.lif", "iecfunction.lif", "melsec.lif", "melsecfunction.lif"})
 
+# Match task intent to existing official interfaces. The manual establishes the
+# operation; the catalog supplies the name, owner, arity and port types.
+_VALUE_BEHAVIORS = {
+    'select_two': (r'二选一|两路.{0,6}(?:选择|切换)|two[ -]way select', {'SEL', 'SEL_E'}),
+    'select_multiple': (r'多路选择|多路切换|三选一|四选一|multiplex', {'MUX', 'MUX_E'}),
+    'clamp': (r'限幅|钳位|夹紧|上下限|\bclamp\b',
+              {'LIMIT', 'LIMITATION', 'LIMIT_E', 'MAX', 'MAX_E', 'MIN', 'MIN_E'}),
+    'conditional_move': (r'条件传送|(?:条件|才|允许|许可|使能|仅当)[^。；，,]{0,42}(?:传送|搬运|复制)|conditional (?:move|transfer)',
+                         {'MOV', 'MOV_E', 'MOVE_E'}),
+}
+
 _BASIC_TYPES = frozenset({
     "BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "USINT", "INT", "UINT",
     "DINT", "UDINT", "LINT", "ULINT", "REAL", "LREAL", "TIME", "DATE", "TOD",
@@ -324,6 +335,21 @@ def _standard_catalog_entry(node):
     if kind in {'standard_iec', 'bound_vendor_library'}:
         return True
     return kind == 'bound_library' and str(origin.get('stream', '')).casefold() in _STANDARD_LIBRARY_STREAMS
+
+
+def _value_behavior_matches(node, requested):
+    origin = node.get('origin') or {}
+    stream = str(origin.get('stream', '')).casefold()
+    if stream not in _STANDARD_LIBRARY_STREAMS or not _standard_catalog_entry(node):
+        return []
+    name = str(origin.get('name') or '').upper()
+    ports = node.get('ports') or ()
+    if stream.startswith('melsec') and name in {'MAX', 'MIN'}:
+        # These are range reducers over a device span, not pairwise clamps.
+        return []
+    return [behavior for behavior, names in requested.items() if name in names and
+            (behavior != 'conditional_move' or any(
+                str(port.get('name', '')).casefold() == 'en' and port.get('side') == 'in' for port in ports))]
 
 
 def _normalize_templates(templates):
@@ -580,10 +606,26 @@ def select_task_catalog(catalog, *, scope=DEFAULT_CATALOG_SCOPE, templates=None,
     for name in _discovery_names(discovery):
         add(_resolve(name, by_key, by_template), "capability_discovery")
     from knowledge.capability_discovery import functional_queries, _matches_purpose, process_behavior_preferences
+    from knowledge.analysis_router import positive_requirement_text
+    intent = positive_requirement_text(request)
+    value_behaviors = {behavior: names for behavior, (pattern, names) in _VALUE_BEHAVIORS.items()
+                       if re.search(pattern, intent, re.I)}
+    mux_count = re.search(r'([234二三四])\s*(?:路|选一|[- ]way)', intent)
+    mux_arity = '234'['二三四'.index(mux_count[1])] if mux_count and mux_count[1] in '二三四' else (
+        mux_count[1] if mux_count else None)
     preferences = process_behavior_preferences(request)
     functions = {query['function'] for query in functional_queries(request)} | set(preferences)
     preferred = set()
+    value_matches = {}
     for node in nodes:
+        value_match = _value_behavior_matches(node, value_behaviors)
+        if 'select_multiple' in value_match and mux_arity and not node['template'].endswith('-' + mux_arity):
+            value_match.remove('select_multiple')
+        if value_match:
+            template = str(node.get('template'))
+            add(node, 'process_semantics')
+            preferred.add(template)
+            value_matches[template] = value_match
         matched = functions.intersection(node.get('semantic_functions') or ())
         if not matched and node.get('description_source'):
             matched = {name for name in functions if _matches_purpose(name, node.get('description'))}
@@ -610,6 +652,10 @@ def select_task_catalog(catalog, *, scope=DEFAULT_CATALOG_SCOPE, templates=None,
     for name in _declared_types(declarations, previous):
         add(_resolve("function_block:" + name, by_key, by_template)
             or _resolve("function:" + name, by_key, by_template), "declared_type")
+    for node in nodes:
+        if (node.get('kind') == 'function_block'
+                and (node.get('origin') or {}).get('kind') == 'project_custom'):
+            add(node, 'project_definition')
 
     chosen = _closure(list(selected.values()), by_key, by_template, available_structures)
     dependencies = set()
@@ -628,8 +674,9 @@ def select_task_catalog(catalog, *, scope=DEFAULT_CATALOG_SCOPE, templates=None,
     ordering = {str(node.get("template")): index for index, node in enumerate(nodes)}
     ordered = sorted(selected.values(), key=lambda item: (
         str(item.get('template')) not in preferred, ordering.get(str(item.get("template")), 10 ** 6)))
-    ordered = [{**node, 'selection_priority': 'behavior_match'} if str(node.get('template')) in preferred else node
-               for node in ordered]
+    ordered = [{**node, 'selection_priority': 'behavior_match',
+                **({'task_behaviors': value_matches[node['template']]} if node['template'] in value_matches else {})}
+               if str(node.get('template')) in preferred else node for node in ordered]
     required, structure_gaps = _required_structures(ordered, available_structures)
     required = _structure_closure(required, available_structures)
     return {
@@ -1164,6 +1211,16 @@ def _scope_paragraph(selection, rules, paths=None):
         "`origin` 标明标准 IEC、语言内建、已绑定库、项目自定义或未知来源。名称相同不能证明行为等价，"
         "未知块缺少接口或行为依据时明确报告缺项，不自行替换为猜测实现。",
     ]
+    if any(node.get('task_behaviors') for node in selection['nodes']):
+        lines.append("- `task_behaviors` 指明二选一、多路选择、限幅或条件传送的当前库候选。"
+                     "核对选择索引、上下限顺序和数据类型，限幅优先使用一个实际可用的限幅块。"
+                     "条件传送核对 EN 和写入目的端的方向，按目录连接；条件关闭时保持原目标值。")
+    if any('select_multiple' in node.get('task_behaviors', ()) for node in selection['nodes']):
+        lines.append("- 三菱标准多路选择的首路索引为 1。输入为零基索引时先按工艺限幅并转换为一基，"
+                     "然后按当前目录的真实端口顺序连接各路。")
+    if any(reason == 'project_definition' for reason in selection['selected'].values()):
+        lines.append("- 项目自定义 FB 已随目录提供保存的类型和端口。明确要求多实例复用时，"
+                     "用同一类型和不同的实例名，在主图保留要求的保护、定时和输出。")
     joint = (paths.get("joint_multi_source_transaction") or {})
     if joint.get("supported"):
         lines.append("- 可以返回 `edit_gxw_project`：在一次提交中同时修改 ST 接口/正文与全部受影响 "
@@ -1220,8 +1277,9 @@ def compose_fbd_context(*, request, plc_model, catalog, confirmed_spec=None, pre
         # about; its interface, body and callers then join the same closure.
         known = {str(name).casefold()
                  for name in (source.get("relevance") or {}).get("involved_definitions") or ()}
-        selected_names = {str(node.get("template")).split(":", 1)[1].casefold()
-                          for node in selection["nodes"] if ":" in str(node.get("template"))}
+        selected_names = {template.split(":", 1)[1].casefold()
+                          for template, reason in selection['selected'].items()
+                          if ':' in template and reason != 'project_definition'}
         definitions = {str(row.get('name')).casefold() for row in source.get('pous', ())
                        if row.get('kind') in ('function_block', 'function')}
         missing = (selected_names & definitions) - known
