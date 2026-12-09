@@ -422,6 +422,8 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 
 | Test file | File-level focus |
 | --- | --- |
+| `tests/test_fbd_flow_layout.py` | offline FBD left-rail lowering, source-block reuse and geometry round-trip |
+| `tests/test_fbd_layout_metrics.py` | FBD wire crossings, bottom-bus fallbacks and visible node and label bounds |
 | `tests/test_gxw_cfb_allocator.py` | focused coverage for gxw cfb allocator |
 | `tests/test_gxw_connectivity.py` | focused coverage for gxw connectivity |
 | `tests/test_gxw_active_graph.py` | current native object identity, semantic port projection and prepared graph action verification |
@@ -471,6 +473,7 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 | `tests/test_gxworks2_active_document.py` | retired active-document transport and explicit GUI label CSV operations |
 | `tests/test_gxworks2_live_boundaries.py` | focused coverage for gxworks2 live boundaries |
 | `tests/test_gxworks2_live_ladder.py` | active Ladder CSV readback, anchored edits, rung boundaries and FX step renumbering |
+| `tests/test_gxworks2_live_ladder_local.py` | local native Ladder list edits, CPU-specific rung actions, readback and refusal boundaries |
 | `tests/test_gxworks2_live_st_selection.py` | active ST selection replacement, real Windows RichEdit Unicode offsets and readback after dispatch |
 | `tests/test_live_engineering_session.py` | persistent native source revisions, paused steps, interrupted-operation reconciliation and stage-save delivery |
 | `tests/test_gxworks2_sftl_native_steps.py` | focused coverage for gxworks2 sftl native steps |
@@ -552,6 +555,7 @@ Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and M
 | `tests/test_mcp_onboarding_routes.py` | focused coverage for mcp onboarding routes |
 | `tests/test_mcp_product_launcher.py` | focused coverage for mcp product launcher |
 | `tests/test_mcp_service.py` | focused coverage for mcp service |
+| `tests/test_mcp_tool_adapter_compat.py` | local MCP tool discovery and wire schema compatibility across SDK versions |
 | `tests/test_live_editor_tools.py` | local-only active editor discovery, input schemas, read limits and write receipts |
 
 ### Web, desktop presentation and workbench application
