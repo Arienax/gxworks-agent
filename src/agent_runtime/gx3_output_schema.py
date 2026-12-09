@@ -113,6 +113,19 @@ _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
             "warm_pou_download": _OBJECT, "message": _TEXT,
             "readback_diff": _LD_READBACK_DIFF, "ladder_import_diagnostic": _LD_IMPORT_DIAGNOSTIC}
 _AUTHORING = {
+    "get_gx3_fbd_context": (
+        {"status": {"const": "ready"}, "cpu": _TEXT, "version": _TEXT, "gx3_ref": _NULLABLE_TEXT,
+         "target": _OBJECT, "context": _OBJECT},
+        ["status", "cpu", "version", "gx3_ref", "target", "context"]),
+    "author_gx3_fbd": (
+        {"status": {"enum": ["passed", "failed", "needs_repair"]}, "code": _NULLABLE_TEXT,
+         "cpu": _TEXT, "version": _TEXT, **_ARTIFACT, "diagnostic_count": _COUNT, "diagnostics": _OBJECTS,
+         "truncated": _FLAG, "layout_metrics": _OBJECT, "topology": _OBJECT, "comparison": _OBJECT,
+         "worksheet_id": _TEXT, "canvas_index": _COUNT, "source_id": _TEXT, "program": _NULLABLE_TEXT,
+         "worker_process_ids": {"type": "object", "required": ["compile", "cold_reopen"],
+                                "properties": dict.fromkeys(("compile", "cold_reopen"), _NULLABLE_COUNT)},
+         "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE}},
+        ["status", "code", "cpu", "version", *list(_ARTIFACT), "diagnostic_count", "diagnostics"]),
     "validate_gx3_st": ({**_STATIC_CHECK, "migration_findings": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 12},
                          "migration_finding_count": _COUNT}, list(_STATIC_CHECK)),
     "validate_gx3_ladder": (_LD_CHECK_PROPERTIES, list(_LD_CHECK)),

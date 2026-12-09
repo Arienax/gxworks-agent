@@ -53,6 +53,12 @@ ST 正文、接口、FBD 调用者和声明有联动时，优先使用 `edit_gxw
 
 ### GX Works3 编写与交付
 
+FBD/LD 自由画布以 `get_gx3_fbd_context` 获取精确 CPU、GX Works3 版本、官方块真实引脚与已保存 ST FB。宿主依据需求生成 `networks` 中的逻辑节点和有向端口连接。带触点的网络从 `leftPowerRail` 接入，块名与端口名采用查询结果。自动布局生成坐标、执行号和正交折线。
+
+显式多实例复用用 `reuse_requirements` 提交 FB 类型、最低独立实例数、主图可见的块和保护、输出信号。内部状态优先在各 FB 的私有 `VAR` 声明。增量更新通过 `symbol_edits` 指定已有图元 `local_id`，也可以追加独立网络。
+
+在 local 模式调用 `author_gx3_fbd`，沿用同一需求、CPU 与来源，只在新输出路径发布。检查 `diagnostics`、`comparison`、`topology` 和 `layout_metrics`。离线验收使用编译、独立冷重开及源码对比。
+
 1. 用 `validate_gx3_st(plc_model, st_text)` 做静态预检。迁移时传 `source_plc_model`，改造已有工程可传 `gx3_ref` 或 `path` 绑定标签和设备上下文。按 `diagnostics` 的行列、规则和建议修正。
 2. 在 local 模式中，新建用 `create_gx3_project` 同时提交 `initial_st_text` 和 `device_comments`。改造用 `edit_gx3_project` 回写到新文件，并以 `device_comments` 补齐所用软元件的中文短注释。ST 源和块都唯一时，`st_edits` 每项只填 `st_text`。有多个候选时使用返回的来源和块 ID。软元件注释的 `null` 表示删除。
 3. 用新的 `gx3_ref` 调用 `lint_gx3_project`，逐条处理或说明联锁、复位、状态推进、写入与扫描顺序方面的安全告警。调用 `compile_gx3_project` 时默认开启 `check_program=true`。要交付文件时填新的 `save_output_path`。结合 `compile.errors`、`compile.warnings`、`compile.check_warnings` 和 `static_diagnostics` 查看诊断，再核对 `cold_reopen.status`。`cold_reopen.comment_visibility` 报告最多 16 个设备注释的原生抽查结果。随后按 `next_actions` 盘点并回读源码。

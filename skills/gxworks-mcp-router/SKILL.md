@@ -31,6 +31,7 @@ metadata:
 | 在 Simulator3 读取 GX3 上电快照 | 支持采样的 CPU 先编译，再调用 `read_gx3_simulator_devices`。D 返回无符号 16 位字，M/Y/SM 返回 0 或 1。检查 `simulation.stopped`。 |
 | 在 Simulator3 验证顺控和联锁 | 仅 local 模式对已编译的可编程非安全 iQ-F/iQ-R 工程调用 `run_gx3_simulator_scenario`。先验证正常流程，再根据 `coverage` 检查联锁和故障响应。逐步采样并断言，核对 `steps`、`failed_step` 和 `simulation.stopped`。写入只发生于本次启动的隔离 Simulator3。 |
 | 编写与交付 GX Works3 工程 | 用 `validate_gx3_ladder` 按 iQ-F/iQ-R 型号预检梯形图 JSON，ST 则用 `validate_gx3_st`。在 local 模式新建或编辑。回执为 `stale` 时调用 `compile_gx3_project`，原生 `bodyMLD` 写入成功会直接返回 `compiled`。用新的 `gx3_ref` 检查源码。输出传尚不存在的 `.gx3` 绝对路径。 |
+| GX Works3 自由画布 FBD/LD | 先用 `get_gx3_fbd_context` 提交原需求和精确 CPU，按 `next_block_offset` 续读目录。宿主生成具名节点及引脚连接，再用 local 模式 `author_gx3_fbd` 提交候选和新输出路径。修复回执指出缺少的引脚、块或复用条件。成功后按 `next_actions` 回读工程。 |
 | 导入外部 GXW 后编辑 | `import_gxw_project` 创建源码版本；多程序文件明确选择 `program`，按文件实际 CPU/语言处理。 |
 | 查询指令、软元件或诊断码 | `search_plc_manual` 带实际 CPU、目标 `language` 和所需 `aspects` → `read_official_manual_pages` 读取定位到的原文。 |
 | GX Works2 编译 | 在已绑定的可见 GX Works2 工程中使用 CompileInspector。 |

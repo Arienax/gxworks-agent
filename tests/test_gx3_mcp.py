@@ -359,3 +359,98 @@ def test_gx3_reference_expiry_and_path_revision(tmp_path):
     now[0] = 11
     with pytest.raises(ToolPreconditionError, match="已过期"):
         view.load(gx3_ref=first["gx3_ref"])
+
+
+def test_gx3_fbd_context_prioritizes_admitted_call_forms():
+    from application.gx3_fbd_context import build_gx3_fbd_context
+    from gxworks3.catalog_cache import fbd_block_catalog
+
+    version = "1.128.0.1"
+    requirement = "用条件传送、选择、限幅、断开延时和脉冲计数。"
+    for cpu in ("FX5U", "R04CPU"):
+        context = build_gx3_fbd_context(cpu, version, requirement)
+        catalog = fbd_block_catalog(cpu, version)
+        assert {block["name"]: block for block in context["blocks"]} == catalog
+        assert [block["name"] for block in context["blocks"][:5]] == ["SEL", "LIMIT", "MOV", "TOF", "CTU"]
+        assert catalog["SEL"]["inputs"] == [dict(name="G", type="BOOL"), dict(name="IN0", type="INT"),
+                                             dict(name="IN1", type="INT")]
+    unavailable = build_gx3_fbd_context("FX5U", "unsupported", requirement)
+    assert unavailable["blocks"] == []
+    assert {item["status"] for item in unavailable["intents"]} == {"interface_unavailable"}
+
+
+def test_gx3_fbd_context_saved_fb_uses_observed_pins():
+    from application.gx3_fbd_context import build_gx3_fbd_context
+
+    rows = [dict(RowID=-1, name="iSaved", type_code=None),
+            {"RowID": 1, "name": "Request", "type_code": 1, "type": "BOOL", "class": "VAR_INPUT"},
+            {"RowID": 2, "name": "Value", "type_code": 4, "type": "INT", "class": "VAR_OUTPUT"},
+            {"RowID": 3, "name": "State", "type_code": 1, "type": "BOOL", "class": "VAR"}]
+    project = dict(labels={"groups": {1: dict(LabelID=1, scope="function_block", rows=rows)}},
+                   sources=[dict(language="ST", kind="FUNCTION_BLOCK", name="iSaved")])
+    context = build_gx3_fbd_context("FX5U", "1.128.0.1", "复用 iSaved", project)
+    assert context["blocks"][0] == dict(name="iSaved", source="saved_st_fb", requires_instance=True,
+                                        inputs=[dict(name="Request", type="BOOL")],
+                                        outputs=[dict(name="Value", type="INT")])
+
+
+def test_gx3_fbd_lint_blocks_one_off_wrapper_and_checks_explicit_reuse():
+    from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+
+    pou = dict(name="iBlend", pou_type="function_block", st_text="ResultValue := InputValue;", local_labels=[
+        {"name": "InputValue", "data_type": "INT", "class": "VAR_INPUT"},
+        {"name": "ResultValue", "data_type": "INT", "class": "VAR_OUTPUT"},
+    ])
+    context = build_gx3_fbd_context("FX5U", "1.128.0.1", "用条件传送")
+    calls = [dict(key=f"blend{index}", kind="block", type_name="iBlend", instance_name=f"Blend{index}")
+             for index in range(3)]
+    candidate = dict(networks=[dict(nodes=calls[:1], connections=[])], new_pous=[pou])
+    issue, = lint_gx3_fbd_candidate(candidate, context)
+    assert (issue["code"], issue["severity"]) == ("FBD_ONE_OFF_ST_WRAPPER", "error")
+    assert issue["evidence"]["candidate_blocks"] == ["MOV"]
+
+    requirement = dict(type_name="iBlend", min_instances=3, visible_blocks=["TON"],
+                       protection_symbols=["X0"], output_symbols=["Y0"])
+    codes = {row["code"] for row in lint_gx3_fbd_candidate(candidate, context, reuse_requirements=[requirement])}
+    assert codes == {"FBD_REUSE_INSTANCE_COUNT", "FBD_REUSE_PRIVATE_STATE", "FBD_REUSE_VISIBLE_BLOCK",
+                     "FBD_REUSE_VISIBLE_PROTECTION", "FBD_REUSE_VISIBLE_OUTPUT"}
+    nodes = [*calls, dict(key="protect", kind="inVariable", symbol="X0"),
+             dict(key="preset", kind="inVariable", symbol="T#1s"),
+             dict(key="delay", kind="block", type_name="TON", instance_name="Timer01"),
+             dict(key="output", kind="outVariable", symbol="Y0")]
+    connections = [dict(source=dict(node="protect"), target=dict(node="delay", port="IN")),
+                   dict(source=dict(node="preset"), target=dict(node="delay", port="PT")),
+                   dict(source=dict(node="delay", port="Q"), target=dict(node="output"))]
+    candidate["networks"] = [dict(nodes=nodes, connections=connections)]
+    issue, = lint_gx3_fbd_candidate(candidate, context, reuse_requirements=[requirement])
+    assert (issue["code"], issue["severity"]) == ("FBD_REUSE_PRIVATE_STATE", "warning")
+    nodes[1]["instance_name"] = nodes[0]["instance_name"].lower()
+    assert any(row["code"] == "FBD_REUSE_INSTANCE_COUNT"
+               for row in lint_gx3_fbd_candidate(candidate, context, reuse_requirements=[requirement]))
+
+    explicit = build_gx3_fbd_context("FX5U", "1.128.0.1", "复用三个独立 FB 实例，外部保护、TON 和输出在主图可见。")
+    nodes[1]["instance_name"] = "Blend1"
+    omitted, = lint_gx3_fbd_candidate(candidate, explicit)
+    assert omitted["code"] == "FBD_REUSE_REQUIREMENTS_MISSING" and omitted["evidence"]["min_instances"] == 3
+    lowered, *_ = lint_gx3_fbd_candidate(candidate, explicit, reuse_requirements=[dict(requirement, min_instances=2)])
+    assert lowered["code"] == "FBD_REUSE_REQUIREMENTS_MISSING"
+    accepted, = lint_gx3_fbd_candidate(candidate, explicit,
+                                       reuse_requirements=[dict(requirement, visible_blocks=["Timer01"])])
+    assert accepted["severity"] == "warning"
+
+    candidate["local_labels"] = [dict(name="presetCount", data_type="INT")]
+    next(node for node in nodes if node["key"] == "preset")["symbol"] = "presetCount"
+    issues = lint_gx3_fbd_candidate(candidate, explicit, reuse_requirements=[requirement])
+    mismatch, = [row for row in issues if row["code"] == "FBD_PORT_TYPE_MISMATCH"]
+    assert (mismatch["evidence"]["actual"], mismatch["evidence"]["expected"]) == ("INT", "TIME")
+
+
+def test_gx3_fbd_lint_scopes_an_existing_canvas_symbol_edit():
+    from application.gx3_fbd_context import lint_gx3_fbd_candidate
+
+    nodes = [dict(local_id="1", kind="block", type_name="UnknownLegacy", instance_name="Unknown01"),
+             dict(local_id="2", kind="outVariable", symbol="Y1")]
+    connections = [dict(source=dict(node="1", port="Q"), target=dict(node="2"))]
+    context = dict(target=dict(nodes=nodes, connections=connections))
+    candidate = dict(symbol_edits=[dict(node="2", symbol="Y0")])
+    assert lint_gx3_fbd_candidate(candidate, context, reuse_requirements=[dict(output_symbols=["Y0"])]) == []
