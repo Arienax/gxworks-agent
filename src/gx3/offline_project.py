@@ -59,7 +59,9 @@ def read_gx3_project(source: bytes | str | Path):
         "LD": ("_LDDB.db", lambda data, name: read_lddb(data, name, cpu, metadata, interfaces, container,
                                                         labels=label_rows)),
         "ST": ("_STDB.db", lambda data, name: read_stdb(data, name, metadata, interfaces)),
-        "FBD": ("_FBDDB.db", read_fbddb),
+        "FBD": ("_FBDDB.db", lambda data, name: read_fbddb(
+            data, name, mil_data=container.members.get(name[:-len("_FBDDB.db")] + "_MilDB.db"),
+            label_rows=label_rows, instance_rows=labels.get("instances", ()))),
     }
     for language, (suffix, reader) in readers.items():
         for name in container.with_suffix(suffix):
@@ -80,7 +82,7 @@ def read_gx3_project(source: bytes | str | Path):
 
     blocks = [block for item in sources if item["language"] == "LD" for block in item.get("blocks", ())]
     dirty = [block["id"] for block in blocks if block["compile_state"] == "stale"]
-    if dirty:
+    if dirty or any(item.get("compile_state") == "stale" for item in sources if item["language"] == "FBD"):
         compile_state = "stale"
     elif blocks and all(item["language"] == "LD" and "blocks" in item for item in sources):
         compile_state = "translated"

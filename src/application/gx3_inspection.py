@@ -678,32 +678,49 @@ def _rung(entry, rung, detail_offset=0):
                 truncated=end < len(cells) or len(inline_ids) > 8)
 
 
+def _fbd_node(row):
+    return dict(local_id=_short(row["local_id"], 64), kind=_short(row["kind"], 64),
+                expression=_short(row.get("symbol"), 100), type_name=_short(row.get("type_name"), 90),
+                instance_name=_short(row.get("instance_name"), 90), canvas_index=row["canvas_index"],
+                position=row["position"], width=row["width"], height=row["height"],
+                execution_order=row["execution_order"], negated=row.get("negated", False),
+                edge=row.get("edge"), storage=row.get("storage"))
+
+
 def _worksheet(sheet, detail_offset=0):
     def node(row):
-        return dict(local_id=_short(row["local_id"], 64), kind=_short(row["kind"], 64),
-                    expression=_short(row.get("symbol"), 100), type_name=_short(row["attributes"].get("typeName"), 90))
+        return dict(_fbd_node(row), ports=[dict(name=_short(port["formal_parameter"], 90),
+                   direction=port["direction"], anchor=port["anchor"]) for port in row["ports"]])
 
     def edge(row):
         return dict(from_local_id=_short(row["source"], 64), to_local_id=_short(row["target"], 64),
-                    formal_parameter=_short(row["source_port"], 90), target_parameter=_short(row["target_port"], 90))
+                    formal_parameter=_short(row["source_port"], 90), target_parameter=_short(row["target_port"], 90),
+                    canvas_index=row["canvas_index"], resolved=row["resolved"], positions=row["positions"],
+                    source_anchor=row["source_anchor"], target_anchor=row["target_anchor"])
 
     result = dict(nodes=[], edges=[])
-    total = max(len(sheet["nodes"]), len(sheet["edges"]))
+    total = max(len(sheet["nodes"]), len(sheet["wires"]))
     budget = 2400
     index = detail_offset
     for index in range(detail_offset, min(total, detail_offset + 100)):
-        pairs = [(key, compact(sheet[key][index])) for key, compact in (("nodes", node), ("edges", edge))
-                 if index < len(sheet[key])]
+        pairs = [(key, compact(rows[index])) for key, rows, compact in (
+            ("nodes", sheet["nodes"], node), ("edges", sheet["wires"], edge)) if index < len(rows)]
         budget -= sum(_size(item) + 1 for _, item in pairs)
         if budget < 0:
-            break
+            if index > detail_offset:
+                break
+            for key, item in pairs:
+                field = "ports" if key == "nodes" else "positions"
+                item[f"total_{field}"] = len(item[field])
+                item[field] = item[field][:8]
         for key, item in pairs:
             result[key].append(item)
     else:
         index = min(total, detail_offset + 100)
     kinds = Counter(row["kind"] for row in sheet["nodes"])
     next_detail = index if index < total else None
-    return dict(result, id=_short(sheet["id"]), total_nodes=len(sheet["nodes"]),
+    return dict(result, id=_short(sheet["id"]), total_nodes=len(sheet["nodes"]), total_wires=len(sheet["wires"]),
+                canvases=sheet["canvases"],
                 total_edges=len(sheet["edges"]), unresolved_edge_count=len(sheet["unresolved_edges"]),
                 node_counts_by_kind={_short(key, 70): count for key, count in kinds.most_common(12)},
                 detail_offset=detail_offset, next_detail_offset=next_detail, truncated=next_detail is not None,

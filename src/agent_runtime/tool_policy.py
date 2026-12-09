@@ -9,14 +9,14 @@ import re
 GX3_INSPECTION_TOOL_NAMES = (
     "inspect_gx3_project", "read_gx3_source", "trace_gx3_device", "read_gx3_simulator_devices", "lint_gx3_project",
 )
-GX3_FILE_TOOL_NAMES = ("create_gx3_project", "edit_gx3_project", "compile_gx3_project")
+GX3_FILE_TOOL_NAMES = ("create_gx3_project", "edit_gx3_project", "compile_gx3_project", "author_gx3_fbd")
 GX3_SCENARIO_TOOL = "run_gx3_simulator_scenario"
 GX3_LOCAL_TOOL_NAMES = (*GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL)
 LIVE_EDITOR_READ_TOOL_NAMES = ("read_live_ladder", "read_active_st", "read_gxworks2_active_st")
 LIVE_EDITOR_WRITE_TOOL_NAMES = ("edit_st_selection", "apply_live_ladder_diff", "replace_active_st")
 LIVE_EDITOR_TOOL_NAMES = (*LIVE_EDITOR_READ_TOOL_NAMES, *LIVE_EDITOR_WRITE_TOOL_NAMES)
 LOCAL_TOOL_NAMES = (*GX3_LOCAL_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES)
-GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder")
+GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context")
 GX3_AUTHORING_TOOL_NAMES = (*GX3_VALIDATION_TOOL_NAMES, *GX3_FILE_TOOL_NAMES)
 
 

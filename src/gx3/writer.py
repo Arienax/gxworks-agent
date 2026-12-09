@@ -5,6 +5,7 @@
 from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
+import json
 from math import floor, isfinite
 from pathlib import Path
 import sqlite3
@@ -15,6 +16,9 @@ from zipfile import ZipFile
 from .comments import has_native_comment_schema
 from .container import has_table, member_path, read_container, read_database
 from .devices import DEV_CODES, format_device, ld_device_number, split_device
+from .fbd_catalog import instance_types
+from .fbddb import FBDEditPlan, deserialize_fbddb, serialize_fbddb_unchanged
+from .labels import read_labels
 from .lddb import LINE_STATEMENT_TYPES, encode_line_statement, parse_ladder, verify_lddb_roundtrip
 from .metadata import normalize_guid, read_metadata
 from .models import GX3FormatError
@@ -101,6 +105,178 @@ def _rewrite_zip(raw, members):
             if key in members:
                 archive.writestr(copy(info), members[key])
     return out.getvalue()
+
+
+def roundtrip_fbddb(project, *, member=None) -> EditResult:
+    """Read a selected FBD/LD database and serialize it without modifying the project."""
+    raw = project if isinstance(project, bytes) else Path(project).read_bytes()
+    container = read_container(raw)
+    if container.kind != "zip":
+        raise GX3FormatError("GX3 writes require a ZIP project")
+    member = _target(container, member, "_FBDDB.db")
+    original = container.members[member]
+    serialized = serialize_fbddb_unchanged(deserialize_fbddb(original, member))
+    if serialized != original:
+        raise GX3FormatError(f"{member}: unchanged serializer modified the source image")
+    return EditResult(raw, member, "unconfirmed_offline")
+
+
+@dataclass(frozen=True)
+class FBDWriteResult(EditResult):
+    plan: FBDEditPlan | None = None
+    changed_members: tuple[str, ...] = ()
+    declaration_receipt: object = None
+
+
+@dataclass(frozen=True)
+class FBDValidation:
+    status: str
+    native: object
+    comparison: dict
+    cold_export_xml: str | None = None
+
+
+def _check_fbd_declarations(container, declarations):
+    if not declarations:
+        return True
+    data = container.members.get("LabelData.db")
+    if data is None:
+        return False
+    labels = read_labels(data, "LabelData.db")
+    expected = {(row["name"], row["data_type"]) for row in declarations}
+    return sum(expected <= {(r["name"], r["type"]) for r in g["rows"]}
+               for g in labels["groups"].values() if g["scope"] == "local") == 1
+
+
+def _fbd_declaration_base(raw, container, plan, declarations, adapter):
+    if not any(declarations.values()):
+        return raw, None
+    if adapter is None:
+        raise GX3FormatError("An isolated GX Works3 declaration adapter is required for new FBD labels or FBs")
+    if adapter._installation().executable_version != plan.version:
+        raise GX3FormatError(f"FBD declaration imports require GX Works3 {plan.version}")
+    rows = declarations["local_labels"]
+    local = [dict(pou=plan.program, declarations=rows)] if rows else []
+    library = tuple(sorted({row["data_type"].upper() for row in rows} & instance_types(plan.cpu, plan.version)))
+    with TemporaryDirectory(prefix="gx3-fbd-declarations-") as directory:
+        source, output = (Path(directory) / name for name in ("source.gx3", "declarations.gx3"))
+        source.write_bytes(raw)
+        receipt = adapter.import_project_declarations(source, output, plc_model=plan.cpu, local_labels=local,
+                                                      new_pous=declarations["new_pous"], fbd_library_types=library)
+        if receipt.status != "passed":
+            raise GX3FormatError("GX Works3 did not save FBD declarations")
+        prepared = output.read_bytes()
+    updated = read_container(prepared)
+    if read_metadata(updated)["cpu"] != plan.cpu or not _check_fbd_declarations(updated, rows):
+        raise GX3FormatError("GX Works3 declaration readback did not match the FBD plan")
+    # The declaration importer may re-export the Program body. Retain the exact
+    # original source members as the base for the subsequent lexical edit.
+    originals = {name: container.members[name]
+                 for suffix in ("_FBDDB.db", "_LDDB.db", "_STDB.db")
+                 for name in container.with_suffix(suffix)}
+    if originals.keys() - updated.members.keys():
+        raise GX3FormatError("GX Works3 changed existing source identities while importing declarations")
+    return _rewrite_zip(prepared, {**updated.members, **originals}), receipt
+
+
+def apply_fbddb_edits(project, plan: FBDEditPlan, *, adapter=None) -> FBDWriteResult:
+    """Apply a version-bound FBD plan to an isolated project image."""
+    raw = project if isinstance(project, bytes) else Path(project).read_bytes()
+    source = read_container(raw)
+    if not isinstance(plan, FBDEditPlan) or source.fingerprint != plan.source_fingerprint:
+        raise GX3FormatError("FBD plan targets a different project revision")
+    declarations = json.loads(plan.declarations_json)
+    base, declaration_receipt = _fbd_declaration_base(raw, source, plan, declarations, adapter)
+
+    def change(db, _cpu):
+        if plan.storage == "blob":
+            bom = b""
+            previous = db.execute("SELECT data FROM worksheet WHERE id=?", (plan.worksheet_id,)).fetchone()
+            if previous and previous[0].startswith(b"\xff\xfe"):
+                bom = b"\xff\xfe"
+            payload = bom + plan.xml.encode("utf-16-le")
+        else:
+            payload = plan.xml
+        if plan.create:
+            db.execute("INSERT INTO worksheet(id,data) VALUES (?,?)", (plan.worksheet_id, payload))
+        else:
+            cursor = db.execute("UPDATE worksheet SET data=? WHERE id=?", (payload, plan.worksheet_id))
+            if cursor.rowcount != 1:
+                raise GX3FormatError("FBD plan worksheet identity changed")
+
+    edited = _archive_edit(base, plan.member, "_FBDDB.db", {"worksheet"}, change)
+    mil_member = plan.member[:-len("_FBDDB.db")] + "_MilDB.db"
+    if mil_member in read_container(edited.raw).members:
+        def invalidate(db, _cpu):
+            return db.execute("DELETE FROM MIL WHERE id=?", (plan.worksheet_id,)).rowcount != 0
+
+        edited = _archive_edit(edited.raw, mil_member, "_MilDB.db", {"mil"}, invalidate)
+    after = read_container(edited.raw)
+    changed = tuple(name for name in sorted(source.members.keys() | after.members.keys())
+                    if source.members.get(name) != after.members.get(name))
+    return FBDWriteResult(edited.raw, plan.member, "stale", plan, changed, declaration_receipt)
+
+
+def _fbd_source_differences(candidate, cold):
+    suffixes = ("_FBDDB.db", "_LDDB.db", "_STDB.db", "_SFCDB.db")
+    names = {name for suffix in suffixes for item in (candidate, cold) for name in item.with_suffix(suffix)}
+    return sorted(name for name in names if candidate.members.get(name) != cold.members.get(name))
+
+
+def validate_fbddb_edits(source, result: FBDWriteResult, *, output_path=None, adapter, timeout=90):
+    """Require a clean rebuild and exact cold source readback before publication."""
+    from .offline_project import read_gx3_project
+
+    if not isinstance(result, FBDWriteResult) or result.plan is None or (
+            read_container(source).fingerprint != result.plan.source_fingerprint):
+        raise GX3FormatError("FBD validation requires the original project and a matching write result")
+    plan = result.plan
+    if adapter._installation().executable_version != plan.version:
+        raise GX3FormatError(f"FBD validation requires GX Works3 {plan.version}")
+    candidate = read_container(result.raw)
+    sheets = deserialize_fbddb(candidate.members[plan.member], plan.member).worksheets
+    if [s["xml"] for s in sheets if s["id"] == plan.worksheet_id] != [plan.xml]:
+        raise GX3FormatError("Candidate worksheet does not match the FBD plan")
+    declarations = json.loads(plan.declarations_json)
+    comparison = {}
+    cold_xml = None
+
+    def cold_readback(path, receipt):
+        nonlocal cold_xml
+        cold = read_gx3_project(path)
+        items = [s for s in cold["sources"] if s["member"] == plan.member]
+        sheets = [s for item in items for s in item.get("worksheets", ()) if s["id"] == plan.worksheet_id]
+        compile = receipt.compile
+        cold_worker = receipt.cold_reopen.worker
+        warm_worker = receipt.worker
+        comparison.update(
+            cpu_matches=cold["cpu"] == plan.cpu,
+            worksheet_matches=len(sheets) == 1 and sheets[0]["xml"] == plan.xml,
+            source_differences=_fbd_source_differences(candidate, cold["container"]),
+            declarations_match=_check_fbd_declarations(cold["container"], declarations["local_labels"]),
+            new_fb_bodies_match=all(any(
+                item["language"] == "ST" and item.get("kind") == "FUNCTION_BLOCK" and item["name"] == pou["name"]
+                and "\n".join(block["source"] for block in item["blocks"]).replace("\r\n", "\n").strip()
+                == pou["st_text"].replace("\r\n", "\n").strip()
+                for item in cold["sources"]
+            ) for pou in declarations["new_pous"]),
+            rebuilt=all(item == 0 for item in (compile.errors, compile.warnings, compile.check_warnings))
+                    and compile.compiled_after is True,
+            independent_cold_process=bool(warm_worker and warm_worker.pid and cold_worker and cold_worker.pid
+                                          and warm_worker.pid != cold_worker.pid and receipt.cold_reopen.compiled),
+        )
+        if path.with_suffix(".xml").is_file():
+            cold_xml = path.with_suffix(".xml").read_text(encoding="utf-16")
+        return all(value if key != "source_differences" else not value for key, value in comparison.items())
+
+    with TemporaryDirectory(prefix="gx3-fbd-verify-") as directory:
+        input_path = Path(directory) / "candidate.gx3"
+        input_path.write_bytes(result.raw)
+        native = adapter.compile_and_reopen_gx3(input_path, save_output_path=output_path, timeout=timeout,
+                                                check_program=True, export_xml=True, before_publish=cold_readback,
+                                                include_pou_download_metadata=False)
+    status = "passed" if native.status == "passed" and comparison else "failed"
+    return FBDValidation(status, native, comparison, cold_xml)
 
 
 def seed_empty_st_block(project, *, member=None) -> tuple[EditResult, str]:

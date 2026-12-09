@@ -16,8 +16,19 @@ import tempfile
 from filelock import FileLock, Timeout
 
 from shared.paths import local_data_dir
+from gx3.fbd_catalog import fbd_forms
 
 from .finder import GxWorks3Installation
+
+
+def fbd_block_catalog(cpu: str, version: str) -> dict:
+    """Return the exact CPU/version call forms accepted by the FBD writer."""
+    result = fbd_forms(cpu, version)
+    for form in result.values():
+        for key in ("inputs", "outputs"):
+            form[key] = [dict(name=name, type=dtype) for name, dtype in form[key]]
+        form["source"] = "gx_works3_native_fbd"
+    return result
 
 
 @dataclass(frozen=True)

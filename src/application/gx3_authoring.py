@@ -13,7 +13,7 @@ from threading import Lock
 from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
-from application.gx3_inspection import _part, _select_source, _short
+from application.gx3_inspection import _fbd_node, _part, _select_source, _short
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
 
@@ -23,6 +23,8 @@ _LD_STATIC = "静态检查覆盖梯形图 JSON 和 LDDB 回读。原生结果需
 _MLD_STATIC = "扩展梯级按 bodyMLD 指令流预检。助记符、标签绑定和操作数适用性由 GX Works3 原生编译确认。"
 _STALE = "离线修改后编译态为 stale。请调用 compile_gx3_project 编译并冷重开。"
 _NATIVE = "原生编译与冷重开依据回执中的阶段状态。PLC 现场运行尚未验证。"
+_FBD_VERSION = "1.128.0.1"
+_FBD_STATIC = "FBD/LD 静态编写上下文适用于 GX Works3 1.128.0.1。"
 _COMMENT_SAMPLE_SIZE = 16
 
 
@@ -301,6 +303,79 @@ def _compile_result(receipt):
     return result
 
 
+def _fbd_cpu(model):
+    cpu = _cpu(model)
+    if cpu not in {"FX5U", "R04CPU"}:
+        raise ToolPreconditionError("GX3_FBD_CPU_UNSUPPORTED", "当前 FBD/LD 编写支持 FX5U 和 R04CPU。")
+    return cpu
+
+
+def _fbd_target(entry, source, worksheet_id, canvas_index):
+    from gx3.metadata import normalize_guid, pou_names
+
+    if source is None:
+        matches = [(row, summary) for row, summary in zip(entry.project["sources"], entry.sources)
+                   if row["language"] == "FBD"]
+        if len(matches) != 1:
+            raise ToolPreconditionError(
+                "GX3_FBD_SOURCE_REQUIRED", "请从工程清单指定一个 FBD/LD source_id。",
+                details={"sources": _part([summary for _, summary in matches], 12, lambda row: row)},
+                next_actions=(_action("inspect_gx3_project", {"path": str(entry.path)} if entry.path else {}),))
+        body, summary = matches[0]
+    else:
+        body, summary = _select_source(entry, source, "fbd")
+    sheets = body.get("worksheets")
+    if sheets is None:
+        raise ToolPreconditionError("GX3_FBD_SOURCE_UNREADABLE", "无法读取所选 FBD/LD 来源。")
+    matches = [row for row in sheets if worksheet_id in (None, row["id"])]
+    if len(matches) != 1 and (sheets or worksheet_id is not None):
+        raise ToolPreconditionError("GX3_FBD_WORKSHEET_REQUIRED", "请指定该来源中唯一的 worksheet_id。",
+                                    details={"worksheet_ids": [row["id"] for row in sheets[:30]]})
+    sheet = matches[0] if matches else None
+    if not 0 <= canvas_index < (len(sheet["canvases"]) if sheet is not None else 1):
+        raise ToolPreconditionError("GX3_FBD_CANVAS_INVALID", "所选工作表没有该 canvas_index。")
+    metadata = entry.project["metadata"]
+    names = pou_names(metadata, (normalize_guid(sheet["id"]),)) if sheet is not None else []
+    program = names[0] if len(names) == 1 else None
+    return body, summary["source_id"], sheet, program
+
+
+def _fbd_canvas(sheet, index):
+    if sheet is None:
+        return None
+    return {field: [row for row in sheet[field] if row["canvas_index"] == index] for field in ("nodes", "wires")}
+
+
+def _fbd_snapshot(source_id, sheet, program, canvas_index):
+    canvas = _fbd_canvas(sheet, canvas_index)
+    rows = canvas["nodes"] if canvas else []
+    nodes = _part(rows, 30, _fbd_node, budget=1900)
+    return dict(source_id=source_id, program=program, worksheet_id=sheet["id"] if sheet else None,
+                canvas_index=canvas_index, nodes=nodes, total_nodes=len(rows), truncated=len(nodes) < len(rows))
+
+
+def _fbd_cold_layout(canvas, layout, assigned_ids, symbol_edits, untouched_node_ids):
+    nodes = {row["local_id"]: row for row in canvas["nodes"]}
+    node_fields = ("kind", "position", "width", "height", "execution_order")
+    geometry = all(ident in nodes and all(nodes[ident][field] == row[field] for field in node_fields)
+                   for row in layout["nodes"] for ident in (assigned_ids[row["key"]],))
+    resolved = {(row["source"], row["target"], row["source_anchor"], row["target_anchor"], tuple(row["positions"])): row
+                for row in canvas["wires"] if row["resolved"]}
+    wires = True
+    for row in layout["wires"]:
+        wire = resolved.get((assigned_ids[row["source"]], assigned_ids[row["target"]], row["source_anchor"],
+                             row["target_anchor"], tuple(row["positions"])))
+        if wire is None or any(row[field] is not None and wire[field] != row[field]
+                               for field in ("source_port", "target_port")):
+            wires = False
+            break
+    symbols = all(row["node"] in nodes and nodes[row["node"]].get("symbol") == row["symbol"] for row in symbol_edits)
+    untouched = all(ident in nodes for ident in untouched_node_ids)
+    return dict(node_geometry_matches=geometry, wire_routes_match=wires, symbol_edits_match=symbols,
+                untouched_nodes_present=untouched, retained_node_count=len(untouched_node_ids),
+                total_nodes=len(nodes), total_wires=len(canvas["wires"]))
+
+
 class GX3Authoring:
     def __init__(self, inspection):
         self.inspection = inspection
@@ -347,6 +422,170 @@ class GX3Authoring:
         _publish_artifact(raw, output)
         self.inspection.register_output(entry, output, compile_state)
         return dict(output_path=str(output), gx3_ref=entry.ref, compile_state=compile_state), entry
+
+    def _fbd_entry(self, cpu, gx3_ref, path):
+        if gx3_ref is None and path is None:
+            return None
+        entry = self._load(gx3_ref, path)
+        if entry.project["cpu"] != cpu:
+            raise ToolPreconditionError("GX3_FBD_CPU_MISMATCH", "请求 CPU 与源工程 CPU 不一致。",
+                                        details={"project_cpu": entry.project["cpu"]})
+        if entry.archive_format != "zip":
+            raise ToolPreconditionError("GX3_FBD_CONTAINER_UNSUPPORTED", "FBD/LD 编写需要可编辑的 GX3 ZIP 容器。")
+        return entry
+
+    def get_gx3_fbd_context(self, *, requirement, plc_model, gx3_ref=None, path=None, source=None,
+                            worksheet_id=None, canvas_index=0, new_pous=(), block_offset=0):
+        from application.gx3_fbd_context import build_gx3_fbd_context
+
+        cpu = _fbd_cpu(plc_model)
+        entry = self._fbd_entry(cpu, gx3_ref, path)
+        if entry is not None:
+            body, source_id, sheet, program = _fbd_target(entry, source, worksheet_id, canvas_index)
+        else:
+            if source is not None or worksheet_id is not None or canvas_index != 0:
+                raise ToolPreconditionError("GX3_FBD_CANVAS_INVALID", "新工程应从默认的空白画布开始。")
+            body, source_id, sheet, program = None, None, None, "ProgPou"
+        target = _fbd_snapshot(source_id, sheet, program, canvas_index)
+        context = build_gx3_fbd_context(cpu, _FBD_VERSION, requirement, entry.project if entry else None,
+                                        new_pous=new_pous, member=body["member"] if body else None,
+                                        worksheet_id=sheet["id"] if sheet else None)
+        blocks = context["blocks"]
+        page = _part(blocks[block_offset:], 100, lambda row: row, budget=4200)
+        end = block_offset + len(page)
+        context.update(blocks=page, total_blocks=len(blocks), block_offset=block_offset,
+                       next_block_offset=end if page and end < len(blocks) else None)
+        reply = dict(status="ready", cpu=cpu, version=_FBD_VERSION, gx3_ref=entry.ref if entry else None,
+                     target=target, context=context, evidence_boundary=[_FBD_STATIC], next_actions=[])
+        if entry is not None and sheet is not None:
+            reply["next_actions"].append(_action("read_gx3_source", dict(gx3_ref=entry.ref, source=source_id, kind="fbd")))
+        return reply
+
+    def author_gx3_fbd(self, *, requirement, candidate, plc_model, output_path, gx3_ref=None, path=None,
+                       source=None, worksheet_id=None, canvas_index=0, timeout=90):
+        from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+        from gx3.fbd_edits import _block_specs
+        from gx3.fbd_layout import layout_fbddb
+        from gx3.fbddb import fbd_project_interfaces, plan_fbddb_edits
+        from gx3.models import GX3FormatError
+        from gx3.writer import apply_fbddb_edits, validate_fbddb_edits
+        from gxworks3.project_xml import preflight_declarations
+
+        cpu = _fbd_cpu(plc_model)
+        output = _output_path(output_path)
+        entry = self._fbd_entry(cpu, gx3_ref, path)
+        reply = dict(status="failed", code=None, cpu=cpu, version=_FBD_VERSION, output_path=None, gx3_ref=None,
+                     compile_state=None, diagnostics=[], diagnostic_count=0, evidence_boundary=[_FBD_STATIC], next_actions=[])
+        new_pous = candidate.get("new_pous", ())
+        local_labels = candidate.get("local_labels", ())
+        symbol_edits = candidate.get("symbol_edits", ())
+        networks = candidate.get("networks", ())
+        context_args = dict(plc_model=cpu, requirement=requirement)
+        if entry is not None:
+            body, source_id, sheet, program = _fbd_target(entry, source, worksheet_id, canvas_index)
+            context_args.update(gx3_ref=entry.ref, source=source_id, canvas_index=canvas_index)
+            if sheet is not None:
+                context_args["worksheet_id"] = sheet["id"]
+        else:
+            if source is not None or worksheet_id is not None or canvas_index != 0:
+                raise ToolPreconditionError("GX3_FBD_CANVAS_INVALID", "新工程应从默认的空白画布开始。")
+            body, sheet, program = None, None, None
+        canvas = _fbd_canvas(sheet, canvas_index)
+
+        def repair(code, diagnostics):
+            visible = _part(diagnostics, 20, lambda row: row, budget=3900)
+            return dict(reply, status="needs_repair", code=code, diagnostics=visible, diagnostic_count=len(diagnostics),
+                        truncated=len(visible) < len(diagnostics), next_actions=[_action("get_gx3_fbd_context", context_args)])
+
+        def reject(code, error, path, suggestion):
+            return repair(code, [dict(code=code, severity="error", path=path, message=_short(str(error), 400),
+                                      repair=suggestion)])
+
+        context = build_gx3_fbd_context(cpu, _FBD_VERSION, requirement, entry.project if entry else None,
+                                       new_pous=new_pous, member=body["member"] if body else None,
+                                       worksheet_id=sheet["id"] if sheet else None)
+        if canvas:
+            context["target"] = dict(nodes=canvas["nodes"], connections=[
+                dict(source=dict(node=wire["source"], port=wire["source_port"]),
+                     target=dict(node=wire["target"], port=wire["target_port"]))
+                for wire in canvas["wires"] if wire["resolved"]])
+        diagnostics = lint_gx3_fbd_candidate(candidate, context, reuse_requirements=candidate.get("reuse_requirements", ()))
+        if any(row["severity"] == "error" for row in diagnostics):
+            return repair("GX3_FBD_STATIC_ERRORS", diagnostics)
+        reply.update(diagnostics=_part(diagnostics, 10, lambda row: row, budget=1450), diagnostic_count=len(diagnostics))
+        if symbol_edits and (canvas is None or len({row["node"] for row in symbol_edits}) != len(symbol_edits)):
+            return reject("GX3_FBD_SYMBOL_EDITS_INVALID", "操作数编辑需要存在且互不重复的画布节点。",
+                          "symbol_edits", "请读取已选画布，并按已有 local_id 为每个节点提交一次修改。")
+        saved_pous, _ = fbd_project_interfaces(entry.project, member=body["member"],
+                                                worksheet_id=sheet["id"] if sheet else None) if entry else ((), ())
+        try:
+            preflight_declarations(cpu, local_labels=[dict(declarations=local_labels)], new_pous=new_pous)
+        except (KeyError, TypeError, ValueError) as error:
+            return reject("GX3_FBD_DECLARATIONS_INVALID", error, "candidate", "请校对局部标签和 ST 功能块声明。")
+        try:
+            specs = _block_specs(new_pous, cpu=cpu, version=_FBD_VERSION, saved_pous=saved_pous)
+            layout = layout_fbddb(networks, specs=specs, existing=canvas) if networks else dict(
+                edits=[], nodes=[], wires=[], metrics={})
+        except (GX3FormatError, ValueError) as error:
+            return reject("GX3_FBD_LAYOUT_INVALID", error, "networks", "请根据请求上下文修正候选的块、引脚或逻辑连接。")
+        edits = [dict(op="set_symbol", **row) for row in symbol_edits] + layout["edits"]
+        if not edits:
+            return reject("GX3_FBD_PLAN_EMPTY", "候选没有画布改动。", "candidate", "请提供连接图或已有节点操作数修改。")
+
+        def plan(raw, body, sheet, program):
+            return plan_fbddb_edits(raw, body["member"], sheet["id"] if sheet else None, edits, create=sheet is None,
+                                   canvas_index=canvas_index, program=program, local_labels=local_labels, new_pous=new_pous)
+
+        if entry is not None:
+            raw = self.inspection.project_bytes(entry)
+            try:
+                edit_plan = plan(raw, body, sheet, program)
+            except GX3FormatError as error:
+                return reject("GX3_FBD_PLAN_INVALID", error, "candidate", "请校对工作表、所属 Program 和图元修改。")
+        with TemporaryDirectory(prefix="gx3-fbd-authoring-") as directory:
+            work = Path(directory)
+            saved = work / "verified.gx3"
+            with _native_adapter() as adapter:
+                if adapter._installation().executable_version != _FBD_VERSION:
+                    raise ToolPreconditionError("GX3_FBD_VERSION_UNSUPPORTED", f"FBD/LD 编写需要 GX Works3 {_FBD_VERSION}。")
+                if entry is None:
+                    stage = work / "source.gx3"
+                    creation = adapter.create_gx3_project(cpu, "fbd", stage)
+                    if creation.status != "passed":
+                        return dict(reply, code=creation.code or "create_failed", evidence_boundary=[_NATIVE])
+                    raw = stage.read_bytes()
+                    blank = self._readable(self.inspection.preview(raw))
+                    if blank.project["cpu"] != cpu:
+                        raise ToolPreconditionError("GX3_FBD_CPU_MISMATCH", "原生新建的工程 CPU 与请求不一致。")
+                    body, _, sheet, _ = _fbd_target(blank, source, worksheet_id, canvas_index)
+                    try:
+                        edit_plan = plan(raw, body, sheet, "ProgPou")
+                    except GX3FormatError as error:
+                        return reject("GX3_FBD_PLAN_INVALID", error, "candidate", "请校对声明和图元修改。")
+                result = apply_fbddb_edits(raw, edit_plan, adapter=adapter)
+                checked = validate_fbddb_edits(raw, result, output_path=saved, adapter=adapter, timeout=timeout)
+            compiled = _compile_result(checked.native)
+            native_workers = dict(compile=checked.native.worker, cold_reopen=checked.native.cold_reopen.worker)
+            reply.update(compile=compiled, comparison=checked.comparison, evidence_boundary=[_NATIVE],
+                         layout_metrics=layout["metrics"], worksheet_id=edit_plan.worksheet_id, program=edit_plan.program,
+                         canvas_index=canvas_index,
+                         worker_process_ids={key: worker.pid if worker else None for key, worker in native_workers.items()})
+            if checked.status != "passed" or compiled["status"] != "passed":
+                return dict(reply, code=compiled["code"] or "GX3_FBD_VALIDATION_FAILED",
+                            next_actions=[_action("author_gx3_fbd", {**context_args, "output_path": str(output)},
+                                                  required=("candidate",))])
+            cold = saved.read_bytes()
+            _, cold_id, cold_sheet, _ = _fbd_target(self._readable(self.inspection.preview(cold)),
+                                                  edit_plan.member, edit_plan.worksheet_id, canvas_index)
+            topology = _fbd_cold_layout(_fbd_canvas(cold_sheet, canvas_index), layout, edit_plan.assigned_ids,
+                                        symbol_edits, edit_plan.untouched_node_ids)
+            reply.update(topology=topology, source_id=cold_id)
+            if not all(value for key, value in topology.items() if key.endswith(("_matches", "_match", "_present"))):
+                return dict(reply, code="GX3_FBD_COLD_LAYOUT_MISMATCH")
+            published, _ = self._publish(cold, output, "compiled")
+        return reply | published | dict(
+            status="passed", next_actions=[_action("read_gx3_source", dict(gx3_ref=published["gx3_ref"],
+                                                                            source=cold_id, kind="fbd"))])
 
     def run_gx3_simulator_scenario(self, *, steps, gx3_ref=None, path=None, timeout=SIMULATOR_SCENARIO_TIMEOUT):
         entry = self._load(gx3_ref, path)

@@ -26,12 +26,13 @@ from gx3.native_support import PROTECTED_DEFAULT_CPUS
 from gx3.offline_project import read_gx3_project
 from gx3.writer import edit_device_comments, seed_empty_st_block
 from gxworks3.adapter import (ColdReopenReceipt, CommentVisibilityReceipt, CompileAndReopenReceipt,
-                              CompileReceipt, CreateReceipt, GxWorks3Adapter, GxWorks3Error)
+                              CompileReceipt, CreateReceipt, GxWorks3Adapter, GxWorks3Error, WorkerReceipt)
 from integrations.mcp.server import create_local_server
 from integrations.mcp.service_client import ServiceMCPToolAdapter
 from tests.test_gx3_ld_builder import blank_ladder, contact, group, output, rung
 from tests.test_gx3_mcp import _server
-from tests.test_gx3_offline import COMMENT_MEMBER, COMMENT_SCHEMA, INLINE, LD_MEMBER, RUNG, ST, ST_MEMBER, archive, db, synthetic
+from tests.test_gx3_offline import (COMMENT_MEMBER, COMMENT_SCHEMA, FBD_MEMBER, FBD_SCHEMA, INLINE, LD_MEMBER,
+                                   RUNG, ST, ST_MEMBER, archive, config, db, synthetic)
 
 
 def _raw(tmp_path, *, empty=False, fx5=False):
@@ -142,7 +143,7 @@ def test_authoring_schemas_modes_and_diagnostics(tmp_path):
     async def exercise(client, call, tools):
         names = set(GX3_AUTHORING_TOOL_NAMES)
         assert names <= set(SAFE_TOOL_NAMES) & DISCOVERY_TOOL_NAMES
-        read_tools = {"validate_gx3_st", "validate_gx3_ladder"}
+        read_tools = {"validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context"}
         assert names & READ_ONLY_TOOL_NAMES == read_tools
         for name in names:
             tool = tools[name]
@@ -194,6 +195,72 @@ END_PROGRAM""")
     service = ServiceMCPToolAdapter(fake_service, "test-project")
     assert not {tool.name for tool in service.list_tools()}.intersection(GX3_LOCAL_TOOL_NAMES)
     assert service.call_tool("create_gx3_project", {}, "service").is_error
+
+
+def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkeypatch):
+    blank = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "native-fbd", FBD_SCHEMA)})
+    destination = tmp_path / "compiled.gx3"
+    edited = tmp_path / "edited.gx3"
+    failure = tmp_path / "failed.gx3"
+    _mock_create(monkeypatch, blank)
+    monkeypatch.setattr(GxWorks3Adapter, "_installation", lambda self: SimpleNamespace(executable_version="1.128.0.1"))
+    cold_ok = True
+
+    def compile(self, source_path, *, save_output_path, timeout, export_xml, check_program, before_publish,
+                include_pou_download_metadata):
+        assert check_program and export_xml and not include_pou_download_metadata
+        assert save_output_path.parent != tmp_path
+        warm, cold = [WorkerReceipt(phase, pid, 0, 0, None, None) for phase, pid in (("compile", 1), ("reopen", 2))]
+        receipt = CompileAndReopenReceipt(
+            "passed", compile=CompileReceipt("passed", compiled_after=True, errors=0, warnings=0,
+                                             check_warnings=0 if cold_ok else 1, check_program=True),
+            cold_reopen=ColdReopenReceipt("passed", compiled=True, cpu="FX5U", worker=cold), worker=warm)
+        save_output_path.write_bytes(source_path.read_bytes())
+        if not before_publish(save_output_path, receipt):
+            return CompileAndReopenReceipt("failed", "cold_verification_failed", compile=receipt.compile,
+                                           cold_reopen=receipt.cold_reopen, worker=warm)
+        return receipt
+
+    monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", compile)
+    requirement = "常闭 X0 控制 Y0。"
+    candidate = {"networks": [{"nodes": [
+        {"key": "rail", "kind": "leftPowerRail"}, {"key": "sensor", "kind": "contact", "symbol": "X0", "negated": True},
+        {"key": "output", "kind": "coil", "symbol": "Y0"},
+    ], "connections": [
+        {"source": {"node": "rail"}, "target": {"node": "sensor"}},
+        {"source": {"node": "sensor"}, "target": {"node": "output"}},
+    ]}]}
+
+    async def exercise(client, call, tools):
+        nonlocal cold_ok
+        context = await call("get_gx3_fbd_context", plc_model="FX5U", requirement=requirement)
+        assert context["status"] == "ready" and context["target"]["program"] == "ProgPou"
+        assert context["context"]["blocks"]
+        repair = await call("author_gx3_fbd", plc_model="FX5U", requirement=requirement,
+                            candidate={"networks": []}, output_path=str(failure))
+        assert repair["status"] == "needs_repair" and repair["diagnostics"][0]["repair"] and not failure.exists()
+        cold_ok = False
+        rejected = await call("author_gx3_fbd", plc_model="FX5U", requirement=requirement,
+                              candidate=candidate, output_path=str(failure))
+        assert rejected["status"] == "failed" and not rejected["comparison"]["rebuilt"] and not failure.exists()
+        cold_ok = True
+        result = await call("author_gx3_fbd", plc_model="FX5U", requirement=requirement,
+                            candidate=candidate, output_path=str(destination))
+        assert result["status"] == "passed" and destination.is_file(), result
+        assert result["comparison"]["independent_cold_process"] and result["topology"]["wire_routes_match"]
+        assert result["layout_metrics"]["wire_node_collisions"] == 0
+        observed = await call("read_gx3_source", gx3_ref=result["gx3_ref"], source=result["source_id"], kind="fbd")
+        sheet = observed["items"][0]
+        node = next(node for node in sheet["nodes"] if node["kind"] == "contact")
+        assert node["position"] and node["ports"] and node["negated"]
+        assert all(wire["positions"][0] == wire["target_anchor"] for wire in sheet["edges"])
+        updated = await call("author_gx3_fbd", path=str(destination), plc_model="FX5U", requirement="把 X0 改到 X1。",
+                             candidate={"symbol_edits": [{"node": node["local_id"], "symbol": "X1"}]},
+                             output_path=str(edited))
+        assert updated.get("status") == "passed" and updated["topology"]["symbol_edits_match"], updated
+        assert updated["topology"]["retained_node_count"] == 2
+
+    _run(tmp_path, exercise)
 
 
 def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):

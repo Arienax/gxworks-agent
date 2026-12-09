@@ -578,7 +578,8 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
     return ET.tostring(result, encoding="utf-16", xml_declaration=True), selected.get("name"), contents, refreshed
 
 
-def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=()):
+def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=(),
+                           fbd_library_types=()):
     """Use native exported objects for overwrite imports so untouched declarations survive."""
     if cpu not in DECLARATION_CPUS or original.tag != _tag("project"):
         raise ValueError(f"Declarations require a supported GX Works3 PLCopen export for {cpu}.")
@@ -598,6 +599,11 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
     old_pous = {node.get("name").casefold(): node for node in original.findall("./{*}types/{*}pous/{*}pou")}
     available_types = {**names, **{key: value.get("name") for key, value in old_pous.items()
                                   if value.get("pouType") == "functionBlock"}}
+    from gx3.fbd_catalog import FBD_VERSION, instance_types
+
+    if set(fbd_library_types) - instance_types(cpu, FBD_VERSION):
+        raise ValueError("FBD library types require a verified GX Works3 import form")
+    available_types.update({name.casefold(): name for name in fbd_library_types})
     for spec in structs:
         name = _identifier(spec["name"], cpu)
         if name.casefold() in available_types or name.casefold() in old_pous:

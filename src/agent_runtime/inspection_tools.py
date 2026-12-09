@@ -289,6 +289,34 @@ def _register_gx3_authoring_tools(registry):
             "reads": {"type": "array", "maxItems": 64, "uniqueItems": True, "items": device},
             "expect": {**device_values, "description": "断言项必须在本步 reads 中。字值按 16 位模式比较。"},
         }}}
+    fbd_target = {**handle, "plc_model": model, "requirement": {**text, "maxLength": 4000},
+                  "source": text, "worksheet_id": text,
+                  "canvas_index": {"type": "integer", "minimum": 0, "default": 0}}
+    fbd_selectors = {"not": {"required": ["gx3_ref", "path"]}, "dependentSchemas": {
+        field: {"anyOf": source_choice["oneOf"]} for field in ("source", "worksheet_id")}}
+    endpoint = {"type": "object", "required": ["node"], "additionalProperties": False,
+                "properties": {"node": text, "port": text}}
+    fbd_networks = edits({
+        "nodes": edits({"key": text, "kind": {"enum": ["leftPowerRail", "contact", "coil", "inVariable", "outVariable", "block"]},
+                        "symbol": text, "negated": {"type": "boolean"}, "edge": {"enum": ["rising", "falling"]},
+                        "storage": {"enum": ["set", "reset"]}, "type_name": text, "instance_name": text}, ["key", "kind"]),
+        "connections": edits({"source": endpoint, "target": endpoint}, ["source", "target"]),
+    }, ["nodes", "connections"])
+    fbd_issue_requirements = {
+        "type_name": text, "min_instances": {"type": "integer", "minimum": 1, "maximum": 100},
+        **{key: {"type": "array", "items": text, "maxItems": 30}
+           for key in ("visible_blocks", "protection_symbols", "output_symbols")},
+    }
+    fbd_pous = edits({"name": label["name"], "pou_type": {"const": "function_block"},
+                      "language": {"const": "st", "default": "st"}, "st_text": st,
+                      "local_labels": local}, ["name", "pou_type", "st_text"])
+    fbd_candidate = {"type": "object", "additionalProperties": False,
+                     "anyOf": [{"required": ["networks"]}, {"required": ["symbol_edits"]}], "properties": {
+                         "networks": {**fbd_networks, "minItems": 0}, "new_pous": {**fbd_pous, "minItems": 0},
+                         "local_labels": {**local, "minItems": 0},
+                         "symbol_edits": {**edits({"node": text, "symbol": text}, ["node", "symbol"]), "minItems": 0},
+                         "reuse_requirements": {**edits(fbd_issue_requirements, []), "minItems": 0},
+                     }}
     definitions = (
         ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。可传现有工程绑定标签和设备上下文，传 source_plc_model 检查迁移。读取 diagnostics 的位置、出处和修改建议。",
          {**handle, "plc_model": model, "st_text": st, "source_plc_model": model,
@@ -299,6 +327,11 @@ def _register_gx3_authoring_tools(registry):
          "write_path=bodyMLD 时另见 body_mld_capabilities，需要 GX Works3 原生导入及编译确认。"
          "扩展包括浮点与字符串比较、I[n] 中断指针、branches、扩展输出、Inline ST、fb_call 和 fun_call。",
          {"plc_model": model, "rungs": rungs}, ["plc_model", "rungs"], {}),
+        ("get_gx3_fbd_context", "按自然语言需求、CPU 和已有工程返回 FBD/LD 编写上下文、可用块和引脚类型。"
+         "用返回的编写约定生成逻辑连接图，再把原需求和完整候选传给 author_gx3_fbd。",
+         {**fbd_target, "new_pous": {**fbd_pous, "minItems": 0},
+          "block_offset": {"type": "integer", "minimum": 0, "default": 0}},
+         ["plc_model", "requirement"], fbd_selectors),
         ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
          "梯形图用 language=ladder、initial_rungs=[{conditions:{kind:'no',device:'X0'},outputs:[{op:'OUT',device:'Y0'}]}]。"
          "基础梯级用离线网格合成，扩展梯级自动用 GX Works3 1.128.0.1 原生 bodyMLD 导入并编译、冷重开。"
@@ -332,6 +365,13 @@ def _register_gx3_authoring_tools(registry):
         ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
          {**handle, "save_output_path": output, "export_xml": flag(), "check_program": flag(True),
           "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [], source_choice),
+        ("author_gx3_fbd", "仅 local 模式。提交从 get_gx3_fbd_context 生成的 FBD/LD 连接图。"
+         "networks 提供具名节点及端口连接，布局和布线由工具生成。local_labels 是目标 Program 的 VAR 声明，"
+         "new_pous 可提供新的 ST 功能块定义。用 symbol_edits 按已有 local_id 改操作数。"
+         "先修正 diagnostics，再重提完整候选。工程经原生编译和独立重开后发布到新路径。",
+         {**fbd_target, "candidate": fbd_candidate, "output_path": output,
+          "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}},
+         ["plc_model", "requirement", "candidate", "output_path"], fbd_selectors),
         (GX3_SCENARIO_TOOL, "仅 local 模式。用已编译的可编程非安全 iQ-F/iQ-R 工程 gx3_ref 或 path 启动独立 Simulator3，"
          "按步骤写 X/M/Y/B/L 位或 D/W/R 字、等待、读取并断言。只在适配器自建的仿真会话写入，禁止写 SM/SD 或连接真实 PLC。"
          "每步等待最多 15000 ms，累计最多 45000 ms。检查 steps、failed_step、simulation.stopped 和 coverage。"

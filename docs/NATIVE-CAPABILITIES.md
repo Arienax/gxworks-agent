@@ -59,6 +59,12 @@ GX Works2 issued C9215 when the comparison read D20 directly. The count example 
 
 `save_gxworks2_ui_profile` explicitly observes one live window and atomically merges its reusable samples into `gxworks2-ui-profile.json` in the user data directory. The executable path, software version, observed UI language, system ACP, system UI language and user UI language form the fingerprint. Mismatches report `stale`; a save under a new fingerprint starts a fresh profile. The cache stores window patterns, dialog text and button IDs, and status-bar samples. Live foreground and window identity remain in the live result. Neither tool changes focus, clicks controls or manages the GD2 process. Warm automation continues to verify its targets against the live desktop.
 
+### GX Works3 free-canvas FBD/LD
+
+The offline `.gx3` workflow reads topology and geometry and preserves untouched worksheet XML during incremental edits. In local MCP, `get_gx3_fbd_context` provides typed interfaces and `author_gx3_fbd` checks symbolic candidates, lays out networks, applies edits and verifies the result through native compilation and independent cold reopen. `read_gx3_source` returns the saved topology and geometry.
+
+FX5U and R04CPU authoring uses the GX Works3 1.128.0.1 interfaces for `MOV`, `TON`, `TOF`, `CTU`, `GE`, `SEL` and `LIMIT`. The workflow supports explicit reuse of custom ST FB instances. Existing jumps and connectors are preserved as opaque records. Six natural-language scenarios passed native compilation and cold reopen. [Workflow and validation results](gx3-fbd-canvas.md#阶段-3-原生验证)
+
 ### Active-window editing
 
 The six tools below are available in MCP `--mode local` on an interactive Windows desktop with a bound native window, project and editor. Use them when the operator explicitly requests active-window or foreground work. Saved source editing defaults to the offline path. Verified writes leave changes in the editor for the operator to save. A complete read that exceeds the MCP response limit returns `READ_OBJECT_TOO_LARGE`.
@@ -93,7 +99,7 @@ On 1.635.0.1, the Simplified Chinese and Japanese UIs both passed LD navigation 
 
 English ST Function selection editing was exercised with BOOL (`Bit`), INT (`Word[Signed]`), DINT (`Double Word[Signed]`), REAL (`FLOAT (Single Precision)`), and STRING(32) (`String(32)`). Simplified Chinese and Japanese UIs each passed a BOOL Function edit, and Japanese Program and FB bodies were read by their exact native titles. Unsized String and `Word[Signed](0..1)` were observed during English Function creation. A caption or dialog missing from the accepted vocabulary is refused.
 
-GX Works3 ordinary LD is experimental CLI only. It requires explicit native conversion followed by a fresh export and comparison. The GX Works3 FBD/LD network list uses a custom-drawn container and could not be located reliably in the native editor, so it has no MCP tool. GX Works3 `AttachProject` followed by XML import destroys the original editor page HWND and is excluded from in-place editor writes.
+GX Works3 ordinary LD is experimental CLI only. It requires explicit native conversion followed by a fresh export and comparison. MCP FBD/LD editing works on saved `.gx3` files. GX Works3 `AttachProject` followed by XML import destroys the original editor page HWND and is excluded from in-place editor writes.
 
 ## Unsupported operations
 
