@@ -134,11 +134,14 @@ def test_fbd_wire_geometry_and_index_records(tmp_path):
           <parameterInformation formalParameter="EN" localId="5" executionOrder="3"/>
         </parameterInformations></data></addData>
       </block>
+      <contact localId="8" width="13" height="4" executionOrderId="4" edge="rising">
+        <position x="40" y="8"/><variable>M0</variable>
+      </contact>
     </LD></body>'''
     data = db(tmp_path, "wire", "CREATE TABLE worksheet (id text primary key, data TEXT)",
               [("INSERT INTO worksheet VALUES (?, ?)", [("r1", xml.encode("utf-16-le"))])])
     sheet, = read_fbddb(data, "test_FBDDB.db")["worksheets"]
-    assert [node["local_id"] for node in sheet["nodes"]] == ["1", "4"]
+    assert [node["local_id"] for node in sheet["nodes"]] == ["1", "4", "8"]
     assert sheet["unknown_records"] == []
     block = sheet["nodes"][1]
     assert block["execution_order"] == 3
@@ -150,6 +153,10 @@ def test_fbd_wire_geometry_and_index_records(tmp_path):
     svg = ET.fromstring(render_fbd_svg(sheet))
     assert svg.find("{*}polyline").get("points") == "23,14 15,14 15,10 9,10"
     assert svg.find("{*}polyline").get("class") == "wire"
+    contact = svg.find("{*}g[@data-local-id='8']")
+    marker, operand = contact.findall("{*}text")
+    assert (marker.text, marker.get("class"), operand.text) == ("↑", "marker", "M0")
+    assert float(marker.get("y")) - float(operand.get("y")) >= 1.5
 
 
 def test_fbd_noop_keeps_unknown_storage_and_other_pous(tmp_path):
@@ -188,6 +195,140 @@ def test_fbd_noop_keeps_unknown_storage_and_other_pous(tmp_path):
 FBD_MEMBER = "body_FBDDB.db"
 FBD_MIL_MEMBER = "body_MilDB.db"
 FBD_SCHEMA = "CREATE TABLE worksheet (id text primary key, data TEXT)"
+
+
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu):
+    from gx3.fbd_catalog import FBD_VERSION
+    from gx3.fbd_edits import _block_specs
+    from gxworks3.catalog_cache import fbd_block_catalog
+
+    catalog = fbd_block_catalog(cpu, FBD_VERSION)
+    specs = _block_specs((), cpu=cpu, version=FBD_VERSION)
+    expected = {"MOV", "TON", "TOF", "CTU", "GE", "SEL", "LIMIT"}
+    assert catalog.keys() == specs.keys() == expected
+    assert all(tuple(pin["name"] for pin in form["inputs"]) == specs[name][0] and
+               tuple(pin["name"] for pin in form["outputs"]) == specs[name][1]
+               for name, form in catalog.items())
+    assert {p["name"]: p["type"] for p in catalog["CTU"]["inputs"]} == {"CU": "BOOL", "R": "BOOL", "PV": "INT"}
+    assert not fbd_block_catalog(cpu, "1.127.0.1")
+    assert not _block_specs((), cpu="R08CPU", version=FBD_VERSION)
+
+
+def _flow_link(source, target, source_port=None, target_port=None):
+    a, b = {"node": source}, {"node": target}
+    if source_port is not None:
+        a["port"] = source_port
+    if target_port is not None:
+        b["port"] = target_port
+    return dict(source=a, target=b)
+
+
+def test_fbd_flow_layout_roundtrips_and_appends_geometry(tmp_path):
+    from gx3.fbd_edits import _block_specs
+    from gx3.fbd_layout import layout_fbddb
+
+    network = dict(
+        nodes=[
+            dict(key="coil", kind="coil", symbol="M10"),
+            dict(key="right", kind="contact", symbol="M2", negated=True),
+            dict(key="rail", kind="leftPowerRail"),
+            dict(key="left", kind="contact", symbol="M1"),
+        ],
+        connections=[
+            _flow_link("rail", "left"), _flow_link("rail", "right"),
+            _flow_link("left", "coil"), _flow_link("right", "coil"),
+        ],
+    )
+    specs = _block_specs(())
+    first = layout_fbddb([network], specs=specs)
+    assert layout_fbddb([network], specs=specs) == first
+    assert all(first["metrics"][key] == 0 for key in
+               ("node_overlaps", "wire_node_collisions", "crossings", "bottom_bus_fallbacks"))
+    source = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "flow", FBD_SCHEMA)})
+    plan = plan_fbddb_edits(source, edits=first["edits"], create=True)
+    written = apply_fbddb_edits(source, plan)
+    before, = read_fbddb(read_container(written.raw).members[FBD_MEMBER], FBD_MEMBER)["worksheets"]
+    assert {tuple(wire["positions"]) for wire in before["wires"]} == {
+        tuple(wire["positions"]) for wire in first["wires"]
+    }
+    extra = dict(
+        nodes=[
+            dict(key="enable", kind="leftPowerRail"),
+            dict(key="value", kind="inVariable", symbol="D0"),
+            dict(key="copy", kind="block", type_name="MOV"),
+            dict(key="next", kind="block", type_name="MOV"),
+            dict(key="done", kind="coil", symbol="M11"),
+            dict(key="result", kind="outVariable", symbol="D10"),
+        ],
+        connections=[
+            _flow_link("enable", "copy", target_port="EN"),
+            _flow_link("value", "copy", target_port="s"),
+            _flow_link("copy", "next", "ENO", "EN"),
+            _flow_link("copy", "next", "d", "s"),
+            _flow_link("next", "done", "ENO"),
+            _flow_link("next", "result", "d"),
+        ],
+    )
+    layout = layout_fbddb([extra], specs=specs, existing=before)
+    assert all(layout["metrics"][key] == 0 for key in
+               ("node_overlaps", "wire_node_collisions", "crossings", "bottom_bus_fallbacks"))
+    assert min(node["position"][1] for node in layout["nodes"]) > max(
+        max(node["position"][1] + node["height"] for node in before["nodes"]),
+        max(y for wire in before["wires"] for _, y in wire["positions"]),
+    )
+    assert min(node["execution_order"] for node in layout["nodes"]) > max(
+        node["execution_order"] for node in before["nodes"]
+    )
+    append = plan_fbddb_edits(written.raw, edits=layout["edits"])
+    assert append.untouched_node_ids == tuple(node["local_id"] for node in before["nodes"])
+    applied = apply_fbddb_edits(written.raw, append)
+    after, = read_fbddb(read_container(applied.raw).members[FBD_MEMBER], FBD_MEMBER)["worksheets"]
+    assert after["wires"][:len(before["wires"])] == before["wires"]
+    assert all(wire["positions"][0] == wire["target_anchor"] and wire["positions"][-1] == wire["source_anchor"]
+               for wire in after["wires"])
+
+
+def test_fbd_flow_layout_routes_counter_operand_beside_control_branches():
+    from gx3.fbd_edits import _block_specs
+    from gx3.fbd_layout import layout_fbddb
+
+    network = dict(
+        nodes=[
+            dict(key="rail", kind="leftPowerRail"),
+            dict(key="count", kind="contact", symbol="X0", edge="rising"),
+            dict(key="reset", kind="contact", symbol="X1"),
+            dict(key="preset", kind="inVariable", symbol="D0"),
+            dict(key="counter", kind="block", type_name="CTU", instance_name="batchCounter"),
+            dict(key="done", kind="coil", symbol="M10"),
+        ],
+        connections=[
+            _flow_link("rail", "count"), _flow_link("rail", "reset"),
+            _flow_link("count", "counter", target_port="CU"), _flow_link("reset", "counter", target_port="R"),
+            _flow_link("preset", "counter", target_port="PV"), _flow_link("counter", "done", source_port="Q"),
+        ],
+    )
+    layout = layout_fbddb([network], specs=_block_specs(()))
+    locations = {node["key"]: node["position"] for node in layout["nodes"]}
+    assert locations["preset"][0] == locations["count"][0]
+    assert layout["metrics"]["crossings"] == layout["metrics"]["bottom_bus_fallbacks"] == 0
+
+
+def test_fbd_flow_layout_rejects_cross_network_wires_cycles_and_ambiguous_pins():
+    from gx3.fbd_edits import _block_specs
+    from gx3.fbd_layout import layout_fbddb
+
+    specs = _block_specs(())
+    a = dict(key="a", kind="contact", symbol="M2")
+    b = dict(key="b", kind="contact", symbol="M3")
+    block = dict(key="block", kind="block", type_name="MOV")
+    with pytest.raises(GX3FormatError, match="same network"):
+        layout_fbddb([dict(nodes=[a], connections=[_flow_link("b", "a")]),
+                      dict(nodes=[b], connections=[])], specs=specs)
+    with pytest.raises(GX3FormatError, match="acyclic"):
+        layout_fbddb([dict(nodes=[a, b], connections=[_flow_link("a", "b"), _flow_link("b", "a")])], specs=specs)
+    with pytest.raises(GX3FormatError, match="ambiguous"):
+        layout_fbddb([dict(nodes=[a, block], connections=[_flow_link("a", "block")])], specs=specs)
 
 
 def test_fbd_blank_plan_allocates_worksheet_node_and_rail_pin_ids_deterministically(tmp_path):

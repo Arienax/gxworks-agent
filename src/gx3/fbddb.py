@@ -11,6 +11,8 @@ from uuid import NAMESPACE_OID, uuid5
 from xml.etree import ElementTree as ET
 
 from .container import read_container, read_database
+from .fbd_catalog import FBD_VERSION, fbd_forms
+from .labels import label_group_names
 from .metadata import normalize_guid, pou_names, read_metadata
 from .models import AnalysisState, GX3FormatError
 
@@ -45,7 +47,7 @@ _XML_FIELDS = {
                          "maximumInstanceNameWidth", "maximumInstanceNameLines", "instanceNameEllipse",
                          "maximumVariableWidth", "variableEllipse"},
     "generalInformation": {"groupId"},
-    "blockInformation": {"canEditLabel", "extensible"},
+    "blockInformation": {"canEditLabel", "extensible", "imageWidth", "imageHeight"},
     "commentInformation": {"autoSize", "zindex"},
 }
 _EXTENSIONS = {"linkInformation", "parameterInformations", "connectionInformation", "docInformation",
@@ -76,10 +78,36 @@ class FBDEditPlan:
     untouched_node_ids: tuple[str, ...]
     program: str | None
     declarations_json: str
+    version: str = FBD_VERSION
+
+
+def fbd_project_interfaces(project, *, member=None, worksheet_id=None):
+    """Resolve saved ST FB pins and the selected worksheet's witnessed local groups."""
+    groups = project.get("labels", {}).get("groups", {})
+    names = label_group_names(groups)
+    saved = {s["name"] for s in project.get("sources", ())
+             if s.get("kind") == "FUNCTION_BLOCK" and s.get("language") == "ST"}
+    pous = []
+    for key, group in groups.items():
+        name = names.get(key)
+        if group["scope"] != "function_block" or name not in saved:
+            continue
+        pins = [dict(name=r["name"], data_type=r["type"], **{"class": r["class"]})
+                for r in group["rows"] if r["RowID"] > 0 and r["name"] and r["type"] and r["class"]]
+        en_eno = {"EN", "ENO"} <= {r["name"] for r in group["rows"] if r["RowID"] < 0}
+        pous.append(dict(name=name, pou_type="function_block", local_labels=pins, en_eno=en_eno))
+    local_ids = {node["label"]["id"] for source in project.get("sources", ())
+                 if source["language"] == "FBD" and member in (None, source["member"])
+                 for sheet in source.get("worksheets", ()) if worksheet_id in (None, sheet["id"])
+                 for node in sheet["nodes"] if "label" in node
+                 and groups.get(node["label"]["id"], {}).get("scope") == "local"}
+    declarations = [dict(name=row["name"], data_type=row["type"]) for key in local_ids
+                    for row in groups[key]["rows"] if row["name"] and row["type"]] if len(local_ids) == 1 else []
+    return pous, declarations
 
 
 def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, create=False,
-                     canvas_index=0, program=None, local_labels=(), new_pous=()):
+                     canvas_index=0, program=None, local_labels=(), new_pous=(), version=FBD_VERSION):
     """Plan explicit FBD/LD edits against a single version of a native ZIP project."""
     from xml.parsers.expat import ExpatError
 
@@ -90,8 +118,8 @@ def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, creat
         container = read_container(raw)
         metadata = read_metadata(container)
         cpu = metadata["cpu"]
-        if container.kind != "zip" or cpu not in {"FX5U", "R04CPU"}:
-            raise GX3FormatError("FBD edits require a GX3 ZIP for FX5U or R04CPU")
+        if container.kind != "zip" or not fbd_forms(cpu, version):
+            raise GX3FormatError("FBD edits require a GX3 ZIP for an admitted CPU and GX Works3 version")
         members = container.with_suffix("_FBDDB.db")
         if member is None and len(members) == 1:
             member = members[0]
@@ -121,13 +149,23 @@ def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, creat
                     raise GX3FormatError("Blank-canvas declarations require a single source body")
             elif pou_names(metadata, (normalize_guid(key),)) != [program]:
                 raise GX3FormatError("The selected worksheet has no verified association with that Program")
-        payload, ids, untouched = edit_canvas(xml, canvas_index, edits, local_labels, new_pous)
+        saved_pous, saved_declarations = (), ()
+        if not create and any(edit.get("op") == "add_node" and edit.get("kind") == "block"
+                              and str(edit.get("type_name", "")).upper() not in fbd_forms(cpu, version)
+                              for edit in edits):
+            from .offline_project import read_gx3_project
+
+            saved_pous, saved_declarations = fbd_project_interfaces(
+                read_gx3_project(raw), member=member, worksheet_id=key)
+        payload, ids, untouched = edit_canvas(xml, canvas_index, edits, local_labels, new_pous, cpu=cpu,
+                                               version=version, saved_pous=saved_pous,
+                                               saved_declarations=saved_declarations)
         declarations = json.dumps(dict(local_labels=list(local_labels), new_pous=list(new_pous)),
                                   ensure_ascii=False, sort_keys=True)
         if payload == xml and not (local_labels or new_pous):
             raise GX3FormatError("FBD plan does not change the selected worksheet")
         return FBDEditPlan(container.fingerprint, cpu, member, key, canvas_index, bool(create), storage,
-                           payload, ids, untouched, program, declarations)
+                           payload, ids, untouched, program, declarations, version)
     except (OSError, TypeError, KeyError, AttributeError, ET.ParseError, ExpatError, RecursionError) as error:
         raise GX3FormatError(f"Invalid FBD edit plan: {error}") from error
 

@@ -30,14 +30,15 @@ def _symbol(group, node, x, y, width, height):
         marker = {"set": "S", "reset": "R"}.get(node.get("storage"), "")
         marker = {"rising": "↑", "falling": "↓"}.get(node.get("edge"), marker)
         if marker:
-            _svg(group, "text", x=cx, y=cy+.32, text_anchor="middle").text = marker
+            _svg(group, "text", x=cx, y=cy+.32, text_anchor="middle", class_="marker").text = marker
         if node.get("negated"):
             _svg(group, "path", d=f"M{left-.25},{cy+1} L{right+.25},{cy-1}", class_="wire")
     else:
         _svg(group, "rect", x=x, y=y, width=width, height=height, class_="node")
     text = node.get("symbol") or node["type_name"] or node.get("content", {}).get("text") or ""
     if text:
-        _svg(group, "text", x=cx, y=y+1.4, text_anchor="middle").text = text.splitlines()[0]
+        label_y = y + (.8 if kind in {"contact", "coil"} else 1.4)
+        _svg(group, "text", x=cx, y=label_y, text_anchor="middle").text = text.splitlines()[0]
     if node["instance_name"]:
         _svg(group, "text", x=cx, y=y-.45, text_anchor="middle").text = node["instance_name"]
 
@@ -57,7 +58,7 @@ def render_fbd_svg(worksheet, *, canvas_index=0):
                       width=str(width*8), height=str(height*8), role="img")
     _svg(root, "title").text = f"GX Works3 FBD/LD · {worksheet['id']}"
     _svg(root, "style").text = (
-        "text{font:1.35px Consolas,sans-serif;fill:#213349}"
+        "text{font:1.35px Consolas,sans-serif;fill:#213349}.marker{font-size:.95px}"
         ".wire{fill:none;stroke:#58748e;stroke-width:.22}.unresolved{stroke:#a23022;stroke-dasharray:.6 .4}"
         ".node,.port{fill:#f4f8fc;stroke:#254a6e;stroke-width:.17}"
     )

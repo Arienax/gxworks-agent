@@ -599,7 +599,9 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
     old_pous = {node.get("name").casefold(): node for node in original.findall("./{*}types/{*}pous/{*}pou")}
     available_types = {**names, **{key: value.get("name") for key, value in old_pous.items()
                                   if value.get("pouType") == "functionBlock"}}
-    if set(fbd_library_types) - {"TON"} or (fbd_library_types and cpu not in {"FX5U", "R04CPU"}):
+    from gx3.fbd_catalog import FBD_VERSION, instance_types
+
+    if set(fbd_library_types) - instance_types(cpu, FBD_VERSION):
         raise ValueError("FBD library types require a verified GX Works3 import form")
     available_types.update({name.casefold(): name for name in fbd_library_types})
     for spec in structs:

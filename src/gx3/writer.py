@@ -16,6 +16,7 @@ from zipfile import ZipFile
 from .comments import has_native_comment_schema
 from .container import has_table, member_path, read_container, read_database
 from .devices import DEV_CODES, format_device, ld_device_number, split_device
+from .fbd_catalog import instance_types
 from .fbddb import FBDEditPlan, deserialize_fbddb, serialize_fbddb_unchanged
 from .labels import read_labels
 from .lddb import LINE_STATEMENT_TYPES, encode_line_statement, parse_ladder, verify_lddb_roundtrip
@@ -152,11 +153,11 @@ def _fbd_declaration_base(raw, container, plan, declarations, adapter):
         return raw, None
     if adapter is None:
         raise GX3FormatError("An isolated GX Works3 declaration adapter is required for new FBD labels or FBs")
-    if adapter._installation().executable_version != "1.128.0.1":
-        raise GX3FormatError("FBD declaration imports require GX Works3 1.128.0.1")
+    if adapter._installation().executable_version != plan.version:
+        raise GX3FormatError(f"FBD declaration imports require GX Works3 {plan.version}")
     rows = declarations["local_labels"]
     local = [dict(pou=plan.program, declarations=rows)] if rows else []
-    library = ("TON",) if any(row["data_type"].upper() == "TON" for row in rows) else ()
+    library = tuple(sorted({row["data_type"].upper() for row in rows} & instance_types(plan.cpu, plan.version)))
     with TemporaryDirectory(prefix="gx3-fbd-declarations-") as directory:
         source, output = (Path(directory) / name for name in ("source.gx3", "declarations.gx3"))
         source.write_bytes(raw)
@@ -229,9 +230,9 @@ def validate_fbddb_edits(source, result: FBDWriteResult, *, output_path=None, ad
     if not isinstance(result, FBDWriteResult) or result.plan is None or (
             read_container(source).fingerprint != result.plan.source_fingerprint):
         raise GX3FormatError("FBD validation requires the original project and a matching write result")
-    if adapter._installation().executable_version != "1.128.0.1":
-        raise GX3FormatError("FBD validation requires GX Works3 1.128.0.1")
     plan = result.plan
+    if adapter._installation().executable_version != plan.version:
+        raise GX3FormatError(f"FBD validation requires GX Works3 {plan.version}")
     candidate = read_container(result.raw)
     sheets = deserialize_fbddb(candidate.members[plan.member], plan.member).worksheets
     if [s["xml"] for s in sheets if s["id"] == plan.worksheet_id] != [plan.xml]:

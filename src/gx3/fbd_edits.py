@@ -9,6 +9,7 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 from .fbddb import _canvas_graph, _node, _unknown_records
+from .fbd_catalog import FBD_VERSION, fbd_forms
 from .models import GX3FormatError
 
 
@@ -121,16 +122,19 @@ def _symbol(value):
     return value
 
 
-def _block_specs(new_pous):
-    specs = {"MOV": (("EN", "s"), ("ENO", "d"), {"EN", "ENO"}, False, 13),
-             "TON": (("IN", "PT"), ("Q", "ET"), {"IN", "Q"}, True, 13)}
-    for pou in new_pous:
+def _block_specs(new_pous, *, cpu="FX5U", version=FBD_VERSION, saved_pous=()):
+    specs = {name: (tuple(p[0] for p in row["inputs"]), tuple(p[0] for p in row["outputs"]),
+                    set(row["negatable"]), row["requires_instance"], row["width"])
+             for name, row in fbd_forms(cpu, version).items()}
+    for pou in (*saved_pous, *new_pous):
         name = pou["name"]
         if pou.get("pou_type") != "function_block" or not _NAME.fullmatch(name) or name.upper() in specs:
             raise GX3FormatError("FBD declarations require a uniquely named custom ST function block")
         rows = pou.get("local_labels", ())
-        inputs = ("EN", *(row["name"] for row in rows if row.get("class") == "VAR_INPUT"))
-        outputs = ("ENO", *(row["name"] for row in rows if row.get("class") == "VAR_OUTPUT"))
+        inputs = (*(('EN',) if pou.get("en_eno", True) else ()),
+                  *(row["name"] for row in rows if row.get("class") == "VAR_INPUT"))
+        outputs = (*(('ENO',) if pou.get("en_eno", True) else ()),
+                   *(row["name"] for row in rows if row.get("class") == "VAR_OUTPUT"))
         pins = (*inputs, *outputs)
         if (any(row.get("class") == "VAR_IN_OUT" for row in rows)
                 or any(not _NAME.fullmatch(pin) for pin in pins)
@@ -141,7 +145,7 @@ def _block_specs(new_pous):
     return specs
 
 
-def _new_node(edit, ident, specs, declarations):
+def _new_node(edit, ident, specs, declarations, forms):
     kind = edit.get("kind")
     if kind not in _SHAPES:
         raise GX3FormatError(f"Unsupported FBD node type {kind!r}")
@@ -159,6 +163,7 @@ def _new_node(edit, ident, specs, declarations):
         if not isinstance(type_name, str) or type_name.upper() not in specs:
             raise GX3FormatError("Block has no verified FBD pin interface")
         inputs, outputs, negatable, needs_instance, width = specs[type_name.upper()]
+        form = forms.get(type_name.upper(), {})
         height = 4 + 4 * max(len(inputs), len(outputs))
         instance = edit.get("instance_name")
         if needs_instance:
@@ -167,7 +172,7 @@ def _new_node(edit, ident, specs, declarations):
             fields["instanceName"] = instance
         elif instance is not None:
             raise GX3FormatError("This FBD block has no instance")
-        fields["typeName"] = type_name
+        fields["typeName"] = form.get("name", type_name)
     if kind == "contact":
         if type(edit.get("negated", False)) is not bool:
             raise GX3FormatError("FBD contact negation must be boolean")
@@ -194,9 +199,12 @@ def _new_node(edit, ident, specs, declarations):
         in_group, _, out_group = [_add(node, side) for side in ("inputVariables", "inOutVariables", "outputVariables")]
         for names, group, side, x in ((inputs, in_group, "In", 0), (outputs, out_group, "Out", width)):
             for index, name in enumerate(names):
-                pin = _add(_add(group, "variable", formalParameter=name), f"connectionPoint{side}")
+                attrs = {"hidden": "true"} if side == "Out" and name in form.get("hidden_outputs", ()) else {}
+                pin = _add(_add(group, "variable", formalParameter=name, **attrs), f"connectionPoint{side}")
                 _point(pin, (x, 6 + index * 4), "relPosition")
-        _extension(node, "blockInformation", canEditLabel=str(needs_instance).lower(), extensible="false")
+        image = {"imageWidth": 8, "imageHeight": 0} if form.get("image") else {}
+        _extension(node, "blockInformation", canEditLabel=str(needs_instance).lower(),
+                   extensible=str(form.get("extensible", False)).lower(), **image)
         params = _extension(node, "parameterInformations")
         for name in (*inputs, *outputs):
             attrs = {"negatable": "true"} if name in negatable else {}
@@ -306,15 +314,16 @@ def _overlap(a, b):
             and y0 < y1 + b["height"] and y1 < y0 + a["height"])
 
 
-def edit_canvas(xml, index, edits, local_labels, new_pous):
+def edit_canvas(xml, index, edits, local_labels, new_pous, *, cpu, version, saved_pous=(), saved_declarations=()):
     """Apply explicit edits while preserving XML bytes outside edited spans."""
     raw = xml.encode()
     initial_canvas, initial_span = _canvas(raw, index)
     first = _node_map(initial_canvas, initial_span)
     ids = (span.attrs.get("localId", "") for span in initial_span.descendants())
     next_id = max((int(ident) for ident in ids if ident.isascii() and ident.isdecimal()), default=0) + 1
-    specs = _block_specs(new_pous)
-    declarations = {}
+    forms = fbd_forms(cpu, version)
+    specs = _block_specs(new_pous, cpu=cpu, version=version, saved_pous=saved_pous)
+    declarations = {row["name"].casefold(): row["data_type"] for row in saved_declarations}
     for row in local_labels:
         key = row["name"].casefold()
         if key in declarations:
@@ -333,7 +342,7 @@ def edit_canvas(xml, index, edits, local_labels, new_pous):
             key = edit.get("key")
             if not isinstance(key, str) or not _NAME.fullmatch(key) or key in refs:
                 raise GX3FormatError("New FBD node keys must be unique identifiers")
-            node, count = _new_node(edit, next_id, specs, declarations)
+            node, count = _new_node(edit, next_id, specs, declarations, forms)
             if next_id + count - 1 > 0x7fffffff:
                 raise GX3FormatError("FBD local ID space exhausted")
             ident = str(next_id)
