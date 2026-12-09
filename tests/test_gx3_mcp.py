@@ -379,6 +379,64 @@ def test_gx3_fbd_context_prioritizes_admitted_call_forms():
     assert {item["status"] for item in unavailable["intents"]} == {"interface_unavailable"}
 
 
+def test_gx3_fbd_context_ranks_new_blocks_by_process_intent():
+    from application.gx3_fbd_context import build_gx3_fbd_context
+
+    def context(requirement):
+        return build_gx3_fbd_context("FX5U", "1.128.0.1", requirement)
+
+    down = context("下降沿减计数，等于零时产生单脉冲。")
+    assert [block["name"] for block in down["blocks"][:4]] == ["F_TRIG", "CTD", "TP", "EQ"]
+    assert down["intents"][0]["blocks"] == ["F_TRIG", "CTD"]
+    recipe = context("四路配方选择后条件传送")
+    assert recipe["blocks"][0]["name"] == "MUX"
+    assert recipe["blocks"][0]["input_variants"]["counts"] == list(range(2, 29))
+    assert "从 0 开始" in recipe["intents"][0]["conditions"]
+    scale = context("区间比较，模拟量线性换算和四则运算")
+    assert set(block["name"] for block in scale["blocks"][:8]) == {"GE", "LE", "GT", "LT", "ADD", "SUB", "MUL", "DIV"}
+
+
+def test_gx3_fbd_lint_checks_mux_arity_and_pin_types():
+    from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+
+    ctx = build_gx3_fbd_context("R04CPU", "1.128.0.1", "三路选择与相等比较")
+    mux = dict(key="select", kind="block", type_name="MUX", input_count=3)
+    nodes = [
+        mux, dict(key="equal", kind="block", type_name="EQ"),
+        dict(key="selector", kind="inVariable", symbol="myIndex"),
+        dict(key="data", kind="inVariable", symbol="D10"),
+        dict(key="result", kind="outVariable", symbol="D20"),
+    ]
+    connections = [
+        dict(source=dict(node="selector"), target=dict(node="select", port="K")),
+        dict(source=dict(node="data"), target=dict(node="select", port="IN2")),
+        dict(source=dict(node="select", port="MUX"), target=dict(node="equal", port="IN1")),
+        dict(source=dict(node="equal", port="EQ"), target=dict(node="result")),
+    ]
+    declarations = [dict(name="myIndex", data_type="UINT")]
+    candidate = dict(networks=[dict(nodes=nodes, connections=connections)], local_labels=declarations)
+    issues = lint_gx3_fbd_candidate(candidate, ctx)
+    assert [issue["code"] for issue in issues] == ["FBD_PORT_TYPE_MISMATCH", "FBD_PORT_TYPE_MISMATCH"]
+    assert issues[0]["path"] == "networks[0].connections[0]"
+    assert issues[0]["evidence"]["expected"] == "INT"
+    assert "BOOL" in issues[1]["repair"]
+    declarations[0]["data_type"] = "INT"
+    nodes[-1]["symbol"] = "D20.1"
+    assert lint_gx3_fbd_candidate(candidate, ctx) == []
+    mux["input_count"] = 2
+    issue, = lint_gx3_fbd_candidate(candidate, ctx)
+    assert issue["code"] == "FBD_UNKNOWN_PORT"
+    assert issue["evidence"]["allowed"] == ["K", "IN0", "IN1"]
+    mux["input_count"] = 29
+    issue, *_ = lint_gx3_fbd_candidate(candidate, ctx)
+    assert issue["code"] == "FBD_INPUT_COUNT_UNAVAILABLE"
+    mux["input_count"] = 3
+    nodes.append(dict(key="rail", kind="leftPowerRail"))
+    connections.append(dict(source=dict(node="rail"), target=dict(node="data")))
+    issue, = lint_gx3_fbd_candidate(candidate, ctx)
+    assert (issue["code"], issue["path"]) == ("FBD_INVALID_SIGNAL_DIRECTION", "networks[0].connections[4].target")
+
+
 def test_gx3_fbd_context_saved_fb_uses_observed_pins():
     from application.gx3_fbd_context import build_gx3_fbd_context
 

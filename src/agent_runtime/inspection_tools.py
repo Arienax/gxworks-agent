@@ -299,7 +299,10 @@ def _register_gx3_authoring_tools(registry):
     fbd_networks = edits({
         "nodes": edits({"key": text, "kind": {"enum": ["leftPowerRail", "contact", "coil", "inVariable", "outVariable", "block"]},
                         "symbol": text, "negated": {"type": "boolean"}, "edge": {"enum": ["rising", "falling"]},
-                        "storage": {"enum": ["set", "reset"]}, "type_name": text, "instance_name": text}, ["key", "kind"]),
+                        "storage": {"enum": ["set", "reset"]}, "type_name": text, "instance_name": text,
+                        "input_count": {"type": "integer", "minimum": 2,
+                                        "description": "可变输入块的数据路数，从目录 input_variants.counts 取值。"
+                                                       "MUX 的选择引脚 K 不计入。"}}, ["key", "kind"]),
         "connections": edits({"source": endpoint, "target": endpoint}, ["source", "target"]),
     }, ["nodes", "connections"])
     fbd_issue_requirements = {

@@ -8,6 +8,7 @@ from heapq import heappop, heappush
 import re
 from statistics import median, median_low
 
+from .fbd_edits import block_spec_for_node
 from .fbddb import _IMPLICIT_PORTS
 from .models import GX3FormatError
 
@@ -21,10 +22,8 @@ _NETWORK_GAP = 12
 def _shape(node, specs):
     kind = node.get("kind")
     if kind == "block":
-        name = node.get("type_name")
-        if not isinstance(name, str) or name.upper() not in specs:
-            raise GX3FormatError("Block has no verified FBD pin interface")
-        inputs, outputs, _, _, width = specs[name.upper()]
+        spec = block_spec_for_node(node, specs)
+        inputs, outputs, width = spec.inputs, spec.outputs, spec.width
         sides = {"input": inputs, "output": outputs}
         ports = {side: {pin: (0 if side == "input" else width, 6 + index * 4)
                         for index, pin in enumerate(pins)} for side, pins in sides.items()}
@@ -134,7 +133,9 @@ def _place(layers, shapes, inputs, outputs, top):
             y = max(row, median_low(preferences) if preferences else row)
             positions[node] = (x, y)
             row = y + height + _ROW_GAP
-        x += max(shapes[node][0] for node in column) + _COLUMN_GAP
+        # Dense input banks need room for independent vertical wire segments.
+        routes = sum(len(outputs[node]) for node in column)
+        x += max(shapes[node][0] for node in column) + max(_COLUMN_GAP, routes + 1)
     # Move upstream inputs towards their downstream pins in otherwise unused space.
     for column in reversed(layers):
         lower = None

@@ -205,12 +205,17 @@ def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu):
 
     catalog = fbd_block_catalog(cpu, FBD_VERSION)
     specs = _block_specs((), cpu=cpu, version=FBD_VERSION)
-    expected = {"MOV", "TON", "TOF", "CTU", "GE", "SEL", "LIMIT"}
+    expected = {"MOV", "TON", "TOF", "CTU", "GE", "SEL", "LIMIT", "TP", "CTD", "CTUD", "R_TRIG", "F_TRIG",
+                "EQ", "NE", "GT", "LE", "LT", "ADD", "SUB", "MUL", "DIV", "MAX", "MIN", "MUX"}
     assert catalog.keys() == specs.keys() == expected
     assert all(tuple(pin["name"] for pin in form["inputs"]) == specs[name][0] and
                tuple(pin["name"] for pin in form["outputs"]) == specs[name][1]
                for name, form in catalog.items())
     assert {p["name"]: p["type"] for p in catalog["CTU"]["inputs"]} == {"CU": "BOOL", "R": "BOOL", "PV": "INT"}
+    assert catalog["MOV"]["en_eno"] and catalog["MOV"]["library"] == "mitsubishi"
+    assert all(not catalog[name]["en_eno"] and catalog[name]["library"] == "standard"
+               for name in expected - {"MOV"})
+    assert [pin["name"] for pin in catalog["CTUD"]["inputs"]] == ["CU", "CD", "R", "LD", "PV"]
     assert not fbd_block_catalog(cpu, "1.127.0.1")
     assert not _block_specs((), cpu="R08CPU", version=FBD_VERSION)
 
@@ -222,6 +227,39 @@ def _flow_link(source, target, source_port=None, target_port=None):
     if target_port is not None:
         b["port"] = target_port
     return dict(source=a, target=b)
+
+
+@pytest.mark.parametrize("count", [2, 3, 4, 28])
+def test_fbd_mux_variant_layout_and_write_use_selected_pins(tmp_path, count):
+    from gx3.fbd_edits import _block_specs
+    from gx3.fbd_layout import layout_fbddb
+
+    pins = ["K", *(f"IN{i}" for i in range(count))]
+    nodes = [dict(key=pin, kind="inVariable", symbol=f"D{i}") for i, pin in enumerate(pins)]
+    nodes += [dict(key="mux", kind="block", type_name="MUX", input_count=count),
+              dict(key="selected", kind="outVariable", symbol="D100")]
+    links = [_flow_link(pin, "mux", target_port=pin) for pin in pins]
+    links.append(_flow_link("mux", "selected", "MUX"))
+    network = dict(nodes=nodes, connections=links)
+    specs = _block_specs(())
+    layout = layout_fbddb([network], specs=specs)
+    assert all(layout["metrics"][key] == 0 for key in
+               ("node_overlaps", "wire_node_collisions", "crossings", "bottom_bus_fallbacks"))
+    source = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "mux", FBD_SCHEMA)})
+    plan = plan_fbddb_edits(source, edits=layout["edits"], create=True)
+    written = apply_fbddb_edits(source, plan)
+    sheet, = read_fbddb(read_container(written.raw).members[FBD_MEMBER], FBD_MEMBER)["worksheets"]
+    block, = [node for node in sheet["nodes"] if node.get("type_name") == "MUX"]
+    assert [pin["formal_parameter"] for pin in block["ports"] if pin["direction"] == "input"] == pins
+    assert block["height"] == 4 + 4 * len(pins)
+    assert len(sheet["wires"]) == len(links)
+    nodes[-2]["input_count"] = 29
+    with pytest.raises(GX3FormatError, match="input_count"):
+        layout_fbddb([network], specs=specs)
+    mux_edit = next(edit for edit in layout["edits"] if edit.get("key") == "mux")
+    mux_edit["input_count"] = 29
+    with pytest.raises(GX3FormatError, match="input_count"):
+        plan_fbddb_edits(source, edits=layout["edits"], create=True)
 
 
 def test_fbd_flow_layout_roundtrips_and_appends_geometry(tmp_path):

@@ -5,31 +5,65 @@
 from collections import Counter, defaultdict
 import re
 
+from gx3.devices import split_device
 from gx3.fbddb import fbd_project_interfaces
 from gxworks3 import catalog_cache
 from plc.st_frontend import STParseError, parse_source
 
 
 _INTENTS = (
-    ("selection", r"\b(?:sel|mux)\b|select|选择|选通|选值|切换", ("SEL", "MUX")),
-    ("limit", r"\blimit\b|\bclamp\b|限幅|限位|限值|上下限", ("LIMIT", "MIN", "MAX")),
+    ("falling_down_count", r"(?:下降沿|falling edge).{0,24}(?:减计数|递减|向下计数|count down|decrement)"
+                           r"|(?:减计数|递减|count down|decrement).{0,24}(?:下降沿|falling edge)",
+     ("F_TRIG", "CTD"), "用下降沿检测产生一个扫描周期的脉冲，再由减计数器在该脉冲的上升沿扣减一次。"),
+    ("multiplexer", r"\bmux\b|multiplex|多路选择|(?:[三四五六七八九十\d]路|配方).{0,14}(?:选择|选值|切换)"
+                    r"|(?:选择|选取|切换).{0,12}(?:配方|路数据)",
+     ("MUX",), "整数索引从 0 开始，0 选第一路。选择值的范围为 0 到数据路数减 1，数据输入与结果使用同一类型。"
+               "候选的 input_count 填数据路数，选择引脚不计入。处理越界值后再将选择结果用于下游。"),
+    ("selection", r"\bsel\b|select|选择|选通|选值|切换",
+     ("SEL",), "布尔信号二选一，FALSE 取第一路，TRUE 取第二路。"),
+    ("limit", r"\blimit\b|\bclamp\b|限幅|钳位|限位|限值|上下限",
+     ("LIMIT",), "下限、输入与上限使用同一类型，且下限应小于等于上限。"),
+    ("extrema", r"\b(?:min|max|minimum|maximum)\b|最小值|最大值|取小|取大|较大值|较小值",
+     ("MAX", "MIN"), "从同类型数据中取最大值或最小值。"),
     ("conditional_move", r"\b(?:d?mov|emov)\b|conditional.{0,15}(?:move|copy)|条件.{0,12}(?:传送|传值|搬运|赋值|移动)",
-     ("MOV", "DMOV", "EMOV")),
-    ("off_delay", r"\btof\b|off[ -]?delay|delay[ -]?off|断电延时|断开延时|关断延时|延时断开|延时关闭", ("TOF",)),
-    ("on_delay", r"\bton\b|on[ -]?delay|delay[ -]?on|接通延时|通电延时|延时接通|延时开启", ("TON",)),
-    ("edge_counting", r"\bct(?:u|d|ud)\b|edge.{0,15}count|count.{0,15}edge|(?:上升沿|下降沿|脉冲).{0,15}(?:计数|累加)|计数.{0,15}(?:沿|脉冲)",
-     ("CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG")),
-    ("comparison", r">=|greater than or equal|大于等于|不少于|不低于", ("GE",)),
+     ("MOV",), "布尔条件成立时传送数据，源和目标使用匹配的字宽。"),
+    ("pulse_timer", r"\btp\b|pulse timer|one[ -]?shot|单脉冲|脉冲定时|脉冲延时|定宽脉冲",
+     ("TP",), "触发信号上升沿产生一个固定宽度的脉冲，脉宽和已逝时间为 TIME。"),
+    ("off_delay", r"\btof\b|off[ -]?delay|delay[ -]?off|断电延时|断开延时|关断延时|延时断开|延时关闭",
+     ("TOF",), "输入撤销后仍需保持一段时间，预置和已逝时间为 TIME。"),
+    ("on_delay", r"\bton\b|on[ -]?delay|delay[ -]?on|接通延时|通电延时|延时接通|延时开启",
+     ("TON",), "输入持续成立后才允许动作，预置和已逝时间为 TIME。"),
+    ("up_down_count", r"\bctud\b|up[ /-]+down counter|增减计数|加减计数|双向计数|可逆计数",
+     ("CTUD",), "增、减事件分别接入计数器，区分清零和装载，并使用有符号 INT 预置和计数值。"),
+    ("down_count", r"\bctd\b|down[ -]?count|decrement|减计数|向下计数|递减",
+     ("CTD",), "减计数在计数输入的上升沿触发，计数值到零后保持。先用装载条件写入有符号 INT 预置。"),
+    ("edge_counting", r"\bctu\b|edge.{0,15}count|count.{0,15}edge|(?:上升沿|脉冲).{0,15}(?:计数|累加)|加计数",
+     ("CTU",), "增计数在计数输入的上升沿触发，预置和计数值使用有符号 INT。"),
+    ("falling_edge", r"\bf_trig\b|falling edge|下降沿",
+     ("F_TRIG",), "输入从 TRUE 变成 FALSE 时输出一个扫描周期的 BOOL 脉冲。"),
+    ("rising_edge", r"\br_trig\b|rising edge|上升沿",
+     ("R_TRIG",), "输入从 FALSE 变成 TRUE 时输出一个扫描周期的 BOOL 脉冲。"),
+    ("equal", r"\beq\b|==|(?<![!<>])=(?!=)|(?<!不)(?<!大于)(?<!小于)等于|(?<!不)相等|(?<!not )(?<!or )\bequal(?:s|ity)?\b(?! to or)",
+     ("EQ",), "比较同类型的值是否相等，结果为 BOOL。"),
+    ("not_equal", r"\bne\b|!=|<>|不等于|不相等|not equal",
+     ("NE",), "比较同类型的值是否不同，结果为 BOOL。"),
+    ("comparison", r"\bge\b|>=|≥|greater than or equal|大于等于|不少于|不低于",
+     ("GE",), "左值大于或等于右值时输出 TRUE。"),
+    ("less_equal", r"\ble\b|<=|≤|less than or equal|小于等于|不多于|不高于|至多",
+     ("LE",), "左值小于或等于右值时输出 TRUE。"),
+    ("greater", r"\bgt\b|(?<![<])>(?!=)|greater than(?! or equal)|大于(?!等于)|超过",
+     ("GT",), "左值严格大于右值时输出 TRUE。"),
+    ("less", r"\blt\b|<(?![=>])|less than(?! or equal)|小于(?!等于)|(?<!不)低于",
+     ("LT",), "左值严格小于右值时输出 TRUE。"),
+    ("range_comparison", r"区间比较|范围判断|范围比较|超出范围|range check|within range",
+     ("GE", "LE", "GT", "LT"), "闭区间同时满足两个包含端点的条件，开区间使用严格比较。"),
+    ("arithmetic", r"加减乘除|四则|线性换算|线性变换|linear scal|arithmetic",
+     ("ADD", "SUB", "MUL", "DIV"), "以同类型数据做四则运算。按运算顺序连接，防止中间结果超出字宽，且除数不可为零。"),
+    ("addition", r"\badd(?:ition)?\b|加法|求和|相加", ("ADD",), "计算输入之和。"),
+    ("subtraction", r"\bsub(?:tract(?:ion)?)?\b|减法|求差|相减", ("SUB",), "从第一个输入减去第二个输入。"),
+    ("multiplication", r"\bmul(?:tiply|tiplication)?\b|乘法|相乘", ("MUL",), "计算输入之积，注意结果字宽。"),
+    ("division", r"\bdiv(?:ide|ision)?\b|除法|相除|除以", ("DIV",), "第一个输入除以第二个。INT 结果取整数商，除数必须非零。"),
 )
-_INTENT_CONDITIONS = {
-    "selection": "有布尔选择信号时使用二选一。SEL 在 FALSE 时取 IN0，在 TRUE 时取 IN1。",
-    "limit": "有同类型的下限、输入和上限时使用 LIMIT。限制前应保证 MN 不大于 MX。",
-    "conditional_move": "将允许条件连接 EN，将数据来源连接 s，d 和 ENO 可分别回接数据与布尔状态。",
-    "off_delay": "输入撤销后仍需保持一段时间时使用 TOF，PT 接 TIME。",
-    "on_delay": "输入持续成立后才允许动作时使用 TON，PT 接 TIME。",
-    "edge_counting": "每个上升沿计一次时将事件接 CU，R 接复位，PV 用本表列出的计数类型。",
-    "comparison": "比较量均可选用本表已验证的 INT 形态。GE 用于左值大于等于右值，输出 BOOL。",
-}
 _PIN_CLASSES = {"VAR_INPUT": "inputs", "VAR_OUTPUT": "outputs"}
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _INSTANCE_COUNT = re.compile(
@@ -59,7 +93,7 @@ def _reuse_intent(requirement):
         return None
     visible = re.search(r"主图|图上|外部|可见|\bmain (?:fbd|diagram|graph)\b|\b(?:visible|external)\b", requirement, re.I)
     fields = [field for field, pattern in (
-        ("visible_blocks", r"\b(?:TON|TOF|timer|timing)\b|定时|延时"),
+        ("visible_blocks", r"\b(?:TON|TOF|TP|timer|timing)\b|定时|延时"),
         ("protection_symbols", r"保护|联锁|\b(?:protection|interlock)\b"),
         ("output_symbols", r"输出|\boutputs?\b"),
     ) if visible and re.search(pattern, requirement, re.I | re.ASCII)]
@@ -109,12 +143,12 @@ def build_gx3_fbd_context(cpu, version, requirement, project=None, *, new_pous=(
             available.setdefault(block["name"].casefold(), block)
     intents, priority = [], []
     lower = (requirement or "").casefold()
-    for intent, pattern, names in _INTENTS:
+    for intent, pattern, names, conditions in _INTENTS:
         if not re.search(pattern, lower, re.ASCII):
             continue
         admitted = [name.casefold() for name in names if name in native]
         priority.extend(admitted)
-        intents.append(dict(intent=intent, conditions=_INTENT_CONDITIONS[intent],
+        intents.append(dict(intent=intent, conditions=conditions,
                             blocks=[available[name]["name"] for name in admitted],
                             status="available" if admitted else "interface_unavailable"))
     mentioned = [name for name in available if re.search(rf"\b{re.escape(name)}\b", lower, re.ASCII)]
@@ -190,27 +224,69 @@ def _visible_network(nodes, connections):
             yield "output_symbols", symbol
 
 
-def _signal_type(node, port, direction, interfaces, declarations):
+_TYPED_LITERALS = {"BOOL", "INT", "DINT", "UINT", "UDINT", "WORD", "DWORD", "REAL", "LREAL", "STRING"}
+_WORD_DEVICES = {"D", "SD", "W", "SW", "R", "ZR"}
+_BIT_DEVICES = {"X", "Y", "M", "SM", "L", "B", "SB"}
+_BARE_WORD = "裸字软元件"
+
+
+def _signal_type(node, block, port, direction, declarations, cpu):
     kind = node.get("kind")
     if kind == "block":
-        block = interfaces.get((node.get("type_name") or "").casefold())
         pins = block[direction] if block else ()
         if port is None and len(pins) == 1:
             return pins[0]["type"]
         return next((pin["type"] for pin in pins if pin["name"] == port), None)
     if kind in {"contact", "coil", "leftPowerRail"}:
         return "BOOL"
-    symbol = (node.get("symbol") or "").upper()
+    symbol = (node.get("symbol") or "").strip().upper()
     if symbol in declarations:
         return declarations[symbol]
     if symbol in {"TRUE", "FALSE"}:
         return "BOOL"
-    prefix = symbol.partition("#")[0] if "#" in symbol else ""
-    if prefix in {"T", "TIME"}:
-        return "TIME"
-    if prefix in {"INT", "DINT", "WORD", "DWORD", "BOOL", "REAL"}:
-        return prefix
+    prefix, separator, _ = symbol.partition("#")
+    if separator:
+        if prefix in {"T", "TIME"}:
+            return "TIME"
+        if prefix in _TYPED_LITERALS:
+            return prefix
+    if cpu and (address := split_device(cpu, symbol)):
+        family, _, bit = address
+        if bit is not None or family in _BIT_DEVICES:
+            return "BOOL"
+        if family in _WORD_DEVICES:
+            return _BARE_WORD
     return None
+
+
+def _type_mismatch(source, target):
+    if not source or not target or source.upper() == target.upper():
+        return False
+    if _BARE_WORD in {source, target}:
+        # The native compiler can resolve bare register width and numeric type from the pin.
+        return (target if source == _BARE_WORD else source).upper() in {"BOOL", "TIME"}
+    return True
+
+
+def _node_interfaces(nodes, interfaces, path, issues):
+    result = {}
+    for i, node in enumerate(nodes):
+        block = interfaces.get((node.get("type_name") or "").casefold()) if node["kind"] == "block" else None
+        if "input_count" in node:
+            options = block.get("input_variants", {}) if block else {}
+            counts = options.get("counts", [])
+            count = node["input_count"]
+            if type(count) is not int or count not in counts:
+                issues.append(_issue("FBD_INPUT_COUNT_UNAVAILABLE", f"{path}.nodes[{i}].input_count",
+                                     "该块没有这种已验证的数据路数。",
+                                     "使用 allowed 中的路数。固定接口的块请省略 input_count。",
+                                     evidence={"requested": count, "allowed": counts}))
+            else:
+                base = block["inputs"]
+                extra = options["additional_inputs"][:count - counts[0]]
+                block = dict(block, inputs=[*base, *extra])
+        result[node["key"]] = block
+    return result
 
 
 def lint_gx3_fbd_candidate(candidate, context, *, reuse_requirements=()):
@@ -232,23 +308,35 @@ def lint_gx3_fbd_candidate(candidate, context, *, reuse_requirements=()):
             visible[field].add(value)
         by_key = {node["key"]: node for node in nodes}
         root = f"networks[{net_index}]"
+        selected = _node_interfaces(nodes, interfaces, root, issues)
         for edge_index, edge in enumerate(connections):
             source, target = edge["source"], edge["target"]
-            source_type = _signal_type(by_key.get(source["node"], {}), source.get("port"), "outputs",
-                                       interfaces, declarations)
-            target_type = _signal_type(by_key.get(target["node"], {}), target.get("port"), "inputs",
-                                       interfaces, declarations)
-            if source_type and target_type and source_type.upper() != target_type.upper():
+            source_node = by_key.get(source["node"], {})
+            target_node = by_key.get(target["node"], {})
+            if target_node.get("kind") == "inVariable":
+                issues.append(_issue("FBD_INVALID_SIGNAL_DIRECTION", f"{root}.connections[{edge_index}].target",
+                                     "输入变量没有用于接收连线的引脚。",
+                                     "删除这条连线，将输入变量作为源，直接连接需要该数值的块引脚。"))
+                continue
+            source_type = _signal_type(source_node, selected.get(source["node"]),
+                                       source.get("port"), "outputs", declarations, context.get("cpu"))
+            target_type = _signal_type(target_node, selected.get(target["node"]),
+                                       target.get("port"), "inputs", declarations, context.get("cpu"))
+            if _type_mismatch(source_type, target_type):
+                required = source_type if selected.get(source["node"]) and not selected.get(target["node"]) else target_type
+                repair = f"使用 {required} 标签。若是固定值，给标签设置对应类型的初值。"
+                if required == "BOOL":
+                    repair = "改用匹配的 BOOL 标签或位软元件。数值条件应先用比较块产生 BOOL 结果。"
+                elif required == "TIME":
+                    repair = "改用 TIME 标签。固定时长可将其初值设为 T#250ms。"
                 issues.append(_issue("FBD_PORT_TYPE_MISMATCH", f"{root}.connections[{edge_index}]",
-                                     f"连线输出为 {source_type}，目标引脚需要 {target_type}。",
-                                     "使用与当前 CPU 形态匹配的类型标签、字面值或已准入的转换。",
+                                     f"连线输出为 {source_type}，目标引脚需要 {target_type}。", repair,
                                      evidence={"source": source, "target": target, "actual": source_type,
                                                "expected": target_type}))
             for side, direction in (("source", "outputs"), ("target", "inputs")):
                 end = edge[side]
-                node = by_key.get(end["node"], {})
-                spec = interfaces.get((node.get("type_name") or "").casefold())
-                if node.get("kind") != "block" or spec is None:
+                spec = selected.get(end["node"])
+                if spec is None:
                     continue
                 ports = [pin["name"] for pin in spec[direction]]
                 if end.get("port") not in ports and (end.get("port") is not None or len(ports) != 1):
@@ -309,9 +397,9 @@ def lint_gx3_fbd_candidate(candidate, context, *, reuse_requirements=()):
                 calls[node["type_name"].casefold()].append((node.get("instance_name"), f"target.nodes[{index}]"))
 
     if (reuse_intent and "visible_blocks" in reuse_intent["main_diagram_fields"]
-            and not {"ton", "tof"} & visible["visible_blocks"]):
+            and not {"ton", "tof", "tp"} & visible["visible_blocks"]):
         issues.append(_issue("FBD_REUSE_VISIBLE_TIMER", "networks", "主图缺少带输入和输出接线的定时块。",
-                             "将要求的 TON 或 TOF 放在 FBD 主图并连接相应条件和结果。"))
+                             "将需求对应的定时块 放在 FBD 主图并连接相应条件和结果。"))
 
     for index, requirement in enumerate(reuse_requirements):
         path = f"reuse_requirements[{index}]"
