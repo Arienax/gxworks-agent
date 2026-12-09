@@ -13,6 +13,7 @@ from threading import Lock
 from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
+from gx3.fbd_catalog import FBD_VERSION as _FBD_VERSION, fbd_capability
 from application.gx3_inspection import _fbd_node, _part, _select_source, _short, _size
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
@@ -23,7 +24,6 @@ _LD_STATIC = "静态检查覆盖梯形图 JSON 和 LDDB 回读。原生结果需
 _MLD_STATIC = "扩展梯级按 bodyMLD 指令流预检。助记符、标签绑定和操作数适用性由 GX Works3 原生编译确认。"
 _STALE = "离线修改后编译态为 stale。请调用 compile_gx3_project 编译并冷重开。"
 _NATIVE = "原生编译与冷重开依据回执中的阶段状态。PLC 现场运行尚未验证。"
-_FBD_VERSION = "1.128.0.1"
 _FBD_STATIC = "FBD/LD 静态编写上下文适用于 GX Works3 1.128.0.1。"
 _COMMENT_SAMPLE_SIZE = 16
 
@@ -305,8 +305,10 @@ def _compile_result(receipt):
 
 def _fbd_cpu(model):
     cpu = _cpu(model)
-    if cpu not in {"FX5U", "R04CPU"}:
-        raise ToolPreconditionError("GX3_FBD_CPU_UNSUPPORTED", "当前 FBD/LD 编写支持 FX5U 和 R04CPU。")
+    capability = fbd_capability(cpu, _FBD_VERSION)
+    if not capability["available"]:
+        raise ToolPreconditionError("GX3_FBD_CPU_UNSUPPORTED", capability["message"],
+                                    details={"capability": capability})
     return cpu
 
 
@@ -456,7 +458,8 @@ class GX3Authoring:
             context[key] = _part(rows, 60, lambda row: row, budget=1100)
             if len(context[key]) < len(rows):
                 context[f"total_{key}"] = len(rows)
-        context.update(blocks=[], total_blocks=len(blocks), block_offset=block_offset, next_block_offset=None)
+        context.update(blocks=[], total_blocks=len(blocks), block_offset=block_offset, next_block_offset=None,
+                       cpu_capability=fbd_capability(cpu, _FBD_VERSION))
         reply = dict(status="ready", cpu=cpu, version=_FBD_VERSION, gx3_ref=entry.ref if entry else None,
                      target=target, context=context, evidence_boundary=[_FBD_STATIC], next_actions=[])
         if entry is not None and sheet is not None:

@@ -11,7 +11,7 @@ from uuid import NAMESPACE_OID, uuid5
 from xml.etree import ElementTree as ET
 
 from .container import read_container, read_database
-from .fbd_catalog import FBD_VERSION, fbd_forms
+from .fbd_catalog import FBD_VERSION, fbd_capability, fbd_forms
 from .labels import label_group_names, scalar_label_rows, supports_scalar_label_writes
 from .metadata import normalize_guid, pou_names, read_metadata
 from .models import AnalysisState, GX3FormatError
@@ -157,8 +157,11 @@ def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, creat
         container = read_container(raw)
         metadata = read_metadata(container)
         cpu = metadata["cpu"]
-        if container.kind != "zip" or not fbd_forms(cpu, version):
-            raise GX3FormatError("FBD edits require a GX3 ZIP for an admitted CPU and GX Works3 version")
+        if container.kind != "zip":
+            raise GX3FormatError("FBD edits require a GX3 ZIP project")
+        capability = fbd_capability(cpu, version)
+        if not capability["available"]:
+            raise GX3FormatError(capability["message"])
         members = container.with_suffix("_FBDDB.db")
         if member is None and len(members) == 1:
             member = members[0]

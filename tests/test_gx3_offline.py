@@ -226,6 +226,65 @@ def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu):
     assert not _block_specs((), cpu="R08CPU", version=FBD_VERSION)
 
 
+_BATCH2_ADMISSION = {
+    "FX5S": 0, "FX5U": 45, "FX5UC": 0, "FX5UJ": 6,
+    "R00CPU": 0, "R01CPU": 0, "R02CPU": 0, "R04CPU": 45, "R08CPU": 0, "R16CPU": 0,
+    "R32CPU": 0, "R120CPU": 0, "R04ENCPU": 6, "R08ENCPU": 0, "R16ENCPU": 0, "R32ENCPU": 0,
+    "R120ENCPU": 0, "R08PCPU": 0, "R16PCPU": 0, "R32PCPU": 0, "R120PCPU": 0,
+}
+
+
+@pytest.mark.parametrize("cpu,count", _BATCH2_ADMISSION.items())
+def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, tmp_path):
+    from time import monotonic
+
+    from agent_runtime.tool_errors import ToolPreconditionError
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+    from gx3.fbd_catalog import FBD_VERSION
+    from gx3.fbd_edits import _block_specs
+    from gxworks3.catalog_cache import fbd_block_catalog, fbd_catalog_capability
+    from plc.gx3_support import DECLARATION_CPUS
+
+    assert DECLARATION_CPUS == _BATCH2_ADMISSION.keys()
+    policy = fbd_catalog_capability(cpu, FBD_VERSION)
+    catalog = fbd_block_catalog(cpu, FBD_VERSION)
+    assert catalog.keys() == _block_specs((), cpu=cpu, version=FBD_VERSION).keys()
+    assert len(catalog) == count
+    assert not fbd_catalog_capability(cpu, "1.127.0.1")["available"]
+    source = archive({"Config.xml": config(cpu=cpu), FBD_MEMBER: db(tmp_path, "empty", FBD_SCHEMA)})
+    edit = dict(op="add_node", kind="leftPowerRail", key="rail", position=(5, 8), execution_order=1)
+    service = GX3Authoring(GX3Inspection(monotonic, 60))
+    if count:
+        assert policy["available"]
+        context = service.get_gx3_fbd_context(plc_model=cpu, requirement="条件除法和 REAL 换算")
+        assert context["context"]["cpu_capability"] == policy
+        assert context["context"]["total_blocks"] == count
+        plan = plan_fbddb_edits(source, edits=[edit], create=True)
+        assert plan.cpu == cpu
+        assert apply_fbddb_edits(source, plan).plan == plan
+        if count == 6:
+            assert policy["reference_cpu"] == ("FX5U" if cpu == "FX5UJ" else "R04CPU")
+            assert catalog.keys() == {"DIV_E", "NE", "INT_TO_REAL", "MUL", "LIMIT", "LT"}
+            assert catalog["DIV_E"]["value_types"] == ("INT",)
+            assert catalog["MUL"]["value_types"] == ("INT", "REAL")
+            assert catalog["LIMIT"]["value_types"] == ("INT", "REAL")
+    else:
+        assert policy["strategy"] == "target_validation_pending"
+        with pytest.raises(GX3FormatError) as planner:
+            plan_fbddb_edits(source, edits=[edit], create=True)
+        assert str(planner.value) == policy["message"]
+        with pytest.raises(ToolPreconditionError) as context_error:
+            service.get_gx3_fbd_context(plc_model=cpu, requirement="条件除法")
+        with pytest.raises(ToolPreconditionError) as author_error:
+            service.author_gx3_fbd(plc_model=cpu, requirement="条件除法", candidate={},
+                                   output_path=str(tmp_path / "must-not-publish.gx3"))
+        for error in (context_error.value, author_error.value):
+            assert error.code == "GX3_FBD_CPU_UNSUPPORTED"
+            assert error.details["capability"] == policy
+        assert not (tmp_path / "must-not-publish.gx3").exists()
+
+
 def _flow_link(source, target, source_port=None, target_port=None):
     a, b = {"node": source}, {"node": target}
     if source_port is not None:

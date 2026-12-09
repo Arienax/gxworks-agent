@@ -60,7 +60,7 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 | 平台与 CPU | 离线读写与校验 | 原生工程 | 仿真与监控 |
 | --- | --- | --- | --- |
 | GX Works2 `.gxw` · 可编程 FX / Q / L | Ladder、ST、FBD、SFC 的离线解析、编辑与校验 | Windows 界面支持显式 CSV 交换与可见编译。源码编辑与校验可离线完成。 | Ladder 版本测试与已登记 CPU 的 Simulator2 只读波形 |
-| GX Works3 `.gx3` · 21 款可编程非安全 iQ-F / iQ-R CPU | 基础梯级合成，LD、ST、Inline ST 读写与静态校验，FX5U 和 R04CPU 自由画布 FBD/LD 离线读写 | PLCopen XML 扩展 LD，支持 ST、结构体、标签和 POU，支持编译、保存和冷重开 | 21 款均支持本机 Simulator3 上电只读采样与多步激励，回报 I/O 覆盖率 |
+| GX Works3 `.gx3` · 21 款可编程非安全 iQ-F / iQ-R CPU | 基础梯级合成，LD、ST、Inline ST 读写与静态校验，自由画布 FBD/LD 离线读取和[按型号编辑](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入) | PLCopen XML 扩展 LD，支持 ST、结构体、标签和 POU，支持编译、保存和冷重开 | 21 款均支持本机 Simulator3 上电只读采样与多步激励，回报 I/O 覆盖率 |
 
 <a name="gxworks2"></a>
 
@@ -122,7 +122,7 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 2. **校验与编写 LD。** `validate_gx3_ladder` 按 CPU 预检并返回 `write_path`。基础梯级使用离线网格合成，全指令编写路径通过原生 PLCopen XML `bodyMLD` 支持扩展形式，包括浮点及字符串比较、中断指针、多分支子条件、新建 Inline ST，以及 LD 调用已声明的 FB 实例与自定义函数（`fb_call`、`fun_call`）。具体指令和操作数取决于 CPU 及工程配置。
 3. **编辑程序与声明。** 在 `local` 模式用 `create_gx3_project(initial_rungs=...)` 新建梯级，或用 `edit_gx3_project` 替换、追加 LD 梯级，编辑 ST 和已有 Inline ST，并写入结构体、全局与局部标签、ST Program、FB 与 Function。梯级注释保存为 LD 行声明，软元件注释写入原生注释表。新增 FB/FUN 需在编译前由扫描程序调用。
 4. **迁移与编译。** `validate_gx3_st` 检查 ST 与 Inline ST，传入 `source_plc_model` 可获取 FX3 → FX5、Q/L → iQ-R 的迁移诊断。在 `local` 模式下，`compile_gx3_project` 使用隔离副本编译，默认执行程序检查，并冷重开。传入新的 `.gx3` 绝对路径作为 `save_output_path` 可保存成品。设置 `export_xml=true` 可同时导出工程 XML。
-5. **编写自由画布 FBD/LD。** FX5U 和 R04CPU 的本机 MCP 流程可预检生成的候选、自动布局新网络，并在增量编辑时保留未改区域的 XML。支持 7 个已实证官方块形态与自定义 ST FB 显式复用，工程经 GX Works3 1.128.0.1 原生编译和独立冷重开后交付。 [FBD/LD 工作流与实测结果](docs/gx3-fbd-canvas.md#阶段-3-自动布局与-mcp-编写)
+5. **编写自由画布 FBD/LD。** 本机 MCP 流程预检候选、自动布局新网络，增量编辑时保留未改区域的 XML。目录按所选 CPU 列出已实证的官方块和数据类型签名，工程经原生编译和独立冷重开后交付。 [FBD/LD 工作流与 CPU 覆盖](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)
 
 **已知边界。** 8 款 SFCPU/PSFCPU 安全 CPU 可新建受保护空工程，后续编辑、编译与测试须使用 GX Works3 GUI。3 款远程头站（RJ72GF15-T2 的标准、SR、LR 型）仅支持参数工程。CPU 和模块参数只读。暂不支持无头 SFC 合成。FBD/LD 空工程按本机 CPU 菜单新建。
 

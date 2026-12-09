@@ -241,3 +241,45 @@ FX5U 和 R04CPU 的目录均新增 15 个标准库 EN/ENO 形态和 6 个标准�
 增量 LT 冷读保留了 27 个旧节点的原始 XML 字节，布局无交叉或碰撞。局部标签的阈值初值 12 能冷读，在该 FX5U 工程的扫描中实际表现为 0。固定阈值改用原生 K12，MCP 上下文与 Lint 同步给出 K 常量语法。阶段 4 的整数四则换算另外完成 5 组输入，D1 实测 0、10、610、1000、1000。
 
 短脉冲场景在 250 ms 的工程设定下用独立观察网络验证 Y0 的实际边沿次数。带观察网络的复测图有 1 处连线交叉，节点碰撞为 0。观察网络累计 `R_TRIG(Y0)` 经 `CTU` 的结果，与控制图分开。模型收到增加仿真观察的自然语言要求后重新生成候选，回执保存了此前点读和受控试验的结果。每个场景的 Simulator3 原始激励、回执和样本分别保存为 `request.json`、`receipt.json`、`samples.json`。
+
+
+## 全量补修批次 2
+
+### 21 款非安全 CPU 的自由画布准入
+
+目录、计划器和 MCP 编写入口共享一份 CPU/版本决策。下表对应 GX Works3 1.128.0.1。待验证型号的目录与计划器集合均为空，MCP 在打开写入会话之前返回型号、能力状态与原因。已有工程仍可经离线检查入口读取。所选工程的 CPU 必须与请求一致。
+
+| 系列 | CPU | 自由画布写入策略 | 目录与计划器块数 |
+| --- | --- | --- | ---: |
+| iQ-F | FX5S | 待本型号原生验证 | 0 |
+| iQ-F | FX5U | 本型号原生验证 | 45 |
+| iQ-F | FX5UC | 待本型号原生验证 | 0 |
+| iQ-F | FX5UJ | 参照 FX5U，FX5UJ 原生复验 | 6 |
+| iQ-R | R00CPU | 待本型号原生验证 | 0 |
+| iQ-R | R01CPU | 待本型号原生验证 | 0 |
+| iQ-R | R02CPU | 待本型号原生验证 | 0 |
+| iQ-R | R04CPU | 本型号原生验证 | 45 |
+| iQ-R | R08CPU | 待本型号原生验证 | 0 |
+| iQ-R | R16CPU | 待本型号原生验证 | 0 |
+| iQ-R | R32CPU | 待本型号原生验证 | 0 |
+| iQ-R | R120CPU | 待本型号原生验证 | 0 |
+| iQ-R Ethernet | R04ENCPU | 参照 R04CPU，R04ENCPU 原生复验 | 6 |
+| iQ-R Ethernet | R08ENCPU | 待本型号原生验证 | 0 |
+| iQ-R Ethernet | R16ENCPU | 待本型号原生验证 | 0 |
+| iQ-R Ethernet | R32ENCPU | 待本型号原生验证 | 0 |
+| iQ-R Ethernet | R120ENCPU | 待本型号原生验证 | 0 |
+| iQ-R Process | R08PCPU | 待本型号原生验证 | 0 |
+| iQ-R Process | R16PCPU | 待本型号原生验证 | 0 |
+| iQ-R Process | R32PCPU | 待本型号原生验证 | 0 |
+| iQ-R Process | R120PCPU | 待本型号原生验证 | 0 |
+
+FX5UJ 和 R04ENCPU 复用其系列参考型号的端口描述，并在各自型号上实证以下 6 个块。
+
+| 块 | 已实证形态 |
+| --- | --- |
+| DIV_E | INT，BOOL EN/ENO |
+| NE、LT | INT 输入，BOOL 结果 |
+| INT_TO_REAL | INT 输入，REAL 结果 |
+| MUL、LIMIT | INT 和 REAL 同型数值端口 |
+
+两种新增型号分别完成原生新建、首次写入、增量追加、独立冷读和目录差集检查。四次编译均为 0 / 0 / 0。每份增量工程保留了 22 个旧节点的 XML 原字节及 20 条旧连线。原始数据按 CPU 保存为 initial-native.json、incremental-native.json 和 comparison.json。
