@@ -82,6 +82,12 @@ Use separate instances for independent state and create each complete implementa
 project-definition workflow before assembling its callers. Preserve existing bound blocks during edits.
 When the requirement specifies reuse, use the saved project FB interface and one named instance per
 device. Keep the required protection contacts, standard timers and output paths connected in the main graph.
+For each device prefer one connected network in this order: saved FB result -> official timer (when required)
+-> external protection contact -> physical output. Bind a directly wired formal only through the wire.
+For a handoff through a named BOOL, put its single writer in an earlier network and its reader and output
+in later networks. Disconnected diagrams within one network can be saved as separate native blocks, so
+never use their node list order to implement a producer/consumer dependency. New networks omit source_block
+even when an existing empty main graph is being edited.
 Use descriptive ST interface names such as StopRequest. GX Works2 rejects Stop as an FX3U label (C5054).
 Declare retained and intermediate state in the FB's private VAR section. Assign each externally mapped
 output once from that state to avoid C9300.

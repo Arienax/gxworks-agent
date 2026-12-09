@@ -463,7 +463,7 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
         if not syntax_only and spec is not None and not (partial and uncovered):
             _validate_instruction_boundaries(spec, args, path, plc_model, opcode=op)
             _validate_source_operand_types(spec, args, path, plc_model, allow_indexed_literals=True,
-                                           allow_buffer_references=True)
+                                           allow_buffer_references=True, allow_stored_text_form=True)
             _validate_app_instruction_write_targets(op, args, path, plc_model, allow_unverified=True, source_spec=spec, allow_buffer_references=True)
         if not check_stack or logic is None or saved is None:
             continue
@@ -587,6 +587,12 @@ def source_coverage_findings(networks, *, plc_model):
                         'category': 'source_semantics_unverified'})
             unresolved = (kind == 'instruction' and
                           DEFAULT_INSTRUCTION_REGISTRY.resolve(row['op'], cpu=plc_model) is None)
+            if unresolved and row['op'] in {'LD', 'LDI', 'AND', 'ANI', 'OR', 'ORI'} and len(row['args']) == 1:
+                # A fact owner can describe the ST operator with the same name.
+                # Use the independent contact contract for this stored LD record.
+                contact = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(row['op'], cpu=plc_model)
+                if contact is not None and contact.base_spec.supports_cpu(plc_model):
+                    unresolved = False
             unavailable = []
             if unresolved:
                 report = check_instruction_constraints(row['op'], {}, plc_model=plc_model,

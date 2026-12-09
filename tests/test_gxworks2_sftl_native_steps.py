@@ -75,7 +75,10 @@ def test_catalogue_exact_native_basic_header_variant_precedes_broad_contact_rule
     result = instruction_step_width("ANI", ["M8340"], plc_model="FX3U")
     assert result.steps == 2
     assert result.source == "exact_native_form"
-    assert result.evidence and "040d0204" in result.evidence[0]
+    assert result.scope == "exact"
+    assert "native encoding observation" in result.evidence
+    assert native_token_encodings(include_supplemental=True)["040d0204"] == ("ANDI", 1)
+    assert stored_header_width(bytes.fromhex("040d0204")) == 2
     assert instruction_step_width("ANI", ["X1"], plc_model="FX3U").steps == 1
 
 
@@ -220,7 +223,8 @@ def test_export_generation_opcode_policy_is_not_expanded_by_native_evidence():
 
 def test_export_gxw_decoder_uses_same_source_without_repairing_stored_width():
     from gxw.token_pou import _NATIVE_ENCODINGS, LadderToken
-    assert _NATIVE_ENCODINGS is native_token_encodings()
+    assert all(tuple(_NATIVE_ENCODINGS[header]) == tuple(spec)
+               for header, spec in native_token_encodings().items())
     raw = bytes.fromhex("0551070905")
     assert LadderToken(0, raw).annotation()["mnemonic"] == "WSFL"
     assert stored_header_width(raw) == 7
@@ -332,7 +336,7 @@ def test_other_fx_models_keep_their_identity_and_state_the_rule_scope():
         assert any("FX3U/FX3UC" in item for item in family.evidence)
     fx5u = instruction_step_width("SET", ["S100"], plc_model="FX5U")
     assert fx5u.steps is None and fx5u.status == "no_profile"
-    assert "not borrowed" in fx5u.reason
+    assert "FX5U" in fx5u.reason and not fx5u.evidence
 
 
 @pytest.mark.parametrize("model", [None, "", "   "])

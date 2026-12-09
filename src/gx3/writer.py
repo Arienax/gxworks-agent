@@ -18,12 +18,12 @@ from .container import has_table, member_path, read_container, read_database
 from .devices import DEV_CODES, format_device, ld_device_number, split_device
 from .fbd_catalog import instance_types
 from .fbddb import FBDEditPlan, deserialize_fbddb, serialize_fbddb_unchanged
-from .labels import read_labels
+from .labels import SCALAR_LABEL_TABLES, append_scalar_label_rows, read_labels
 from .lddb import LINE_STATEMENT_TYPES, encode_line_statement, parse_ladder, verify_lddb_roundtrip
 from .metadata import normalize_guid, read_metadata
 from .models import GX3FormatError
 from .native_support import IQF_LD_CPUS
-from .stdb import parse_st
+from .stdb import matches_st_fb_bodies, parse_st
 
 
 @dataclass(frozen=True)
@@ -136,38 +136,50 @@ class FBDValidation:
     cold_export_xml: str | None = None
 
 
-def _check_fbd_declarations(container, declarations):
+def _check_fbd_declarations(container, declarations, *, cpu, scope="local"):
     if not declarations:
         return True
     data = container.members.get("LabelData.db")
     if data is None:
         return False
     labels = read_labels(data, "LabelData.db")
-    expected = {(row["name"], row["data_type"]) for row in declarations}
-    return sum(expected <= {(r["name"], r["type"]) for r in g["rows"]}
-               for g in labels["groups"].values() if g["scope"] == "local") == 1
+    expected = {(row["name"], row["data_type"]): row.get("device") for row in declarations}
+
+    def matches(group):
+        actual = {(row["name"], row["type"]): row.get("device") for row in group["rows"]}
+        return all(key in actual and (not device or split_device(cpu, actual[key] or "") == split_device(cpu, device))
+                   for key, device in expected.items())
+
+    return sum(matches(group) for group in labels["groups"].values() if group["scope"] == scope) == 1
 
 
 def _fbd_declaration_base(raw, container, plan, declarations, adapter):
-    if not any(declarations.values()):
+    if plan.declaration_mode == "offline_canvas_write":
         return raw, None
+    if plan.declaration_mode == "offline_scalar_in_registered_group":
+        edited = _archive_edit(raw, "LabelData.db", "LabelData.db", SCALAR_LABEL_TABLES,
+                               lambda db, _cpu: append_scalar_label_rows(db, declarations["offline_label_rows"]))
+        return edited.raw, None
     if adapter is None:
-        raise GX3FormatError("An isolated GX Works3 declaration adapter is required for new FBD labels or FBs")
+        raise GX3FormatError("This FBD declaration plan requires native GX Works3 project registration")
     if adapter._installation().executable_version != plan.version:
         raise GX3FormatError(f"FBD declaration imports require GX Works3 {plan.version}")
     rows = declarations["local_labels"]
+    globals_ = declarations.get("global_labels", ())
     local = [dict(pou=plan.program, declarations=rows)] if rows else []
     library = tuple(sorted({row["data_type"].upper() for row in rows} & instance_types(plan.cpu, plan.version)))
     with TemporaryDirectory(prefix="gx3-fbd-declarations-") as directory:
         source, output = (Path(directory) / name for name in ("source.gx3", "declarations.gx3"))
         source.write_bytes(raw)
         receipt = adapter.import_project_declarations(source, output, plc_model=plan.cpu, local_labels=local,
-                                                      new_pous=declarations["new_pous"], fbd_library_types=library)
+                                                      new_pous=declarations["new_pous"], global_labels=globals_,
+                                                      fbd_library_types=library)
         if receipt.status != "passed":
             raise GX3FormatError("GX Works3 did not save FBD declarations")
         prepared = output.read_bytes()
     updated = read_container(prepared)
-    if read_metadata(updated)["cpu"] != plan.cpu or not _check_fbd_declarations(updated, rows):
+    if (read_metadata(updated)["cpu"] != plan.cpu or not _check_fbd_declarations(updated, rows, cpu=plan.cpu)
+            or not _check_fbd_declarations(updated, globals_, cpu=plan.cpu, scope="global")):
         raise GX3FormatError("GX Works3 declaration readback did not match the FBD plan")
     # The declaration importer may re-export the Program body. Retain the exact
     # original source members as the base for the subsequent lexical edit.
@@ -253,13 +265,10 @@ def validate_fbddb_edits(source, result: FBDWriteResult, *, output_path=None, ad
             cpu_matches=cold["cpu"] == plan.cpu,
             worksheet_matches=len(sheets) == 1 and sheets[0]["xml"] == plan.xml,
             source_differences=_fbd_source_differences(candidate, cold["container"]),
-            declarations_match=_check_fbd_declarations(cold["container"], declarations["local_labels"]),
-            new_fb_bodies_match=all(any(
-                item["language"] == "ST" and item.get("kind") == "FUNCTION_BLOCK" and item["name"] == pou["name"]
-                and "\n".join(block["source"] for block in item["blocks"]).replace("\r\n", "\n").strip()
-                == pou["st_text"].replace("\r\n", "\n").strip()
-                for item in cold["sources"]
-            ) for pou in declarations["new_pous"]),
+            declarations_match=(_check_fbd_declarations(cold["container"], declarations["local_labels"], cpu=plan.cpu)
+                                and _check_fbd_declarations(cold["container"], declarations.get("global_labels", ()),
+                                                            cpu=plan.cpu, scope="global")),
+            new_fb_bodies_match=matches_st_fb_bodies(cold["sources"], declarations["new_pous"]),
             rebuilt=all(item == 0 for item in (compile.errors, compile.warnings, compile.check_warnings))
                     and compile.compiled_after is True,
             independent_cold_process=bool(warm_worker and warm_worker.pid and cold_worker and cold_worker.pid

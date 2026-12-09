@@ -4,6 +4,7 @@
 """Build witnessed FBD/LD records and patch only their target XML spans."""
 from dataclasses import dataclass, field
 import re
+from typing import NamedTuple
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 from xml.sax.saxutils import escape
@@ -18,7 +19,7 @@ _START_TAG = re.compile(rb"""<(?:[^>"']|"[^"]*"|'[^']*')*>""")
 _SHAPES = {"leftPowerRail", "contact", "coil", "inVariable", "outVariable", "block"}
 _EDIT_FIELDS = {
     "add_node": {"key", "kind", "position", "execution_order", "symbol", "negated", "edge", "storage",
-                 "type_name", "instance_name"},
+                 "type_name", "instance_name", "input_count", "data_type"},
     "connect": {"source", "target", "bends"},
     "disconnect": {"source", "target"},
     "set_symbol": {"node", "symbol"},
@@ -122,9 +123,39 @@ def _symbol(value):
     return value
 
 
+class _BlockSpec(NamedTuple):
+    inputs: tuple
+    outputs: tuple
+    negatable: set
+    needs_instance: bool
+    width: int
+    input_variants: dict | None = None
+    value_types: tuple = ()
+
+
+def block_spec_for_node(node, specs):
+    name = node.get("type_name")
+    if not isinstance(name, str) or name.upper() not in specs:
+        raise GX3FormatError("Block has no verified FBD pin interface")
+    spec = specs[name.upper()]
+    if "data_type" in node and node["data_type"] not in spec.value_types:
+        allowed = ", ".join(spec.value_types) or "none"
+        raise GX3FormatError(f"{name} does not have that verified data_type (allowed: {allowed})")
+    if "input_count" not in node:
+        return spec
+    count = node["input_count"]
+    variants = spec.input_variants or {}
+    if type(count) is not int or str(count) not in variants:
+        allowed = ", ".join(variants) or "none"
+        raise GX3FormatError(f"{name} does not have that verified input_count (allowed: {allowed})")
+    return spec._replace(inputs=variants[str(count)])
+
+
 def _block_specs(new_pous, *, cpu="FX5U", version=FBD_VERSION, saved_pous=()):
-    specs = {name: (tuple(p[0] for p in row["inputs"]), tuple(p[0] for p in row["outputs"]),
-                    set(row["negatable"]), row["requires_instance"], row["width"])
+    specs = {name: _BlockSpec(tuple(pin for pin, _ in row["inputs"]), tuple(pin for pin, _ in row["outputs"]),
+                              set(row["negatable"]), row["requires_instance"], row["width"],
+                              {count: tuple(pin for pin, _ in pins) for count, pins in row["input_variants"].items()},
+                              row.get("value_types", ()))
              for name, row in fbd_forms(cpu, version).items()}
     for pou in (*saved_pous, *new_pous):
         name = pou["name"]
@@ -141,7 +172,7 @@ def _block_specs(new_pous, *, cpu="FX5U", version=FBD_VERSION, saved_pous=()):
                 or len({pin.casefold() for pin in pins}) != len(pins)):
             raise GX3FormatError("Custom FBD blocks require unique input and output pin names")
         negatable = {"EN", "ENO"} | {row["name"] for row in rows if row["data_type"].upper() == "BOOL"}
-        specs[name.upper()] = (inputs, outputs, negatable, True, 18)
+        specs[name.upper()] = _BlockSpec(inputs, outputs, negatable, True, 18)
     return specs
 
 
@@ -155,14 +186,14 @@ def _new_node(edit, ident, specs, declarations, forms):
     width, height = (4 if kind == "leftPowerRail" else 13), 4
     fields = {}
     kind_fields = {"leftPowerRail": set(), "contact": {"symbol", "negated", "edge"}, "coil": {"symbol", "storage"},
-                   "inVariable": {"symbol"}, "outVariable": {"symbol"}, "block": {"type_name", "instance_name"}}
+                   "inVariable": {"symbol"}, "outVariable": {"symbol"}, "block": {"type_name", "instance_name", "input_count", "data_type"}}
     if edit.keys() - {"op", "key", "kind", "position", "execution_order"} - kind_fields[kind]:
         raise GX3FormatError(f"Unsupported properties for FBD {kind}")
     if kind == "block":
         type_name = edit.get("type_name")
-        if not isinstance(type_name, str) or type_name.upper() not in specs:
-            raise GX3FormatError("Block has no verified FBD pin interface")
-        inputs, outputs, negatable, needs_instance, width = specs[type_name.upper()]
+        spec = block_spec_for_node(edit, specs)
+        inputs, outputs, width = spec.inputs, spec.outputs, spec.width
+        negatable, needs_instance = spec.negatable, spec.needs_instance
         form = forms.get(type_name.upper(), {})
         height = 4 + 4 * max(len(inputs), len(outputs))
         instance = edit.get("instance_name")

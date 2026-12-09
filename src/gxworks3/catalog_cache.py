@@ -16,17 +16,28 @@ import tempfile
 from filelock import FileLock, Timeout
 
 from shared.paths import local_data_dir
-from gx3.fbd_catalog import fbd_forms
+from gx3.fbd_catalog import fbd_capability, fbd_forms
 
 from .finder import GxWorks3Installation
 
+def fbd_catalog_capability(cpu: str, version: str) -> dict:
+    """Explain whether the exact target has a writer-compatible FBD catalog."""
+    return fbd_capability(cpu, version)
+
 
 def fbd_block_catalog(cpu: str, version: str) -> dict:
-    """Return the exact CPU/version call forms accepted by the FBD writer."""
+    """Project the writer’s verified CPU/version FBD pins and numeric overloads."""
     result = fbd_forms(cpu, version)
     for form in result.values():
         for key in ("inputs", "outputs"):
             form[key] = [dict(name=name, type=dtype) for name, dtype in form[key]]
+        variants = form.pop("input_variants")
+        if variants:
+            largest = max(variants, key=int)
+            remaining = variants[largest][len(form["inputs"]):]
+            form["input_variants"] = dict(counts=[int(count) for count in variants],
+                                          additional_inputs=[dict(name=name, type=dtype) for name, dtype in remaining])
+        form["en_eno"] = any(pin["name"] == "EN" for pin in form["inputs"])
         form["source"] = "gx_works3_native_fbd"
     return result
 

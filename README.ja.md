@@ -60,7 +60,7 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 | プラットフォームと CPU | オフライン読み書きと検証 | ネイティブ操作 | シミュレーション・監視 |
 | --- | --- | --- | --- |
 | GX Works2 `.gxw` · プログラマブル FX / Q / L | Ladder、ST、FBD、SFC のオフライン解析・編集・検証 | Windows の画面操作で CSV 交換とコンパイルが可能。ソース編集と検証はオフラインでも実行可能。 | バージョン別 Ladder テストと登録済み CPU の Simulator2 読み取り専用波形 |
-| GX Works3 `.gx3` · プログラム可能な非安全系 iQ-F / iQ-R CPU 21 機種 | LD ラングの基本生成、LD・ST・Inline ST の読み取りと編集、FBD の部分接続の読み取り、静的検証 | PLCopen XML による拡張 LD、ST、構造体、ラベル、POU の編集。コンパイル、保存、コールド再オープン | 全 21 機種でローカル Simulator3 の起動時サンプリングと、I/O カバレッジ付きの多段入力シナリオ |
+| GX Works3 `.gx3` · プログラム可能な非安全系 iQ-F / iQ-R CPU 21 機種 | LD ラングの基本生成、LD・ST・Inline ST の読み取りと編集、FBD/LD フリーキャンバスの読み取りと[機種別の編集](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)、静的検証 | PLCopen XML による拡張 LD、ST、構造体、ラベル、POU の編集。コンパイル、保存、コールド再オープン | 全 21 機種でローカル Simulator3 の起動時サンプリングと、I/O カバレッジ付きの多段入力シナリオ |
 
 <a name="gxworks2"></a>
 
@@ -123,7 +123,7 @@ GX Works3 COM はローカルに登録された TypeLib を使用します。第
 3. **プログラムと宣言の編集。** `local` モードの `create_gx3_project(initial_rungs=...)` でラングを作成します。`edit_gx3_project` では LD ラングの置換・追加、ST と既存 Inline ST の編集、構造体、グローバル・ローカルラベル、ST Program、FB、Function の作成ができます。ラングコメントは LD の行ステートメントとして、デバイスコメントは専用テーブルに保存します。新規 FB/FUN はコンパイル前にスキャンプログラムから呼び出します。
 4. **移行とコンパイル。** `validate_gx3_st` は ST と Inline ST を検証します。`source_plc_model` を指定すると FX3 → FX5、Q/L → iQ-R の移行診断も取得できます。`local` の `compile_gx3_project` は隔離コピーをコンパイルし、既定でプログラムチェックを実行してコールド再オープンします。`save_output_path` に新しい `.gx3` の絶対パスを指定して保存します。`export_xml=true` でプロジェクト XML も出力できます。
 
-**対応範囲の制限。** SFCPU と PSFCPU の 8 機種は保護された空のプロジェクトを作成できます。以降の編集、コンパイル、検証は GX Works3 の GUI で行います。リモートヘッド RJ72GF15-T2 の標準、SR、LR の 3 機種はパラメータ専用です。CPU・ユニットパラメータは読み取り専用です。ヘッドレスでの SFC 生成と汎用 FBD グラフ生成は未対応です。FBD は部分的な接続を読み取れます。空の FBD/LD プロジェクトはローカルの CPU メニューに従って作成します。
+**対応範囲の制限。** SFCPU と PSFCPU の 8 機種は保護された空のプロジェクトを作成できます。以降の編集、コンパイル、検証は GX Works3 の GUI で行います。リモートヘッド RJ72GF15-T2 の標準、SR、LR の 3 機種はパラメータ専用です。CPU・ユニットパラメータは読み取り専用です。ヘッドレスでの SFC 生成は未対応です。FBD/LD フリーキャンバスで利用できる公式ブロックとデータ型は [CPU 別の検証結果](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)を参照してください。空の FBD/LD プロジェクトはローカルの CPU メニューに従って作成します。
 
 ![GXW の版レビューと任意のローカルコンパイル、GX3 の内容確認、編集、コンパイル、Simulator3 のシナリオ](resources/assets/feature-workflow-ja.png)
 

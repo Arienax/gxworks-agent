@@ -3,12 +3,140 @@
 
 """Relational label, structure, array and device allocation metadata."""
 from collections import defaultdict
+import re
+
+from plc.st_frontend import STParseError, parse_initializer
+from plc.validation import parse_device_reference
 
 from .container import read_database
+from .devices import canonical_device
 
 _COLUMNS = {1: "class", 2: "name", 3: "type", 6: "initial", 7: "device", 15: "comment"}
 _TYPES = {5121: "local", 5122: "global", 5123: "struct", 5125: "function", 5126: "function_block"}
 _DATA_TYPES = {1: "BOOL", 2: "WORD", 3: "DWORD", 4: "INT", 5: "DINT", 6: "REAL", 8: "TIME"}
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
+DECLARATION_PRIMITIVES = frozenset({"BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"})
+_RESERVED = DECLARATION_PRIMITIVES | frozenset(
+    ("ARRAY OF STRUCT END_STRUCT TYPE END_TYPE TRUE FALSE VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT VAR_GLOBAL END_VAR "
+     "PROGRAM END_PROGRAM FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK "
+     "IF THEN ELSE ELSIF END_IF CASE END_CASE FOR TO BY DO END_FOR WHILE END_WHILE REPEAT UNTIL END_REPEAT "
+     "RETURN EXIT CONTINUE AND OR XOR NOT MOD").split()
+)
+# GX Works3 reserves these IEC functions even when the instruction registry does not resolve them.
+_IEC_FUNCTIONS = frozenset({"MAX", "MIN"})
+
+def validate_declaration_name(value, cpu):
+    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value) or value == "_":
+        raise ValueError(f"Invalid GX Works3 identifier: {value!r}.")
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+
+    token = value.upper()
+    if token in _RESERVED:
+        conflict = "reserved word"
+    elif token in _IEC_FUNCTIONS:
+        conflict = "built-in GX Works3 function"
+    elif DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(token, cpu=cpu) is not None:
+        # The catalog's CPU support covers instruction execution. GX Works3
+        # can reserve a mnemonic even when the catalog has no contract for this CPU.
+        conflict = "built-in Mitsubishi instruction"
+    else:
+        if parse_device_reference(value, cpu) is not None:
+            raise ValueError(f"Invalid GX Works3 identifier: {value!r}.")
+        return value
+    suggestion = f"i{value[0].upper()}{value[1:]}"
+    raise ValueError(f"GX Works3 identifier {value!r} conflicts with {conflict} {token}. "
+                     f"Use a name with a type prefix, such as {suggestion!r}.")
+
+
+def scalar_label_rows(specs, group, cpu):
+    """Prepare append-only INT, TIME and REAL labels for an existing native group."""
+    local = group["scope"] == "local"
+    storage, storage_code = ("VAR", 4) if local else ("VAR_GLOBAL", 1)
+    seen = {row["name"].casefold() for row in group["rows"] if row["name"]}
+    types = {name: code for code, name in _DATA_TYPES.items() if name in {"INT", "TIME", "REAL"}}
+    result = []
+    for spec in specs:
+        if not isinstance(spec, dict) or spec.keys() - {"name", "data_type", "class", "initial", "device", "comment"}:
+            return None
+        dtype = spec.get("data_type")
+        name = spec.get("name")
+        if not isinstance(dtype, str) or dtype not in types or (spec.get("class") or storage) != storage:
+            return None
+        try:
+            validate_declaration_name(name, cpu)
+        except ValueError:
+            return None
+        if name.casefold() in seen:
+            return None
+        seen.add(name.casefold())
+        device = spec.get("device")
+        if device is not None:
+            address = parse_device_reference(device, cpu) if isinstance(device, str) else None
+            if local or dtype == "TIME" or not address or address["prefix"] != "D" or address["bit"] is not None:
+                return None
+            device = canonical_device(cpu, device)
+        initial = spec.get("initial")
+        if initial is not None:
+            if type(initial) not in (int, float, str):
+                return None
+            initial = str(initial).strip()
+            if not 0 < len(initial) <= 128 or ";" in initial:
+                return None
+            try:
+                parse_initializer(initial, dtype, gx3=True)
+            except (STParseError, ValueError, IndexError):
+                return None
+        comment = spec.get("comment")
+        if comment is not None and (not isinstance(comment, str) or len(comment) > 1024 or "\0" in comment):
+            return None
+        columns = [(1, storage, storage_code), (2, name, 0), (3, "", types[dtype])]
+        if initial:
+            columns.append((6, initial, 0))
+        if device:
+            columns.extend(((7, device, 0), (29, "0", 0)))
+        if comment:
+            columns.append((15, comment, 0))
+        result.append(dict(group=group["LabelID"], columns=columns, initial=initial or "", device=device or ""))
+    return result
+
+
+_SCALAR_LABEL_COLUMNS = {
+    "rowtbl": "LabelID RowID RowNo VarType BitCount StateFlag CheckerState",
+    "columndatatbl": "LabelID RowID ColumnID ColumnStrValue ColumnIntValue",
+    "instancelayertbl": "InstanceID RootLabelID RootRowID LayerLevel ParentLabelID ParentRowID LabelID RowID ParentInstanceID",
+    "deviceassigntbl": ("LabelID RowID RelatedLabelID RelatedRowID InstanceID MELSECDevice IECAddress InitialValue "
+                        "Offset UseBit BaseRegister BaseRegisterNo BaseRegisterOffset BaseRegisterBitPosition AliasInstanceID ManualSet"),
+}
+SCALAR_LABEL_TABLES = set(_SCALAR_LABEL_COLUMNS)
+
+
+def supports_scalar_label_writes(data):
+    if data is None:
+        return False
+    with read_database(data, "LabelData.db") as db:
+        return all([row["name"] for row in db.execute(f'PRAGMA table_info("{table}")')] == columns.split()
+                   for table, columns in _SCALAR_LABEL_COLUMNS.items())
+
+
+def append_scalar_label_rows(db, declarations):
+    """Write the native scalar declaration and its root instance in one SQLite transaction."""
+    instance = db.execute("SELECT MAX(InstanceID) FROM InstanceLayerTbl").fetchone()[0] or 0
+    for item in declarations:
+        group, device, initial = item["group"], item["device"], item["initial"]
+        row_id, row_no = db.execute("SELECT MAX(RowID), MAX(RowNo) FROM RowTbl WHERE LabelID=?",
+                                    (group,)).fetchone()
+        row_id, row_no = (row_id or 0) + 1, (row_no or 0) + 1
+        db.execute("INSERT INTO RowTbl VALUES (?,?,?,?,?,?,?)", (group, row_id, row_no, 1, "0", 0, 0))
+        db.executemany("INSERT INTO ColumnDataTbl VALUES (?,?,?,?,?)",
+                       [(group, row_id, *column) for column in item["columns"]])
+        instance += 1
+        db.execute("INSERT INTO InstanceLayerTbl VALUES (?,?,?,?,?,?,?,?,?)",
+                   (instance, group, row_id, 1, group, row_id, group, row_id, -1))
+        if device or initial:
+            db.execute("INSERT INTO DeviceAssignTbl VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (group, row_id, group, row_id, instance, device, "", initial,
+                        -1, 0, 0, 0, 0, 0, -1, int(bool(device))))
 
 
 def label_group_names(groups):
@@ -22,6 +150,13 @@ def label_group_names(groups):
                     if groups.get(label, {}).get("scope") in {"struct", "function_block"}:
                         names[label].add(row["type"])
     return {key: next(iter(values)) for key, values in names.items() if len(values) == 1}
+
+
+def global_label_declarations(labels):
+    """Project scalar label names and types from global label groups."""
+    return [dict(name=row["name"], data_type=row["type"])
+            for group in labels.get("groups", {}).values() if group["scope"] == "global"
+            for row in group["rows"] if row["RowID"] > 0 and row["name"] and row["type"]]
 
 
 def read_labels(data, member):

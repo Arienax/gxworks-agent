@@ -11,10 +11,19 @@ from uuid import NAMESPACE_OID, uuid5
 from xml.etree import ElementTree as ET
 
 from .container import read_container, read_database
-from .fbd_catalog import FBD_VERSION, fbd_forms
-from .labels import label_group_names
+from .fbd_catalog import FBD_VERSION, fbd_capability, fbd_forms
+from .labels import label_group_names, scalar_label_rows, supports_scalar_label_writes
 from .metadata import normalize_guid, pou_names, read_metadata
 from .models import AnalysisState, GX3FormatError
+
+
+FBD_DECLARATION_SUPPORT = {
+    "existing_declarations": "offline_canvas_write",
+    "new_local_labels": "offline_scalar_in_registered_group",
+    "new_global_labels": "offline_scalar_in_registered_group",
+    "new_label_groups": "native_registration_required",
+    "new_st_function_blocks": "native_registration_required",
+}
 
 
 _VARIABLES = {"inVariable", "outVariable", "inOutVariable", "contact", "coil"}
@@ -80,6 +89,15 @@ class FBDEditPlan:
     declarations_json: str
     version: str = FBD_VERSION
 
+    @property
+    def declaration_mode(self):
+        declarations = json.loads(self.declarations_json)
+        if declarations.get("offline_label_rows"):
+            return "offline_scalar_in_registered_group"
+        if any(declarations.values()):
+            return "native_registration_required"
+        return "offline_canvas_write"
+
 
 def fbd_project_interfaces(project, *, member=None, worksheet_id=None):
     """Resolve saved ST FB pins and the selected worksheet's witnessed local groups."""
@@ -96,18 +114,39 @@ def fbd_project_interfaces(project, *, member=None, worksheet_id=None):
                 for r in group["rows"] if r["RowID"] > 0 and r["name"] and r["type"] and r["class"]]
         en_eno = {"EN", "ENO"} <= {r["name"] for r in group["rows"] if r["RowID"] < 0}
         pous.append(dict(name=name, pou_type="function_block", local_labels=pins, en_eno=en_eno))
-    local_ids = {node["label"]["id"] for source in project.get("sources", ())
-                 if source["language"] == "FBD" and member in (None, source["member"])
-                 for sheet in source.get("worksheets", ()) if worksheet_id in (None, sheet["id"])
-                 for node in sheet["nodes"] if "label" in node
-                 and groups.get(node["label"]["id"], {}).get("scope") == "local"}
+    local_ids = _local_label_group_ids(project, member, worksheet_id)
     declarations = [dict(name=row["name"], data_type=row["type"]) for key in local_ids
                     for row in groups[key]["rows"] if row["name"] and row["type"]] if len(local_ids) == 1 else []
     return pous, declarations
 
 
+def _local_label_group_ids(project, member, worksheet_id):
+    groups = project.get("labels", {}).get("groups", {})
+    return {node["label"]["id"] for source in project.get("sources", ())
+            if source["language"] == "FBD" and member in (None, source["member"])
+            for sheet in source.get("worksheets", ()) if worksheet_id in (None, sheet["id"])
+            for node in sheet["nodes"] if "label" in node
+            and groups.get(node["label"]["id"], {}).get("scope") == "local"}
+
+
+def _offline_scalar_rows(project, member, worksheet_id, cpu, locals_, globals_):
+    groups = project.get("labels", {}).get("groups", {})
+    local_ids = _local_label_group_ids(project, member, worksheet_id)
+    global_ids = {key for key, group in groups.items() if group["scope"] == "global"}
+    result = []
+    for ids, specs in ((local_ids, locals_), (global_ids, globals_)):
+        if specs:
+            if len(ids) != 1:
+                return None
+            rows = scalar_label_rows(specs, groups[next(iter(ids))], cpu)
+            if rows is None:
+                return None
+            result.extend(rows)
+    return result
+
+
 def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, create=False,
-                     canvas_index=0, program=None, local_labels=(), new_pous=(), version=FBD_VERSION):
+                     canvas_index=0, program=None, local_labels=(), global_labels=(), new_pous=(), version=FBD_VERSION):
     """Plan explicit FBD/LD edits against a single version of a native ZIP project."""
     from xml.parsers.expat import ExpatError
 
@@ -118,8 +157,11 @@ def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, creat
         container = read_container(raw)
         metadata = read_metadata(container)
         cpu = metadata["cpu"]
-        if container.kind != "zip" or not fbd_forms(cpu, version):
-            raise GX3FormatError("FBD edits require a GX3 ZIP for an admitted CPU and GX Works3 version")
+        if container.kind != "zip":
+            raise GX3FormatError("FBD edits require a GX3 ZIP project")
+        capability = fbd_capability(cpu, version)
+        if not capability["available"]:
+            raise GX3FormatError(capability["message"])
         members = container.with_suffix("_FBDDB.db")
         if member is None and len(members) == 1:
             member = members[0]
@@ -160,9 +202,15 @@ def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, creat
         payload, ids, untouched = edit_canvas(xml, canvas_index, edits, local_labels, new_pous, cpu=cpu,
                                                version=version, saved_pous=saved_pous,
                                                saved_declarations=saved_declarations)
-        declarations = json.dumps(dict(local_labels=list(local_labels), new_pous=list(new_pous)),
-                                  ensure_ascii=False, sort_keys=True)
-        if payload == xml and not (local_labels or new_pous):
+        declarations = dict(local_labels=list(local_labels), global_labels=list(global_labels), new_pous=list(new_pous))
+        if (not create and not new_pous and (local_labels or global_labels)
+                and supports_scalar_label_writes(container.members.get("LabelData.db"))):
+            from .offline_project import read_gx3_project
+
+            if rows := _offline_scalar_rows(read_gx3_project(raw), member, key, cpu, local_labels, global_labels):
+                declarations["offline_label_rows"] = rows
+        declarations = json.dumps(declarations, ensure_ascii=False, sort_keys=True)
+        if payload == xml and not (local_labels or global_labels or new_pous):
             raise GX3FormatError("FBD plan does not change the selected worksheet")
         return FBDEditPlan(container.fingerprint, cpu, member, key, canvas_index, bool(create), storage,
                            payload, ids, untouched, program, declarations, version)

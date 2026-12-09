@@ -399,7 +399,12 @@ def test_native_line_statements_and_device_comments(tmp_path, cpu):
                     for cell in row["cells"] for operand in cell["operands"]}
         assert observed == {device: devices[device] for device in check_devices}
         lint = inspection.lint_gx3_project(path=str(path))
-        assert lint["finding_count"] == 0
+        # Comments for the second rung are imported before that rung exists.
+        unused = sorted(set(devices) - set(check_devices))
+        findings = [(row["code"], row["device"], row["severity"]) for row in lint["findings"]]
+        assert lint["finding_count"] == len(unused)
+        assert sorted(findings) == [("commented_io_unused", device, "info") for device in unused]
+        print(f"{cpu} {path.name}: unused commented inputs/outputs {unused}")
         assert not any("LD block" in reason for reason in lint["analysis_state"]["reasons"])
 
     initial = '启动联锁：检查 :st{#} <>&"\\😀\n确认输出'

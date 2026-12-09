@@ -205,14 +205,84 @@ def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu):
 
     catalog = fbd_block_catalog(cpu, FBD_VERSION)
     specs = _block_specs((), cpu=cpu, version=FBD_VERSION)
-    expected = {"MOV", "TON", "TOF", "CTU", "GE", "SEL", "LIMIT"}
+    expected = {"MOV", "TON", "TOF", "CTU", "GE", "SEL", "LIMIT", "TP", "CTD", "CTUD", "R_TRIG", "F_TRIG",
+                "EQ", "NE", "GT", "LE", "LT", "ADD", "SUB", "MUL", "DIV", "MAX", "MIN", "MUX"}
+    conditional = {"ADD", "SUB", "MUL", "DIV", "EQ", "NE", "GT", "GE", "LT", "LE",
+                   "MAX", "MIN", "SEL", "LIMIT", "MUX"}
+    expected |= {name + "_E" for name in conditional}
+    expected |= {"INT_TO_REAL", "REAL_TO_INT", "INT_TO_DINT", "DINT_TO_INT", "DINT_TO_REAL", "REAL_TO_DINT"}
     assert catalog.keys() == specs.keys() == expected
     assert all(tuple(pin["name"] for pin in form["inputs"]) == specs[name][0] and
                tuple(pin["name"] for pin in form["outputs"]) == specs[name][1]
                for name, form in catalog.items())
     assert {p["name"]: p["type"] for p in catalog["CTU"]["inputs"]} == {"CU": "BOOL", "R": "BOOL", "PV": "INT"}
+    assert catalog["MOV"]["en_eno"] and catalog["MOV"]["library"] == "mitsubishi"
+    assert all(catalog[name]["en_eno"] == name.endswith("_E") and catalog[name]["library"] == "standard"
+               for name in expected - {"MOV"})
+    assert catalog["DIV_E"]["value_types"] == ("INT", "DINT", "REAL")
+    assert [(p["name"], p["type"]) for p in catalog["INT_TO_REAL"]["outputs"]] == [("INT_TO_REAL", "REAL")]
+    assert [pin["name"] for pin in catalog["CTUD"]["inputs"]] == ["CU", "CD", "R", "LD", "PV"]
     assert not fbd_block_catalog(cpu, "1.127.0.1")
     assert not _block_specs((), cpu="R08CPU", version=FBD_VERSION)
+
+
+_BATCH2_ADMISSION = {
+    "FX5S": 0, "FX5U": 45, "FX5UC": 0, "FX5UJ": 6,
+    "R00CPU": 0, "R01CPU": 0, "R02CPU": 0, "R04CPU": 45, "R08CPU": 0, "R16CPU": 0,
+    "R32CPU": 0, "R120CPU": 0, "R04ENCPU": 6, "R08ENCPU": 0, "R16ENCPU": 0, "R32ENCPU": 0,
+    "R120ENCPU": 0, "R08PCPU": 0, "R16PCPU": 0, "R32PCPU": 0, "R120PCPU": 0,
+}
+
+
+@pytest.mark.parametrize("cpu,count", _BATCH2_ADMISSION.items())
+def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, tmp_path):
+    from time import monotonic
+
+    from agent_runtime.tool_errors import ToolPreconditionError
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+    from gx3.fbd_catalog import FBD_VERSION
+    from gx3.fbd_edits import _block_specs
+    from gxworks3.catalog_cache import fbd_block_catalog, fbd_catalog_capability
+    from plc.gx3_support import DECLARATION_CPUS
+
+    assert DECLARATION_CPUS == _BATCH2_ADMISSION.keys()
+    policy = fbd_catalog_capability(cpu, FBD_VERSION)
+    catalog = fbd_block_catalog(cpu, FBD_VERSION)
+    assert catalog.keys() == _block_specs((), cpu=cpu, version=FBD_VERSION).keys()
+    assert len(catalog) == count
+    assert not fbd_catalog_capability(cpu, "1.127.0.1")["available"]
+    source = archive({"Config.xml": config(cpu=cpu), FBD_MEMBER: db(tmp_path, "empty", FBD_SCHEMA)})
+    edit = dict(op="add_node", kind="leftPowerRail", key="rail", position=(5, 8), execution_order=1)
+    service = GX3Authoring(GX3Inspection(monotonic, 60))
+    if count:
+        assert policy["available"]
+        context = service.get_gx3_fbd_context(plc_model=cpu, requirement="条件除法和 REAL 换算")
+        assert context["context"]["cpu_capability"] == policy
+        assert context["context"]["total_blocks"] == count
+        plan = plan_fbddb_edits(source, edits=[edit], create=True)
+        assert plan.cpu == cpu
+        assert apply_fbddb_edits(source, plan).plan == plan
+        if count == 6:
+            assert policy["reference_cpu"] == ("FX5U" if cpu == "FX5UJ" else "R04CPU")
+            assert catalog.keys() == {"DIV_E", "NE", "INT_TO_REAL", "MUL", "LIMIT", "LT"}
+            assert catalog["DIV_E"]["value_types"] == ("INT",)
+            assert catalog["MUL"]["value_types"] == ("INT", "REAL")
+            assert catalog["LIMIT"]["value_types"] == ("INT", "REAL")
+    else:
+        assert policy["strategy"] == "target_validation_pending"
+        with pytest.raises(GX3FormatError) as planner:
+            plan_fbddb_edits(source, edits=[edit], create=True)
+        assert str(planner.value) == policy["message"]
+        with pytest.raises(ToolPreconditionError) as context_error:
+            service.get_gx3_fbd_context(plc_model=cpu, requirement="条件除法")
+        with pytest.raises(ToolPreconditionError) as author_error:
+            service.author_gx3_fbd(plc_model=cpu, requirement="条件除法", candidate={},
+                                   output_path=str(tmp_path / "must-not-publish.gx3"))
+        for error in (context_error.value, author_error.value):
+            assert error.code == "GX3_FBD_CPU_UNSUPPORTED"
+            assert error.details["capability"] == policy
+        assert not (tmp_path / "must-not-publish.gx3").exists()
 
 
 def _flow_link(source, target, source_port=None, target_port=None):
@@ -222,6 +292,63 @@ def _flow_link(source, target, source_port=None, target_port=None):
     if target_port is not None:
         b["port"] = target_port
     return dict(source=a, target=b)
+
+
+@pytest.mark.parametrize("cpu", ("FX5UJ", "R04ENCPU"))
+def test_fbd_layout_routes_shared_divisor_past_the_comparison(cpu):
+    from gx3.fbd_edits import _block_specs
+    from gx3.fbd_layout import layout_fbddb
+
+    nodes = [dict(key=key, kind="inVariable", symbol=symbol)
+             for key, symbol in (("den", "iDen"), ("zero", "iZero"), ("num", "iNum"))]
+    nodes.extend([dict(key="guard", kind="block", type_name="NE"),
+                  dict(key="divide", kind="block", type_name="DIV_E"),
+                  dict(key="valid", kind="outVariable", symbol="bValid"),
+                  dict(key="quot", kind="outVariable", symbol="iQuot")])
+    wires = [_flow_link("den", "guard", target_port="IN1"), _flow_link("zero", "guard", target_port="IN2"),
+             _flow_link("guard", "divide", "NE", "EN"), _flow_link("num", "divide", target_port="IN1"),
+             _flow_link("den", "divide", target_port="IN2"), _flow_link("divide", "valid", "ENO"),
+             _flow_link("divide", "quot", "DIV_E")]
+    layout = layout_fbddb([dict(nodes=nodes, connections=wires)], specs=_block_specs((), cpu=cpu))
+
+    assert [layout["metrics"][key] for key in ("crossings", "node_overlaps", "wire_node_collisions")] == [0, 0, 0]
+    assert [(wire["source"], wire["target"]) for wire in layout["wires"]] == [
+        (wire["source"]["node"], wire["target"]["node"]) for wire in wires]
+    assert len({wire["source_anchor"] for wire in layout["wires"] if wire["source"] == "den"}) == 1
+    assert [node["key"] for node in layout["nodes"]] == ["den", "zero", "guard", "num", "divide", "valid", "quot"]
+
+
+@pytest.mark.parametrize("count", [2, 3, 4, 28])
+def test_fbd_mux_variant_layout_and_write_use_selected_pins(tmp_path, count):
+    from gx3.fbd_edits import _block_specs
+    from gx3.fbd_layout import layout_fbddb
+
+    pins = ["K", *(f"IN{i}" for i in range(count))]
+    nodes = [dict(key=pin, kind="inVariable", symbol=f"D{i}") for i, pin in enumerate(pins)]
+    nodes += [dict(key="mux", kind="block", type_name="MUX", input_count=count),
+              dict(key="selected", kind="outVariable", symbol="D100")]
+    links = [_flow_link(pin, "mux", target_port=pin) for pin in pins]
+    links.append(_flow_link("mux", "selected", "MUX"))
+    network = dict(nodes=nodes, connections=links)
+    specs = _block_specs(())
+    layout = layout_fbddb([network], specs=specs)
+    assert all(layout["metrics"][key] == 0 for key in
+               ("node_overlaps", "wire_node_collisions", "crossings", "bottom_bus_fallbacks"))
+    source = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "mux", FBD_SCHEMA)})
+    plan = plan_fbddb_edits(source, edits=layout["edits"], create=True)
+    written = apply_fbddb_edits(source, plan)
+    sheet, = read_fbddb(read_container(written.raw).members[FBD_MEMBER], FBD_MEMBER)["worksheets"]
+    block, = [node for node in sheet["nodes"] if node.get("type_name") == "MUX"]
+    assert [pin["formal_parameter"] for pin in block["ports"] if pin["direction"] == "input"] == pins
+    assert block["height"] == 4 + 4 * len(pins)
+    assert len(sheet["wires"]) == len(links)
+    nodes[-2]["input_count"] = 29
+    with pytest.raises(GX3FormatError, match="input_count"):
+        layout_fbddb([network], specs=specs)
+    mux_edit = next(edit for edit in layout["edits"] if edit.get("key") == "mux")
+    mux_edit["input_count"] = 29
+    with pytest.raises(GX3FormatError, match="input_count"):
+        plan_fbddb_edits(source, edits=layout["edits"], create=True)
 
 
 def test_fbd_flow_layout_roundtrips_and_appends_geometry(tmp_path):
@@ -386,6 +513,39 @@ def test_fbd_blank_plan_allocates_worksheet_node_and_rail_pin_ids_deterministica
         apply_fbddb_edits(changed, plan)
 
 
+def test_fbd_appends_a_scalar_to_a_registered_global_group_without_an_adapter(tmp_path):
+    labels = db(tmp_path, "registered-global-labels", """
+        CREATE TABLE ColumnDefineMst (ColumnID INTEGER);
+        CREATE TABLE ColumnMappingMst (LabelTypeID INTEGER);
+        CREATE TABLE LabelTbl (LabelID TEXT, LabelTypeID INTEGER);
+        CREATE TABLE ColumnDataTbl (LabelID TEXT, RowID INTEGER, ColumnID INTEGER, ColumnStrValue TEXT, ColumnIntValue INTEGER);
+        CREATE TABLE ArrayInfoTbl (LabelID TEXT, RowID INTEGER, ArrayNo INTEGER, StartNo INTEGER, ArrayCount INTEGER);
+        CREATE TABLE RowRelationTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT);
+        CREATE TABLE StructureLayerTbl (LabelID TEXT);
+        CREATE TABLE InstanceLayerTbl (InstanceID INTEGER, RootLabelID TEXT, RootRowID INTEGER, LayerLevel INTEGER,
+            ParentLabelID TEXT, ParentRowID INTEGER, LabelID TEXT, RowID INTEGER, ParentInstanceID INTEGER);
+        CREATE TABLE DeviceAssignTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT, RelatedRowID INTEGER,
+            InstanceID INTEGER, MELSECDevice TEXT, IECAddress TEXT, InitialValue TEXT, Offset INTEGER, UseBit INTEGER,
+            BaseRegister INTEGER, BaseRegisterNo INTEGER, BaseRegisterOffset INTEGER, BaseRegisterBitPosition INTEGER,
+            AliasInstanceID INTEGER, ManualSet INTEGER);
+        CREATE TABLE RowTbl (LabelID TEXT, RowID INTEGER, RowNo INTEGER, VarType INTEGER, BitCount TEXT,
+            StateFlag INTEGER, CheckerState INTEGER);
+        INSERT INTO LabelTbl VALUES ('101', 5122);
+    """)
+    xml = '<body><LD><inVariable localId="1"><expression>D0</expression></inVariable></LD></body>'
+    worksheet = db(tmp_path, "populated", FBD_SCHEMA, [("INSERT INTO worksheet VALUES (?,?)", [("one", xml)])])
+    source = archive({"Config.xml": config(), "LabelData.db": labels, FBD_MEMBER: worksheet, "_Project.txc": b"registered"})
+    plan = plan_fbddb_edits(source, FBD_MEMBER, "one", [dict(op="set_symbol", node="1", symbol="rSample")],
+                           global_labels=[dict(name="rSample", data_type="REAL", initial=12.5, device="D062")])
+    assert plan.declaration_mode == "offline_scalar_in_registered_group"
+    written = apply_fbddb_edits(source, plan)
+    assert written.declaration_receipt is None
+    assert written.changed_members == ("LabelData.db", FBD_MEMBER)
+    assert read_container(written.raw).members["_Project.txc"] == b"registered"
+    row, = read_gx3_project(written.raw)["labels"]["groups"]["101"]["rows"]
+    assert (row["name"], row["type"], row["initial"], row["device"]) == ("rSample", "REAL", "12.5", "D62")
+
+
 def test_fbd_edit_preserves_opaque_records_and_invalidates_only_the_edited_mil_row(tmp_path):
     opaque = '<futureShape localId="90" privateId="42"><payload /></futureShape>'
     xml = ('<body><LD>' + opaque + '<contact localId="1"><variable>M0</variable></contact></LD></body>')
@@ -453,7 +613,7 @@ def test_fbd_declarations_and_cold_readback_control_publication(tmp_path, monkey
     adapter = GxWorks3Adapter(installation=SimpleNamespace(executable_version="1.128.0.1", call_dll_version="test"))
     declaration = dict(name="LocalInput", data_type="INT", **{"class": "VAR"})
 
-    def fake_import(path, output, *, plc_model, local_labels, new_pous, fbd_library_types):
+    def fake_import(path, output, *, plc_model, local_labels, new_pous, global_labels, fbd_library_types):
         assert path.read_bytes() == source
         assert (plc_model, local_labels, new_pous, fbd_library_types) == (
             "FX5U", [dict(pou="ProgPou", declarations=[declaration])], [], (),
