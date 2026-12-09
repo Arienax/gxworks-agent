@@ -15,6 +15,7 @@ from zipfile import ZipFile
 from .comments import has_native_comment_schema
 from .container import has_table, member_path, read_container, read_database
 from .devices import DEV_CODES, format_device, ld_device_number, split_device
+from .fbddb import deserialize_fbddb, serialize_fbddb_unchanged
 from .lddb import LINE_STATEMENT_TYPES, encode_line_statement, parse_ladder, verify_lddb_roundtrip
 from .metadata import normalize_guid, read_metadata
 from .models import GX3FormatError
@@ -101,6 +102,20 @@ def _rewrite_zip(raw, members):
             if key in members:
                 archive.writestr(copy(info), members[key])
     return out.getvalue()
+
+
+def roundtrip_fbddb(project, *, member=None) -> EditResult:
+    """Read a selected FBD/LD database and serialize it without modifying the project."""
+    raw = project if isinstance(project, bytes) else Path(project).read_bytes()
+    container = read_container(raw)
+    if container.kind != "zip":
+        raise GX3FormatError("GX3 writes require a ZIP project")
+    member = _target(container, member, "_FBDDB.db")
+    original = container.members[member]
+    serialized = serialize_fbddb_unchanged(deserialize_fbddb(original, member))
+    if serialized != original:
+        raise GX3FormatError(f"{member}: unchanged serializer modified the source image")
+    return EditResult(raw, member, "unconfirmed_offline")
 
 
 def seed_empty_st_block(project, *, member=None) -> tuple[EditResult, str]:

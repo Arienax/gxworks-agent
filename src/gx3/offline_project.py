@@ -59,7 +59,9 @@ def read_gx3_project(source: bytes | str | Path):
         "LD": ("_LDDB.db", lambda data, name: read_lddb(data, name, cpu, metadata, interfaces, container,
                                                         labels=label_rows)),
         "ST": ("_STDB.db", lambda data, name: read_stdb(data, name, metadata, interfaces)),
-        "FBD": ("_FBDDB.db", read_fbddb),
+        "FBD": ("_FBDDB.db", lambda data, name: read_fbddb(
+            data, name, mil_data=container.members.get(name[:-len("_FBDDB.db")] + "_MilDB.db"),
+            label_rows=label_rows, instance_rows=labels.get("instances", ()))),
     }
     for language, (suffix, reader) in readers.items():
         for name in container.with_suffix(suffix):

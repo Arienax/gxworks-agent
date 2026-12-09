@@ -107,6 +107,81 @@ def test_fbd_connections_preserve_worksheet_ports_and_unresolved_ids(tmp_path):
     assert [(r['device'], r['access']) for r in refs] == [('D0', 'reference'), ('D1', 'reference')]
 
 
+def test_fbd_wire_geometry_and_index_records(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from gx3.fbd_diagnostics import render_fbd_svg
+    from gx3.fbddb import read_fbddb
+
+    xml = '''<body><LD>
+      <leftPowerRail localId="1" width="4" height="4" executionOrderId="1">
+        <position x="5" y="8"/>
+        <connectionPointOut formalParameter="2"><relPosition x="4" y="2"/>
+          <addData><data name="linkInformation"><linkInformation localId="2" executionOrder="1"/></data></addData>
+        </connectionPointOut>
+      </leftPowerRail>
+      <block localId="4" typeName="MOV" width="13" height="12" executionOrderId="3">
+        <position x="23" y="8"/><inputVariables><variable formalParameter="EN">
+        <connectionPointIn><relPosition x="0" y="6"/>
+          <connection refLocalId="1" formalParameter="2"><position x="23" y="14"/>
+            <position x="15" y="14"/><position x="15" y="10"/><position x="9" y="10"/>
+          </connection>
+        </connectionPointIn></variable></inputVariables>
+        <addData><data name="parameterInformations"><parameterInformations>
+          <parameterInformation formalParameter="EN" localId="5" executionOrder="3"/>
+        </parameterInformations></data></addData>
+      </block>
+    </LD></body>'''
+    data = db(tmp_path, "wire", "CREATE TABLE worksheet (id text primary key, data TEXT)",
+              [("INSERT INTO worksheet VALUES (?, ?)", [("r1", xml.encode("utf-16-le"))])])
+    sheet, = read_fbddb(data, "test_FBDDB.db")["worksheets"]
+    assert [node["local_id"] for node in sheet["nodes"]] == ["1", "4"]
+    assert sheet["unknown_records"] == []
+    block = sheet["nodes"][1]
+    assert block["execution_order"] == 3
+    assert [record["id"] for record in block["parameters"]] == ["5"]
+    wire, = sheet["wires"]
+    assert wire["resolved"] and wire["target_port"] == "EN" and wire["source_port"] == "2"
+    assert wire["positions"] == [(23, 14), (15, 14), (15, 10), (9, 10)]
+    assert (wire["target_anchor"], wire["source_anchor"]) == ((23, 14), (9, 10))
+    svg = ET.fromstring(render_fbd_svg(sheet))
+    assert svg.find("{*}polyline").get("points") == "23,14 15,14 15,10 9,10"
+    assert svg.find("{*}polyline").get("class") == "wire"
+
+
+def test_fbd_noop_keeps_unknown_storage_and_other_pous(tmp_path):
+    from gx3.fbddb import read_fbddb
+    from gx3.writer import roundtrip_fbddb
+
+    xml = ('<body><LD><futureShape localId="90" privateId="42"><unmodeled/></futureShape>'
+           '<comment localId="91"><content><p>Test &amp; inspect</p></content></comment></LD>'
+           '<addData><data name="futureExtension"><payload /></data></addData></body>')
+    stored = "\ufeff" + xml
+    database = db(tmp_path, "opaque-fbd", """
+        CREATE TABLE worksheet (id text primary key, data TEXT, future BLOB);
+        CREATE TABLE FutureData (id INTEGER PRIMARY KEY, payload BLOB);
+        CREATE INDEX FutureIndex ON FutureData(payload);
+    """, [
+        ("INSERT INTO worksheet VALUES (?, ?, ?)", [
+            ("blob", stored.encode("utf-16-le"), b"\x00\xff"), ("text", xml, b"\xff\x00")]),
+        ("INSERT INTO FutureData VALUES (?, ?)", [(1, b"opaque")]),
+    ])
+    member = "one_FBDDB.db"
+    source = archive({member: database, "other_STDB.db": b"unread by FBD", "side/unknown": b"\xff"})
+    decoded = read_fbddb(database, member)
+    assert decoded["extra_worksheet_columns"] == ["future"]
+    assert {row["name"] for row in decoded["opaque_schema"]} == {"FutureData", "FutureIndex"}
+    assert [sheet["storage"] for sheet in decoded["worksheets"]] == ["blob", "text"]
+    for sheet in decoded["worksheets"]:
+        assert sheet["xml"] == xml
+        assert "futureShape" in sheet["unknown_records"][0]["xml"]
+        assert "futureExtension" in sheet["unknown_records"][1]["xml"]
+        assert sheet["nodes"][1]["content"]["text"] == "Test & inspect"
+    result = roundtrip_fbddb(source)
+    assert result.raw == source and result.changed_member == member
+    assert result.compile_state == "unconfirmed_offline"
+
+
 @pytest.mark.parametrize('edge, expected', [('p', 'rising'), ('f', 'falling')])
 def test_ld_parallel_paths_preserve_spans_polarity_and_edge(tmp_path, edge, expected):
     text = ladder(["a","M","b","M","a","M","c","M"], [
