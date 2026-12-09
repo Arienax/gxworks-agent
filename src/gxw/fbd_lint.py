@@ -25,6 +25,10 @@ _INTERLOCK_NAMES = tuple(re.compile(f'(?P<first>{first})|(?P<second>{second})', 
 ))
 
 
+class FBDReuseError(GXWFormatError):
+    """An explicitly requested reuse constraint failed on the bound graph."""
+
+
 def _block_text(block):
     try:
         return structured_block_text(block.raw_header)
@@ -531,3 +535,155 @@ def require_lint(receipt, *, save_policy):
         error = GXWFormatError('FBD 编程质量检查：' + '；'.join(map(lint_message, rejected)))
         error.findings = rejected
         raise error
+
+
+def check_reuse_constraints(program, sources, constraints):
+    """Verify explicit reuse and visible paths in the selected saved Program."""
+    from .connectivity import build_connectivity_graph
+    from .fbd_validation import inspect_graph
+    from plc.device_identity import canonical_reference_device
+    from plc.fbd_semantics import storage_keys
+
+    if not isinstance(constraints, list) or len(constraints) > 32:
+        raise GXWFormatError('reuse_constraints 必须是最多 32 项的列表。')
+    nodes = {node.offset: node for node in program.nodes}
+    membership = {node.offset: index for index, block in enumerate(program.block_views(), 1)
+                  for node in block.nodes}
+    contracts = inspect_graph(program, sources)['contracts']
+    predecessors = defaultdict(set)
+    for net in build_connectivity_graph(program).nets:
+        incoming, outgoing = set(), set()
+        for port in net.ports:
+            node = nodes[port.node_offset]
+            if node.offset in contracts:
+                side = contracts[node.offset][port.port_index][2]
+            elif node.kind == NodeKind.INPUT:
+                side = 'out'
+            else:
+                side = 'in' if node.ports[port.port_index].local_x == 0 else 'out'
+            (outgoing if side == 'out' else incoming).add(node.offset)
+        for sink in incoming:
+            predecessors[sink].update(outgoing - {sink})
+
+    # Separate native blocks can hand off a named BOOL in scan order. Only
+    # follow an unambiguous earlier writer, including when labels alias a bit.
+    state_keys, writers = {}, defaultdict(set)
+    for node in nodes.values():
+        if node.kind not in _READS | _WRITES:
+            continue
+        try:
+            actual = sources.actual_value(node.symbol)
+        except ValueError:
+            continue
+        if set(actual.get('types') or ()) != {'BOOL'}:
+            continue
+        keys = {key for key in storage_keys(actual, plc_model=sources.effective_model)
+                if not key.startswith('unresolved:')}
+        state_keys[node.offset] = keys
+        if node.kind in _WRITES:
+            for key in keys:
+                writers[key].add(node.offset)
+    for offset, keys in state_keys.items():
+        if nodes[offset].kind not in _READS:
+            continue
+        for key in keys:
+            owners = writers[key]
+            if len(owners) == 1:
+                writer, = owners
+                if (nodes[writer].kind in {NodeKind.OUTPUT, NodeKind.COIL}
+                        and membership[writer] < membership[offset]):
+                    predecessors[offset].add(writer)
+
+    def upstream(offset):
+        visited, pending = set(), [offset]
+        while pending:
+            current = pending.pop()
+            if current not in visited:
+                visited.add(current)
+                pending.extend(predecessors[current] - visited)
+        return visited
+
+    def symbol_keys(symbol):
+        symbol = symbol.strip()
+        keys = {symbol.casefold()}
+        try:
+            storage = sources.actual_value(symbol).get('storage') or {}
+        except ValueError:
+            storage = {}
+        for device in (symbol, storage.get('device')):
+            if device and (normalized := canonical_reference_device(device)):
+                keys.add(normalized.casefold())
+        return keys
+
+    def official_timer(node):
+        if (node.kind != NodeKind.FUNCTION_BLOCK
+                or not re.fullmatch(r'(?:TON|TOF|TP)(?:_10)?(?:_E)?', node.type_name, re.I)):
+            return False
+        try:
+            stream, definition = sources.definition(node.type_name, 'FUNCTION_BLOCK')
+        except GXWFormatError:
+            return False
+        return stream.casefold() in {'iec.lif', 'iecfunction.lif'} and definition.get('source_kind') != 'project_labels'
+
+    contacts = {node.offset: symbol_keys(node.symbol) for node in nodes.values()
+                if node.kind in GRAPH_CONTACT_NODE_KINDS}
+    outputs = {node.offset: symbol_keys(node.symbol) for node in nodes.values() if node.kind in _WRITES}
+    timers = {node.offset: node.type_name.casefold() for node in nodes.values() if official_timer(node)}
+    fields = {'protection_contacts', 'standard_timers', 'outputs'}
+    rows, findings = [], []
+    for index, rule in enumerate(constraints):
+        if not isinstance(rule, dict) or set(rule) - (fields | {'fb_type', 'minimum_instances'}):
+            raise GXWFormatError('reuse_constraints 仅接受 fb_type、minimum_instances、protection_contacts、standard_timers 和 outputs。')
+        fb_type, minimum = rule.get('fb_type'), rule.get('minimum_instances')
+        if (not isinstance(fb_type, str) or not fb_type.strip() or type(minimum) is not int or not 2 <= minimum <= 256
+                or any(not isinstance(rule.get(field, []), list) or len(rule.get(field, [])) > 256
+                       or any(not isinstance(value, str) or not value.strip() for value in rule.get(field, []))
+                       for field in fields)):
+            raise GXWFormatError('复用约束需要实际 FB 类型、2–256 个最少实例，以及可选的具名保护触点、官方定时块和输出。')
+        fb_type = fb_type.strip()
+        try:
+            _, definition = sources.definition(fb_type, 'FUNCTION_BLOCK')
+        except GXWFormatError:
+            definition = {}
+        project_fb = definition.get('source_kind') == 'project_labels' and not definition.get('library')
+        instances = {offset: node.symbol for offset, node in nodes.items()
+                     if project_fb and offset in contracts and node.kind == NodeKind.FUNCTION_BLOCK
+                     and node.type_name.casefold() == fb_type.casefold()}
+        instance_names = {name.casefold() for name in instances.values()}
+        missing = []
+        connected_instances, related_outputs = set(), set()
+        protection_keys = [(value, symbol_keys(value)) for value in rule.get('protection_contacts', [])]
+        if len(instance_names) < minimum:
+            missing.append(f'{fb_type} 需要 {minimum} 个独立实例，现有 {len(instance_names)} 个')
+        for address in rule.get('outputs', []) or ['']:
+            address_keys = symbol_keys(address) if address else set()
+            sinks = {offset for offset, keys in outputs.items() if address_keys & keys}
+            related_outputs.update(sinks)
+            path = set().union(*(upstream(offset) for offset in sinks)) if address else nodes.keys()
+            connected_instances.update(instances[offset].casefold() for offset in path.intersection(instances))
+            if address and (not sinks or not path.intersection(instances)):
+                missing.append(f'{address} 缺少来自 {fb_type} 实例的主图信号路径')
+            for protection, expected in protection_keys:
+                if not any(offset in path and expected & keys for offset, keys in contacts.items()):
+                    missing.append(f'{address or program.logical_name} 缺少可见的保护触点 {protection}')
+            for timer in rule.get('standard_timers', []):
+                if not any(offset in path and kind == timer.strip().casefold() for offset, kind in timers.items()):
+                    missing.append(f'{address or program.logical_name} 缺少官方 {timer}')
+        if len(instance_names) >= minimum and len(connected_instances) < minimum:
+            missing.append(f'指定输出仅连接 {len(connected_instances)} 个独立 {fb_type} 实例，应至少连接 {minimum} 个')
+        rows.append(dict(fb_type=fb_type, minimum_instances=minimum, instances=sorted(set(instances.values())),
+                         status='failed' if missing else 'passed'))
+        if missing:
+            offsets = sorted(set(instances) | related_outputs)
+            suggestion = ('保留已绑定的独立实例。' if len(instance_names) >= minimum else
+                          f'使用保存的项目类型 {fb_type}，给每台设备一个独立实例名。')
+            suggestion += ('将要求的保护触点和官方定时块连接到各自的输出。'
+                           '若通过具名 BOOL 交接，确保唯一写入的网络排在读取及输出之前。')
+            findings.append(dict(code='fbd_explicit_reuse_unsatisfied', severity='error', scope='requirement',
+                source_name=program.logical_name, constraint_index=index, fb_type=fb_type, missing=missing,
+                network_numbers=sorted({membership[offset] for offset in offsets}),
+                locations=[dict(node_offset=offset, symbol=nodes[offset].symbol) for offset in offsets],
+                message='；'.join(dict.fromkeys(missing)),
+                suggestion=suggestion))
+    return dict(status='failed' if findings else 'passed', checks=rows, findings=findings,
+                runtime_semantics='not_checked')

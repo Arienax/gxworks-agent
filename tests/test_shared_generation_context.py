@@ -578,7 +578,7 @@ def test_composition_is_opt_in_and_shared_between_fbd_api_and_mcp():
     from application.fbd import build_fbd_generation_context, catalog_snapshot
     from gxw.project_templates import blank_fbd_baseline
     requirement = "使用TON实现延时控制"
-    catalog = catalog_snapshot(blank_fbd_baseline('FX3U'))
+    catalog = catalog_snapshot(blank_fbd_baseline('FX3U'), target_model='FX3U')
     with composition_scope(CompositionExperiment("D", input_version=(("version_id", "v1"),))):
         direct = build_fbd_generation_context(requirement, plc_model="FX3U", catalog=catalog)
         context = build_tool_context({"id": "composed-fbd", "plc_model": "FX3U", "target_mode": "fbd"})
@@ -607,7 +607,7 @@ def test_fbd_api_and_mcp_expose_identical_directory_discovery_and_selection():
     from gxw.project_templates import blank_fbd_baseline
     from jsonschema import validate
     raw = "使用TON实现延时控制，保留既有目录接口。"
-    catalog = catalog_snapshot(blank_fbd_baseline('FX3U'))
+    catalog = catalog_snapshot(blank_fbd_baseline('FX3U'), target_model='FX3U')
     api_context = build_fbd_generation_context(raw, plc_model="FX3U", catalog=catalog)
     context = build_tool_context({"id": "fbd-context", "plc_model": "FX3U", "target_mode": "fbd"})
     registry = build_default_tool_registry()
@@ -703,7 +703,7 @@ def test_fbd_saved_engineering_input_is_identical_for_web_and_mcp():
     from tests.test_gxw_offline_authoring import native_project
     raw = native_project()
     selected = 'POU_01.Program.pou'
-    catalog = catalog_snapshot(raw, selected)
+    catalog = catalog_snapshot(raw, selected, target_model='FX3U')
     comments, tables, _ = read_offline_project(raw).comments()
     request = 'Change ScaleValue and preserve all callers'
     direct = build_fbd_generation_context(request, plc_model='FX3U', catalog=catalog,

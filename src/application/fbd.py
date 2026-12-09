@@ -27,6 +27,16 @@ class FBDValidationError(ValueError):
     """A source/model validation problem safe to explain in the operator UI."""
 
 
+def require_fbd_reuse(program, sources, constraints):
+    from gxw.fbd_lint import FBDReuseError, check_reuse_constraints
+    report = check_reuse_constraints(program, sources, constraints)
+    if report['findings']:
+        error = FBDReuseError('；'.join(row['message'] + '。' + row['suggestion'] for row in report['findings']))
+        error.findings = report['findings']
+        raise error
+    return report
+
+
 def check_fbd_implementation_plan(confirmed_spec, models):
     """Check explicit FBD type/instance allocations in complete candidate graphs.
 
@@ -326,8 +336,13 @@ def version_requires_native_save(version):
 
 
 def _write_candidate(model, baseline=None, *, native_save=False, device_comments=None, comment_table=None,
-                     save_policy='checked', target_model=None):
+                     save_policy='checked', target_model=None, reuse_constraints=None):
     prepared = prepare_object_project(model, baseline=baseline, save_policy=save_policy, target_model=target_model)
+    if reuse_constraints and native_save:
+        program, = prepared.programs.values()
+        base = read_project_context(baseline, program.logical_name, target_model=target_model)
+        require_fbd_reuse(program, base.sources.with_declarations({**base.declarations, **prepared.declarations}),
+                          reuse_constraints)
     changed = any(old != new for _, old, new in prepared.replacements.values())
     if native_save and changed:
         if device_comments:
@@ -375,7 +390,7 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
                       native_save=False, pou_kind='function_block', resource=None, task=None, scope_mode=None,
                       library_source=None, library_name=None, authoring=None, compile_save=False,
                       _prepared_result=None, device_comments=None, comment_table=None, save_policy='checked',
-                      create_new=False):
+                      create_new=False, reuse_constraints=None):
     if save_policy not in ('draft', 'checked'):
         raise ValueError('save_policy must be draft or checked')
     if create_new:
@@ -428,7 +443,7 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
         result = (_prepared_result if _prepared_result is not None else
                   _write_candidate(model, baseline=baseline, native_save=native_save,
                                    device_comments=device_comments, comment_table=comment_table,
-                                   save_policy=save_policy, target_model=plc_model))
+                                   save_policy=save_policy, target_model=plc_model, reuse_constraints=reuse_constraints))
         raw, report = result.data, result.report
         program_name = result.saved_object_name(model.get("program"))
     else:
@@ -462,6 +477,8 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
     if context.program.logical_name in by_source:
         checked_source['fbd_lint'] = by_source[context.program.logical_name]
     report = {**report, 'fbd_lint': checked_source['fbd_lint']}
+    if reuse_constraints:
+        report['fbd_reuse'] = require_fbd_reuse(context.program, context.sources, reuse_constraints)
     files = {"gxw": ("program.gxw", raw), "fbd": ("fbd.json", json_bytes(graph)),
              "svg": ("fbd.svg", context.svg().encode("utf-8")),
              "write_report": ("write_report.json", json_bytes(report))}
@@ -502,6 +519,8 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
     metadata['validation']['save_policy'] = save_policy
     metadata['validation']['source_checks'] = checked_source
     metadata['validation']['fbd_lint'] = checked_source['fbd_lint']
+    if 'fbd_reuse' in report:
+        metadata['validation']['fbd_reuse'] = report['fbd_reuse']
     if by_source:
         metadata['validation']['fbd_lint_by_source'] = by_source
     if save_policy == 'draft' and (checked_source['findings'] or source_errors):
@@ -648,16 +667,20 @@ def build_fbd_generation_context(request, *, plc_model, confirmed_spec=None, cat
             "wire_messages": composed.wire_messages}
 
 
-def prepare_generated_graph(model, source_context):
+def prepare_generated_graph(model, source_context, *, reuse_constraints=None):
     """Validate and describe the graph before a generated source is delivered."""
     prepared = prepare_object_project(model, baseline=source_context.raw,
                                       target_model=source_context.sources.target_model)
     program = prepared.programs[source_context.program.logical_name]
     declarations = {**source_context.declarations, **prepared.declarations}
     from gxw.fbd_validation import inspect_graph
-    semantic = inspect_graph(program, source_context.sources.with_declarations(declarations), include_quality=True)
+    sources = source_context.sources.with_declarations(declarations)
+    semantic = inspect_graph(program, sources, include_quality=True)
     from gxw.fbd_lint import quality_receipt
-    return quality_receipt(semantic['fbd_lint'], before=source_context.program, after=program)
+    receipt = quality_receipt(semantic['fbd_lint'], before=source_context.program, after=program)
+    if reuse_constraints:
+        receipt['reuse'] = require_fbd_reuse(program, sources, reuse_constraints)
+    return receipt
 
 
 def generate_candidate(output, snapshot, images, ctx):
@@ -871,6 +894,8 @@ class FBDService:
             if version and 'gxw' in (version.get('artifacts') or {}):
                 baseline = wb.projects.artifact(project_id, base_id, "gxw").read_bytes()
             operation = command["operation"]
+            if operation not in ('edit', 'generate') and command.get('reuse_constraints') is not None:
+                raise ValueError('reuse_constraints 只用于 FBD 主图生成或编辑。')
             save_policy = command.get('save_policy', 'checked')
             if save_policy not in ('draft', 'checked'):
                 raise ValueError('save_policy must be draft or checked')
@@ -935,7 +960,8 @@ class FBDService:
                 self._context(project_id,base_id,command['model'].get('program'))
                 args.update(model=command.get("model"), baseline=baseline, summary="修改 FBD 对象、连接或声明",
                             native_save=command.get('native_save') is True,
-                            device_comments=command.get('device_comments'), comment_table=command.get('comment_table'))
+                            device_comments=command.get('device_comments'), comment_table=command.get('comment_table'),
+                            reuse_constraints=command.get('reuse_constraints'))
             elif operation in ('create_fb', 'create_program'):
                 if baseline is None or not isinstance(command.get('source_name'), str):
                     raise ValueError('新建 FBD POU 需要已有 FBD 基础版本和 source_name。')
@@ -949,12 +975,12 @@ class FBDService:
                 if version is not None:
                     raise ValueError("Use edit or convert when a base version is selected")
                 args.update(model=command.get("model"), summary="直接生成 GXW 结构化梯形图/FBD",
-                            native_save=command.get('native_save') is True)
+                            native_save=command.get('native_save') is True, reuse_constraints=command.get('reuse_constraints'))
             else:
                 raise ValueError("Unsupported FBD operation")
             wb.state_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=wb.state_dir, prefix="fbd-") as directory:
-                if operation in ('edit', 'generate') and not command.get('device_comments'):
+                if operation in ('edit', 'generate') and not (command.get('device_comments') or args.get('reuse_constraints')):
                     source = baseline if baseline is not None else _target_baseline(None, args['plc_model'])
                     prepared = self._preview_result(project_id, base_id, source, command.get('model'),
                                                     args.get('native_save') is True, save_policy=save_policy,

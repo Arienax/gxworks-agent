@@ -275,8 +275,10 @@ def fbd_topology_to_object_model(value, context):
         offset = None
         if 'source_block' in network:
             offset = network['source_block']
-            if (type(offset) is not int or offset not in existing_blocks
-                    or existing_blocks[offset] in opaque or offset in replaced):
+            if type(offset) is int and offset in replaced:
+                raise GXWFormatError(
+                    f'network source_block {offset} is already used by another network; omit source_block on new networks')
+            if type(offset) is not int or offset not in existing_blocks or existing_blocks[offset] in opaque:
                 raise GXWFormatError('network source_block must select a current non-preserved block')
             replaced.add(offset)
             retain_before(existing_blocks[offset])

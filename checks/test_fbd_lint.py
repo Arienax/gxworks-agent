@@ -219,3 +219,73 @@ def test_three_checked_single_use_st_wrappers_report_definition_and_network():
     finding, = failure.value.findings
     assert finding['definition'] == 'Custom2.pou'
     assert finding['network_numbers'] == [3]
+
+
+def test_fbd_explicit_reuse_checks_independent_instances_and_visible_paths(tmp_path):
+    from application.fbd import prepare_candidate
+    from gxw.object_model import read_project_context
+    from tests.test_gxw_offline_authoring import native_project
+
+    raw = native_project()
+    program = 'POU_01.Program.pou'
+    context = read_project_context(raw, program, target_model='FX3U')
+    constraints = [{'fb_type': 'ScaleValue', 'minimum_instances': 3, 'protection_contacts': ['X6'],
+                    'standard_timers': ['TON'], 'outputs': ['Y0', 'Y1', 'Y2']}]
+
+    def network(index, reuse=True, guard='X6'):
+        nodes = [dict(id='guard', template='contact', symbol=guard),
+                 dict(id='output', template='coil', symbol=f'Y{index}'),
+                 dict(id='timer', template='function_block:TON', symbol=f'TimerCell{index}',
+                      arguments={'PT': 'T#1s'})]
+        if reuse:
+            nodes += [dict(id='scale', template='function_block:ScaleValue', symbol=f'ScaleCell{index}',
+                           arguments={'Enabled': f'X{index}', 'InValue': 'K5'}),
+                      dict(id='compare', template='function:@GE-2', symbol='@GE-2', arguments={'1': '0'})]
+            edges = [('scale.OutValue', 'compare.0'), ('compare.2', 'timer.IN')]
+        else:
+            nodes.append(dict(id='permit', template='input', symbol=f'X{index}'))
+            edges = [('permit.OUT', 'timer.IN')]
+        edges += [('timer.Q', 'guard.IN'), ('guard.OUT', 'output.IN')]
+        def endpoint(ref):
+            node, port = ref.split('.', 1)
+            return f'{node}{index}.{port}'
+        return dict(block_comment=f'Protected output for station {index + 1}',
+                    nodes=[{**node, 'id': f"{node['id']}{index}"} for node in nodes],
+                    wires=[{'from': endpoint(start), 'to': endpoint(end)} for start, end in edges])
+
+    def submit(networks):
+        return prepare_candidate(tmp_path, baseline=raw, plc_model='FX3U', reuse_constraints=constraints,
+            model={'program': context.program.logical_name, 'networks': networks})
+
+    with pytest.raises(GXWFormatError) as missing:
+        submit([network(index, reuse=False) for index in range(3)])
+    finding, = missing.value.findings
+    assert finding['code'] == 'fbd_explicit_reuse_unsatisfied'
+    assert finding['network_numbers'] == [1, 2, 3]
+    assert 'ScaleValue' in finding['suggestion']
+
+    with pytest.raises(GXWFormatError) as unguarded:
+        submit([network(0), network(1), network(2, guard='X7')])
+    assert 'Y2 缺少可见的保护触点 X6' in unguarded.value.findings[0]['missing']
+
+    accepted = submit([network(index) for index in range(3)])
+    receipt = accepted['metadata']['validation']['fbd_reuse']
+    assert receipt['status'] == 'passed'
+    assert receipt['checks'][0]['instances'] == ['ScaleCell0', 'ScaleCell1', 'ScaleCell2']
+
+    named_paths = []
+    for index in range(3):
+        upstream = network(index)
+        guard, output, *logic = upstream['nodes']
+        done = f'M{100 + index}'
+        upstream['nodes'] = [*logic, dict(id=f'save{index}', template='output', symbol=done)]
+        upstream['wires'][-2]['to'] = f'save{index}.IN'
+        del upstream['wires'][-1]
+        named_paths.extend([upstream, dict(block_comment=f'Guard the delayed output of station {index + 1}',
+            nodes=[dict(id=f'rail{index}', kind='left_rail'), dict(id=f'done{index}', template='contact', symbol=done),
+                   guard, output], wires=[{'from': f'rail{index}.OUT', 'to': f'done{index}.IN'},
+                {'from': f'done{index}.OUT', 'to': f'guard{index}.IN'},
+                {'from': f'guard{index}.OUT', 'to': f'output{index}.IN'}])])
+    assert submit(named_paths)['metadata']['validation']['fbd_reuse']['status'] == 'passed'
+    with pytest.raises(GXWFormatError, match='Y0 缺少来自 ScaleValue'):
+        submit([named_paths[1], named_paths[0], *named_paths[2:]])

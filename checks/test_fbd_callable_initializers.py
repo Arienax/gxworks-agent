@@ -69,9 +69,6 @@ def test_fbd_catalog_precheck_and_saved_mov_share_cpu(cpu, tmp_path, monkeypatch
     catalog = catalog_snapshot(raw, target_model=cpu)
     mov, = (row for row in catalog['nodes'] if row['template'] == 'function:MOV')
     assert [port['name'] for port in mov['ports']] == ['EN', 's', 'ENO', 'd']
-    for definition in ('ANDP', 'ANDF'):
-        if len(context.sources.catalog.get(definition.casefold(), ())) > 1:
-            assert f'function:{definition}' not in {row['template'] for row in catalog['nodes']}
     model = {'program': catalog['program'], 'networks': [{'block_comment': 'Copy when transfer is permitted',
         'nodes': [{'id': 'move', 'template': 'function:MOV', 'symbol': 'MOV',
                    'arguments': {'EN': 'X0', 's': 'K1', 'd': 'D12'}}]}]}
@@ -79,6 +76,31 @@ def test_fbd_catalog_precheck_and_saved_mov_share_cpu(cpu, tmp_path, monkeypatch
     candidate = prepare_candidate(tmp_path, model=model, baseline=raw, plc_model=cpu)
     assert candidate['metadata']['validation']['status'] != 'failed'
     assert set(checked_cpus) == {cpu}
+
+
+def test_fbd_catalog_excludes_exact_cpu_source_refusals(monkeypatch):
+    from application.fbd import catalog_snapshot
+    from gxw.callable_sources import ProjectCallableSources
+
+    refused = {'ABSD': 'unsupported_fbd_block_representation',
+               'ADPRW': 'fbd_signature_not_source_verified', 'ANDP': 'ambiguous_fbd_signature'}
+    original = ProjectCallableSources.fbd_instruction_block_contract
+
+    def contract(sources, opcode):
+        if sources.effective_model == 'FX3U' and opcode in refused:
+            raise GXWFormatError(refused[opcode])
+        return original(sources, opcode)
+
+    monkeypatch.setattr(ProjectCallableSources, 'fbd_instruction_block_contract', contract)
+    raw = blank_fbd_baseline('FX3U')
+    context = read_project_context(raw, target_model='FX3U')
+    templates = {row['template'] for row in catalog_snapshot(raw, target_model='FX3U')['nodes']}
+    for opcode, reason in refused.items():
+        assert context.sources.fbd_instruction_block_shape_source_available(opcode)
+        template = 'function:' + opcode
+        assert template not in templates
+        with pytest.raises(GXWFormatError, match=reason):
+            source_node_template(template, context.sources)
 
 
 def test_project_label_initializers_remain_distinct_from_input_optionality():

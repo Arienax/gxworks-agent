@@ -130,6 +130,9 @@ def _model_tool_document(name, value):
                 restored['validation'] = {key: original['validation'][key] for key in (
                     'gx_compile', 'native_save', 'cold_reopen', 'public_check',
                     'native_compile_message', 'native_compile_reason', 'native_phase') if key in original['validation']}
+                reuse = original['validation'].get('fbd_reuse')
+                if name == 'create_fbd_candidate' and isinstance(reuse, Mapping):
+                    restored['validation']['fbd_reuse'] = copy.deepcopy(reuse)
                 findings = original['validation'].get('native_compile_findings')
                 if isinstance(findings, list):
                     fields = ('code', 'category', 'severity', 'device', 'occurrences', 'steps',

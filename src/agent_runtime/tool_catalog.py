@@ -377,7 +377,8 @@ def native_definitions(generation):
     yield ToolDefinition('create_fbd_candidate',
     (
         '工艺联锁、定时、计数和输出优先使用当前 CPU 的标准块与原生触点、线圈。'
-        '仅为多个独立实例复用或复杂纯算法编写自定义 ST FB；保存实际定义后再读取接口并连接。'
+        '仅为多个独立实例复用或复杂纯算法编写自定义 ST FB。保持和中间状态用 FB 私有 VAR，外部映射输出集中赋值以避免 C9300。'
+        '保存后的 FB 类型和端口随主图生成上下文提供；明确要求复用时使用 reuse_constraints 校验独立实例、外部保护、定时和输出。'
         '新工程可使用兼容的离线 FBD 模板。已有定义和主图的修改以当前保存的 GXW 为准。'
         '先读取 get_generation_context，按其中 FBD 语言、地址和接口规则编写工程副本。ST 接口/正文与受影响 FBD 调用者联合修改用 edit_gxw_project。generate/edit 的 model 可只填 networks：calls 用 id/type/instance/argum'
         'ents，组合逻辑用 nodes 和 from/to 端口连接。Core 从当前定义生成接口、IN_OUT、分块和布线，不需要坐标；参数 schema 见 ge'

@@ -2,7 +2,7 @@
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 """Explicit HTTP commands; candidates and credentials never occur in read DTOs."""
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from .program_contracts import DeclarationEdit
 
@@ -206,6 +206,14 @@ class GXWImportCommand(GXWInspectionCommand):
     version_id: str | None = None
 
 
+class FBDReuseConstraint(Command):
+    fb_type: str = Field(min_length=1, max_length=255)
+    minimum_instances: int = Field(strict=True, ge=2, le=256)
+    protection_contacts: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(default_factory=list, max_length=256)
+    standard_timers: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(default_factory=list, max_length=256)
+    outputs: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(default_factory=list, max_length=256)
+
+
 class FBDProposal(Command):
     operation: Literal["generate", "edit", "import", "convert", "create_fb", "create_program", "import_library", "create_structure", "create_st_fb", "edit_st_fb", "edit_st_function", "edit_st_source", "edit_global_labels", "create_global_labels", "edit_pou_labels", "configure_project", "remove_empty_program", "compile"]
     native_save: bool | None = Field(default=None, strict=True)
@@ -215,6 +223,7 @@ class FBDProposal(Command):
     version_id: str | None = None
     request_id: str = Field(min_length=1, max_length=128)
     model: dict[str, Any] | None = None
+    reuse_constraints: list[FBDReuseConstraint] | None = Field(default=None, max_length=32)
     data_base64: str | None = Field(default=None, max_length=42 * 1024 * 1024)
     program: str | None = Field(default=None, max_length=255)
     source_name: str | None = Field(default=None, min_length=1, max_length=255)

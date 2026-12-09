@@ -279,7 +279,8 @@ def _create_fbd_candidate(context: ToolContext, arguments: Mapping[str, Any], *,
             raise ValueError('edit 不接受顶层 program 或 data_base64；目标 Program.pou 请由 model.program 指定。')
         kwargs = {'model': arguments.get('model'), 'baseline': context.fbd_baseline,
                   'native_save': arguments.get('native_save') is True,
-                  'device_comments': arguments.get('device_comments'), 'comment_table': arguments.get('comment_table')}
+                  'device_comments': arguments.get('device_comments'), 'comment_table': arguments.get('comment_table'),
+                  'reuse_constraints': arguments.get('reuse_constraints')}
     elif operation == 'import_library':
         if not context.version_id or context.fbd_baseline is None:
             raise ValueError('库导入需要绑定已保存的 FBD 基础版本。')
@@ -335,6 +336,8 @@ def _create_fbd_candidate(context: ToolContext, arguments: Mapping[str, Any], *,
             'verification': {'structural_checks_passed': True,
                              'native_verified': operation=='compile' and payload['metadata']['validation'].get('gui_configuration') == 'matched',
                              'gx_compile': payload['metadata']['validation']['gx_compile'],
+                             **({'fbd_reuse': payload['metadata']['validation']['fbd_reuse']}
+                                if 'fbd_reuse' in payload['metadata']['validation'] else {}),
                              **({key: payload['metadata']['validation'][key] for key in
                                  ('gui_configuration', 'saved_code', 'public_check', 'cold_reopen')
                                  if key in payload['metadata']['validation']} if operation == 'compile' else {}),

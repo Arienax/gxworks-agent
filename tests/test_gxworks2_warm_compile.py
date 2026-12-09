@@ -264,9 +264,10 @@ def test_batches_prepare_once_each_and_reuse_one_pid(mock_desktop, monkeypatch, 
     transactions = []
     final_writes = []
 
-    def prepare(raw, edits, *, declaration_edits, save_policy):
+    def prepare(raw, edits, *, declaration_edits, save_policy, target_model):
         transactions.append((edits, declaration_edits, save_policy))
         assert raw == baseline
+        assert target_model == CPU
         return raw, {'source_checks': [], 'edited_sources': edits}
 
     def write(prepared):

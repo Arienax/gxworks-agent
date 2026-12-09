@@ -53,3 +53,12 @@ def test_rail_must_drive_a_real_bool_input():
         with pytest.raises(ValueError):
             generate_object_project(dict(networks=[dict(nodes=nodes, wires=[connection('rail.OUT', target)])]),
                                     baseline=blank_fbd_baseline('FX3U'))
+
+
+def test_fbd_source_block_can_only_be_reused_once():
+    raw = blank_fbd_baseline('FX3U')
+    context = read_project_context(raw)
+    offset = context.program.blocks[0].offset
+    model = {'networks': [{'source_block': offset}, {'source_block': offset}]}
+    with pytest.raises(ValueError, match='omit source_block on new networks'):
+        generate_object_project(model, baseline=raw)

@@ -80,8 +80,11 @@ Create a custom ST FB only when the current project needs at least two independe
 that FB, or when the block implements a complex pure algorithm.
 Use separate instances for independent state and create each complete implementation through the
 project-definition workflow before assembling its callers. Preserve existing bound blocks during edits.
+When the requirement specifies reuse, use the saved project FB interface and one named instance per
+device. Keep the required protection contacts, standard timers and output paths connected in the main graph.
 Use descriptive ST interface names such as StopRequest. GX Works2 rejects Stop as an FX3U label (C5054).
-Keep state in a private FB variable and assign each externally mapped output once from that state.
+Declare retained and intermediate state in the FB's private VAR section. Assign each externally mapped
+output once from that state to avoid C9300.
 Writing an output from several ST branches can trigger a double-coil check when bound to a bit device.
 Inspect validation.fbd_lint and error.findings after preview or submission. Use network_numbers,
 locations and suggestion to repair the affected networks, then submit the corrected graph.
@@ -96,6 +99,8 @@ unless the request edits that text. comment stays the text of the graphical comm
 the block; it is not the network comment.
 Keep source_block on every existing network you did not delete, and keep the supplied network order, so
 each block keeps its own title, label and comment instead of being recreated without them.
+Use each saved source_block at most once. New networks omit source_block. Diagnostic network numbers
+identify locations in a candidate and cannot serve as saved source_block values.
 For an energized relay rung, declare an explicit virtual left rail node {"id":"rail","kind":"left_rail"}
 inside the network's nodes and wire rail.OUT to the IN of each leading contact or relay branch. Use
 one left_rail per network. Keep it separate from the CPU catalog's template nodes. Wire data and actual
