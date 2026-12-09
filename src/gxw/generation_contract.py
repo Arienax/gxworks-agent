@@ -97,6 +97,10 @@ Never assign explicit M/D/T/C/S/R/W/B devices inside project_options.reserved_au
 (native error 0x500f1028). Omit device on internal labels or choose addresses outside those reserved pools.
 In global declarations, omit iec_address for X/Y/M/D so Core derives the CPU-radix IEC address automatically
 (X/Y use flat decimal index %IX<n>/%QX<n> without .bit, e.g. FX3U octal X10 -> %IX8, Q hex X10 -> %IX16).
+For generic numeric comparisons and arithmetic, declare the operand's intended IEC type. When a word
+register has a fixed address, bind a global label of the chosen type to that address and use the label
+on the graph. Match signedness and width to the process and both ends of the connection. GX Works2
+can infer signed INT for a bare word device in a comparison (C9215).
 For a normal FB call use {"id":"power","type":"SourceFb","instance":"Power1",
 "arguments":{"Enable":"Enable1","Axis":"Axis1","Status":"Status1"}} inside calls.
 Argument keys are current source formal names; values are variable/device/GX Works2 FBD constant strings.

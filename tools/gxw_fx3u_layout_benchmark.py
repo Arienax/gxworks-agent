@@ -72,13 +72,13 @@ def conveyor():
 def count_time_move():
     return [
         network('Count parts and delay batch release',
-                fb('count', 'CTU', 'PartCounter', CU='X3', RESET='X4', PV='10', CV='D20'),
+                fb('count', 'CTU', 'PartCounter', CU='X3', RESET='X4', PV='10', CV='PartCount'),
                 fb('delay', 'TON', 'BatchDelay', PT='T#1s', Q='M11'),
                 wires=[('count.Q', 'delay.IN')]),
         network('Compare and transfer the released count',
-                binary('compare', '@GE-2', 'D20', '10'),
+                binary('compare', '@GE-2', 'PartCount', '10'),
                 operator('transferReady', '@AND-2', **{'1': 'M11'}),
-                operator('transfer', 'MOV', s='D20', d='D30'),
+                operator('transfer', 'MOV', s='PartCount', d='D30'),
                 wires=[('compare.2', 'transferReady.0'), ('transferReady.2', 'transfer.EN')]),
     ]
 
@@ -181,7 +181,7 @@ def generate_previous(directory, source, model):
 
 
 @contextmanager
-def owned_driver(driver):
+def owned_driver(driver, *, cleanup=None):
     process = driver.finder.started_process
     if process is None or process.pid != driver.session.process_id or not driver.owned:
         raise RuntimeError('GX Works2 window is outside this benchmark process')
@@ -193,11 +193,17 @@ def owned_driver(driver):
                 try:
                     driver.close_owned_window()
                     process.wait(timeout=driver.timeout)
-                except Exception:
+                except Exception as error:
                     if process.poll() is None:
                         process.terminate()
                         process.wait(timeout=driver.timeout)
-                    raise
+                    if cleanup is None:
+                        raise
+                    cleanup.update(method='forced_after_close_error', message=str(error),
+                                   observation=getattr(error, 'observation', None))
+            if cleanup is not None:
+                cleanup.setdefault('method', 'native_close')
+                cleanup.update(pid=process.pid, exited=process.poll() is not None)
         finally:
             driver.close()
 
@@ -273,11 +279,13 @@ def source_comparison(candidate, compiled, reopened):
 
 
 def compile_and_reopen(path, candidate, timeout):
+    from gxw.object_model import read_project_context
     from gxworks2.engineering_driver import NativeEngineeringDriver
     from gxworks2.warm_compile_session import WarmCompileSession
 
+    cpu = read_project_context(candidate, main_program(candidate)).sources.cpu
     with desktop(), WarmCompileSession(timeout=timeout) as compiler:
-        result = compiler.compile_prechecked(candidate, cpu=CPU, save_compiled=True)
+        result = compiler.compile_prechecked(candidate, cpu=cpu, save_compiled=True)
     compiled = result.pop('compiled_snapshot')
     report = {'status': result['status'], 'summary_counts': result['summary_counts'],
               'output': result['compile']['output'], 'diagnostics': result['diagnostics'],
@@ -288,13 +296,16 @@ def compile_and_reopen(path, candidate, timeout):
     if compiled is None:
         return report, None
     path.write_bytes(compiled)
-    with desktop(), owned_driver(NativeEngineeringDriver.start_from_saved(path, CPU, timeout=timeout)) as driver:
+    cleanup = {}
+    with desktop(), owned_driver(NativeEngineeringDriver.start_from_saved(path, cpu, timeout=timeout),
+                                 cleanup=cleanup) as driver:
         reopened = driver.read_saved_project()
         if driver.session.process_id == result['compile']['pid']:
             raise RuntimeError('Cold reopen did not obtain an independent GX Works2 process')
         report['native_processes'] = {'compile': result['compile']['pid'], 'cold_reopen': driver.session.process_id}
         report['cold_reopen_gxworks2_version'] = driver.session.software_version
         report['cold_reopen'] = 'passed'
+    report['cold_process_cleanup'] = cleanup
     report.update(source_comparison(candidate, compiled, reopened))
     return report, reopened
 
@@ -378,6 +389,13 @@ def run_case(scenario, factory, directory, output, timeout, offline):
         if scenario == 'motors':
             source = create_motor_source(directory / 'motors-author.gxw', timeout)
         model['program'] = main_program(source)
+        if scenario == 'count-time-move':
+            from gxw.object_model import read_project_context
+
+            tables = read_project_context(source, model['program']).declarations
+            table = next(name for name, doc in tables.items() if doc.scope == 'global')
+            model['declaration_edits'] = {table: {'upserts': [
+                dict(name='PartCount', data_type='INT', class_name='VAR_GLOBAL', device='D20')]}}
         write_json(input_file, {'cpu': CPU, 'model': model,
                                 **({'definitions': [MOTOR_DEFINITION]} if scenario == 'motors' else {})})
         case['input'] = input_file.name
@@ -401,6 +419,7 @@ def run_case(scenario, factory, directory, output, timeout, offline):
             case['reopened'] = inspect_artifact(reopened, output / f'{scenario}-reopened.svg')
             report['layout_preserved'] = case['after']['layout_metrics'] == case['reopened']['layout_metrics']
             passed = (report['status'] == 'compiled' and report['save'] == 'passed' and report['cold_reopen'] == 'passed'
+                      and not any(report['summary_counts'].values())
                       and report['source_preserved'] and report['layout_preserved']
                       and not any(case['reopened']['lint']['counts'].values())
                       and not any(case['reopened']['layout_summary'][key] for key in SUM_METRICS)

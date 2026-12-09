@@ -33,6 +33,12 @@ The router places connected stages from left to right, aligns their ports and pl
 
 The candidate's `validation.fbd_lint` includes per-network `layout_metrics` and findings with severity, network numbers, node locations, edit scope and repair suggestions. Wire length is measured in editor-grid units along a connection. Bottom tracks are identified from saved geometry. Text extents use SVG anchors and estimated glyph advances. Physical crossings, node overlap, text overlap and connectivity are measured independently. Checked candidates block introduced lint errors. Draft and read-only receipts retain diagnostic details for review.
 
+In an imported two-network FX3U project, a retained single-use ST wrapper was reported as an existing error. Adding a different single-use wrapper to the edited network was blocked at preview. Replacing the second network's input contact passed native compilation and cold reopen. The first network's native header and records remained byte-identical. The wrapper check recognizes the default FALSE initializer saved for BOOL ports.
+
+A six-branch FX3U seal-in interlock with 20 physical nodes compiled and reopened with zero crossings, bottom tracks or collisions. Its longest connection was 32 grid units with at most two bends. The network size warning applies above 18 nodes or five calls. The routing advisory applies to a crossing, a bottom track, a connection longer than 65 grid units or more than four bends. A visible node or label collision raises the routing finding to warning.
+
+A newly created Q03UDV project with TON driving MOV.EN compiled with zero errors and warnings in 1.635.0.1. The first compile materialized the uninitialized P allocation as 2048..4095. The saved and independently reopened files matched byte for byte. The cold reader recorded an unexpected save prompt on close and terminated its own test process after readback. A captured Q03UDV blank also displayed an operation-history parameter notice on open that prevents unattended warm compilation of that template.
+
 Run `python tools/gxw_fx3u_layout_benchmark.py --output-dir <new-directory>` on an interactive Windows desktop with GX Works2 1.635.0.1 to reproduce the five FX3U cases. The runner opens one owned process at a time and writes inputs, SVGs, compiled projects and a JSON comparison. The comparison records the old layout's substitutions for graphics that its parameter schema could not express.
 
 The FX3U comparison against `3bbef58` produced the following saved-geometry results. Each cell with an arrow shows the old and new measurement. All five programs compiled with zero errors in GX Works2 1.635.0.1 and were reopened in independent processes. The resulting nine networks had zero node and text collisions.
@@ -40,12 +46,12 @@ The FX3U comparison against `3bbef58` produced the following saved-geometry resu
 | Program | Crossings | Bottom tracks | Longest connection (grid units) | Most bends | Native warnings |
 | --- | --- | --- | --- | --- | --- |
 | Conveyor start/hold/stop | 0 → 0 | 4 → 0 | 42 → 12 | 4 → 2 | 0 |
-| Count, time, compare and move | 1 → 0 | 0 → 0 | 31 → 18 | 4 → 0 | 1 |
+| Count, time, compare and move | 1 → 0 | 0 → 0 | 31 → 21 | 4 → 0 | 0 |
 | Three instances of one motor FB with three standard timers | 0 → 0 | 0 → 0 | 31 → 12 | 4 → 0 | 0 |
 | Latched alarm and protected reset | 0 → 0 | 6 → 0 | 36 → 12 | 4 → 2 | 0 |
 | Analog limit | 0 → 0 | 0 → 0 | 5 → 5 | 0 → 0 | 0 |
 
-GX Works2 issued C9215 for the signed INT comparison of a raw D device in the count example. The original router received TRUE terminals for left rails and ordinary coils of the same footprint for the alarm's SET and RESET coils. That substitution measures the old route only. The new alarm uses native SET and RESET coils. These are deterministic parameter examples with offline compilation and readback. PLC scan behavior and LLM generation rates were outside the comparison.
+GX Works2 issued C9215 when the comparison read D20 directly. The count example binds the global INT label `PartCount` to D20 and connects that label to the counter, comparison and transfer. Lint reports `fbd_untyped_numeric_device` when a generic comparison or arithmetic operator reads an untyped word device. The original router received TRUE terminals for left rails and ordinary coils of the same footprint for the alarm's SET and RESET coils. That substitution measures the old route only. The new alarm uses native SET and RESET coils. These are deterministic parameter examples with offline compilation and readback. PLC scan behavior and LLM generation rates were outside the comparison.
 
 ### GX Works2 UI diagnostics and local profiles
 

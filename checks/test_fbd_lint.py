@@ -12,6 +12,31 @@ from gxw.models import (GXWFormatError, NodeKind, Point, PortDescriptor, Rect, S
 from gxw.structured_pou import edit_structured_block_text
 
 
+@pytest.mark.parametrize('operation', ['@GE-2', '@ADD-2'])
+def test_fbd_numeric_register_warning_disappears_for_a_declared_operand(operation):
+    from gxw.object_model import generate_object_project, read_project_context, source_checks
+    from gxw.project_templates import blank_fbd_baseline
+
+    raw = blank_fbd_baseline('FX3U')
+    context = read_project_context(raw)
+    global_table = next(name for name, doc in context.declarations.items() if doc.scope == 'global')
+    arguments = {'0': 'D20', '1': '10', '2': 'M0' if operation == '@GE-2' else 'D30'}
+    model = dict(networks=[dict(block_comment='Check the part count', nodes=[
+        dict(id='calculate', template=f'function:{operation}', symbol=operation, arguments=arguments)])])
+
+    def findings():
+        result = generate_object_project(model, baseline=raw)
+        quality = source_checks(read_project_context(result.data))['fbd_lint']
+        return [row for row in quality['findings'] if row['code'] == 'fbd_untyped_numeric_device']
+
+    warning, = findings()
+    assert (warning['severity'], warning['device'], warning['network_numbers']) == ('warning', 'D20', [1])
+    arguments['0'] = 'PartCount'
+    model['declaration_edits'] = {global_table: {'upserts': [
+        dict(name='PartCount', data_type='INT', device='D20', class_name='VAR_GLOBAL')]}}
+    assert findings() == []
+
+
 def _graph(*kinds, heading='Conveyor permissive', offset=200):
     kind_codes = {NodeKind.FUNCTION: 1, NodeKind.FUNCTION_BLOCK: 2, NodeKind.CONTACT: 3,
                   NodeKind.CONTACT_NC: 4, NodeKind.COIL_SET: 7, NodeKind.COIL_RESET: 8,
@@ -44,6 +69,8 @@ def test_simple_st_wrapper_classification():
     ports = [{'name': 'Start', 'class_name': 'VAR_INPUT', 'data_type': 'BOOL'},
              {'name': 'Done', 'class_name': 'VAR_OUTPUT', 'data_type': 'BOOL'}]
     assert simple_st_fb('Done := NOT Start;', ports)
+    assert simple_st_fb('Done := NOT Start;', [dict(row, initial_value='FALSE') for row in ports])
+    assert not simple_st_fb('Done := NOT Start;', [dict(row, initial_value='TRUE') for row in ports])
     assert not simple_st_fb('Done := NOT Done;', ports)
     assert not simple_st_fb('IF Start THEN Done := TRUE; END_IF;', ports)
     timer = {'name': 'Timer', 'class_name': 'VAR', 'data_type': 'TON'}

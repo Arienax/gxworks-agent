@@ -86,6 +86,13 @@ def simple_st_fb(text, declarations, *, is_standard_state=None):
         else:
             name, initial, data_type = row.name, row.initial_value, row.data_type
             cls = {1: 'VAR', 3: 'VAR_INPUT', 4: 'VAR_OUTPUT'}.get(row.class_code, '')
+        # GX Works2 can materialize a type's zero initializer in the saved
+        # declaration. It carries no additional behavior for this wrapper.
+        scalar = str(data_type).upper()
+        if (scalar == 'BOOL' and str(initial).upper() == 'FALSE'
+                or scalar in {'INT', 'DINT', 'UINT', 'UDINT', 'WORD', 'DWORD', 'REAL', 'LREAL'}
+                and re.fullmatch(r'0(?:\.0+)?', str(initial))):
+            initial = None
         if (cls == 'VAR' and not initial and _STANDARD_STATE.fullmatch(str(data_type))
                 and (is_standard_state is None or is_standard_state(data_type))):
             state.add(name.casefold())
@@ -308,11 +315,11 @@ def inspect_quality(program, sources, *, calls, endpoints, net_ports, actuals, r
                 '拉开拥挤节点并靠近相互连接的端口，必要时拆分分支较多的网络。保存后核对图形与电气连接。',
                 networks=(index,), metrics=row)
 
-    _check_execution(add, sources, nodes, membership, endpoints, net_ports, actuals, rail_inputs, storage_keys)
+    _check_execution(add, sources, nodes, membership, calls, endpoints, net_ports, actuals, rail_inputs, storage_keys)
     return dict(findings=findings, layout_metrics=metrics)
 
 
-def _check_execution(add, sources, nodes, membership, endpoints, net_ports, actuals, rail_inputs, storage_keys):
+def _check_execution(add, sources, nodes, membership, calls, endpoints, net_ports, actuals, rail_inputs, storage_keys):
     writers, readers, aliases = defaultdict(set), defaultdict(set), {}
     for offset, actual in actuals.items():
         if actual.get('kind') == 'unresolved':
@@ -334,6 +341,20 @@ def _check_execution(add, sources, nodes, membership, endpoints, net_ports, actu
                 inputs[input_].add(output)
                 sinks[output].add(input_)
                 upstream[input_[0]].add(output[0])
+                actual = actuals.get(output[0], {})
+                consumer = nodes[input_[0]]
+                binding = calls.get(input_[0], {})
+                if (actual.get('kind') == 'device' and actual.get('storage', {}).get('bits') == 16
+                        and consumer.kind is NodeKind.FUNCTION
+                        and (binding.get('binding') == 'serialized_operator'
+                             or str(binding.get('source_stream')).casefold() in {'iec.lif', 'iecfunction.lif'})
+                        and str(endpoints[input_].get('name')).upper() != 'EN'
+                        and re.fullmatch(r'@?(EQ|NE|GT|GE|LT|LE|ADD|SUB|MUL|DIV|MOD)(?:_E)?(?:-\d+)?',
+                                         consumer.symbol, re.I)):
+                    add('untyped_numeric_device', 'warning', '泛型比较或算术直接读取未声明数值类型的字设备。',
+                        '按工艺选择位宽与有符号性，将相应类型的全局标签绑定原地址并连接到该数值端口。',
+                        offsets=(output[0], input_[0]), device=actual['storage']['device'],
+                        port=endpoints[input_]['name'])
 
     powered = {key[0] for key in rail_inputs}
 
