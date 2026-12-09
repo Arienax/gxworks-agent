@@ -122,7 +122,11 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 2. **校验与编写 LD。** `validate_gx3_ladder` 按 CPU 预检并返回 `write_path`。基础梯级使用离线网格合成，全指令编写路径通过原生 PLCopen XML `bodyMLD` 支持扩展形式，包括浮点及字符串比较、中断指针、多分支子条件、新建 Inline ST，以及 LD 调用已声明的 FB 实例与自定义函数（`fb_call`、`fun_call`）。具体指令和操作数取决于 CPU 及工程配置。
 3. **编辑程序与声明。** 在 `local` 模式用 `create_gx3_project(initial_rungs=...)` 新建梯级，或用 `edit_gx3_project` 替换、追加 LD 梯级，编辑 ST 和已有 Inline ST，并写入结构体、全局与局部标签、ST Program、FB 与 Function。梯级注释保存为 LD 行声明，软元件注释写入原生注释表。新增 FB/FUN 需在编译前由扫描程序调用。
 4. **迁移与编译。** `validate_gx3_st` 检查 ST 与 Inline ST，传入 `source_plc_model` 可获取 FX3 → FX5、Q/L → iQ-R 的迁移诊断。在 `local` 模式下，`compile_gx3_project` 使用隔离副本编译，默认执行程序检查，并冷重开。传入新的 `.gx3` 绝对路径作为 `save_output_path` 可保存成品。设置 `export_xml=true` 可同时导出工程 XML。
-5. **编写自由画布 FBD/LD。** 本机 MCP 流程预检候选、自动布局新网络，增量编辑时保留未改区域的 XML。目录按所选 CPU 列出已实证的官方块和数据类型签名，工程经原生编译和独立冷重开后交付。 [FBD/LD 工作流与 CPU 覆盖](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)
+5. **编写自由画布 FBD/LD。** 本机 MCP 流程预检符号候选、自动布局新网络，增量编辑时保留未改区域的 XML。工程经原生编译和独立冷重开后交付。
+
+   自由画布编写流程在 GX Works3 1.128.0.1 上对 21 款非安全 CPU 使用统一准入矩阵。FX5U 和 R04CPU 各有 45 个已实证标准库块名，覆盖 EN/ENO 形态、DINT/REAL 重载和类型转换。FX5UJ 和 R04ENCPU 各有 6 个实证块。其余 17 款的编写入口明确返回待验证并拒绝写入，已有工程可继续离线读取。
+
+   在归属唯一且已登记的局部或全局标签组内，可纯离线追加受支持的标量标签。首次登记标签组、新建自定义 ST FB 定义及声明实例（包括 W4 双实例）涉及 `_Project.txc` 专有段，仍需本机适配器登记。FX5U 和 R04CPU 的 `MUX` 已实证 2–28 路且从 0 编址，`K=0` 选择 `IN0`。`MUX_E` 仅准入已实证的默认两路形态。[FBD/LD 型号矩阵与实测](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)
 
 **已知边界。** 8 款 SFCPU/PSFCPU 安全 CPU 可新建受保护空工程，后续编辑、编译与测试须使用 GX Works3 GUI。3 款远程头站（RJ72GF15-T2 的标准、SR、LR 型）仅支持参数工程。CPU 和模块参数只读。暂不支持无头 SFC 合成。FBD/LD 空工程按本机 CPU 菜单新建。
 

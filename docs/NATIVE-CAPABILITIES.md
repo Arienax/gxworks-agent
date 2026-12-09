@@ -37,7 +37,7 @@ In an imported two-network FX3U project, a retained single-use ST wrapper was re
 
 A six-branch FX3U seal-in interlock with 20 physical nodes compiled and reopened with zero crossings, bottom tracks or collisions. Its longest connection was 32 grid units with at most two bends. The network size warning applies above 18 nodes or five calls. The routing advisory applies to a crossing, a bottom track, a connection longer than 65 grid units or more than four bends. A visible node or label collision raises the routing finding to warning.
 
-A newly created Q03UDV project with TON driving MOV.EN compiled with zero errors and warnings in 1.635.0.1. The first compile materialized the uninitialized P allocation as 2048..4095. The saved and independently reopened files matched byte for byte. The cold reader can close its own copy after verifying the opened file, readback and on-disk bytes match. It responds to the exact English save prompt with No after verifying the dialog owner and button identities. A captured Q03UDV blank still displays an operation-history parameter notice on open that prevents unattended warm compilation of that template.
+A newly created Q03UDV project with TON driving MOV.EN compiled with zero errors and warnings in 1.635.0.1. The first compile materialized the uninitialized P allocation as 2048..4095. The saved and independently reopened files matched byte for byte. The cold reader can close its own copy after verifying the opened file, readback and on-disk bytes match. It responds to the exact English save prompt with No after verifying the dialog owner and button identities. The bundled Q03UDV blank was replaced with a newly created native template. The replacement reopens without the operation-history notice. The verified cold-close workflow exits without forced termination.
 
 Run `python tools/gxw_fx3u_layout_benchmark.py --output-dir <new-directory>` on an interactive Windows desktop with GX Works2 1.635.0.1 to reproduce the five FX3U cases. The runner opens one owned process at a time and writes inputs, SVGs, compiled projects and a JSON comparison. The comparison records the old layout's substitutions for graphics that its parameter schema could not express.
 
@@ -63,7 +63,17 @@ GX Works2 issued C9215 when the comparison read D20 directly. The count example 
 
 The offline `.gx3` workflow reads topology and geometry and preserves untouched worksheet XML during incremental edits. In local MCP, `get_gx3_fbd_context` provides typed interfaces and `author_gx3_fbd` checks symbolic candidates, lays out networks, applies edits and verifies the result through native compilation and independent cold reopen. `read_gx3_source` returns the saved topology and geometry.
 
-FX5U and R04CPU authoring uses the GX Works3 1.128.0.1 interfaces for `MOV`, `TON`, `TOF`, `CTU`, `GE`, `SEL` and `LIMIT`. The workflow supports explicit reuse of custom ST FB instances. Existing jumps and connectors are preserved as opaque records. Six natural-language scenarios passed native compilation and cold reopen. [Workflow and validation results](gx3-fbd-canvas.md#阶段-3-原生验证)
+The catalog, planner and MCP authoring entry use the same admission decision for the 21 programmable non-safety iQ-F and iQ-R CPUs on GX Works3 1.128.0.1.
+
+| CPUs | Official free-canvas block admission | Authoring result |
+| --- | --- | --- |
+| FX5U and R04CPU | 45 standard-library block names per CPU, including EN/ENO forms, DINT/REAL overloads and type conversions | Native compilation and independent cold reopen verified |
+| FX5UJ and R04ENCPU | Six per CPU, using verified family interfaces for `NE`, `LT`, `DIV_E`, `INT_TO_REAL`, `MUL` and `LIMIT` | Native compilation and independent cold reopen verified on both targets |
+| The other 17 CPUs | Empty authoring catalog pending target validation | Explicit authoring refusal with a reason. Saved projects remain readable offline. |
+
+The offline writer can append supported scalar labels to a uniquely identified local or global group whose registration and label-table structure are already present. First-time group registration and new custom ST FB definitions with instance declarations require the local adapter to update the proprietary `_Project.txc` registration. This covers the W4 definition and two-instance case. Existing custom ST FBs can be reused explicitly. Existing jumps and connectors are preserved as opaque records.
+
+On FX5U and R04CPU, `MUX` has verified 2–28 input forms with zero-based selection (`K=0` selects `IN0`). `MUX_E` admits the verified default two-input form. The CPU matrix lists the status of every target. [CPU matrix and evidence](gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入) · [Declaration registration](gx3-fbd-canvas.md#声明登记边界)
 
 ### Active-window editing
 
