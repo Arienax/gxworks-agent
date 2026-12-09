@@ -338,6 +338,18 @@ def test_fbd_catalog_follows_shared_creation_choices_without_blocking_existing_s
     assert _target_baseline(raw, 'Q03UDV') == raw
 
 
+def test_fbd_generation_context_explains_reuse_network_order():
+    from application.fbd import build_fbd_generation_context, catalog_snapshot
+    from gxw.project_templates import blank_fbd_baseline
+
+    catalog = catalog_snapshot(blank_fbd_baseline('FX3U'))
+    context = build_fbd_generation_context('复用现有 FB 并在主图保留保护触点', plc_model='FX3U', catalog=catalog)
+    instructions = context['generation_instructions']
+    assert 'its single writer in an earlier network' in instructions
+    assert 'external protection contact -> physical output' in instructions
+    assert 'New networks omit source_block' in instructions
+
+
 def test_new_fbd_contract_keeps_comments_and_binds_the_catalog_program_only_for_validation(tmp_path):
     from agent_runtime.plc_tools import build_default_tool_registry
     from agent_runtime.tool_context import build_tool_context
