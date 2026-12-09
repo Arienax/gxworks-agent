@@ -337,8 +337,8 @@ class NativeEngineeringDriver:
         if foreground and win32process.GetWindowThreadProcessId(foreground)[1] != self.session.process_id:
             raise NativeEngineeringDriverError('GX Works2 前台焦点已转到其他进程。')
 
-    def _close_warm_project(self, *, phase_timings=None):
-        """Close the bound revision, discarding only a known compile-only save prompt."""
+    def _close_warm_project(self, *, phase_timings=None, verified_readback=False):
+        """Close the bound revision after a completed compile or verified readback."""
         import win32gui
 
         identity = self._command(0x401, close_timings=phase_timings)
@@ -351,7 +351,7 @@ class NativeEngineeringDriver:
         accepted_prompt = None
 
         def save_prompt(dialog):
-            return (discard_compiler_state and self.native_ui_language == 'en'
+            return ((discard_compiler_state or verified_readback) and self.native_ui_language == 'en'
                     and dialog.window_text() == self._text('application')
                     and win32gui.GetAncestor(dialog.handle, 3) == frame_handle
                     and self._dialog_text(dialog) == 'Do you want to save the project?')
@@ -433,7 +433,7 @@ class NativeEngineeringDriver:
         with measure_phase(phase_timings, 'post_open_inspect_ms'):
             return self.inspect()
 
-    def close_owned_window(self):
+    def close_owned_window(self, *, cold_readback=None):
         import win32gui
         import win32con
 
@@ -441,9 +441,15 @@ class NativeEngineeringDriver:
         if not self.owned or process is None or process.pid != self.session.process_id or process.poll() is not None:
             raise NativeEngineeringDriverError('没有可关闭的自有 GX Works2 窗口。')
         current = self._frame_identity()
+        verified_readback = cold_readback is not None
+        if verified_readback and (not current.project_open or getattr(self, '_warm_compile', False)
+                                  or self._last_saved != cold_readback or self.path.read_bytes() != cold_readback):
+            raise NativeEngineeringDriverError('冷重开关闭要求源工程与本次回读的文件一致。')
         if current.project_open:
+            if verified_readback:
+                self._foreground()
             if win32gui.GetForegroundWindow() == current.window_handle:
-                self._close_warm_project()
+                self._close_warm_project(verified_readback=verified_readback)
             else:
                 self._idle()
         elif not self._empty_warm_frame(current):

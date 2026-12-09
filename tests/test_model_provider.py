@@ -30,6 +30,18 @@ from model_runtime.provider import (
 )
 
 
+def test_fbd_response_language_allows_declared_symbols_in_chinese_prose():
+    from model_runtime.responses import ResponseContract, inspect_response
+
+    payload = {'summary': '确认延时后将 PartCount 写入 ConfirmedCount，与 DelayReady 联锁。',
+               'model': {'declaration_edits': {'Global1.gh': {'upserts': [
+                   {'name': name} for name in ('PartCount', 'ConfirmedCount', 'DelayReady')]}}}}
+    contract = ResponseContract('fbd', 'json', ('summary',))
+    assert not inspect_response(json.dumps(payload), 'zh-CN', contract)
+    payload['summary'] = 'Transfer PartCount when DelayReady permits the operation.'
+    assert inspect_response(json.dumps(payload), 'zh-CN', contract)[0].reason == 'latin_prose'
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("case", [
     {"id": "nested-claim", "raw_response": '{"answer":"合成回答一",'

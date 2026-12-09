@@ -470,7 +470,10 @@ class ProjectSourceContext:
         """Resolve pending declaration edits without rebasing source offsets."""
         documents = dict(self.declarations)
         for name, patch in (declaration_edits or {}).items():
-            if name not in documents or not isinstance(patch, dict) or set(patch) - {'upserts', 'renames', 'remove', 'order', 'return_type'}:
+            if name not in documents:
+                raise GXWFormatError(f'Unknown declaration table {name!r}; use a saved declaration_tables key: '
+                                     + ', '.join(documents))
+            if not isinstance(patch, dict) or set(patch) - {'upserts', 'renames', 'remove', 'order', 'return_type'}:
                 raise GXWFormatError('invalid declaration table edit')
             from .offline_authoring import _edited_document
             from .offline_project import read_offline_project
@@ -1035,7 +1038,10 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
            for name, document in changed.items()):
         raise GXWFormatError('stale or foreign declaration source in FBD transaction')
     for logical, patch in edits.items():
-        if logical not in documents or not isinstance(patch, dict) or set(patch) - {"upserts", "renames", "remove", "order", "return_type"}:
+        if logical not in documents:
+            raise GXWFormatError(f'Unknown declaration table {logical!r}; use a saved declaration_tables key: '
+                                 + ', '.join(documents))
+        if not isinstance(patch, dict) or set(patch) - {"upserts", "renames", "remove", "order", "return_type"}:
             raise GXWFormatError("invalid declaration table edit")
         if logical in changed:
             raise GXWFormatError('declaration table is edited twice in the FBD transaction: '+logical)

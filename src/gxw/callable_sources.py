@@ -526,6 +526,13 @@ class ProjectCallableSources:
         if not resolution.accepted:
             if resolution.refusal_reasons == ('fbd_signature_missing',):
                 return None
+            if (name == 'MOV'
+                    and resolution.refusal_reasons == ('unsupported_fbd_block_representation',)
+                    and self.fbd_instruction_block_shape_source_available(name)):
+                # MOV also has a bundled MELSEC function interface for the
+                # native MOV box. An instruction fact for a different
+                # representation does not replace that source interface.
+                return None
             reason = ','.join(resolution.refusal_reasons) or 'source_contract_rejected'
             raise GXWFormatError('source FBD instruction block is unavailable: %s (%s)' % (name, reason))
         return resolution.contract.as_mapping()

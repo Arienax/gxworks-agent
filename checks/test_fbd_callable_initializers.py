@@ -27,6 +27,25 @@ END_FUNCTION_BLOCK
     assert all('optional' not in p and 'default_value' not in p for p in inputs + outputs)
 
 
+def test_fbd_mov_reads_its_bundled_interface_on_explicit_fx3u_target(monkeypatch):
+    from types import SimpleNamespace
+    from plc import fbd_instruction_block_contract
+
+    # An exact instruction fact can describe a representation other than the
+    # bundled FBD box. The official graphical MOV remains source-bound.
+    monkeypatch.setattr(fbd_instruction_block_contract, 'resolve_fbd_instruction_block_contract',
+                        lambda *_args, **_kwargs: SimpleNamespace(
+                            accepted=False, refusal_reasons=('unsupported_fbd_block_representation',)))
+    context = read_project_context(blank_fbd_baseline('FX3U'), target_model='FX3U')
+    sources = context.sources
+    monkeypatch.setattr(sources, '_instruction_registry',
+                        lambda: SimpleNamespace(definition_entry=lambda *_args, **_kwargs: {}))
+    node = source_node_template('function:MOV', sources)
+    call = sources.callable(node, bind_instance=False)
+    assert call['source_stream'].casefold() in {'melsec.lif', 'melsecfunction.lif'}
+    assert [port['name'] for port in call['ports']] == ['EN', 's', 'ENO', 'd']
+
+
 def test_project_label_initializers_remain_distinct_from_input_optionality():
     from types import SimpleNamespace
     row = SimpleNamespace(name='Input', class_code=3, data_type='INT', offset=42,

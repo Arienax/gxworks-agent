@@ -181,7 +181,7 @@ def generate_previous(directory, source, model):
 
 
 @contextmanager
-def owned_driver(driver, *, cleanup=None):
+def owned_driver(driver, *, cleanup=None, readback=None):
     process = driver.finder.started_process
     if process is None or process.pid != driver.session.process_id or not driver.owned:
         raise RuntimeError('GX Works2 window is outside this benchmark process')
@@ -191,7 +191,7 @@ def owned_driver(driver, *, cleanup=None):
         try:
             if process.poll() is None:
                 try:
-                    driver.close_owned_window()
+                    driver.close_owned_window(cold_readback=readback.get('bytes') if readback else None)
                     process.wait(timeout=driver.timeout)
                 except Exception as error:
                     if process.poll() is None:
@@ -296,10 +296,11 @@ def compile_and_reopen(path, candidate, timeout):
     if compiled is None:
         return report, None
     path.write_bytes(compiled)
-    cleanup = {}
+    cleanup, readback = {}, {}
     with desktop(), owned_driver(NativeEngineeringDriver.start_from_saved(path, cpu, timeout=timeout),
-                                 cleanup=cleanup) as driver:
+                                 cleanup=cleanup, readback=readback) as driver:
         reopened = driver.read_saved_project()
+        readback['bytes'] = reopened
         if driver.session.process_id == result['compile']['pid']:
             raise RuntimeError('Cold reopen did not obtain an independent GX Works2 process')
         report['native_processes'] = {'compile': result['compile']['pid'], 'cold_reopen': driver.session.process_id}

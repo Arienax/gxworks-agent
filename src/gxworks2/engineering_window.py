@@ -32,9 +32,17 @@ class EngineeringWindow:
         # A newly launched frame can be activated directly. Attaching its input
         # queue first can instead keep activation on the previous foreground.
         if ctypes.windll.user32.SetForegroundWindow(target):
-            self.desktop._wait(lambda: win32gui.GetForegroundWindow() == target,
-                               '没有确认 GX Works2 工程窗口实际位于前台。')
-            return
+            try:
+                self.desktop._wait(lambda: win32gui.GetForegroundWindow() == target,
+                                   '没有确认 GX Works2 工程窗口实际位于前台。',
+                                   timeout=min(self.desktop.timeout, .5))
+            except NativeEngineeringDriverError as error:
+                # Windows can accept the request while leaving the foreground
+                # elsewhere. Retry through the input queues only on an idle frame.
+                if 'dialogs' not in (error.observation or {}) or error.observation['dialogs']:
+                    raise
+            else:
+                return
         # A controller process does not necessarily own the foreground input
         # queue. Temporarily join the actual queues, and always detach again.
         current_thread = ctypes.windll.kernel32.GetCurrentThreadId()

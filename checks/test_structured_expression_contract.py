@@ -751,6 +751,9 @@ def test_fx_k_not_requires_its_documented_parenthesized_prefix(monkeypatch):
     assert any(finding["code"] == "ST_EXPRESSION_FORM"
                and "parenthesized prefix operand" in finding["message"]
                for finding in result["findings"])
+    grouped = inspect_st_program(
+        "VAR a : WORD; out : WORD; END_VAR out := ((NOT (a)));", plc_model=FX_MODEL)
+    assert grouped["valid"], grouped["findings"]
 
 
 def test_fx_k_source_condition_is_bound_to_its_fact_and_checked_in_project(monkeypatch):

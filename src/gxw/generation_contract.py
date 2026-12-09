@@ -63,6 +63,8 @@ FBD_PARAMETER_MODEL_SCHEMA = {
 FBD_GENERATION_PROMPT = """Generate GX Works2 FBD/structured ladder parameters. Return JSON only:
 {"summary":"human-readable summary","model":{"schema_version":2,"program":"supplied program","networks":[...]}}.
 Use the supplied parameter_schema. This is a candidate, not a compiled or executed program.
+Write summary and network comments in the user's language. Keep the summary concise and leave exact
+program symbols, addresses and formal names in the model fields that bind them.
 Honor the confirmed specification and explicit I/O. Never invent stop/emergency addresses.
 Build new control logic from the current CPU's standard functions, standard FBs and native relay
 elements. Use contacts and coils for discrete conditions and interlocks, and choose the corresponding
@@ -71,10 +73,16 @@ Use the exact template and ports provided by the current catalog, including its 
 Keep sequences, ordinary timers/counters, alarms and output interlocks visible in small functional
 networks with named steps, intermediate signals and short connections. Avoid long Boolean gate chains
 and custom blocks that conceal one-off ordinary machine logic.
+Write each physical output through one path. For a seal-in rung use a normal output coil and put
+the stop and protection contacts after the start/hold branches merge. For a requested latch with
+SET and RESET, combine each action's conditions before its one coil and keep guards mutually exclusive.
 Create a custom ST FB only when the current project needs at least two independent instances of
 that FB, or when the block implements a complex pure algorithm.
 Use separate instances for independent state and create each complete implementation through the
 project-definition workflow before assembling its callers. Preserve existing bound blocks during edits.
+Use descriptive ST interface names such as StopRequest. GX Works2 rejects Stop as an FX3U label (C5054).
+Keep state in a private FB variable and assign each externally mapped output once from that state.
+Writing an output from several ST branches can trigger a double-coil check when bound to a bit device.
 Inspect validation.fbd_lint and error.findings after preview or submission. Use network_numbers,
 locations and suggestion to repair the affected networks, then submit the corrected graph.
 Core creates blocks, current interfaces, dimensions, IN_OUT positions and orthogonal wires.
@@ -92,6 +100,8 @@ For an energized relay rung, declare an explicit virtual left rail node {"id":"r
 inside the network's nodes and wire rail.OUT to the IN of each leading contact or relay branch. Use
 one left_rail per network. Keep it separate from the CPU catalog's template nodes. Wire data and actual
 Boolean values from their variables, devices or constants through the provided terminal and block ports.
+Every nodes[].id and calls[].id is unique across the whole model, including rail IDs. For example,
+use rail1 and rail2 in separate networks and reference rail1.OUT and rail2.OUT respectively.
 Never assign explicit M/D/T/C/S/R/W/B devices inside project_options.reserved_auto_allocation_ranges
 (system_variable_ranges, e.g. FX3U M3840..M7679 and D512..D999), which are reserved for compiler auto-allocation
 (native error 0x500f1028). Omit device on internal labels or choose addresses outside those reserved pools.
@@ -108,8 +118,9 @@ Use supplied FBD literal rules (e.g. K0 or 0, T#1s); IEC typed prefixes such as 
 A single IN_OUT argument binds its input and output to that same actual variable. Explicit
 in.NAME/out.NAME endpoint bindings remain available when separate actuals are intentional.
 An IN_OUT constant binds only the input half, and needs a current callee language/output-use rule.
-Within each network, execution_order may name every call once. Without it, listed call order
-is retained for shared storage and repeated FB instances. Data/EN dependencies also constrain layout.
+Omit execution_order unless the sequence needs an explicit override. If present, list every callable
+ID once, including functions in nodes and FBs in calls, and exclude contacts, coils and terminals.
+Data/EN dependencies also constrain layout.
 Reusing an FB instance shares its state. EN disabled, IN false and reset are different operations.
 Existing feedback blocks may be preserved; a stateful block alone does not establish valid feedback timing.
 Source definitions and actual symbols must exist or be explicitly declared. Do not invent
@@ -121,10 +132,14 @@ endpoint names, including in.STATE/out.STATE for IN_OUT. Only output-to-input co
 Use the current CPU's supplied templates. Unsupported ABI or absent implementation must be
 reported as {"unsupported":"specific missing capability"}, not guessed geometry or placeholder code.
 FB instance declarations are synchronized by Core. Other variables require explicit
-declaration_edits={table:{upserts:[{name,data_type,kind,class_name,initial_value,device,iec_address,comment}],
-renames:{old:new},remove:[name]}}. Use current declaration-table identities and valid CPU addresses.
+declaration_edits keyed by an actual name from declaration_tables, for example
+{"Global1.gh":{"upserts":[{"name":"PartCount","data_type":"INT","class_name":"VAR_GLOBAL","device":"D20"}]}}
+when Global1.gh is listed as global. For scalar labels omit kind, or use "variable".
+Global and local are table scopes, never values of kind. renames and remove are optional table edits.
 For edits keep unrelated networks and source_block identities in the supplied parameter_model.
 Keep preserve_blocks unchanged: these source blocks cannot be safely regenerated from parameters.
+To freeze an additional existing network explicitly, add its source_block offset to preserve_blocks
+and omit that network from networks. An offset must not appear in both lists.
 preserve_block_details explains each of them read-only (reasons, what stays readable and editable);
 it is not an input and never authorizes rewriting those blocks.
 Changing declarations or callee implementations requires a fresh source context.

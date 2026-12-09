@@ -376,18 +376,20 @@ def native_definitions(generation):
      'additionalProperties': False}, _read_fbd_definition)
     yield ToolDefinition('create_fbd_candidate',
     (
-        '复杂工程用职责清晰的 ST 功能块组装，独立状态用独立实例；缺少实现时先 create_st_fb，再读取接口并连接，避免将完整工序展开为大量逻辑门。'
+        '工艺联锁、定时、计数和输出优先使用当前 CPU 的标准块与原生触点、线圈。'
+        '仅为多个独立实例复用或复杂纯算法编写自定义 ST FB；保存实际定义后再读取接口并连接。'
         '新工程可使用兼容的离线 FBD 模板。已有定义和主图的修改以当前保存的 GXW 为准。'
         '先读取 get_generation_context，按其中 FBD 语言、地址和接口规则编写工程副本。ST 接口/正文与受影响 FBD 调用者联合修改用 edit_gxw_project。generate/edit 的 model 可只填 networks：calls 用 id/type/instance/argum'
         'ents，组合逻辑用 nodes 和 from/to 端口连接。Core 从当前定义生成接口、IN_OUT、分块和布线，不需要坐标；参数 schema 见 ge'
         't_fbd_catalog.parameter_schema。原有 v2 对象编辑仍支持。create_structure 用 source_name/memb'
-        'ers 新建类型；create_st_fb 用 source_name/declarations/st_text 编写完整 ST FB；edit_st_fb 省'
+        'ers 新建类型。公开版离线候选无法注册新的 ST FB：在 GX Works2 注册空 ST FB 后导入工程，'
+        '再用 edit_st_fb 提交完整接口和正文。edit_st_fb 省'
         '略 declarations 时保留接口；edit_st_function/edit_st_source 编辑既有 FUNCTION 或明确选中的 ST 正文。已有图形、ST 和声明编辑使用离线事务；'
         '确认保存后优先交付 GXW，发现 GX Works2 自动编译、保存及冷重开；native_save=true 也可要求准备阶段原生保存。edit_global_labels/edit_pou_labels 可用 remove_declarations 删除本表已有行。create_global_labels/edit_global_labels 用表名和 declarations 新'
         '建或更新全局表，结构设备映射用 member_devices；edit_pou_labels 用 POU 名和 declarations 更新局部表。confi'
         'gure_project 用目录 project_configuration 的 source_name 和 options 修改 system_variabl'
         'e_ranges，program_capacity 当前仅支持已验证 FX3U/FX3UC 的 16000/64000。create_fb 新建空 FBD FB'
-        ' 后用 edit 编写图形。除首个 create_st_fb 外，定义和配置操作需基础版本。import_library 转移已覆盖的 ST 库实现，不能转移 FBD 库正文；create_program 需资源和任务。compile '
+        ' 后用 edit 编写图形。定义和配置操作需绑定实际来源工程。import_library 转移已覆盖的 ST 库实现，不能转移 FBD 库正文；create_program 需资源和任务。compile '
         '在当前基础版本上原生编译、完整检查、保存并冷重开比较三个代码通道，不接受源码修改参数。无法生成 GXW 时交付结构化候选及已有预览；编译失败保留 GXW 与诊断，失败版本不激活。'
     ),
     _engineering_fbd_schema(),
