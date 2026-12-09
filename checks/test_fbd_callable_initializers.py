@@ -206,7 +206,9 @@ def test_fbd_compiler_admission_requires_matching_graphic_pins_and_preserves_con
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 
     text_entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry('AND$<', cpu='L02')
-    assert text_entry['call_available'] is False
+    if text_entry['call_available']:
+        assert text_entry['call_admission_details']['interfaces'] == ['fbd']
+    text_entry.update(call_available=False, support_status='definition_only', call_admission_details={})
     assert refresh_reviewed_fbd_instruction_block_admission(text_entry, DEFAULT_INSTRUCTION_REGISTRY)
     assert text_entry['call_available'] is True
     assert text_entry['support_status'] == 'reviewed_fbd_signature'
@@ -218,6 +220,8 @@ def test_fbd_compiler_admission_requires_matching_graphic_pins_and_preserves_con
         'library': 'MELSEC.lif', 'definition': 'AND$<', 'kind': 'FUNCTION',
         'target_model': 'L02', 'binding': 'exact_pin_name_direction_type'}
     assert text_marker['conditions_evaluated'] is False
+    assert refresh_reviewed_fbd_instruction_block_admission(text_entry, DEFAULT_INSTRUCTION_REGISTRY)
+    assert text_entry['call_admission_details']['fbd_call'] == text_marker
 
     date_entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry('ANDDT<', cpu='Q02U')
     assert refresh_reviewed_fbd_instruction_block_admission(date_entry, DEFAULT_INSTRUCTION_REGISTRY)

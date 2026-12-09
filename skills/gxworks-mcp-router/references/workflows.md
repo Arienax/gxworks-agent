@@ -8,6 +8,8 @@ Direct：创建或选定实际工程，完整传入需求，读完 `get_generati
 
 Design：`get_design_context` 返回当前分析合同；`propose_design_plan` 提交分析。遇到 `repair_required` 按返回的 `repair_id` 和路径补交 repairs，不重写未要求修改的部分。将必要参数和方案选择一起展示给用户；`confirm_design_plan` 的 `draft_id`、`approach_id` 使用当前草稿，`parameter_answers` 使用用户实际提供的答案。确认后按 `next_actions` 从确认规格生成。可选推断无法验证不等于用户显式约束可以忽略。
 
+收到 `READ_BUDGET_TOO_SMALL` 时，沿 `next_actions` 用原需求和建议的 `read_budget_tokens` 重新读取，并从新文档开始续页。固定小页 `read_format="paged"` 遇到必需对象过大时，请切回默认 `resolved` 并使用协商预算；若宿主无法承载该对象，规格完整且明确要求直接生成的任务可走 Direct。仍需比较方案的任务应保留 Design，使用支持该预算的客户端继续。
+
 宿主包装器仅在实际可用且符合用户选定模型时使用。包装器与 MCP 服务版本可能不同，不编造包装器参数，也不要求所有宿主安装同一包装器。
 
 ## 规格文档

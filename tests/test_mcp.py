@@ -69,6 +69,25 @@ def _finish_mcp_read(adapter, result):
         result = adapter.call_tool(continuation['tool'], continuation['arguments'], f"continuation-{len(pages)}")
 
 
+def _read_design_workflow(run, tool, **arguments):
+    from application.read_delivery import assemble_read_pages
+
+    result = run(tool, **arguments)
+    if result.is_error and _mcp_body(result)['error']['code'] == 'READ_BUDGET_TOO_SMALL':
+        retry, = _mcp_body(result)['error']['next_actions']
+        assert retry['tool'] == tool
+        assert retry['arguments'] == {**arguments, 'read_budget_tokens': retry['arguments']['read_budget_tokens']}
+        result = run(tool, **retry['arguments'])
+    pages = []
+    while True:
+        assert not result.is_error, result.content
+        pages.append(_mcp_body(result))
+        follow = pages[-1]['data']['delivery']['next']
+        if not follow:
+            return assemble_read_pages(pages)
+        result = run(follow['tool'], **follow['arguments'])
+
+
 async def _complete_client_read(client, name, arguments, initial=None):
     from application.read_delivery import assemble_read_pages, read_limits, serialized_size
     pages = []
@@ -192,13 +211,7 @@ def test_background_native_mcp_delivers_same_language_without_visible_driver(tmp
                              arguments=[{'text': 'MAIN'}, {'text': 'Y002'}], step=0, network=1)]}}
                 raise failure
             raise ValueError('Controlled background compiler failure')
-        saved_result = background_save_result(data)
-        if language == 'fbd':
-            saved_result.report['native_validation']['compilation']['diagnostics'] = [
-                dict(kind=3, code=123, name={'text': 'FBD_MATRIX'}, arguments=[{'text': 'Controlled diagnostic'}])]
-            saved_result.report['native_validation']['diagnostic_projection'] = {'public_diagnostics': [
-                dict(kind=3, code=124, name={'text': 'FBD_MATRIX'}, arguments=[{'text': 'Check warning'}])]}
-        return saved_result
+        return background_save_result(data)
     def dependencies(operation):
         assert operation == 'native_background', 'Background request reached a visible driver'
         return {'compile_project': backend}
@@ -221,6 +234,14 @@ def test_background_native_mcp_delivers_same_language_without_visible_driver(tmp
                     commands=[{'operation': name} for name in ('compile', 'save', 'reopen')])
         result = adapter.call_tool('execute_native_engineering', {'plan': plan}, 'background-native')
         assert not errors, errors
+        if language == 'fbd':
+            assert result.is_error and not calls
+            error = _mcp_body(result)['error']
+            assert error['code'] == 'CAPABILITY_UNSUPPORTED'
+            assert 'gxw2_gui_compile' in error['alternatives']
+            assert store.get_project(project['id'])['active_version_id'] == version_id
+            assert not (store.version_dir(project['id'], 'v0002')).exists()
+            return
         if fails:
             assert result.is_error and store.get_project(project['id'])['active_version_id'] == version_id
             assert not (store.version_dir(project['id'], 'v0002')).exists()
@@ -251,12 +272,6 @@ def test_background_native_mcp_delivers_same_language_without_visible_driver(tmp
         assert (store.version_dir(project['id'], saved['id']) / saved['artifacts']['gxw']).read_bytes() == raw
         assert not (store.project_dir(project['id']) / 'gxw_runs').exists()
         assert '_background_result' not in result.model_dump_json() and 'native_workspace' not in result.model_dump_json()
-        if language == 'fbd':
-            assert {'kind': 'native_diagnostics', 'status': 'reported'} in final['findings']
-            status = adapter.call_tool('get_operation_status', {'proposal_id': body['data']['proposal_id']}, 'background-status')
-            diagnostics = _mcp_body(status)['data']['execution_result']['diagnostics']
-            assert diagnostics == [dict(phase='compile', kind=3, code=123, name='FBD_MATRIX', text='Controlled diagnostic'),
-                                   dict(phase='public_check', kind=3, code=124, name='FBD_MATRIX', text='Check warning')]
         assert _mcp_body(adapter.call_tool('execute_native_engineering', {'plan': plan}, 'background-native')) == body
         assert calls == [language]
     finally:
@@ -1042,7 +1057,8 @@ def test_fbd_mcp_generation_delivers_cpu_rules_and_executable_output_contract(cp
     assert engineering['device_address_rules']['status'] == 'available'
     assert engineering['device_address_rules']['families']['X']['radix'] == (8 if cpu == 'FX3U' else 16)
     assert engineering['language_rules']['rules']['FBD.LITERALS']
-    assert not engineering['language_rules']['mandatory_missing']
+    assert not engineering['language_rules'].get('mandatory_missing')
+    assert set(engineering['language_rules']['required_targets']) <= engineering['language_rules']['rules'].keys()
     assert engineering['catalog_scope'] == 'task'
     contract = data['output_contract']
     schemas = {tool.name: tool.input_schema for tool in adapter.list_tools()}
@@ -1955,16 +1971,7 @@ def test_local_design_implements_only_the_selected_web_approach(tmp_path, langua
             return adapter.call_tool(tool, args, str(next(sequence)))
 
         def read(tool, **args):
-            from application.read_delivery import assemble_read_pages
-            pages = []
-            while True:
-                result = run(tool, **args)
-                assert not result.is_error, result.content
-                pages.append(_mcp_body(result))
-                follow = pages[-1]['data']['delivery']['next']
-                if not follow:
-                    return assemble_read_pages(pages)
-                tool, args = follow['tool'], follow['arguments']
+            return _read_design_workflow(run, tool, **args)
 
         assert not run('create_project', name='Design', plc_model='FX3U', target_mode=language,
                        generation_mode='design').is_error
@@ -1985,7 +1992,9 @@ def test_local_design_implements_only_the_selected_web_approach(tmp_path, langua
                         }]}
                                    for key, title in [('state', 'Store a run flag'), ('contact', 'Output seal-in')]]}
         def propose():
-            return _mcp_body(run('propose_design_plan', analysis=analysis))['data']
+            result = _mcp_body(run('propose_design_plan', analysis_id=context['analysis_id'], analysis=analysis))
+            assert result['ok'], result
+            return result['data']
         assert _mcp_body(run('propose_design_plan', analysis_id='old-analysis',
                              analysis=analysis))['error']['code'] == 'DESIGN_CONTEXT_REQUIRED'
         if language == 'ladder':
@@ -2073,16 +2082,7 @@ def test_unconfirmed_design_escapes_to_direct_generation_across_languages(tmp_pa
             return adapter.call_tool(tool, args, str(next(sequence)))
 
         def read(tool, **args):
-            from application.read_delivery import assemble_read_pages
-            pages = []
-            while True:
-                result = run(tool, **args)
-                assert not result.is_error, result.content
-                pages.append(_mcp_body(result))
-                follow = pages[-1]['data']['delivery']['next']
-                if not follow:
-                    return assemble_read_pages(pages)
-                tool, args = follow['tool'], follow['arguments']
+            return _read_design_workflow(run, tool, **args)
 
         created = _mcp_body(run('create_project', name=f'Direct-{language}', plc_model='FX3U', target_mode=language))['data']
         assert created['next_actions'] == [{'tool': 'get_generation_context'}]
