@@ -1,0 +1,96 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+"""Native coordinate CSV and deterministic motion diagnostics."""
+from os import environ
+from pathlib import Path
+from xml.etree import ElementTree
+
+import pytest
+
+from plc.cam import Motor, Point, Segment, Sync, adjust, analyze, diagnostic_svg, linear_segments, parse_csv
+
+
+def coordinate_csv(points):
+    head = ["7", "101", str(len(points)), "0", "0"]
+    fields = [str(value) for point in points for value in point]
+    return ("\r\n".join([*head, *fields, "0.000000", ""])).encode("ascii")
+
+
+def test_native_source_csv_round_trips():
+    directory = environ.get("GXWORKS_COMMUNICATION_SAMPLE_DIR")
+    if not directory:
+        pytest.skip("Set GXWORKS_COMMUNICATION_SAMPLE_DIR to the unprotected native sample directory")
+    raw = (Path(directory) / "G2-cam.csv").read_bytes()
+    table = parse_csv(raw)
+    assert table.points == (Point(0, 0), Point(500000, 250000), Point(4194304, 0))
+    assert table.export() == raw
+    new, design = adjust(table, subdivisions=8)
+    assert len(new.points) == 17
+    assert all(analyze(design)["continuity"].values())
+
+
+@pytest.mark.parametrize("change", [
+    lambda data: data.replace(b"101", b"100"), lambda data: data.replace(b"\r\n3\r\n", b"\r\n8\r\n"),
+    lambda data: data.replace(b"\r\n500\r\n", b"\r\n0\r\n"),
+    lambda data: data.replace(b"\r\n1000\r\n", b"\r\n2147483648\r\n"),
+    lambda data: data.replace(b"0.000000", b"nan"),
+])
+def test_cam_rejects_unrecognized_or_invalid_table(change):
+    raw = coordinate_csv([(0, 0), (500, 250), (1000, 0)])
+    with pytest.raises(ValueError):
+        parse_csv(change(raw))
+
+
+def test_original_field_format_and_line_endings_are_preserved():
+    raw = b"+7\n101\n0003\n0\n0\n0\n0\n00500\n+250\n1000\n0\n0.000000"
+    assert parse_csv(raw).export() == raw
+
+
+def test_linear_table_reports_position_and_derivative_impulses():
+    raw = coordinate_csv([(0, 0), (500, 250), (1000, 15)])
+    report = analyze(linear_segments(parse_csv(raw)), sync=[Sync(0, 500, 0.4)])
+    assert report["continuity"] == dict(C0=False, C1=False, C2=False)
+    assert report["closure"]["angle_deg"] == 360
+    assert report["closure"]["position"] == -15
+    assert report["impulses"] == ["position_jump", "acceleration_impulse", "jerk_impulse"]
+    assert report["synchronization"][0]["maximum_deviation"] == pytest.approx(0.1)
+
+
+def test_sync_anchors_hold_exactly_and_quantized_table_has_own_continuity():
+    raw = coordinate_csv([(0, 0), (200, 0), (400, 100), (600, 200), (1000, 1)])
+    table = parse_csv(raw)
+    windows = [Sync(200, 600, 0.5)]
+    new, design = adjust(table, sync=windows)
+    assert new.points[0].position == new.points[-1].position == 0
+    span = [p for p in new.points if 200 <= p.master <= 600]
+    assert span == list(table.points[1:-1])
+    report = analyze(design, sync=windows)
+    assert report["continuity"] == {f"C{i}": True for i in range(3)}
+    assert report["synchronization"][0]["maximum_deviation"] == 0
+    assert not analyze(linear_segments(parse_csv(new.export())))["continuity"]["C1"]
+    assert new.export() == adjust(table, sync=windows)[0].export()
+    xml = ElementTree.fromstring(diagnostic_svg(design))
+    assert len(xml.findall(".//{http://www.w3.org/2000/svg}polyline")) == 3
+
+
+def test_infeasible_locked_sync_refuses_to_drift_or_shorten_windows():
+    table = parse_csv(coordinate_csv([(0, 0), (500, 250), (1000, 500)]))
+    for window in (Sync(0, 1000, 0.5), Sync(0, 1000, 1), Sync(5, 500, 0.5)):
+        with pytest.raises(ValueError, match="Synchronization|Locked"):
+            adjust(table, sync=[window])
+    adjusted, design = adjust(table, sync=[Sync(0, 1000, 0.5)], cycle_advance=500)
+    assert adjusted.points == table.points
+    assert analyze(design, cycle_advance=500)["continuity"]["C2"]
+
+
+def test_motor_extrema_and_units_use_gear_ratio_and_master_speed():
+    segment = Segment(0, 100, (0, 0, 0, 1000, -1500, 600))
+    motor = Motor(60, 100, 2, max_rpm=220, max_accel_rpm_s=500, max_decel_rpm_s=500, max_jerk_rpm_s2=5000)
+    report = analyze([segment], cycle_advance=100, motor=motor)
+    assert report["peaks"]["velocity"] == {"master": pytest.approx(50), "value": pytest.approx(225), "unit": "rpm"}
+    assert abs(report["peaks"]["acceleration"]["value"]) == pytest.approx(1200 / 3 ** 0.5)
+    assert abs(report["peaks"]["jerk"]["value"]) == pytest.approx(7200)
+    assert {limit["code"] for limit in report["exceedances"]} == {
+        "motor_speed", "motor_acceleration", "motor_deceleration", "motor_jerk"}
+    assert report["continuity"] == {f"C{i}": True for i in range(3)}

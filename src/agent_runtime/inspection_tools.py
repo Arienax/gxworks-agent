@@ -153,6 +153,9 @@ def register_inspection_tools(registry):
     _register_gx3_tools(registry)
     _register_gx3_authoring_tools(registry)
 
+    from .bus_motion_tools import register_bus_motion_tools
+    register_bus_motion_tools(registry)
+
 
 def _register_gx3_tools(registry):
     from agent_runtime.plc_tools import ToolDefinition
