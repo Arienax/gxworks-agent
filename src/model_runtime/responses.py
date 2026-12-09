@@ -234,6 +234,7 @@ def inspect_response(
 ) -> Tuple[LanguageViolation, ...]:
     violations = []
     structured_paths = set()
+    fbd_identifiers = set()
 
     def check(path, value, may_preserve=False):
         if isinstance(value, (list, tuple)):
@@ -250,6 +251,9 @@ def inspect_response(
             return
         if may_preserve and value.strip() in annotations:
             return
+        if path == '$.summary' and fbd_identifiers:
+            value = re.sub(r'[A-Za-z][A-Za-z0-9_]*',
+                           lambda match: ' ' if match[0] in fbd_identifiers else match[0], value)
         reason = prose_violation(value, language, source_texts)
         if reason:
             violations.append(LanguageViolation(f"{path_prefix}{path}", reason))
@@ -266,6 +270,13 @@ def inspect_response(
                 raise ValueError("Expected a JSON object")
         except (ValueError, TypeError, RecursionError):
             return (LanguageViolation(path_prefix, "invalid_json_object"),)
+        if contract.name == 'fbd':
+            for selector in ('model.declaration_edits.*.upserts.*.name', 'model.networks.*.calls.*.type',
+                             'model.networks.*.calls.*.instance', 'model.networks.*.nodes.*.symbol'):
+                fbd_identifiers.update(name for _, name in selected_fields(payload, selector)
+                                       if isinstance(name, str)
+                                       and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name)
+                                       and re.search(r'[a-z][A-Z]', name))
         annotation_paths = {
             path for selector in contract.annotation_paths
             for path, _ in selected_fields(payload, selector)

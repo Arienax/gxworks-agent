@@ -277,6 +277,7 @@ def _engineering_generation_context(context, arguments):
             'input_shape': 'parameters', 'model_schema_ref': '#/generation_input/parameter_schema',
             'operation': 'generate' if is_new_fbd else 'edit',
             'required_fields': ['operation', 'model'],
+            'optional_fields': ['reuse_constraints'],
             **({'gxw_delivery': gxw_delivery_capability(context.plc_model),
                 'review_contract': {'argument': 'implementation_review',
                                     'required_fields': []}}
@@ -284,7 +285,8 @@ def _engineering_generation_context(context, arguments):
             'instructions': (
                 'Pass the parameter_schema object ({"schema_version": 2, "networks": [...]}) directly as the '
                 'top-level model argument and summary as the top-level summary argument; do not wrap another '
-                '{summary, model} object inside model.'
+                '{summary, model} object inside model. For explicitly requested project FB reuse, pass '
+                'reuse_constraints to enforce the minimum independent instances and named main-graph paths.'
                 + (' For operation="generate", use the current context reference if multiple tasks are open.'
                    if is_new_fbd else '')),
         }

@@ -20,10 +20,10 @@ def test_existing_FBD_project_still_rejects_a_different_CPU():
         _target_context(blank_fbd_baseline('FX1'), 'FX0N')
 
 
-def test_FX1_blank_FBD_generation_keeps_its_unverified_allocation_restriction():
+def test_FX1_blank_FBD_generation_requires_a_supported_native_menu_combination():
     import pytest
     from application.fbd import _target_context, FBDValidationError
-    with pytest.raises(FBDValidationError, match='0x050F1034'):
+    with pytest.raises(FBDValidationError, match='不提供 FX1 的结构化 FBD 新建组合'):
         _target_context(None, 'FX1')
 
 

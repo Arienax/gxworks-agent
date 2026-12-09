@@ -73,7 +73,7 @@ def _cells(start, end):
     raise GXWFormatError("existing diagonal wire is outside topology conversion scope")
 
 
-def _route(start, end, blocked, *, maximum_x, maximum_y, crossings=None, budget=100000):
+def _route(start, end, blocked, *, maximum_x, maximum_y, crossings=None, budget=100000, bend_cost=0):
     """Bounded deterministic grid routing; no accidental inter-net junctions."""
     start, end = tuple(start), tuple(end)
     crossings = crossings or {}
@@ -113,7 +113,9 @@ def _route(start, end, blocked, *, maximum_x, maximum_y, crossings=None, budget=
                 continue
             if next_point in crossings and direction in crossings[next_point]:
                 continue
-            next_distance = distance + 1
+            next_distance = distance + 1 + (bend_cost if incoming and incoming != direction else 0)
+            if next_point in crossings:
+                next_distance += 2 * bend_cost
             next_state = (*next_point, direction)
             if next_distance >= distances.get(next_state, budget + 1):
                 continue
@@ -317,3 +319,9 @@ def assemble_topology(context, topology, *, plc_model, base_model=None, layout_o
                "behavior": "unverified", "connections": deepcopy(connections),
                "scope": "additive_source_bound_objects", "preserved_node_ids": sorted(existing_ids)}
     return model, receipt
+
+
+def layout_metrics(program, *, sources=None):
+    """Measure physical FBD networks from cold-read native geometry."""
+    from .layout_metrics import layout_metrics as measure
+    return measure(program, sources=sources)

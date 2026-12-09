@@ -484,18 +484,20 @@ def _check_st_reference_bindings(text, before_sources, after_sources):
     return findings
 
 
-def _check_graphs(baseline, streams, groups, sources, documents, programs):
+def _check_graphs(baseline, streams, groups, sources, documents, programs, *,
+                  edited_definitions=(), target_model=None):
     from .object_model import read_project_context, source_checks
     from .fbd_validation import inspect_graph, introduced_findings
-    def current_findings(context, semantic):
+    from .fbd_lint import blocking_findings
+    def current_findings(checks):
         return [dict(row, severity=row.get('severity', 'unverified'),
                      message=row.get('message', row.get('code', 'unresolved source object')))
-                for row in source_checks(context, semantic=semantic)['findings']]
+                for row in checks['findings']]
     checks = []
     for logical in groups:
         if streams[logical][source_payload_offset(streams[logical])] != 208:
             continue
-        context = read_project_context(baseline, logical)
+        context = read_project_context(baseline, logical, target_model=target_model)
         before_sources = context.sources
         after_sources = before_sources.with_declarations(documents)
         after_sources.source_streams = streams
@@ -518,19 +520,25 @@ def _check_graphs(baseline, streams, groups, sources, documents, programs):
                 if (_binding_signature(old) != _binding_signature(new) and logical not in programs):
                     raise GXWFormatError('declaration type/class change requires a joint graph update: ' + name)
         prior = inspect_graph(context.program, before_sources)
-        current = inspect_graph(candidate, after_sources)
+        current = inspect_graph(candidate, after_sources, include_quality=True)
         prior_contracts, contracts = prior['contracts'], current['contracts']
-        prior_findings = current_findings(context, prior)
-        findings = current_findings(replace(context, program=candidate,
-                                    declarations=documents, sources=after_sources), current)
+        prior_findings = current_findings(source_checks(context, semantic=prior))
+        current_checks = source_checks(replace(context, program=candidate,
+            declarations=documents, sources=after_sources), semantic=current,
+            lint_before=context.program, lint_edit=True, edited_definitions=edited_definitions)
+        findings = current_findings(current_checks)
         if logical not in programs and any(offset in prior_contracts and signature != prior_contracts[offset]
                                            for offset, signature in contracts.items()):
             raise GXWFormatError('function-block interface change requires a joint caller graph update: ' + logical)
-        introduced = introduced_findings(prior_findings, findings)
-        status = 'failed' if any(f['severity'] == 'error' for f in findings) else 'unverified' if findings else 'passed'
+        quality = current_checks['fbd_lint']
+        lint_errors = blocking_findings(quality)
+        introduced = introduced_findings(prior_findings, findings) + lint_errors
+        status = ('failed' if lint_errors or any(f['severity'] == 'error' for f in findings)
+                  else 'unverified' if findings else 'passed')
         checks.append(dict(source=logical, language='fbd', status=status, syntax='not_applicable', semantic=status,
                            findings=findings, introduced_errors=introduced,
-                           native_compile='not_run', execution='not_run', execution_dependencies=current['execution']))
+                           native_compile='not_run', execution='not_run', execution_dependencies=current['execution'],
+                           fbd_lint=quality))
     return checks
 
 
@@ -837,7 +845,7 @@ def _draft_declaration_checks(before, documents, changed, *, cpu):
 
 
 def check_project_draft(baseline: bytes, *, source_replacements=None, declarations=None, programs=None,
-                        save_policy='checked'):
+                        save_policy='checked', target_model=None):
     """Check the complete in-memory draft, after all source/table edits merge.
 
     A draft may retain source syntax/type/call errors. Malformed or foreign
@@ -858,6 +866,10 @@ def check_project_draft(baseline: bytes, *, source_replacements=None, declaratio
     changed = {name for name, document in changed_documents.items()
                if document.header != sources.declarations[name].header or document.rows != sources.declarations[name].rows}
     selected = {name for name, value in drafts.items() if value != streams[name]}
+    edited_definitions = {name for name, group in groups.items() if group['labels'] in documents
+                          and documents[group['labels']].owner_pou_type == 0x1000002
+                          and streams[name][source_payload_offset(streams[name])] == 193
+                          and (name in selected or group['labels'] in changed)}
     affected = set(drafts)
     if changed:
         if any(documents[name].scope == 'global' or documents[name].owner_pou_type in (0x1000002, 0x1000003) for name in changed):
@@ -896,7 +908,8 @@ def check_project_draft(baseline: bytes, *, source_replacements=None, declaratio
         kind = streams[name][source_payload_offset(streams[name])]
         try:
             if kind == 208:
-                checks.extend(_check_graphs(baseline, draft_streams, {name: groups[name]}, sources, documents, programs))
+                checks.extend(_check_graphs(baseline, draft_streams, {name: groups[name]}, sources, documents, programs,
+                                            edited_definitions=edited_definitions, target_model=target_model))
             elif kind in (1, 240):
                 checks.extend(_token_checks(draft_streams, {name: groups[name]}, sources, documents,
                     text_encoding=config['text_encoding'], bind_sources=selected))
@@ -912,8 +925,10 @@ def check_project_draft(baseline: bytes, *, source_replacements=None, declaratio
               if finding['severity'] == 'error' and (save_policy == 'checked' or finding['code'] in
                   {'fbd_literal_syntax', 'fbd_literal_range', 'fbd_constant_type'})]
     if errors:
+        from .fbd_lint import lint_message
         error = GXWFormatError('offline source failed syntax/semantic or FBD binding checks: ' + '; '.join(
-            name + ': ' + finding['message'] for name, finding in errors))
+            name + ': ' + (lint_message(finding) if 'network_numbers' in finding else finding['message'])
+            for name, finding in errors))
         error.findings = [dict(finding, source_name=name) for name, finding in errors]
         raise error
     return checks
@@ -1053,6 +1068,15 @@ def prepare_existing_definition_write(baseline: bytes, command: Mapping, *, expe
         declarations={logical: edited}, programs=programs, save_policy=save_policy))
     current = sources.with_declarations({**sources.declarations, logical: edited})
     after = _definition_snapshot(edited, current, selected=selected, text=new_text)
+    if changed and not defer_checks and before != after:
+        from .fbd_lint import definition_advisory
+        advisory = definition_advisory(after)
+        if advisory:
+            for row in checks:
+                if row['source'] == selected:
+                    row['fbd_lint'] = dict(findings=[advisory], edited_networks=[],
+                                           edited_definitions=[selected], layout_metrics=[])
+                    break
     if operation in ('edit_pou_labels', 'edit_global_labels'):
         before['kind'] = after['kind'] = 'pou_labels' if selected else 'global_table'
     summary = dict(operation=operation, source_name=document.owner_name if selected else logical,

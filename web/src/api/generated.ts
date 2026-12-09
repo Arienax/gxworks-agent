@@ -2782,6 +2782,8 @@ export interface components {
             resource?: string | null;
             /** Return Type */
             return_type?: string | null;
+            /** Reuse Constraints */
+            reuse_constraints?: components["schemas"]["FBDReuseConstraint"][] | null;
             /** Save Policy */
             save_policy?: ("draft" | "checked") | null;
             /** Scope Mode */
@@ -2794,6 +2796,19 @@ export interface components {
             task?: string | null;
             /** Version Id */
             version_id?: string | null;
+        };
+        /** FBDReuseConstraint */
+        FBDReuseConstraint: {
+            /** Fb Type */
+            fb_type: string;
+            /** Minimum Instances */
+            minimum_instances: number;
+            /** Outputs */
+            outputs?: string[];
+            /** Protection Contacts */
+            protection_contacts?: string[];
+            /** Standard Timers */
+            standard_timers?: string[];
         };
         /** FBDStoredAllocationField */
         FBDStoredAllocationField: {

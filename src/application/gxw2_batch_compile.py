@@ -47,7 +47,7 @@ def batch_edit_and_compile(baseline, *, edits, declaration_edits=None, cpu, sess
         if expected is None or not expected.program_supported or actual != expected:
             raise GXWFormatError('GXW CPU 与本次可见编译目标不一致。')
         prepared, offline = prepare_offline_edit(baseline, edits, declaration_edits=declaration_edits,
-                                                 save_policy=save_policy)
+                                                 save_policy=save_policy, target_model=cpu)
         failures = [check for check in offline['source_checks']
                     if 'failed' in (check.get('status'), check.get('syntax'), check.get('semantic'))
                     or any(finding.get('severity') == 'error' for finding in check.get('findings', ()))]

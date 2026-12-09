@@ -264,9 +264,10 @@ def test_batches_prepare_once_each_and_reuse_one_pid(mock_desktop, monkeypatch, 
     transactions = []
     final_writes = []
 
-    def prepare(raw, edits, *, declaration_edits, save_policy):
+    def prepare(raw, edits, *, declaration_edits, save_policy, target_model):
         transactions.append((edits, declaration_edits, save_policy))
         assert raw == baseline
+        assert target_model == CPU
         return raw, {'source_checks': [], 'edited_sources': edits}
 
     def write(prepared):
@@ -458,6 +459,30 @@ def test_close_prompt_discards_only_the_completed_managed_revision(mock_desktop,
     assert [target for _, target, message, _ in desktop.commands if message == 0x00F5] == [
         201, 301, 407, 201, 301, 407,
     ]
+    assert desktop.closed.is_set()
+
+
+def test_cold_readback_close_accepts_only_matching_bytes_in_the_owned_copy(mock_desktop, baseline, tmp_path):
+    desktop = mock_desktop('en')
+    desktop.offer_save_on_close = True
+    path = tmp_path / 'cold.gxw'
+    path.write_bytes(baseline)
+    driver = desktop.start(SimpleNamespace(), path, CPU, 1)
+    desktop.opened = path
+    driver._warm_compile = False
+    driver._foreground = lambda *_: None
+
+    def close_project(command, **_options):
+        desktop.post(100, 0x0111, command, 0)
+        return {'window_handle': 100}
+
+    driver._command = close_project
+    with pytest.raises(engineering.NativeEngineeringDriverError, match='冷重开关闭'):
+        driver.close_owned_window(cold_readback=b'foreign bytes')
+    assert not desktop.commands
+
+    driver.close_owned_window(cold_readback=baseline)
+    assert [target for _, target, message, _ in desktop.commands if message == 0x00F5] == [407]
     assert desktop.closed.is_set()
 
 

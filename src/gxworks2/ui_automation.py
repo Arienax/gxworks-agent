@@ -19,6 +19,9 @@ from .finder import GXWorks2Finder
 from .project_profiles import GXWORKS2_NATIVE_VERSION, native_project_profile
 
 
+from .navigation import select_tree_item, tree_item, uia_window
+
+
 class NativeEditorNotFound(RuntimeError):
     """An exact source path is absent, rather than a focus/activation failure."""
 
@@ -329,16 +332,15 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         if (backend != "win32" or bound_handle != handle or not win32gui.IsWindow(handle)
                 or win32process.GetWindowThreadProcessId(handle)[1] != process_id):
             raise RuntimeError("GX Works2命令的目标窗口身份已经改变。")
-        process = win32api.OpenProcess(0x0410, False, process_id)
-        try:
-            executable = win32process.GetModuleFileNameEx(process, 0)
-            version = win32api.GetFileVersionInfo(executable, "\\")
-        finally:
-            process.Close()
-        ms, ls = version["FileVersionMS"], version["FileVersionLS"]
-        if (Path(executable).name.casefold() != "gd2.exe"
-                or (ms >> 16, ms & 65535, ls >> 16, ls & 65535) != GXWORKS2_NATIVE_VERSION):
+        executable = GXWorks2Finder._process_image(ctypes.windll.kernel32, process_id)
+        if Path(executable).name.casefold() != "gd2.exe":
             raise RuntimeError("此GX Works2版本尚未验证原生命令编号。")
+        version = win32api.GetFileVersionInfo(executable, "\\")
+        ms, ls = version["FileVersionMS"], version["FileVersionLS"]
+        if (ms >> 16, ms & 65535, ls >> 16, ls & 65535) != GXWORKS2_NATIVE_VERSION:
+            raise RuntimeError("此GX Works2版本尚未验证原生命令编号。")
+        if not win32gui.IsWindow(handle) or win32process.GetWindowThreadProcessId(handle)[1] != process_id:
+            raise RuntimeError("GX Works2命令的目标窗口身份已经改变。")
         win32gui.PostMessage(handle, 0x0111, int(command), 0)
 
     def _post_native_command(self, session, command):
@@ -350,6 +352,34 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         # route. The operation targets this tree, not the foreground desktop.
         tree.send_message(0x0100, 0x0D, 0)  # WM_KEYDOWN / VK_RETURN
         tree.send_message(0x0101, 0x0D, 0)  # WM_KEYUP / VK_RETURN
+
+    @staticmethod
+    def activate_bound_live_document(session, mdi, pattern):
+        """Activate one direct MDI child using a bounded public window message."""
+        import win32gui
+        import win32process
+        from .live_ladder_ui import LiveLadderWindow
+
+        candidates = []
+        child = win32gui.FindWindowEx(mdi, 0, None, None)
+        while child:
+            if pattern.fullmatch(win32gui.GetWindowText(child).strip()):
+                candidates.append(child)
+            child = win32gui.FindWindowEx(mdi, child, None, None)
+        if not candidates:
+            return False
+        if len(candidates) != 1:
+            raise RuntimeError('GX Works2 中有多个同名的目标 MDI 页面。')
+        document, = candidates
+        if (win32gui.GetParent(mdi) != session.window_handle
+                or win32gui.GetParent(document) != mdi
+                or any(win32process.GetWindowThreadProcessId(hwnd)[1] != session.process_id
+                       for hwnd in (mdi, document))):
+            raise RuntimeError('GX Works2 目标 MDI 页面身份发生改变。')
+        LiveLadderWindow._send_with_timeout(mdi, 0x0222, document)  # WM_MDIACTIVATE
+        if LiveLadderWindow._send_with_timeout(mdi, 0x0229) != document:  # WM_MDIGETACTIVE
+            raise RuntimeError('GX Works2 未确认目标 MDI 页面已激活。')
+        return True
 
     @staticmethod
     def _send_popup_access_key(accelerator):
@@ -438,17 +468,14 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
                                             language=language) in titles]
         if len(implementations) != 1:
             return state
-        trees = [tree for tree in self._main_window(session).descendants(class_name="SysTreeView32")
-                 if tree.control_id() == self.PROJECT_NAVIGATION_TREE_ID]
-        if len(trees) != 1:
-            return state
+        window = self._main_window(session)
         path = native_tree_path(("程序部件", "程序", self.read_program_name, "程序本体"), language)
         try:
-            source = trees[0].get_item(path, exact=True)
-        except (IndexError, RuntimeError):
+            self._find_project_tree_item(window, session.process_id, (path,))
+        except RuntimeError:
             return state
         profile = self._current_native_project_profile(session)
-        if source is None or profile is None or not profile.program_supported:
+        if profile is None or not profile.program_supported:
             return state
         return {**state, "program_ready": True, "read_csv_available": False,
                 "program_language": implementations[0], "cpu_menu": profile.cpu,
@@ -513,25 +540,9 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         elif editor_pattern is self.LOCAL_COMMENT_EDITOR:
             paths = (("程序部件", "局部软元件注释", "MAIN"),)
         else:
-            paths = (("程序部件", "程序", "MAIN"), ("Program", "MAIN"))
-        target = None
-        for tree in window.descendants(class_name="SysTreeView32"):
-            if not tree.is_enabled() or (not tree.is_visible() and tree.control_id() != self.PROJECT_NAVIGATION_TREE_ID):
-                continue
-            for path in paths:
-                try:
-                    item = tree.get_item(path, exact=True)
-                except (IndexError, RuntimeError):
-                    continue
-                if item is not None:
-                    target = (tree, item)
-                    break
-            if target is not None:
-                break
-        if target is None:
-            raise NativeEditorNotFound("GX Works2原生导航中没有找到对应编辑器")
-        tree, item = target
-        self._select_native_tree_item(tree, item)
+            paths = (("程序部件", "程序", self.read_program_name), ("Program", self.read_program_name))
+        tree, item = self._find_project_tree_item(window, session.process_id, paths)
+        self._select_native_tree_item(tree, item, owner=window, process_id=session.process_id)
         self._send_tree_enter(tree)
 
         deadline = time.monotonic() + min(self.timeout, 4.0)
@@ -604,13 +615,7 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
                 user32.AttachThreadInput(current_thread, target_thread, False)
         return True
 
-    @staticmethod
-    def _select_native_tree_item(tree, item):
-        # pywinauto's item.select() first moves the mouse to focus the tree.
-        # TVM_SELECTITEM works in the observed GX navigation without SendInput
-        # or an interactive desktop; check its acknowledgement before Enter.
-        if tree.send_message(0x110B, 9, item.elem) != 1:  # TVM_SELECTITEM / TVGN_CARET
-            raise RuntimeError("GX Works2原生导航未确认节点选择。")
+    _select_native_tree_item = staticmethod(select_tree_item)
 
     @staticmethod
     def _select_native_combo(control, value):
@@ -643,18 +648,31 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         # A remote-I/O parameter project can retain an old MDI MAIN and CPU
         # status text from the preceding project. Its current navigation has
         # only parameters. Never import into that stale program document.
-        for tree in self._main_window(session).descendants(class_name="SysTreeView32"):
-            control_id = getattr(tree, "control_id", None)
-            if not callable(control_id) or control_id() != self.PROJECT_NAVIGATION_TREE_ID:
+        paths = (("程序部件", "程序", self.read_program_name), ("Program", self.read_program_name))
+        try:
+            self._find_project_tree_item(self._main_window(session), session.process_id, paths)
+        except NativeEditorNotFound:
+            raise NativeEditorNotFound(f"当前GX Works2工程的原生导航没有{self.read_program_name}程序源。") from None
+
+    def _find_project_tree_item(self, window, process_id, paths):
+        trees = [tree for tree in window.descendants(class_name="SysTreeView32")
+                 if tree.control_id() == self.PROJECT_NAVIGATION_TREE_ID]
+        if not trees:
+            raise NativeEditorNotFound("未找到当前工程的原生程序导航。")
+        if len(trees) != 1:
+            raise RuntimeError("GX Works2原生工程导航树不唯一。")
+        tree = trees[0]
+        matches = []
+        for path in paths:
+            try:
+                matches.append(tree_item(tree, path, owner=window, process_id=process_id))
+            except IndexError:
                 continue
-            for path in (("程序部件", "程序", self.read_program_name), ("Program", self.read_program_name)):
-                try:
-                    if tree.get_item(path, exact=True) is not None:
-                        return
-                except (IndexError, RuntimeError):
-                    continue
-            raise NativeEditorNotFound(f"当前GX Works2工程的原生导航没有{self.read_program_name}程序源。")
-        raise NativeEditorNotFound("未找到当前工程的原生程序导航。")
+        if not matches:
+            raise NativeEditorNotFound("GX Works2原生导航中没有找到对应编辑器")
+        if len(matches) != 1:
+            raise RuntimeError("GX Works2原生编辑器路径不唯一。")
+        return tree, matches[0]
 
     def _activate_program_editor(self, session):
         self._require_native_program_source(session)
@@ -725,11 +743,8 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         # Original MFC status bar 59393 exposes the actual CPU, including
         # merged/concrete display spellings. It is independent of the caller's
         # requested model and of an old cached project in this GX process.
-        profiles = set()
-        for bar in self._main_window(session).descendants(class_name="msctls_statusbar32"):
-            if bar.control_id() != 59393:
-                continue
-            profiles.update(profile for value in bar.texts() if (profile := native_project_profile(value)) is not None)
+        texts = self._native_project_status_texts(session)
+        profiles = {profile for value in texts if (profile := native_project_profile(value)) is not None}
         return next(iter(profiles)) if len(profiles) == 1 else None
 
     def _current_native_project_codepage_observation(self, session, native_ui_language):
@@ -738,12 +753,16 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         The observation retains the CP936/GB18030 ambiguity in the native
         status resources. A caller needs separate live evidence to resolve it.
         """
-        import win32gui
-        import win32process
         from gxw.native_locale import LANGUAGES, project_codepage_status
 
         if native_ui_language not in LANGUAGES:
             raise RuntimeError('GX Works2原生界面语言未确认，不能读取当前工程语言。')
+        return project_codepage_status(self._native_project_status_texts(session), language=native_ui_language)
+
+    def _native_project_status_texts(self, session):
+        import win32gui
+        import win32process
+
         frame = self._main_window(session)
         frame_handle = int(frame.handle)
         if frame_handle != int(session.window_handle):
@@ -766,10 +785,14 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
 
         if not bound_statusbar():
             raise RuntimeError('GX Works2当前工程语言的状态栏身份已改变。')
-        texts = bar.texts()
+        status = uia_window(bar_handle, session.process_id)
+        panes = status.children()
+        if any(pane.process_id() != session.process_id for pane in panes):
+            raise RuntimeError('GX Works2状态栏分区不属于当前进程。')
+        texts = [pane.element_info.name for pane in panes]
         if not bound_statusbar():
             raise RuntimeError('GX Works2读取当前工程语言时状态栏身份已改变。')
-        return project_codepage_status(texts, language=native_ui_language)
+        return texts
 
     def _wait_dialog(self, session, title_pattern, timeout=None):
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)

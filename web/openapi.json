@@ -4447,6 +4447,21 @@
             ],
             "title": "Return Type"
           },
+          "reuse_constraints": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FBDReuseConstraint"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse Constraints"
+          },
           "save_policy": {
             "anyOf": [
               {
@@ -4534,6 +4549,59 @@
           "request_id"
         ],
         "title": "FBDProposal",
+        "type": "object"
+      },
+      "FBDReuseConstraint": {
+        "additionalProperties": false,
+        "properties": {
+          "fb_type": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Fb Type",
+            "type": "string"
+          },
+          "minimum_instances": {
+            "maximum": 256.0,
+            "minimum": 2.0,
+            "title": "Minimum Instances",
+            "type": "integer"
+          },
+          "outputs": {
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Outputs",
+            "type": "array"
+          },
+          "protection_contacts": {
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Protection Contacts",
+            "type": "array"
+          },
+          "standard_timers": {
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Standard Timers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "fb_type",
+          "minimum_instances"
+        ],
+        "title": "FBDReuseConstraint",
         "type": "object"
       },
       "FBDStoredAllocationField": {

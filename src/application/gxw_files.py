@@ -254,6 +254,12 @@ def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程',
             save_policy=write_report.get('save_policy', 'checked'),
             artifact_state=write_report.get('artifact_state', 'source_checked'),
             source_checks=copy.deepcopy(write_report.get('source_checks', [])))
+        lint = {row['source']: row['fbd_lint'] for row in write_report.get('source_checks', ())
+                if isinstance(row, dict) and 'fbd_lint' in row}
+        if lint:
+            payload['metadata']['validation']['fbd_lint_by_source'] = copy.deepcopy(lint)
+            if logical in lint:
+                payload['metadata']['validation']['fbd_lint'] = copy.deepcopy(lint[logical])
     return payload
 
 
@@ -283,7 +289,7 @@ def transaction_candidate(context, arguments):
     result = edit_offline_project(raw, arguments.get('edits', []),
         declaration_edits=arguments.get('declaration_edits'),
         device_comments=arguments.get('device_comments'), comment_table=arguments.get('comment_table'),
-        save_policy=arguments.get('save_policy', 'draft'))
+        save_policy=arguments.get('save_policy', 'draft'), target_model=context.plc_model)
     program = arguments.get('program') or (context.version or {}).get('program_name')
     from agent_runtime.tool_context import _generation_spec
     spec = _generation_spec(context)

@@ -142,6 +142,56 @@ def read_current_snapshot(
         identity_observer=identity_observer,
     )
 
+
+def read_live_ladder(target_session, *, project_path, program_name):
+    """Read the active simple ladder and its neighboring instruction signatures."""
+    from .live_ladder import LiveLadderDiff
+    from .live_ladder_ui import LiveLadderWindow
+
+    finder = GXWorks2Finder()
+    return LiveLadderDiff(finder, LiveLadderWindow(finder, program=program_name)).read(
+        target_session, project_path=project_path, program_name=program_name,
+    )
+
+
+def apply_live_ladder_diff(target_session, *, project_path, program_name, edits, write_mode="auto"):
+    """Apply one batch of source-bound ladder changes and read back the program.
+
+    Use the instruction rows from `read_live_ladder` with the same session.
+    Each edit supplies its integer `step`, `expected` and `replacement`
+    instructions, and `before` and `after` for the adjacent instructions.
+    An instruction is `{"op": "LD", "args": ["X0"]}`. Use None at an edge.
+
+    A batch of rung edits instead uses `operation="insert_rung"` or
+    `operation="delete_rung"`. Pass the rung's first step, or the END step
+    when appending. The neighboring rungs and `replacement` (insertion)
+    or `expected` (deletion) are complete lists of instructions in native order.
+    For insertion, `after` is the rung currently at the specified step.
+    For deletion, `after` is the rung following the one being deleted.
+    `replace_rung` uses the deletion anchors and adds `replacement`. For
+    `insert_instruction`, insert before the anchored instruction at `step`.
+    `delete_instruction` uses the instruction anchors without `replacement`.
+    `write_mode` selects automatic routing, physical local only, or CSV.
+    """
+    from .live_ladder import LiveLadderDiff
+    from .live_ladder_ui import LiveLadderWindow
+
+    finder = GXWorks2Finder()
+    return LiveLadderDiff(finder, LiveLadderWindow(finder, program=program_name)).apply(
+        target_session, project_path=project_path, program_name=program_name, edits=edits, write_mode=write_mode,
+    )
+
+
+def edit_st_selection(process_id, project_path, cpu, owner, expected, replacement, *, prefix, suffix, kind="program",
+                      target_session=None, expected_sha256=None, syntax_check=False):
+    """Replace a source-bound selection in the active native ST document."""
+    from .live_st import edit_st_selection as apply_selection
+
+    return apply_selection(process_id, project_path, cpu, owner, expected, replacement,
+                           prefix=prefix, suffix=suffix, kind=kind, target_session=target_session,
+                           expected_sha256=expected_sha256, syntax_check=syntax_check)
+
+
 def inspect_current_sync(
     program_csv_path,
     comment_csv_path,

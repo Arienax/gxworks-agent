@@ -112,7 +112,7 @@ The compatibility report describes local installation metadata, signatures, COM 
 
 ## GX Works3 · `.gx3`
 
-GX Works3 uses 11 dedicated MCP tools within the 68-tool `local` catalog. The Web workbench uses GX Works2 for normal project creation. Offline inspection supports 7z-packed `.gx3` files. Native operations require Windows and a local GX Works3 installation. The Windows release includes `PlcAi.GxWorks3Adapter.exe`. For a source checkout, use [the adapter build script](tools/build_gxworks3_adapter.ps1) or set `GXWORKS3_ADAPTER_EXE`.
+GX Works3 has dedicated MCP tools for file workflows and Simulator3. The Web workbench uses GX Works2 for normal project creation. Offline inspection supports 7z-packed `.gx3` files. Native operations require Windows and a local GX Works3 installation. The Windows release includes `PlcAi.GxWorks3Adapter.exe`. For a source checkout, use [the adapter build script](tools/build_gxworks3_adapter.ps1) or set `GXWORKS3_ADAPTER_EXE`.
 
 GX Works3 COM uses the locally registered TypeLib. Third-party integration authorization remains unconfirmed. See [interface provenance](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib).
 
@@ -134,6 +134,7 @@ GX Works3 COM uses the locally registered TypeLib. Third-party integration autho
 | Workflow | What you get |
 | --- | --- |
 | GX Works2 snapshots and CSVs | `list_gxworks2_sessions` discovers open windows and `read_gxworks2_snapshot` captures a read-only copy; `inspect_gxworks2_csv_files` reads exported program and comment CSVs for an explicit CPU. Both return a `source_ref` without selecting an Agent project. |
+| Active-window editing | `--mode local` supports GX Works2 ST and simple LD, and GX Works3 ST. Verified changes remain in the editor pending save. [Write scope and tested limits](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 native source diagnostics | Use CompileInspector on a visible, bound GX Works2 project for vendor compile output. The legacy headless assignment, code comparison and location tools return CAPABILITY_UNSUPPORTED. |
 | Ladder version tests | Execute version-bound test plans, stimuli, and assertions in the configured simulation backend. |
 | Simulator2 live trace | `connect_simulator` and `start_simulator_trace` sample typed signals read-only from a running target for the bundled timeline viewer (scenario inputs act as a plan; tracing itself is read-only). |

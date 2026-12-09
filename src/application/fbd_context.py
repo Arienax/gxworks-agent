@@ -54,19 +54,40 @@ OPTIONAL_RULE_TARGETS = ("FBD.TIMERS",)
 _TIMER_MARKERS = ("ton", "tof", "tp", "ctu", "ctd", "ctud", "timer")
 
 _PRIMITIVE_KINDS = frozenset({
-    "contact", "contact_nc", "contact_rising_negated", "contact_falling_negated",
-    "coil", "input", "output", "comment", "jump", "return", "inout",
+    "contact", "contact_nc", "contact_rising", "contact_falling",
+    "contact_rising_negated", "contact_falling_negated",
+    "coil", "coil_negated", "coil_set", "coil_reset",
+    "input", "output", "comment", "jump", "return", "inout",
 })
 
-# Small always-useful operator set; entries that this CPU does not offer are
-# dropped and reported instead of being invented.
+# Common exact template names to look up in the CPU-bound directory. Preserve
+# the actual spellings and interfaces even for similarly named move variants.
 _COMMON_TEMPLATES = (
-    "function:MOV", "function:@ADD-2", "function:@SUB", "function:@MUL-2",
-    "function:@DIV", "function:@EQ-2", "function:@NE", "function:@GT-2",
+    "function:MOV", "function:MOV_E", "function:MOVE", "function:MOVE_E", "function:EMOV",
+    "function:@ADD-2", "function:@SUB", "function:@MUL-2", "function:@DIV", "function:MOD",
+    "function:@EQ-2", "function:@NE", "function:@GT-2",
     "function:@GE-2", "function:@LT-2", "function:@LE-2", "function:@AND-2",
-    "function:@OR-2", "function:@XOR-2", "function:NOT", "function_block:TON",
-    "function_block:CTU",
+    "function:@OR-2", "function:@XOR-2", "function:NOT",
+    "function:SEL", "function:SEL_E", "function:LIMIT", "function:LIMIT_E",
+    "function_block:TON", "function_block:TON_E", "function_block:TON_10", "function_block:TON_10_E",
+    "function_block:TOF", "function_block:TOF_E", "function_block:TP", "function_block:TP_E",
+    "function_block:CTU", "function_block:CTU_E", "function_block:CTD", "function_block:CTD_E",
+    "function_block:CTUD", "function_block:CTUD_E", "function_block:SR", "function_block:RS",
+    "function_block:R_TRIG", "function_block:R_TRIG_E", "function_block:F_TRIG", "function_block:F_TRIG_E",
 )
+
+_STANDARD_LIBRARY_STREAMS = frozenset({"iec.lif", "iecfunction.lif", "melsec.lif", "melsecfunction.lif"})
+
+# Match task intent to existing official interfaces. The manual establishes the
+# operation; the catalog supplies the name, owner, arity and port types.
+_VALUE_BEHAVIORS = {
+    'select_two': (r'二选一|两路.{0,6}(?:选择|切换)|two[ -]way select', {'SEL', 'SEL_E'}),
+    'select_multiple': (r'多路选择|多路切换|三选一|四选一|multiplex', {'MUX', 'MUX_E'}),
+    'clamp': (r'限幅|钳位|夹紧|上下限|\bclamp\b',
+              {'LIMIT', 'LIMITATION', 'LIMIT_E', 'MAX', 'MAX_E', 'MIN', 'MIN_E'}),
+    'conditional_move': (r'条件传送|(?:条件|才|允许|许可|使能|仅当)[^。；，,]{0,42}(?:传送|搬运|复制)|conditional (?:move|transfer)',
+                         {'MOV', 'MOV_E', 'MOVE_E'}),
+}
 
 _BASIC_TYPES = frozenset({
     "BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "USINT", "INT", "UINT",
@@ -302,6 +323,33 @@ def _resolve(name, by_key, by_template):
     return (by_template.get(text.casefold())
             or by_key.get(text.casefold())
             or by_key.get(re.sub(r"-\d+$", "", text).casefold()))
+
+
+def _standard_catalog_entry(node):
+    """Only promote a known callable automatically when its owner is standard."""
+    origin = node.get('origin') or {}
+    kind = origin.get('kind')
+    if (not origin or node['template'].casefold().startswith('function:@')
+            or node.get('call_kind') == 'instruction_block'):
+        return True
+    if kind in {'standard_iec', 'bound_vendor_library'}:
+        return True
+    return kind == 'bound_library' and str(origin.get('stream', '')).casefold() in _STANDARD_LIBRARY_STREAMS
+
+
+def _value_behavior_matches(node, requested):
+    origin = node.get('origin') or {}
+    stream = str(origin.get('stream', '')).casefold()
+    if stream not in _STANDARD_LIBRARY_STREAMS or not _standard_catalog_entry(node):
+        return []
+    name = str(origin.get('name') or '').upper()
+    ports = node.get('ports') or ()
+    if stream.startswith('melsec') and name in {'MAX', 'MIN'}:
+        # These are range reducers over a device span, not pairwise clamps.
+        return []
+    return [behavior for behavior, names in requested.items() if name in names and
+            (behavior != 'conditional_move' or any(
+                str(port.get('name', '')).casefold() == 'en' and port.get('side') == 'in' for port in ports))]
 
 
 def _normalize_templates(templates):
@@ -550,18 +598,34 @@ def select_task_catalog(catalog, *, scope=DEFAULT_CATALOG_SCOPE, templates=None,
             add(node, "connection_primitive")
     common_missing = []
     for name in _COMMON_TEMPLATES:
-        node = _resolve(name, by_key, by_template)
-        if node is None:
+        node = by_template.get(name.casefold())
+        if node is None or not _standard_catalog_entry(node):
             common_missing.append(name)
             continue
         add(node, "common_operator")
     for name in _discovery_names(discovery):
         add(_resolve(name, by_key, by_template), "capability_discovery")
     from knowledge.capability_discovery import functional_queries, _matches_purpose, process_behavior_preferences
+    from knowledge.analysis_router import positive_requirement_text
+    intent = positive_requirement_text(request)
+    value_behaviors = {behavior: names for behavior, (pattern, names) in _VALUE_BEHAVIORS.items()
+                       if re.search(pattern, intent, re.I)}
+    mux_count = re.search(r'([234二三四])\s*(?:路|选一|[- ]way)', intent)
+    mux_arity = '234'['二三四'.index(mux_count[1])] if mux_count and mux_count[1] in '二三四' else (
+        mux_count[1] if mux_count else None)
     preferences = process_behavior_preferences(request)
     functions = {query['function'] for query in functional_queries(request)} | set(preferences)
     preferred = set()
+    value_matches = {}
     for node in nodes:
+        value_match = _value_behavior_matches(node, value_behaviors)
+        if 'select_multiple' in value_match and mux_arity and not node['template'].endswith('-' + mux_arity):
+            value_match.remove('select_multiple')
+        if value_match:
+            template = str(node.get('template'))
+            add(node, 'process_semantics')
+            preferred.add(template)
+            value_matches[template] = value_match
         matched = functions.intersection(node.get('semantic_functions') or ())
         if not matched and node.get('description_source'):
             matched = {name for name in functions if _matches_purpose(name, node.get('description'))}
@@ -588,6 +652,10 @@ def select_task_catalog(catalog, *, scope=DEFAULT_CATALOG_SCOPE, templates=None,
     for name in _declared_types(declarations, previous):
         add(_resolve("function_block:" + name, by_key, by_template)
             or _resolve("function:" + name, by_key, by_template), "declared_type")
+    for node in nodes:
+        if (node.get('kind') == 'function_block'
+                and (node.get('origin') or {}).get('kind') == 'project_custom'):
+            add(node, 'project_definition')
 
     chosen = _closure(list(selected.values()), by_key, by_template, available_structures)
     dependencies = set()
@@ -606,8 +674,9 @@ def select_task_catalog(catalog, *, scope=DEFAULT_CATALOG_SCOPE, templates=None,
     ordering = {str(node.get("template")): index for index, node in enumerate(nodes)}
     ordered = sorted(selected.values(), key=lambda item: (
         str(item.get('template')) not in preferred, ordering.get(str(item.get("template")), 10 ** 6)))
-    ordered = [{**node, 'selection_priority': 'behavior_match'} if str(node.get('template')) in preferred else node
-               for node in ordered]
+    ordered = [{**node, 'selection_priority': 'behavior_match',
+                **({'task_behaviors': value_matches[node['template']]} if node['template'] in value_matches else {})}
+               if str(node.get('template')) in preferred else node for node in ordered]
     required, structure_gaps = _required_structures(ordered, available_structures)
     required = _structure_closure(required, available_structures)
     return {
@@ -1125,6 +1194,10 @@ def _scope_paragraph(selection, rules, paths=None):
         "`get_fbd_catalog` 的 `templates` 补取（MCP），Web 端请在答复中报告缺少的模板，"
         "不要凭记忆补写模板或假设全目录可用。",
         "- 引用数据与输入输出的连线端口一律以随附接口为准；嵌套 FB/复合类型依赖已按端口类型展开。",
+        "- 新逻辑优先使用当前 CPU 目录内的标准块与原生触点、线圈。常用选择包括传送、算术、比较、"
+        "定时、计数、选择、限幅和沿检测。核对实际模板名、端口及 EN/ENO 语义，例如 `MOVE_E` 与 `MOV`。",
+        "- 泛型比较和算术按工艺选择有符号性与位宽。固定字寄存器使用绑定原地址的显式类型全局标签，"
+        "在读写两端使用同一标签；裸字设备参与比较可能被按 INT 解释（C9215）。",
         "- `selection_priority=behavior_match` 标明与本次明确行为匹配的优选项：按接通/断开延时、"
         "沿方向、计数方向、置/复位优先、具体比较关系和逻辑操作选块；随后核对已确认方案与既有绑定。",
         f"- 必需语言规则：{', '.join(rules.get('required_targets') or ())}（已读取）。",
@@ -1138,6 +1211,16 @@ def _scope_paragraph(selection, rules, paths=None):
         "`origin` 标明标准 IEC、语言内建、已绑定库、项目自定义或未知来源。名称相同不能证明行为等价，"
         "未知块缺少接口或行为依据时明确报告缺项，不自行替换为猜测实现。",
     ]
+    if any(node.get('task_behaviors') for node in selection['nodes']):
+        lines.append("- `task_behaviors` 指明二选一、多路选择、限幅或条件传送的当前库候选。"
+                     "核对选择索引、上下限顺序和数据类型，限幅优先使用一个实际可用的限幅块。"
+                     "条件传送核对 EN 和写入目的端的方向，按目录连接；条件关闭时保持原目标值。")
+    if any('select_multiple' in node.get('task_behaviors', ()) for node in selection['nodes']):
+        lines.append("- 三菱标准多路选择的首路索引为 1。输入为零基索引时先按工艺限幅并转换为一基，"
+                     "然后按当前目录的真实端口顺序连接各路。")
+    if any(reason == 'project_definition' for reason in selection['selected'].values()):
+        lines.append("- 项目自定义 FB 已随目录提供保存的类型和端口。明确要求多实例复用时，"
+                     "用同一类型和不同的实例名，在主图保留要求的保护、定时和输出。")
     joint = (paths.get("joint_multi_source_transaction") or {})
     if joint.get("supported"):
         lines.append("- 可以返回 `edit_gxw_project`：在一次提交中同时修改 ST 接口/正文与全部受影响 "
@@ -1146,7 +1229,7 @@ def _scope_paragraph(selection, rules, paths=None):
         lines.append("- 本次没有可编辑的已保存源码：Web 生成响应只返回 {\"summary\",\"model\"}；"
                      "MCP 调用 `create_fbd_candidate` 时直接将 `parameter_schema` 图形对象作为顶层 `model` 参数传入"
                      "（do not wrap another {summary, model} object inside model）。"
-                     "缺少 ST 功能块时可先用 `create_fbd_candidate(operation=\"create_st_fb\")` 无基底创建定义，"
+                     "符合 ST FB 使用条件且缺少定义时，可先用 `create_fbd_candidate(operation=\"create_st_fb\")` 无基底创建，"
                      "再读取保存版本并用 `operation=\"edit\"` 组装主图；跨源码事务需要已保存版本入口。")
     return "\n".join(lines)
 
@@ -1194,8 +1277,9 @@ def compose_fbd_context(*, request, plc_model, catalog, confirmed_spec=None, pre
         # about; its interface, body and callers then join the same closure.
         known = {str(name).casefold()
                  for name in (source.get("relevance") or {}).get("involved_definitions") or ()}
-        selected_names = {str(node.get("template")).split(":", 1)[1].casefold()
-                          for node in selection["nodes"] if ":" in str(node.get("template"))}
+        selected_names = {template.split(":", 1)[1].casefold()
+                          for template, reason in selection['selected'].items()
+                          if ':' in template and reason != 'project_definition'}
         definitions = {str(row.get('name')).casefold() for row in source.get('pous', ())
                        if row.get('kind') in ('function_block', 'function')}
         missing = (selected_names & definitions) - known

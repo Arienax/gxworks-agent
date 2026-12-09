@@ -254,6 +254,19 @@ def test_mcp_failed_native_delivery_keeps_its_diagnostic_status_and_artifacts():
     assert result['data']['activation_blocked'] is True
 
 
+def test_fbd_saved_candidate_mcp_projects_the_explicit_reuse_receipt():
+    from agent_runtime.messages import ToolResult
+    from agent_runtime.runtime import public_tool_result_data
+
+    name = 'create_fbd_candidate'
+    reuse = {'status': 'passed', 'checks': [{'fb_type': 'FB_Motor', 'minimum_instances': 3,
+             'instances': ['Motor1', 'Motor2', 'Motor3'], 'status': 'passed'}], 'findings': []}
+    value = {'ok': True, 'tool': name, 'data': {'delivery': {'preferred_format': 'gxw'},
+             'validation': {'fbd_reuse': reuse, 'gx_compile': 'not_run'}}}
+    result = public_tool_result_data(ToolResult('candidate', name, '', value))
+    assert result['data']['validation']['fbd_reuse'] == reuse
+
+
 @pytest.mark.parametrize('mode', ['st', 'sfc'])
 def test_new_generation_discovery_never_starts_native_processes(monkeypatch, mode):
     from agent_runtime.tool_context import build_tool_context

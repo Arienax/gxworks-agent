@@ -65,7 +65,8 @@ def _source_label_device(value, pin, word_count):
     return None
 
 
-def inspect_graph(program, sources):
+def inspect_graph(program, sources, *, include_quality=False):
+    cpu = sources.effective_model
     findings, contracts, endpoints, calls, actuals = [], {}, {}, {}, {}
     source_device_views = []
     memberships = {n.offset: index for index, view in enumerate(program.block_views()) for n in view.nodes}
@@ -73,12 +74,12 @@ def inspect_graph(program, sources):
     rules = {}
     for target in ('FBD.LITERALS', 'FBD.TYPES', 'FBD.OPERATORS', 'FBD.CALL.BINDING', 'FBD.TIMERS'):
         try:
-            rules[target] = language_rules(target, sources.cpu)
+            rules[target] = language_rules(target, cpu)
         except FBDSemanticError as error:
             if target != 'FBD.TIMERS':
                 findings.append(dict(error.finding, source_name=program.logical_name, rule=target))
             rules[target] = {}
-    supported_types = available_types(sources.cpu, rules['FBD.TYPES'])
+    supported_types = available_types(cpu, rules['FBD.TYPES'])
 
     def add(code, message, *, node=None, severity='error', **details):
         row = dict(code=code, severity=severity, message=message, source_name=program.logical_name, **details)
@@ -171,7 +172,7 @@ def inspect_graph(program, sources):
                 filtered = [kind for kind in types if kind in supported_types or kind.startswith(('STRUCT:', 'FB:', 'ARRAY'))]
                 if not filtered:
                     add('fbd_type_not_supported', 'The declared value type is unavailable for the selected CPU members',
-                        node=node, port=port['name'], actual_types=list(types), plc_model=sources.cpu)
+                        node=node, port=port['name'], actual_types=list(types), plc_model=cpu)
                 endpoints[key]['types'] = filtered
             source_pin = source_block_pin(calls.get(node.offset),
                                           port.get('formal_name') or port.get('name'))
@@ -200,7 +201,7 @@ def inspect_graph(program, sources):
             from plc.instruction_constraints import _cpu_members
             operator = re.sub(r'-\d+$', '', node.symbol.upper().lstrip('@'))
             conflict = rules['FBD.OPERATORS'].get('source_conflicts', {}).get(operator)
-            if conflict and set(_cpu_members(sources.cpu)).intersection(conflict['models']):
+            if conflict and set(_cpu_members(cpu)).intersection(conflict['models']):
                 add('fbd_operator_source_conflict', 'Operator typing has an unresolved source difference',
                     node=node, severity='unverified', rule='FBD.OPERATORS',
                     source_difference=conflict['reason'])
@@ -240,24 +241,34 @@ def inspect_graph(program, sources):
                                               block=memberships[offset], rule='FBD.CALL.BINDING'))
 
     graph = build_connectivity_graph(program)
-    net_ports, dependencies, bound_inputs = {}, [], set()
+    net_ports, dependencies, bound_inputs, rail_inputs = {}, [], set(), set()
+    rail_offsets = {w.offset for w in program.wires if w.is_left_rail}
     for net in graph.nets:
         keys = [(p.node_offset, p.port_index) for p in net.ports]
         known = [key for key in keys if key in endpoints]
         outputs = [key for key in known if endpoints[key].get('side') == 'out']
         inputs = [key for key in known if endpoints[key].get('side') == 'in']
-        if outputs:
+        powered = bool(rail_offsets.intersection(net.wire_offsets))
+        if powered:
+            rail_inputs.update(inputs)
+            for key in inputs:
+                if endpoints[key].get('types') is not None:
+                    endpoints[key]['types'] = list({'BOOL'}.intersection(endpoints[key]['types']))
+            if outputs:
+                add('fbd_multiple_drivers', 'Left power rail is connected to an output driver',
+                    net=net.index, block=net.block_index)
+        if outputs or powered:
             bound_inputs.update(inputs)
         net_ports[net.index] = (outputs, inputs)
         relay = bool(outputs) and all(nodes[key[0]].kind in GRAPH_CONTACT_NODE_KINDS for key in outputs) and all(
-            endpoints[key].get('relay') or endpoints[key].get('formal_name') == 'EN' or
+            endpoints[key].get('relay') or 'BOOL' in (endpoints[key].get('types') or ()) and key[0] in calls or
             nodes[key[0]].kind in (NodeKind.OUTPUT, NodeKind.INOUT) for key in inputs)
         if len(outputs) > 1 and not relay:
             add('fbd_multiple_drivers', 'Data input has multiple output drivers', net=net.index,
                 block=net.block_index, ports=[dict(node_offset=k[0], port=endpoints[k].get('name')) for k in outputs])
         implicit_rail = inputs and all(nodes[key[0]].kind in GRAPH_CONTACT_NODE_KINDS and
                                       nodes[key[0]].port_point(key[1]).x == 1 for key in inputs)
-        if len(keys) > 1 and (not inputs or not outputs and not implicit_rail) and not relay:
+        if len(keys) > 1 and (not inputs or not outputs and not implicit_rail and not powered) and not relay:
             add('fbd_net_direction', 'Connection needs both a producer and a consumer endpoint',
                 net=net.index, block=net.block_index,
                 ports=[dict(node_offset=k[0], port=endpoints[k].get('name')) for k in known])
@@ -354,7 +365,7 @@ def inspect_graph(program, sources):
                     from plc.validation import (parse_device_address, _validate_device_address, _validate_writable_device,
                                                 device_address_radix, is_bit_device)
                     device = label_device or value['text']
-                    prefix, index = parse_device_address(device, sources.cpu)
+                    prefix, index = parse_device_address(device, cpu)
                     if label_device and prefix in ('T', 'C'):
                         add('fbd_device_value_view_coverage',
                             'Timer/counter label storage needs the selected device contract.',
@@ -362,22 +373,22 @@ def inspect_graph(program, sources):
                         continue
                     if isinstance(layout, dict):
                         storage_bits = 16 if label_device else (value.get('storage') or {}).get('bits')
-                        if storage_bits != source_unit_bits or is_bit_device(device, sources.cpu):
+                        if storage_bits != source_unit_bits or is_bit_device(device, cpu):
                             add('fbd_source_device_layout_mismatch',
                                 'The actual device does not have the source-required word width.',
                                 node=call_node, formal=formal.get('formal_name'), expression=value['text'],
                                 expected_device_unit_bits=source_unit_bits, actual_storage_bits=storage_bits)
                             continue
-                        radix = device_address_radix(prefix, sources.cpu)
+                        radix = device_address_radix(prefix, cpu)
                         addresses = []
                         for word_offset in range(source_word_count):
                             current = index + word_offset
                             suffix = format(current, 'X') if radix == 16 else format(current, 'o') if radix == 8 else str(current)
                             address = prefix + suffix
-                            _validate_device_address(address, '$.fbd.source_device_layout', sources.cpu,
+                            _validate_device_address(address, '$.fbd.source_device_layout', cpu,
                                                      expected_prefixes={prefix})
                             if source_pin.get('direction') in {'output', 'in_out'}:
-                                _validate_writable_device(address, '$.fbd.source_device_layout', sources.cpu)
+                                _validate_writable_device(address, '$.fbd.source_device_layout', cpu)
                             addresses.append(address)
                         source_domain = type_domain(source_pin.get('type'), rules['FBD.TYPES'])
                         actual_domain = set(value.get('types') or ())
@@ -424,9 +435,9 @@ def inspect_graph(program, sources):
                                 actual_storage_bits=(value.get('storage') or {}).get('bits'))
                         continue
                     last = index + width // 16 - 1
-                    radix = device_address_radix(prefix, sources.cpu)
+                    radix = device_address_radix(prefix, cpu)
                     suffix = format(last, 'X') if radix == 16 else format(last, 'o') if radix == 8 else str(last)
-                    _validate_device_address(prefix + suffix, '$.fbd.device_span', sources.cpu)
+                    _validate_device_address(prefix + suffix, '$.fbd.device_span', cpu)
                     endpoints[terminal_key]['types'] = (
                         [source_operation_type] if source_operation_type in {'DINT', 'DWORD', 'REAL', 'LREAL'}
                         else ['INT','WORD'] if width == 16 else ['DINT','DWORD','REAL'])
@@ -525,8 +536,7 @@ def inspect_graph(program, sources):
                 'fbd_unpowered_contact_input',
                 (
                     f"{node.kind.value} '{node.symbol}' IN port has no left power rail or upstream BOOL driver "
-                    "(structured FBD parameter networks do not inject a left rail; drive contacts from "
-                    "input('TRUE') or use input/output terminals to avoid native 0x500c2010/0x500c2020)"
+                    "(connect left_rail.OUT, an upstream contact or a BOOL input to IN)"
                 ),
                 node=node,
                 severity='unverified',
@@ -549,7 +559,7 @@ def inspect_graph(program, sources):
             ) or None
             overlap = explicit_device_pool_overlap(
                 value['text'],
-                cpu=sources.cpu,
+                cpu=cpu,
                 system_variable_ranges=pool_ranges,
                 data_type=value.get('data_type') or 'BOOL',
                 view_bits=view_bits,
@@ -593,10 +603,10 @@ def inspect_graph(program, sources):
         for output in outputs:
             for input_ in inputs:
                 if output[0] in actuals and input_[0] in calls:
-                    access[input_[0]]['read'].update(storage_keys(actuals[output[0]], plc_model=sources.cpu,
+                    access[input_[0]]['read'].update(storage_keys(actuals[output[0]], plc_model=cpu,
                         view_bits=endpoints[output].get('storage_view_bits')))
                 if input_[0] in actuals and output[0] in calls:
-                    access[output[0]]['write'].update(storage_keys(actuals[input_[0]], plc_model=sources.cpu,
+                    access[output[0]]['write'].update(storage_keys(actuals[input_[0]], plc_model=cpu,
                         view_bits=endpoints[input_].get('storage_view_bits')))
     for index, earlier in enumerate(ordered):
         for later in ordered[index + 1:]:
@@ -615,7 +625,7 @@ def inspect_graph(program, sources):
             en = [key for key, port in endpoints.items() if key[0] == producer and port.get('formal_name') == 'EN']
             controlled = any(other['kind'] == 'enable' and other['source'] == producer and other['target'] == edge['target']
                              for other in dependencies)
-            if en and not controlled:
+            if en and not all(key in rail_inputs for key in en) and not controlled:
                 add('fbd_result_enable_coverage', 'Data use is not guarded by the producing call ENO; retained/undefined result behavior needs its call contract',
                     severity='unverified', node=nodes[edge['target']], dependency=edge)
     instances = []
@@ -635,11 +645,16 @@ def inspect_graph(program, sources):
             conditions['missing_conditions'].append('callee_language')
         conditions['disabled_state'] = 'unverified' if conditions['missing_conditions'] else 'source_contract_required'
         instances.append(conditions)
-    return dict(contracts=contracts, findings=findings,
-                execution=dict(order=ordered, dependencies=dependencies, instances=instances,
-                               status='static_dependencies_only'),
-                source_device_views=source_device_views,
-                resolved_types={f'{key[0]}:{key[1]}': sorted(value) if value is not None else None for key, value in domains.items()})
+    result = dict(contracts=contracts, findings=findings,
+                  execution=dict(order=ordered, dependencies=dependencies, instances=instances,
+                                 status='static_dependencies_only'),
+                  source_device_views=source_device_views,
+                  resolved_types={f'{key[0]}:{key[1]}': sorted(value) if value is not None else None for key, value in domains.items()})
+    if include_quality:
+        from .fbd_lint import inspect_quality
+        result['fbd_lint'] = inspect_quality(program, sources, calls=calls, endpoints=endpoints,
+            net_ports=net_ports, actuals=actuals, rail_inputs=rail_inputs)
+    return result
 
 
 def introduced_findings(before, after):

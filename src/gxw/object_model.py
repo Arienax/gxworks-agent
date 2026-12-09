@@ -136,6 +136,14 @@ def _catalog_origin(entry, sources):
             entry['semantic_behaviors'] = [behavior]
 
 
+# Ordinary 2x2 primitives with independently decoded node kinds.
+_GRAPHIC_KINDS = {key.value: code for code, key in (
+    (6, NodeKind.COIL_NEGATED), (7, NodeKind.COIL_SET), (8, NodeKind.COIL_RESET),
+    (9, NodeKind.JUMP), (10, NodeKind.RETURN), (15, NodeKind.INOUT),
+    (17, NodeKind.CONTACT_RISING), (18, NodeKind.CONTACT_FALLING),
+    (19, NodeKind.CONTACT_RISING_NEGATED), (20, NodeKind.CONTACT_FALLING_NEGATED))}
+
+
 def catalog_description(*, sources=None, program=None):
     result = [{"template": key, "kind": n.kind.value, "type_name": n.type_name,
              "symbol": n.symbol if n.kind == NodeKind.FUNCTION else "",
@@ -145,7 +153,7 @@ def catalog_description(*, sources=None, program=None):
     comment=source_node_template('comment',sources)
     result.append(dict(template='comment',kind='comment',symbol='',type_name=None,
         width=comment.bbox.right,height=comment.bbox.bottom,ports=[]))
-    for key in ('jump','return','inout','contact_rising_negated','contact_falling_negated'):
+    for key in _GRAPHIC_KINDS:
         node=source_node_template(key,sources)
         result.append(dict(template=key,kind=node.kind.value,symbol=node.symbol,type_name=None,
             width=2,height=2,ports=_ports(node,sources,bind_instance=False)))
@@ -193,6 +201,18 @@ def catalog_description(*, sources=None, program=None):
                             fact_ids=contract['fact_ids'], conditions=contract['conditions'],
                             conditions_status=contract['conditions_status'])
             result.append(item)
+            if key in ('function:MUX-2', 'function:MUX_E-2') and matches[0][0].casefold() in {
+                    'iec.lif', 'iecfunction.lif'}:
+                for arity in (3, 4):
+                    expanded = key.removesuffix('-2') + f'-{arity}'
+                    try:
+                        variant = source_node_template(expanded, sources)
+                        variant_ports = sources.callable(variant, bind_instance=False)['ports']
+                    except GXWFormatError:
+                        continue
+                    result.append({**item, 'template': expanded, 'symbol': variant.symbol,
+                                   'width': variant.bbox.right, 'height': variant.bbox.bottom,
+                                   'ports': variant_ports})
     if sources is not None and program is not None:
         for node in program.nodes:
             if node.kind not in (NodeKind.FUNCTION, NodeKind.FUNCTION_BLOCK):
@@ -217,6 +237,21 @@ def catalog_description(*, sources=None, program=None):
     for entry in result:
         if entry['kind'] in ('function', 'function_block'):
             _catalog_origin(entry, sources)
+    if sources is not None:
+        # The legacy templates describe geometry even when the target cannot
+        # bind their callable interface. Keep that fallback for imported
+        # objects, but only offer source-bindable templates for new calls.
+        seeded = set(native_catalog())
+        available = []
+        for entry in result:
+            if (entry['kind'] in ('function', 'function_block')
+                    and entry['template'] in seeded and 'prototype_offset' not in entry):
+                try:
+                    sources.callable(source_node_template(entry['template'], sources), bind_instance=False)
+                except GXWFormatError:
+                    continue
+            available.append(entry)
+        return available
     return result
 
 
@@ -306,15 +341,12 @@ def _source_fb_template(key, sources):
 
 def source_node_template(key, sources, *, symbol=None, fbd_contract=None):
     """One constructor for parameter lowering and the existing v2 writer."""
-    if key in ('jump','return','inout','contact_rising_negated','contact_falling_negated'):
+    if key in _GRAPHIC_KINDS:
         # SC_EDIT GetGD2BoxType/SetBoxType and independently authored sources
         # bind these codes to the ordinary node envelope. Their geometry is
         # shared with the saved 2x2 primitives, without an object-ID tail.
-        kind={'jump':(NodeKind.JUMP,9),'return':(NodeKind.RETURN,10),
-              'inout':(NodeKind.INOUT,15),'contact_rising_negated':(NodeKind.CONTACT_RISING_NEGATED,19),
-              'contact_falling_negated':(NodeKind.CONTACT_FALLING_NEGATED,20)}[key]
-        template=native_catalog()['contact']
-        return replace(template,kind=kind[0],kind_code=kind[1],
+        template = native_catalog()['coil' if key.startswith('coil') else 'contact']
+        return replace(template, kind=NodeKind(key), kind_code=_GRAPHIC_KINDS[key],
             symbol=('Label1' if key=='jump' else '' if key=='return' else 'X0'),
             bbox=Rect(0,0,2,2),ports=template.ports[:1] if key in ('jump','return') else template.ports)
     if key=='comment':
@@ -465,7 +497,10 @@ class ProjectSourceContext:
         """Resolve pending declaration edits without rebasing source offsets."""
         documents = dict(self.declarations)
         for name, patch in (declaration_edits or {}).items():
-            if name not in documents or not isinstance(patch, dict) or set(patch) - {'upserts', 'renames', 'remove', 'order', 'return_type'}:
+            if name not in documents:
+                raise GXWFormatError(f'Unknown declaration table {name!r}; use a saved declaration_tables key: '
+                                     + ', '.join(documents))
+            if not isinstance(patch, dict) or set(patch) - {'upserts', 'renames', 'remove', 'order', 'return_type'}:
                 raise GXWFormatError('invalid declaration table edit')
             from .offline_authoring import _edited_document
             from .offline_project import read_offline_project
@@ -561,7 +596,7 @@ def export_object_model(program, declarations=None, *, sources=None):
     return model
 
 
-def source_checks(context, *, semantic=None):
+def source_checks(context, *, semantic=None, lint_before=None, lint_edit=False, edited_definitions=()):
     """Check saved graph bindings and known types without requiring compilation.
 
     Serialized intrinsic connectors and unresolved device widths remain explicit
@@ -617,7 +652,7 @@ def source_checks(context, *, semantic=None):
                             name=row.name,
                             message=overlap['message'],
                         ))
-    semantic = semantic if semantic is not None else inspect_graph(context.program, context.sources)
+    semantic = semantic if semantic is not None else inspect_graph(context.program, context.sources, include_quality=True)
     findings.extend(row for row in semantic['findings'] if row not in findings)
     from .structured_pou import structured_block_text
     destinations = {}
@@ -643,9 +678,14 @@ def source_checks(context, *, semantic=None):
         if node.kind==NodeKind.JUMP and len(destinations.get(node.symbol.casefold(),()))!=1:
             findings.append(dict(code='fbd_jump_target_unresolved',severity='error',
                 node_offset=node.offset,message='jump requires one current network label: '+node.symbol))
-    return dict(structure='passed',status='failed' if any(item.get('severity')=='error' for item in findings)
-                else 'unverified' if findings else 'passed',findings=findings,
-                execution=semantic['execution'], resolved_types=semantic['resolved_types'])
+    result = dict(structure='passed',status='failed' if any(item.get('severity')=='error' for item in findings)
+                  else 'unverified' if findings else 'passed',findings=findings,
+                  execution=semantic['execution'], resolved_types=semantic['resolved_types'])
+    if 'fbd_lint' in semantic:
+        from .fbd_lint import quality_receipt
+        result['fbd_lint'] = quality_receipt(semantic['fbd_lint'], before=lint_before,
+            after=context.program if lint_edit else None, edited_definitions=edited_definitions)
+    return result
 
 
 def _uint(value):
@@ -980,7 +1020,7 @@ def build_object_program(source, model, *, sources=None, original_sources=None, 
 
 
 def prepare_object_project(model, *, baseline=None, save_policy='checked', declarations=None,
-                           defer_project_checks=False):
+                           defer_project_checks=False, target_model=None):
     """Apply the existing editor rules before selecting a project save backend."""
     if save_policy not in ('draft', 'checked'):
         raise GXWFormatError('save_policy must be draft or checked')
@@ -1002,14 +1042,14 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     raw = default_baseline() if baseline is None else baseline
     if 'networks' in model:
         from .ladder_lowering import fbd_topology_to_object_model
-        lowering_context = read_project_context(raw, model.get('program'))
+        lowering_context = read_project_context(raw, model.get('program'), target_model=target_model)
         if declarations:
             final_documents = {**lowering_context.declarations, **declarations}
             lowering_context = replace(lowering_context, declarations=final_documents,
                 sources=lowering_context.sources.with_declarations(final_documents))
         model = fbd_topology_to_object_model(model, lowering_context)
     if model.get('schema_version') == 2:
-        context = read_project_context(raw, model.get('program'))
+        context = read_project_context(raw, model.get('program'), target_model=target_model)
         source, documents, program_names, sources = context.program, context.declarations, context.programs, context.sources
     else:
         source, documents, program_names = read_project(raw, model.get('program'))
@@ -1025,18 +1065,23 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
            for name, document in changed.items()):
         raise GXWFormatError('stale or foreign declaration source in FBD transaction')
     for logical, patch in edits.items():
-        if logical not in documents or not isinstance(patch, dict) or set(patch) - {"upserts", "renames", "remove", "order", "return_type"}:
+        if logical not in documents:
+            raise GXWFormatError(f'Unknown declaration table {logical!r}; use a saved declaration_tables key: '
+                                 + ', '.join(documents))
+        if not isinstance(patch, dict) or set(patch) - {"upserts", "renames", "remove", "order", "return_type"}:
             raise GXWFormatError("invalid declaration table edit")
         if logical in changed:
             raise GXWFormatError('declaration table is edited twice in the FBD transaction: '+logical)
         from .offline_authoring import _edited_document
         from .offline_project import read_offline_project
         changed[logical] = _edited_document(read_offline_project(raw).context,
-            sources or ProjectCallableSources.from_project(raw, source.logical_name, documents),
+            sources or ProjectCallableSources.from_project(raw, source.logical_name, documents,
+                                                           target_model=target_model),
             documents[logical], patch)
         if not defer_project_checks and save_policy == 'checked' and patch.get('renames') and documents[logical].scope == 'global' and len(program_names) > 1:
             raise GXWFormatError('global label rename requires all program references; this edit is bound to one Program.pou')
-    context = (sources or ProjectCallableSources.from_project(raw, source.logical_name, documents)).with_declarations(
+    context = (sources or ProjectCallableSources.from_project(raw, source.logical_name, documents,
+                                                             target_model=target_model)).with_declarations(
         {**documents, **changed}) if changed else sources
     program = build_object_program(source, model, sources=context if sources is not None else None,
                                    original_sources=sources if changed else None, save_policy=save_policy)
@@ -1048,7 +1093,8 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
                 continue
             reference = re.compile(r'(?<!\w)' + re.escape(old_name) + r'(?!\w)', re.IGNORECASE)
             if any(node.kind != NodeKind.FUNCTION and reference.search(node.symbol) for node in program.nodes):
-                original_sources = sources or ProjectCallableSources.from_project(raw, source.logical_name, documents)
+                original_sources = sources or ProjectCallableSources.from_project(
+                    raw, source.logical_name, documents, target_model=target_model)
                 binding = original_sources.label(old_name)
                 if binding is None or binding[0] == logical:
                     raise GXWFormatError('renamed label still has a graph reference; update graph and declaration together: ' + old_name)
@@ -1065,7 +1111,8 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     # Synchronize only explicitly new/renamed/retyped instances. Imported
     # unresolved instances are read issues, not permission to repair their
     # declarations during a no-op or an unrelated graph edit.
-    current = context or ProjectCallableSources.from_project(raw, source.logical_name, documents)
+    current = context or ProjectCallableSources.from_project(raw, source.logical_name, documents,
+                                                             target_model=target_model)
     originals = {node.offset: node for node in source.nodes}
     instance_types = {}
     for node in program.nodes:
@@ -1111,11 +1158,14 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
             current.source_prototype(node)
     if not defer_project_checks:
         from .fbd_validation import inspect_graph, require_graph_checks
-        before_context = read_project_context(raw, source.logical_name)
-        before = source_checks(before_context)
+        before_context = read_project_context(raw, source.logical_name, target_model=target_model)
+        before = source_checks(before_context, semantic=inspect_graph(source, before_context.sources))
         after_context = replace(before_context, program=program, declarations={**documents, **changed}, sources=current)
-        after = source_checks(after_context, semantic=inspect_graph(program, current))
+        from .fbd_lint import require_lint
+        after = source_checks(after_context, semantic=inspect_graph(program, current, include_quality=True),
+                              lint_before=source, lint_edit=True)
         require_graph_checks(before['findings'], after['findings'], save_policy=save_policy)
+        require_lint(after['fbd_lint'], save_policy=save_policy)
     return prepare_project_write(raw, program, declarations=changed, sync_fb_declarations=False)
 
 

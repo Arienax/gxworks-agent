@@ -93,6 +93,19 @@ def program_title(owner, kind='program', implementation='fbd', *, language='zh-C
             + ' [' + ('ST' if implementation == 'st' else ui_text('language_fbd', language)) + ']')
 
 
+def function_st_title_pattern(owner, *, language):
+    import re
+
+    # The return type is part of the MDI caption, not part of the tree name.
+    # These spellings came from native ST Function pages.
+    types = (('ビット',) if language == 'ja' else
+             ('Bit', 'Word[Signed]', 'Double Word[Signed]', 'FLOAT (Single Precision)',
+              'String', 'String(32)', 'Word[Signed](0..1)'))
+    results = '|'.join(map(re.escape, types))
+    return (r'^' + re.escape(owner + ' [FUN: ') + '(?:' + results + ')'
+            + re.escape('] ' + ui_text('nav_body', language) + ' [ST]') + r'\s*$')
+
+
 def label_title(owner, kind, *, language='zh-CN'):
     if kind not in ('global', 'program', 'fb', 'structure'):
         raise GXWFormatError('Unsupported native label document kind')

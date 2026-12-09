@@ -237,7 +237,7 @@ def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None
         model = copy.deepcopy(options.get('model', candidate))
         model['program'] = name
         if baseline is None and isinstance(model.get('declaration_edits'), dict):
-            target_ctx = read_project_context(raw, name)
+            target_ctx = read_project_context(raw, name, target_model=cpu)
             local_table = target_ctx.sources.local_table
             edits = model['declaration_edits']
             foreign_locals = [
@@ -247,7 +247,8 @@ def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None
             if len(foreign_locals) == 1 and local_table and local_table not in edits:
                 edits[local_table] = edits.pop(foreign_locals[0])
         payload = prepare_candidate(output, model=model, baseline=raw, plc_model=cpu,
-            device_comments=options.get('device_comments'), comment_table=options.get('comment_table'))
+            device_comments=options.get('device_comments'), comment_table=options.get('comment_table'),
+            reuse_constraints=options.get('reuse_constraints'))
         requested_program = options.get('model', candidate).get('program')
         if baseline is None and requested_program and requested_program != name:
             payload['metadata']['source_program_bindings'] = {requested_program: name}
@@ -282,17 +283,18 @@ def source_candidate_action(context, arguments, mode):
     elif mode == 'fbd':
         if not isinstance(arguments.get('model'), dict):
             raise ValueError("FBD generate requires a JSON object in 'model' (matching parameter_schema)")
-        candidate = {key: arguments[key] for key in ('model', 'device_comments', 'comment_table') if key in arguments}
+        candidate = {key: arguments[key] for key in
+                     ('model', 'device_comments', 'comment_table', 'reuse_constraints') if key in arguments}
         # Source-bound expansion checks ports and literals before any native
         # operation. The catalog is a read input, never the delivered project.
-        from application.fbd import _target_baseline
-        from gxw.object_model import prepare_object_project, read_project_context
+        from application.fbd import _target_baseline, prepare_generated_graph
+        from gxw.object_model import read_project_context
         from gxw.offline_project import read_offline_project
         catalog = _target_baseline(None, context.plc_model)
         model = copy.deepcopy(candidate['model'])
         model['program'] = read_offline_project(catalog).select(None)['source_name']
+        catalog_ctx = read_project_context(catalog, model['program'], target_model=context.plc_model)
         if isinstance(model.get('declaration_edits'), dict):
-            catalog_ctx = read_project_context(catalog, model['program'])
             local_table = catalog_ctx.sources.local_table
             edits = model['declaration_edits']
             foreign_locals = [
@@ -301,7 +303,7 @@ def source_candidate_action(context, arguments, mode):
             ]
             if len(foreign_locals) == 1 and local_table and local_table not in edits:
                 edits[local_table] = edits.pop(foreign_locals[0])
-        prepare_object_project(model, baseline=catalog)
+        quality = prepare_generated_graph(model, catalog_ctx, reuse_constraints=candidate.get('reuse_constraints'))
     else:
         candidate = {key: arguments[key] for key in ('graph_edits', 'child_edits', 'declaration_edits', 'device_comments', 'block') if key in arguments}
         if not candidate.get('graph_edits') or not any(edit.get('kind') == 'rebuild' for edit in candidate['graph_edits']):
@@ -315,6 +317,10 @@ def source_candidate_action(context, arguments, mode):
             payload['metadata']['validation'].update(static=checked['status'], syntax=checked['syntax'],
                 semantic=checked['semantic'], native='unverified', messages=[f['message'] for f in checked['findings']])
             payload['metadata']['maintainability_review'] = review_maintainability({'st_code': candidate['st_text']}, target_mode='st')
+        elif mode == 'fbd':
+            payload['metadata']['validation']['fbd_lint'] = quality
+            if 'reuse' in quality:
+                payload['metadata']['validation']['fbd_reuse'] = quality['reuse']
         frozen = pack_candidate(payload, directory)
     from agent_runtime.tool_context import _generation_spec
     return {'requires_confirmation': True, 'verification': payload['metadata']['validation'],
@@ -421,6 +427,7 @@ def finalize_saved(output, metadata):
             return
     reason = (metadata.get('delivery') or {}).get('reason')
     if 'gxw' not in artifacts and not (metadata.get('delivery') or {}).get('degraded'):
+        from gxw.fbd_lint import FBDReuseError
         from gxw.models import GXWFormatError
         if mode == 'ladder' and artifacts.get('ir'):
             candidate = json.loads((output / artifacts['ir']).read_bytes())
@@ -434,6 +441,8 @@ def finalize_saved(output, metadata):
             candidate = json.loads((output / artifacts[mode]).read_bytes())
         try:
             payload = prepare_generated(output, mode, metadata['plc_model'], candidate)
+        except FBDReuseError:
+            raise
         except (DeliveryUnavailable, GXWFormatError) as error:
             reason = str(error)
             payload = None if mode == 'ladder' else fallback(output, mode, metadata['plc_model'], candidate, reason)

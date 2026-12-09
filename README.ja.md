@@ -112,7 +112,7 @@ Web ワークベンチでは GXW のインポート手順が共通化され、�
 
 ## GX Works3 · `.gx3`
 
-GX Works3 は専用の MCP ファイル処理を使います。`local` モードの 68 ツールのうち 11 が GX Works3 専用です。Web の通常のプロジェクト作成には GX Works2 を使います。オフラインの確認は 7z 形式の `.gx3` にも対応します。ネイティブ操作には Windows とローカルの GX Works3 が必要です。Windows リリースには `PlcAi.GxWorks3Adapter.exe` が同梱されています。ソース版では[アダプターのビルドスクリプト](tools/build_gxworks3_adapter.ps1)を使うか、`GXWORKS3_ADAPTER_EXE` でアダプターを指定します。
+GX Works3 のプロジェクトファイルと Simulator3 は専用の MCP ツールで扱います。Web の通常のプロジェクト作成には GX Works2 を使います。オフラインの確認は 7z 形式の `.gx3` にも対応します。ネイティブ操作には Windows とローカルの GX Works3 が必要です。Windows リリースには `PlcAi.GxWorks3Adapter.exe` が同梱されています。ソース版では[アダプターのビルドスクリプト](tools/build_gxworks3_adapter.ps1)を使うか、`GXWORKS3_ADAPTER_EXE` でアダプターを指定します。
 
 GX Works3 COM はローカルに登録された TypeLib を使用します。第三者による統合の許諾は未確認です。詳細は [GX Works3 インターフェースの来歴](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)を参照してください。
 
@@ -134,6 +134,7 @@ GX Works3 COM はローカルに登録された TypeLib を使用します。第
 | 用途 | 内容 |
 | --- | --- |
 | GX Works2 スナップショットと CSV | `list_gxworks2_sessions` で開いているウィンドウを検出し、`read_gxworks2_snapshot` で読み取り専用コピーを取得。`inspect_gxworks2_csv_files` は指定 CPU で出力 CSV を読み取ります。いずれも Agent プロジェクト未選択のまま `source_ref` を取得可能です。 |
+| 開いているエディターの編集 | `--mode local` で GX Works2 の ST と単純な LD、および GX Works3 の ST を扱えます。読み戻しで確認した変更はエディターに残り、保存は操作者が行います。[書き込み範囲と実測結果](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 ネイティブソース診断 | 画面で開いた GX Works2 プロジェクトのコンパイル結果は CompileInspector で確認できます。旧バックグラウンドのアドレス割付・コード比較・位置照会は CAPABILITY_UNSUPPORTED を返します。 |
 | Ladder バージョンテスト | 設定済みシミュレーションバックエンド上で、バージョン紐づくテスト計画・刺激・アサーションを実行します。 |
 | Simulator2 ライブ波形 | `connect_simulator` と `start_simulator_trace` で起動中ターゲットから型付き信号を読み取り専用でサンプリングし、同梱タイムラインで表示します（シナリオ入力は計画用途で、サンプリング自体は読み取り専用）。 |

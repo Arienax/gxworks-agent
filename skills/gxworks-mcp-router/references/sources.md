@@ -8,6 +8,7 @@
 | --- | --- |
 | `src/agent_runtime/tool_policy.py`, `tool_catalog.py`, `engineering_schema.py` | 共享工具集合、描述、参数合同。 |
 | `src/application/engineering_session.py` | local 会话扩展、选择版本、提案与共享保存。 |
+| `src/agent_runtime/live_editor_tools.py`, `src/gxworks2/live_st.py`, `src/gxworks2/live_ladder.py`, `src/gxworks3/live.py` | local 活动编辑器工具注册、GX Works2 ST/LD 与 GX Works3 ST 的读取、修改和回读合同。 |
 | `src/integrations/mcp/server.py` | local/service/context 的 instructions 与权限边界。 |
 | `src/application/design_session.py` | Design 草稿、修复、确认方案与 parameter_answers。 |
 | `src/agent_runtime/specification_tools.py` | 规格读取、draft_revision、草稿修改和确认。 |

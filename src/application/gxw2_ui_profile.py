@@ -57,6 +57,15 @@ def _fingerprint(executable, version, language, locale):
             'software_version': version or None, 'native_ui_language': language, **locale}
 
 
+def matching_live_editor_profile(session, language):
+    """Bind existing diagnostics only when the actual installation fingerprint matches."""
+    profile, _ = _read_profile(_profile_path())
+    if profile is None:
+        return None
+    fingerprint = _fingerprint(session.executable, session.software_version, language, host_locale())
+    return profile if fingerprint == profile['fingerprint'] else None
+
+
 def _known_desktop_fingerprint(profile, executable, version, locale, *, title=None):
     # An installation-only query cannot observe the running UI language. Carry
     # forward its last observed value only while the other fingerprint fields match.

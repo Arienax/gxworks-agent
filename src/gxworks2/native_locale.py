@@ -20,7 +20,7 @@ def language_from_satellites(paths, executable):
     required = {'gd2', 'gd2mainfrmnavigation', 'gd2shared'}
     # Optional pages load lazily. They must agree with the frame as soon as
     # loaded; a coherent initial frame does not make a later mixed page safe.
-    operational = required | {'gd2datamng', 'gd2ctrl', 'gd2wndoprheader',
+    operational = required | {'gd2datamng', 'gd2ctrl', 'gd2wndoprheader', 'gd2wndoprld', 'gd2wndoprmld',
         'gd2comuiproject', 'gd2comuidata', 'gd2comuidevrange', 'gd2comuifbinstance',
         'gd2comuiapp', 'gd2comuioption', 'gd2mainfrmcompileresult', 'gd2mainfrmcrossref',
         'ed_st', 'ed_fbd', 'basiclib'}
@@ -107,6 +107,120 @@ def native_resource_path(process_id, executable, stem):
     return matches.pop()
 
 
+def native_menu_command(session, captions):
+    """Resolve a localized command path from the active frame or its loaded menu resources."""
+    import ctypes
+    from ctypes import wintypes
+    import win32api
+    import win32gui
+
+    def canonical(text):
+        caption = text.split('\t', 1)[0].strip().removesuffix('...').removesuffix('…')
+        return re.sub(r'\s*\(&[A-Za-z]\)$', '', caption).replace('&', '').strip()
+
+    lookup = ctypes.windll.user32.GetMenuStringW
+    lookup.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+    lookup.restype = ctypes.c_int
+
+    def find(menu, path):
+        for index in range(win32gui.GetMenuItemCount(menu)):
+            label = ctypes.create_unicode_buffer(256)
+            if not lookup(menu, index, label, len(label), 0x0400) or canonical(label.value) != path[0]:
+                continue
+            command = win32gui.GetMenuItemID(menu, index)
+            child = win32gui.GetSubMenu(menu, index)
+            if len(path) == 1 and 0 < command < 65536 and not child:
+                yield command
+            elif child and len(path) > 1:
+                yield from find(child, path[1:])
+
+    active = win32gui.GetMenu(session.window_handle)
+    if active:
+        commands = set(find(active, captions))
+    else:
+        resource = native_resource_path(session.process_id, session.executable, 'GD2')
+        module = win32api.LoadLibraryEx(str(resource), 0, 0x2 | 0x20)
+        try:
+            commands = set()
+            for name in win32api.EnumResourceNames(module, 4):
+                menu = win32gui.LoadMenu(module, name)
+                try:
+                    commands.update(find(menu, captions))
+                finally:
+                    win32gui.DestroyMenu(menu)
+        finally:
+            win32api.FreeLibrary(module)
+    if len(commands) != 1:
+        raise GXWFormatError('GX Works2 原生菜单中没有唯一匹配的命令路径。')
+    return commands.pop()
+
+
+def native_edit_menu_commands(session, language, expected):
+    """Confirm exact Edit labels and IDs in the active frame or its loaded RT_MENU."""
+    import ctypes
+    from ctypes import wintypes
+    import win32api
+    import win32gui
+
+    def canonical(caption):
+        caption = caption.split('\t', 1)[0].strip().removesuffix('...').removesuffix('…')
+        return re.sub(r'\s*\(&[A-Za-z]\)$', '', caption).replace('&', '').strip()
+
+    user32 = ctypes.windll.user32
+    menu_text = user32.GetMenuStringW
+    menu_text.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+    menu_text.restype = ctypes.c_int
+
+    def caption(menu, index):
+        buffer = ctypes.create_unicode_buffer(256)
+        if menu_text(menu, index, buffer, len(buffer), 0x0400) >= len(buffer) - 1:
+            raise GXWFormatError('GX Works2 菜单文本超出已确认范围。')
+        return canonical(buffer.value)
+
+    edit = {'en': 'Edit', 'zh-CN': '编辑', 'ja': '編集'}[language]
+    expected = {canonical(label): identifier for label, identifier in expected.items()}
+
+    def observations(root):
+        for index in range(win32gui.GetMenuItemCount(root)):
+            if caption(root, index) != edit:
+                continue
+            menu = win32gui.GetSubMenu(root, index)
+            if not menu:
+                continue
+            for position in range(win32gui.GetMenuItemCount(menu)):
+                text = caption(menu, position)
+                identifier = win32gui.GetMenuItemID(menu, position)
+                if text in expected or identifier in expected.values():
+                    yield text, identifier
+
+    frame_menu = win32gui.GetMenu(session.window_handle)
+    if frame_menu:
+        observed = list(observations(frame_menu))
+    else:
+        resource_path = native_resource_path(session.process_id, session.executable, 'GD2')
+        module = win32api.LoadLibraryEx(str(resource_path), 0, 0x2 | 0x20)
+        observed = []
+        read_label = canonical(ui_text('dialog_csv_read', language))
+        read_id = expected[read_label]
+        try:
+            for name in win32api.EnumResourceNames(module, 4):  # RT_MENU
+                menu = win32gui.LoadMenu(module, name)
+                try:
+                    items = list(observations(menu))
+                    # Sampling/label-only editors can have a CSV export under
+                    # Edit as well. The ladder menu has the CSV read action.
+                    if any(text == read_label or identifier == read_id for text, identifier in items):
+                        if len(items) != len(expected) or set(items) != set(expected.items()):
+                            raise GXWFormatError('GX Works2 CSV 读写菜单对的语义或命令 ID 不匹配。')
+                        observed.extend(items)
+                finally:
+                    win32gui.DestroyMenu(menu)
+        finally:
+            win32api.FreeLibrary(module)
+    if set(observed) != set(expected.items()) or (frame_menu and len(observed) != len(expected)):
+        raise GXWFormatError('GX Works2 CSV 菜单语义或命令 ID 不匹配。')
+
+
 _CAPTIONS = {
     '新建': 'dialog_new', '新建数据': 'dialog_new_data', '打开工程': 'dialog_open',
     '工程另存为': 'dialog_save_as', '写入至CSV文件': 'dialog_csv_write',
@@ -135,7 +249,7 @@ def native_caption(chinese, language):
 def standard_yes_no_captions(yes, no):
     """A Windows message box may use the host UI language inside another IDE UI.
 
-    The caller must already bind the exact message, owner and IDYES/IDNO
+    The caller must bind the exact message, owner and affirmative/negative
     controls. Both captions must be one coherent supported language pair.
     """
     return (yes, no) in {

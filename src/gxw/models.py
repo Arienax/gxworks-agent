@@ -148,6 +148,11 @@ class StructuredWire:
     raw: bytes = field(repr=False)
     record_class: int = 2
 
+    @property
+    def is_left_rail(self):
+        return (self.record_class == 2 and self.start.x == self.end.x == 1
+                and self.start.y != self.end.y and min(self.start.y, self.end.y) == 0)
+
 
 @dataclass(frozen=True)
 class UnknownRecord:

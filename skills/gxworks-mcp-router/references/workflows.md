@@ -8,6 +8,8 @@ Direct：创建或选定实际工程，完整传入需求，读完 `get_generati
 
 Design：`get_design_context` 返回当前分析合同；`propose_design_plan` 提交分析。遇到 `repair_required` 按返回的 `repair_id` 和路径补交 repairs，不重写未要求修改的部分。将必要参数和方案选择一起展示给用户；`confirm_design_plan` 的 `draft_id`、`approach_id` 使用当前草稿，`parameter_answers` 使用用户实际提供的答案。确认后按 `next_actions` 从确认规格生成。可选推断无法验证不等于用户显式约束可以忽略。
 
+收到 `READ_BUDGET_TOO_SMALL` 时，沿 `next_actions` 用原需求和建议的 `read_budget_tokens` 重新读取，并从新文档开始续页。固定小页 `read_format="paged"` 遇到必需对象过大时，请切回默认 `resolved` 并使用协商预算；若宿主无法承载该对象，规格完整且明确要求直接生成的任务可走 Direct。仍需比较方案的任务应保留 Design，使用支持该预算的客户端继续。
+
 宿主包装器仅在实际可用且符合用户选定模型时使用。包装器与 MCP 服务版本可能不同，不编造包装器参数，也不要求所有宿主安装同一包装器。
 
 ## 规格文档
@@ -25,12 +27,21 @@ Design：`get_design_context` 返回当前分析合同；`propose_design_plan` �
 | ST 新建 | 支持时 `create_st_candidate(operation="generate", st_text=..., declarations=...)`；`create_st_program` 用于向已有工程的实际 resource/task 添加程序。 |
 | ST 修改 | `read_st_project` 或 `read_gxw_source` 读取正文、声明和身份，按返回合同编辑。 |
 | FBD 新建 | `get_fbd_catalog`、生成上下文 → `create_fbd_candidate(operation="generate", model=...)`。model 的形状和类型取自当前合同。 |
-| FBD 修改 | 读取图形、接口和定义，使用单图候选或联合源码事务。复杂控制可用职责明确的 ST FB 组装，缺少实现先创建完整 FB。 |
+| FBD 修改 | 读取图形、接口和定义，使用单图候选或联合源码事务。沿用已有绑定，新逻辑按当前 CPU 目录选标准块和原生继电图元。 |
 | SFC 新建/修改 | 当前版本支持时用 `create_sfc_candidate(operation="generate", ...)` 新建；已有工程先 `read_sfc_project`，按合同编辑。旧服务若仅支持已有源码，不能发送新版生成参数。 |
 
 当前 public 的 ST 新建字段为 `st_text`，不同连接可能暴露旧字段；以实际 schema 为准，不同时塞入猜测的别名。创建 ST Program 需要已有资源和任务；新建 ST 工程使用 generate 合同。
 
-FBD 首个 `create_st_fb` 可按支持的 CPU 无基底创建 FBD 工程，后续定义和主图以实际保存版本为基础。独立状态用独立实例，使用已读端口与类型，不能只画没有实现的空块。模板中的程序名可能被原生保存映射到实际名称，提交后重新读取实际源码身份再编辑，不能继续假定模板名就是保存后的名称。
+FBD 新逻辑优先用当前 CPU 支持的传送、算术、比较、定时计数、选择、限幅、沿检测标准块和原生触点、线圈。用网络划分、步序和命名中间量表达顺控、报警及互锁，避免布尔门堆叠和封装一次性普通业务。传送块以目录给出的 `MOV`、`MOVE_E` 等实际拼写和端口为准。继电网络需要常供电时，在 `nodes` 中声明 `{"id":"rail","kind":"left_rail"}`，从 `rail.OUT` 连接各起始触点；每网络使用一个显式左母线。
+
+生成上下文按工作台与工程绑定的精确 CPU 查可用接口。GXW 使用共享 CPU 菜单时，已选定的具体型号决定调用准入。选择、限幅和条件传送候选有 `task_behaviors` 标记。手册用于确认动作、类型、有符号性和适用条件。块名、库归属、端口和 EN/ENO 以当前工程目录为准。
+
+主图上下文包含已保存的项目自定义 FB 类型和端口。明确要求复用时，在单图候选传 `reuse_constraints`，指定 `fb_type`、`minimum_instances`，以及工艺要求的 `protection_contacts`、`standard_timers` 和 `outputs`。提供输出时，检查会沿连线和在先网络唯一写入的 BOOL 信号，找出各输出需要的 FB、触点和官方定时块。这个静态检查确认图形可见和连接关系，工艺时序仍由独立验证覆盖。FB 保持和中间状态放在私有 `VAR`，外部映射输出集中赋值，避免 C9300。
+- 从候选回执的 `validation.fbd_lint` 与 `error.findings` 读取网络号、节点和修改建议。优先修复本次编辑引入的错误，再复核告警和保存图形。
+
+自建 ST FB 仅用于当前工程中至少两个独立实例共用实现，或封装复杂纯算法。公开版离线候选需要已有定义：先在可见 GX Works2 注册空 ST FB，保存并导入，再用 `edit_st_fb` 提交真实接口和正文。若当前连接的服务支持 `create_st_fb` 原生注册，则使用它提供的合同。按目标 ST 规则书写表达式，例如 FX3U 的前缀 `NOT(expr)`。用带职责的接口名，如 `StopRequest`，GX Works2 会拒绝将 `Stop` 用作标签名（C5054）。保存后回读实际接口和源码身份，每个独立状态用独立实例。
+
+从定义阶段切到主图阶段时，需求有时只称呼设备类型。若任务目录未列出新注册的 FB，用实际名称 `function_block:<类型名>` 和所需的原生模板重新读取 `get_generation_context(templates=[...])`。按保存的接口和原需求核对每个实例的绑定。
 
 ST 正文、接口、FBD 调用者和声明有联动时，优先使用 `edit_gxw_project` 同一离线事务提交；固定明确的 `version_id` 和源码身份。它不接受 `generation_context_id`。声明字段省略通常保留原表，提交列表通常替换整张表；按操作合同保留未改成员。软元件注释同样遵守当前替换/保留合同，不把缺省当删除。
 
@@ -78,6 +89,27 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
 支持 21 款 CPU。iQ-F 为 FX5S、FX5U、FX5UC、FX5UJ。iQ-R 为 R00/R01/R02/R04/R08/R16/R32/R120 CPU，R04/R08/R16/R32/R120 ENCPU，以及 R08/R16/R32/R120 PCPU。FX5UC 的保存和在线身份均为 FX5U。可在 `reads` 和 `expect` 中核对 `SD0=0`、`SD203=0`、`SM403=1`。
 
 多程序文件用读取结果选程序；用户已经给了明确程序时不再提问。仅在真实歧义会改变修改对象时确认。失败或身份未知时保留原文件，不创建另一个同名工程来假装接管成功。
+
+## 活动窗口读写
+
+以下工具仅在 `--mode local` 可用，用户明确要求在线或前台操作时才启用，默认走离线编辑。工具直接绑定本机打开的工程与活动程序。回读针对编辑器内容，修改仍待手动保存。完整读取超出 MCP 响应大小限制时返回 `READ_OBJECT_TOO_LARGE`。工具回执为拒绝、未确认或结果未知时，重新读取实际内容后再决定下一步，避免重复写入。
+
+- **GX Works2 ST**。用 `list_gxworks2_sessions` 取得同一 MCP 会话的 `session_id`，以工程绝对路径、CPU、`owner` 和 `kind=program|fb|function` 调用 `read_gxworks2_active_st`。1.635.0.1 英文界面实测 BOOL、INT、DINT、REAL 和 STRING(32) 函数，简中和日文界面各实测 BOOL 函数。大正文可传从 1 开始的 `start_line`、`max_lines`，按 `next_start_line` 续读，同一版本的 `source_sha256` 一致，各页 `source` 可直接拼接。用 `edit_st_selection` 和唯一的 `prefix + expected + suffix` 在原 `RichEdit20W` 中替换。可用 `expected_sha256` 核对完整读取版本，或用 `syntax_check=true` 在写前检查候选语法，范围为 `syntax_only`。以 `status=matched` 确认回读，正文留在编辑器中待保存。
+- **GX Works2 简单 LD**。仅在用户明确要求在线或前台操作时使用，默认走离线源码编辑。绑定 `session_id`、工程绝对路径和 `program_name`，可用 `read_live_ladder` 读取活动程序并获取步号与相邻锚点。该读取工具使用 CSV。活动差分的写入范围以 `apply_live_ladder_diff` 回执的 `write_scope` 为准。
+  - 默认 `write_mode="auto"`。满足运行时条件时，单指令走 `ladder_block_list`，整块增删换走 `ladder_block_native`。这两种写入各自独立重开列表回读，写入调用内无活动程序 CSV 导出或导入。合法的批量差分可走 `active_program_csv`，该路径导入后独立重导整页。它支持 FX3U/FX3UC、FX3G/FX3GC、FX3S、Q03UDV 的已确认步宽。
+  - `write_mode="local_block"` 限定物理局部编辑，条件不满足时显式拒绝。`write_mode="csv"` 选择原活动程序 CSV 路径。无写入时 `write_scope="none"`。指令锚点传 `op` 和 `args`，梯级锚点传完整指令数组，程序首尾缺少锚点传 `null`。可加 `expected_block` 精确核对旧梯块的 Unicode TSV，包含步号、声明和注解。
+  - `insert_instruction` 在 `step` 对应的 `expected` 指令前插入 `replacement`，`delete_instruction` 从梯块列表删除该指令。整块插入的步号指向后续梯级或 `END`，整块删除与 `replace_rung` 指向旧块首步。替换沿用删除的邻块锚点并附完整 `replacement`。新梯块可附 `statement` 和逐指令的 `notes` 数组，空注解用 `null`。
+  - 工具先检查整个程序的未转换状态。出现丢弃提示时选 No，返回 `unconverted_program`。写入拒绝读出、监视、模拟、RUN 中写入、受保护指针/控制边界，以及无法确认的原生梯块。整块替换先粘贴并回读，再剪切移位后的旧块。用 `completed_phases`、`pending_phase` 和 `current_state` 判读失败现场。`atomic_undo=false`，`clipboard_status` 报告纯文本剪贴板恢复结果。供体为工具启动的单独隔离工程，验证新块后关闭。
+  - 物理局部通道标记为 FX、Q、L 全型号适配，实际写入按原生布局和工程条件核对。命令来自已加载的英文、简中或日文菜单。Q/L 使用工程保存的软元件分配核对步宽。原生列表提交和剪贴板粘贴可改变注解占用的步数，工具会核对注解正文、步号和相邻梯块。单程序工程的受管供体只含目标新块和 END。多程序工程要求能取得匹配的空白供体和软元件分配。
+  - 英文 GX Works2 1.635.0.1 的 FX3U 混合工程中，单指令替换、插入、删除分别约 5.21、5.27、4.11 秒，整块插入、剪切、两阶段替换约 15.03、6.68、19.17 秒。计时含独立回读，整块插入及替换还含供体启动和退出。
+- **GX Works3 ST**。指定 `GXW3.exe` PID、`.gx3` 工程绝对路径和活动 `program`，调用 `read_active_st` 以 UIA 读取 LF 归一化正文。GX Works3 1.128.0.1 上实测至 154 行、6,983 个归一化字符，截断上限未测得。用 `replace_active_st` 替换唯一匹配的 `old`，可将读到的完整 `source` 作为 `expected_source`。写入要求目标位于前台，经原生行跳转局部替换并回读；发现无法完整恢复的非纯文本剪贴板时会拒绝。
+- **GX Works3 其他活编辑路径**。普通 LD 仅保留实验 CLI，导入后须显式执行原生转换，再重新导出核对，未接入 MCP。GX3 FBD/LD 的自绘网络列表未通过真机定位核验，未接入 MCP。GX3 `AttachProject` 加 XML 导入会销毁原编辑页 HWND，未接入原页写入。
+
+GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verified` 表示真机版本 1.635.0.1，英文、简中和日文应用界面均已执行 LD 或 ST 活编辑。`adapted` 表示其他 1.x 运行时的控件、标题和所需菜单或对话框符合结构检查。日文 LD 真机验证使用简中 Windows 文件选择框。内部 ABI 与受管工程操作沿用原版本限制。
+
+在 VMware 隔离离线工程中，1.576.0.1 和 1.615.0.1 的简中界面、FX3U/FX3UC 均返回 `adapted`。两版实测了从软元件注释切到 MAIN、带行声明的 LD 梯级 CSV 编辑与重导回读，以及 ST Program 正文局部替换和全文回读。简中原生 LD 标题为 `[PRG]读取 MAIN (只读) 3步` 时，读取和编辑均返回 `read_only_mode`。1.640.0.1 目前只有离线结构模拟。
+
+物理局部通道在两个 VMware 版本上分别通过 FX3U/FX3UC、Q03UDV、L02/L02-P 的列表替换和两阶段整块替换，均为 `adapted`，独立回读匹配且零 CSV 传输。宿主机 1.635.0.1 的九个型号菜单项在英文和简中均通过。日文界面通过七个，Q03UDV 和 Q06UDV 的本机日文安装在打开工程时返回 `ES:03ff0004`。
 
 ## GXW 离线交付与可见编译
 

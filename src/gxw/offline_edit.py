@@ -53,7 +53,7 @@ def _artifact_state(checks):
 
 
 def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
-                         save_policy='draft', expected_sources=None):
+                         save_policy='draft', expected_sources=None, target_model=None):
     """Prepare all commands in memory; validate their combined final context.
 
     Per-language planners keep ownership and record-reference checks active.
@@ -126,14 +126,14 @@ def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
             # Verify read-only projections against the explicitly bound base,
             # then let the combined draft supply its updated declarations.
             # Source offsets still identify the unchanged original graph body.
-            projection = read_project_context(baseline, logical).object_model()
+            projection = read_project_context(baseline, logical, target_model=target_model).object_model()
             for key in ('labels', 'unknown_record_count', 'issues', 'cpu'):
                 if key in model and model[key] != projection.get(key):
                     raise GXWFormatError('FBD read-only projection differs from the bound base: ' + key)
                 model.pop(key, None)
             model.pop('declaration_edits', None)
             prepared = prepare_object_project(model, baseline=working,
-                save_policy=save_policy, defer_project_checks=True)
+                save_policy=save_policy, defer_project_checks=True, target_model=target_model)
             for name, replacement in prepared.replacements.items():
                 if name in fbd_replacements:
                     raise GXWFormatError('conflicting FBD source replacements: ' + name)
@@ -180,7 +180,7 @@ def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
     programs = {name: parse_structured_pou(value, logical_name=name, preserve_unsupported_records=True)
                 for name, value in drafts.items() if value[source_payload_offset(value)] == 208}
     checks = check_project_draft(baseline, source_replacements=drafts,
-        declarations=changed_declarations, programs=programs, save_policy=save_policy)
+        declarations=changed_declarations, programs=programs, save_policy=save_policy, target_model=target_model)
     objects = [{'object': name, 'stream': key, 'old_length': len(old), 'new_length': len(new)}
                for name, (key, old, new) in replacements.items()]
     from .integrity import read_project_hdb
@@ -195,9 +195,9 @@ def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
 
 def edit_offline_project(baseline: bytes, edits, *, declaration_edits=None,
                          device_comments=None, comment_table=None, save_policy='draft',
-                         expected_sources=None):
+                         expected_sources=None, target_model=None):
     prepared, report = prepare_offline_edit(baseline, edits, declaration_edits=declaration_edits,
-        save_policy=save_policy, expected_sources=expected_sources)
+        save_policy=save_policy, expected_sources=expected_sources, target_model=target_model)
     result = write_prepared_project(prepared, device_comments=device_comments, comment_table=comment_table)
     # All projections below read the final bytes, after comment storage and
     # source-pending metadata have joined the same container transaction.

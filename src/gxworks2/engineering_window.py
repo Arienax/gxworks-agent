@@ -6,7 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import time
-from gxw.native_locale import label_title
+from .navigation import tree_item as resolve_tree_item
+from gxw.native_locale import function_st_title_pattern, label_title
 from .compile_timings import measure_phase
 from .engineering_errors import NativeEngineeringDriverError
 
@@ -31,9 +32,17 @@ class EngineeringWindow:
         # A newly launched frame can be activated directly. Attaching its input
         # queue first can instead keep activation on the previous foreground.
         if ctypes.windll.user32.SetForegroundWindow(target):
-            self.desktop._wait(lambda: win32gui.GetForegroundWindow() == target,
-                               '没有确认 GX Works2 工程窗口实际位于前台。')
-            return
+            try:
+                self.desktop._wait(lambda: win32gui.GetForegroundWindow() == target,
+                                   '没有确认 GX Works2 工程窗口实际位于前台。',
+                                   timeout=min(self.desktop.timeout, .5))
+            except NativeEngineeringDriverError as error:
+                # Windows can accept the request while leaving the foreground
+                # elsewhere. Retry through the input queues only on an idle frame.
+                if 'dialogs' not in (error.observation or {}) or error.observation['dialogs']:
+                    raise
+            else:
+                return
         # A controller process does not necessarily own the foreground input
         # queue. Temporarily join the actual queues, and always detach again.
         current_thread = ctypes.windll.kernel32.GetCurrentThreadId()
@@ -234,6 +243,21 @@ class EngineeringWindow:
 
     def _active_document(self):
         import win32gui
+        import win32process
+
+        if getattr(self.desktop, 'live_st_adapted', False):
+            from .live_ladder_ui import LiveLadderWindow
+            from .ui_observations import require_adapted_live_layout
+
+            session = self.desktop._frame_identity()
+            mdi, _ = require_adapted_live_layout(session, self.desktop.native_ui_language)
+            handle = LiveLadderWindow._send_with_timeout(mdi, 0x0229)
+            if not handle:
+                raise NativeEngineeringDriverError('原生工程没有活动编辑页面。',
+                                                   observation={'code': 'GX2_ST_NO_ACTIVE_DOCUMENT'})
+            if win32gui.GetParent(handle) != mdi or win32process.GetWindowThreadProcessId(handle)[1] != session.process_id:
+                raise NativeEngineeringDriverError('原生工程没有可确认的活动编辑页面。')
+            return self.desktop.ui._application(session).window(handle=handle)
         mdi = self.desktop._window().child_window(class_name='MDIClient').wrapper_object()
         handle = win32gui.SendMessage(mdi.handle, 0x0229, 0, 0)
         if not handle:
@@ -302,6 +326,8 @@ class EngineeringWindow:
 
     def _navigate(self, paths, title_pattern):
         self.desktop._idle()
+        if getattr(self.desktop, 'live_st_adapted', False):
+            return self._navigate_adapted_st(paths, title_pattern)
         import win32gui
         import win32process
         result_windows = []
@@ -328,8 +354,9 @@ class EngineeringWindow:
             matches = []
             for path in paths:
                 try:
-                    item = trees[0].get_item(self.desktop._tree_path(path), exact=True)
-                except (IndexError, RuntimeError):
+                    item = resolve_tree_item(trees[0], self.desktop._tree_path(path), owner=window,
+                                             process_id=self.desktop.session.process_id)
+                except IndexError:
                     continue
                 if item is not None:
                     matches.append(item)
@@ -348,7 +375,8 @@ class EngineeringWindow:
             # focus or reopening it (also while Simulator2 owns the desktop).
             return document
         self.desktop._foreground()
-        self.desktop.ui._select_native_tree_item(trees[0], item)
+        self.desktop.ui._select_native_tree_item(trees[0], item, owner=window,
+                                                 process_id=self.desktop.session.process_id)
         # Reading an already-open definition must not reopen its data object.
         # Native Enter can reload the RichEdit asynchronously even when the
         # caption and HWND are unchanged, invalidating the following read.
@@ -384,6 +412,62 @@ class EngineeringWindow:
         self.desktop.ui._activate_native_document(self.desktop.session, re.compile(title_pattern))
         return doc
 
+    def _navigate_adapted_st(self, paths, title_pattern):
+        from .live_ladder_ui import editor_blocked_state
+        from .navigation import open_tree_item
+        from .ui_observations import require_adapted_live_layout
+
+        def ready():
+            self.desktop._idle()
+            session = self.desktop.session
+            if state := editor_blocked_state([session.title, *self.desktop.ui._child_window_titles(session)]):
+                raise NativeEngineeringDriverError(state[1], observation={'code': state[0]})
+            return session, require_adapted_live_layout(session, self.desktop.native_ui_language)
+
+        try:
+            session, (mdi, tree_handle) = ready()
+            window = self.desktop._window()
+            tree, item = self.desktop.ui._find_project_tree_item(window, session.process_id,
+                tuple(self.desktop._tree_path(path) for path in paths))
+            if tree.handle != tree_handle:
+                raise RuntimeError('ST 工程树身份已改变。')
+            pattern = re.compile(title_pattern)
+
+            def check_layout():
+                current, layout = ready()
+                if current.process_id != session.process_id or layout != (mdi, tree_handle):
+                    raise RuntimeError('原生 ST 工程树或编辑器容器在导航期间已改变。')
+
+            try:
+                active = self._active_document()
+            except NativeEngineeringDriverError as error:
+                if error.observation.get('code') != 'GX2_ST_NO_ACTIVE_DOCUMENT':
+                    raise
+                active = None
+            if active is not None and pattern.fullmatch(active.window_text().strip()):
+                return active
+            check_layout()
+            if not self.desktop.ui.activate_bound_live_document(session, mdi, pattern):
+                open_tree_item(tree, item, owner=window, process_id=session.process_id,
+                               open_selected=self.desktop.ui._send_tree_enter, check_window=check_layout)
+
+            def matched():
+                check_layout()
+                try:
+                    active = self._active_document()
+                except NativeEngineeringDriverError as error:
+                    if error.observation.get('code') == 'GX2_ST_NO_ACTIVE_DOCUMENT':
+                        return None
+                    raise
+                return active if pattern.fullmatch(active.window_text().strip()) else None
+
+            return self.desktop._wait(matched, '原生 ST 编辑器没有匹配目标标题。')
+        except NativeEngineeringDriverError:
+            raise
+        except (OSError, RuntimeError, ValueError, IndexError) as error:
+            raise NativeEngineeringDriverError(f'GX Works2 ST 活编辑结构未匹配。{error}',
+                observation={'code': 'GX2_ST_UI_LAYOUT_UNCONFIRMED'}) from error
+
     def _labels_page(self, name, scope):
         if scope == 'global':
             return self.desktop._navigate([('全局标签', name)], '^' + re.escape(self.desktop._text('title_global') + ' ' + name) + r'\s*$')
@@ -395,8 +479,21 @@ class EngineeringWindow:
 
     def _program_page(self, name, kind='program', language='fbd'):
         owner = '程序' if kind == 'program' else 'FB/FUN'
-        pattern = '^' + re.escape(self.desktop._program_title(name, kind, language)) + r'\s*$'
-        document = self.desktop._navigate([('程序部件', owner, name, '程序本体')], pattern)
+        if kind == 'function':
+            if language != 'st':
+                raise NativeEngineeringDriverError('当前实现语言的函数编辑页尚未确认。',
+                    observation={'code': 'GX2_ST_FUNCTION_UNSUPPORTED'})
+            pattern = function_st_title_pattern(name, language=self.desktop.native_ui_language)
+        else:
+            title = self.desktop._program_title(name, kind, language)
+            pattern = '^' + re.escape(title) + r'\s*$'
+        try:
+            document = self.desktop._navigate([('程序部件', owner, name, '程序本体')], pattern)
+        except NativeEngineeringDriverError as error:
+            if kind != 'function':
+                raise
+            raise NativeEngineeringDriverError(f'未确认指定函数的 ST 程序本体或返回类型标题。{error}',
+                observation={**error.observation, 'code': 'GX2_ST_FUNCTION_PAGE_UNCONFIRMED'}) from error
         if language != 'st':
             return document
         # GX exposes the MDI title before finishing the RichEdit reload. Take
@@ -413,6 +510,10 @@ class EngineeringWindow:
                 stable[:] = [None, None]
                 return False
             editor, = controls
+            if getattr(self.desktop, 'live_st_adapted', False):
+                from .rich_edit import require_writable_editor
+
+                require_writable_editor(document, editor.handle, self.desktop.session.process_id)
             observation = editor.handle, editor.window_text()
             now = time.monotonic()
             if observation != stable[0]:

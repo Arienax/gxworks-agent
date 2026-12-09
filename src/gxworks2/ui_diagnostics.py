@@ -40,6 +40,35 @@ def language_from_title(title):
     return None
 
 
+def live_editor_layout(session):
+    """Identify the bound MDI container and project tree from public HWND metadata."""
+    import win32gui as gui
+    import win32process
+
+    frame, pid = session.window_handle, session.process_id
+
+    def owned(handle):
+        return gui.IsWindow(handle) and win32process.GetWindowThreadProcessId(handle)[1] == pid
+
+    if not owned(frame) or gui.GetClassName(frame) != 'GXW2FrameWnd':
+        raise RuntimeError('GX Works2 活编辑主窗口身份无法确认。')
+    mdi = gui.FindWindowEx(frame, 0, 'MDIClient', None)
+    if not mdi or not owned(mdi) or gui.FindWindowEx(frame, mdi, 'MDIClient', None):
+        raise RuntimeError('GX Works2 活编辑需要唯一的原生 MDIClient。')
+    trees = []
+
+    def child(handle, _):
+        if (owned(handle) and gui.GetClassName(handle) == 'SysTreeView32'
+                and gui.GetDlgCtrlID(handle) == 12051):
+            trees.append(handle)
+        return True
+
+    gui.EnumChildWindows(frame, child, None)
+    if len(trees) != 1 or not gui.IsWindowEnabled(trees[0]):
+        raise RuntimeError('GX Works2 活编辑需要唯一、可操作的原生工程树。')
+    return mdi, trees[0]
+
+
 def _status_sample(handle, language):
     import pythoncom
 

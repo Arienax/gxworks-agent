@@ -237,7 +237,11 @@ def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
             "type": "integer", "minimum": 15, "maximum": 300, "default": 180,
         }
         assert not tool.annotations.read_only_hint and not tool.annotations.destructive_hint
-        assert len(tools) == 70
+        from agent_runtime.tool_policy import SAFE_TOOL_NAMES
+        from application.context_units import RESTORE_TOOL
+        from application.engineering_session import SESSION_TOOL_NAMES
+
+        assert set(tools) == {*SAFE_TOOL_NAMES, *SESSION_TOOL_NAMES, RESTORE_TOOL}
         project = await call("inspect_gx3_project", path=str(path))
         reply = await call(GX3_SCENARIO_TOOL, gx3_ref=project["gx3_ref"], steps=steps, timeout=45)
         assert reply["code"] == "assertion_mismatch" and reply["passed"] is False

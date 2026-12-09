@@ -234,8 +234,15 @@ def _engineering_fbd_schema():
     commands = {name: rule for name, rule in _engineering_authoring_commands(visible=False).items()
                 if name not in {'create_st_program', 'edit_st_program'}}
     text = _engineering_text(maximum=255)
+    symbols = {'type': 'array', 'items': text, 'uniqueItems': True, 'maxItems': 256}
+    reuse = {'type': 'array', 'maxItems': 32, 'items': _engineering_object({
+        'fb_type': text, 'minimum_instances': {'type': 'integer', 'minimum': 2, 'maximum': 256},
+        'protection_contacts': symbols, 'standard_timers': symbols, 'outputs': symbols},
+        ['fb_type', 'minimum_instances']),
+        'description': '仅在明确要求复用时声明。指定输出时，每个输出都要能沿主图追溯到该 FB、要求的保护触点与官方定时块。'}
     commands.update({name: _engineering_object({'model': {'type': 'object'},
         'native_save': {'type': 'boolean'},
+        'reuse_constraints': reuse,
         **({'workflow': {'type': 'string', 'enum': ['direct_generation', 'detailed'],
             'description': '新工程先确认规格；仅用户明确要求直接生成时选择 direct_generation。'}}
             if name == 'generate' else {}),

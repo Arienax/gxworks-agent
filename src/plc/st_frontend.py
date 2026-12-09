@@ -273,7 +273,9 @@ class _Adapter:
         if kind == 'parenthesized_expression':
             value = self.expr(next(n for n in node.named_children if n.type != 'comment'), depth + 1)
             span = self.span(node)
-            return Node((*value[:-1], span.start), span)
+            # The enclosing range includes the parentheses, but prefix
+            # validation uses the precise operator location to inspect its operand.
+            return Node((*value[:-1], value[-1] if value[0] == 'unary' else span.start), span)
         if kind == 'identifier' or kind.endswith('_literal') or kind == 'direct_address':
             return self.node(node, 'atom', text.upper() if kind in {'identifier', 'direct_address'} else text, expression=True)
         if kind == 'member_access_expression':

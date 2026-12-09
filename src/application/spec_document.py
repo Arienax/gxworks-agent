@@ -188,7 +188,7 @@ def bind_plan_interfaces(context, draft):
         if not program:
             raise ValueError(f"{row['id']}：工程内没有可绑定的 FBD 程序 {row['location']}")
         if program not in catalogs:
-            catalogs[program] = catalog_snapshot(raw, program)["nodes"]
+            catalogs[program] = catalog_snapshot(raw, program, target_model=context.plc_model)["nodes"]
         name = row["template"].casefold()
         matches = [n for n in catalogs[program] if n["template"].casefold() == name or
                    ":" not in name and n["template"].split(":")[-1].casefold() == name]

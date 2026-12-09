@@ -27,6 +27,82 @@ END_FUNCTION_BLOCK
     assert all('optional' not in p and 'default_value' not in p for p in inputs + outputs)
 
 
+def test_fbd_mov_reads_its_bundled_interface_on_explicit_fx3u_target(monkeypatch):
+    from types import SimpleNamespace
+    from plc import fbd_instruction_block_contract
+
+    # An exact instruction fact can describe a representation other than the
+    # bundled FBD box. The official graphical MOV remains source-bound.
+    monkeypatch.setattr(fbd_instruction_block_contract, 'resolve_fbd_instruction_block_contract',
+                        lambda *_args, **_kwargs: SimpleNamespace(
+                            accepted=False, refusal_reasons=('unsupported_fbd_block_representation',)))
+    context = read_project_context(blank_fbd_baseline('FX3U'), target_model='FX3U')
+    sources = context.sources
+    monkeypatch.setattr(sources, '_instruction_registry',
+                        lambda: SimpleNamespace(definition_entry=lambda *_args, **_kwargs: {}))
+    node = source_node_template('function:MOV', sources)
+    call = sources.callable(node, bind_instance=False)
+    assert call['source_stream'].casefold() in {'melsec.lif', 'melsecfunction.lif'}
+    assert [port['name'] for port in call['ports']] == ['EN', 's', 'ENO', 'd']
+
+
+@pytest.mark.parametrize('cpu', ['FX3U', 'Q03UDV', 'L02'])
+def test_fbd_catalog_precheck_and_saved_mov_share_cpu(cpu, tmp_path, monkeypatch):
+    from application.fbd import catalog_snapshot, prepare_candidate, prepare_generated_graph
+    from agent_runtime.tool_context import build_tool_context
+    from gxw.callable_sources import ProjectCallableSources
+
+    original = ProjectCallableSources.fbd_instruction_block_contract
+    checked_cpus = []
+
+    def record_move(sources, opcode):
+        if opcode.upper() == 'MOV':
+            checked_cpus.append(sources.effective_model)
+        return original(sources, opcode)
+
+    monkeypatch.setattr(ProjectCallableSources, 'fbd_instruction_block_contract', record_move)
+    raw = blank_fbd_baseline(cpu)
+    context = read_project_context(raw, target_model=cpu)
+    imported = build_tool_context({'target_mode': 'fbd', 'plc_model': cpu}, version={
+        'target_mode': 'fbd', 'plc_model': context.sources.cpu})
+    assert imported.plc_model == cpu
+    catalog = catalog_snapshot(raw, target_model=cpu)
+    mov, = (row for row in catalog['nodes'] if row['template'] == 'function:MOV')
+    assert [port['name'] for port in mov['ports']] == ['EN', 's', 'ENO', 'd']
+    model = {'program': catalog['program'], 'networks': [{'block_comment': 'Copy when transfer is permitted',
+        'nodes': [{'id': 'move', 'template': 'function:MOV', 'symbol': 'MOV',
+                   'arguments': {'EN': 'X0', 's': 'K1', 'd': 'D12'}}]}]}
+    prepare_generated_graph(model, context)
+    candidate = prepare_candidate(tmp_path, model=model, baseline=raw, plc_model=cpu)
+    assert candidate['metadata']['validation']['status'] != 'failed'
+    assert set(checked_cpus) == {cpu}
+
+
+def test_fbd_catalog_excludes_exact_cpu_source_refusals(monkeypatch):
+    from application.fbd import catalog_snapshot
+    from gxw.callable_sources import ProjectCallableSources
+
+    refused = {'ABSD': 'unsupported_fbd_block_representation',
+               'ADPRW': 'fbd_signature_not_source_verified', 'ANDP': 'ambiguous_fbd_signature'}
+    original = ProjectCallableSources.fbd_instruction_block_contract
+
+    def contract(sources, opcode):
+        if sources.effective_model == 'FX3U' and opcode in refused:
+            raise GXWFormatError(refused[opcode])
+        return original(sources, opcode)
+
+    monkeypatch.setattr(ProjectCallableSources, 'fbd_instruction_block_contract', contract)
+    raw = blank_fbd_baseline('FX3U')
+    context = read_project_context(raw, target_model='FX3U')
+    templates = {row['template'] for row in catalog_snapshot(raw, target_model='FX3U')['nodes']}
+    for opcode, reason in refused.items():
+        assert context.sources.fbd_instruction_block_shape_source_available(opcode)
+        template = 'function:' + opcode
+        assert template not in templates
+        with pytest.raises(GXWFormatError, match=reason):
+            source_node_template(template, context.sources)
+
+
 def test_project_label_initializers_remain_distinct_from_input_optionality():
     from types import SimpleNamespace
     row = SimpleNamespace(name='Input', class_code=3, data_type='INT', offset=42,
@@ -206,7 +282,9 @@ def test_fbd_compiler_admission_requires_matching_graphic_pins_and_preserves_con
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 
     text_entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry('AND$<', cpu='L02')
-    assert text_entry['call_available'] is False
+    if text_entry['call_available']:
+        assert text_entry['call_admission_details']['interfaces'] == ['fbd']
+    text_entry.update(call_available=False, support_status='definition_only', call_admission_details={})
     assert refresh_reviewed_fbd_instruction_block_admission(text_entry, DEFAULT_INSTRUCTION_REGISTRY)
     assert text_entry['call_available'] is True
     assert text_entry['support_status'] == 'reviewed_fbd_signature'
@@ -218,6 +296,8 @@ def test_fbd_compiler_admission_requires_matching_graphic_pins_and_preserves_con
         'library': 'MELSEC.lif', 'definition': 'AND$<', 'kind': 'FUNCTION',
         'target_model': 'L02', 'binding': 'exact_pin_name_direction_type'}
     assert text_marker['conditions_evaluated'] is False
+    assert refresh_reviewed_fbd_instruction_block_admission(text_entry, DEFAULT_INSTRUCTION_REGISTRY)
+    assert text_entry['call_admission_details']['fbd_call'] == text_marker
 
     date_entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry('ANDDT<', cpu='Q02U')
     assert refresh_reviewed_fbd_instruction_block_admission(date_entry, DEFAULT_INSTRUCTION_REGISTRY)

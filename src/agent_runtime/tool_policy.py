@@ -12,6 +12,10 @@ GX3_INSPECTION_TOOL_NAMES = (
 GX3_FILE_TOOL_NAMES = ("create_gx3_project", "edit_gx3_project", "compile_gx3_project")
 GX3_SCENARIO_TOOL = "run_gx3_simulator_scenario"
 GX3_LOCAL_TOOL_NAMES = (*GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL)
+LIVE_EDITOR_READ_TOOL_NAMES = ("read_live_ladder", "read_active_st", "read_gxworks2_active_st")
+LIVE_EDITOR_WRITE_TOOL_NAMES = ("edit_st_selection", "apply_live_ladder_diff", "replace_active_st")
+LIVE_EDITOR_TOOL_NAMES = (*LIVE_EDITOR_READ_TOOL_NAMES, *LIVE_EDITOR_WRITE_TOOL_NAMES)
+LOCAL_TOOL_NAMES = (*GX3_LOCAL_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES)
 GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder")
 GX3_AUTHORING_TOOL_NAMES = (*GX3_VALIDATION_TOOL_NAMES, *GX3_FILE_TOOL_NAMES)
 
@@ -70,6 +74,7 @@ SAFE_TOOL_NAMES = (
     *GX3_INSPECTION_TOOL_NAMES,
     *GX3_AUTHORING_TOOL_NAMES,
     GX3_SCENARIO_TOOL,
+    *LIVE_EDITOR_TOOL_NAMES,
 )
 
 
@@ -108,7 +113,7 @@ DISCOVERY_TOOL_NAMES = frozenset({"get_current_project", "list_gxworks2_sessions
                                 "get_simulator_status", "read_simulator_devices",
                                 "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
                                 "get_simulator_trace", "stop_simulator_trace", *GX3_INSPECTION_TOOL_NAMES,
-                                *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL})
+                                *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL, *LIVE_EDITOR_TOOL_NAMES})
 
 
 NATIVE_INSPECTION_TOOL_NAMES = frozenset({"read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps"})

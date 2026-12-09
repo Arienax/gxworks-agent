@@ -1,3 +1,4 @@
+apply_live_ladder_diff
 compare_native_compiled_code
 compile_project
 configure_native_environment
@@ -10,6 +11,7 @@ create_project
 create_sfc_candidate
 create_st_candidate
 edit_gxw_project
+edit_st_selection
 execute_native_engineering
 get_current_program_info
 get_current_project
@@ -49,17 +51,21 @@ patch_program
 pause_native_engineering_session
 prepare_simulator_scenario
 propose_design_plan
+read_active_st
 read_fbd_definition
 read_fbd_libraries
 read_fbd_project
 read_gxw_source
+read_gxworks2_active_st
 read_gxworks2_snapshot
+read_live_ladder
 read_native_device_assignments
 read_network
 read_sfc_project
 read_simulator_devices
 read_st_project
 read_official_manual_pages
+replace_active_st
 save_gxworks2_ui_profile
 search_plc_manual
 select_project

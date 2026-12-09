@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+from .navigation import tree_item, select_tree_item
 import threading
 import time
 from .finder import GXWorks2Finder
@@ -43,7 +44,7 @@ class NativeEngineeringDriver:
     VERSION = '.'.join(map(str, GXWORKS2_NATIVE_VERSION))
 
     def __init__(self, session, path, cpu, *, timeout=30, progress=None,
-                 evidence_directory=None, finder=None, automation=None, owned=False):
+                 evidence_directory=None, finder=None, automation=None, owned=False, _live_st=False):
         self.finder = finder or GXWorks2Finder()
         self.ui = automation or PywinautoGXWorks2UIAutomation(timeout=timeout)
         self.session = session
@@ -66,7 +67,11 @@ class NativeEngineeringDriver:
         self._transfers = 0
         self._closed = False
         self._file_use = None
-        if not all(self._binding) or session.software_version != self.VERSION:
+        from .ui_observations import live_editor_version_tier
+
+        self.live_st_adapted = (_live_st and not owned
+                                and live_editor_version_tier(session.software_version) == 'adapted')
+        if not all(self._binding) or (session.software_version != self.VERSION and not self.live_st_adapted):
             raise NativeEngineeringDriverError('无法确认 GX Works2 进程启动身份和已验证版本。')
         try:
             self.native_ui_language = inspect_native_language(session.process_id, session.executable)
@@ -243,7 +248,11 @@ class NativeEngineeringDriver:
         if session is None:
             raise NativeEngineeringDriverError('明确指定的 GX Works2 进程不存在。')
         driver = cls(session, path, cpu, finder=finder, **options)
-        driver.inspect()
+        try:
+            driver.inspect()
+        except Exception:
+            driver.close()
+            raise
         return driver
 
     def _frame_identity(self):
@@ -295,6 +304,17 @@ class NativeEngineeringDriver:
         raise NativeEngineeringDriverError('GX Works2 出现未预期的对话框。',
                                            observation={'unexpected_dialogs': observed})
 
+    def _restore_docking_pane_focus(self, frame):
+        """A floating Output pane can become active on both launch and open."""
+        import win32gui
+        import win32process
+
+        foreground = win32gui.GetForegroundWindow()
+        if (foreground and foreground != frame.window_handle
+                and win32process.GetWindowThreadProcessId(foreground)[1] == frame.process_id
+                and win32gui.GetClassName(foreground) == 'XTPDockingPaneMiniWnd'):
+            EngineeringWindow(self)._foreground()
+
     def _assert_warm_target(self, dialog=None):
         import win32gui
         import win32process
@@ -302,6 +322,8 @@ class NativeEngineeringDriver:
         session = self._frame_identity()
         target = dialog.handle if dialog is not None else session.window_handle
         active = self._warm_dialog(lambda item: dialog is not None and item.handle == target)
+        if dialog is None and active is None and win32gui.IsWindowEnabled(target):
+            self._restore_docking_pane_focus(session)
         if ((dialog is not None) != (active is not None) or not win32gui.IsWindowEnabled(target)
                 or win32process.GetWindowThreadProcessId(target)[1] != session.process_id
                 or win32gui.GetForegroundWindow() != target):
@@ -315,8 +337,8 @@ class NativeEngineeringDriver:
         if foreground and win32process.GetWindowThreadProcessId(foreground)[1] != self.session.process_id:
             raise NativeEngineeringDriverError('GX Works2 前台焦点已转到其他进程。')
 
-    def _close_warm_project(self, *, phase_timings=None):
-        """Close the bound revision, discarding only a known compile-only save prompt."""
+    def _close_warm_project(self, *, phase_timings=None, verified_readback=False):
+        """Close the bound revision after a completed compile or verified readback."""
         import win32gui
 
         identity = self._command(0x401, close_timings=phase_timings)
@@ -329,7 +351,7 @@ class NativeEngineeringDriver:
         accepted_prompt = None
 
         def save_prompt(dialog):
-            return (discard_compiler_state and self.native_ui_language == 'en'
+            return ((discard_compiler_state or verified_readback) and self.native_ui_language == 'en'
                     and dialog.window_text() == self._text('application')
                     and win32gui.GetAncestor(dialog.handle, 3) == frame_handle
                     and self._dialog_text(dialog) == 'Do you want to save the project?')
@@ -400,6 +422,8 @@ class NativeEngineeringDriver:
             dialog = self._warm_dialog(lambda item: item.handle == open_handle
                                        and item.window_text() == self._text('dialog_open'))
             frame = self._frame_identity()
+            if dialog is None and frame.project_open and self._window().is_enabled():
+                self._restore_docking_pane_focus(frame)
             return (dialog is None and frame.project_open and self._window().is_enabled()
                     and win32gui.GetForegroundWindow() == frame.window_handle)
 
@@ -409,7 +433,7 @@ class NativeEngineeringDriver:
         with measure_phase(phase_timings, 'post_open_inspect_ms'):
             return self.inspect()
 
-    def close_owned_window(self):
+    def close_owned_window(self, *, cold_readback=None):
         import win32gui
         import win32con
 
@@ -417,9 +441,15 @@ class NativeEngineeringDriver:
         if not self.owned or process is None or process.pid != self.session.process_id or process.poll() is not None:
             raise NativeEngineeringDriverError('没有可关闭的自有 GX Works2 窗口。')
         current = self._frame_identity()
+        verified_readback = cold_readback is not None
+        if verified_readback and (not current.project_open or getattr(self, '_warm_compile', False)
+                                  or self._last_saved != cold_readback or self.path.read_bytes() != cold_readback):
+            raise NativeEngineeringDriverError('冷重开关闭要求源工程与本次回读的文件一致。')
         if current.project_open:
+            if verified_readback:
+                self._foreground()
             if win32gui.GetForegroundWindow() == current.window_handle:
-                self._close_warm_project()
+                self._close_warm_project(verified_readback=verified_readback)
             else:
                 self._idle()
         elif not self._empty_warm_frame(current):
@@ -536,8 +566,8 @@ class NativeEngineeringDriver:
                 self.ui.select_project_options(self, dialog, tree.handle)
             else:
                 path = [self._text('options_project'), self._text('options_common_setting')]
-                tree.get_item(path[:1], exact=True).expand()
-                tree.get_item(path, exact=True).select()
+                item = tree_item(tree, path, owner=dialog, process_id=self.session.process_id)
+                select_tree_item(tree, item, owner=dialog, process_id=self.session.process_id)
             def checkbox():
                 if warm:
                     self._assert_warm_target(dialog)
@@ -668,11 +698,16 @@ class NativeEngineeringDriver:
     def read_st(self, name, kind='program'):
         return ProgramEditor(self).read_st(name, kind)
 
+    def edit_st_selection(self, name, expected, replacement, *, prefix, suffix, kind='program',
+                          expected_sha256=None, syntax_check=False):
+        return ProgramEditor(self).edit_st_selection(name, expected, replacement,
+            prefix=prefix, suffix=suffix, kind=kind, expected_sha256=expected_sha256, syntax_check=syntax_check)
+
     def _write_st(self, name, text, *, before=None, kind='fb'):
         return ProgramEditor(self)._write_st(name, text, before=before, kind=kind)
 
-    def _task_tree_item(self, tree, resource, task):
-        return ProgramEditor(self)._task_tree_item(tree, resource, task)
+    def _task_tree_item(self, tree, resource, task, *, owner):
+        return ProgramEditor(self)._task_tree_item(tree, resource, task, owner=owner)
 
     def _bind_program_task(self, plan, *, stage_save=True):
         return ProgramEditor(self)._bind_program_task(plan, stage_save=stage_save)

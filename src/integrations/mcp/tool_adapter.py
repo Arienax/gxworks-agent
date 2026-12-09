@@ -17,13 +17,21 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.runtime import ToolRuntime, public_tool_result_data
 from agent_runtime.tool_policy import (
-    GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_LOCAL_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
+    GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
+    LIVE_EDITOR_READ_TOOL_NAMES, LIVE_EDITOR_WRITE_TOOL_NAMES, LOCAL_TOOL_NAMES,
 )
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema
 from gxw.protection import GXWProtectionError
 
 from .context_provider import ToolContextProvider
 from agent_runtime.inspection_tools import output_schema
+
+
+def _sdk_field(model, snake_case, camel_case):
+    for field in (snake_case, camel_case):
+        if field in model.model_fields:
+            return field
+    raise TypeError(f'{model.__name__} has no supported field for {snake_case}')
 
 
 def mcp_tool(schema, *, read_budget_tokens=None):
@@ -36,11 +44,15 @@ def mcp_tool(schema, *, read_budget_tokens=None):
         parameters["properties"].pop("read_budget_tokens", None)
         description = description.split(" 默认直接读取 data.document")[0]
         description += " 宿主负责交付预算和正文组装。默认直接读取完整结果。"
-    return Tool(name=name, description=description,
-                input_schema=parameters,
-                output_schema=(None if function["name"] in {"search_plc_manual", "get_generation_context", "get_fbd_catalog", "get_design_context", RESTORE_TOOL}
-                               else output_schema(function["name"])),
-                annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES,
+    schemas = {
+        _sdk_field(Tool, 'input_schema', 'inputSchema'): parameters,
+        _sdk_field(Tool, 'output_schema', 'outputSchema'):
+            None if name in {"search_plc_manual", "get_generation_context", "get_fbd_catalog",
+                             "get_design_context", RESTORE_TOOL, *LIVE_EDITOR_READ_TOOL_NAMES}
+            else output_schema(name),
+    }
+    return Tool(name=name, description=description, **schemas,
+                annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES, *LIVE_EDITOR_READ_TOOL_NAMES,
                     "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
                     "read_official_manual_pages",
                     "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",
@@ -53,7 +65,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                     "get_simulator_trace", "stop_simulator_trace"},
                     **({"openWorldHint": True} if name == "read_official_manual_pages" else {}),
                     "destructiveHint": function["name"] in {
-                        "import_current_program_to_gxworks2", "execute_native_engineering"}})
+                        "import_current_program_to_gxworks2", "execute_native_engineering", *LIVE_EDITOR_WRITE_TOOL_NAMES}})
 
 
 logger = logging.getLogger(__name__)
@@ -97,7 +109,7 @@ def to_mcp_result(result: ToolResult, *, context=None, available_tools=None, rea
     if (read_units is not None and result.name in PAGED_READ_TOOLS and not result.is_error
             and 'conversation_unit_ids' not in (public.get('data') or {})):
         public = read_units.project(public, fits=_read_result_fits)
-    if result.name in PAGED_READ_TOOLS or result.name == RESTORE_TOOL:
+    if result.name in PAGED_READ_TOOLS or result.name == RESTORE_TOOL or result.name in LIVE_EDITOR_READ_TOOL_NAMES:
         # Model hosts consume one JSON text body. Measure the actual serialized
         # MCP wrapper, including escaping, before returning the complete body.
         response = _read_result(public, is_error=result.is_error)
@@ -210,7 +222,7 @@ class MCPToolAdapter:
         for schema in self.runtime.list_tools():
             function = schema["function"]
             name = function["name"]
-            if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in GX3_LOCAL_TOOL_NAMES:
+            if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
                 continue
             tools.append(mcp_tool(schema, read_budget_tokens=budget))
         return [*tools, mcp_tool(restore_tool_schema(), read_budget_tokens=budget)]
