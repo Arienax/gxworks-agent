@@ -14,8 +14,9 @@ def test_installed_mcp_constructs_all_local_tool_wire_schemas(tmp_path):
 
     with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
         definitions = LocalMCPToolAdapter(session).list_tools()
-    assert {item.name for item in definitions} == set(SAFE_TOOL_NAMES) | {RESTORE_TOOL} | set(SESSION_TOOL_NAMES)
-    assert len(definitions) == 76
+    expected = set(SAFE_TOOL_NAMES) | {RESTORE_TOOL} | set(SESSION_TOOL_NAMES)
+    assert {item.name for item in definitions} == expected
+    assert len(definitions) == len(expected)
     for definition in definitions:
         assert isinstance(definition, Tool)
         wire = definition.model_dump(by_alias=True, exclude_none=True)

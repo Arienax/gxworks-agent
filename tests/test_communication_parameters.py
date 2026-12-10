@@ -293,3 +293,53 @@ def test_native_cc_link_station_conflict_respects_physical_bus(tmp_path, sample)
         assert not item["findings"]
     projects[1]["station_domains"]["CC-Link@0000"] = "other line"
     assert not audit_plc_communication(projects=projects)["network_findings"]
+
+def r04_project(ip, *, binary_ip=None, cpu="R04", extra_w3pa=False):
+    import sqlite3
+    from ipaddress import IPv4Address
+
+    from tests.test_gx3_offline import archive, config
+
+    packed = IPv4Address(ip).packed
+    binary = IPv4Address(binary_ip or ip).packed[::-1]
+    first = struct.pack("<II", 80, 0x17d6) + bytes(72)
+    ethernet = struct.pack("<5I", 80, 0x17d7, 1, 1, 4) + binary + b"\xff" * 4 + bytes(52)
+    w3pa = first + ethernet + struct.pack("<II", 96, 0x1a90) + bytes(88)
+    prm = bytearray(1040)
+    prm[:12] = bytes.fromhex("800058000400020008000300")
+    prm[0xb0:0xc2] = bytes.fromhex("080000001200000012a000010000") + packed[::-1]
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE ParameterUnit (ObjectID, Identificationkey, UnitType, UnitNWType, StartIO, IPAddressArray)")
+        db.execute("CREATE TABLE Object (ObjectID, ObjectName, ObjectType)")
+        db.execute("INSERT INTO ParameterUnit VALUES (1, 0, 192, 256, 15872, ?)", (packed,))
+        db.execute("INSERT INTO Object VALUES (1, 'R04CPU', 4)")
+        members = {"Config.xml": config(cpu, 4097), "UNIT.PRM": bytes(prm), "UnitConfig.dat": db.serialize(),
+                   "_Project.txc": b"opaque", "123456789abcdef0.w3pa": w3pa}
+    if extra_w3pa:
+        members["023456789abcdef1.w3pa"] = w3pa
+    return archive(members)
+
+
+def test_r04_three_view_audit_and_rewrite():
+    raw = r04_project("192.0.2.47")
+    cfg = fx5.read_communication(raw)
+    assert cfg.cpu == "R04CPU"
+    assert [(item.member, item.offset) for item in cfg.ethernet.locations] == [
+        ("123456789abcdef0.w3pa", 100), ("UNIT.PRM", 190), ("UnitConfig.dat", None)]
+    result = fx5.rewrite_ethernet(raw, ip="192.0.2.63")
+    before, after = (read_container(data).members for data in (raw, result))
+    assert {name for name in before if before[name] != after[name]} == {x.member for x in cfg.ethernet.locations}
+    assert fx5.read_communication(result).ethernet.ip == "192.0.2.63"
+    assert fx5.rewrite_ethernet(result, ip="192.0.2.63") == result
+
+
+def test_r04_rejects_divergent_and_ambiguous_views():
+    inconsistent = r04_project("192.0.2.47", binary_ip="192.0.2.48")
+    assert fx5.read_communication(inconsistent).ethernet.state == "inconsistent"
+    with pytest.raises(GX3FormatError, match="IP copies are inconsistent"):
+        fx5.rewrite_ethernet(inconsistent, ip="192.0.2.63")
+    ambiguous = r04_project("192.0.2.47", extra_w3pa=True)
+    with pytest.raises(GX3FormatError, match="ambiguous Ethernet members"):
+        fx5.rewrite_ethernet(ambiguous, ip="192.0.2.63")
+    with pytest.raises(GX3FormatError, match="No verified GX3 communication layout"):
+        fx5.rewrite_ethernet(r04_project("192.0.2.47", cpu="R16"), ip="192.0.2.63")

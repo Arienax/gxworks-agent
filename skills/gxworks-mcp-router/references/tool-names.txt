@@ -71,6 +71,7 @@ read_simulator_devices
 read_st_project
 read_official_manual_pages
 replace_active_st
+rewrite_pcw_axis_parameters
 rewrite_plc_ethernet
 save_gxworks2_ui_profile
 search_plc_manual
