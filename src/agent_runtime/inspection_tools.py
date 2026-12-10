@@ -460,7 +460,7 @@ def output_schema(name):
                                "interpolation": {"const": "linear_coordinate_table"}},
         "adjust_cam_curve": {"output_path": {"type": "string"}, "point_count": {"type": "integer"},
                              "design": {"type": "object"}, "exported_linear_table": {"type": "object"},
-                             "validation": {"const": "offline_readback"}},
+                             "sampled_dynamics": {"type": "object"}, "validation": {"const": "offline_readback"}},
         'inspect_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
         'configure_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
         'inspect_gxw_project': {'source_ref': {'type': ['string', 'null']},

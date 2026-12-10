@@ -114,9 +114,10 @@ def test_bus_motion_native_samples_over_real_stdio(tmp_path, sample):
                     diagnosis = await invoke("diagnose_cam_curve", {"path": str(cam)})
                     assert diagnosis["point_count"] == 3 and not diagnosis["diagnostics"]["continuity"]["C1"]
                     result = await invoke("adjust_cam_curve", {
-                        "path": str(cam), "output_path": str(adjusted), "subdivisions": 8,
+                        "path": str(cam), "output_path": str(adjusted), "point_count": 256,
                     })
-                    assert result["point_count"] == 17 and result["design"]["continuity"]["C2"]
+                    assert result["point_count"] == 256 and result["design"]["continuity"]["C2"]
+                    assert result["sampled_dynamics"]["max_acceleration_change"] > 0
 
     anyio.run(exercise)
     assert output.is_file() and adjusted.is_file()

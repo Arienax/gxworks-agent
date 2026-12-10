@@ -4,8 +4,12 @@
 """Deterministic coordinate-cam CSV exchange and constant-master-speed analysis."""
 from dataclasses import dataclass
 from fractions import Fraction
+from heapq import heapify, heappop, heappush
 from math import isfinite, ulp
 import re
+
+
+MAX_COORDINATE_POINTS = 16_384
 
 
 @dataclass(frozen=True)
@@ -35,8 +39,8 @@ class CamTable:
 
 
 def _validate_points(points):
-    if not 2 <= len(points) <= 65536 or points[0].master != 0:
-        raise ValueError("A coordinate cam needs 2..65536 points starting at master coordinate zero")
+    if not 2 <= len(points) <= MAX_COORDINATE_POINTS or points[0].master != 0:
+        raise ValueError(f"A coordinate cam needs 2..{MAX_COORDINATE_POINTS} points starting at master coordinate zero")
     if any(type(v) is not int or not -(2 ** 31) <= v < 2 ** 31
            for point in points for v in (point.master, point.position)):
         raise ValueError("Coordinate cam points must fit signed 32-bit integers")
@@ -265,6 +269,27 @@ def analyze(segments, *, motor=None, sync=(), cycle_advance=0, tolerance=1e-8):
                 motor_limits_checked=motor is not None, exceedances=exceedances)
 
 
+def sampled_dynamics(table, *, motor=None):
+    """Estimate acceleration at each knot from neighboring interval velocities."""
+    segments = linear_segments(table)
+    cycle = segments[-1].last
+    rate = cycle * motor.master_rpm / 60 if motor else 1.0
+    scale = 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev if motor else 1.0
+    velocities = [segment.evaluate(0.0, 1) * rate * scale for segment in segments]
+    durations = [(segment.last - segment.first) / rate for segment in segments]
+    jumps = [right - velocities[i - 1] for i, right in enumerate(velocities)]
+    acceleration = [2 * delta / (durations[i - 1] + durations[i]) for i, delta in enumerate(jumps)]
+    return {
+        "max_velocity_jump": max(map(abs, jumps)),
+        "peak_acceleration_estimate": max(map(abs, acceleration)),
+        "max_acceleration_change": max(abs(value - acceleration[i - 1])
+                                       for i, value in enumerate(acceleration)),
+        "velocity_unit": "rpm" if motor else "position_units/master_unit",
+        "acceleration_unit": "rpm/s" if motor else "position_units/master_unit²",
+        "acceleration_method": "finite_difference_between_interval_midpoints",
+    }
+
+
 def _quintic(a, b, left_slope, right_slope):
     width = b.master - a.master
     v0, v1 = left_slope * width, right_slope * width
@@ -273,7 +298,26 @@ def _quintic(a, b, left_slope, right_slope):
                    10 * dy - 6 * v0 - 4 * v1, -15 * dy + 8 * v0 + 7 * v1, 6 * dy - 3 * v0 - 3 * v1))
 
 
-def adjust(table, *, sync=(), cycle_advance=0, subdivisions=16):
+def _interval_counts(points, linear, subdivisions, point_count):
+    capacities = [1 if i in linear else b.master - a.master
+                  for i, (a, b) in enumerate(zip(points, points[1:]))]
+    if point_count is None:
+        return [min(width, subdivisions) for width in capacities]
+    maximum = min(MAX_COORDINATE_POINTS, sum(capacities) + 1)
+    if type(point_count) is not int or not len(points) <= point_count <= maximum:
+        raise ValueError(f"point_count must be an integer in {len(points)}..{maximum} with these anchors and synchronization spans")
+    counts = [1] * len(capacities)
+    available = [(1, i) for i, width in enumerate(capacities) if width > 1]
+    heapify(available)
+    for _ in range(point_count - len(points)):
+        count, i = heappop(available)
+        counts[i] = count + 1
+        if counts[i] < capacities[i]:
+            heappush(available, (counts[i], i))
+    return counts
+
+
+def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=None):
     """Keep input anchors and construct minimum-integrated-squared-jerk transitions.
 
     Every anchor has zero design acceleration. Synchronization windows use
@@ -281,6 +325,10 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=16):
     The returned polynomial design and quantized table have separate analyses.
     """
     _validate_points(table.points)
+    if subdivisions is not None and point_count is not None:
+        raise ValueError("Specify point_count or subdivisions")
+    if subdivisions is None:
+        subdivisions = 16
     if type(subdivisions) is not int or not 2 <= subdivisions <= 256:
         raise ValueError("subdivisions must be an integer in 2..256")
     if type(cycle_advance) is not int or abs(cycle_advance) >= 2 ** 32:
@@ -316,15 +364,16 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=16):
     if 0 in slopes and end in slopes and slopes[0] != slopes[end]:
         raise ValueError("Locked synchronization endpoints prevent periodic velocity closure")
     slopes[0] = slopes[end] = slopes.get(0, slopes.get(end, 0))
+    counts = _interval_counts(points, linear, subdivisions, point_count)
+    if sum(counts) + 1 > MAX_COORDINATE_POINTS:
+        raise ValueError(f"Adjusted cam exceeds the {MAX_COORDINATE_POINTS}-point coordinate limit")
     design, output = [], [points[0]]
     for i, (a, b) in enumerate(zip(points, points[1:])):
         segment = (Segment(a.master, b.master, (a.position, b.position - a.position)) if i in linear
                    else _quintic(a, b, float(slopes.get(i, 0)), float(slopes.get(i + 1, 0))))
         design.append(segment)
         width = b.master - a.master
-        count = 1 if i in linear else min(subdivisions, width)
-        if len(output) + count > 65536:
-            raise ValueError("Adjusted cam exceeds the coordinate point limit")
+        count = counts[i]
         for step in range(1, count):
             master = a.master + width * step // count
             output.append(Point(master, round(segment.evaluate((master - a.master) / width))))

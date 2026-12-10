@@ -8,7 +8,8 @@ from xml.etree import ElementTree
 
 import pytest
 
-from plc.cam import Motor, Point, Segment, Sync, adjust, analyze, diagnostic_svg, linear_segments, parse_csv
+from plc.cam import (Motor, Point, Segment, Sync, adjust, analyze, diagnostic_svg, linear_segments,
+                     parse_csv, sampled_dynamics)
 
 
 def coordinate_csv(points):
@@ -28,6 +29,16 @@ def test_native_source_csv_round_trips():
     new, design = adjust(table, subdivisions=8)
     assert len(new.points) == 17
     assert all(analyze(design)["continuity"].values())
+    coarse, _ = adjust(table, point_count=17)
+    fine, fine_design = adjust(table, point_count=256)
+    assert coarse == new and fine_design == design
+    assert (len(fine.points), len(set(fine.points))) == (256, 256)
+    assert set(table.points).issubset(fine.points)
+    assert parse_csv(fine.export()).points == fine.points
+    motor = Motor(10, 1_000_000, 2)
+    before, after = (sampled_dynamics(t, motor=motor) for t in (coarse, fine))
+    assert 0 < after["max_velocity_jump"] < before["max_velocity_jump"]
+    assert 0 < after["max_acceleration_change"] < before["max_acceleration_change"]
 
 
 @pytest.mark.parametrize("change", [
@@ -94,3 +105,32 @@ def test_motor_extrema_and_units_use_gear_ratio_and_master_speed():
     assert {limit["code"] for limit in report["exceedances"]} == {
         "motor_speed", "motor_acceleration", "motor_deceleration", "motor_jerk"}
     assert report["continuity"] == {f"C{i}": True for i in range(3)}
+
+def test_requested_density_preserves_anchors_and_sync_and_enforces_coordinate_capacity():
+    table = parse_csv(coordinate_csv([(0, 0), (2, 0), (6, 4), (10, 0)]))
+    sync = [Sync(2, 6, 1)]
+    result, _ = adjust(table, sync=sync, point_count=8)
+    assert len(result.points) == 8
+    assert [p for p in result.points if 2 <= p.master <= 6] == [Point(2, 0), Point(6, 4)]
+    with pytest.raises(ValueError, match=r"4\.\.8"):
+        adjust(table, sync=sync, point_count=9)
+    with pytest.raises(ValueError, match="point_count or subdivisions"):
+        adjust(table, point_count=8, subdivisions=3)
+
+
+def test_sampled_acceleration_uses_midpoint_spacing_and_cycle_seam():
+    table = parse_csv(coordinate_csv([(0, 0), (2, 4), (6, 0)]))
+    metrics = sampled_dynamics(table)
+    assert metrics["max_velocity_jump"] == 3
+    assert metrics["peak_acceleration_estimate"] == 1
+    assert metrics["max_acceleration_change"] == 2
+
+def test_qd77ms_coordinate_csv_applies_native_point_limit():
+    largest = coordinate_csv([(i, 0) for i in range(16384)])
+    assert len(parse_csv(largest).points) == 16384
+    above_limit = coordinate_csv([(i, 0) for i in range(16385)])
+    with pytest.raises(ValueError, match=r"2\.\.16384"):
+        parse_csv(above_limit)
+    base = parse_csv(coordinate_csv([(0, 0), (100000, 0)]))
+    with pytest.raises(ValueError, match=r"2\.\.16384"):
+        adjust(base, point_count=16385)

@@ -121,18 +121,20 @@ def diagnose_cam_curve(*, path, motor=None, sync=(), cycle_advance=0, include_sv
     return result
 
 
-def adjust_cam_curve(*, path, output_path, motor=None, sync=(), cycle_advance=0, subdivisions=16,
-                     include_svg=False):
+def adjust_cam_curve(*, path, output_path, motor=None, sync=(), cycle_advance=0, subdivisions=None,
+                     point_count=None, include_svg=False):
     table = _cam_input(path)
     output = _new_path(output_path, ".csv")
     model, windows = _motion(motor, sync)
-    adjusted, design = cam.adjust(table, sync=windows, cycle_advance=cycle_advance, subdivisions=subdivisions)
+    adjusted, design = cam.adjust(table, sync=windows, cycle_advance=cycle_advance,
+                                  subdivisions=subdivisions, point_count=point_count)
     raw = adjusted.export()
     readback = cam.parse_csv(raw)
     design_report = cam.analyze(design, motor=model, sync=windows, cycle_advance=cycle_advance)
     table_report = cam.analyze(cam.linear_segments(readback), motor=model, sync=windows, cycle_advance=cycle_advance)
     result = dict(output_path=str(output), point_count=len(readback.points), design=design_report,
-                  exported_linear_table=table_report, validation="offline_readback")
+                  exported_linear_table=table_report, sampled_dynamics=cam.sampled_dynamics(readback, motor=model),
+                  validation="offline_readback")
     if include_svg:
         result["svg"] = cam.diagnostic_svg(design, motor=model)
     publish_new_file(raw, output)

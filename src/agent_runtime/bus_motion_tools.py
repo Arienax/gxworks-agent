@@ -16,6 +16,7 @@ def _array(item, limit):
 def register_bus_motion_tools(registry):
     from agent_runtime.plc_tools import ToolDefinition
     from application import bus_motion
+    from plc.cam import MAX_COORDINATE_POINTS
 
     path = {"type": "string", "minLength": 1, "maxLength": 4096}
     label = {"type": "string", "minLength": 1, "maxLength": 128}
@@ -48,15 +49,17 @@ def register_bus_motion_tools(registry):
          "同步区间与速比使用 CSV 原始坐标单位。可返回诊断 SVG。",
          cam, ("path",)),
         (bus_motion.rewrite_plc_ethernet,
-         "离线写入一个全新的 .gxw 或 .gx3 文件。Q03UDV 接受 IP 和已有 MC TCP 端口。"
-         "FX5U 同步改写已有 IP 副本。返回保存前后字段与离线回读结果。",
+         "离线写入一个全新的 .gxw 或 .gx3 文件。Q03UDV 需已有 MC TCP 槽位，可改 IP 和已有端口。"
+         "FX5U 需七处显式 IP 一致，再同步改写。返回保存前后字段与离线回读结果。",
          {"path": path, "output_path": path, "ip": label,
           "tcp_port": {"type": "integer", "minimum": 1, "maximum": 65535},
           "slot": {"type": "integer", "minimum": 1, "maximum": 16}}, ("path", "output_path")),
         (bus_motion.adjust_cam_curve,
          "在指定同步区间与每周期位移约束下平滑凸轮，输出新 CSV。"
-         "返回设计曲线与导出表的诊断，可返回设计曲线 SVG。",
-         {**cam, "output_path": path, "subdivisions": {"type": "integer", "minimum": 2, "maximum": 256}},
+         "用 point_count 指定总点数，或用 subdivisions 指定每个过渡段的分段数。"
+         "返回设计曲线、导出表诊断及差分加速度估计。",
+         {**cam, "output_path": path, "subdivisions": {"type": "integer", "minimum": 2, "maximum": 256},
+          "point_count": {"type": "integer", "minimum": 2, "maximum": MAX_COORDINATE_POINTS}},
          ("path", "output_path")),
     )
     for operation, description, properties, required in definitions:
