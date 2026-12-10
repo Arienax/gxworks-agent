@@ -452,6 +452,15 @@ def _gxw2_ui_properties(name):
 def output_schema(name):
     """MCP output contracts; provider function schemas remain unchanged."""
     data_properties = {
+        "audit_plc_communication": {"projects": {"type": "object"}, "network_findings": {"type": "array"}},
+        "rewrite_plc_ethernet": {"output_path": {"type": "string"}, "changed": {"type": "boolean"},
+                                 "before": {"type": "object"}, "after": {"type": "object"},
+                                 "validation": {"const": "offline_readback"}},
+        "diagnose_cam_curve": {"point_count": {"type": "integer"}, "diagnostics": {"type": "object"},
+                               "interpolation": {"const": "linear_coordinate_table"}},
+        "adjust_cam_curve": {"output_path": {"type": "string"}, "point_count": {"type": "integer"},
+                             "design": {"type": "object"}, "exported_linear_table": {"type": "object"},
+                             "validation": {"const": "offline_readback"}},
         'inspect_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
         'configure_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
         'inspect_gxw_project': {'source_ref': {'type': ['string', 'null']},

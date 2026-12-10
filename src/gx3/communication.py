@@ -102,6 +102,8 @@ def rewrite_ethernet(raw, *, ip):
         raise GX3FormatError("FX5U Ethernet rewriting requires a ZIP project")
     config, object_id = _inspect(container)
     eth = config.ethernet
+    if eth.state == "inconsistent":
+        raise GX3FormatError("FX5U Ethernet IP copies are inconsistent: " + "; ".join(config.coverage))
     if eth.state != "configured":
         raise GX3FormatError(f"FX5U Ethernet requires consistent, explicit copies; state is {eth.state}")
     if eth.ip == str(target):

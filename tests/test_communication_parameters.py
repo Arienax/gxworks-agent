@@ -165,7 +165,7 @@ def test_gxw_rewrite_changes_expected_payload_only(sample):
     saved = qfx.read_communication(result)
     assert (saved.ethernet.ip, saved.listeners[0].port) == ("192.0.2.61", 50171)
     assert qfx.rewrite_ethernet(result, ip=saved.ethernet.ip, tcp_port=50171) == result
-    with pytest.raises(ValueError, match="Select one"):
+    with pytest.raises(ValueError, match="Slot 1 is not a configured MC TCP"):
         qfx.rewrite_ethernet(raw, tcp_port=50171, slot=1)
 
 
@@ -237,3 +237,59 @@ def test_gx3_words_and_write_targets_use_program_coordinates():
     assert (hit.code, hit.address, hit.locations) == (
         "write_to_refresh_input", "D1001",
         (Location(member, field="block body, line 1, column 1"), guard.location))
+
+@pytest.mark.parametrize(("variant", "changes", "reason"), [
+    ("L02", {"ip": "192.0.2.61"}, "Q03UDV layout; found L02"),
+    ("R04CPU", {"ip": "192.0.2.61"}, "No verified GX3 communication layout for R04CPU"),
+    ("G2-4.gxw", {"ip": "192.0.2.61"}, "Q03UDV layout; found FX3U"),
+    ("G2-0.gxw", {"ip": "192.0.2.61"}, "no configured MC TCP Open Setting slot"),
+    ("G2-0.gxw", {"tcp_port": 50171, "slot": 2}, "no configured MC TCP Open Setting slot"),
+    ("G2-1.gxw", {"tcp_port": 50171, "slot": 1}, "Slot 1 is not a configured MC TCP"),
+    ("G3-1-ip-offline.gx3", {"ip": "192.0.2.61"}, "inconsistent: .*0x6e71"),
+])
+def test_ethernet_write_refusal_preserves_input_and_publishes_nothing(tmp_path, sample, variant, changes, reason):
+    from application.bus_motion import rewrite_plc_ethernet
+    from gxw.project_templates import blank_fbd_baseline
+    from tests.test_gx3_offline import archive, config
+
+    if variant == "L02":
+        raw, suffix = blank_fbd_baseline("L02/L02-P"), ".gxw"
+    elif variant == "R04CPU":
+        raw, suffix = archive({"!!Config.xml": config("R04", 4097)}), ".gx3"
+    else:
+        raw, suffix = sample(variant), Path(variant).suffix
+    source, output = tmp_path / ("source" + suffix), tmp_path / "new" / ("result" + suffix)
+    source.write_bytes(raw)
+
+    with pytest.raises(ValueError, match=reason):
+        rewrite_plc_ethernet(path=source, output_path=output, **changes)
+
+    assert source.read_bytes() == raw
+    assert not output.parent.exists()
+
+
+def test_native_cc_link_station_conflict_respects_physical_bus(tmp_path, sample):
+    from application.bus_motion import audit_plc_communication
+
+    raw = sample("G2-2.gxw")
+    first, second = tmp_path / "first.gxw", tmp_path / "second.gxw"
+    first.write_bytes(raw)
+    second.write_bytes(qfx.rewrite_ethernet(raw, ip="192.0.2.61"))
+    projects = [{"id": label, "path": path, "station_domains": {"CC-Link@0000": "line"}}
+                for label, path in (("first", first), ("second", second))]
+    result = audit_plc_communication(projects=projects)
+    assert [(row["code"], row["address"], row["projects"]) for row in result["network_findings"]] == [
+        ("duplicate_station", "line/0", ("first", "second")),
+        ("duplicate_station", "line/1", ("first", "second")),
+    ]
+    for row, field in zip(result["network_findings"], ("start_io", "station_descriptor")):
+        assert [loc["field"] for loc in row["locations"]] == [field, field]
+    for item in result["projects"].values():
+        refresh = item["configuration"]["refresh"]
+        assert [(row["channel"], row["start"], row["direction"]) for row in refresh] == [
+            ("RX", 1024, "bus_to_plc"), ("RY", 1152, "plc_to_bus"),
+            ("RWr", 1000, "bus_to_plc"), ("RWw", 1100, "plc_to_bus"),
+        ]
+        assert not item["findings"]
+    projects[1]["station_domains"]["CC-Link@0000"] = "other line"
+    assert not audit_plc_communication(projects=projects)["network_findings"]

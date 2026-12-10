@@ -88,13 +88,13 @@ def rewrite_plc_ethernet(*, path, output_path, ip=None, tcp_port=None, slot=None
     output = _new_path(output_path, suffix)
     raw = _read(source, _MAX_PROJECT)
     driver = _PROJECT_TYPES[suffix]
-    before = driver.read_communication(raw)
     if suffix == ".gxw":
         result = gxw.rewrite_ethernet(raw, ip=ip, tcp_port=tcp_port, slot=slot)
     else:
         if ip is None or tcp_port is not None or slot is not None:
             raise ValueError("FX5U rewriting accepts an Ethernet IP address")
         result = gx3.rewrite_ethernet(raw, ip=ip)
+    before = driver.read_communication(raw)
     after = driver.read_communication(result)
     publish_new_file(result, output)
     return dict(output_path=str(output), changed=result != raw, before=asdict(before), after=asdict(after),

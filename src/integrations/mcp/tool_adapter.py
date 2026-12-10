@@ -17,7 +17,7 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.runtime import ToolRuntime, public_tool_result_data
 from agent_runtime.tool_policy import (
-    GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
+    BUS_MOTION_READ_TOOLS, GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
     LIVE_EDITOR_READ_TOOL_NAMES, LIVE_EDITOR_WRITE_TOOL_NAMES, LOCAL_TOOL_NAMES,
 )
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema
@@ -52,7 +52,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
             else output_schema(name),
     }
     return Tool(name=name, description=description, **schemas,
-                annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES, *LIVE_EDITOR_READ_TOOL_NAMES,
+                annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *BUS_MOTION_READ_TOOLS, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES, *LIVE_EDITOR_READ_TOOL_NAMES,
                     "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
                     "read_official_manual_pages",
                     "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",

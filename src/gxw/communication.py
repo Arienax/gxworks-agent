@@ -148,10 +148,13 @@ def project_communication(project):
 def rewrite_ethernet(raw, *, ip=None, tcp_port=None, slot=None):
     """Replace existing Q03UDV IP and/or MC TCP port without changing allocations."""
     project = read_offline_project(raw)
-    if project.context["cpu"] != "Q03UDV":
-        raise GXWFormatError("GXW Ethernet rewriting requires the Q03UDV layout")
+    cpu = project.context["cpu"]
+    if cpu != "Q03UDV":
+        raise GXWFormatError(f"GXW Ethernet rewriting requires the Q03UDV layout; found {cpu}")
     physical, original, location = _parameter(project)
     ethernet, listeners, _ = _ethernet(_records(original), location)
+    if not listeners:
+        raise GXWFormatError("Q03UDV project has no configured MC TCP Open Setting slot")
     if slot is not None and tcp_port is None:
         raise ValueError("An Open Setting slot requires tcp_port")
     replacement = bytearray(original)
@@ -164,6 +167,8 @@ def rewrite_ethernet(raw, *, ip=None, tcp_port=None, slot=None):
         if slot is not None and (type(slot) is not int or not 1 <= slot <= 16):
             raise ValueError("Open Setting slot must be in 1..16")
         matches = [row for row in listeners if slot is None or slot == row.slot]
+        if not matches:
+            raise ValueError(f"Slot {slot} is not a configured MC TCP Open Setting slot")
         if len(matches) != 1:
             raise ValueError("Select one existing MC TCP Open Setting slot")
         selected = matches[0]
