@@ -63,6 +63,17 @@
 | `read_native_device_assignments` | 旧后台地址分配查询，公开版返回 CAPABILITY_UNSUPPORTED。 |
 | `compare_native_compiled_code`, `locate_native_code_steps` | 旧后台代码比较与步号定位，公开版返回 CAPABILITY_UNSUPPORTED。 |
 
+## 离线通信与电子凸轮
+
+这些工具由 `--mode local` 提供。读工具接收保存文件路径，写工具要求全新输出路径。
+
+| 工具 | 输入与能力边界 |
+| --- | --- |
+| `audit_plc_communication` | 传 `projects`，每项指定 `id` 和 `path`。`ethernet_domain` 区分独立网络，`station_domains` 将本地网络名映射到物理总线，`bus_windows` 指定总线保留区。CC-Link 解析覆盖 G2-2 实证的通用 Ver.1 主站及单个远程设备站刷新。 |
+| `rewrite_plc_ethernet` | Q03UDV 需已有 MC TCP 槽位，可改 IP 和已有端口。多槽位时指定 `slot`。FX5U 需七处显式 IP 一致，可同步改写 IP。查看 `validation`、`before` 和 `after`。 |
+| `diagnose_cam_curve` | 读取 QD77MS 原生坐标 CSV（类型 101），可传电机及同步区间参数。 |
+| `adjust_cam_curve` | 对同一 CSV 格式生成新文件。精确总点数用 `point_count`（2 至 16,384），与每过渡段的 `subdivisions` 二选一。分别查看连续设计、导出线性坐标表和差分估计。QD77MS2 的 256 点 CSV 已完成原生回导和逐字节回读。 |
+
 ## 活动窗口读写
 
 这六个工具仅由 `--mode local` 提供。用户明确要求在线或前台操作时才启用，默认走离线编辑。写入成功表示已回读核对，编辑结果仍待保存。

@@ -134,6 +134,12 @@ GX Works3 COM uses the locally registered TypeLib. Third-party integration autho
 
 <a name="diagnostics"></a>
 
+## Offline communication and electronic cams
+
+The local MCP tools work with saved files. `audit_plc_communication` checks IP conflicts across GXW and GX3 projects and audits the generic CC-Link refresh layout captured in G2-2. It also reads the observed FX3U CH1 configuration. `rewrite_plc_ethernet` publishes a new file for a Q03UDV with a configured MC TCP slot or an FX5U with seven matching explicit IP copies.
+
+`diagnose_cam_curve` checks continuity and motion limits, and `adjust_cam_curve` generates a new QD77MS coordinate CSV. Use `point_count` for an exact total from 2 to 16,384 when the anchors and synchronization constraints permit it. A 256-point file made a byte-identical offline round trip through QD77MS2 Simple Motion. [Native capability details](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
+
 ## Diagnostics and simulation
 
 | Workflow | What you get |

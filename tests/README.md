@@ -397,6 +397,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_index_register_operands.py` | focused coverage for index register operands |
 | `tests/test_instruction_contract_alignment.py` | instruction registry/manual evidence/validator/schema/prompt alignment, including model-specific analog and zone-reset contracts |
 | `tests/test_instruction_registry.py` | focused coverage for instruction registry |
+| `tests/test_cam_curves.py` | Native coordinate CSV limits, point-count convergence, continuity, synchronization and motor limits |
 | `tests/test_motion_control_regressions.py` | focused coverage for motion control regressions |
 | `tests/test_native_validation.py` | focused coverage for native validation |
 | `tests/test_pattern_routing_boundaries.py` | focused coverage for pattern routing boundaries |
@@ -449,6 +450,7 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 | `tests/test_gxw_device_comments.py` | lossless QCD address identity, row edits, Unicode and independent native table controls |
 | `tests/test_gxw_offline_authoring.py` | existing ST bodies and declaration tables in one offline transaction and cross-source binding checks |
 | `tests/test_gxw_sfc_offline.py` | existing SFC graph encoding, source-bound edits and unknown-region preservation |
+| `tests/test_communication_parameters.py` | Native GXW/GX3 layouts, rewrite refusal and preservation, and shared conflict audit |
 | `tests/test_gxw_offline_project.py` | whole-project offline instruction/comment transactions, ordered warehouse source and refusal boundaries |
 | `tests/test_gxw_offline_application.py` | offline GXW import, inspection and version/proposal parity across Web services and MCP |
 | `tests/test_gxw_delivery.py` | shared GXW-first delivery, automatic native compilation, source fallback and installation discovery |
@@ -554,6 +556,7 @@ Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and M
 | `tests/test_mcp_local_onboarding.py` | focused coverage for mcp local onboarding |
 | `tests/test_mcp_onboarding_routes.py` | focused coverage for mcp onboarding routes |
 | `tests/test_mcp_product_launcher.py` | focused coverage for mcp product launcher |
+| `tests/test_bus_motion_mcp.py` | Local offline bus and cam tool contracts, real stdio receipts and artifact delivery |
 | `tests/test_mcp_service.py` | focused coverage for mcp service |
 | `tests/test_mcp_tool_adapter_compat.py` | local MCP tool discovery and wire schema compatibility across SDK versions |
 | `tests/test_live_editor_tools.py` | local-only active editor discovery, input schemas, read limits and write receipts |
