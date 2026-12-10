@@ -86,6 +86,8 @@ On FX5U and R04CPU, `MUX` has verified 2–28 input forms with zero-based select
 
 All four tools operate on local files. Numerical acceleration estimates describe the sampled table. The exported linear table can retain velocity jumps even when the continuous design is C2.
 
+The GX Works2 motion sample stores the axis parameters and cam data in a separate Simple Motion `.pcw` project. The cam tools accept coordinate CSV input. An adjustment produces a new CSV for import into Simple Motion. Project-file access in the table applies to the communication tools.
+
 ### Active-window editing
 
 The six tools below are available in MCP `--mode local` on an interactive Windows desktop with a bound native window, project and editor. Use them when the operator explicitly requests active-window or foreground work. Saved source editing defaults to the offline path. Verified writes leave changes in the editor for the operator to save. A complete read that exceeds the MCP response limit returns `READ_OBJECT_TOO_LARGE`.
