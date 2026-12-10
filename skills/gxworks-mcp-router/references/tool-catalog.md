@@ -70,9 +70,10 @@
 | 工具 | 输入与能力边界 |
 | --- | --- |
 | `audit_plc_communication` | 传 `projects`，每项指定 `id` 和 `path`。`ethernet_domain` 区分独立网络，`station_domains` 将本地网络名映射到物理总线，`bus_windows` 指定总线保留区。CC-Link 解析覆盖 G2-2 实证的通用 Ver.1 主站及单个远程设备站刷新。 |
-| `rewrite_plc_ethernet` | Q03UDV 需已有 MC TCP 槽位，可改 IP 和已有端口。多槽位时指定 `slot`。FX5U 需七处显式 IP 一致，可同步改写 IP。查看 `validation`、`before` 和 `after`。 |
-| `diagnose_cam_curve` | 读取 QD77MS 原生坐标 CSV（类型 101），可传电机及同步区间参数。 |
-| `adjust_cam_curve` | 对同一 CSV 格式生成新文件。精确总点数用 `point_count`（2 至 16,384），与每过渡段的 `subdivisions` 二选一。分别查看连续设计、导出线性坐标表和差分估计。QD77MS2 的 256 点 CSV 已完成原生回导和逐字节回读。 |
+| `rewrite_plc_ethernet` | Q03UDV 可改 IP 和已有 MC TCP 端口，多槽位时指定 `slot`。FX5U 需七处显式 IP 一致，R04CPU 需三处一致。R08CPU 可审计。查看 `validation`、`before` 和 `after`。 |
+| `diagnose_cam_curve` | 读取坐标 CSV（类型 101）、QD77MS PCW 和 RD77GF4 GX3。用 `cam_number` 选表，GX3 有多个模块时用 `module_member`。行程比模型以主轴度数和输出百分比报告，可传电机及同步区间参数。 |
+| `adjust_cam_curve` | 输出新坐标 CSV 或 QD77MS PCW。精确总点数用 `point_count`（2 至 16,384），与每过渡段的 `subdivisions` 二选一。报告连续设计、线性坐标表和差分估计。 |
+| `rewrite_pcw_axis_parameters` | 输出新 QD77MS PCW。选择 pulse 且 ×1 的轴，可更新每转脉冲数、每转移动量和速度上限。 |
 
 ## 活动窗口读写
 

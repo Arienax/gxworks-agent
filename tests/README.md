@@ -451,6 +451,7 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 | `tests/test_gxw_offline_authoring.py` | existing ST bodies and declaration tables in one offline transaction and cross-source binding checks |
 | `tests/test_gxw_sfc_offline.py` | existing SFC graph encoding, source-bound edits and unknown-region preservation |
 | `tests/test_communication_parameters.py` | Native GXW/GX3 layouts, rewrite refusal and preservation, and shared conflict audit |
+| `tests/test_motion_projects.py` | Synthesized QD77MS PCW axis and cam records, CFB preservation, protection and RD77GF4 GX3 motion diagnosis |
 | `tests/test_gxw_offline_project.py` | whole-project offline instruction/comment transactions, ordered warehouse source and refusal boundaries |
 | `tests/test_gxw_offline_application.py` | offline GXW import, inspection and version/proposal parity across Web services and MCP |
 | `tests/test_gxw_delivery.py` | shared GXW-first delivery, automatic native compilation, source fallback and installation discovery |

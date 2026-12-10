@@ -136,9 +136,9 @@ GX Works3 COM uses the locally registered TypeLib. Third-party integration autho
 
 ## Offline communication and electronic cams
 
-The local MCP tools work with saved files. `audit_plc_communication` checks IP conflicts across GXW and GX3 projects and audits the generic CC-Link refresh layout captured in G2-2. It also reads the observed FX3U CH1 configuration. `rewrite_plc_ethernet` publishes a new file for a Q03UDV with a configured MC TCP slot or an FX5U with seven matching explicit IP copies.
+The local MCP tools work with saved files. `audit_plc_communication` checks IP conflicts across GXW and GX3 projects and audits the generic CC-Link refresh layout captured in G2-2. It reads the observed FX3U CH1 configuration and audits the built-in IPv4 views in FX5U, R04CPU and R08CPU GX3 layouts. `rewrite_plc_ethernet` publishes a new file for a Q03UDV with a configured MC TCP slot, an FX5U with seven matching explicit IP views or an R04CPU with three matching views.
 
-`diagnose_cam_curve` checks continuity and motion limits, and `adjust_cam_curve` generates a new QD77MS coordinate CSV. Use `point_count` for an exact total from 2 to 16,384 when the anchors and synchronization constraints permit it. A 256-point file made a byte-identical offline round trip through QD77MS2 Simple Motion. [Native capability details](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
+`diagnose_cam_curve` reads and diagnoses QD77MS coordinate CSVs, QD77MS2/4/16 PCW projects and embedded RD77GF4 GX3 motion modules. `adjust_cam_curve` writes a new coordinate CSV or updates the selected coordinate cam in a new PCW. Use `point_count` for an exact total when anchors and synchronization constraints permit it. `rewrite_pcw_axis_parameters` updates pulse-axis gearing and the speed limit in a new PCW. [Native capability details](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
 
 ## Diagnostics and simulation
 

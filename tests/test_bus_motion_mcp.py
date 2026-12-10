@@ -20,7 +20,9 @@ from application.engineering_session import EngineeringSession
 from gxw.communication import rewrite_ethernet
 from integrations.mcp.server import create_local_server
 from mcp_test_support import isolated_mcp_command, isolated_mcp_environment
-from tests.test_communication_parameters import sample
+from tests.test_communication_parameters import r04_project, sample
+from tests.test_gx3_offline import archive
+from tests.test_motion_projects import _coordinate, _harmonic, motion_iut, pcw_project
 
 
 def test_bus_motion_local_tools_and_file_delivery(tmp_path):
@@ -63,7 +65,12 @@ def test_bus_motion_native_samples_over_real_stdio(tmp_path, sample):
     q.write_bytes(rewrite_ethernet(sample("G2-1.gxw"), ip="192.0.2.47"))
     fx.write_bytes(sample("G3-1-ip.gx3"))
     cam.write_bytes(sample("G2-cam.csv"))
-    inputs = {path: path.read_bytes() for path in (q, fx, cam)}
+    pcw, rd, r04 = (tmp_path / name for name in ("motion.pcw", "motion.gx3", "ethernet.gx3"))
+    member = "123456789abcdef0_RD77GF4_202600000000001.iut"
+    pcw.write_bytes(pcw_project(cam=_coordinate()))
+    rd.write_bytes(archive({member: motion_iut("RD77GF4", 4, _harmonic())}))
+    r04.write_bytes(r04_project("192.0.2.47"))
+    inputs = {path: path.read_bytes() for path in (q, fx, cam, pcw, rd, r04)}
     output, adjusted = tmp_path / "derived.gxw", tmp_path / "adjusted.csv"
     executable, *args = isolated_mcp_command("--mode", "local", "--workspace", str(tmp_path / "workspace"),
                                              "--state-dir", str(tmp_path / "state"))
@@ -118,6 +125,25 @@ def test_bus_motion_native_samples_over_real_stdio(tmp_path, sample):
                     })
                     assert result["point_count"] == 256 and result["design"]["continuity"]["C2"]
                     assert result["sampled_dynamics"]["max_acceleration_change"] > 0
+
+                    motion = await invoke("diagnose_cam_curve", {"path": str(rd), "module_member": member},
+                                          label="diagnose_rd77")
+                    assert motion["interpolation"] == "standard_stroke_curve"
+                    assert motion["cam"]["stroke_intervals"][0]["end_percent"] == 60
+                    pcw_out = tmp_path / "adjusted.pcw"
+                    adjustment = await invoke("adjust_cam_curve", {
+                        "path": str(pcw), "output_path": str(pcw_out), "cam_number": 1, "point_count": 17,
+                    }, label="adjust_pcw")
+                    assert adjustment["point_count"] == 17 and adjustment["cam_number"] == 1
+                    axis = await invoke("rewrite_pcw_axis_parameters", {
+                        "path": str(pcw_out), "output_path": str(tmp_path / "axis.pcw"), "axis": 1,
+                        "speed_limit": 135000,
+                    })
+                    assert axis["after"]["speed_limit_raw"] == 135000
+                    ethernet = await invoke("rewrite_plc_ethernet", {
+                        "path": str(r04), "output_path": str(tmp_path / "r04.gx3"), "ip": "192.0.2.63",
+                    }, label="rewrite_r04")
+                    assert ethernet["after"]["ethernet"]["ip"] == "192.0.2.63"
 
     anyio.run(exercise)
     assert output.is_file() and adjusted.is_file()

@@ -1,7 +1,7 @@
 # Copyright 2026 Arienax
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-"""Local MCP contracts for offline communication files and cam CSVs."""
+"""Local MCP contracts for offline communication files and electronic cams."""
 from .tool_errors import ToolPreconditionError
 
 
@@ -36,6 +36,7 @@ def register_bus_motion_tools(registry):
     motor = _object(dict.fromkeys((*motor_keys, "max_rpm", "max_accel_rpm_s",
                                    "max_decel_rpm_s", "max_jerk_rpm_s2"),
                                   {"type": "number", "minimum": 1e-12, "maximum": 1e12}), motor_keys)
+    cam_number = {"type": "integer", "minimum": 1, "maximum": 65535}
     cam = {"path": path, "motor": motor, "sync": _array(sync, 128),
            "cycle_advance": {"type": "integer", "minimum": -4294967295, "maximum": 4294967295},
            "include_svg": flag}
@@ -45,22 +46,29 @@ def register_bus_motion_tools(registry):
          "用 bus_windows 声明预留总线地址区，用 station_domains 为各网络指定物理总线。",
          {"projects": {**_array(project, 32), "minItems": 1}, "include_sources": flag}, ("projects",)),
         (bus_motion.diagnose_cam_curve,
-         "只读分析本机坐标凸轮 CSV 的周期闭合、连续性、同步速比和电机限值。"
-         "同步区间与速比使用 CSV 原始坐标单位。可返回诊断 SVG。",
-         cam, ("path",)),
+         "分析原生坐标 CSV、QD77MS PCW 或 RD77GF4 GX3 的凸轮运动。"
+         "工程中有多张凸轮时用 cam_number 选择。有多个 RD77GF4 时用 module_member 选择。"
+         "同步区间使用凸轮主轴坐标单位，行程比模型的输出单位是百分比。可返回诊断 SVG。",
+         {**cam, "cam_number": cam_number, "module_member": path}, ("path",)),
         (bus_motion.rewrite_plc_ethernet,
          "离线写入一个全新的 .gxw 或 .gx3 文件。Q03UDV 需已有 MC TCP 槽位，可改 IP 和已有端口。"
-         "FX5U 需七处显式 IP 一致，再同步改写。返回保存前后字段与离线回读结果。",
+         "FX5U 需七处显式 IP 一致，R04CPU 需三处一致。返回改写前后字段与离线回读结果。",
          {"path": path, "output_path": path, "ip": label,
           "tcp_port": {"type": "integer", "minimum": 1, "maximum": 65535},
           "slot": {"type": "integer", "minimum": 1, "maximum": 16}}, ("path", "output_path")),
         (bus_motion.adjust_cam_curve,
-         "在指定同步区间与每周期位移约束下平滑凸轮，输出新 CSV。"
+         "在指定同步区间与每周期位移约束下平滑坐标凸轮，输出新 CSV 或 QD77MS PCW。"
          "用 point_count 指定总点数，或用 subdivisions 指定每个过渡段的分段数。"
          "返回设计曲线、导出表诊断及差分加速度估计。",
-         {**cam, "output_path": path, "subdivisions": {"type": "integer", "minimum": 2, "maximum": 256},
+         {**cam, "cam_number": cam_number, "output_path": path, "subdivisions": {"type": "integer", "minimum": 2, "maximum": 256},
           "point_count": {"type": "integer", "minimum": 2, "maximum": MAX_COORDINATE_POINTS}},
          ("path", "output_path")),
+        (bus_motion.rewrite_pcw_axis_parameters,
+         "在新 PCW 文件中修改 QD77MS 脉冲单位且倍率为 1 的轴。"
+         "可写每转脉冲数 Pr.2、每转移动量 Pr.3、速度上限 Pr.8，返回离线回读。",
+         {"path": path, "output_path": path, "axis": {"type": "integer", "minimum": 1, "maximum": 16},
+          **dict.fromkeys(("pulses_per_revolution", "travel_per_revolution", "speed_limit"),
+                          {**integer, "minimum": 1})}, ("path", "output_path", "axis")),
     )
     for operation, description, properties, required in definitions:
         def handler(_context, arguments, operation=operation):
