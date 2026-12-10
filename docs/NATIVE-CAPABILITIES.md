@@ -75,6 +75,17 @@ The offline writer can append supported scalar labels to a uniquely identified l
 
 On FX5U and R04CPU, `MUX` has verified 2–28 input forms with zero-based selection (`K=0` selects `IN0`). `MUX_E` admits the verified default two-input form. The CPU matrix lists the status of every target. [CPU matrix and evidence](gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入) · [Declaration registration](gx3-fbd-canvas.md#声明登记边界)
 
+### Offline communication and coordinate cams
+
+| Local MCP tool | Implementation and validation |
+| --- | --- |
+| `audit_plc_communication` | Reads Q03UDV Ethernet and configured MC TCP slots, the single-master single-remote-device Ver.1 CC-Link refresh layout captured in G2-2, the observed FX3U CH1 layout, and FX5U Ethernet. Compares IP and listener claims within an Ethernet domain and station claims on caller-declared physical buses. For unmapped program references, use `bus_windows` to declare reserved bus addresses. |
+| `rewrite_plc_ethernet` | Writes a new Q03UDV project with updated IP and/or an existing MC TCP port. A configured MC TCP slot is required. Writes a new FX5U ZIP project by changing seven consistent explicit IP copies and preserving `_Project.txc`. Other CPU types and inconsistent copies are refused. The Q03UDV and FX5U copies passed offline native parameter checks and cold reopen in GX Works2 1.635.0.1 and GX Works3 1.128.0.1 respectively. |
+| `diagnose_cam_curve` | Reads QD77MS coordinate CSV type 101, checks continuity, synchronization and motion limits, and can return an SVG. The CSV codec preserves headers and untouched coordinate fields. |
+| `adjust_cam_curve` | Publishes a new type 101 CSV and reports the continuous design, the exported linear table and midpoint finite-difference estimates separately. Set `point_count` for an exact total or `subdivisions` for intervals per transition. The QD77MS2 coordinate count range is 2–16,384. Simple Motion 1.7.0.1 accepted 16,384 and refused 16,385. The 256-point curve survived import and re-export byte for byte. |
+
+All four tools operate on local files. Numerical acceleration estimates describe the sampled table. The exported linear table can retain velocity jumps even when the continuous design is C2.
+
 ### Active-window editing
 
 The six tools below are available in MCP `--mode local` on an interactive Windows desktop with a bound native window, project and editor. Use them when the operator explicitly requests active-window or foreground work. Saved source editing defaults to the offline path. Verified writes leave changes in the editor for the operator to save. A complete read that exceeds the MCP response limit returns `READ_OBJECT_TOO_LARGE`.

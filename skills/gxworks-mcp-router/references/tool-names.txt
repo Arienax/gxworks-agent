@@ -1,4 +1,7 @@
+adjust_cam_curve
 apply_live_ladder_diff
+audit_plc_communication
+author_gx3_fbd
 compare_native_compiled_code
 compile_project
 configure_native_environment
@@ -10,6 +13,7 @@ create_program_candidate
 create_project
 create_sfc_candidate
 create_st_candidate
+diagnose_cam_curve
 edit_gxw_project
 edit_st_selection
 execute_native_engineering
@@ -19,6 +23,7 @@ get_design_context
 get_diagnostics
 get_fbd_catalog
 get_generation_context
+get_gx3_fbd_context
 get_native_engineering_session
 get_operation_status
 get_project_artifacts
@@ -66,6 +71,7 @@ read_simulator_devices
 read_st_project
 read_official_manual_pages
 replace_active_st
+rewrite_plc_ethernet
 save_gxworks2_ui_profile
 search_plc_manual
 select_project

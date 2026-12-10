@@ -134,6 +134,12 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 
 <a name="diagnostics"></a>
 
+## 离线通信与电子凸轮
+
+本地 MCP 的 `audit_plc_communication` 检查 GXW 与 GX3 工程间 IP 冲突，审计 G2-2 实证的通用 CC-Link 刷新区，并读取已测 FX3U CH1 配置。`rewrite_plc_ethernet` 输出新文件，支持已配置 MC TCP 槽位的 Q03UDV IP 和端口改写，以及七处显式 IP 一致的 FX5U 同步改写。
+
+`diagnose_cam_curve` 检查连续性和运动限值，`adjust_cam_curve` 生成新的 QD77MS 坐标 CSV。在锚点和同步段约束允许时，可用 `point_count` 指定 2 至 16,384 个坐标点。256 点文件已完成 QD77MS2 Simple Motion 离线回导和逐字节回读。[原生能力详情](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
+
 ## 诊断与仿真
 
 | 场景 | 能力说明 |
