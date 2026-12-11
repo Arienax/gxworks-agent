@@ -93,7 +93,6 @@ internal sealed unsafe class GxWorks3ComBridge
     private readonly GxWorks3Adapter worker;
     private readonly string callDll;
     private readonly GxWorks3TypeLibContract typeLibrary;
-    private readonly string fileVersion;
 
     // GXW3Call.dll 1.28.5.1 has been observed to return this packed form.
     // Its TypeLib declares 568 bytes with the final field at byte 560.
@@ -107,14 +106,14 @@ internal sealed unsafe class GxWorks3ComBridge
         public ulong Size;
     }
 
-    internal GxWorks3ComBridge(GxWorks3Adapter worker, string callDll, string fileVersion)
+    internal GxWorks3ComBridge(GxWorks3Adapter worker, string callDll, string operation)
     {
         this.worker = worker;
         this.callDll = callDll;
-        this.fileVersion = fileVersion;
-        var interfaces = new[] { Product, Project, Session, View, Communication };
+        var interfaces = new[] { Product, Project, Session, View, Communication }
+            .Where(contract => GxWorks3TypeLibContract.RequiresInterface(operation, contract.Name)).ToArray();
         foreach (var contract in interfaces) RequireRegisteredServer(contract);
-        typeLibrary = GxWorks3TypeLibContract.Load(callDll,
+        typeLibrary = GxWorks3TypeLibContract.Load(callDll, operation,
             interfaces.ToDictionary(contract => contract.Name, contract => contract.InterfaceId));
     }
 
@@ -282,6 +281,7 @@ internal sealed unsafe class GxWorks3ComBridge
 
     private void RequireDownloadLayout()
     {
+        string fileVersion = FileVersionInfo.GetVersionInfo(callDll).FileVersion;
         if (fileVersion != "1.28.5.1" || Environment.GetEnvironmentVariable("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") != "1")
             throw new GxWorks3Failure("download_layout_unconfirmed",
                 "The download record differs from the registered TypeLib on GXW3Call 1.28.5.1. " +

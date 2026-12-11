@@ -315,6 +315,19 @@ def test_compile_verifies_fb_download_without_exporting_functions(fake_adapter, 
     assert requests()[-1]["include_download_files"] is True
 
 
+@pytest.mark.parametrize("dll", ["1.27.5.1", "1.28.5.1", "1.29.0.1", "9.90.0.1"])
+def test_simulator_requests_do_not_depend_on_installed_versions(fake_adapter, tmp_path, dll):
+    controller, requests = fake_adapter
+    controller.installation = replace(controller._installation(), executable_version="9.900.0.1",
+                                      call_dll_version=dll)
+    source = tmp_path / "source.gx3"
+    source.write_bytes(b"compiled")
+    result = controller.simulate_scenario(source, [{"writes": {"D0": 2}}], plc_model="FX5U")
+    assert result.status == "passed"
+    request, = requests()
+    assert request["operation"] == "simulate_scenario" and "include_download_files" not in request
+
+
 @pytest.mark.parametrize("pou_type", ["function", "function_block"])
 def test_add_pou_can_save_uncalled_definition(fake_adapter, tmp_path, monkeypatch, pou_type):
     controller, requests = fake_adapter

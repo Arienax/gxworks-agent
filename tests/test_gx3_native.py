@@ -185,8 +185,8 @@ def test_native_simulator_cpu_matrix(tmp_path, cpu, monkeypatch):
     from plc.target_identity import gx3_native_menu_alias
 
     installation = find_gxworks3()
-    if installation is None or installation.executable_version != "1.128.0.1":
-        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    if installation is None:
+        pytest.skip("GX Works3 is unavailable")
     assert not _gxworks3_processes(installation)
     adapter = GxWorks3Adapter(installation=installation)
     observed = []
@@ -238,8 +238,8 @@ def test_native_simulator_scenario(tmp_path, cpu, inputs, outputs, spare_output)
     from application.gx3_inspection import GX3Inspection
 
     installation = find_gxworks3()
-    if installation is None or installation.executable_version != "1.128.0.1":
-        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    if installation is None:
+        pytest.skip("GX Works3 is unavailable")
     assert not _gxworks3_processes(installation)
     authoring = GX3Authoring(GX3Inspection(monotonic, 60))
     adapter = GxWorks3Adapter(installation=installation)
@@ -272,6 +272,14 @@ def test_native_simulator_scenario(tmp_path, cpu, inputs, outputs, spare_output)
         rejected = adapter._run(installation, invalid, "simulate_scenario", 15, project_path=str(invalid_copy),
                                 expected_cpu=cpu.removesuffix("CPU"), steps=[{"writes": {"SM400": 1}}])
         assert rejected.code == "invalid_devices" and not rejected.calls, rejected
+        mixed = tmp_path / "mixed"
+        mixed.mkdir()
+        mixed_copy = mixed / "input.gx3"
+        mixed_copy.write_bytes(original)
+        rejected = adapter._run(installation, mixed, "simulate_scenario", 15, project_path=str(mixed_copy),
+                                expected_cpu=cpu.removesuffix("CPU"), steps=[{"reads": ["D0"]}],
+                                include_download_files=True)
+        assert rejected.code == "invalid_request" and not rejected.calls, rejected
 
         stimulus = {x1: 1, x2: 0, "M10": True, "D0": 123, "D1": -7,
                     "L0": 1, "B0": 1, "W0": 4321, spare_output: 1}
