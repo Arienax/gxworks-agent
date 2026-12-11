@@ -1074,7 +1074,7 @@ class GxWorks3Adapter:
         fbd_library_types=(),
     ) -> SaveReceipt:
         """Merge declarations and add ST POUs via an isolated GX Works3 XML import."""
-        from gx3.fbd_catalog import FBD_VERSION
+        from gx3.fbd_catalog import fbd_capability
         from gx3.offline_project import read_gx3_project
         from .project_xml import declaration_import_xml
 
@@ -1092,9 +1092,10 @@ class GxWorks3Adapter:
         timeout = _timeout_seconds(timeout)
         source, output = _source(source_path), _destination(output_path)
         installation = self._installation()
-        if fbd_library_types and installation.executable_version != FBD_VERSION:
-            raise GxWorks3Error("unsupported_declaration_version",
-                                f"FBD library declarations require GX Works3 {FBD_VERSION}.")
+        if fbd_library_types:
+            capability = fbd_capability(identity[1], installation.executable_version)
+            if not capability["available"]:
+                raise GxWorks3Error("unsupported_declaration_version", capability["message"])
         with _workspace(False) as directory:
             exported, imported = directory / "export", directory / "import"
             exported.mkdir()
@@ -1128,7 +1129,8 @@ class GxWorks3Adapter:
                                              parser=ElementTree.XMLParser(target=_ExportTreeBuilder())).getroot()
                 payload = declaration_import_xml(root, identity[1], structs=structs, global_labels=global_labels,
                                                  local_labels=local_labels, new_pous=new_pous,
-                                                 fbd_library_types=fbd_library_types)
+                                                 fbd_library_types=fbd_library_types,
+                                                 fbd_version=installation.executable_version)
             except (ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
                 raise GxWorks3Error("invalid_declarations", str(error)) from error
             change.write_bytes(payload)

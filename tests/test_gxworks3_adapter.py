@@ -406,9 +406,10 @@ def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, 
     assert result.code == "declaration_readback_mismatch" and not output.exists()
 
 
-def test_130_declaration_support_does_not_enable_fbd_library_import(fake_adapter, tmp_path):
+@pytest.mark.parametrize("version", ["1.123.0.1", "1.135.0.1"])
+def test_unverified_fbd_library_import_stops_before_native_write(fake_adapter, tmp_path, version):
     controller, requests = fake_adapter
-    controller.installation = replace(controller._installation(), executable_version="1.130.0.1",
+    controller.installation = replace(controller._installation(), executable_version=version,
                                       call_dll_version="1.29.0.1")
     source = tmp_path / "source.gx3"
     source.write_bytes(b"compiled")
@@ -417,6 +418,26 @@ def test_130_declaration_support_does_not_enable_fbd_library_import(fake_adapter
                                                global_labels=[dict(name="Tmr", data_type="TON")],
                                                fbd_library_types=("TON",))
     assert exc.value.code == "unsupported_declaration_version" and not requests()
+
+
+@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+def test_fbd_library_declarations_follow_installed_catalog(fake_adapter, tmp_path, monkeypatch, version):
+    controller, requests = fake_adapter
+    controller.installation = replace(controller._installation(), executable_version=version)
+    monkeypatch.setenv("GX3_FAKE_MODE", "import_ok")
+    monkeypatch.setattr("gx3.offline_project.read_gx3_project", lambda source: {"dirty_rungs": []})
+    source, output = tmp_path / "source.gx3", tmp_path / "out.gx3"
+    source.write_bytes(b"uncompiled")
+    saved = controller.import_project_declarations(
+        source, output, plc_model="FX5U", fbd_library_types=("TON",),
+        local_labels=[dict(pou="ProgPou", declarations=[dict(name="MyTimer", data_type="TON")])])
+    assert saved.status == "passed" and saved.import_version.version == version
+    assert [r["operation"] for r in requests()] == ["inspect_cold", "import_project_declarations"]
+    with pytest.raises(adapter.GxWorks3Error) as invalid:
+        controller.import_project_declarations(
+            source, tmp_path / "bad.gx3", plc_model="FX5U", fbd_library_types=("MOV",),
+            local_labels=[dict(pou="ProgPou", declarations=[dict(name="BadInstance", data_type="MOV")])])
+    assert invalid.value.code == "invalid_declarations" and not (tmp_path / "bad.gx3").exists()
 
 
 @pytest.mark.parametrize("pou_type", ["function", "function_block"])
@@ -690,10 +711,11 @@ def test_evidence_does_not_cross_cpu_version_or_operation():
     assert operations("R08CPU")["cold_reopen"]["status"] == "verified"
     assert operations("FX5UC")["compile"]["status"] == "verified"
     assert operations("FX5U", "1.129.0.1")["compile"]["status"] == "unverified"
-    for cpu in ("FX5U", "R04CPU"):
-        assert {op for op, row in operations(cpu, "1.130.0.1").items() if row["status"] == "verified"} == {
-            "create_ladder", "compile", "save", "cold_reopen", "xml_export", "import_declarations", "simulation",
-        }
+    fbd = {"create_fbd", "compile", "save", "cold_reopen", "xml_export", "import_declarations"}
+    for cpu in ("FX5U", "R04CPU", "FX5UJ", "R04ENCPU"):
+        verified = {op for op, row in operations(cpu, "1.130.0.1").items() if row["status"] == "verified"}
+        assert verified == (fbd | {"create_ladder", "simulation"} if cpu in {"FX5U", "R04CPU"} else fbd)
+    assert operations("R08CPU", "1.130.0.1")["create_fbd"]["status"] == "unverified"
     assert operations("R08CPU", "1.130.0.1")["simulation"]["status"] == "unverified"
     assert operations("FX5U", scope="other")["compile"]["status"] == "unverified"
     assert operations("FX5U")["create_unspecified"]["status"] == "unverified"

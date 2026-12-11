@@ -198,13 +198,13 @@ FBD_SCHEMA = "CREATE TABLE worksheet (id text primary key, data TEXT)"
 
 
 @pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
-def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu):
-    from gx3.fbd_catalog import FBD_VERSION
+@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu, version):
     from gx3.fbd_edits import _block_specs
     from gxworks3.catalog_cache import fbd_block_catalog
 
-    catalog = fbd_block_catalog(cpu, FBD_VERSION)
-    specs = _block_specs((), cpu=cpu, version=FBD_VERSION)
+    catalog = fbd_block_catalog(cpu, version)
+    specs = _block_specs((), cpu=cpu, version=version)
     expected = {"MOV", "TON", "TOF", "CTU", "GE", "SEL", "LIMIT", "TP", "CTD", "CTUD", "R_TRIG", "F_TRIG",
                 "EQ", "NE", "GT", "LE", "LT", "ADD", "SUB", "MUL", "DIV", "MAX", "MIN", "MUX"}
     conditional = {"ADD", "SUB", "MUL", "DIV", "EQ", "NE", "GT", "GE", "LT", "LE",
@@ -223,7 +223,7 @@ def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu):
     assert [(p["name"], p["type"]) for p in catalog["INT_TO_REAL"]["outputs"]] == [("INT_TO_REAL", "REAL")]
     assert [pin["name"] for pin in catalog["CTUD"]["inputs"]] == ["CU", "CD", "R", "LD", "PV"]
     assert not fbd_block_catalog(cpu, "1.127.0.1")
-    assert not _block_specs((), cpu="R08CPU", version=FBD_VERSION)
+    assert not _block_specs((), cpu="R08CPU", version=version)
 
 
 _BATCH2_ADMISSION = {
@@ -235,21 +235,22 @@ _BATCH2_ADMISSION = {
 
 
 @pytest.mark.parametrize("cpu,count", _BATCH2_ADMISSION.items())
-def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, tmp_path):
+@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, version, tmp_path, monkeypatch):
     from time import monotonic
 
     from agent_runtime.tool_errors import ToolPreconditionError
     from application.gx3_authoring import GX3Authoring
     from application.gx3_inspection import GX3Inspection
-    from gx3.fbd_catalog import FBD_VERSION
     from gx3.fbd_edits import _block_specs
     from gxworks3.catalog_cache import fbd_block_catalog, fbd_catalog_capability
     from plc.gx3_support import DECLARATION_CPUS
 
     assert DECLARATION_CPUS == _BATCH2_ADMISSION.keys()
-    policy = fbd_catalog_capability(cpu, FBD_VERSION)
-    catalog = fbd_block_catalog(cpu, FBD_VERSION)
-    assert catalog.keys() == _block_specs((), cpu=cpu, version=FBD_VERSION).keys()
+    monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: SimpleNamespace(executable_version=version))
+    policy = fbd_catalog_capability(cpu, version)
+    catalog = fbd_block_catalog(cpu, version)
+    assert catalog.keys() == _block_specs((), cpu=cpu, version=version).keys()
     assert len(catalog) == count
     assert not fbd_catalog_capability(cpu, "1.127.0.1")["available"]
     source = archive({"Config.xml": config(cpu=cpu), FBD_MEMBER: db(tmp_path, "empty", FBD_SCHEMA)})
@@ -260,8 +261,8 @@ def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, tmp_path):
         context = service.get_gx3_fbd_context(plc_model=cpu, requirement="条件除法和 REAL 换算")
         assert context["context"]["cpu_capability"] == policy
         assert context["context"]["total_blocks"] == count
-        plan = plan_fbddb_edits(source, edits=[edit], create=True)
-        assert plan.cpu == cpu
+        plan = plan_fbddb_edits(source, edits=[edit], create=True, version=version)
+        assert plan.cpu == cpu and plan.version == version
         assert apply_fbddb_edits(source, plan).plan == plan
         if count == 6:
             assert policy["reference_cpu"] == ("FX5U" if cpu == "FX5UJ" else "R04CPU")
@@ -272,7 +273,7 @@ def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, tmp_path):
     else:
         assert policy["strategy"] == "target_validation_pending"
         with pytest.raises(GX3FormatError) as planner:
-            plan_fbddb_edits(source, edits=[edit], create=True)
+            plan_fbddb_edits(source, edits=[edit], create=True, version=version)
         assert str(planner.value) == policy["message"]
         with pytest.raises(ToolPreconditionError) as context_error:
             service.get_gx3_fbd_context(plc_model=cpu, requirement="条件除法")
@@ -283,6 +284,21 @@ def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, tmp_path):
             assert error.code == "GX3_FBD_CPU_UNSUPPORTED"
             assert error.details["capability"] == policy
         assert not (tmp_path / "must-not-publish.gx3").exists()
+
+
+def test_fbd_context_defaults_only_without_an_installation(monkeypatch):
+    from agent_runtime.tool_errors import ToolPreconditionError
+    from application.gx3_authoring import GX3Authoring
+
+    service = GX3Authoring(None)
+    monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: None)
+    assert service.get_gx3_fbd_context(plc_model="FX5U", requirement="TON")["version"] == "1.128.0.1"
+    installation = SimpleNamespace(executable_version="1.135.0.1")
+    monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: installation)
+    with pytest.raises(ToolPreconditionError) as error:
+        service.get_gx3_fbd_context(plc_model="FX5U", requirement="TON")
+    assert error.value.code == "GX3_FBD_VERSION_UNSUPPORTED"
+    assert error.value.details["capability"]["version"] == installation.executable_version
 
 
 def _flow_link(source, target, source_port=None, target_port=None):

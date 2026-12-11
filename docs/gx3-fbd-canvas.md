@@ -83,7 +83,7 @@ FX5U 和 R04CPU 的 S1–S4 均完成原样回写 → `PlcAi.GxWorks3Adapter.exe
 | --- | --- |
 | `gx3.fbddb.plan_fbddb_edits(project, member, worksheet_id, edits, *, create, canvas_index, program, local_labels, new_pous)` | 输入网格位置、执行号与具名端点，可用新节点键或已有 `localId` 引用。空表创建时分配稳定的 worksheet GUID。节点与引脚 ID 分配在原画布使用的 ID 上界之后。 |
 | `gx3.writer.apply_fbddb_edits(project, plan, *, adapter)` | 核对来源版本，只在临时 SQLite 事务中写目标 worksheet。标签和新 ST FB 由注入的 GX Works3 适配器先在隔离工程导入声明。目标画布仍从原源数据库的字节范围增量写入。 |
-| `gx3.writer.validate_fbddb_edits(source, result, *, adapter, output_path, timeout)` | 用 GX Works3 1.128.0.1 按程序检查重编译，再在独立进程冷重开。比较目标 XML、所有源数据库和类型声明，编译、警告、检查警告及冷读条件全部满足后发布。调用方可传入 `GxWorks3Adapter()`。 |
+| `gx3.writer.validate_fbddb_edits(source, result, *, adapter, output_path, timeout)` | 用与计划版本一致的 GX Works3 按程序检查重编译，再在独立进程冷重开。比较目标 XML、所有源数据库和类型声明，编译、警告、检查警告及冷读条件全部满足后发布。调用方可传入 `GxWorks3Adapter()`。 |
 
 首批操作为 `add_node`、`set_symbol`、`move_node`、`connect`、`disconnect`。折点以目标到源的顺序提交，首尾由引脚锚点生成。移动节点时，同一计划应拆下并重新连接受影响的线路。离线规划检查引脚、执行顺序、重叠、悬空输入及折线路径。分支由同一目标引脚的多条连接记录表达。
 
@@ -247,7 +247,9 @@ FX5U 和 R04CPU 的目录均新增 15 个标准库 EN/ENO 形态和 6 个标准�
 
 ### 21 款非安全 CPU 的自由画布准入
 
-目录、计划器和 MCP 编写入口共享一份 CPU/版本决策。下表对应 GX Works3 1.128.0.1。待验证型号的目录与计划器集合均为空，MCP 在打开写入会话之前返回型号、能力状态与原因。已有工程仍可经离线检查入口读取。所选工程的 CPU 必须与请求一致。
+目录、计划器和 MCP 编写入口共享一份 CPU/版本决策。下表对应 GX Works3 1.128.0.1 和 1.130.0.1。待验证型号的目录与计划器集合均为空，MCP 在打开写入会话之前返回型号、能力状态与原因。已有工程仍可经离线检查入口读取。所选工程的 CPU 必须与请求一致。
+
+在 GX Works3 1.130.0.1 和 GXW3Call.dll 1.29.0.1 上，`author_gx3_fbd` 新建了 8 个工程。FX5U 和 R04CPU 各覆盖 45 个块名（含 8 种实例声明）、60 个 DINT/REAL 重载用法，以及 `MUX` 的 2 至 28 路 INT 输入。FX5UJ 和 R04ENCPU 各覆盖 6 个块名、8 个用法。所有工程均开启程序检查，编译错误、警告和检查警告均为 0，独立进程冷重开后的声明、画布和连线与请求一致。
 
 | 系列 | CPU | 自由画布写入策略 | 目录与计划器块数 |
 | --- | --- | --- | ---: |

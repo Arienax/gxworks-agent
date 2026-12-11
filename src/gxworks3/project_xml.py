@@ -7,6 +7,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from gx3.labels import DECLARATION_PRIMITIVES as _PRIMITIVES, validate_declaration_name as _identifier
+from gx3.fbd_catalog import FBD_VERSION, instance_types
 from gx3.ld_mld import LadderFbCall, LadderFunCall
 from gx3.native_support import DECLARATION_CPUS
 from plc.st_frontend import STParseError, parse_body, parse_initializer
@@ -670,7 +671,7 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
 
 
 def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=(),
-                           fbd_library_types=()):
+                           fbd_library_types=(), fbd_version=FBD_VERSION):
     """Use native exported objects for overwrite imports so untouched declarations survive."""
     if cpu not in DECLARATION_CPUS or original.tag != _tag("project"):
         raise ValueError(f"Declarations require a supported GX Works3 PLCopen export for {cpu}.")
@@ -690,9 +691,7 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
     old_pous = {node.get("name").casefold(): node for node in original.findall("./{*}types/{*}pous/{*}pou")}
     available_types = {**names, **{key: value.get("name") for key, value in old_pous.items()
                                   if value.get("pouType") == "functionBlock"}}
-    from gx3.fbd_catalog import FBD_VERSION, instance_types
-
-    if set(fbd_library_types) - instance_types(cpu, FBD_VERSION):
+    if fbd_library_types and set(fbd_library_types) - instance_types(cpu, fbd_version):
         raise ValueError("FBD library types require a verified GX Works3 import form")
     available_types.update({name.casefold(): name for name in fbd_library_types})
     for spec in structs:

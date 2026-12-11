@@ -6,6 +6,7 @@
 from .native_support import DECLARATION_CPUS
 
 FBD_VERSION = "1.128.0.1"
+FBD_VERSIONS = (FBD_VERSION, "1.130.0.1")
 
 
 def _form(name, inputs, outputs, *, negatable=(), instance=False, hidden=(), extensible=False, image=False,
@@ -99,9 +100,9 @@ def fbd_capability(cpu, version):
     if cpu not in DECLARATION_CPUS:
         return dict(result, strategy="cpu_out_of_scope",
                     message=f"{cpu} 不属于当前自由画布 FBD/LD 的 21 款非安全 CPU。可用离线检查入口读取工程。")
-    if version != FBD_VERSION:
+    if version not in FBD_VERSIONS:
         return dict(result, strategy="version_unverified",
-                    message=f"{cpu} 的自由画布 FBD/LD 写入已验证版本为 GX Works3 {FBD_VERSION}，请求版本为 {version}。")
+                    message=f"{cpu} 的自由画布 FBD/LD 写入已验证 GX Works3 {'、'.join(FBD_VERSIONS)}，请求版本为 {version}。")
     if cpu in _BASELINE_CPUS:
         return dict(result, available=True, strategy="native_verified", message=f"{cpu} 已通过原生写入和冷读验证。")
     if cpu in _VERIFIED_MAPPING:

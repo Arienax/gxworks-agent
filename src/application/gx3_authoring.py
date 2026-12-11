@@ -24,7 +24,7 @@ _LD_STATIC = "静态检查覆盖梯形图 JSON 和 LDDB 回读。原生结果需
 _MLD_STATIC = "扩展梯级按 bodyMLD 指令流预检。助记符、标签绑定和操作数适用性由 GX Works3 原生编译确认。"
 _STALE = "离线修改后编译态为 stale。请调用 compile_gx3_project 编译并冷重开。"
 _NATIVE = "原生编译与冷重开依据回执中的阶段状态。PLC 现场运行尚未验证。"
-_FBD_STATIC = "FBD/LD 静态编写上下文适用于 GX Works3 1.128.0.1。"
+_FBD_STATIC = "FBD/LD 静态编写上下文使用 GX Works3 {version} 的块目录。"
 _COMMENT_SAMPLE_SIZE = 16
 
 
@@ -308,12 +308,16 @@ def _compile_result(receipt):
 
 
 def _fbd_cpu(model):
+    from gxworks3.finder import find_gxworks3
+
     cpu = _cpu(model)
-    capability = fbd_capability(cpu, _FBD_VERSION)
+    installation = find_gxworks3()
+    version = installation.executable_version if installation else _FBD_VERSION
+    capability = fbd_capability(cpu, version)
     if not capability["available"]:
-        raise ToolPreconditionError("GX3_FBD_CPU_UNSUPPORTED", capability["message"],
-                                    details={"capability": capability})
-    return cpu
+        code = "GX3_FBD_VERSION_UNSUPPORTED" if capability["strategy"] == "version_unverified" else "GX3_FBD_CPU_UNSUPPORTED"
+        raise ToolPreconditionError(code, capability["message"], details={"capability": capability})
+    return cpu, version
 
 
 def _fbd_target(entry, source, worksheet_id, canvas_index):
@@ -444,7 +448,7 @@ class GX3Authoring:
                             worksheet_id=None, canvas_index=0, new_pous=(), block_offset=0):
         from application.gx3_fbd_context import build_gx3_fbd_context
 
-        cpu = _fbd_cpu(plc_model)
+        cpu, version = _fbd_cpu(plc_model)
         entry = self._fbd_entry(cpu, gx3_ref, path)
         if entry is not None:
             body, source_id, sheet, program = _fbd_target(entry, source, worksheet_id, canvas_index)
@@ -453,7 +457,7 @@ class GX3Authoring:
                 raise ToolPreconditionError("GX3_FBD_CANVAS_INVALID", "新工程应从默认的空白画布开始。")
             body, source_id, sheet, program = None, None, None, "ProgPou"
         target = _fbd_snapshot(source_id, sheet, program, canvas_index)
-        context = build_gx3_fbd_context(cpu, _FBD_VERSION, requirement, entry.project if entry else None,
+        context = build_gx3_fbd_context(cpu, version, requirement, entry.project if entry else None,
                                         new_pous=new_pous, member=body["member"] if body else None,
                                         worksheet_id=sheet["id"] if sheet else None)
         blocks = context.pop("blocks")
@@ -463,9 +467,9 @@ class GX3Authoring:
             if len(context[key]) < len(rows):
                 context[f"total_{key}"] = len(rows)
         context.update(blocks=[], total_blocks=len(blocks), block_offset=block_offset, next_block_offset=None,
-                       cpu_capability=fbd_capability(cpu, _FBD_VERSION))
-        reply = dict(status="ready", cpu=cpu, version=_FBD_VERSION, gx3_ref=entry.ref if entry else None,
-                     target=target, context=context, evidence_boundary=[_FBD_STATIC], next_actions=[])
+                       cpu_capability=fbd_capability(cpu, version))
+        reply = dict(status="ready", cpu=cpu, version=version, gx3_ref=entry.ref if entry else None,
+                     target=target, context=context, evidence_boundary=[_FBD_STATIC.format(version=version)], next_actions=[])
         if entry is not None and sheet is not None:
             reply["next_actions"].append(_action("read_gx3_source", dict(gx3_ref=entry.ref, source=source_id, kind="fbd")))
         # Leave room for the MCP envelope and the next offset itself.
@@ -486,11 +490,12 @@ class GX3Authoring:
         from gx3.writer import apply_fbddb_edits, validate_fbddb_edits
         from gxworks3.project_xml import preflight_declarations
 
-        cpu = _fbd_cpu(plc_model)
+        cpu, version = _fbd_cpu(plc_model)
         output = _output_path(output_path)
         entry = self._fbd_entry(cpu, gx3_ref, path)
-        reply = dict(status="failed", code=None, cpu=cpu, version=_FBD_VERSION, output_path=None, gx3_ref=None,
-                     compile_state=None, diagnostics=[], diagnostic_count=0, evidence_boundary=[_FBD_STATIC], next_actions=[])
+        reply = dict(status="failed", code=None, cpu=cpu, version=version, output_path=None, gx3_ref=None,
+                     compile_state=None, diagnostics=[], diagnostic_count=0,
+                     evidence_boundary=[_FBD_STATIC.format(version=version)], next_actions=[])
         new_pous = candidate.get("new_pous", ())
         local_labels = candidate.get("local_labels", ())
         global_labels = candidate.get("global_labels", ())
@@ -517,7 +522,7 @@ class GX3Authoring:
             return repair(code, [dict(code=code, severity="error", path=path, message=_short(str(error), 400),
                                       repair=suggestion)])
 
-        context = build_gx3_fbd_context(cpu, _FBD_VERSION, requirement, entry.project if entry else None,
+        context = build_gx3_fbd_context(cpu, version, requirement, entry.project if entry else None,
                                        new_pous=new_pous, member=body["member"] if body else None,
                                        worksheet_id=sheet["id"] if sheet else None)
         if canvas:
@@ -540,7 +545,7 @@ class GX3Authoring:
         except (KeyError, TypeError, ValueError) as error:
             return reject("GX3_FBD_DECLARATIONS_INVALID", error, "candidate", "请校对标签和 ST 功能块声明，并按原始诊断修正名称或类型。")
         try:
-            specs = _block_specs(new_pous, cpu=cpu, version=_FBD_VERSION, saved_pous=saved_pous)
+            specs = _block_specs(new_pous, cpu=cpu, version=version, saved_pous=saved_pous)
             layout = layout_fbddb(networks, specs=specs, existing=canvas) if networks else dict(
                 edits=[], nodes=[], wires=[], metrics={})
         except (GX3FormatError, ValueError) as error:
@@ -552,7 +557,7 @@ class GX3Authoring:
         def plan(raw, body, sheet, program):
             return plan_fbddb_edits(raw, body["member"], sheet["id"] if sheet else None, edits, create=sheet is None,
                                    canvas_index=canvas_index, program=program, local_labels=local_labels,
-                                   global_labels=global_labels, new_pous=new_pous)
+                                   global_labels=global_labels, new_pous=new_pous, version=version)
 
         if entry is not None:
             raw = self.inspection.project_bytes(entry)
@@ -564,8 +569,8 @@ class GX3Authoring:
             work = Path(directory)
             saved = work / "verified.gx3"
             with _native_adapter() as adapter:
-                if adapter._installation().executable_version != _FBD_VERSION:
-                    raise ToolPreconditionError("GX3_FBD_VERSION_UNSUPPORTED", f"FBD/LD 编写需要 GX Works3 {_FBD_VERSION}。")
+                if adapter._installation().executable_version != version:
+                    raise ToolPreconditionError("GX3_FBD_VERSION_UNSUPPORTED", "GX Works3 版本已变化，请重新获取编写上下文。")
                 if entry is None:
                     stage = work / "source.gx3"
                     creation = adapter.create_gx3_project(cpu, "fbd", stage)
