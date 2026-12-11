@@ -140,7 +140,9 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 
 本地 MCP 的 `audit_plc_communication` 检查 GXW 与 GX3 工程间 IP 冲突，审计 G2-2 实证的通用 CC-Link 刷新区，并读取已测 FX3U CH1 配置。`rewrite_plc_ethernet` 输出新文件，支持已配置 MC TCP 槽位的 Q03UDV IP 和端口改写，以及七处显式 IP 一致的 FX5U 同步改写。
 
-`diagnose_cam_curve` 读取 QD77MS 坐标 CSV、QD77MS2/4/16 PCW 和 RD77GF4 GX3。`adjust_cam_curve` 可输出新 CSV，或替换 PCW、GX3 副本内的坐标凸轮。锚点和同步段允许时，用 `point_count` 指定精确总点数。`rewrite_pcw_axis_parameters` 和 `rewrite_gx3_axis_parameters` 可修改轴的电子齿轮参数及速度上限。[已验证的布局与原生检查](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
+`diagnose_cam_curve` 读取 QD77MS 和 RD77GF4 的 101 型坐标 CSV、QD77MS2/4/16 PCW 和 RD77GF4 GX3。`adjust_cam_curve` 可输出新 CSV，或替换 PCW、GX3 副本内的坐标凸轮。锚点和同步段允许时，用 `point_count` 指定精确总点数。`rewrite_pcw_axis_parameters` 和 `rewrite_gx3_axis_parameters` 可修改轴的电子齿轮参数及速度上限。[已验证的布局与原生检查](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
+
+[追剪凸轮算例](docs/flying-shear-sampling.md)演示如何在 Python 中调用 `plc.cam_sampling.optimize`，在给定候选坐标和运动约束下求最少点数。
 
 ## 诊断与仿真
 

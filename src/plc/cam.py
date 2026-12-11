@@ -2,7 +2,7 @@
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 """Deterministic coordinate-cam CSV exchange and constant-master-speed analysis."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from math import isfinite, ulp
@@ -26,15 +26,30 @@ class CamTable:
     newline: bytes = b"\r\n"
     terminated: bool = True
     original_lines: tuple[bytes, ...] = ()
+    preamble: bytes = b""
+
+    def _validate_csv(self):
+        _validate_points(self.points)
+        if self.preamble:
+            fields = self.footer.split(self.newline)
+            if (len(fields) != 3 or fields[-1] != b"EOF"
+                    or any(not re.fullmatch(rb"[0-9]{1,12},0x03", row) for row in fields[:2])):
+                raise ValueError("Invalid RD77 coordinate cam pulse units or trailer")
+            cycle, stroke = (int(row.split(b",")[0]) for row in fields[:2])
+            if self.points[-1].master != cycle or any(abs(p.position) > stroke for p in self.points):
+                raise ValueError("Coordinates disagree with the stored cycle length or stroke")
 
     def export(self):
-        _validate_points(self.points)
+        self._validate_csv()
+        if len(self.header) != 5:
+            raise ValueError("CSV export requires a coordinate CSV header")
         lines = tuple(str(value).encode("ascii") for point in self.points for value in (point.master, point.position))
         if self.original_lines and tuple(map(int, lines)) == tuple(map(int, self.original_lines)):
             count, lines = self.header[2], self.original_lines
         else:
             count = str(len(self.points)).encode("ascii")
-        return self.newline.join((*self.header[:2], count, *self.header[3:], *lines, self.footer,
+        prefix = (self.preamble,) if self.preamble else ()
+        return self.newline.join((*prefix, *self.header[:2], count, *self.header[3:], *lines, self.footer,
                                   *((b"",) if self.terminated else ())))
 
 
@@ -55,17 +70,29 @@ def parse_csv(raw):
     terminated = parts[-1] == b""
     if terminated:
         parts.pop()
-    if (len(parts) < 10 or parts[1] != b"101"
-            or any(re.fullmatch(rb"[+-]?[0-9]{1,12}", field) is None for field in parts[:-1])
-            or re.fullmatch(rb"[+-]?[0-9]{1,12}\.[0-9]{1,12}", parts[-1]) is None):
+    # Simple Motion wraps the same type 101 rows in an editor header and
+    # explicit cycle/stroke lines for the RD77 pulse-coordinate export.
+    preamble = b""
+    if parts and parts[0].startswith(b"[HEADER]"):
+        preamble = parts.pop(0)
+        if not re.fullmatch(rb"\[HEADER\],0x0101,0x0000,0{804},[0-9]+,0,0", preamble):
+            raise ValueError("Unrecognized RD77 coordinate cam header")
+        footer = newline.join(parts[-3:])
+        del parts[-3:]
+    else:
+        if not parts or not re.fullmatch(rb"[+-]?[0-9]{1,12}\.[0-9]{1,12}", parts[-1]):
+            raise ValueError("Unrecognized native coordinate cam CSV")
+        footer = parts.pop()
+    if (len(parts) < 9 or parts[1] != b"101"
+            or any(re.fullmatch(rb"[+-]?[0-9]{1,12}", field) is None for field in parts)):
         raise ValueError("Unrecognized native coordinate cam CSV")
-    count = int(parts[2])
-    if len(parts) != 6 + 2 * count:
+    if len(parts) != 5 + 2 * int(parts[2]):
         raise ValueError("Cam point count does not match the coordinate rows")
-    coords = tuple(parts[5:-1])
+    coords = tuple(parts[5:])
     points = tuple(Point(int(x), int(y)) for x, y in zip(coords[::2], coords[1::2]))
-    _validate_points(points)
-    return CamTable(points, tuple(parts[:5]), parts[-1], newline, terminated, coords)
+    table = CamTable(points, tuple(parts[:5]), footer, newline, terminated, coords, preamble)
+    table._validate_csv()
+    return table
 
 
 @dataclass(frozen=True)
@@ -429,7 +456,7 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=No
             output.append(Point(master, round(segment.evaluate((master - a.master) / width))))
         output.append(b)
     _validate_points(output)
-    return CamTable(tuple(output), table.header, table.footer, table.newline, table.terminated), tuple(design)
+    return replace(table, points=tuple(output), original_lines=()), tuple(design)
 
 
 def diagnostic_svg(segments, *, motor=None):

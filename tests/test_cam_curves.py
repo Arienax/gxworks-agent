@@ -152,3 +152,21 @@ def test_qd77ms_coordinate_csv_applies_native_point_limit():
     base = parse_csv(coordinate_csv([(0, 0), (100000, 0)]))
     with pytest.raises(ValueError, match=r"2\.\.16384"):
         adjust(base, point_count=16385)
+
+
+def test_rd77_type_101_csv_preserves_envelope_and_enforces_pulse_bounds():
+    prefix = b"[HEADER],0x0101,0x0000," + b"0" * 804 + b",1041,0,0\r\n"
+    footer = b"1500,0x03\r\n400,0x03\r\nEOF\r\n"
+    raw = prefix + b"2\r\n101\r\n3\r\n0\r\n0\r\n0\r\n0\r\n450\r\n320\r\n1500\r\n0\r\n" + footer
+    table = parse_csv(raw)
+    assert table.export() == raw
+    resized, _ = adjust(table, point_count=17)
+    saved = resized.export()
+    assert saved.startswith(prefix + b"2\r\n101\r\n17\r\n") and saved.endswith(footer)
+    assert parse_csv(saved).points == resized.points
+    for old, new in ((b"0x0101", b"0x0102"), (b"0x03", b"0x00"), (b"EOF", b""),
+                     (b"1500,", b"1499,"), (b"400,", b"319,")):
+        with pytest.raises(ValueError):
+            parse_csv(raw.replace(old, new))
+    with pytest.raises(ValueError, match="stroke"):
+        adjust(table, cycle_advance=401, point_count=3)[0].export()

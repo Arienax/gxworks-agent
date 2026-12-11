@@ -140,7 +140,9 @@ GX Works3 COM uses the locally registered TypeLib. Third-party integration autho
 
 The local MCP tools work with saved files. `audit_plc_communication` checks IP conflicts across GXW and GX3 projects and audits the generic CC-Link refresh layout captured in G2-2. It reads the observed FX3U CH1 configuration and audits the built-in IPv4 views in FX5U, R04CPU and R08CPU GX3 layouts. `rewrite_plc_ethernet` publishes a new file for a Q03UDV with a configured MC TCP slot, an FX5U with seven matching explicit IP views or an R04CPU with three matching views.
 
-`diagnose_cam_curve` reads QD77MS coordinate CSVs, QD77MS2/4/16 PCW projects and RD77GF4 GX3 modules. `adjust_cam_curve` writes a coordinate CSV or replaces an existing coordinate cam in a PCW or GX3 copy. Use `point_count` for an exact total when anchors and synchronization constraints permit it. `rewrite_pcw_axis_parameters` and `rewrite_gx3_axis_parameters` update gearing and speed limits. [Supported layouts and native checks](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
+`diagnose_cam_curve` reads type 101 coordinate CSVs from QD77MS and RD77GF4, QD77MS2/4/16 PCW projects and RD77GF4 GX3 modules. `adjust_cam_curve` writes a coordinate CSV or replaces an existing coordinate cam in a PCW or GX3 copy. Use `point_count` for an exact total when anchors and synchronization constraints permit it. `rewrite_pcw_axis_parameters` and `rewrite_gx3_axis_parameters` update gearing and speed limits. [Supported layouts and native checks](docs/NATIVE-CAPABILITIES.md#offline-communication-and-coordinate-cams)
+
+The [flying-shear example](docs/flying-shear-sampling.md) uses `plc.cam_sampling.optimize` in Python to minimize the point count on a candidate grid subject to position, speed, acceleration and jerk constraints.
 
 ## Diagnostics and simulation
 
