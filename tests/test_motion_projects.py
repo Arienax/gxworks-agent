@@ -9,7 +9,8 @@ from struct import pack, pack_into
 
 import pytest
 
-from application.bus_motion import adjust_cam_curve, diagnose_cam_curve, rewrite_pcw_axis_parameters
+from application.bus_motion import (adjust_cam_curve, diagnose_cam_curve, rewrite_gx3_axis_parameters,
+                                    rewrite_pcw_axis_parameters)
 from gx3.container import read_container
 from gx3.models import GX3FormatError
 from gx3.motion import read_rd77_motion, rewrite_rd77_axis, rewrite_rd77_cam
@@ -244,3 +245,38 @@ def test_rd77_rewrite_refuses_unknown_models_members_and_axis_units():
     wrong_model = archive({name: motion_iut("QD77MS4", 4, _coordinate())})
     with pytest.raises(GX3FormatError, match="identity differs"):
         rewrite_rd77_axis(wrong_model, 1, speed_limit=100000)
+
+
+def test_rd77_selects_one_matching_instance_and_refuses_mislabeled_members(tmp_path):
+    first = "123456789abcdef0_RD77GF4_202600000000001.iut"
+    second = "123456789abcdef1_RD77GF4_202600000000002.iut"
+    data = motion_iut("RD77GF4", 4, _coordinate() + bytes(1693), axis_unit=0)
+    source, output = tmp_path / "input.gx3", tmp_path / "output.gx3"
+    source.write_bytes(archive({first: data, second: data}))
+    paths = dict(path=source, output_path=output)
+    with pytest.raises(ValueError, match="Select module_member"):
+        adjust_cam_curve(**paths, point_count=17)
+    with pytest.raises(GX3FormatError, match="instance differs"):
+        rewrite_gx3_axis_parameters(**paths, module_member=second, axis=2, speed_limit=180000)
+    with pytest.raises(GX3FormatError, match="instance differs"):
+        adjust_cam_curve(**paths, module_member=second, point_count=17)
+    assert not output.exists()
+    other = data.replace("202600000000001".encode("utf-16le"), "202600000000002".encode("utf-16le"))
+    source.write_bytes(archive({first: data, second: other}))
+    with pytest.raises(ValueError, match="Select a cam number"):
+        adjust_cam_curve(**paths, module_member=second, cam_number=True, point_count=17)
+    adjust_cam_curve(**paths, module_member=second, point_count=17)
+    assert read_container(output).members[first] == data
+    assert read_rd77_motion(output)[second].select_cam().resolution == 17
+
+
+@pytest.mark.parametrize(("offset", "value"), [(33263, 1600), (33273, 300)])
+def test_rd77_noop_still_checks_stored_cycle_and_stroke(tmp_path, offset, value):
+    member = "123456789abcdef0_RD77GF4_202600000000001.iut"
+    source, output = tmp_path / "input.gx3", tmp_path / "output.gx3"
+    malformed = bytearray(_coordinate() + bytes(1693))
+    pack_into("<d", malformed, offset, value)
+    source.write_bytes(archive({member: motion_iut("RD77GF4", 4, malformed)}))
+    with pytest.raises(GX3FormatError, match="cycle length or stroke"):
+        adjust_cam_curve(path=source, output_path=output, point_count=3)
+    assert not output.exists()

@@ -5,13 +5,13 @@
 
 import re
 
-from plc.iut import read_motion_iut, replace_coordinate_cam, replace_rd77_axis as _replace_rd77_axis
+from plc.iut import motion_identity, read_motion_iut, replace_coordinate_cam, replace_rd77_axis as _replace_rd77_axis
 
 from .container import read_container
 from .models import GX3FormatError
 from .writer import _rewrite_zip
 
-_RD77 = re.compile(r"[0-9a-f]{16}_RD77GF4_[0-9a-f]+\.iut", re.I)
+_RD77 = re.compile(r"[0-9a-f]{16}_(RD77GF4_[0-9a-f]+)\.iut", re.I)
 
 
 def read_rd77_motion(raw):
@@ -44,6 +44,8 @@ def _rewrite_motion(raw, module_member, edit):
     if module_member not in modules:
         raise GX3FormatError(f"Select an RD77GF4 module member from {list(modules)}")
     original = container.members[module_member]
+    if motion_identity(original).casefold() != _RD77.fullmatch(module_member)[1].casefold():
+        raise GX3FormatError(f"{module_member}: Motion instance differs from the archive member")
     try:
         updated = edit(original, modules[module_member])
     except ValueError as error:

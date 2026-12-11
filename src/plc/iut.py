@@ -85,7 +85,7 @@ class Motion:
         if number is None and len(self.cams) == 1:
             return self.cams[0]
         for item in self.cams:
-            if item.number == number:
+            if type(number) is int and item.number == number:
                 return item
         raise ValueError(f"Select a cam number from {[item.number for item in self.cams]}")
 
@@ -112,11 +112,20 @@ def _text(raw, offset, limit):
     return raw[start:end - 2].decode("utf-16le"), end
 
 
-def _directory(raw):
+def _identity(raw):
     if not raw.startswith(b"\x01\x00\x00\x00\x00\x00"):
         raise ValueError("Unrecognized motion IUT header")
+    return _text(raw, 6, len(raw))
+
+
+def motion_identity(raw):
+    """Return the model and instance string stored in the IUT header."""
+    return _identity(raw)[0]
+
+
+def _directory(raw):
     limit = len(raw)
-    identity, end = _text(raw, 6, limit)
+    identity, end = _identity(raw)
     model, model_end = _text(raw, end + 78, limit)
     if model not in AXIS_COUNTS or not identity.startswith(model + "_"):
         raise ValueError("Unrecognized motion IUT module identity")
@@ -289,14 +298,14 @@ def replace_coordinate_cam(raw, number, table):
         editor_size = record.end - record.payload - _CAM_POINTS - 16 * len(original_points)
         if (old.master_unit_code, old.output_unit_code, editor_size) != (3, 3, 1704):
             raise ValueError("Unverified RD77GF4 coordinate cam units or editor layout")
-    if table.points == original_points:
-        return raw
     if table.points[-1].master != old.cycle_length or any(abs(p.position) > old.stroke for p in table.points):
         raise ValueError("Updated cam exceeds the stored cycle length or stroke")
     total = sum(item.resolution * (8 if item.method_code == 3 else 4) for item in motion.cams)
     total += 8 * (len(table.points) - len(original_points))
     if total > 262144:
         raise ValueError("Updated cam exceeds the module's 262144-byte cam storage")
+    if table.points == original_points:
+        return raw
     prefix = bytearray(raw[:record.payload + _CAM_POINTS])
     count = len(table.points)
     delta = 16 * (count - len(original_points))
