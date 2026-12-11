@@ -284,6 +284,11 @@ DEFAULT_TARGET_SUPPORT = TargetSupportRegistry((
                      GXWORKS3_NATIVE_VERSION, GXWORKS3_HEADLESS_SCOPE)
       for operation, cpus in _GX3_MATRIX_OPERATIONS.items() for cpu in sorted(cpus)
       if operation not in _GX3_HEADLESS_RECEIPTS.get(cpu, {})),
+    *(TargetEvidence(cpu, operation, "verified", f"gxworks3-1.130.0.1/{cpu}/{operation}",
+                     "1.130.0.1", GXWORKS3_HEADLESS_SCOPE)
+      for cpu in ("FX5U", "R04CPU", "FX5UJ", "R04ENCPU")
+      for operation in ("create_fbd", "compile", "save", "cold_reopen", "xml_export", "import_declarations",
+                        *(("create_ladder", "simulation") if cpu in {"FX5U", "R04CPU"} else ()))),
 ))
 
 

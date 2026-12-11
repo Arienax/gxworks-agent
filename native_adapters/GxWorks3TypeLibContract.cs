@@ -61,23 +61,52 @@ internal sealed class GxWorks3TypeLibContract
     internal readonly int DownloadRecordSize;
     internal readonly int DownloadFileSizeOffset;
 
-    private GxWorks3TypeLibContract(CT.ITypeLib library, IDictionary<string, Guid> interfaces)
+    private static bool IsSimulator(string operation)
+    {
+        return operation == "simulate_read" || operation == "simulate_scenario";
+    }
+
+    internal static bool RequiresInterface(string operation, string name)
+    {
+        return !IsSimulator(operation) || name != "Product";
+    }
+
+    private static Dictionary<string, string> RequiredMethods(string operation, string name)
+    {
+        var methods = Methods[name];
+        if (!IsSimulator(operation)) return methods;
+        if (name == "Project")
+            return new[] { "InitializeEX", "OpenProject", "IsProjectCompiled", "GetPlcTypeString", "CloseProject" }
+                .ToDictionary(key => key, key => methods[key], StringComparer.Ordinal);
+        if (name == "Communication" && operation == "simulate_read")
+            return new[] { "InitializeEX", "ReadDeviceRandom" }
+                .ToDictionary(key => key, key => methods[key], StringComparer.Ordinal);
+        return methods;
+    }
+
+    private GxWorks3TypeLibContract(CT.ITypeLib library, string operation, IDictionary<string, Guid> interfaces)
     {
         if (!WindowsNativeMetadata.IsGxWorks3Library(WindowsNativeMetadata.LibraryAttributes(library)))
             throw Mismatch("Unexpected GXW3CallLib identifier, version or architecture.");
-        ValidateRecord(library, "ST_PRODUCT_INFO", 48, 4, "dwID:0:UI4", "wcNameStr:4:A22(UI2)");
-        ValidateRecord(library, "_ST_OBJNAME", 514, 2, "wcNameStr:0:A257(UI2)");
-        var download = ValidateRecord(library, "_ST_PLC_FILE_DATA", 568, 8,
-            "wFileType:0:UI2", "wcFileName:2:A257(UI2)", "lDriveNo:516:I4",
-            "cFilePassword:520:A33(I1)", "ullFileSize:560:UI8");
-        DownloadRecordSize = download.Size;
-        DownloadFileSizeOffset = download.Offsets["ullFileSize"];
-        foreach (var entry in interfaces)
-            offsets.Add(entry.Key, ReadMethods(library, entry.Key, entry.Value, Methods[entry.Key]));
-        if (offsets.Count != Methods.Count) throw Mismatch("One or more interfaces were omitted.");
+        if (!IsSimulator(operation))
+        {
+            ValidateRecord(library, "ST_PRODUCT_INFO", 48, 4, "dwID:0:UI4", "wcNameStr:4:A22(UI2)");
+            ValidateRecord(library, "_ST_OBJNAME", 514, 2, "wcNameStr:0:A257(UI2)");
+            var download = ValidateRecord(library, "_ST_PLC_FILE_DATA", 568, 8,
+                "wFileType:0:UI2", "wcFileName:2:A257(UI2)", "lDriveNo:516:I4",
+                "cFilePassword:520:A33(I1)", "ullFileSize:560:UI8");
+            DownloadRecordSize = download.Size;
+            DownloadFileSizeOffset = download.Offsets["ullFileSize"];
+        }
+        foreach (string name in Methods.Keys.Where(key => RequiresInterface(operation, key)))
+        {
+            Guid iid;
+            if (!interfaces.TryGetValue(name, out iid)) throw Mismatch("Missing interface " + name + ".");
+            offsets.Add(name, ReadMethods(library, name, iid, RequiredMethods(operation, name)));
+        }
     }
 
-    internal static GxWorks3TypeLibContract Load(string callDll, IDictionary<string, Guid> interfaces)
+    internal static GxWorks3TypeLibContract Load(string callDll, string operation, IDictionary<string, Guid> interfaces)
     {
         using (var classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry32))
             if (!WindowsNativeMetadata.IsSamePath(WindowsNativeMetadata.RegisteredGxWorks3Library(classes), callDll))
@@ -86,7 +115,7 @@ internal sealed class GxWorks3TypeLibContract
         try
         {
             library = WindowsNativeMetadata.LoadLibrary(callDll);
-            return new GxWorks3TypeLibContract(library, interfaces);
+            return new GxWorks3TypeLibContract(library, operation, interfaces);
         }
         catch (COMException error) { throw Mismatch(error.Message); }
         finally { if (library != null) Marshal.ReleaseComObject(library); }
@@ -95,7 +124,8 @@ internal sealed class GxWorks3TypeLibContract
     internal int Offset(string name, string method)
     {
         int offset;
-        if (!offsets[name].TryGetValue(method, out offset))
+        Dictionary<string, int> methods;
+        if (!offsets.TryGetValue(name, out methods) || !methods.TryGetValue(method, out offset))
             throw Mismatch(name + "." + method + " is outside the checked contract.");
         return offset;
     }

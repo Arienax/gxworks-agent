@@ -337,6 +337,27 @@ def test_bodymld_typed_comparisons_branches_and_interrupt_pointer(cpu):
 
 
 @pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+@pytest.mark.parametrize("bits", [16, 32])
+def test_integer_type_alias_uses_the_same_offline_grid(cpu, bits):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    def rows(**fields):
+        compare = dict(kind="compare", op=">=", left="D0", right=1, **fields)
+        return [rung(group("series", contact("X0"), compare), output("OUT", "Y0"))]
+
+    _, expected = build_ld_rungs(rows(width=bits), plc_model=cpu)
+    for extra in ({}, {"width": bits}):
+        typed = rows(data_type=f"int{bits}", **extra)
+        report, body = plan_ladder_rungs(typed, plc_model=cpu)
+        assert report["write_path"] == "lddb" and not report["error_count"] and body is None
+        assert build_ld_rungs(typed, plc_model=cpu)[1] == expected
+    for bad in (dict(width=48 - bits, data_type=f"int{bits}"), dict(data_type="uint16"),
+                dict(data_type="int16", width=16.0)):
+        report, body = plan_ladder_rungs(rows(**bad), plc_model=cpu)
+        assert report["error_count"] and body is None
+
+
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
 def test_bodymld_real_literals_use_instruction_operand_roles(cpu):
     from gx3.ld_mld import plan_ladder_rungs
 

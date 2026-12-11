@@ -209,9 +209,9 @@ internal sealed class GxWorks3Adapter
         string gui = Path.Combine(installation, "GXW3.exe");
         if (!File.Exists(dll) || !File.Exists(gui))
             throw new GxWorks3Failure("installation_unavailable", "GXW3.exe and GXW3Call.dll are required.");
-        string fileVersion = FileVersionInfo.GetVersionInfo(dll).FileVersion;
-        if (request.operation == "simulate_scenario" && fileVersion != "1.28.5.1")
-            throw new GxWorks3Failure("unsupported_simulator_version", "Scenario writes require GXW3Call.dll 1.28.5.1.");
+        bool simulator = request.operation == "simulate_read" || request.operation == "simulate_scenario";
+        if (simulator && request.include_download_files)
+            throw new GxWorks3Failure("invalid_request", "Simulator requests cannot inspect download files.");
         ContainProcessTree();
         using (var mutex = new Mutex(false, @"Local\PlcAi.GxWorks3Adapter.Native"))
         {
@@ -229,7 +229,7 @@ internal sealed class GxWorks3Adapter
                 if (Environment.GetEnvironmentVariable("GX_REQUIRE_VENDOR_SIGNATURE") == "1" &&
                     (!guiSignature.valid || !callSignature.valid))
                     throw new GxWorks3Failure("invalid_vendor_signature", "GXW3.exe and GXW3Call.dll must both pass Authenticode verification.");
-                var bridge = new GxWorks3ComBridge(this, dll, fileVersion);
+                var bridge = new GxWorks3ComBridge(this, dll, request.operation);
                 if (request.operation == "catalog")
                     bridge.Catalog(request.include_cpus, request.language_cpus.Distinct().ToArray());
                 else

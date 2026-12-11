@@ -494,7 +494,7 @@ Owns GX Works3 installation discovery, native menus, isolated project operations
 
 | Test file | File-level focus |
 | --- | --- |
-| `tests/test_gxworks3_adapter.py` | file protocol, cache, project isolation, receipts and exact CPU operation evidence |
+| `tests/test_gxworks3_adapter.py` | file protocol, cache, project isolation, unverified-version import round trips, optional download records and FB instance requirements |
 | `tests/test_gxworks3_live.py` | active ST editor binding, anchored writes and clipboard restoration, plus experimental LD CSV validation |
 | `tests/test_gxworks3_native.py` | local GX Works3 catalog, creation, compile and cold reopen, and Simulator3 read |
 
@@ -503,9 +503,9 @@ Owns GX Works3 installation discovery, native menus, isolated project operations
 | Test file | File-level focus |
 | --- | --- |
 | `tests/test_gx3_offline.py` | generated ZIP, 7z and SQLite projects, language parsing, analysis and writes |
-| `tests/test_gx3_ld_builder.py` | structured ladder validation, LDDB grid layout, operand decoding and immutable rung edits |
+| `tests/test_gx3_ld_builder.py` | structured ladder validation, integer comparison routing, LDDB grid layout, operand decoding and immutable rung edits |
 | `tests/test_gx3_samples.py` | ten official samples when the private sample directory is available |
-| `tests/test_gx3_native.py` | isolated ST and Inline ST edits, compilation and cold reopen with `GXWORKS3_LIVE_TEST=1` |
+| `tests/test_gx3_native.py` | native LD, ST, declarations, FB/FUN records, independent cold reopen and Simulator3 scenarios with `GXWORKS3_LIVE_TEST=1` |
 | `tests/test_gx3_st_semantics.py` | GX3 ST and Inline ST syntax, static severity, CPU device rules and unverified compiler behavior |
 
 ### Simulation and verification

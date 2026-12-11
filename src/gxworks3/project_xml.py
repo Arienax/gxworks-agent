@@ -7,6 +7,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from gx3.labels import DECLARATION_PRIMITIVES as _PRIMITIVES, validate_declaration_name as _identifier
+from gx3.fbd_catalog import FBD_VERSION, instance_types
 from gx3.ld_mld import LadderFbCall, LadderFunCall
 from gx3.native_support import DECLARATION_CPUS
 from plc.st_frontend import STParseError, parse_body, parse_initializer
@@ -312,6 +313,118 @@ def _append_scan_pous(target, original, names):
     target.insert(0, resource)
 
 
+def _declaration_fields(node):
+    """Compare declaration content without vendor timestamps or editor line numbers."""
+    def shape(element):
+        if element is None:
+            return None
+        return (element.tag, sorted(element.attrib.items()), (element.text or "").strip(),
+                tuple(shape(child) for child in element if child.tag != _tag("addData")))
+
+    def variables(parent):
+        if parent is None:
+            return ()
+        rows = []
+        for row in parent.findall(_tag("variable")):
+            comment = row.find(".//{*}variableComments/{*}comment[@number='7']/{*}html")
+            rows.append((row.get("name"), row.get("address"), shape(row.find(_tag("type"))),
+                         shape(row.find(_tag("initialValue"))), comment.text if comment is not None else None))
+        return tuple(rows)
+
+    if node.tag == _tag("dataType"):
+        return variables(node.find("./{*}baseType/{*}struct"))
+    if node.tag == _tag("globalVars"):
+        return variables(node)
+    if node.tag == _tag("resource"):
+        return tuple(row.get("name") for row in node.findall(_tag("pouInstance")))
+    groups = tuple((group.tag, variables(group)) for group in node.findall("./{*}interface/*")
+                   if group.find(_tag("variable")) is not None)
+    st = node.find("./{*}body/{*}ST/{*}html")
+    return (node.get("pouType"), groups, shape(node.find("./{*}interface/{*}returnType")),
+            (st.text or "").rstrip("\r\n") if st is not None else None)
+
+
+def check_declaration_readback(expected, actual):
+    """Verify every object in the scoped import against one complete project export."""
+    if expected.tag != _tag("project") or actual.tag != expected.tag:
+        raise ValueError("Expected GX Works3 PLCopen declaration exports.")
+    config = "./{*}instances/{*}configurations/{*}configuration/"
+    checked = 0
+    for path in ("./{*}types/{*}dataTypes/{*}dataType", "./{*}types/{*}pous/{*}pou",
+                 config + "{*}globalVars", config + "{*}resource"):
+        observed = {}
+        for node in actual.findall(path):
+            observed.setdefault(node.get("name"), []).append(node)
+        for requested in expected.findall(path):
+            name = requested.get("name")
+            matches = observed.get(name, ())
+            if not name or len(matches) != 1 or _declaration_fields(requested) != _declaration_fields(matches[0]):
+                raise ValueError(f"GX Works3 declaration readback differs for {name!r}.")
+            checked += 1
+    if not checked:
+        raise ValueError("No declarations found in the import document.")
+
+
+def definition_only_fb_files(root, native_pous):
+    """Find FB folders with definitions but no instance in a complete native export."""
+    if (root.tag != _tag("project") or root.find("./{*}types/{*}dataTypes") is None
+            or root.find("./{*}instances/{*}configurations/{*}configuration/{*}globalVars") is None):
+        return set()
+    pous = root.findall("./{*}types/{*}pous/{*}pou")
+    names = {p.get("name", "").casefold() for p in pous}
+    if (not names or "" in names or len(names) != len(pous) or len(names) != len(native_pous)
+            or names != {n.casefold() for n in native_pous}):
+        return set()
+    folders = {}
+    referenced = {node.get("name", "").casefold() for node in root.iter(_tag("derived"))}
+    if "" in referenced:
+        return set()
+    referenced.update(node.get("typeName").casefold() for node in root.iter(_tag("pouInstance"))
+                      if node.get("typeName"))
+    for pou in pous:
+        kind = pou.get("pouType")
+        if kind not in _POU_TYPES.values() or pou.find(_tag("interface")) is None:
+            return set()
+        body = pou.find(_tag("body"))
+        if body is None:
+            return set()
+        if body.find(_tag("LD")) is not None:
+            try:
+                lines = ladder_mld_contents(pou)
+            except (KeyError, ValueError):
+                return set()
+            for line in lines:
+                if line.strip().upper().startswith("FBCALL"):
+                    fields = line.split()
+                    if len(fields) < 2 or fields[1].casefold() not in names:
+                        return set()
+                    referenced.add(fields[1].casefold())
+        elif body.find("./{*}ST/{*}html") is None:
+            return set()
+        if kind == "functionBlock":
+            folder = pou.find("./{*}addData/{*}data/{*}pouFolder")
+            if folder is None or not folder.get("name"):
+                return set()
+            folders.setdefault(folder.get("name").casefold(), set()).add(pou.get("name").casefold())
+
+    # Include local, global, nested and array element types. Unknown declarations
+    # cannot establish the absence of an instance.
+    primitives = {_tag(t) for t in _PRIMITIVES}
+    for var in root.iter(_tag("variable")):
+        dtype = var.find(_tag("type"))
+        if dtype is None or len(dtype) != 1:
+            return set()
+        leaf = dtype[0]
+        if leaf.tag == _tag("array"):
+            base = leaf.find(_tag("baseType"))
+            if base is None or len(base) != 1:
+                return set()
+            leaf = base[0]
+        if leaf.tag != _tag("derived") and leaf.tag not in primitives:
+            return set()
+    return {folder for folder, definitions in folders.items() if definitions.isdisjoint(referenced)}
+
+
 def function_reimport_xml(original, file_names):
     """Copy the native FUN definitions for the registered files into an overwrite import."""
     if original.tag != _tag("project"):
@@ -558,7 +671,7 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
 
 
 def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=(),
-                           fbd_library_types=()):
+                           fbd_library_types=(), fbd_version=FBD_VERSION):
     """Use native exported objects for overwrite imports so untouched declarations survive."""
     if cpu not in DECLARATION_CPUS or original.tag != _tag("project"):
         raise ValueError(f"Declarations require a supported GX Works3 PLCopen export for {cpu}.")
@@ -578,9 +691,7 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
     old_pous = {node.get("name").casefold(): node for node in original.findall("./{*}types/{*}pous/{*}pou")}
     available_types = {**names, **{key: value.get("name") for key, value in old_pous.items()
                                   if value.get("pouType") == "functionBlock"}}
-    from gx3.fbd_catalog import FBD_VERSION, instance_types
-
-    if set(fbd_library_types) - instance_types(cpu, FBD_VERSION):
+    if fbd_library_types and set(fbd_library_types) - instance_types(cpu, fbd_version):
         raise ValueError("FBD library types require a verified GX Works3 import form")
     available_types.update({name.casefold(): name for name in fbd_library_types})
     for spec in structs:

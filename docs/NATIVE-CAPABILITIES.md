@@ -59,17 +59,23 @@ GX Works2 issued C9215 when the comparison read D20 directly. The count example 
 
 `save_gxworks2_ui_profile` explicitly observes one live window and atomically merges its reusable samples into `gxworks2-ui-profile.json` in the user data directory. The executable path, software version, observed UI language, system ACP, system UI language and user UI language form the fingerprint. Mismatches report `stale`; a save under a new fingerprint starts a fresh profile. The cache stores window patterns, dialog text and button IDs, and status-bar samples. Live foreground and window identity remain in the live result. Neither tool changes focus, clicks controls or manages the GD2 process. Warm automation continues to verify its targets against the live desktop.
 
+### GX Works3 ladder and declaration imports
+
+Basic LD grids, including `int16` and `int32` comparisons, use offline LDDB synthesis. Extended LD uses `bodyMLD`. The executable version records previous validation for `1.128.0.1` and `1.130.0.1`. Other versions can attempt both imports. The adapter rebuilds an isolated copy and checks the requested content against the compilation export and the independently reopened export. Standalone declaration edits retain their staged state. FBD library forms retain their own version checks. On `1.130.0.1`, FX5U and R04CPU passed native rebuild, independent cold reopen and Simulator3 checks for branches, floating-point and string comparisons, FB and function calls, and Inline ST appended to an integer grid with structure, global and local declarations.
+
 ### GX Works3 free-canvas FBD/LD
 
 The offline `.gx3` workflow reads topology and geometry and preserves untouched worksheet XML during incremental edits. In local MCP, `get_gx3_fbd_context` provides typed interfaces and `author_gx3_fbd` checks symbolic candidates, lays out networks, applies edits and verifies the result through native compilation and independent cold reopen. `read_gx3_source` returns the saved topology and geometry.
 
-The catalog, planner and MCP authoring entry use the same admission decision for the 21 programmable non-safety iQ-F and iQ-R CPUs on GX Works3 1.128.0.1.
+The catalog, planner, declaration import and MCP authoring entry share the CPU and version checks below for GX Works3 1.128.0.1 and 1.130.0.1. The MCP context reports the installed version. Without a local installation, offline planning defaults to 1.128.0.1. Native validation requires the installed version to match the plan. The FBD authoring entry rejects writes on other GX Works3 versions.
 
 | CPUs | Official free-canvas block admission | Authoring result |
 | --- | --- | --- |
 | FX5U and R04CPU | 45 standard-library block names per CPU, including EN/ENO forms, DINT/REAL overloads and type conversions | Native compilation and independent cold reopen verified |
 | FX5UJ and R04ENCPU | Six per CPU, using verified family interfaces for `NE`, `LT`, `DIV_E`, `INT_TO_REAL`, `MUL` and `LIMIT` | Native compilation and independent cold reopen verified on both targets |
 | The other 17 CPUs | Empty authoring catalog pending target validation | Explicit authoring refusal with a reason. Saved projects remain readable offline. |
+
+On 1.130.0.1, the VM run called the authoring API directly for 278 block uses across 8 new projects. Each project compiled with zero errors, warnings and check warnings. An independent process reopened each project and confirmed the declarations, worksheet and connections. The run did not separately exercise MCP over stdio or incremental edits in the VM.
 
 The offline writer can append supported scalar labels to a uniquely identified local or global group whose registration and label-table structure are already present. First-time group registration and new custom ST FB definitions with instance declarations require the local adapter to update the proprietary `_Project.txc` registration. This covers the W4 definition and two-instance case. Existing custom ST FBs can be reused explicitly. Existing jumps and connectors are preserved as opaque records.
 

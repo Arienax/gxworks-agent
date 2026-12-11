@@ -22,6 +22,7 @@ MAX_ROWS = 64
 MAX_COMMENT_UNITS = 1024
 _INVALID_COMMENT_CHAR = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _MAX_DEPTH = 16
+_INTEGER_WIDTHS = {"int16": 16, "int32": 32}
 _CONTACTS = {"no": ("a", "a"), "nc": ("b", "a"), "rising": ("a", "p"), "falling": ("a", "f")}
 _BIT_READ = frozenset({"X", "Y", "M", "SM", "T", "C"})
 _BIT_WRITE = frozenset({"Y", "M"})
@@ -116,8 +117,13 @@ def _number(value, cpu, path, bits, *, writable=False, literal_min=None, span=1)
 def _contact(node, cpu, path):
     kind = node.get("kind")
     if kind == "compare":
-        _fields(node, {"kind", "op", "left", "right", "width"}, path)
-        bits, op = node.get("width", 16), node.get("op")
+        _fields(node, {"kind", "op", "left", "right", "width", "data_type"}, path)
+        kind_name = node.get("data_type", "int16")
+        width = _INTEGER_WIDTHS.get(kind_name) if isinstance(kind_name, str) else None
+        bits, op = node.get("width", width), node.get("op")
+        _require("data_type" not in node or (width is not None and bits == width),
+                 path + ".data_type", "GX3_LD_COMPARE_WIDTH",
+                 "整数比较类型与位宽不匹配。", "请选择 int16 或 int32，并省略 width 或提供一致的位宽。")
         _require(type(bits) is int and bits in (16, 32), path + ".width", "GX3_LD_COMPARE_WIDTH",
                  "比较位宽应为 16 或 32。", "省略 width 可使用 16 位比较。")
         _require(op in _COMPARISONS, path + ".op", "GX3_LD_COMPARE_OP",

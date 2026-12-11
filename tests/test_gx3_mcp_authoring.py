@@ -197,13 +197,16 @@ END_PROGRAM""")
     assert service.call_tool("create_gx3_project", {}, "service").is_error
 
 
-def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkeypatch, version):
     blank = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "native-fbd", FBD_SCHEMA)})
     destination = tmp_path / "compiled.gx3"
     edited = tmp_path / "edited.gx3"
     failure = tmp_path / "failed.gx3"
     _mock_create(monkeypatch, blank)
-    monkeypatch.setattr(GxWorks3Adapter, "_installation", lambda self: SimpleNamespace(executable_version="1.128.0.1"))
+    installation = SimpleNamespace(executable_version=version)
+    monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: installation)
+    monkeypatch.setattr(GxWorks3Adapter, "_installation", lambda self: installation)
     cold_ok = True
 
     def compile(self, source_path, *, save_output_path, timeout, export_xml, check_program, before_publish,
@@ -235,6 +238,7 @@ def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkey
         nonlocal cold_ok
         context = await call("get_gx3_fbd_context", plc_model="FX5U", requirement=requirement)
         assert context["status"] == "ready" and context["target"]["program"] == "ProgPou"
+        assert context["version"] == context["context"]["cpu_capability"]["version"] == version
         assert context["context"]["blocks"]
         repair = await call("author_gx3_fbd", plc_model="FX5U", requirement=requirement,
                             candidate={"networks": []}, output_path=str(failure))
@@ -247,6 +251,7 @@ def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkey
         result = await call("author_gx3_fbd", plc_model="FX5U", requirement=requirement,
                             candidate=candidate, output_path=str(destination))
         assert result["status"] == "passed" and destination.is_file(), result
+        assert result["version"] == version
         assert result["comparison"]["independent_cold_process"] and result["topology"]["wire_routes_match"]
         assert result["layout_metrics"]["wire_node_collisions"] == 0
         observed = await call("read_gx3_source", gx3_ref=result["gx3_ref"], source=result["source_id"], kind="fbd")
