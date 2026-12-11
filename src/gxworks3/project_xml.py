@@ -364,6 +364,66 @@ def check_declaration_readback(expected, actual):
         raise ValueError("No declarations found in the import document.")
 
 
+def definition_only_fb_files(root, native_pous):
+    """Find FB folders with definitions but no instance in a complete native export."""
+    if (root.tag != _tag("project") or root.find("./{*}types/{*}dataTypes") is None
+            or root.find("./{*}instances/{*}configurations/{*}configuration/{*}globalVars") is None):
+        return set()
+    pous = root.findall("./{*}types/{*}pous/{*}pou")
+    names = {p.get("name", "").casefold() for p in pous}
+    if (not names or "" in names or len(names) != len(pous) or len(names) != len(native_pous)
+            or names != {n.casefold() for n in native_pous}):
+        return set()
+    folders = {}
+    referenced = {node.get("name", "").casefold() for node in root.iter(_tag("derived"))}
+    if "" in referenced:
+        return set()
+    referenced.update(node.get("typeName").casefold() for node in root.iter(_tag("pouInstance"))
+                      if node.get("typeName"))
+    for pou in pous:
+        kind = pou.get("pouType")
+        if kind not in _POU_TYPES.values() or pou.find(_tag("interface")) is None:
+            return set()
+        body = pou.find(_tag("body"))
+        if body is None:
+            return set()
+        if body.find(_tag("LD")) is not None:
+            try:
+                lines = ladder_mld_contents(pou)
+            except (KeyError, ValueError):
+                return set()
+            for line in lines:
+                if line.strip().upper().startswith("FBCALL"):
+                    fields = line.split()
+                    if len(fields) < 2 or fields[1].casefold() not in names:
+                        return set()
+                    referenced.add(fields[1].casefold())
+        elif body.find("./{*}ST/{*}html") is None:
+            return set()
+        if kind == "functionBlock":
+            folder = pou.find("./{*}addData/{*}data/{*}pouFolder")
+            if folder is None or not folder.get("name"):
+                return set()
+            folders.setdefault(folder.get("name").casefold(), set()).add(pou.get("name").casefold())
+
+    # Include local, global, nested and array element types. Unknown declarations
+    # cannot establish the absence of an instance.
+    primitives = {_tag(t) for t in _PRIMITIVES}
+    for var in root.iter(_tag("variable")):
+        dtype = var.find(_tag("type"))
+        if dtype is None or len(dtype) != 1:
+            return set()
+        leaf = dtype[0]
+        if leaf.tag == _tag("array"):
+            base = leaf.find(_tag("baseType"))
+            if base is None or len(base) != 1:
+                return set()
+            leaf = base[0]
+        if leaf.tag != _tag("derived") and leaf.tag not in primitives:
+            return set()
+    return {folder for folder, definitions in folders.items() if definitions.isdisjoint(referenced)}
+
+
 def function_reimport_xml(original, file_names):
     """Copy the native FUN definitions for the registered files into an overwrite import."""
     if original.tag != _tag("project"):

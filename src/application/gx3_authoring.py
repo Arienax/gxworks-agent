@@ -269,6 +269,8 @@ def _block_id(source, kind, selector=None):
 
 def _pou_download_summary(download):
     return dict(status=download.status, code=download.code,
+                definition_only=_part(download.definition_only, 20, lambda name: _short(name, 130), budget=650),
+                definition_only_count=len(download.definition_only),
                 missing=_part(download.missing, 20, lambda name: _short(name, 130), budget=650),
                 missing_count=len(download.missing), required_count=len(download.required),
                 method=download.call.method if download.call else None,
@@ -968,7 +970,7 @@ class GX3Authoring:
                                                  for line in ladder.instructions)
             boundary.extend(_check_warning_evidence(evidence["compile"]))
         elif any(spec["pou_type"] in {"function", "function_block"} for spec in new_pous or ()):
-            boundary.append("新增 FB/FUN 须由扫描程序调用。请核对编译回执中的 pou_download 状态，"
+            boundary.append("FB 定义可以先保存，实例化后再核对下载实体。请查看编译回执中的 pou_download 状态，"
                             "默认模式下下载文件保持未验证。")
         return dict(status="passed", code=None, **published, **evidence,
                     changed_members=_part(changed, 20, lambda name: _short(name, 150), budget=500),

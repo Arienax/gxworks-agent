@@ -149,8 +149,8 @@ def test_native_bodymld_calls_fb_and_fun(tmp_path, monkeypatch, cpu, scope, pack
     if installation is None:
         pytest.skip("GX Works3 is unavailable")
     if packed_download:
-        if installation.call_dll_version != "1.28.5.1":
-            pytest.skip("packed download checks require GXW3Call.dll 1.28.5.1")
+        if installation.call_dll_version not in {"1.28.5.1", "1.29.0.1"}:
+            pytest.skip("packed download checks require a verified GXW3Call.dll layout")
         monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
     else:
         monkeypatch.delenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", raising=False)

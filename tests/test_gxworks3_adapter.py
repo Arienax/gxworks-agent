@@ -211,6 +211,29 @@ def test_compile_checks_pou_download_files_before_publish(fake_adapter, tmp_path
     assert output.exists() == (not missing)
 
 
+@pytest.mark.parametrize("case,allowed", [
+    ("definition", True), ("bool", True), ("instance", False), ("call", False),
+    ("partial", False), ("unknown", False), ("missing", False), ("array", False), ("no_globals", False),
+])
+def test_zero_fb_requires_complete_evidence_of_no_instance(fake_adapter, tmp_path, monkeypatch, case, allowed):
+    from application.gx3_authoring import _compile_result
+
+    controller, requests = fake_adapter
+    source, output = tmp_path / "original.gx3", tmp_path / "published.gx3"
+    source.write_bytes(b"uncompiled")
+    monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
+    monkeypatch.setenv("GX3_FAKE_MODE", "zero_fb_" + case)
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((9, "FBFILE"),))
+    result = controller.compile_and_reopen_gx3(source, save_output_path=output)
+    assert result.compile.status == result.cold_reopen.status == "passed"
+    assert requests()[-1]["xml_path"] and result.xml_export.cold_reopen.status == "skipped"
+    assert output.exists() is allowed
+    assert result.code == (None if allowed else "incomplete_pou_download")
+    summary = _compile_result(result)["pou_download"]
+    assert summary["definition_only"] == (["FBFILE"] if allowed else [])
+    assert summary["required_count"] == (0 if allowed else 1)
+
+
 def test_compile_publishes_fb_and_fun_when_download_layout_is_unconfirmed(fake_adapter, tmp_path, monkeypatch):
     from application.gx3_authoring import _compile_result
 
@@ -240,6 +263,8 @@ def test_compile_publishes_fb_and_fun_when_download_layout_is_unconfirmed(fake_a
 @pytest.mark.parametrize(("opt_in", "dll_version", "required", "enabled"), [
     (None, "1.28.5.1", (), False),
     ("1", "1.28.5.1", ("FBFILE",), True),
+    ("1", "1.29.0.1", ("FBFILE",), True),
+    (None, "1.29.0.1", ("FBFILE",), False),
     ("1", "1.29.0.0", ("FBFILE",), False),
 ])
 def test_warm_download_request_requires_opt_in_and_matching_dll(
@@ -284,8 +309,10 @@ def test_cpu_parameter_pou_list_uses_record_type_not_cpu_variant(cpu_variant):
     assert pou_parameter_files(record) == ("FBFILE", "FUNFILE")
 
 
-def test_compile_reimports_function_in_the_rebuild_session(fake_adapter, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("version", "dll"), [("1.128.0.1", "1.28.5.1"), ("1.130.0.1", "1.29.0.1")])
+def test_compile_reimports_function_in_the_rebuild_session(fake_adapter, tmp_path, monkeypatch, version, dll):
     controller, requests = fake_adapter
+    controller.installation = replace(controller._installation(), executable_version=version, call_dll_version=dll)
     source = tmp_path / "original.gx3"
     source.write_bytes(b"uncompiled")
     output = tmp_path / "published.gx3"

@@ -57,8 +57,11 @@ def main():
                 missing_fun = mode == "missing_pou_download" or (
                     mode == "refresh_pou_download" and not (Path.cwd().parent / "compile" / "functions.xml").is_file()
                 )
-                files = [{"name": "FBFILE", "type": 16, "bytes": 0 if mode == "missing_fb_download" else 3596},
+                zero_fb = mode == "missing_fb_download" or mode.startswith("zero_fb_")
+                files = [{"name": "FBFILE", "type": 16, "bytes": 0 if zero_fb else 3596},
                          {"name": "FUNFILE", "type": 36, "bytes": 0 if missing_fun else 3760}]
+                if mode == "zero_fb_missing":
+                    files.pop(0)
                 call("GetFileListForDownload", count=12, valid=True, files=files)
 
         def export():
@@ -81,6 +84,25 @@ def main():
                             xml = xml.replace("LocalCount", "ChangedCount")
                     path.write_text(xml, encoding="utf-8")
                     call("ExportProjectXml", path=str(path), errors=0)
+                    return
+                if mode.startswith("zero_fb_"):
+                    dtype = {"zero_fb_instance": '<derived name="FB"/>', "zero_fb_bool": "<BOOL/>",
+                             "zero_fb_array": '<array><baseType><derived name="fb"/></baseType></array>',
+                             "zero_fb_unknown": "<vendorType/>"}.get(mode)
+                    label = f'<variable name="Instance"><type>{dtype}</type></variable>' if dtype else ""
+                    call_line = '<instruction content="FBCALL FB (Instance)"/>' if mode == "zero_fb_call" else ""
+                    xml = ('<project xmlns="http://www.plcopen.org/xml/tc6_0201"><types><dataTypes/><pous>'
+                           '<pou name="ProgPou" pouType="program"><interface/><body><LD/><addData><data>'
+                           f'<bodyMLD>{call_line}<instruction content="END"/></bodyMLD></data></addData></body></pou>'
+                           '<pou name="FB" pouType="functionBlock"><interface/><body><ST><html>OUT_V := IN_V;</html>'
+                           '</ST></body><addData><data><pouFolder name="FBFILE"/></data></addData></pou>'
+                           '</pous></types><instances><configurations><configuration>'
+                           f'<globalVars>{label}</globalVars></configuration></configurations></instances></project>')
+                    if mode == "zero_fb_no_globals":
+                        xml = xml.replace("<globalVars></globalVars>", "")
+                    path.write_text(xml, encoding="utf-8")
+                    partial = mode == "zero_fb_partial"
+                    call("ExportProjectXml", 0x1901 if partial else 0, path=str(path), errors=int(partial))
                     return
                 xml = "<project><pou/>" if mode == "invalid_xml" and operation == "compile_and_verify" else "<project><pou/></project>"
                 if mode == "refresh_pou_download" and Path.cwd().name == "function-export":

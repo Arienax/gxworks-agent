@@ -83,6 +83,7 @@ _COMMENT_VISIBILITY = {"type": "object", "required": ["status", "requested", "re
                        "properties": {"status": {"enum": ["skipped", "verified", "mismatch", "unverified"]},
                                       "requested": _COUNT, "read": _COUNT, "matched": _COUNT}}
 _POU_DOWNLOAD = {"type": "object", "properties": {
+    "definition_only": _TEXTS, "definition_only_count": _COUNT,
     "status": _STAGE_STATUS, "code": _NULLABLE_TEXT, "missing": _TEXTS,
     "missing_count": _COUNT, "required_count": _COUNT, "method": _NULLABLE_TEXT,
     "hresult": {"type": ["integer", "null"]}, "return_code": {"type": ["integer", "null"]},

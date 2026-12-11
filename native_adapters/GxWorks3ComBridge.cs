@@ -94,8 +94,8 @@ internal sealed unsafe class GxWorks3ComBridge
     private readonly string callDll;
     private readonly GxWorks3TypeLibContract typeLibrary;
 
-    // GXW3Call.dll 1.28.5.1 has been observed to return this packed form.
-    // Its TypeLib declares 568 bytes with the final field at byte 560.
+    // Observed in GXW3Call.dll 1.28.5.1 and 1.29.0.1.
+    // Runtime stride/size offset are 561/553, unlike the TypeLib's 568/560.
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct PackedDownloadFile
     {
@@ -282,10 +282,11 @@ internal sealed unsafe class GxWorks3ComBridge
     private void RequireDownloadLayout()
     {
         string fileVersion = FileVersionInfo.GetVersionInfo(callDll).FileVersion;
-        if (fileVersion != "1.28.5.1" || Environment.GetEnvironmentVariable("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") != "1")
+        if ((fileVersion != "1.28.5.1" && fileVersion != "1.29.0.1") ||
+            Environment.GetEnvironmentVariable("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") != "1" ||
+            sizeof(PackedDownloadFile) != 561 || Marshal.OffsetOf(typeof(PackedDownloadFile), "Size").ToInt32() != 553)
             throw new GxWorks3Failure("download_layout_unconfirmed",
-                "The download record differs from the registered TypeLib on GXW3Call 1.28.5.1. " +
-                "For that version only, an explicit GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1 enables the observed packed layout.");
+                "Download records require a verified packed layout and GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1.");
     }
 
     internal void RunProject(GxWorks3Request request)
@@ -506,7 +507,8 @@ internal sealed unsafe class GxWorks3ComBridge
         }
         worker.Record("GetFileListForDownload", clock, hr, code, new { count, valid, files,
             layout_source = "version_specific_packed_opt_in", typelib_size = typeLibrary.DownloadRecordSize,
-            typelib_file_size_offset = typeLibrary.DownloadFileSizeOffset, runtime_stride = stride });
+            typelib_file_size_offset = typeLibrary.DownloadFileSizeOffset, runtime_stride = stride,
+            runtime_file_size_offset = Marshal.OffsetOf(typeof(PackedDownloadFile), "Size").ToInt32() });
         Require(hr, code, "GetFileListForDownload");
         if (!valid)
             throw new GxWorks3Failure("invalid_download_file_list", "GX Works3 returned an invalid download file list.");
