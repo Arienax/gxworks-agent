@@ -11,7 +11,7 @@ import struct
 from plc.st_frontend import STParseError, parse_body
 
 from .ld_builder import (
-    MAX_ROWS, _COMPARISONS, _CONTACTS, _INVALID_COMMENT_CHAR, _MAX_DEPTH, _InvalidRung,
+    MAX_ROWS, _COMPARISONS, _CONTACTS, _INTEGER_WIDTHS, _INVALID_COMMENT_CHAR, _MAX_DEPTH, _InvalidRung,
     _contact, _fields, _output, _require, _rung_comment, _visible_diagnostics, build_ld_rungs,
 )
 from .lddb import _LD_OUTPUT_FORMS
@@ -24,7 +24,7 @@ _OFFLINE_DEVICE = re.compile(r"(?:[XYMTCD]|SM)[0-9A-F]+(?:\.[0-9A-F])?", re.ASCI
 _TOKEN = re.compile(r'[^\s"\x00-\x1f]+|"(?:[^"\r\n]|"")*"', re.ASCII)
 _XY = re.compile(r"(?:K[1-8])?[XY]([0-9A-F]+?)(?:\.[0-9A-F]+)?(?:(?:L?Z)[0-9]+)?", re.ASCII)
 _CONTACT_TYPES = dict(no="NO", nc="NC", rising="P", falling="F")
-_COMPARISON_TYPES = {"int16": 16, "int32": 32, "float": "float", "string": "string"}
+_COMPARISON_TYPES = {**_INTEGER_WIDTHS, "float": "float", "string": "string"}
 _UNCONDITIONAL = {"FOR", "NEXT", "FEND", "SRET", "IRET"}
 _OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LC"}
 _CALL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
@@ -86,7 +86,8 @@ def _extended_output(node, cpu):
 def _extended_condition(node, depth=0):
     if not isinstance(node, dict) or depth > _MAX_DEPTH:
         return False
-    if node.get("kind") == "compare" and ("data_type" in node or node.get("width") in ("float", "string")):
+    if node.get("kind") == "compare" and (node.get("data_type") in ("float", "string")
+                                          or node.get("width") in ("float", "string")):
         return True
     if any(_extended_operand(node.get(key)) for key in ("device", "left", "right")):
         return True
