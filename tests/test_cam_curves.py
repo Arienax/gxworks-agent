@@ -124,6 +124,24 @@ def test_sampled_acceleration_uses_midpoint_spacing_and_cycle_seam():
     assert metrics["max_velocity_jump"] == 3
     assert metrics["peak_acceleration_estimate"] == 1
     assert metrics["max_acceleration_change"] == 2
+    # Durations (2, 4), velocities (2, -1), accelerations (1, -1).
+    # The two cyclic third differences are 6/8 and -6/10.
+    assert metrics["seam_velocity_jump"] == 3
+    assert metrics["seam_acceleration_estimate"] == 1
+    assert metrics["seam_jerk_estimate"] == metrics["peak_jerk_estimate"] == 0.75
+    faster = sampled_dynamics(table, motor=Motor(20, 60, 1))
+    assert faster["max_velocity_jump"] == 6
+    assert faster["peak_acceleration_estimate"] == 4
+    assert faster["peak_jerk_estimate"] == 6
+    assert faster["jerk_unit"] == "rpm/s²"
+
+
+def test_single_interval_has_zero_cyclic_differences():
+    table = parse_csv(coordinate_csv([(0, 0), (10, 5)]))
+    metrics = sampled_dynamics(table)
+    assert metrics["peak_velocity"] == 0.5
+    assert metrics["max_velocity_jump"] == metrics["peak_acceleration_estimate"] == metrics["peak_jerk_estimate"] == 0
+
 
 def test_qd77ms_coordinate_csv_applies_native_point_limit():
     largest = coordinate_csv([(i, 0) for i in range(16384)])

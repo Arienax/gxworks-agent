@@ -398,6 +398,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_instruction_contract_alignment.py` | instruction registry/manual evidence/validator/schema/prompt alignment, including model-specific analog and zone-reset contracts |
 | `tests/test_instruction_registry.py` | focused coverage for instruction registry |
 | `tests/test_cam_curves.py` | Native coordinate CSV limits, point-count convergence, continuity, synchronization and motor limits |
+| `tests/test_cam_sampling.py` | Flying-shear sampling, quantization, cyclic motion limits and minimum point counts against exhaustive subsets |
 | `tests/test_motion_control_regressions.py` | focused coverage for motion control regressions |
 | `tests/test_native_validation.py` | focused coverage for native validation |
 | `tests/test_pattern_routing_boundaries.py` | focused coverage for pattern routing boundaries |

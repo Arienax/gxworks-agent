@@ -174,6 +174,12 @@ def _roundoff(segment, order):
     return 32 * ulp(scale) / (segment.last - segment.first) ** order
 
 
+def _scales(cycle, motor):
+    if motor is None:
+        return 1.0, 1.0
+    return cycle * motor.master_rpm / 60, 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev
+
+
 def analyze(segments, *, motor=None, sync=(), cycle_advance=0, tolerance=1e-8):
     """Report one-sided derivatives, periodic jumps and extrema on each smooth interval.
 
@@ -188,8 +194,7 @@ def analyze(segments, *, motor=None, sync=(), cycle_advance=0, tolerance=1e-8):
             or type(cycle_advance) not in {float, int} or not isfinite(cycle_advance)):
         raise ValueError("Invalid continuity tolerance or cycle advance")
     cycle = segments[-1].last
-    master_rate = cycle * motor.master_rpm / 60 if motor else 1.0
-    scale = 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev if motor else 1.0
+    master_rate, scale = _scales(cycle, motor)
     units = ("position_units", "rpm", "rpm/s", "rpm/s²") if motor else (
         "position_units", "position_units/master_unit", "position_units/master_unit²", "position_units/master_unit³")
     factors = (1.0, scale * master_rate, scale * master_rate ** 2, scale * master_rate ** 3)
@@ -269,24 +274,61 @@ def analyze(segments, *, motor=None, sync=(), cycle_advance=0, tolerance=1e-8):
                 motor_limits_checked=motor is not None, exceedances=exceedances)
 
 
+@dataclass(frozen=True)
+class _Interval:
+    left: Point
+    right: Point
+    velocity: float
+    duration: float
+
+
+def _interval(left, right, rate, scale):
+    width = right.master - left.master
+    return _Interval(left, right, (right.position - left.position) / width * rate * scale, width / rate)
+
+
+def _acceleration(left, right):
+    return 2 * (right.velocity - left.velocity) / (left.duration + right.duration)
+
+
+def _jerk(first, second, third):
+    # Six times the third divided difference of position, including unequal steps.
+    return 3 * (_acceleration(second, third) - _acceleration(first, second)) / (
+        first.duration + second.duration + third.duration)
+
+
 def sampled_dynamics(table, *, motor=None):
-    """Estimate acceleration at each knot from neighboring interval velocities."""
-    segments = linear_segments(table)
-    cycle = segments[-1].last
-    rate = cycle * motor.master_rpm / 60 if motor else 1.0
-    scale = 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev if motor else 1.0
-    velocities = [segment.evaluate(0.0, 1) * rate * scale for segment in segments]
-    durations = [(segment.last - segment.first) / rate for segment in segments]
-    jumps = [right - velocities[i - 1] for i, right in enumerate(velocities)]
-    acceleration = [2 * delta / (durations[i - 1] + durations[i]) for i, delta in enumerate(jumps)]
+    """Cyclic divided differences, assuming the same advance on each cycle.
+
+    These estimates do not resolve impulses in a piecewise linear model.
+    Check position closure separately with analyze and the intended advance.
+    """
+    _validate_points(table.points)
+    cycle = table.points[-1].master
+    rate, scale = _scales(cycle, motor)
+    spans = [_interval(a, b, rate, scale) for a, b in zip(table.points, table.points[1:])]
+    return _sampled_metrics(spans, motor)
+
+
+def _sampled_metrics(spans, motor):
+    jumps = [right.velocity - spans[i - 1].velocity for i, right in enumerate(spans)]
+    acceleration = [_acceleration(spans[i - 1], right) for i, right in enumerate(spans)]
+    jerk = [_jerk(spans[(i - 2) % len(spans)], spans[i - 1], right) for i, right in enumerate(spans)]
     return {
+        "peak_velocity": max(abs(span.velocity) for span in spans),
         "max_velocity_jump": max(map(abs, jumps)),
         "peak_acceleration_estimate": max(map(abs, acceleration)),
+        "peak_jerk_estimate": max(map(abs, jerk)),
+        "seam_velocity_jump": jumps[0],
+        "seam_acceleration_estimate": acceleration[0],
+        "seam_jerk_estimate": jerk[0],
         "max_acceleration_change": max(abs(value - acceleration[i - 1])
                                        for i, value in enumerate(acceleration)),
         "velocity_unit": "rpm" if motor else "position_units/master_unit",
         "acceleration_unit": "rpm/s" if motor else "position_units/master_unit²",
+        "jerk_unit": "rpm/s²" if motor else "position_units/master_unit³",
         "acceleration_method": "finite_difference_between_interval_midpoints",
+        "jerk_method": "six_times_third_divided_difference_of_position",
     }
 
 
@@ -385,8 +427,7 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=No
 def diagnostic_svg(segments, *, motor=None):
     """Generate a standalone plot of position, velocity and acceleration."""
     cycle = segments[-1].last
-    rate = cycle * motor.master_rpm / 60 if motor else 1.0
-    scale = 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev if motor else 1.0
+    rate, scale = _scales(cycle, motor)
     curves = (("Position", "position units", 1.0, "#075985"),
               ("Velocity", "rpm" if motor else "position units/master unit", scale * rate, "#7e22ce"),
               ("Acceleration", "rpm/s" if motor else "position units/master unit²", scale * rate ** 2, "#9a3412"))

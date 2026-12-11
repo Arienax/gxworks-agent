@@ -3,6 +3,7 @@
 
 """Synthesized motion records exercise PCW persistence and GX3 diagnostics."""
 
+from dataclasses import replace
 from math import pi
 from struct import pack, pack_into
 
@@ -14,10 +15,12 @@ from gxw.container_builder import build_compound_file
 from gxw.container_writer import validate_cfb_streams
 from gxw.pcw import read_pcw, rewrite_pcw_cam
 from gxw.protection import GXWProtectionError
-from plc.cam import adjust
+from plc.cam import adjust, sampled_dynamics
+from plc.cam_sampling import optimize
 from plc.iut import read_motion_iut
 from tests.test_gx3_offline import archive
 from tests.test_gxw_project_writer import ALLOW_ALL_PERMISSIONS, history_xml
+from tools.flying_shear_sampling import flying_shear
 
 
 def _text(value):
@@ -114,6 +117,30 @@ def test_pcw_coordinate_growth_round_trips_through_application(tmp_path):
     assert {name for name in left if left[name] != right[name]} == {"1"}
     assert b"editor data" in right["1"] and b"unrelated motion data" in right["1"]
     assert source.read_bytes() == raw
+
+
+@pytest.mark.parametrize("count", [17, 256, pytest.param(None, id="adaptive")])
+def test_flying_shear_pcw_round_trip_preserves_discrete_dynamics(count):
+    raw = pcw_project(cam=_coordinate())
+    example, sync, motor, limits = flying_shear()
+    source = rewrite_pcw_cam(raw, replace(read_pcw(raw).select_cam().coordinate_table(), points=example.points))
+    before = read_pcw(source)
+    table = before.select_cam().coordinate_table()
+    assert table.points == example.points
+    if count is None:
+        sampled = optimize(table, motor=motor, sync=sync, limits=limits, max_points=64, divisions=600).table
+        assert sampled is not None and len(sampled.points) == 16
+    else:
+        sampled, _ = adjust(table, sync=sync, point_count=count)
+        assert len(sampled.points) == count
+
+    after = read_pcw(rewrite_pcw_cam(source, sampled))
+    saved = after.select_cam()
+    assert after.axes == before.axes
+    assert (saved.cycle_length, saved.stroke, saved.resolution) == (1500, 400, len(sampled.points))
+    readback = saved.coordinate_table()
+    assert readback.points == sampled.points
+    assert sampled_dynamics(readback, motor=motor) == sampled_dynamics(sampled, motor=motor)
 
 
 def test_pcw_axis_write_preserves_cam_and_other_axis(tmp_path):
