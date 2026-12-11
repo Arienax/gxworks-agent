@@ -92,6 +92,8 @@ def test_bus_motion_native_samples_over_real_stdio(tmp_path, sample):
                             name in BUS_MOTION_READ_TOOLS)
 
                     async def invoke(name, arguments, *, error=False, label=None):
+                        schema = tools[name].model_dump(mode="json", by_alias=True)
+                        Draft202012Validator(schema["inputSchema"]).validate(arguments)
                         result = await client.call_tool(name, arguments)
                         body = result.structured_content
                         assert body == json.loads(result.content[0].text)
@@ -144,9 +146,33 @@ def test_bus_motion_native_samples_over_real_stdio(tmp_path, sample):
                         "path": str(r04), "output_path": str(tmp_path / "r04.gx3"), "ip": "192.0.2.63",
                     }, label="rewrite_r04")
                     assert ethernet["after"]["ethernet"]["ip"] == "192.0.2.63"
+                    await _gx3_copies(invoke, tmp_path, member)
 
     anyio.run(exercise)
     assert output.is_file() and adjusted.is_file()
     assert all(path.read_bytes() == original for path, original in inputs.items())
     (tmp_path / "stdio-receipts.json").write_text(json.dumps(receipts, ensure_ascii=False, indent=2),
                                                  encoding="utf-8")
+
+
+async def _gx3_copies(invoke, root, member):
+    motion = motion_iut("RD77GF4", 4, _coordinate() + bytes(1693), axis_unit=0)
+    cases = [
+        ("adjust_cam_curve", archive({member: motion}), dict(point_count=256, module_member=member),
+         dict(cam_number=4)),
+        ("rewrite_gx3_axis_parameters", archive({member: motion}), dict(axis=1, speed_limit=123000),
+         dict(axis=1)),
+    ]
+    for tool, raw, changes, invalid in cases:
+        source, output = root / (tool + ".gx3"), root / (tool + "-copy.gx3")
+        source.write_bytes(raw)
+        paths = dict(path=str(source), output_path=str(output))
+        refused = await invoke(tool, {**paths, **invalid}, error=True, label=tool + "_refused")
+        assert refused["code"] == "OFFLINE_FILE_ERROR" and not output.exists()
+        result = await invoke(tool, {**paths, **changes}, label=tool + "_copy")
+        assert source.read_bytes() == raw and output.read_bytes() != raw
+        assert result["validation"] == "offline_readback"
+        if tool == "adjust_cam_curve":
+            assert result["point_count"] == 256 and result["module_member"] == member
+        else:
+            assert result["changed"] and result["before"] != result["after"]

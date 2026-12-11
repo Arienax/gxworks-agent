@@ -451,11 +451,14 @@ def _gxw2_ui_properties(name):
 
 def output_schema(name):
     """MCP output contracts; provider function schemas remain unchanged."""
+    axis = {"type": "object", "required": ["number", "unit_code", "unit_multiplier",
+            "pulses_per_revolution", "travel_per_revolution_raw", "speed_limit_raw"]}
+    axis_result = {"output_path": {"type": "string"}, "changed": {"type": "boolean"},
+                   "before": axis, "after": axis, "validation": {"const": "offline_readback"}}
     data_properties = {
         "audit_plc_communication": {"projects": {"type": "object"}, "network_findings": {"type": "array"}},
-        "rewrite_pcw_axis_parameters": {"output_path": {"type": "string"}, "changed": {"type": "boolean"},
-                                         "before": {"type": "object"}, "after": {"type": "object"},
-                                         "validation": {"const": "offline_readback"}},
+        "rewrite_pcw_axis_parameters": axis_result,
+        "rewrite_gx3_axis_parameters": {**axis_result, "module_member": {"type": "string"}},
         "rewrite_plc_ethernet": {"output_path": {"type": "string"}, "changed": {"type": "boolean"},
                                  "before": {"type": "object"}, "after": {"type": "object"},
                                  "validation": {"const": "offline_readback"}},

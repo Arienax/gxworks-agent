@@ -186,7 +186,7 @@ def test_rd77_motion_diagnoses_a_harmonic_cam_and_preserves_read_only_contract(t
     assert peaks["velocity"]["value"] == pytest.approx(36 * pi, rel=1e-5)
     assert result["diagnostics"]["closure"]["failed"] == []
     assert result["diagnostics"]["exceedances"][0]["code"] == "motor_speed"
-    with pytest.raises(ValueError, match="extension"):
+    with pytest.raises(ValueError, match="coordinate cam"):
         adjust_cam_curve(path=source, output_path=output)
     assert not output.exists()
 
