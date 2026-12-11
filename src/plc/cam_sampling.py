@@ -128,7 +128,8 @@ def _chords(segment, points, rate, scale, tolerance):
     band = tolerance + cam._roundoff(segment, 0)
     for i, left in enumerate(points):
         low, high = -inf, inf
-        for right in points[i + 1:]:
+        for j in range(i + 1, len(points)):
+            right = points[j]
             dx = right.master - left.master
             dy = values[right.master] - left.position
             low = max(low, (dy - band) / dx)
@@ -224,9 +225,16 @@ def optimize(table, *, motor: cam.Motor, sync, limits: Limits, max_points, cycle
     sync = tuple(sync)
     if not sync:
         raise ValueError("Flying-shear sampling requires a synchronization window")
-    anchors, design = cam.adjust(table, sync=sync, cycle_advance=cycle_advance, point_count=len(table.points))
-    if anchors.points != table.points:
+    cam._validate_points(table.points)
+    cam._validate_advance(cycle_advance)
+    # The ordinary adjustment may move an unlocked endpoint, even outside
+    # the integer range. Sampling must keep both endpoints fixed.
+    if table.points[-1].position - table.points[0].position != cycle_advance:
         return Result("infeasible", "Position closure would move a process anchor")
+    try:
+        anchors, design = cam.adjust(table, sync=sync, cycle_advance=cycle_advance, point_count=len(table.points))
+    except cam.ClosureError as error:
+        return Result("infeasible", str(error))
     if len(anchors.points) > max_points:
         return Result("infeasible", "The point budget cannot hold the process anchors")
     report = cam.analyze(design, motor=motor, sync=sync, cycle_advance=cycle_advance)

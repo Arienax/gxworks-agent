@@ -96,3 +96,16 @@ def test_minimum_matches_all_subsets_with_one_locked_interval_and_advance(limits
         assert analyze(linear_segments(result.table), cycle_advance=1)["continuity"]["C0"]
     else:
         assert result.status == "infeasible" and result.table is None
+
+
+@pytest.mark.parametrize(("points", "sync", "advance"), [
+    ([(0, 0), (10, 5)], [Sync(0, 10, 0.5)], 0),
+    ([(0, 0), (10, 5), (20, 10), (30, 0)], [Sync(0, 10, 0.5), Sync(20, 30, -1)], 0),
+    ([(0, 2147483647), (1, 1), (2, 1), (3, 0)], [Sync(1, 2, 0)], 1),
+])
+def test_fixed_anchor_closure_conflicts_return_no_table(points, sync, advance):
+    table = CamTable(tuple(Point(*p) for p in points), (), b"")
+    result = optimize(table, sync=sync, cycle_advance=advance, motor=Motor(60, 100, 1),
+                      limits=Limits(1, 1, 1, 1, 1), max_points=32)
+    assert result.status == "infeasible" and result.table is None
+    assert "closure" in result.reason

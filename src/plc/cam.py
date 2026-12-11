@@ -359,6 +359,15 @@ def _interval_counts(points, linear, subdivisions, point_count):
     return counts
 
 
+class ClosureError(ValueError):
+    """Locked synchronization windows conflict at the cycle boundary."""
+
+
+def _validate_advance(cycle_advance):
+    if type(cycle_advance) is not int or abs(cycle_advance) >= 2 ** 32:
+        raise ValueError("cycle_advance must be an integer in native position units")
+
+
 def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=None):
     """Keep input anchors and construct minimum-integrated-squared-jerk transitions.
 
@@ -373,8 +382,7 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=No
         subdivisions = 16
     if type(subdivisions) is not int or not 2 <= subdivisions <= 256:
         raise ValueError("subdivisions must be an integer in 2..256")
-    if type(cycle_advance) is not int or abs(cycle_advance) >= 2 ** 32:
-        raise ValueError("cycle_advance must be an integer in native position units")
+    _validate_advance(cycle_advance)
     points = list(table.points)
     cycle = points[-1].master
     windows = _sync_windows(sync, cycle)
@@ -401,10 +409,10 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=No
         elif 0 not in locked:
             points[0] = Point(0, points[-1].position - cycle_advance)
         else:
-            raise ValueError("Locked synchronization endpoints prevent periodic position closure")
+            raise ClosureError("Locked synchronization endpoints prevent periodic position closure")
     _validate_points(points)
     if 0 in slopes and end in slopes and slopes[0] != slopes[end]:
-        raise ValueError("Locked synchronization endpoints prevent periodic velocity closure")
+        raise ClosureError("Locked synchronization endpoints prevent periodic velocity closure")
     slopes[0] = slopes[end] = slopes.get(0, slopes.get(end, 0))
     counts = _interval_counts(points, linear, subdivisions, point_count)
     if sum(counts) + 1 > MAX_COORDINATE_POINTS:
