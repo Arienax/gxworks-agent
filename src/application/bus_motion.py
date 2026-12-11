@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from gx3 import communication as gx3
-from gx3.motion import read_rd77_motion
+from gx3.motion import read_rd77_motion, rewrite_rd77_axis, rewrite_rd77_cam
 from gx3.offline_project import read_gx3_project
 from gxw import communication as gxw
 from gxw.pcw import read_pcw, rewrite_pcw_axis, rewrite_pcw_cam
@@ -107,13 +107,17 @@ def _motion(motor, sync):
     return cam.Motor(**motor) if motor is not None else None, tuple(cam.Sync(**window) for window in sync)
 
 
-def _project_cam(raw, suffix, cam_number, module_member):
+def _module(raw, suffix, module_member):
     modules = read_rd77_motion(raw) if suffix == ".gx3" else {None: read_pcw(raw)}
     if module_member is None and len(modules) == 1:
         module_member, = modules
     if module_member not in modules:
         raise ValueError(f"Select module_member from {list(modules)}")
-    motion = modules[module_member]
+    return module_member, modules[module_member]
+
+
+def _project_cam(raw, suffix, cam_number, module_member):
+    module_member, motion = _module(raw, suffix, module_member)
     result = dict(model=motion.model, module_member=module_member,
                   axes=[asdict(axis) for axis in motion.axes],
                   cams=[dict(number=item.number, method_code=item.method_code, resolution=item.resolution)
@@ -155,23 +159,27 @@ def diagnose_cam_curve(*, path, motor=None, sync=(), cycle_advance=0, include_sv
 
 
 def adjust_cam_curve(*, path, output_path, motor=None, sync=(), cycle_advance=0, subdivisions=None,
-                     point_count=None, include_svg=False, cam_number=None):
-    source = _file(path, (".csv", ".pcw"))
+                     point_count=None, include_svg=False, cam_number=None, module_member=None):
+    source = _file(path, (".csv", ".pcw", ".gx3"))
     suffix = source.suffix.casefold()
     output = _new_path(output_path, suffix)
     original = _read(source, _MAX_CAM if suffix == ".csv" else _MAX_PROJECT)
-    if suffix == ".pcw":
-        selected = read_pcw(original).select_cam(cam_number)
+    if suffix != ".csv":
+        module_member, motion = _module(original, suffix, module_member)
+        selected = motion.select_cam(cam_number)
         cam_number = selected.number
         table = selected.coordinate_table()
     else:
-        if cam_number is not None:
-            raise ValueError("Cam number selection applies to PCW projects")
+        if cam_number is not None or module_member is not None:
+            raise ValueError("Cam and module selectors apply to project files")
         table = cam.parse_csv(original)
     model, windows = _motion(motor, sync)
     adjusted, design = cam.adjust(table, sync=windows, cycle_advance=cycle_advance,
                                   subdivisions=subdivisions, point_count=point_count)
-    if suffix == ".pcw":
+    if suffix == ".gx3":
+        raw = rewrite_rd77_cam(original, adjusted, number=cam_number, module_member=module_member)
+        readback = read_rd77_motion(raw)[module_member].select_cam(cam_number).coordinate_table()
+    elif suffix == ".pcw":
         raw = rewrite_pcw_cam(original, adjusted, number=cam_number)
         readback = read_pcw(raw).select_cam(cam_number).coordinate_table()
     else:
@@ -184,10 +192,27 @@ def adjust_cam_curve(*, path, output_path, motor=None, sync=(), cycle_advance=0,
                   validation="offline_readback")
     if cam_number is not None:
         result["cam_number"] = cam_number
+    if module_member is not None:
+        result["module_member"] = module_member
     if include_svg:
         result["svg"] = cam.diagnostic_svg(design, motor=model)
     publish_new_file(raw, output)
     return result
+
+
+def rewrite_gx3_axis_parameters(*, path, output_path, axis, module_member=None, pulses_per_revolution=None,
+                                travel_per_revolution=None, speed_limit=None):
+    source = _file(path, (".gx3",))
+    output = _new_path(output_path, ".gx3")
+    original = _read(source, _MAX_PROJECT)
+    member, motion = _module(original, ".gx3", module_member)
+    updated = rewrite_rd77_axis(original, axis, module_member=member, pulses_per_revolution=pulses_per_revolution,
+                                travel_per_revolution=travel_per_revolution, speed_limit=speed_limit)
+    before = motion.axes[axis - 1]
+    after = read_rd77_motion(updated)[member].axes[axis - 1]
+    publish_new_file(updated, output)
+    return dict(output_path=str(output), changed=original != updated, module_member=member,
+                before=asdict(before), after=asdict(after), validation="offline_readback")
 
 
 def rewrite_pcw_axis_parameters(*, path, output_path, axis, pulses_per_revolution=None,

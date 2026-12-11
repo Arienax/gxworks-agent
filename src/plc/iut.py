@@ -67,7 +67,7 @@ class MotionCam:
 
     def coordinate_table(self):
         if self.method_code != 3:
-            raise ValueError("PCW adjustment requires a coordinate cam (IUT method 3)")
+            raise ValueError("Project adjustment requires a coordinate cam (IUT method 3)")
         if any(not value.is_integer() for pair in self.points for value in pair):
             raise ValueError("The coordinate cam contains fractional project values")
         points = tuple(Point(int(x), int(y)) for x, y in self.points)
@@ -85,7 +85,7 @@ class Motion:
         if number is None and len(self.cams) == 1:
             return self.cams[0]
         for item in self.cams:
-            if item.number == number:
+            if type(number) is int and item.number == number:
                 return item
         raise ValueError(f"Select a cam number from {[item.number for item in self.cams]}")
 
@@ -112,11 +112,20 @@ def _text(raw, offset, limit):
     return raw[start:end - 2].decode("utf-16le"), end
 
 
-def _directory(raw):
+def _identity(raw):
     if not raw.startswith(b"\x01\x00\x00\x00\x00\x00"):
         raise ValueError("Unrecognized motion IUT header")
+    return _text(raw, 6, len(raw))
+
+
+def motion_identity(raw):
+    """Return the model and instance string stored in the IUT header."""
+    return _identity(raw)[0]
+
+
+def _directory(raw):
     limit = len(raw)
-    identity, end = _text(raw, 6, limit)
+    identity, end = _identity(raw)
     model, model_end = _text(raw, end + 78, limit)
     if model not in AXIS_COUNTS or not identity.startswith(model + "_"):
         raise ValueError("Unrecognized motion IUT module identity")
@@ -283,16 +292,20 @@ def replace_coordinate_cam(raw, number, table):
     motion = read_motion_iut(raw)
     old = motion.select_cam(number)
     original_points = old.coordinate_table().points
-    if table.points == original_points:
-        return raw
+    _, size_offsets, records = _directory(raw)
+    record = records[f"99999\\7000\\{number}"]
+    if motion.model == "RD77GF4":
+        editor_size = record.end - record.payload - _CAM_POINTS - 16 * len(original_points)
+        if (old.master_unit_code, old.output_unit_code, editor_size) != (3, 3, 1704):
+            raise ValueError("Unverified RD77GF4 coordinate cam units or editor layout")
     if table.points[-1].master != old.cycle_length or any(abs(p.position) > old.stroke for p in table.points):
         raise ValueError("Updated cam exceeds the stored cycle length or stroke")
     total = sum(item.resolution * (8 if item.method_code == 3 else 4) for item in motion.cams)
     total += 8 * (len(table.points) - len(original_points))
     if total > 262144:
         raise ValueError("Updated cam exceeds the module's 262144-byte cam storage")
-    _, size_offsets, records = _directory(raw)
-    record = records[f"99999\\7000\\{number}"]
+    if table.points == original_points:
+        return raw
     prefix = bytearray(raw[:record.payload + _CAM_POINTS])
     count = len(table.points)
     delta = 16 * (count - len(original_points))
@@ -307,6 +320,7 @@ def replace_coordinate_cam(raw, number, table):
         raise ValueError("IUT coordinate cam readback differs from the requested points")
     return result
 
+
 def replace_pulse_axis(raw, number, *, pulses_per_revolution=None, travel_per_revolution=None, speed_limit=None):
     """Edit Pr.2, Pr.3 and Pr.8 in a pulse-unit QD77MS axis record."""
     motion = read_motion_iut(raw)
@@ -315,15 +329,38 @@ def replace_pulse_axis(raw, number, *, pulses_per_revolution=None, travel_per_re
     axis = motion.axes[number - 1]
     if axis.unit_code != 3 or axis.unit_multiplier != 1:
         raise ValueError("Axis rewriting requires pulse units and a ×1 multiplier")
+    return _replace_axis(raw, axis, pulses_per_revolution, travel_per_revolution, speed_limit)
+
+
+def replace_rd77_axis(raw, number, *, pulses_per_revolution=None, travel_per_revolution=None, speed_limit=None):
+    """Edit raw Pr.2, Pr.3 and Pr.8 values in a millimeter-unit RD77GF4 axis."""
+    motion = read_motion_iut(raw)
+    if motion.model != "RD77GF4" or type(number) is not int or not 1 <= number <= len(motion.axes):
+        raise ValueError("Select an existing RD77GF4 axis")
+    axis = motion.axes[number - 1]
+    if axis.unit_code != 0 or axis.unit_multiplier != 1:
+        raise ValueError("RD77GF4 axis rewriting requires millimeter units and a ×1 multiplier")
+    return _replace_axis(raw, axis, pulses_per_revolution, travel_per_revolution, speed_limit)
+
+
+def _replace_axis(raw, axis, pulses_per_revolution, travel_per_revolution, speed_limit):
     edits = ((4, pulses_per_revolution), (8, travel_per_revolution), (20, speed_limit))
     if not any(value is not None for _, value in edits):
-        raise ValueError("Provide a pulse-axis parameter to update")
+        raise ValueError("Provide an axis parameter to update")
     if any(type(value) is not int or not 1 <= value <= 2147483647 for _, value in edits if value is not None):
-        raise ValueError("Pulse-axis parameters must be positive signed 32-bit integers")
+        raise ValueError("Axis parameters must be positive signed 32-bit integers")
     _, _, records = _directory(raw)
-    record = records[f"99999\\9000\\{10000 * number}\\1000"]
+    record = records[f"99999\\9000\\{10000 * axis.number}\\1000"]
     result = bytearray(raw)
     for offset, value in edits:
         if value is not None:
             pack_into("<I", result, record.payload + offset, value)
+    expected = (
+        axis.pulses_per_revolution if pulses_per_revolution is None else pulses_per_revolution,
+        axis.travel_per_revolution_raw if travel_per_revolution is None else travel_per_revolution,
+        axis.speed_limit_raw if speed_limit is None else speed_limit,
+    )
+    saved = _axis(axis.number, result[record.payload:record.end])
+    if (saved.pulses_per_revolution, saved.travel_per_revolution_raw, saved.speed_limit_raw) != expected:
+        raise ValueError("IUT axis parameter readback differs from the requested values")
     return bytes(result)

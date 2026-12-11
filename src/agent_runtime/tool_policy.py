@@ -16,7 +16,8 @@ LIVE_EDITOR_READ_TOOL_NAMES = ("read_live_ladder", "read_active_st", "read_gxwor
 LIVE_EDITOR_WRITE_TOOL_NAMES = ("edit_st_selection", "apply_live_ladder_diff", "replace_active_st")
 LIVE_EDITOR_TOOL_NAMES = (*LIVE_EDITOR_READ_TOOL_NAMES, *LIVE_EDITOR_WRITE_TOOL_NAMES)
 BUS_MOTION_READ_TOOLS = ("audit_plc_communication", "diagnose_cam_curve")
-BUS_MOTION_FILE_TOOLS = ("rewrite_plc_ethernet", "adjust_cam_curve", "rewrite_pcw_axis_parameters")
+BUS_MOTION_FILE_TOOLS = ("rewrite_plc_ethernet", "adjust_cam_curve", "rewrite_pcw_axis_parameters",
+                         "rewrite_gx3_axis_parameters")
 BUS_MOTION_TOOLS = (*BUS_MOTION_READ_TOOLS, *BUS_MOTION_FILE_TOOLS)
 LOCAL_TOOL_NAMES = (*GX3_LOCAL_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS)
 GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context")

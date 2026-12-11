@@ -2,7 +2,7 @@
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
 """Deterministic coordinate-cam CSV exchange and constant-master-speed analysis."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from math import isfinite, ulp
@@ -26,15 +26,30 @@ class CamTable:
     newline: bytes = b"\r\n"
     terminated: bool = True
     original_lines: tuple[bytes, ...] = ()
+    preamble: bytes = b""
+
+    def _validate_csv(self):
+        _validate_points(self.points)
+        if self.preamble:
+            fields = self.footer.split(self.newline)
+            if (len(fields) != 3 or fields[-1] != b"EOF"
+                    or any(not re.fullmatch(rb"[0-9]{1,12},0x03", row) for row in fields[:2])):
+                raise ValueError("Invalid RD77 coordinate cam pulse units or trailer")
+            cycle, stroke = (int(row.split(b",")[0]) for row in fields[:2])
+            if self.points[-1].master != cycle or any(abs(p.position) > stroke for p in self.points):
+                raise ValueError("Coordinates disagree with the stored cycle length or stroke")
 
     def export(self):
-        _validate_points(self.points)
+        self._validate_csv()
+        if len(self.header) != 5:
+            raise ValueError("CSV export requires a coordinate CSV header")
         lines = tuple(str(value).encode("ascii") for point in self.points for value in (point.master, point.position))
         if self.original_lines and tuple(map(int, lines)) == tuple(map(int, self.original_lines)):
             count, lines = self.header[2], self.original_lines
         else:
             count = str(len(self.points)).encode("ascii")
-        return self.newline.join((*self.header[:2], count, *self.header[3:], *lines, self.footer,
+        prefix = (self.preamble,) if self.preamble else ()
+        return self.newline.join((*prefix, *self.header[:2], count, *self.header[3:], *lines, self.footer,
                                   *((b"",) if self.terminated else ())))
 
 
@@ -55,17 +70,29 @@ def parse_csv(raw):
     terminated = parts[-1] == b""
     if terminated:
         parts.pop()
-    if (len(parts) < 10 or parts[1] != b"101"
-            or any(re.fullmatch(rb"[+-]?[0-9]{1,12}", field) is None for field in parts[:-1])
-            or re.fullmatch(rb"[+-]?[0-9]{1,12}\.[0-9]{1,12}", parts[-1]) is None):
+    # Simple Motion wraps the same type 101 rows in an editor header and
+    # explicit cycle/stroke lines for the RD77 pulse-coordinate export.
+    preamble = b""
+    if parts and parts[0].startswith(b"[HEADER]"):
+        preamble = parts.pop(0)
+        if not re.fullmatch(rb"\[HEADER\],0x0101,0x0000,0{804},[0-9]+,0,0", preamble):
+            raise ValueError("Unrecognized RD77 coordinate cam header")
+        footer = newline.join(parts[-3:])
+        del parts[-3:]
+    else:
+        if not parts or not re.fullmatch(rb"[+-]?[0-9]{1,12}\.[0-9]{1,12}", parts[-1]):
+            raise ValueError("Unrecognized native coordinate cam CSV")
+        footer = parts.pop()
+    if (len(parts) < 9 or parts[1] != b"101"
+            or any(re.fullmatch(rb"[+-]?[0-9]{1,12}", field) is None for field in parts)):
         raise ValueError("Unrecognized native coordinate cam CSV")
-    count = int(parts[2])
-    if len(parts) != 6 + 2 * count:
+    if len(parts) != 5 + 2 * int(parts[2]):
         raise ValueError("Cam point count does not match the coordinate rows")
-    coords = tuple(parts[5:-1])
+    coords = tuple(parts[5:])
     points = tuple(Point(int(x), int(y)) for x, y in zip(coords[::2], coords[1::2]))
-    _validate_points(points)
-    return CamTable(points, tuple(parts[:5]), parts[-1], newline, terminated, coords)
+    table = CamTable(points, tuple(parts[:5]), footer, newline, terminated, coords, preamble)
+    table._validate_csv()
+    return table
 
 
 @dataclass(frozen=True)
@@ -174,6 +201,12 @@ def _roundoff(segment, order):
     return 32 * ulp(scale) / (segment.last - segment.first) ** order
 
 
+def _scales(cycle, motor):
+    if motor is None:
+        return 1.0, 1.0
+    return cycle * motor.master_rpm / 60, 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev
+
+
 def analyze(segments, *, motor=None, sync=(), cycle_advance=0, tolerance=1e-8):
     """Report one-sided derivatives, periodic jumps and extrema on each smooth interval.
 
@@ -188,8 +221,7 @@ def analyze(segments, *, motor=None, sync=(), cycle_advance=0, tolerance=1e-8):
             or type(cycle_advance) not in {float, int} or not isfinite(cycle_advance)):
         raise ValueError("Invalid continuity tolerance or cycle advance")
     cycle = segments[-1].last
-    master_rate = cycle * motor.master_rpm / 60 if motor else 1.0
-    scale = 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev if motor else 1.0
+    master_rate, scale = _scales(cycle, motor)
     units = ("position_units", "rpm", "rpm/s", "rpm/s²") if motor else (
         "position_units", "position_units/master_unit", "position_units/master_unit²", "position_units/master_unit³")
     factors = (1.0, scale * master_rate, scale * master_rate ** 2, scale * master_rate ** 3)
@@ -269,24 +301,61 @@ def analyze(segments, *, motor=None, sync=(), cycle_advance=0, tolerance=1e-8):
                 motor_limits_checked=motor is not None, exceedances=exceedances)
 
 
+@dataclass(frozen=True)
+class _Interval:
+    left: Point
+    right: Point
+    velocity: float
+    duration: float
+
+
+def _interval(left, right, rate, scale):
+    width = right.master - left.master
+    return _Interval(left, right, (right.position - left.position) / width * rate * scale, width / rate)
+
+
+def _acceleration(left, right):
+    return 2 * (right.velocity - left.velocity) / (left.duration + right.duration)
+
+
+def _jerk(first, second, third):
+    # Six times the third divided difference of position, including unequal steps.
+    return 3 * (_acceleration(second, third) - _acceleration(first, second)) / (
+        first.duration + second.duration + third.duration)
+
+
 def sampled_dynamics(table, *, motor=None):
-    """Estimate acceleration at each knot from neighboring interval velocities."""
-    segments = linear_segments(table)
-    cycle = segments[-1].last
-    rate = cycle * motor.master_rpm / 60 if motor else 1.0
-    scale = 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev if motor else 1.0
-    velocities = [segment.evaluate(0.0, 1) * rate * scale for segment in segments]
-    durations = [(segment.last - segment.first) / rate for segment in segments]
-    jumps = [right - velocities[i - 1] for i, right in enumerate(velocities)]
-    acceleration = [2 * delta / (durations[i - 1] + durations[i]) for i, delta in enumerate(jumps)]
+    """Cyclic divided differences, assuming the same advance on each cycle.
+
+    These estimates do not resolve impulses in a piecewise linear model.
+    Check position closure separately with analyze and the intended advance.
+    """
+    _validate_points(table.points)
+    cycle = table.points[-1].master
+    rate, scale = _scales(cycle, motor)
+    spans = [_interval(a, b, rate, scale) for a, b in zip(table.points, table.points[1:])]
+    return _sampled_metrics(spans, motor)
+
+
+def _sampled_metrics(spans, motor):
+    jumps = [right.velocity - spans[i - 1].velocity for i, right in enumerate(spans)]
+    acceleration = [_acceleration(spans[i - 1], right) for i, right in enumerate(spans)]
+    jerk = [_jerk(spans[(i - 2) % len(spans)], spans[i - 1], right) for i, right in enumerate(spans)]
     return {
+        "peak_velocity": max(abs(span.velocity) for span in spans),
         "max_velocity_jump": max(map(abs, jumps)),
         "peak_acceleration_estimate": max(map(abs, acceleration)),
+        "peak_jerk_estimate": max(map(abs, jerk)),
+        "seam_velocity_jump": jumps[0],
+        "seam_acceleration_estimate": acceleration[0],
+        "seam_jerk_estimate": jerk[0],
         "max_acceleration_change": max(abs(value - acceleration[i - 1])
                                        for i, value in enumerate(acceleration)),
         "velocity_unit": "rpm" if motor else "position_units/master_unit",
         "acceleration_unit": "rpm/s" if motor else "position_units/master_unit²",
+        "jerk_unit": "rpm/s²" if motor else "position_units/master_unit³",
         "acceleration_method": "finite_difference_between_interval_midpoints",
+        "jerk_method": "six_times_third_divided_difference_of_position",
     }
 
 
@@ -317,6 +386,15 @@ def _interval_counts(points, linear, subdivisions, point_count):
     return counts
 
 
+class ClosureError(ValueError):
+    """Locked synchronization windows conflict at the cycle boundary."""
+
+
+def _validate_advance(cycle_advance):
+    if type(cycle_advance) is not int or abs(cycle_advance) >= 2 ** 32:
+        raise ValueError("cycle_advance must be an integer in native position units")
+
+
 def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=None):
     """Keep input anchors and construct minimum-integrated-squared-jerk transitions.
 
@@ -331,8 +409,7 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=No
         subdivisions = 16
     if type(subdivisions) is not int or not 2 <= subdivisions <= 256:
         raise ValueError("subdivisions must be an integer in 2..256")
-    if type(cycle_advance) is not int or abs(cycle_advance) >= 2 ** 32:
-        raise ValueError("cycle_advance must be an integer in native position units")
+    _validate_advance(cycle_advance)
     points = list(table.points)
     cycle = points[-1].master
     windows = _sync_windows(sync, cycle)
@@ -359,10 +436,10 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=No
         elif 0 not in locked:
             points[0] = Point(0, points[-1].position - cycle_advance)
         else:
-            raise ValueError("Locked synchronization endpoints prevent periodic position closure")
+            raise ClosureError("Locked synchronization endpoints prevent periodic position closure")
     _validate_points(points)
     if 0 in slopes and end in slopes and slopes[0] != slopes[end]:
-        raise ValueError("Locked synchronization endpoints prevent periodic velocity closure")
+        raise ClosureError("Locked synchronization endpoints prevent periodic velocity closure")
     slopes[0] = slopes[end] = slopes.get(0, slopes.get(end, 0))
     counts = _interval_counts(points, linear, subdivisions, point_count)
     if sum(counts) + 1 > MAX_COORDINATE_POINTS:
@@ -379,14 +456,13 @@ def adjust(table, *, sync=(), cycle_advance=0, subdivisions=None, point_count=No
             output.append(Point(master, round(segment.evaluate((master - a.master) / width))))
         output.append(b)
     _validate_points(output)
-    return CamTable(tuple(output), table.header, table.footer, table.newline, table.terminated), tuple(design)
+    return replace(table, points=tuple(output), original_lines=()), tuple(design)
 
 
 def diagnostic_svg(segments, *, motor=None):
     """Generate a standalone plot of position, velocity and acceleration."""
     cycle = segments[-1].last
-    rate = cycle * motor.master_rpm / 60 if motor else 1.0
-    scale = 60 * motor.motor_to_load_ratio / motor.position_units_per_load_rev if motor else 1.0
+    rate, scale = _scales(cycle, motor)
     curves = (("Position", "position units", 1.0, "#075985"),
               ("Velocity", "rpm" if motor else "position units/master unit", scale * rate, "#7e22ce"),
               ("Acceleration", "rpm/s" if motor else "position units/master unit²", scale * rate ** 2, "#9a3412"))
