@@ -295,6 +295,8 @@ def _compile_result(receipt):
     passed = receipt.status == compile["status"] == cold.status == "passed" and compile["errors"] == 0 and cold.compiled is True
     result = dict(status="passed" if passed else "failed", code=receipt.code or (None if passed else "cold_verification_failed"),
                   compile=compile, cold_reopen=cold_reopen)
+    if receipt.import_version is not None:
+        result["import_version"] = asdict(receipt.import_version)
     download = receipt.pou_download
     if download.status != "skipped":
         result["pou_download"] = _pou_download_summary(download)
@@ -924,7 +926,9 @@ class GX3Authoring:
                     source, saved = Path(work) / "source.gx3", Path(work) / "declarations.gx3"
                     source.write_bytes(raw)
                     with _native_adapter() as adapter:
-                        adapter.import_project_declarations(source, saved, plc_model=cpu, **declarations)
+                        declaration_save = adapter.import_project_declarations(source, saved, plc_model=cpu, **declarations)
+                    if declaration_save.import_version is not None:
+                        evidence["declaration_import_version"] = asdict(declaration_save.import_version)
                     imported = saved.read_bytes()
                 before, after = read_container(raw).members, read_container(imported).members
                 changed.extend(name for name in sorted(before.keys() | after.keys())

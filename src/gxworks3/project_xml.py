@@ -312,6 +312,58 @@ def _append_scan_pous(target, original, names):
     target.insert(0, resource)
 
 
+def _declaration_fields(node):
+    """Compare declaration content without vendor timestamps or editor line numbers."""
+    def shape(element):
+        if element is None:
+            return None
+        return (element.tag, sorted(element.attrib.items()), (element.text or "").strip(),
+                tuple(shape(child) for child in element if child.tag != _tag("addData")))
+
+    def variables(parent):
+        if parent is None:
+            return ()
+        rows = []
+        for row in parent.findall(_tag("variable")):
+            comment = row.find(".//{*}variableComments/{*}comment[@number='7']/{*}html")
+            rows.append((row.get("name"), row.get("address"), shape(row.find(_tag("type"))),
+                         shape(row.find(_tag("initialValue"))), comment.text if comment is not None else None))
+        return tuple(rows)
+
+    if node.tag == _tag("dataType"):
+        return variables(node.find("./{*}baseType/{*}struct"))
+    if node.tag == _tag("globalVars"):
+        return variables(node)
+    if node.tag == _tag("resource"):
+        return tuple(row.get("name") for row in node.findall(_tag("pouInstance")))
+    groups = tuple((group.tag, variables(group)) for group in node.findall("./{*}interface/*")
+                   if group.find(_tag("variable")) is not None)
+    st = node.find("./{*}body/{*}ST/{*}html")
+    return (node.get("pouType"), groups, shape(node.find("./{*}interface/{*}returnType")),
+            (st.text or "").rstrip("\r\n") if st is not None else None)
+
+
+def check_declaration_readback(expected, actual):
+    """Verify every object in the scoped import against one complete project export."""
+    if expected.tag != _tag("project") or actual.tag != expected.tag:
+        raise ValueError("Expected GX Works3 PLCopen declaration exports.")
+    config = "./{*}instances/{*}configurations/{*}configuration/"
+    checked = 0
+    for path in ("./{*}types/{*}dataTypes/{*}dataType", "./{*}types/{*}pous/{*}pou",
+                 config + "{*}globalVars", config + "{*}resource"):
+        observed = {}
+        for node in actual.findall(path):
+            observed.setdefault(node.get("name"), []).append(node)
+        for requested in expected.findall(path):
+            name = requested.get("name")
+            matches = observed.get(name, ())
+            if not name or len(matches) != 1 or _declaration_fields(requested) != _declaration_fields(matches[0]):
+                raise ValueError(f"GX Works3 declaration readback differs for {name!r}.")
+            checked += 1
+    if not checked:
+        raise ValueError("No declarations found in the import document.")
+
+
 def function_reimport_xml(original, file_names):
     """Copy the native FUN definitions for the registered files into an overwrite import."""
     if original.tag != _tag("project"):

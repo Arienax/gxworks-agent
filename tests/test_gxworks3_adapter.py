@@ -328,17 +328,87 @@ def test_simulator_requests_do_not_depend_on_installed_versions(fake_adapter, tm
     assert request["operation"] == "simulate_scenario" and "include_download_files" not in request
 
 
-@pytest.mark.parametrize("pou_type", ["function", "function_block"])
-def test_add_pou_can_save_uncalled_definition(fake_adapter, tmp_path, monkeypatch, pou_type):
+@pytest.mark.parametrize("version", ["1.123.0.1", "1.135.0.1"])
+@pytest.mark.parametrize("kind", ["declarations", "ladder"])
+@pytest.mark.parametrize("mode", ["import_ok", "import_bad_compile", "import_bad_cold"])
+def test_unverified_import_versions_require_round_trip(fake_adapter, tmp_path, monkeypatch, version, kind, mode):
+    from gx3.ld_mld import LadderMld
+    from application.gx3_authoring import _compile_result
+
     controller, requests = fake_adapter
+    controller.installation = replace(controller._installation(), executable_version=version,
+                                      call_dll_version="9.90.0.1")
+    monkeypatch.setenv("GX3_FAKE_MODE", mode)
+    monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
+    source, output = tmp_path / "original.gx3", tmp_path / "published.gx3"
+    source.write_bytes(b"uncompiled")
+    if kind == "declarations":
+        def run():
+            return controller.import_project_declarations(
+                source, output, plc_model="FX5U", global_labels=[dict(name="ThresholdValue", data_type="INT")])
+
+        if mode == "import_ok":
+            result = run()
+            assert result.status == "passed" and result.import_version == adapter.ImportVersion(version, False)
+        else:
+            with pytest.raises(adapter.GxWorks3Error) as exc:
+                run()
+            assert exc.value.code == "declaration_readback_mismatch"
+    else:
+        result = controller.import_ladder_and_reopen(
+            source, output, LadderMld(("LD M0", "OUT Y0"), ()), plc_model="FX5U")
+        assert result.code == (None if mode == "import_ok" else "ladder_readback_mismatch")
+        assert _compile_result(result)["import_version"] == dict(version=version, previously_verified=False)
+    warm, cold = requests()[-2:]
+    assert (warm["operation"], cold["operation"]) == ("compile_and_verify", "inspect_cold")
+    assert warm["pid"] != cold["pid"] and warm["xml_path"] and cold["xml_path"]
+    assert not any(row.get("include_download_files") for row in requests())
+    assert output.exists() == (mode == "import_ok") and source.read_bytes() == b"uncompiled"
+
+
+def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, tmp_path, monkeypatch):
+    from gx3.ld_mld import LadderMld
+
+    controller, _ = fake_adapter
+    monkeypatch.setenv("GX3_FAKE_MODE", "import_bad_local")
+    source, output = tmp_path / "original.gx3", tmp_path / "out.gx3"
+    source.write_bytes(b"uncompiled")
+    result = controller.import_ladder_and_reopen(
+        source, output, LadderMld(("LD M0", "OUT Y0"), ()), plc_model="FX5U",
+        local_labels=[dict(name="LocalCount", data_type="INT")])
+    assert result.code == "declaration_readback_mismatch" and not output.exists()
+
+
+def test_130_declaration_support_does_not_enable_fbd_library_import(fake_adapter, tmp_path):
+    controller, requests = fake_adapter
+    controller.installation = replace(controller._installation(), executable_version="1.130.0.1",
+                                      call_dll_version="1.29.0.1")
+    source = tmp_path / "source.gx3"
+    source.write_bytes(b"compiled")
+    with pytest.raises(adapter.GxWorks3Error) as exc:
+        controller.import_project_declarations(source, tmp_path / "out.gx3", plc_model="FX5U",
+                                               global_labels=[dict(name="Tmr", data_type="TON")],
+                                               fbd_library_types=("TON",))
+    assert exc.value.code == "unsupported_declaration_version" and not requests()
+
+
+@pytest.mark.parametrize("pou_type", ["function", "function_block"])
+@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+def test_add_pou_can_save_uncalled_definition(fake_adapter, tmp_path, monkeypatch, pou_type, version):
+    controller, requests = fake_adapter
+    controller.installation = replace(controller._installation(), executable_version=version)
     source = tmp_path / "original.gx3"
     source.write_bytes(b"uncompiled")
     output = tmp_path / "edited.gx3"
-    monkeypatch.setattr("gxworks3.project_xml.declaration_import_xml", lambda *a, **kw: b"<project/>")
+    monkeypatch.setenv("GX3_FAKE_MODE", "import_ok")
+    labels = [{"name": "InValue", "class": "VAR_INPUT", "data_type": "INT"}]
     save = controller.add_pou(source, output, plc_model="FX5U", name="MyPou", pou_type=pou_type,
-                              st_text="D0 := 42;", return_type="INT" if pou_type == "function" else None)
+                              local_labels=labels, st_text="MyPou := InValue;" if pou_type == "function" else "D0 := InValue;",
+                              return_type="INT" if pou_type == "function" else None)
     assert save.status == "passed" and save.artifact.path == output
-    assert [request["operation"] for request in requests()] == ["inspect_cold", "import_project_declarations"]
+    assert save.import_version == adapter.ImportVersion(version, True)
+    assert [request["operation"] for request in requests()] == [
+        "inspect_cold", "import_project_declarations", "compile_and_verify", "inspect_cold"]
     assert source.read_bytes() == b"uncompiled"
     assert output.read_bytes() == b"uncompiled"
 
@@ -593,6 +663,11 @@ def test_evidence_does_not_cross_cpu_version_or_operation():
     assert operations("R08CPU")["cold_reopen"]["status"] == "verified"
     assert operations("FX5UC")["compile"]["status"] == "verified"
     assert operations("FX5U", "1.129.0.1")["compile"]["status"] == "unverified"
+    for cpu in ("FX5U", "R04CPU"):
+        assert {op for op, row in operations(cpu, "1.130.0.1").items() if row["status"] == "verified"} == {
+            "create_ladder", "compile", "save", "cold_reopen", "xml_export", "import_declarations", "simulation",
+        }
+    assert operations("R08CPU", "1.130.0.1")["simulation"]["status"] == "unverified"
     assert operations("FX5U", scope="other")["compile"]["status"] == "unverified"
     assert operations("FX5U")["create_unspecified"]["status"] == "unverified"
     assert operations("FX5U")["create_sfc"]["reason"] == "unsupported_headless_sfc"

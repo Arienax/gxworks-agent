@@ -48,6 +48,8 @@ _MLD_INTEGER = re.compile(r"(?:K([+-]?[0-9]+)|H([0-9A-F]+))")
 _CANCEL_GRACE = 3
 _PARTIAL_XML = 0x1901
 _ALREADY_SIMULATING = 0x1026
+# Historical evidence for receipts. Admission depends on the current round trip.
+_VERIFIED_IMPORT_VERSIONS = frozenset({"1.128.0.1", "1.130.0.1"})
 _PACKED_DOWNLOAD_LIST_DLL = "1.28.5.1"
 _SIMULATOR_DIAGNOSTIC_DEVICES = ("SD0", "SD203", "K4SM0", "K4SM400")
 _SCENARIO_DIAGNOSTIC_ADDRESSES = {"SD0": ("SD0", None), "SD203": ("SD203", None), "SM403": ("K4SM400", 3)}
@@ -109,9 +111,21 @@ class StageReceipt:
 
 
 @dataclass(frozen=True)
+class ImportVersion:
+    version: str
+    previously_verified: bool
+
+    @classmethod
+    def from_installation(cls, installation):
+        version = installation.executable_version
+        return cls(version, version in _VERIFIED_IMPORT_VERSIONS)
+
+
+@dataclass(frozen=True)
 class SaveReceipt(StageReceipt):
     call: CallReceipt | None = None
     artifact: ProjectArtifact | None = None
+    import_version: ImportVersion | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +203,7 @@ class CompileAndReopenReceipt(StageReceipt):
     pou_download: PouDownloadReceipt = PouDownloadReceipt("skipped")
     readback_diff: dict[str, Any] | None = None
     ladder_import_diagnostic: dict[str, Any] | None = None
+    import_version: ImportVersion | None = None
 
 
 def _mld_operand(token, cpu):
@@ -1035,6 +1050,7 @@ class GxWorks3Adapter:
         fbd_library_types=(),
     ) -> SaveReceipt:
         """Merge declarations and add ST POUs via an isolated GX Works3 XML import."""
+        from gx3.fbd_catalog import FBD_VERSION
         from gx3.offline_project import read_gx3_project
         from .project_xml import declaration_import_xml
 
@@ -1052,8 +1068,9 @@ class GxWorks3Adapter:
         timeout = _timeout_seconds(timeout)
         source, output = _source(source_path), _destination(output_path)
         installation = self._installation()
-        if installation.executable_version != "1.128.0.1":
-            raise GxWorks3Error("unsupported_declaration_version", "Declaration imports are verified on GX Works3 1.128.0.1.")
+        if fbd_library_types and installation.executable_version != FBD_VERSION:
+            raise GxWorks3Error("unsupported_declaration_version",
+                                f"FBD library declarations require GX Works3 {FBD_VERSION}.")
         with _workspace(False) as directory:
             exported, imported = directory / "export", directory / "import"
             exported.mkdir()
@@ -1094,15 +1111,37 @@ class GxWorks3Adapter:
             worker = self._run(installation, imported, "import_project_declarations", timeout,
                                project_path=_windows_path(project), declaration_import_path=_windows_path(change))
             save = _save_receipt(worker, "SaveProject", project, keep=False)
-            if (worker.code or not _passed(worker.call("ImportProjectXml")) or not _passed(worker.call("CloseProject"))
-                    or save.artifact is None):
-                call = worker.call("ImportProjectXml")
+            call = worker.call("ImportProjectXml")
+            if (worker.code or not _passed(call) or call.data.get("errors") != 0
+                    or not _passed(worker.call("CloseProject")) or save.artifact is None):
                 message = worker.message or "GX Works3 did not save and close the declaration import."
                 if call is not None:
                     message += f" GX Works3 return code={call.return_code}, import errors={call.data.get('errors')}."
                 raise GxWorks3Error(worker.code or "declaration_import_failed", message, worker)
+            if not fbd_library_types:
+                self._verify_declarations(installation, directory, project, timeout, identity, payload)
             publish_new_gx3(project, output)
-            return replace(save, artifact=replace(save.artifact, path=output))
+            return replace(save, artifact=replace(save.artifact, path=output),
+                           import_version=ImportVersion.from_installation(installation))
+
+    def _verify_declarations(self, installation, directory, project, timeout, identity, payload):
+        from .project_xml import check_declaration_readback
+
+        # Rebuild a separate copy. The saved edit remains available for subsequent LD/ST edits.
+        result, _ = self._compile_copy(
+            installation, directory, project, timeout, export_xml=True, check_program=True, expected_comments={},
+            comment_context="MAIN", keep_diagnostics=False, include_pou_download_metadata=False)
+        if result.status != "passed" or gx3_target_identity(result.cold_reopen.cpu) != identity:
+            raise GxWorks3Error(result.code or "declaration_verification_failed",
+                                "The declaration copy failed rebuild or independent reopen for this CPU.", result.worker)
+        try:
+            expected = ElementTree.fromstring(payload, parser=ElementTree.XMLParser(target=_ExportTreeBuilder()))
+            for phase in ("compile", "cold"):
+                parser = ElementTree.XMLParser(target=_ExportTreeBuilder())
+                actual = ElementTree.parse(directory / phase / "compiled.xml", parser=parser).getroot()
+                check_declaration_readback(expected, actual)
+        except (OSError, ElementTree.ParseError, ValueError) as error:
+            raise GxWorks3Error("declaration_readback_mismatch", str(error), result.worker) from error
 
     def add_pou(self, source_path: PathArg, output_path: PathArg, *, plc_model: str,
                 name: str, pou_type: str, st_text: str, language: str = "st",
@@ -1159,17 +1198,15 @@ class GxWorks3Adapter:
                        comment_context=comment_context, keep_diagnostics=keep_diagnostics)
         with _workspace(keep_diagnostics) as directory:
             function_import = None
-            if installation.call_dll_version == _PACKED_DOWNLOAD_LIST_DLL:
-                try:
-                    # Native iQ-F and iQ-R use 0x0009 for FB and 0x000A for FUN.
-                    # Also skip SlibFbFile (0x000D); inspect any unknown types conservatively.
-                    registered = tuple(name for file_type, name in _pou_parameter_entries(source)
-                                       if file_type not in {0x0009, 0x000D})
-                except GX3FormatError:
-                    registered = ()
-                if registered:
-                    function_import = self._export_function_import(installation, directory / "function-export", source,
-                                                                   timeout, registered)
+            try:
+                # FB and SlibFbFile need no function reimport.
+                registered = tuple(name for file_type, name in _pou_parameter_entries(source)
+                                   if file_type not in {0x0009, 0x000D})
+            except GX3FormatError:
+                registered = ()
+            if registered:
+                function_import = self._export_function_import(installation, directory / "function-export", source,
+                                                               timeout, registered)
             result, saved = self._compile_copy(installation, directory, source, timeout,
                                                project_import=function_import,
                                                include_pou_download_metadata=include_pou_download_metadata, **options)
@@ -1191,12 +1228,11 @@ class GxWorks3Adapter:
         from gx3.ld_mld import LadderFbCall, LadderFunCall
         from gx3.models import GX3FormatError
         from gx3.offline_project import read_gx3_project
-        from .project_xml import ladder_mld_contents, ladder_mld_import_xml
+        from .project_xml import check_declaration_readback, ladder_mld_contents, ladder_mld_import_xml
 
         source, output = _source(source_path), _destination(save_output_path)
         installation = self._installation()
-        if installation.executable_version != "1.128.0.1":
-            raise GxWorks3Error("unsupported_ladder_import_version", "LD bodyMLD import is verified on GX Works3 1.128.0.1.")
+        version = ImportVersion.from_installation(installation)
         timeout = _timeout_seconds(timeout)
 
         def xml(path):
@@ -1209,7 +1245,8 @@ class GxWorks3Adapter:
                 prepared_dir = directory / "append-source"
                 prepared, source = self._compile_ladder_export(installation, prepared_dir, source, timeout)
                 if not self._ladder_export_available(prepared):
-                    return replace(prepared, status="failed", code="ladder_append_source_compile_failed")
+                    return replace(prepared, status="failed", code="ladder_append_source_compile_failed",
+                                   import_version=version)
                 export = prepared_dir / "cold" / "compiled.xml"
                 if gx3_target_identity(prepared.cold_reopen.cpu) != gx3_target_identity(plc_model):
                     raise GxWorks3Error("ladder_export_failed", "Exported LD Program uses a different CPU.",
@@ -1240,26 +1277,36 @@ class GxWorks3Adapter:
                 project_import=(payload, refreshed),
                 verify_warm_download=any(isinstance(line, (LadderFbCall, LadderFunCall)) for line in ladder.instructions),
             )
+            result = replace(result, import_version=version)
             imported = result.worker.call("ImportProjectXml")
-            if imported and (not imported.succeeded() or imported.data.get("errors") != 0):
+            if (imported is None and result.status == "passed") or (
+                    imported is not None and (not imported.succeeded() or imported.data.get("errors") != 0)):
                 return replace(result, status="failed", code="ladder_import_failed",
                                ladder_import_diagnostic=_ladder_import_diagnostic(expected, result.worker))
             if result.status != "passed":
                 return result
 
-            def ladder_contents(path):
-                programs = xml(path).findall("./{*}types/{*}pous/{*}pou[@pouType='program']")
-                selected = next(row for row in programs if row.get("name") == pou)
+            def ladder_contents(root):
+                programs = root.findall("./{*}types/{*}pous/{*}pou[@pouType='program']")
+                selected, = (row for row in programs if row.get("name") == pou)
                 return ladder_mld_contents(selected)
 
             try:
-                warm = ladder_contents(directory / "compile" / "compiled.xml")
-                cold = ladder_contents(directory / "cold" / "compiled.xml")
-            except (ElementTree.ParseError, KeyError, StopIteration, ValueError) as error:
+                warm_xml = xml(directory / "compile" / "compiled.xml")
+                cold_xml = xml(directory / "cold" / "compiled.xml")
+                warm, cold = ladder_contents(warm_xml), ladder_contents(cold_xml)
+            except (ElementTree.ParseError, KeyError, OSError, ValueError) as error:
                 raise GxWorks3Error("ladder_readback_failed", str(error), result.worker) from error
 
             if diff := _ladder_readback_diff(expected, warm, cold, plc_model):
                 return replace(result, status="failed", code="ladder_readback_mismatch", readback_diff=diff)
+            if local_labels:
+                requested = ElementTree.fromstring(payload, parser=ElementTree.XMLParser(target=_ExportTreeBuilder()))
+                try:
+                    for readback in (warm_xml, cold_xml):
+                        check_declaration_readback(requested, readback)
+                except ValueError:
+                    return replace(result, status="failed", code="declaration_readback_mismatch")
             publish_new_gx3(saved, output)
             return replace(result, save=replace(result.save, artifact=replace(result.save.artifact, path=output)))
 

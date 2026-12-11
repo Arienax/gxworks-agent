@@ -99,7 +99,10 @@ _LD_IMPORT_DIAGNOSTIC = {"type": "object", "required": ["instruction_count", "na
                                             "type": "object", "required": ["index", "instruction"],
                                             "properties": {"index": _COUNT,
                                                            "instruction": {**_TEXT, "maxLength": 80}}}}}}
+_IMPORT_VERSION = {"type": "object", "required": ["version", "previously_verified"],
+                   "properties": {"version": _TEXT, "previously_verified": _FLAG}}
 _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
+            "import_version": _IMPORT_VERSION,
             "compile": {"type": "object", "required": ["status", "compiled_before", "compiled_after",
                                                        "errors", "warnings", "check_warnings", "check_program_enabled"],
                         "properties": {"status": _STAGE_STATUS, "compiled_before": _NULLABLE_FLAG,
@@ -138,6 +141,7 @@ _AUTHORING = {
         ["status", "code", *list(_ARTIFACT), "cpu", "language"]),
     "edit_gx3_project": (
         {"status": _STAGE_STATUS, "code": _NULLABLE_TEXT, **_ARTIFACT, "changed_members": _TEXTS,
+         "declaration_import_version": _IMPORT_VERSION,
          "comment_registration": _COMMENT_REGISTRATION, **_COMMENT_COUNTS,
          "ladder_static_check": _LD_CHECK_OBJECT,
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE},

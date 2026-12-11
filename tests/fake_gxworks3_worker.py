@@ -64,6 +64,24 @@ def main():
         def export():
             if data.get("xml_path"):
                 path = local_path(data["xml_path"])
+                if mode.startswith("import_"):
+                    root = Path.cwd().parent
+                    payload = next((file for file in (root / "import" / "declarations.xml",
+                                                       root / "compile" / "ladder.xml") if file.is_file()), None)
+                    if payload is None:
+                        xml = ('<project xmlns="http://www.plcopen.org/xml/tc6_0201"><fileHeader/><contentHeader/>'
+                               '<types><dataTypes/><pous><pou name="ProgPou" pouType="program"><interface/>'
+                               '<body><LD/><addData><data><bodyMLD><instruction content="END"/></bodyMLD>'
+                               '</data></addData></body></pou></pous></types></project>')
+                    else:
+                        xml = payload.read_text(encoding="utf-16").split("?>", 1)[1]
+                        if mode == "import_bad_" + Path.cwd().name:
+                            xml = xml.replace("OUT Y0", "OUT Y1").replace("ThresholdValue", "ChangedValue")
+                        if mode == "import_bad_local":
+                            xml = xml.replace("LocalCount", "ChangedCount")
+                    path.write_text(xml, encoding="utf-8")
+                    call("ExportProjectXml", path=str(path), errors=0)
+                    return
                 xml = "<project><pou/>" if mode == "invalid_xml" and operation == "compile_and_verify" else "<project><pou/></project>"
                 if mode == "refresh_pou_download" and Path.cwd().name == "function-export":
                     xml = ('<project xmlns="http://www.plcopen.org/xml/tc6_0201"><fileHeader/><contentHeader/>'
@@ -103,7 +121,8 @@ def main():
                     xml_path = local_path(data["declaration_import_path"])
                     assert xml_path.parent == project.parent
                     xml = ElementTree.parse(xml_path)
-                    assert [row.get("name") for row in xml.findall(".//{*}pou")] == ["MyFun"]
+                    expected = "ProgPou" if mode.startswith("import_") else "MyFun"
+                    assert [row.get("name") for row in xml.findall(".//{*}pou")] == [expected]
                     call("ImportProjectXml", errors=0)
                 check_program = data.get("check_program", True)
                 observed = {} if mode == "legacy_check_receipt" else {"check_program": int(check_program)}

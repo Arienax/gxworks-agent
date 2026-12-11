@@ -21,13 +21,57 @@ from tools.offline_inputs import private_path
 @pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
                     reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
 @pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_native_append_preserves_declarations_and_integer_grid(tmp_path, cpu):
+    from gx3.ld_mld import plan_ladder_rungs
+    from gx3.writer import write_ld_rungs
+
+    installation = find_gxworks3()
+    if installation is None:
+        pytest.skip("GX Works3 is unavailable")
+    assert not _gxworks3_processes(installation)
+    adapter = GxWorks3Adapter(installation=installation)
+    blank, declared, grid, final = (tmp_path / f"{name}.gx3" for name in ("blank", "declared", "grid", "final"))
+    assert adapter.create_gx3_project(cpu, "ladder", blank).status == "passed"
+    saved = adapter.import_project_declarations(
+        blank, declared, plc_model=cpu,
+        structs=[dict(name="LineState", fields=[dict(name="CounterValue", data_type="INT")])],
+        global_labels=[dict(name="CurrentLine", data_type="LineState")],
+        local_labels=[dict(pou="ProgPou", declarations=[dict(name="LocalCount", data_type="INT")])])
+    assert saved.status == "passed", saved
+    rows = [dict(conditions=dict(kind="compare", op=">=", left="D0", right=1, data_type="int16"),
+                 outputs=[dict(op="OUT", device="Y0")])]
+    assert plan_ladder_rungs(rows, plc_model=cpu)[0]["write_path"] == "lddb"
+    grid.write_bytes(write_ld_rungs(declared, rows).raw)
+    report, mld = plan_ladder_rungs([
+        dict(conditions=dict(kind="no", device="M0"), outputs=[dict(op="INLINE_ST", st_text="D2 := D0 + 1;")]),
+    ], plc_model=cpu)
+    assert report["write_path"] == "bodyMLD" and mld is not None
+    result = adapter.import_ladder_and_reopen(grid, final, mld, plc_model=cpu, mode="append")
+    assert result.status == result.cold_reopen.status == "passed", result
+    assert result.worker.pid != result.cold_reopen.worker.pid
+    assert (result.compile.errors, result.compile.warnings, result.compile.check_warnings) == (0, 0, 0)
+    project = read_gx3_project(final)
+    labels = {(group["scope"], row["name"]) for group in project["labels"]["groups"].values()
+              for row in group["rows"]}
+    assert {("struct", "CounterValue"), ("global", "CurrentLine"), ("local", "LocalCount")} <= labels
+    simulation = adapter.simulate_scenario(final, [
+        dict(writes={"M0": 1, "D0": 4}, reads=["Y0", "D2"], expect={"Y0": 1, "D2": 5}, wait_ms=500),
+        dict(writes={"D0": 0}, reads=["Y0", "D2"], expect={"Y0": 0, "D2": 1}, wait_ms=500),
+    ], plc_model=cpu)
+    assert simulation.status == "passed" and simulation.simulation.stopped, simulation
+    assert not _gxworks3_processes(installation)
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
 def test_native_bodymld_types_branches_and_interrupts(tmp_path, cpu):
     from application.gx3_authoring import GX3Authoring
     from application.gx3_inspection import GX3Inspection
 
     installation = find_gxworks3()
-    if installation is None or installation.executable_version != "1.128.0.1":
-        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    if installation is None:
+        pytest.skip("GX Works3 is unavailable")
     assert not _gxworks3_processes(installation)
     authoring = GX3Authoring(GX3Inspection(monotonic, 60))
     project = tmp_path / "extended.gx3"
@@ -93,6 +137,7 @@ def test_native_bodymld_types_branches_and_interrupts(tmp_path, cpu):
                     reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
 @pytest.mark.parametrize(("cpu", "scope", "packed_download"), [
     pytest.param("FX5U", "local", False, id="FX5U-local-default"),
+    pytest.param("R04CPU", "global", False, id="R04CPU-global-default"),
     pytest.param("FX5U", "local", True, id="FX5U-local-packed"),
     pytest.param("R04CPU", "global", True, id="R04CPU-global-packed"),
 ])
@@ -101,8 +146,8 @@ def test_native_bodymld_calls_fb_and_fun(tmp_path, monkeypatch, cpu, scope, pack
     from application.gx3_inspection import GX3Inspection
 
     installation = find_gxworks3()
-    if installation is None or installation.executable_version != "1.128.0.1":
-        pytest.skip("GX Works3 1.128.0.1 is unavailable")
+    if installation is None:
+        pytest.skip("GX Works3 is unavailable")
     if packed_download:
         if installation.call_dll_version != "1.28.5.1":
             pytest.skip("packed download checks require GXW3Call.dll 1.28.5.1")
@@ -158,18 +203,18 @@ def test_native_bodymld_calls_fb_and_fun(tmp_path, monkeypatch, cpu, scope, pack
             assert compiled["pou_download"]["code"] == "download_layout_unconfirmed", compiled
             assert compiled["pou_download"]["required_count"] > 0, compiled
             assert "warm_pou_download" not in compiled
-            return
-        assert compiled["pou_download"]["status"] == "passed", compiled
-        download = compiled["warm_pou_download"]
-        assert download["hresult"] == download["return_code"] == 0, download
-        assert {row["name"] for row in download["files"] if row["bytes"] > 0} == {"FBFILE", "FUNFILE"}, download
+        else:
+            assert compiled["pou_download"]["status"] == "passed", compiled
+            download = compiled["warm_pou_download"]
+            assert download["hresult"] == download["return_code"] == 0, download
+            assert {row["name"] for row in download["files"] if row["bytes"] > 0} == {"FBFILE", "FUNFILE"}, download
         cases = [(dict(X0=1, X2=0, D0=10), dict(Y0=0, Y1=0, Y2=1, D10=0, D11=27)),
                  (dict(X2=1), dict(Y0=1, Y1=1, Y2=1, D10=13, D11=27)),
                  (dict(X0=0, D0=21), dict(Y0=0, Y1=1, Y2=0, D10=24, D11=38))]
         steps = [dict(writes=writes, reads=list(values), expect=values) for writes, values in cases]
         result = authoring.run_gx3_simulator_scenario(path=str(project), steps=steps)
         assert result["status"] == "passed" and result["simulation"]["stopped"], result
-        print(f"{cpu} {scope} FB/FUN: 0/0/0, warm download {download['files']}, {result['steps']}")
+        print(f"{cpu} {scope} FB/FUN: 0/0/0, {compiled.get('warm_pou_download')}, {result['steps']}")
     finally:
         assert not _gxworks3_processes(installation)
 
