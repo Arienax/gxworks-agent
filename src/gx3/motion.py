@@ -1,20 +1,24 @@
 # Copyright 2026 Arienax
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-"""Read embedded RD77GF4 motion modules from a GX Works3 project."""
+"""Read and update recognized RD77GF4 motion records in GX Works3 projects."""
 
 import re
 
-from plc.iut import read_motion_iut
+from plc.iut import read_motion_iut, replace_coordinate_cam, replace_rd77_axis as _replace_rd77_axis
 
 from .container import read_container
 from .models import GX3FormatError
+from .writer import _rewrite_zip
 
 _RD77 = re.compile(r"[0-9a-f]{16}_RD77GF4_[0-9a-f]+\.iut", re.I)
 
 
 def read_rd77_motion(raw):
-    container = read_container(raw)
+    return _read_modules(read_container(raw))
+
+
+def _read_modules(container):
     modules = {}
     for name, data in container.members.items():
         if _RD77.fullmatch(name):
@@ -26,5 +30,47 @@ def read_rd77_motion(raw):
                 raise GX3FormatError(f"{name}: {error}") from error
             modules[name] = motion
     if not modules:
-        raise GX3FormatError("No RD77GF4 motion member in the GX3 project")
+        raise GX3FormatError("No recognized RD77GF4 motion member in the GX3 project")
     return modules
+
+
+def _rewrite_motion(raw, module_member, edit):
+    container = read_container(raw)
+    if container.kind != "zip":
+        raise GX3FormatError("GX3 motion writes require a ZIP project")
+    modules = _read_modules(container)
+    if module_member is None and len(modules) == 1:
+        module_member = next(iter(modules))
+    if module_member not in modules:
+        raise GX3FormatError(f"Select an RD77GF4 module member from {list(modules)}")
+    original = container.members[module_member]
+    try:
+        updated = edit(original, modules[module_member])
+    except ValueError as error:
+        raise GX3FormatError(f"{module_member}: {error}") from error
+    if original == updated:
+        return raw
+    expected = {**container.members, module_member: updated}
+    result = _rewrite_zip(raw, expected)
+    if read_container(result).members != expected:
+        raise GX3FormatError("GX3 motion rewrite changed an unrelated archive member")
+    return result
+
+
+def rewrite_rd77_cam(raw, table, *, number=None, module_member=None):
+    """Replace an existing coordinate cam and preserve the remaining project data."""
+    def edit(data, motion):
+        cam = motion.select_cam(number)
+        return replace_coordinate_cam(data, cam.number, table)
+
+    return _rewrite_motion(raw, module_member, edit)
+
+
+def rewrite_rd77_axis(raw, number, *, module_member=None, pulses_per_revolution=None,
+                      travel_per_revolution=None, speed_limit=None):
+    """Update Pr.2, Pr.3 and Pr.8 in a recognized RD77GF4 axis record."""
+    def edit(data, _):
+        return _replace_rd77_axis(data, number, pulses_per_revolution=pulses_per_revolution,
+                                  travel_per_revolution=travel_per_revolution, speed_limit=speed_limit)
+
+    return _rewrite_motion(raw, module_member, edit)
