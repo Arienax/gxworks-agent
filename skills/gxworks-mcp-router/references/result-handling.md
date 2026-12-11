@@ -51,7 +51,7 @@ GXW 原生失败可能保留诊断候选并阻止激活。GXW 存在、SVG 可�
 
 按实际返回分别报告结构/类型检查、Core 编译、原生 compiler/public check、保存、冷重开和行为测试。warnings 不自动等于编译失败；编译失败也不能被“成功保存文件”覆盖。源码未改或某路径未请求交付时，不能推断共享保存必然重新编译、冷重开。
 
-`edit_gx3_project` 可分步保存新增的 FB/FUN，保存后编译态为 `stale`。编译前须由扫描程序调用新增 FB/FUN。读取回执时单独核对 `pou_download`。默认返回的 `unsupported` 表示下载文件未验证。显式开启下载检查后，`incomplete_pou_download` 表示缺失或 0 字节的必需下载文件，工程发布被拒绝。
+`edit_gx3_project` 可分步保存新增的 FB/FUN，保存后编译态为 `stale`。完整冷重开导出能确认没有对应实例时，已登记的零字节 FB 文件列入 `pou_download.definition_only`。已声明实例即使未调用，仍要求非零文件。FUN 文件不享受此豁免。读取回执时单独核对 `pou_download`。默认返回的 `unsupported` 表示下载文件未验证。显式开启下载检查后，`incomplete_pou_download` 表示缺失或 0 字节的必需下载文件，工程发布被拒绝。
 
 `read_gx3_simulator_devices` 在模拟 CPU 故障或停机时返回 `simulator_cpu_error` 或 `simulator_plc_stopped`，此时 `values` 为空。查看 `simulation.run_status`、`simulation.error_code`、`simulation.diagnostics` 和 `native_diagnostic` 定位原因。
 

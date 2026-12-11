@@ -70,9 +70,9 @@ iQ-F/iQ-R 梯形图先按 CPU 调用 `validate_gx3_ladder(plc_model, rungs)`。i
 新建用 `create_gx3_project(language="ladder", initial_rungs=..., device_comments=...)`。
 改造用 `edit_gx3_project(ld_rungs={"mode":"replace","rungs":[...]}, device_comments=...)`。
 追加用 `append`。多个 LD 来源时用 `ld_rungs.source` 指定成员或 POU。填写各梯级的 `comment`，每条最多 1024 个 UTF-16 码元，换行占两个。`rung_comment_count` 统计本次新增并落盘的行声明，`device_comment_count` 统计结果文件已有及新写入的原生软元件注释。若出现 `comment_warnings`，可用 `device_comments` 补齐软元件注释。冷重开后用 `read_gx3_source` 读取紧邻梯级之前的 `kind="statement"` 条目，用 `trace_gx3_device` 核对条件和软元件注释。
-当 `write_path="bodyMLD"` 时，GX Works3 1.128.0.1 原生导入、编译并冷重开。追加合并现有指令流、行声明和 Inline ST 正文。导入失败看 `compile.xml_import`，编译后核对 `compile.cold_reopen` 和 `compile.xml_export`。基础离线整段替换仍要求来源没有旧布局的 Inline ST 或控制元数据引用。
+当 `write_path="bodyMLD"` 时，使用本机 GX Works3 原生导入、隔离编译并冷重开，核对预期指令和两次导出。`compile.import_version.previously_verified` 记录该版本此前是否已实测，未知版本也执行相同检查。追加合并现有指令流、行声明和 Inline ST 正文。导入失败看 `compile.xml_import`，编译后核对 `compile.cold_reopen` 和 `compile.xml_export`。基础离线整段替换仍要求来源没有旧布局的 Inline ST 或控制元数据引用。
 
-比较触点用 `data_type` 选择 `int16`、`int32`、`float` 或 `string`。旧的 `width=16/32` 仍可用，省略时为 16 位。FX5U、R04CPU 的实数比较和 `EMOV` 等指令的实数源操作数接受设备、REAL 标签、JSON 数值或 `E` 常量。JSON `60` 和 `75.5` 分别生成 `E60`、`E75.5`。GX Works3 1.128.0.1 接受 `E60.0`，并导出为 `E60`。实数位置填 `"K60"` 会在预检提示改为 `60` 或 `"E60"`。`EBIN` 的源是十进制科学计数表示的字数据，使用存有该表示的设备。字符串常量保留三菱双引号。梯级用 `branches=[{conditions,outputs}, ...]` 时，每个分支继承顶层 `conditions` 并串接自己的触点。`P0`、`I0`、`I50`、`FEND`、`SRET`、`IRET` 独占梯级。`EI`、`DI` 使用普通条件输出写法。
+比较触点用 `data_type` 选择 `int16`、`int32`、`float` 或 `string`。整数比较可直接写入离线网格，含扩展操作数或其他扩展指令时按整组梯级选择路径。`width=16/32` 与整数类型等价，同时指定时须一致，两者均省略时为 16 位。FX5U、R04CPU 的实数比较和 `EMOV` 等指令的实数源操作数接受设备、REAL 标签、JSON 数值或 `E` 常量。JSON `60` 和 `75.5` 分别生成 `E60`、`E75.5`。GX Works3 1.128.0.1 接受 `E60.0`，并导出为 `E60`。实数位置填 `"K60"` 会在预检提示改为 `60` 或 `"E60"`。`EBIN` 的源是十进制科学计数表示的字数据，使用存有该表示的设备。字符串常量保留三菱双引号。梯级用 `branches=[{conditions,outputs}, ...]` 时，每个分支继承顶层 `conditions` 并串接自己的触点。`P0`、`I0`、`I50`、`FEND`、`SRET`、`IRET` 独占梯级。`EI`、`DI` 使用普通条件输出写法。
 
 GX Works3 1.128.0.1 的默认 FX5U 工程通过 `OUT ST0 K10`，默认 R04CPU 工程通过普通长定时器 `OUT LT0 K10`。互换这两个定时器写法时，原生导入返回 `0x1903`。R04CPU 的 `LST0` 定时器样例和 `CALL P0 / FEND / P0 / SRET` 组合也被拒绝。后者在 FX5U 通过，`LZ0` 变址样例则在 R04CPU 通过、在 FX5U 被拒绝。脉冲、定位和模块指令按 CPU、参数与硬件条件编译。Simulator3 点位采样不能验证脉冲波形。对变址目标、移位范围和控制流，静态读取的 `evidence_boundary` 给出可确认的范围。
 
@@ -80,11 +80,11 @@ R04CPU 默认的 `ST` 与文件寄存器 `R` 分配为零。默认工程上的 `
 
 三个文件产出工具都要求新的 `.gx3` 绝对路径。
 
-支持声明导入的 CPU 可用 `edit_gx3_project` 同时提交 `structs`、`global_labels`、`local_labels`、`new_pous`、ST/LD 编辑和设备注释。声明由 GX Works3 1.128.0.1 原生导入。全局标签更新合并现有 `Global` 表。现有 ST 或 LD Program 的局部 `VAR` 可单独用 `local_labels=[{pou, declarations}]` 写入，原程序主体保留。新增 ST Function 需要 `return_type` 和至少一个 `VAR_INPUT`。R04CPU 工程中，零输入且关闭 EN/ENO 的 Function 可以导入。ST 以 `F()` 调用时原生编译报错。新增 ST Program 追加到 `MAIN` 扫描资源。用 `cold_reopen.pous` 核对原生 POU 名称，再用 `inspect_gx3_project(include_declarations=true)` 和 `next_offset` 回读声明。`new_pous` 接受 ST POU。Program 的 `VAR_INPUT`／`VAR_OUTPUT` 和无头 SFC 暂不支持。已存在的 Inline ST 正文可通过 `inline_st_edits` 修改。
+支持声明导入的 CPU 可用 `edit_gx3_project` 同时提交 `structs`、`global_labels`、`local_labels`、`new_pous`、ST/LD 编辑和设备注释。结构体、标签和 ST POU 经原生导入后，用独立副本编译并核对编译与冷重开导出。单独保存声明仍为 `stale`，`declaration_import_version` 记录版本实测状态。全局标签更新合并现有 `Global` 表。现有 ST 或 LD Program 的局部 `VAR` 可单独用 `local_labels=[{pou, declarations}]` 写入，原程序主体保留。新增 ST Function 需要 `return_type` 和至少一个 `VAR_INPUT`。R04CPU 工程中，零输入且关闭 EN/ENO 的 Function 可以导入。ST 以 `F()` 调用时原生编译报错。新增 ST Program 追加到 `MAIN` 扫描资源。用 `cold_reopen.pous` 核对原生 POU 名称，再用 `inspect_gx3_project(include_declarations=true)` 和 `next_offset` 回读声明。`new_pous` 接受 ST POU。Program 的 `VAR_INPUT`／`VAR_OUTPUT` 和无头 SFC 暂不支持。已存在的 Inline ST 正文可通过 `inline_st_edits` 修改。
 
 SFCPU 和 PSFCPU 无头新建返回受保护空工程的 `output_path`，`gx3_ref` 为 `null`。编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`。在 GX Works3 中打开后继续操作。`RJ72GF15-T2`、`RJ72GF15-T2(SR)` 和 `RJ72GF15-T2(LR)` 的程序新建返回 `parameter_only_target`。
 
-可先用 `new_pous` 保存 FB/FUN，再对新 `gx3_ref` 用 `st_edits` 补齐扫描程序里的调用。默认模式下，编译和冷重开可完成，下载列表未验证时 `pou_download.status` 为 `unsupported`。在受支持版本显式开启下载检查后，缺失或 0 字节的必需文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。[GX Works3 接口来源与下载列表限制](../../../docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)
+可先用 `new_pous` 保存 FB/FUN，再按需对新 `gx3_ref` 添加实例和调用。默认模式下，编译和冷重开可完成，下载列表未验证时 `pou_download.status` 为 `unsupported`。在受支持版本显式开启下载检查后，缺失或 0 字节的必需文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。[GX Works3 接口来源与下载列表限制](../../../docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)
 
 LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 `{conditions, fb_call:{instance, inputs, outputs, eno}}`。`inputs` 和 `outputs` 以引脚名为键、设备或标签为值。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 用 `conditions` 接 EN、`eno` 接 ENO，省略 `conditions` 或传 `[]` 时用 `SM400` 接 EN。ST / Inline ST 无条件调用此类 FB 时显式传 `EN := TRUE`，有条件调用时传入相应 BOOL。调用无 EN/ENO 的自定义 FUN 使用 `{fun_call:{function, inputs, result}}`，绑定全部输入及一个返回值。编译回执可核对同会话的 `warm_pou_download` 与冷重开的 `pou_download`。
 

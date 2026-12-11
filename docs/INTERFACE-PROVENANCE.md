@@ -12,7 +12,9 @@ The current release does not provide features that depend on unpublished interna
 
 ## GX Works3 registered TypeLib
 
-Download-list checks have version-dependent compatibility limits and are disabled by default.
+Simulator3 resolves the registered project, session, view and communication methods used by each operation. It checks their signatures and vtable offsets without a DLL file-version allowlist. It does not inspect the product catalog, POU name records or download list. Scenario writes require an owned, active simulation and a matching simulator CPU before each write batch.
+
+Download-list checks are off by default. Set `GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1` to enable them for GXW3Call.dll `1.28.5.1` and `1.29.0.1`. The registered `_ST_PLC_FILE_DATA` declares 568 bytes and a size field at offset 560. The returned array uses a 561-byte stride and offset 553 on both versions. Other versions leave this check unverified. Reading the list transfers nothing to a PLC.
 
 ### Third-party integration authorization
 
