@@ -213,8 +213,22 @@ def plan_analysis_repair(payload, user_text, *, plc_model="FX3U", confirmed_spec
     """Normalize known representations, then whitelist all remaining failures."""
     base = copy.deepcopy(payload)
     local = []
+    # Only discard empty legacy containers. Nonempty claims can carry
+    # requirements and still need review through the normal repair protocol.
+    def drop_empty(owner, keys, prefix):
+        if isinstance(owner, dict):
+            for key in sorted(keys.intersection(owner)):
+                if owner[key] in (None, {}, [], ""):
+                    del owner[key]
+                    local.append({"path": f"{prefix}/{key}", "action": "remove_empty_metadata"})
+
+    drop_empty(base, _CURRENT_ROOT_FORBIDDEN_FIELDS | {"behavior_constraints", "operation_intents"}, "")
+    if isinstance(base.get("approaches"), list):
+        for index, item in enumerate(base["approaches"]):
+            drop_empty(item, _CURRENT_APPROACH_FORBIDDEN_FIELDS, f"/approaches/{index}")
     if "explicit_constraint_claims" in base:
-        base["explicit_constraint_claims"], local = normalize_explicit_claim_representations(base["explicit_constraint_claims"])
+        base["explicit_constraint_claims"], changes = normalize_explicit_claim_representations(base["explicit_constraint_claims"])
+        local.extend(changes)
     prepared = prepare_analysis_payload(base, contract_stage=contract_stage, user_text=user_text,
                                         confirmed_spec=confirmed_spec)
     for section, action in (("implementation_items", "normalize_instance_names"),

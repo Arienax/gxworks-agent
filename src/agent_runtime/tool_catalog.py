@@ -234,7 +234,7 @@ def generation_definitions(generation):
                 },
                 "ladder": {
                     "type": "object",
-                    "description": "按 output_schema 直接将程序对象传入此字段。Direct 使用 result 对象，先在 decisions 记录候选及指令选择，再输出 program 和 open_items。已确认的 Design 使用 {r:[...]}，旧版上下文兼容 ladder_v1 {rungs:[...]}。device_comments 兼容 [{address,comment}] 与 {address:comment}。不要外包 {ladder:...} 或 {networks:...}，不要用示例或空工程试格式。",
+                    "description": "按 output_schema 直接传程序对象。Direct 使用 result 对象，含 decisions、program 和 open_items。已确认的 Design 使用 {r:[...]}，兼容 ladder_v1 {rungs:[...]}。device_comments 兼容 [{address,comment}] 与 {address:comment}。收到 repair_id 后可改传 {repair_id,repairs:[{index,rung}]}，只替换指出的梯级。不要空调用。",
                 },
                 "io_example": IO_EXAMPLE_SCHEMA,
                 "workflow": {"type": "string", "enum": ["direct_generation", "detailed"],

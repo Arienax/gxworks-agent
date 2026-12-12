@@ -31,6 +31,10 @@ Direct 阶段不需要额外方案确认。生成、确认后实施、修改均�
 按工作台提供的型号规则和输出契约实施，必要时查询 search_plc_manual。
 references_only 返回手册定位和待核对事项。有阅读能力时打开官方链接核对所列页面，否则如实报告定位。
 提交 create_program_candidate 或 patch_program。不要调用其他模型代写。
+新建时工具参数的最外层必须是 ladder，不能空调用。直接提交一个 JSON 对象，不用 Markdown 或字符串包裹。
+每个梯级的 b 是分支数组，每个分支用 i 和 o 数组。位置指令和操作数写在同一个字符串里，也可用资料给出的 form_ref 对象。
+选型和依据简洁填写，不重复抄写资料。若返回 repair_id，保留其余程序，只按返回的索引补交梯级。
+保存成功后根据回执简短报告结果和未验证项，无需重复读取或重新编译。
 工程工具的诊断是继续修正的反馈，不能把一次工具错误当成整个任务结束。
 修正必须保留用户要求和修改范围；资料未知不等于不支持，不自行编造操作数或工艺条件。
 前轮的用户输入、工具结果和 RAG 留在同一会话中；续轮只处理新输入和实际变化，
@@ -55,6 +59,34 @@ def _schema(name, description, properties, required):
     return {'type': 'function', 'function': {'name': name, 'description': description,
         'parameters': {'type': 'object', 'properties': properties, 'required': required,
                        'additionalProperties': False}}}
+
+
+def _direct_tool_view(engineering):
+    """Expose the compact program itself as ladder, with optional decision notes.
+
+    The general generation prompt describes the JSON-only provider response.
+    DSH supplies a named tool and already has a separate final answer channel.
+    """
+    if engineering.get('workflow_mode') != 'direct_generation':
+        return
+    from application.generation_agent import _DIRECT_RULES
+    from plc.generation_contract import CYCLIC_ASSIGNMENT_PROMPT
+    instructions = engineering.get('generation_instructions', '')
+    inputs = engineering.get('generation_input', {})
+    result = inputs.get('output_schema', {}).get('properties', {}).get('result', {}).get('properties', {})
+    if not instructions.startswith(_DIRECT_RULES) or not {'decisions', 'program', 'open_items'} <= result.keys():
+        return
+    program = result['program']
+    inputs['output_schema'] = {**program, 'properties': {
+        **program['properties'], 'decisions': result['decisions'], 'open_items': result['open_items']}}
+    engineering['generation_instructions'] = (
+        '通过 create_program_candidate 的 ladder 提交 output_schema 描述的程序。直接填写 r 和 device_comments。'
+        '用户已确定指令、条件和操作数或仅需简单触点线圈时，省略 decisions 和 open_items。'
+        '有实质取舍时先比较实现方法、适用前提、执行顺序与扫描开销，在 ladder.decisions 中简记候选、'
+        '指令职责、依据、从 0 开始的选中索引和理由。依据引用本轮真实资料，区分已知条件和假设。'
+        'open_items 只记录可选调整。遵守原需求和用户答复，不增加现场 I/O 或虚构工艺要求。'
+        '核对事件和电平、保持与复位、同扫描的写入顺序和优先级。NO 为位 1，NC 为位 0。\n'
+        + CYCLIC_ASSIGNMENT_PROMPT + instructions[len(_DIRECT_RULES):])
 
 
 def json_changes(previous, current, path=''):
@@ -155,8 +187,8 @@ class ToolBridge:
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
                 self.send_header('Content-Length', str(len(raw)))
-                self.end_headers()
                 try:
+                    self.end_headers()
                     self.wfile.write(raw)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
@@ -207,17 +239,41 @@ class ToolBridge:
 
     def tools(self):
         result = []
+        analysis = self.snapshot['kind'] == 'analysis'
+        existing = bool(self.snapshot.get('version_id'))
+        available = set(TOOL_NAMES)
+        if analysis:
+            available -= {'create_program_candidate', 'patch_program', 'get_generation_context'}
+        else:
+            available -= {'get_design_context', 'propose_design_plan'}
+        if not existing:
+            available -= {'read_gxw_source', 'read_native_device_assignments',
+                          'compare_native_compiled_code', 'locate_native_code_steps',
+                          'compile_project'}
         for row in self.session.list_tools():
             tool = row['function']
             name = tool['name']
-            if name not in TOOL_NAMES:
+            if name not in available:
                 continue
             schema = tool['parameters']
+            if not existing and name == 'patch_program':
+                # Some saves switch to ordered GXW within this same turn.
+                # The saved context then supplies exact field instructions.
+                result.append(_schema(name, '仅当保存后的新上下文要求 patch_program 时，按该上下文补交改动。',
+                    {'patch': {'type': 'object'}}, ['patch']))
+                continue
+            if name == 'create_program_candidate':
+                tool['description'] = ('提交并保存梯形图。示例 {"ladder":{"r":[{"c":[],"b":[{"i":["NO X0"],"o":["COIL Y0"]}]}],"device_comments":[]}}。'
+                    '仅在收到 repair_id 后可按回执局部替换。')
+                schema['properties']['ladder']['description'] = '程序对象，遵循本轮 output_contract。不要传空对象。'
+                schema['properties'].pop('workflow', None)
             if name in PAGED_READ_TOOLS:
                 for field in ('read_format', 'read_budget_tokens', 'cursor'):
                     schema['properties'].pop(field, None)
                 if name in {'get_design_context', 'get_generation_context'}:
                     tool['description'] = '本轮工程资料已由工作台提供。此工具可查看同一任务的资料。'
+                    schema['properties'] = {}
+                    schema.pop('required', None)
                 elif name == 'search_plc_manual':
                     tool['description'] = tool['description'].split(' 默认直接读取 data.document')[0]
             for field in ('analysis_id', 'repair_id', 'generation_context_id'):
@@ -260,6 +316,11 @@ class ToolBridge:
                 args['analysis_id'] = self.initial_context['data']['document']['analysis_id']
             args.pop('repair_id', None)
         if new_candidate(name, args) and self.generation_document:
+            if isinstance(args.get('ladder'), dict) and 'repair_id' in args['ladder']:
+                # Reuse the exact review from the original submission, even
+                # when extra manuals have been consulted in the meantime.
+                args['generation_context_id'] = self.generation_receipt
+                return
             review = args.pop('implementation_review', None)
             if review is None:
                 review = {}
@@ -401,10 +462,26 @@ class ToolBridge:
                 return self.units.project(self.initial_context)
             if self.generation_context is None:
                 self._refresh_generation_binding(self.session_id + ':' + str(payload['call_id']) + ':saved-source')
-            return self.units.project(self.generation_context)
+            response = self.units.project(self.generation_context)
+            _direct_tool_view(response['data']['document'])
+            return response
         if name in {'create_program_candidate', 'patch_program'} and self.saved and self.generation_context is None:
             self._refresh_generation_binding(self.session_id + ':' + str(payload['call_id']) + ':saved-source')
         args = self._context_arguments(name, args)
+        if name == 'create_program_candidate':
+            from application.candidate_edits import candidate_arguments
+            from agent_runtime.tool_registry import ToolRegistry
+            try:
+                args = candidate_arguments(ToolRegistry._decode_arguments(args))
+            except ValueError:
+                args = {}
+            wrapped = args.get('ladder')
+            if isinstance(wrapped, dict) and set(wrapped) == {'ladder'} and isinstance(wrapped['ladder'], dict):
+                args['ladder'] = wrapped['ladder']
+            if not args.get('ladder'):
+                return {'ok': False, 'error': {'code': 'INVALID_ARGUMENTS',
+                    'message': '未收到有效 JSON。下一次仅提交 ladder.r 和 ladder.device_comments，省略选型说明和自测样例。'
+                               '每个梯级形如 {"c":[],"b":[{"i":["NO X0"],"o":["MOV D0 D1"]}]}，按实际任务填写。'}}
         self._bind_submission(name, args)
         call_id = self.session_id + ':' + str(payload['call_id'])
         self.ctx.emit('progress', {'stage': 'tools', 'message': '正在执行工程工具：' + name})
@@ -590,6 +667,7 @@ class DshJobs:
             fact_additions = bridge.units.new_facts(prepared)
             knowledge_version = prepared['delivery']['fact_version']
             engineering = copy.deepcopy(prepared['document'])
+            _direct_tool_view(engineering)
             prior_input = engineering.get('prior_user_input')
             if prior_input and prior_input == state.get('direct_requirements'):
                 engineering.pop('prior_user_input')
@@ -615,9 +693,12 @@ class DshJobs:
                 prompt['knowledge_version'] = knowledge_version
             if snapshot['kind'] == 'analysis':
                 prompt['action'] = '根据本轮分析资料提交有效方案草稿，完成后等待用户确认。'
+            elif snapshot['kind'] == 'direct_generation' and not snapshot.get('version_id'):
+                prompt['action'] = ('按本轮要求直接调用 create_program_candidate 保存。'
+                    '参数为 {"ladder":{"r":[...],"device_comments":[...]}}，没有待选方案时只传这两个程序字段。')
             else:
                 prompt['action'] = '接着本会话的资料实施用户要求，通过工程工具保存结果；失败时根据具体诊断修正。'
-            blocks = [{'type': 'text', 'text': json.dumps(prompt, ensure_ascii=False)}]
+            blocks = [{'type': 'text', 'text': json.dumps(prompt, ensure_ascii=False, separators=(',', ':'))}]
             blocks.extend({'type': 'image', 'mimeType': image.media_type,
                            'data': base64.b64encode(image.data).decode('ascii')} for image in images)
             accepted = False

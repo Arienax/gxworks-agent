@@ -235,6 +235,11 @@ class _Snapshot:
         return build_gx3_xref(self.project)
 
     @cached_property
+    def lint(self):
+        from gx3.analysis import lint_gx3_project
+        return lint_gx3_project(self.project, xref=self.xref)
+
+    @cached_property
     def references_by_language(self):
         return dict(Counter(ref["language"] for ref in self.xref["references"]))
 
@@ -583,13 +588,12 @@ class GX3Inspection:
         return reply
 
     def lint_gx3_project(self, *, gx3_ref=None, path=None, include_st_validation=True, max_findings=40, offset=0):
-        from gx3.analysis import lint_gx3_project
-
+        from copy import deepcopy
         entry = self.load(gx3_ref=gx3_ref, path=path)
         if isinstance(entry, dict):
             return entry
         project = entry.project
-        lint = lint_gx3_project(project, xref=entry.xref)
+        lint = entry.lint
         reply = dict(entry.base(lint["analysis_state"]), compile_state=project["compile_state"],
                      dirty_rung_count=len(project["dirty_rungs"]), absence_checks=lint["absence_checks"],
                      finding_count=len(lint["findings"]), findings=[])
@@ -598,7 +602,7 @@ class GX3Inspection:
         reply["findings"] = _part(lint["findings"][offset:offset + max_findings], max_findings, _lint_finding,
                                   budget=_PAGE_BYTES - _size(reply) - 100)
         _cap_page(reply, offset, len(reply["findings"]), reply["finding_count"])
-        return reply
+        return deepcopy(reply)
 
 
 def _cap_page(reply, offset, delivered, total):

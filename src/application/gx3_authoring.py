@@ -427,11 +427,28 @@ class GX3Authoring:
                                         next_actions=(_action("inspect_gxw_project", {"path": path}),))
         return self._readable(self.inspection.load(path=path, gx3_ref=gx3_ref))
 
-    def _publish(self, raw, output, compile_state):
+    def _publish(self, raw, output, compile_state, *, verify_output=False, expected_comments=None):
         entry = self._readable(self.inspection.preview(raw))
+        receipt = dict(output_path=str(output), gx3_ref=entry.ref, compile_state=compile_state)
+        if verify_output:
+            lint = entry.lint
+            check = dict(source_count=len(entry.sources), analysis_state=lint["analysis_state"].status,
+                         reason_count=len(lint["analysis_state"].reasons),
+                         finding_count=len(lint["findings"]), dirty_rung_count=len(entry.project["dirty_rungs"]))
+            if expected_comments:
+                actual = defaultdict(set)
+                orphans = set(entry.project["non_native_comment_members"])
+                for row in entry.project["comments"]:
+                    if row["member"] not in orphans and row["text"]:
+                        actual[row["device"]].add(row["text"])
+                different = [address for address, text in expected_comments.items()
+                             if actual[address] != ({text} if text else set())]
+                check.update(comments_checked=len(expected_comments), comment_differences=len(different),
+                             differing_devices=different[:12])
+            receipt["output_check"] = check
         _publish_artifact(raw, output)
         self.inspection.register_output(entry, output, compile_state)
-        return dict(output_path=str(output), gx3_ref=entry.ref, compile_state=compile_state), entry
+        return receipt, entry
 
     def _fbd_entry(self, cpu, gx3_ref, path):
         if gx3_ref is None and path is None:
@@ -445,7 +462,7 @@ class GX3Authoring:
         return entry
 
     def get_gx3_fbd_context(self, *, requirement, plc_model, gx3_ref=None, path=None, source=None,
-                            worksheet_id=None, canvas_index=0, new_pous=(), block_offset=0):
+                            worksheet_id=None, canvas_index=0, new_pous=(), block_offset=0, block_names=()):
         from application.gx3_fbd_context import build_gx3_fbd_context
 
         cpu, version = _fbd_cpu(plc_model)
@@ -461,6 +478,13 @@ class GX3Authoring:
                                         new_pous=new_pous, member=body["member"] if body else None,
                                         worksheet_id=sheet["id"] if sheet else None)
         blocks = context.pop("blocks")
+        if block_names:
+            wanted = {name.strip().casefold(): name for name in block_names}
+            blocks = [block for block in blocks if block["name"].casefold() in wanted]
+            for block in blocks:
+                wanted.pop(block["name"].casefold(), None)
+            if wanted:
+                context["missing_block_names"] = list(wanted.values())
         for key in ("local_labels", "global_labels"):
             rows = context[key]
             context[key] = _part(rows, 60, lambda row: row, budget=1100)
@@ -481,8 +505,8 @@ class GX3Authoring:
         return reply
 
     def author_gx3_fbd(self, *, requirement, candidate, plc_model, output_path, gx3_ref=None, path=None,
-                       source=None, worksheet_id=None, canvas_index=0, timeout=90):
-        from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
+                       source=None, worksheet_id=None, canvas_index=0, timeout=90, verify_output=False):
+        from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate, normalize_fbd_wiring
         from gx3.fbd_edits import _block_specs
         from gx3.fbd_layout import layout_fbddb
         from gx3.fbddb import fbd_project_interfaces, plan_fbddb_edits
@@ -500,7 +524,6 @@ class GX3Authoring:
         local_labels = candidate.get("local_labels", ())
         global_labels = candidate.get("global_labels", ())
         symbol_edits = candidate.get("symbol_edits", ())
-        networks = candidate.get("networks", ())
         context_args = dict(plc_model=cpu, requirement=requirement)
         if entry is not None:
             body, source_id, sheet, program = _fbd_target(entry, source, worksheet_id, canvas_index)
@@ -515,6 +538,10 @@ class GX3Authoring:
 
         def repair(code, diagnostics):
             visible = _part(diagnostics, 20, lambda row: row, budget=3900)
+            names = list(dict.fromkeys(row["evidence"]["block"] for row in diagnostics
+                                       if row["code"] == "FBD_UNKNOWN_PORT"))
+            if names:
+                context_args["block_names"] = names
             return dict(reply, status="needs_repair", code=code, diagnostics=visible, diagnostic_count=len(diagnostics),
                         truncated=len(visible) < len(diagnostics), next_actions=[_action("get_gx3_fbd_context", context_args)])
 
@@ -530,6 +557,10 @@ class GX3Authoring:
                 dict(source=dict(node=wire["source"], port=wire["source_port"]),
                      target=dict(node=wire["target"], port=wire["target_port"]))
                 for wire in canvas["wires"] if wire["resolved"]])
+        candidate, changes = normalize_fbd_wiring(candidate, context)
+        networks = candidate.get("networks", ())
+        if changes:
+            reply.update(local_repairs=_part(changes, 8, lambda row: row, budget=850), local_repair_count=len(changes))
         diagnostics = lint_gx3_fbd_candidate(candidate, context, reuse_requirements=candidate.get("reuse_requirements", ()))
         if any(row["severity"] == "error" for row in diagnostics):
             return repair("GX3_FBD_STATIC_ERRORS", diagnostics)
@@ -605,7 +636,7 @@ class GX3Authoring:
             reply.update(topology=topology, source_id=cold_id)
             if not all(value for key, value in topology.items() if key.endswith(("_matches", "_match", "_present"))):
                 return dict(reply, code="GX3_FBD_COLD_LAYOUT_MISMATCH")
-            published, _ = self._publish(cold, output, "compiled")
+            published, _ = self._publish(cold, output, "compiled", verify_output=verify_output)
         return reply | published | dict(
             status="passed", next_actions=[_action("read_gx3_source", dict(gx3_ref=published["gx3_ref"],
                                                                             source=cold_id, kind="fbd"))])
@@ -706,7 +737,7 @@ class GX3Authoring:
                     next_actions=[action])
 
     def create_gx3_project(self, *, plc_model, output_path, language="st", initial_st_text=None, initial_rungs=None,
-                           device_comments=None, compile_after_create=False):
+                           device_comments=None, compile_after_create=False, verify_output=False):
         from gx3.ld_mld import plan_ladder_rungs
         from gx3.models import GX3FormatError
         from gx3.native_support import PROTECTED_DEFAULT_CPUS
@@ -799,7 +830,7 @@ class GX3Authoring:
                 reply.update(status=compiled["status"], code=compiled["code"], compile=compiled)
                 if compiled_raw is not None:
                     raw, state = compiled_raw, "compiled"
-            published, entry = self._publish(raw, output, state)
+            published, entry = self._publish(raw, output, state, verify_output=verify_output, expected_comments=comments)
         reply.update(_comment_receipt(entry.project, writes_source=bool(initial_rungs or initial_st_text)))
         if comments:
             reply["comment_registration"] = "native_registered"
@@ -816,7 +847,8 @@ class GX3Authoring:
 
     def edit_gx3_project(self, *, output_path, gx3_ref=None, path=None, st_edits=None, inline_st_edits=None,
                          ld_operand_edits=None, ld_rungs=None, device_comments=None, allow_static_errors=False,
-                         structs=None, global_labels=None, local_labels=None, new_pous=None):
+                         structs=None, global_labels=None, local_labels=None, new_pous=None,
+                         compile_after_edit=False, verify_output=False):
         from gx3.ld_mld import plan_ladder_rungs
         from gx3.models import GX3FormatError
         from gx3.writer import (GX3NativeCommentImportRequired, edit_device_comments, edit_inline_st_source,
@@ -895,6 +927,7 @@ class GX3Authoring:
         raw = self.inspection.project_bytes(entry)
         changed = []
         comment_registration = None
+        comments = {}
         try:
             if device_comments:
                 comments = normalize_comment_changes(cpu, device_comments)
@@ -945,8 +978,6 @@ class GX3Authoring:
             raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", _short(str(error), 240), details=evidence) from error
         state = "stale"
         if ladder is not None:
-            from gx3.container import read_container
-
             staged = self._readable(self.inspection.preview(raw))
             with TemporaryDirectory(prefix="gx3-ladder-import-") as work:
                 candidate, saved = Path(work) / "source.gx3", Path(work) / "compiled.gx3"
@@ -954,6 +985,14 @@ class GX3Authoring:
                 compiled, imported = self._import_ladder(
                     candidate, saved, ladder, plc_model=cpu, pou_name=pou, mode=mode, local_labels=ld_locals,
                     expected_comments=_comment_sample(staged.project["comments"]))
+        elif compile_after_edit:
+            with TemporaryDirectory(prefix="gx3-edit-") as work:
+                stage = Path(work) / "edited.gx3"
+                stage.write_bytes(raw)
+                compiled, imported = self._compile(stage, Path(work) / "compiled.gx3", check_program=True,
+                    expected_comments=dict(islice(((k, v) for k, v in comments.items() if v), _COMMENT_SAMPLE_SIZE)))
+        if ladder is not None or compile_after_edit:
+            from gx3.container import read_container
             evidence["compile"] = compiled
             if imported is None:
                 return dict(status="failed", code=compiled["code"], output_path=None, gx3_ref=None, compile_state=None,
@@ -962,17 +1001,18 @@ class GX3Authoring:
             changed.extend(name for name in sorted(before.keys() | after.keys())
                            if name not in changed and before.get(name) != after.get(name))
             raw, state = imported, "compiled"
-        published, new_entry = self._publish(raw, output, state)
+        published, new_entry = self._publish(raw, output, state, verify_output=verify_output, expected_comments=comments)
         evidence.update(_comment_receipt(
             new_entry.project, writes_source=bool(st_edits or inline_st_edits or ld_operand_edits or ld_rungs or new_pous),
             old_statements=_statement_ids(entry.project),
         ))
         if comment_registration:
             evidence["comment_registration"] = comment_registration
-        boundary = [_NATIVE if ladder is not None else _STALE]
+        boundary = [_NATIVE if state == "compiled" else _STALE]
         if ladder is not None:
             evidence["rung_comment_count"] = sum(isinstance(line, str) and line.startswith(";*")
                                                  for line in ladder.instructions)
+        if state == "compiled":
             boundary.extend(_check_warning_evidence(evidence["compile"]))
         elif any(spec["pou_type"] in {"function", "function_block"} for spec in new_pous or ()):
             boundary.append("FB 定义可以先保存，实例化后再核对下载实体。请查看编译回执中的 pou_download 状态，"
@@ -984,7 +1024,7 @@ class GX3Authoring:
                                       (st_edits, inline_st_edits, ld_operand_edits, device_comments,
                                        structs, global_labels, local_labels, new_pous)) + (ld_rungs is not None),
                     evidence_boundary=boundary,
-                    next_actions=[_action("inspect_gx3_project", dict(path=str(output)))] if ladder is not None else
+                    next_actions=[_action("inspect_gx3_project", dict(path=str(output)))] if state == "compiled" else
                     [_compile_action(new_entry)])
 
     @staticmethod
@@ -1058,7 +1098,7 @@ class GX3Authoring:
                     **{f"{key}_count": value for key, value in counts.items()})
 
     def compile_gx3_project(self, *, gx3_ref=None, path=None, save_output_path=None, export_xml=False, timeout=90,
-                            check_program=True):
+                            check_program=True, verify_output=False):
         output = _output_path(save_output_path) if save_output_path is not None else None
         entry = self._load(gx3_ref, path)
         _cpu(entry.project["cpu"])
@@ -1075,7 +1115,8 @@ class GX3Authoring:
         receipt = dict(compiled, output_path=None, gx3_ref=None, static_diagnostics=diagnostics,
                        evidence_boundary=[_NATIVE, _STATIC, *_check_warning_evidence(compiled)], next_actions=[])
         if raw is not None:
-            published, _ = self._publish(raw, output, "compiled")
+            published, _ = self._publish(raw, output, "compiled", verify_output=verify_output,
+                                         expected_comments=_comment_sample(entry.project["comments"]))
             receipt.update(published, next_actions=[_action("inspect_gx3_project", dict(path=str(output)))])
         elif compiled["status"] == "passed":
             receipt["next_actions"] = [_compile_action(entry)]

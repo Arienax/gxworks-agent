@@ -184,10 +184,16 @@ def _instantiate(template, operands):
 def materialize_instruction_fragments(ladder, research, *, plc_model, target_mode='ladder', confirmed_spec=None):
     """Expand explicitly referenced templates into ordinary Ladder instructions."""
     def branches(program):
-        for rung in program.get('r', program.get('root', program.get('rungs', []))):
-            yield from rung.get('b', rung.get('branches', []))
+        rows = program.get('r', program.get('root', program.get('rungs', [])))
+        for rung in rows if isinstance(rows, list) else ():
+            if not isinstance(rung, dict):
+                continue
+            group = rung.get('b', rung.get('branches', []))
+            if isinstance(group, list):
+                yield from (branch for branch in group if isinstance(branch, dict))
     if not any(isinstance(output, str) and output.startswith('FRAG ')
-               for branch in branches(ladder) for output in branch.get('o', branch.get('outputs', []))):
+               for branch in branches(ladder)
+               if isinstance(outputs := branch.get('o', branch.get('outputs')), list) for output in outputs):
         return ladder, None
     value = copy.deepcopy(ladder)
     from shared.model_context import technical_value

@@ -129,7 +129,13 @@ def normalize_compact(value):
                 row["s"] = []
                 changes.append({"rule": "optional_shared_inputs_null", "path": f"content.r.{index}.s",
                                 "from_type": "null", "to_type": "array"})
-            if not isinstance(row, dict) or not isinstance(row.get("b"), list):
+            if {"i", "o"} <= set(row) <= {"h", "i", "o"}:
+                row["b"] = [{"i": row.pop("i"), "o": row.pop("o")}]
+                changes.append({"rule": "inline_single_branch", "path": f"content.r.{index}"})
+            if isinstance(row.get("b"), dict) and set(row["b"]) == {"i", "o"}:
+                row["b"] = [row["b"]]
+                changes.append({"rule": "single_branch_object", "path": f"content.r.{index}.b"})
+            if not isinstance(row.get("b"), list):
                 continue
             for branch_index, branch in enumerate(row["b"]):
                 if not isinstance(branch, dict):

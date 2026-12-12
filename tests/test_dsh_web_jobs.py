@@ -587,6 +587,9 @@ def test_dsh_direct_and_ordered_edit_bind_timer_presets_locally(offline_web, mon
         context = runtime.prompt.get('engineering_context') or runtime.tool('get_generation_context')['document']
         assert 'form_ref' in context['generation_instructions']
         if runtime.prompt['stage'] == 'direct_generation':
+            schema = context['generation_input']['output_schema']
+            assert 'r' in schema['properties'] and 'decisions' not in schema['required']
+            assert runtime.tool('get_generation_context')['document']['generation_input']['output_schema'] == schema
             facts = runtime.tool('search_plc_manual', query='BMOV', language='ladder')['document']
             form, = facts['instruction_forms']
             assert [param['name'] for param in form['parameters']] == ['S', 'D', 'N']
@@ -601,7 +604,9 @@ def test_dsh_direct_and_ordered_edit_bind_timer_presets_locally(offline_web, mon
             diagnostic = invalid['error']['binding_diagnostic']
             assert diagnostic['reason'] == 'timer_timebase_mismatch' and diagnostic['expected']['tick_ms'] == 100
             timer['tick_ms'] = 100
-            result = runtime.invoke('create_program_candidate', ladder=program)
+            assert invalid['error']['allowed_indexes'] == [0]
+            result = runtime.invoke('create_program_candidate', ladder={
+                'repair_id': invalid['error']['repair_id'], 'repairs': [{'index': 0, 'rung': program['r'][0]}]})
         else:
             source = runtime.tool('read_gxw_source')
             timer = next(row for row in source['source_records'] if row.get('args') == ['T0', 'K6'])

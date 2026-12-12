@@ -150,11 +150,8 @@ def build_review_context(
     binding = build_version_binding(
         program, project_id=project_id, version_id=version_id
     )
-    analysis = program.get("analysis") or {}
     networks = list(program.get("networks") or [])
     devices = sorted(str(item) for item in (program.get("devices") or {}))
-    local_findings = list(local_report.get("findings") or [])
-    static_findings = list(analysis.get("findings") or [])
     spec = generation_parameter_view(generation_io_snapshot(
         dict(confirmed_spec), protected_ids=QUESTION_IDS
     )) if isinstance(confirmed_spec, Mapping) else {}
@@ -181,19 +178,14 @@ def build_review_context(
         },
         "logic": copy.deepcopy(program.get("logic") or {}),
         "timing": copy.deepcopy(program.get("timing") or {}),
-        "deterministic_analysis": {
-            "counts": copy.deepcopy(analysis.get("counts") or {}),
-            "findings": copy.deepcopy(static_findings[:160]),
-            "findings_truncated": len(static_findings) > 160,
-            "rules_checked": list(analysis.get("rules_checked") or []),
-        },
-        "local_report": {
-            "report_type": str(local_report.get("report_type") or "program_review"),
-            "summary": str(local_report.get("summary") or "")[:3000],
-            "counts": copy.deepcopy(local_report.get("counts") or {}),
-            "findings": copy.deepcopy(local_findings[:160]),
-            "findings_truncated": len(local_findings) > 160,
-        },
+        # The full reports stay with the caller for the final merge. They
+        # were previously budgeted and copied before being stripped on send.
+        "finding_refs": [
+            {key: row[key] for key in ("finding_id", "code") if isinstance(row.get(key), str)}
+            | {"rung_ids": list(row.get("rung_ids") or [])[:8]}
+            for row in (local_report.get("findings") or [])[:160]
+            if isinstance(row, Mapping) and row.get("finding_id")
+        ],
         "authority": {
             "advisory_only": True,
             "may_execute_tools": False,
@@ -203,7 +195,8 @@ def build_review_context(
             "deterministic_validator_is_authoritative": True,
         },
     }
-    return _bounded_copy(context, "评审")
+    from shared.model_context import technical_value
+    return _bounded_copy(technical_value(context), "评审")
 
 
 def _reviewer_candidate(
@@ -494,19 +487,34 @@ class DeterministicMultiAgentSupervisor:
         diagnosis, stage = self._call(DEBUG_AGENT, diagnosis_payload, sequence=1)
         from application.debug_loop import normalize_debug_diagnosis
 
+        operations = diagnosis.get("operations")
         diagnosis = normalize_debug_diagnosis(diagnosis, frozen_evidence)
         stage["normalized_output_sha256"] = _sha(diagnosis)
         stages.append(stage)
 
-        patch_payload = {
-            "schema_version": MULTI_AGENT_SCHEMA_VERSION,
-            "role": PATCH_AGENT,
-            "binding": copy.deepcopy(frozen_evidence["binding"]),
-            "evidence": frozen_evidence,
-            "diagnosis": diagnosis,
-        }
-        patch, stage = self._call(PATCH_AGENT, patch_payload, sequence=2)
-        stages.append(stage)
+        binding = frozen_evidence["binding"]
+        if (isinstance(operations, list) and len(operations) == 1 and isinstance(operations[0], dict)
+                and operations[0].get("operation") == "modify_network"
+                and diagnosis["affected_networks"] == [operations[0].get("network")]
+                and isinstance(operations[0].get("ladder"), dict) and operations[0]["ladder"]
+                and type(binding.get("revision")) is int and binding.get("ir_sha256")):
+            patch = {"operations": operations, "base_revision": binding["revision"],
+                     "target_revision": binding["revision"] + 1, "base_ir_sha256": binding["ir_sha256"]}
+        else:
+            patch_payload = {
+                "schema_version": MULTI_AGENT_SCHEMA_VERSION,
+                "role": PATCH_AGENT,
+                "binding": copy.deepcopy(binding),
+                "evidence": frozen_evidence,
+                "diagnosis": diagnosis,
+            }
+            patch, stage = self._call(PATCH_AGENT, patch_payload, sequence=2)
+            stages.append(stage)
+            # Fill missing metadata, keeping explicit mismatches for rejection.
+            if type(binding.get("revision")) is int and binding.get("ir_sha256"):
+                patch.setdefault("base_revision", binding["revision"])
+                patch.setdefault("target_revision", binding["revision"] + 1)
+                patch.setdefault("base_ir_sha256", binding["ir_sha256"])
 
         # The deterministic plan builder validates diagnosis citations, patch
         # scope, PLC IR, static errors and exact version identity.
@@ -516,7 +524,7 @@ class DeterministicMultiAgentSupervisor:
             "run_id": "agents_" + uuid.uuid4().hex[:16],
             "workflow": "fault_debug",
             "binding": copy.deepcopy(frozen_evidence["binding"]),
-            "route": list(_ROUTES["fault_debug"]),
+            "route": [stage["role"] for stage in stages],
             "status": "accepted",
             "created_at": _utc_now(),
             "context_sha256": _sha(frozen_evidence),

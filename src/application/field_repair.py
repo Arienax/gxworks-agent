@@ -251,6 +251,45 @@ def plan(base, violations, plc_model="FX3U"):
     return _blocked(saved, row, segments, current)
 
 
+def repair_duplicate_modifiers(ladder, issues, plc_model, *, requirement="", specification=None):
+    """Only normalize invalid doubled modifiers, never resolve a valid opcode by arity."""
+    changes = []
+    protected = None
+    replacements = {}
+    for issue in issues:
+        opcode = issue.get('opcode', '')
+        if (issue.get('reason') != 'instruction_form_unresolved' or not isinstance(opcode, str)
+                or not (opcode.startswith('DD') or opcode.endswith('PP'))
+                or DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu=plc_model) is not None):
+            continue
+        if protected is None:
+            protected = (str(requirement) + ' ' + json.dumps(specification or {}, ensure_ascii=False)).upper()
+        if re.search(r'(?<![A-Z0-9_])' + re.escape(opcode.upper()) + r'(?![A-Z0-9_])', protected):
+            continue
+        path = _segments(issue.get('path'))
+        if not path or path[0] != 'rungs' or path[-1] != 'opcode':
+            continue
+        try:
+            parent = _lookup(ladder, path[:-1])
+        except KeyError:
+            continue
+        if (not isinstance(parent, dict) or parent.get('type') != 'APP_INSTR'
+                or parent.get('opcode') != opcode or not isinstance(parent.get('operands'), list)):
+            continue
+        # The scalar rule depends on mnemonic and arity. Never copy or
+        # serialize the whole program per occurrence of the same typo.
+        key = (opcode, len(parent['operands']))
+        if key not in replacements:
+            choices, _, unique = _opcode_repair_candidates(opcode, parent['operands'], plc_model)
+            replacements[key] = choices[0] if unique else None
+        if replacements[key]:
+            if not changes:
+                ladder = copy.deepcopy(ladder)
+            _lookup(ladder, path[:-1])['opcode'] = replacements[key]
+            changes.append({'path': _pointer(path), 'before': opcode, 'after': replacements[key]})
+    return ladder, changes
+
+
 def deterministic_response(repair_payload):
     """Materialize a field-patch response without calling a model."""
     if not isinstance(repair_payload, dict) or repair_payload.get("repair_mode") != MODE:

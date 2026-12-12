@@ -47,6 +47,16 @@ def test_large_resolved_documents_keep_readable_facts_and_schema_references():
         ReadDeliveryReceiver().receive('get_generation_context', pages[1], binding='v1', cursor='bad')
 
 
+def test_host_instructions_split_on_headings_and_round_trip():
+    text = ''.join(f'# Rule {i}\n' + '说明' * 310 + '\n' for i in range(9))
+    doc = {'analysis_instructions': text, 'analysis_schema': {'type': 'object'}}
+    store = ReadDeliveryStore(max_tokens=1000, max_bytes=5000)
+    pages = collect(store, store.prepare({'ok': True, 'tool': 'get_design_context',
+        'data': doc}, {}, ('v1',)), ('v1',))
+    assert len(pages) > 1 and all(_fits(p, 1000, 5000) for p in pages)
+    assert assemble_read_pages(pages) == doc
+
+
 def test_explicit_legacy_paging_remains_available():
     store = ReadDeliveryStore(max_tokens=1000, max_bytes=5000)
     document = {'knowledge': [{'fact': 'x' * 800 + str(i)} for i in range(20)]}
@@ -416,7 +426,48 @@ def test_mcp_reuses_facts_across_resolved_pages():
     assert len(rows) == 15 and all('$conversation_ref' in r for r in rows)
 
 
+def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeypatch):
+    from agent_runtime.messages import ToolCall
+    from application.engineering_session import EngineeringSession
+
+    monkeypatch.setattr('application.gxw_delivery.installation', lambda: None)
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        def invoke(identity, tool, **args):
+            return session.invoke(ToolCall(identity, tool, args)).data
+
+        invoke('new', 'create_project', name='Repair', plc_model='FX3U', generation_mode='direct')
+        args = dict(user_requirement='X0 drives Y0. X1 transfers D0 to D1.', read_budget_tokens=64000)
+        read = invoke('input', 'get_generation_context', **args)
+        assert read['ok'] and read['data']['delivery']['complete']
+        assert invoke('input', 'get_generation_context', **args) == read
+        context_id = read['data']['document']['generation_context_id']
+        tool = 'create_program_candidate'
+        rows = [{'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
+                {'b': [{'i': ['NO X1'], 'o': ['MOVQ D0 D1']}]}]
+        rejected = invoke('first', tool, generation_context_id=context_id, ladder={'r': rows})['error']
+        assert rejected['code'] == 'INSTRUCTION_BINDING_FAILED' and rejected['allowed_indexes'] == [1]
+        patch = {'repair_id': rejected['repair_id'], 'repairs': [{'index': 0, 'rung': rows[0]}]}
+        assert invoke('scope', tool, ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_SCOPE'
+        patch['repairs'] = [{'index': 1, 'rung': rows[1]}]
+        assert invoke('unchanged', tool, ladder=patch)['error']['code'] == 'REPAIR_NO_PROGRESS'
+        patch['repairs'][0]['rung'] = {'b': {'i': 'NO X1', 'o': 'MOV D0 D18'}}
+        assert invoke('address', tool, ladder=patch)['error']['added_addresses'] == ['D18']
+        patch['repairs'][0]['rung'] = {'b': {'i': 'NO X1', 'o': 'MOV D0 D1'}}
+        saved = invoke('edit', tool, ladder=patch)
+        assert saved['ok'] and saved['status'] == 'saved'
+        program = session.service.store.load_program_ir(session.project_id, saved['version_id'])
+        ops = [(i['op'], i.get('args')) for n in program['networks'] for i in n['instructions']]
+        assert ('OUT', ['Y0']) in ops and ('MOV', ['D0', 'D1']) in ops
+        assert invoke('again', tool, ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_EXPIRED'
+
+
 def test_saved_compact_program_accepts_local_correction_without_retrieval(tmp_path, monkeypatch):
+    from application.gxw_delivery import DeliveryUnavailable
+    # An offline GXW also has ordered source. Exercise the retained compact
+    # source path independently of the installed template catalog.
+    def no_template(*args, **kwargs):
+        raise DeliveryUnavailable('source-only project')
+    monkeypatch.setattr('application.gxw_delivery.create_blank', no_template)
     from application.engineering_session import EngineeringSession
     from integrations.mcp.local_adapter import LocalMCPToolAdapter
     from application import generation_context

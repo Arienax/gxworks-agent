@@ -318,6 +318,9 @@ class EngineeringSession:
             return self._error(call, "UNKNOWN_TOOL", "Tool is not in the engineering tool registry")
         try:
             arguments = ToolRegistry._decode_arguments(call.arguments)
+            if call.name == 'create_program_candidate':
+                from application.candidate_edits import candidate_arguments
+                arguments = candidate_arguments(arguments)
             if call.name == 'create_st_candidate' and 'st_code' in arguments:
                 if 'st_text' in arguments:
                     raise ValueError('Provide st_text (do not pass both st_text and st_code)')
@@ -399,7 +402,8 @@ class EngineeringSession:
                     saved = read_json(path)
                     if saved["input_hash"] != digest:
                         raise ConflictError("MCP call ID was already used with other arguments")
-                    envelope = saved["response"]
+                    envelope = (self.service.saved_read(saved["read_project"], call.id, call.name)
+                                if "read_project" in saved else saved["response"])
                 elif call.name in SESSION_TOOL_NAMES:
                     with self.service.lock.thread_lock:
                         if getattr(self, 'before_write', None):
@@ -426,7 +430,11 @@ class EngineeringSession:
                         self.service.jobs.wait(response['execution_job_id'])
                     envelope = self._completed_response(response)
                     if not is_cursor_read:
-                        atomic_json(path, {"input_hash": digest, "response": envelope})
+                        # These immutable read results already have a durable agent record.
+                        if call.name in {"get_generation_context", "search_plc_manual"} and envelope.get("ok"):
+                            atomic_json(path, {"input_hash": digest, "read_project": self.project_id})
+                        else:
+                            atomic_json(path, {"input_hash": digest, "response": envelope})
                 if not call.defer_read and call.name == 'get_design_context' and envelope.get('ok') and self.design.separate_tasks:
                     delivery = (envelope.get('data') or {}).get('delivery') or {}
                     store = self.registry._read_delivery
@@ -440,7 +448,9 @@ class EngineeringSession:
                     delivery = (envelope.get('data') or {}).get('delivery') or {}
                     if delivery.get('complete') and delivery.get('document_id'):
                         self._manual_reads.setdefault(self.project_id, set()).add(delivery['document_id'])
-            if call.name == 'get_design_context' and envelope.get('ok'):
+            # JSON replay loses the marker that prevents a second projection
+            # from stripping delivery IDs and engineering object keys.
+            if call.name in {'get_design_context', 'get_generation_context', 'search_plc_manual'} and envelope.get('ok'):
                 from application.read_delivery import PreparedReadEnvelope
                 envelope = PreparedReadEnvelope(envelope)
             public = public_tool_result_data(ToolResult(call.id, call.name, "", envelope))

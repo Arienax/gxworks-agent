@@ -177,6 +177,8 @@ def test_program_review_rejects_invented_device_or_rung_evidence():
 def test_review_context_is_read_only_bounded_and_has_no_operational_authority():
     program = _program()
     local = _local_report(program)
+    local["findings"].append({"finding_id": "known-1", "code": "LOCAL", "rung_ids": [1],
+                              "message": "local report" * 20000})
     context = build_review_context(
         program,
         project_id="project-a",
@@ -184,6 +186,7 @@ def test_review_context_is_read_only_bounded_and_has_no_operational_authority():
         request={},
         local_report=local,
     )
+    assert context["finding_refs"][-1] == {"finding_id": "known-1", "code": "LOCAL", "rung_ids": [1]}
     context["networks"][0]["comment"] = "changed"
 
     assert program["networks"][0]["comment"] != "changed"
@@ -218,6 +221,23 @@ def test_review_context_preserves_parallel_shared_guards_and_recovers_confirmed_
     assert spec == before
     context["networks"][0]["ladder"]["shared_inputs"].clear()
     assert program["networks"][0]["ladder"]["shared_inputs"] == [_contact("NC", "X1")]
+
+
+def test_single_debug_edit_uses_host_version_and_the_normal_plan_builder():
+    evidence = {"binding": {"revision": 4, "ir_sha256": "a" * 64}, "related_networks": ["N0001"],
+                "allowed_evidence_refs": ["network:N0001"]}
+    def runner(role, payload):
+        assert role == DEBUG_AGENT
+        return {"root_cause": "missing condition", "recommended_change": "restore condition",
+                "affected_networks": ["N0001"], "evidence_refs": ["network:N0001"],
+                "operations": [{"operation": "modify_network", "network": "N0001", "ladder": {"rung_id": 1}}]}
+
+    plan = DeterministicMultiAgentSupervisor(runner).prepare_debug_plan(
+        evidence=evidence, plan_builder=lambda diagnosis, patch: {"patch": patch})
+    assert plan["patch"]["base_revision"] == 4 and plan["patch"]["target_revision"] == 5
+    assert plan["patch"]["base_ir_sha256"] == "a" * 64
+    assert plan["multi_agent"]["route"] == [DEBUG_AGENT]
+    assert not plan["multi_agent"]["authority"]["may_modify_program"]
 
 
 def test_debug_route_normalizes_diagnosis_before_patch_and_uses_plan_builder():

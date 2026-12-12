@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from gxw.protection import GXWProtectionError
 from application.instruction_research import CANDIDATE_TOOLS, REVIEW_SCHEMA, new_candidate, research_plan
+from application.candidate_edits import CandidateEdits, candidate_arguments
 from agent_runtime.tool_schema import validate_schema
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS, SOURCE_ACTIONS
 from agent_runtime.tool_policy import (
@@ -76,6 +77,7 @@ class ToolRegistry:
 
     _tools: Dict[str, ToolDefinition] = field(default_factory=dict)
     _read_delivery: Any = field(default=None, init=False, repr=False)
+    _candidate_edits: CandidateEdits = field(default_factory=CandidateEdits, init=False, repr=False)
     public_read_validator: Any = field(default=None, repr=False)
 
     def register(self, definition: ToolDefinition) -> None:
@@ -160,6 +162,8 @@ class ToolRegistry:
             }
         try:
             decoded = self._decode_arguments(arguments)
+            if name == 'create_program_candidate':
+                decoded = candidate_arguments(decoded)
             if definition.name == 'create_st_candidate' and 'st_code' in decoded:
                 if 'st_text' in decoded:
                     raise ValueError('Provide st_text (do not pass both st_text and st_code)')
@@ -180,6 +184,11 @@ class ToolRegistry:
         try:
             project_context = context
             context = resolve_tool_context(definition, context, decoded)
+            repair_id = None
+            if (name == 'create_program_candidate' and isinstance(decoded.get('ladder'), dict)
+                    and 'repair_id' in decoded['ladder']):
+                repair_id = decoded['ladder']['repair_id']
+                decoded = self._candidate_edits.expand(decoded)
             from application.read_delivery import PAGED_READ_TOOLS, ReadDeliveryStore, read_binding, manual_binding, read_review_binding
             if definition.name in PAGED_READ_TOOLS:
                 if self._read_delivery is None:
@@ -211,7 +220,16 @@ class ToolRegistry:
                         decoded['_instruction_research'] = research
                 if name == 'create_program_candidate' and review and review.get('assumptions'):
                     decoded['_implementation_assumptions'] = review['assumptions']
-            data = dict(definition.handler(context, decoded) or {})
+            try:
+                data = dict(definition.handler(context, decoded) or {})
+            except ToolPreconditionError as error:
+                if name == 'create_program_candidate' and error.code in {
+                        'INSTRUCTION_BINDING_FAILED', 'CANDIDATE_BEHAVIOR_MISMATCH', 'INVALID_COMPACT_LADDER'}:
+                    original = {**decoded, 'implementation_review': review} if review is not None else decoded
+                    self._candidate_edits.offer(original, error)
+                raise
+            if repair_id:
+                self._candidate_edits.discard(repair_id)
             if review is not None:
                 data['implementation_review'] = review
             if context.analysis_source is not None:

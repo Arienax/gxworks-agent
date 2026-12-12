@@ -111,6 +111,17 @@ def test_questions_hide_and_reject_engineering_tools_before_invocation(name):
     assert provider.requests[1].messages[-1].is_error
 
 
+def test_focused_question_can_reveal_all_read_tools_without_writes():
+    provider = _FakeProvider([[ToolCallEnd(ToolCall("more", "show_more_read_tools", "{}"))],
+                              [ToolCallEnd(ToolCall("read", "get_current_project", "{}"))],
+                              [TextDelta("已读取工程。")]])
+    result = run_tool_agent("当前工程？", context=_context(), provider=provider, read_only=True, focused_tools=True)
+    first, expanded = [{tool["function"]["name"] for tool in request.tools} for request in provider.requests[:2]]
+    assert {"show_more_read_tools", "get_current_project"} <= first
+    assert len(first) < len(expanded) and expanded == READ_ONLY_TOOL_NAMES
+    assert all(call["ok"] for call in result.audit) and not result.pending_actions
+
+
 def test_question_default_tools_are_explicitly_read_only_and_read_calls_still_work():
     provider = _FakeProvider([[ToolCallEnd(ToolCall("read", "get_current_project", "{}"))], [TextDelta("当前工程已读取。")]])
     result = run_tool_agent("当前工程？", context=_context(), provider=provider, read_only=True)
@@ -340,7 +351,7 @@ def test_search_manual_tool_uses_selected_plc_and_caps_results(monkeypatch):
         "plc_model": "FX3U",
         "task_type": "analysis",
         "top_k": 3,
-        "language": None,
+        "language": "ladder",
         "aspects": None,
     }
     assert 'T0 timer semantics' in json.dumps(result["data"]["results"][0]['knowledge'])
@@ -366,16 +377,16 @@ def test_search_default_projects_facts_and_explicit_debug_preserves_original(mon
     ordinary = _read_complete(registry, 'search_plc_manual', {'query': 'SFTL'}, _context())
     wire = json.dumps(ordinary)
     assert 'SENTINEL' not in wire
-    # Provenance stays out of the default view; the fact's own applicability
-    # status stays in, so a caller can tell a verified fact from a candidate.
+    # The model gets semantics. The debug packet retains the original status.
     assert 'technical_status' not in wire and 'distribution_status' not in wire
     assert '1024' in wire and 'N2' in wire
     technical = ordinary['data']['results'][0]['knowledge'][0]
-    assert technical['value']['facts'][0]['value']['source'] == 'S'
-    assert technical['value']['facts'][0]['knowledge_status'] == 'source_verified'
+    fact = technical['value']['additional_knowledge'][0]
+    assert fact['semantics']['memory.limit']['source'] == 'S'
+    assert 'knowledge_status' not in fact
     debug = _read_complete(registry, 'search_plc_manual', {'query': 'SFTL', 'debug': True}, _context())
     assert debug['data']['results'][0]['id'] == 'PRIVATE_RECORD_SENTINEL'
-    assert json.loads(debug['data']['results'][0]['text']) == packet
+    assert debug['data']['results'][0]['fact_packet'] == packet
     assert row == before
 
 
@@ -427,7 +438,7 @@ def test_validate_tool_reports_missing_cpu_policy_without_false_pass(model, monk
     assert model in data["summary"] and "未验证" in data["summary"]
 
 
-@pytest.mark.parametrize("source, target, status", [("M0", "M1", "passed"), ("X0", "Y0", "passed"), ("X8", "Y0", "failed")])
+@pytest.mark.parametrize("source, target, status", [("M0", "M1", "unverified"), ("X0", "Y0", "unverified"), ("X8", "Y0", "failed")])
 def test_validate_tool_keeps_fx3uc_address_policy_scoped(source, target, status):
     ladder = _ladder()
     ladder["device_comments"] = {source: "启动", target: "运行"}
@@ -442,10 +453,15 @@ def test_validate_tool_keeps_fx3uc_address_policy_scoped(source, target, status)
     assert result["ok"] is True
     assert result["data"]["available"] is True
     assert result["data"]["status"] == status
-    assert result["data"]["valid"] is (status == "passed")
+    assert result["data"]["valid"] is False
     if status == "failed":
         assert result["data"]["counts"]["error"] == 1
         assert "FX3UC" in result["data"]["findings"][0]["message"]
+    else:
+        # Valid addresses do not establish the separate instruction constraints.
+        assert result["data"]["counts"]["error"] == 0
+        assert {(row["code"], row["message"]) for row in result["data"]["findings"]} == {
+            ("PLC_CONSTRAINT", "constraint_not_formalized")}
 
 
 def test_validate_tool_runs_local_checks_and_import_tool_only_requests_confirmation():
@@ -548,6 +564,22 @@ def test_web_model_receives_complete_paged_knowledge_without_extra_model_rounds(
         assert 'limits' not in body['data']['delivery']
         body['data']['delivery']['page'] = 0
         assert assemble_read_pages([body])['knowledge'][0]['facts'] == facts
+
+
+def test_web_reads_all_resolved_sections_without_a_second_model_request():
+    from agent_runtime.agent import _complete_read_sequence
+    from application.read_delivery import ReadDeliveryStore
+    from agent_runtime.runtime import InProcessToolRuntime
+    store = ReadDeliveryStore(max_tokens=1000, max_bytes=4000)
+    registry = ToolRegistry()
+    registry._read_delivery = store
+    rows = [{'detail': 'a' * 900, 'number': i} for i in range(25)]
+    registry.register(ToolDefinition('search_plc_manual', 'read',
+        {'type': 'object', 'properties': {'query': {'type': 'string'}}}, lambda *_: {'rows': rows}))
+    result = _complete_read_sequence(InProcessToolRuntime(registry),
+        ToolCall('read', 'search_plc_manual', {'query': 'ANDP'}), _context())
+    assert result.data['data']['document']['rows'] == rows
+    assert result.data['data']['delivery']['pages_received'] > 1
 
 
 def test_web_resume_does_not_claim_earlier_pages_were_delivered():
