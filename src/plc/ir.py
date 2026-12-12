@@ -872,8 +872,19 @@ def _rung_access_regions(rung, plc_model):
 def analyze_rung_access(
     rung: Mapping[str, Any], *, plc_model: str = "FX3U"
 ) -> Tuple[List[str], List[str]]:
+    from plc.target_identity import target_identity_state
+
     reads: Set[str] = set()
     writes: Set[str] = set()
+    # A saved CPU menu option can cover multiple targets. A merged catalogue
+    # entry can omit a verified operand width available on one member.
+    members, reason = target_identity_state(plc_model)
+    if members and reason is None and len(members) > 1:
+        for member in members:
+            member_reads, member_writes = analyze_rung_access(rung, plc_model=member)
+            reads.update(member_reads)
+            writes.update(member_writes)
+        return sorted(reads, key=_device_sort_key), sorted(writes, key=_device_sort_key)
     if 'ordered_instructions' in rung:
         for row in rung['ordered_instructions']:
             if row.get('kind', 'instruction') != 'instruction':
