@@ -1,17 +1,54 @@
-# 追剪凸轮的约束采样实验
+# 追剪凸轮的约束采样与离线导出
 
 固定同一条五次设计曲线、六个工艺锚点和从轴取整规则，原分配算法在 6 至 64 点中只有 36 点达标。允许重新选择整数主轴坐标后，最少需要 **16 点**。这两个数都取决于本例的分辨率、转速和容差。
 
-## 复现
+## 在 MCP 中预览和导出
+
+用 [`create_pcw_project` 或 `create_gx3_cam_project`](pcw-creation.md) 从空白模板创建多张表，或用 `append=true` 在副本中追加新编号。下文的同步区间、电机和采样参数可放入 `cams` 中对应的表。
+
+本地 MCP 的 `adjust_cam_curve` 接受 101 型坐标 CSV、GX Works2 配套的 QD77MS PCW 和 GX Works3 的 RD77GF4 GX3。多张凸轮用 `cam_number` 选表，多个模块用 `module_member` 选择。精简模式先调用 `gxworks_discover(name="adjust_cam_curve")`，将下列参数作为 `gxworks_apply` 的 `arguments`，操作名仍为 `adjust_cam_curve`。
+
+以下参数用于本文六个锚点的合成算例。请将路径替换为本机文件，并按实际工艺填写电机参数和限值。
+
+```json
+{
+  "path": "D:/cams/shear.csv",
+  "output_policy": "preview",
+  "motor": {
+    "master_rpm": 60, "position_units_per_load_rev": 1500, "motor_to_load_ratio": 1,
+    "max_rpm": 60, "max_accel_rpm_s": 500, "max_decel_rpm_s": 500, "max_jerk_rpm_s2": 15000
+  },
+  "sync": [{"first": 300, "last": 600, "ratio": 0.5}],
+  "sampling": {
+    "strategy": "constrained", "max_points": 64, "divisions": 600,
+    "max_position_error": 2, "max_velocity_error": 12, "max_velocity_jump": 20,
+    "max_acceleration": 500, "max_jerk": 15000
+  }
+}
+```
+
+| `output_policy` | 行为 |
+| --- | --- |
+| `preview` | 在内存中生成并重新解析目标格式，无需 `output_path`，提供路径也不写文件。 |
+| `checked` | 给出任一电机或采样限值时默认采用。要求至少一项限值，通过检查才写到同扩展名的新路径。 |
+| `draft` | 未提供限值时默认采用，保留原先的离线导出流程。显式选择可导出固定采样的超限草稿，报告仍标为 `failed`。 |
+
+预览本例会返回 `point_count=16`。将 `output_policy` 改为 `checked`，再给出新文件的绝对路径 `output_path` 即可导出。`published=true` 表示已写文件，`validation=offline_readback` 表示完成格式回读。`motion_check.status` 为 `passed` 时，结论适用于列出的限值。单独给出转速、单位和传动比只做换算，此时 `motor_limits_checked=false`。没有任何限值时结果为 `not_checked`。
+
+`motion_check.violations` 按 `design`、`exported_linear_table` 和 `sampled_dynamics` 标明问题来源。连续设计检查 C2，回读折线检查位置闭合，两者都核对同步窗。电机加速、减速和跃度限值也用于筛查差分估计。换向时同时检查减速与加速，采样和电机给出的同类上限取较严者。折线的速度不连续会单独报告，可通过 `max_velocity_jump` 限制跳变。
+
+固定采样沿用 `point_count` 或 `subdivisions`，可选填 `sampling` 中的单项限值。约束采样要求电机换算参数、同步窗、`max_points` 及全部五项采样限值，不能同时指定固定点数或分段数。默认 `divisions=32`。搜索失败不会自动改用固定采样，任何输出策略都不会写出未完成的结果。
+
+## 用 Python 复现
 
 在仓库根目录运行以下命令。实验脚本只用 Python 标准库和本仓库的凸轮引擎，生成的 JSON 包含逐点数指标、超限项、自适应坐标及不可行案例。
 
 ```sh
 python tools/flying_shear_sampling.py > comparison.json
-python -m pytest -q tests/test_cam_curves.py tests/test_cam_sampling.py tests/test_motion_projects.py
+python -m pytest -q tests/test_cam_curves.py tests/test_cam_sampling.py tests/test_motion_projects.py tests/test_bus_motion_mcp.py
 ```
 
-[实验脚本](../tools/flying_shear_sampling.py)以 `cam.adjust` 的输出作为连续设计和原分配算法的对照。[约束采样器](../src/plc/cam_sampling.py)可从 Python 单独调用，保留原有调整入口的默认行为。
+[实验脚本](../tools/flying_shear_sampling.py)以 `cam.adjust` 的输出作为连续设计和原分配算法的对照。Python 可直接调用[约束采样器](../src/plc/cam_sampling.py)，或通过 `application.bus_motion.adjust_cam_curve` 使用与 MCP 一致的文件流程。
 
 ```python
 import sys
@@ -72,7 +109,17 @@ $$
 2. 对每个左端点，把沿途候选位置允许的弦斜率范围逐一求交，去掉不可能满足位置容差或转速上限的弦。对保留弦求设计多项式减去实际整数弦的极值，分别检查位置、速度偏差。只看中点会漏掉部分五次曲线的极值。
 3. 从一个锁定同步段切开周期，以相邻两条弦为搜索状态。添加下一条弦时检查速度跳变、加速度和跃度。固定起始两条弦，闭合时补查末段至首段的速度、加速度和两组三段跃度。每条弦代价为 1。忽略接点约束、先只做候选位置与转速筛选，逆序求出的剩余弦数给出 A* 的下界。
 
-候选点数较多或容差很宽时，单个区间的可用弦数最坏可随候选点数平方增长，弦对状态的数量还会更大。大周期适合先用较小的 `divisions`。`grid_exhausted` 只说明当前候选集内没找到解。`infeasible` 表示硬约束冲突，或全部允许的整数主轴坐标在该取整规则和预算下均无法组成合格表。两种失败结果都不返回坐标表。
+候选点数较多或容差很宽时，单个区间的可用弦数最坏可随候选点数平方增长。`max_points` 限制最终坐标数。`sampling.budget` 可单独调低搜索上限，默认最多 16,384 个候选点（`max_candidates`）、300,000 条保留弦（`max_edges`）、250,000 次状态入队（`max_states`），搜索时间为 15,000 毫秒（`timeout_ms`）。时间和取消信号在计算过程中分段检查。Python 可传 `budget=SearchBudget(...)` 和 `cancelled=event.is_set`。
+
+| `sampling.status` | 解释与处理 |
+| --- | --- |
+| `feasible` | 候选网格中已求得最少点数。固定采样使用 `sampled`，是否通过限值检查另看 `motion_check`。 |
+| `grid_exhausted` | 当前网格无解，可以增加 `divisions` 后重试。 |
+| `infeasible` | 锚点、设计或点数存在硬冲突，或所有允许的整数坐标在给定取整规则和点数上限下均无法组成合格表。 |
+| `budget_exhausted` | `sampling.reason` 指明触及的资源上限。可降低网格密度，尚不能判断物理可行性。 |
+| `cancelled` | 调用方取消计算。 |
+
+MCP 在请求导出却未写文件时返回工具错误。超限和缺少限值分别对应 `CAM_LIMIT_EXCEEDED` 和 `CAM_LIMITS_REQUIRED`，搜索中止可通过 `error.sampling` 查看原因。Python 文件接口直接返回含 `published=false` 的报告。
 
 ## 数值结果
 
@@ -95,6 +142,16 @@ $$
 
 ## 文件和设备边界
 
-实验使用带符号 32 位整数、严格递增的主轴坐标和最多 16384 个坐标点。实际 PCW 的周期、行程和多凸轮共享容量仍由现有写回函数检查。[合成 PCW 测试](../tests/test_motion_projects.py)分别将 16、17、256 点表写回并重新解析，比较坐标和差分指标。[PR #51](https://github.com/Arienax/gxworks-agent/pull/51) 记录的 Simple Motion 原生结果分别覆盖 16384 点 CSV 导入及 17、256 点 PCW 冷开对照。
+实验使用带符号 32 位整数、严格递增的主轴坐标和最多 16384 个坐标点。实际 PCW 的周期、行程和多凸轮共享容量仍由现有写回函数检查。[自动化测试](../tests/test_motion_projects.py)覆盖合成 CSV、PCW 和 GX3 的 16 点写出与回读，并验证 64 点超限阻止默认导出。[PR #51](https://github.com/Arienax/gxworks-agent/pull/51) 记录的 Simple Motion 原生结果分别覆盖 16384 点 CSV 导入及 17、256 点 PCW 冷开对照。
 
-本实验只做离线计算和文件读回。16 点新表未经过 Simple Motion 原生验证。控制器采用的实际插补规律、控制周期、伺服带宽、负载和跟随误差都未建模，不能据此判断机械运行安全。
+### 16 点表的原生软件复验
+
+2026 年 12 月 12 日，在工程副本中预设 1,500 pulse 周期、±400 pulse 行程和六个锚点，再用 `adjust_cam_curve` 的 `checked` 模式分别生成 CSV、PCW 和 GX3。三条路径的原生导出均与上文 `divisions=600` 的计算结果逐点一致，主轴和从轴最大绝对偏差均为 0 pulse。
+
+| 路径 | 原生操作 | 结果 |
+| --- | --- | --- |
+| Q03UDV / QD77MS2 PCW | Simple Motion 1.7.0.1 冷开 No.001 并导出 CSV | 16/16 点一致，工程行程保留为 ±400 pulse |
+| 101 型 CSV | 同一设置工具将独立 CSV 导入空闲的 No.007，再导出并将 PCW 另存 | 导出文件与输入的 180 字节完全一致。软件显示行程 ±300 pulse，另存工程同时保留 No.001 与 No.007 的坐标和各自行程 |
+| R04CPU / RD77GF4 GX3 | GX Works3 1.128.0.1 冷开，运动控制模块参数检查显示“无错误”。从模块扩展参数启动 Simple Motion 1.7.0.1，导出 No.0002 | 16/16 点一致，原生 CSV 尾部记录周期 1,500 pulse、行程 400 pulse |
+
+普通 101 型 CSV 未单列行程范围。本例的坐标峰值为 300 pulse，需要保留预设行程时可直接输出工程副本。此次验证覆盖离线工程、编辑器显示和原生坐标导出。上文的加速度与跃度来自离线模型，未连接 PLC 或伺服设备测量实际插补、跟随误差或负载响应。

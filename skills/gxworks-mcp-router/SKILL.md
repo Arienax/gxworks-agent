@@ -10,12 +10,14 @@ metadata:
     需要已连接 GXWorks Agent MCP；原生工程能力依赖服务端 Windows 与 Mitsubishi 安装。
     以实际连接服务的工具 schema、instructions 和 output_contract 为准。
   source-repository: Arienax/gxworks-agent
-  version: '2.2.2'
+  version: '2.2.5'
 ---
 
 # GXWorks MCP 任务路由
 
 先确定输入是新需求、Agent 保存版本、外部 GXW/CSV，还是已打开的 GX Works2 / GX Works3 工程，再选择对应入口。用户指定的工作目录、CPU、语言、程序名和版本直接沿用。当前连接的 MCP 可能来自另一份安装；更新本技能不会重启或切换服务，不能把某份源码的能力当成当前连接已支持的能力。
+
+若当前连接列出 `gxworks_discover`、`gxworks_read`、`gxworks_apply`，下文工具名均为操作名。已知名称时用 `gxworks_discover(name=操作名)` 查参数，按 `via` 传 `name` 和 `arguments`。未知名称时用 `query` 搭配工程格式或 CPU 搜索。返回的 `next_actions` 也按同一方式调用。
 
 ## 入口选择
 
@@ -28,7 +30,9 @@ metadata:
 | 只读分析外部文件/已打开工程 | `.gxw` 用 `inspect_gxw_project`；CSV 用 `inspect_gxworks2_csv_files`；窗口用 `list_gxworks2_sessions` → `read_gxworks2_snapshot`。不为只读分析创建无关工程。 |
 | 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，再用 `gx3_ref` 调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读；受保护时报告证据边界。 |
 | 审计或改写通信参数 | 本地保存的 GXW/GX3 用 `audit_plc_communication`；用户授权写副本时用 `rewrite_plc_ethernet`，提供全新输出路径。适用型号及物理总线参数见[工具目录](references/tool-catalog.md#离线通信与电子凸轮)。 |
-| 诊断或调整电子凸轮 | `diagnose_cam_curve` 读取坐标 CSV、QD77MS PCW 和 RD77GF4 GX3。多凸轮时传 `cam_number`，多模块时传 `module_member`。用 `adjust_cam_curve` 输出新 CSV、PCW 或 GX3，精确点数传 `point_count`。 |
+| 新建或追加坐标凸轮并配置轴参数 | RD77GF4 GX3 用本地 `create_gx3_cam_project`，QD77MS2/4/16 PCW 用 `create_pcw_project`。选择模板和多模块时见[工作流](references/workflows.md#创建-gx3-或-pcw-坐标凸轮)。 |
+| 编辑系统、标记检测、特殊定位、多轴插补、块启动、同步编码器、指令生成轴和同步控制 | `inspect_motion_project` 读现状，`configure_motion_project` 预览或另存。新建时共用 [`motion` 参数](references/workflows.md#配置-simple-motion-工程)。 |
+| 诊断或调整电子凸轮 | `diagnose_cam_curve` 读取坐标 CSV、QD77MS PCW 和 RD77GF4 GX3。`adjust_cam_curve` 可预览或输出同格式新文件，精确点数传 `point_count`，约束采样传 `sampling.strategy="constrained"`。按[工具目录](references/tool-catalog.md#离线通信与电子凸轮)核对 `motion_check` 和 `published`。 |
 | 调整轴参数 | QD77MS PCW 用 `rewrite_pcw_axis_parameters`，RD77GF4 GX3 用 `rewrite_gx3_axis_parameters`。核对单位和倍率后再写 Pr.2、Pr.3 或 Pr.8。 |
 | 读取或编辑活动窗口中的程序 | 仅在用户明确要求在线或前台操作时使用，且要求 `--mode local`。GX Works2 ST 用 `read_gxworks2_active_st` → `edit_st_selection`，简单 LD 用 `read_live_ladder` → `apply_live_ladder_diff`；GX Works3 ST 用 `read_active_st` → `replace_active_st`。先绑定实际窗口与活动程序，按[活编辑工作流](references/workflows.md#活动窗口读写)核对结果。默认使用离线源码编辑。 |
 | 在 Simulator3 读取 GX3 上电快照 | 支持采样的 CPU 先编译，再调用 `read_gx3_simulator_devices`。D 返回无符号 16 位字，M/Y/SM 返回 0 或 1。检查 `simulation.stopped`。 |

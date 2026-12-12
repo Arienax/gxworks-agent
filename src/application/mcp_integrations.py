@@ -228,7 +228,7 @@ def connect_codex(project_id: str, service_url: str) -> dict[str, Any]:
     }
 
 
-def install_local_codex(session, *, read_budget_tokens=None) -> dict[str, Any]:
+def install_local_codex(session, *, read_budget_tokens=None, tool_mode="direct") -> dict[str, Any]:
     """Explicit operator CLI setup; never a tool exposed to an Agent."""
     diagnostics = session.check()
     invocation = [*launcher_invocation(), "--local", "--workspace", str(session.workspace)]
@@ -239,6 +239,8 @@ def install_local_codex(session, *, read_budget_tokens=None) -> dict[str, Any]:
     invocation.extend(("--state-dir", str(session.service.state_dir)))
     if read_budget_tokens is not None:
         invocation.extend(("--read-budget-tokens", str(read_budget_tokens)))
+    if tool_mode == "compact":
+        invocation.extend(("--tool-mode", "compact"))
     if session.approval_mode:
         invocation.extend(("--approval-mode", session.approval_mode))
     if session.confirm_full_access:

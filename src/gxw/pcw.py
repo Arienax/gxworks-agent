@@ -3,7 +3,8 @@
 
 """Offline QD77MS Simple Motion project access."""
 
-from plc.iut import read_motion_iut, replace_coordinate_cam, replace_pulse_axis
+from plc.iut import create_coordinate_cams, read_motion_iut, replace_coordinate_cam, replace_pulse_axis
+from plc.motion_settings import configure_iut
 
 from .container import CompoundFile
 from .container_writer import replace_project_stream, validate_cfb_streams
@@ -66,11 +67,28 @@ def _replace_iut(raw, outer, nested, name, stream, new):
     return result
 
 
+def pcw_iut(raw):
+    _, nested, _, key, _ = _open(raw)
+    return nested[key]
+
+
+def create_pcw(template, cams, *, axes=(), append=False, settings=None, system=None):
+    """Commit one motion stream with matching PCW history and nested storage."""
+    outer, nested, name, stream, _ = _open(template)
+    new = nested[stream]
+    if cams or settings is None or axes:
+        new = create_coordinate_cams(new, cams, axes=axes, append=append)
+    if settings is not None:
+        new = configure_iut(new, settings, system=system)
+    return _replace_iut(template, outer, nested, name, stream, new)
+
+
 def rewrite_pcw_cam(raw, table, *, number=None):
     outer, nested, name, stream, motion = _open(raw)
     target = motion.select_cam(number)
     new = replace_coordinate_cam(nested[stream], target.number, table)
     return _replace_iut(raw, outer, nested, name, stream, new)
+
 
 def rewrite_pcw_axis(raw, number, *, pulses_per_revolution=None, travel_per_revolution=None, speed_limit=None):
     outer, nested, name, stream, _ = _open(raw)

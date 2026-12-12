@@ -16,6 +16,7 @@ from mcp.types import (
 )
 
 from agent_runtime.runtime import ToolRuntime, build_default_tool_runtime
+from agent_runtime.tool_policy import CANCELLABLE_MOTION_TOOLS
 from shared.project_info import PROJECT_URL, MCP_SERVER_INFO
 
 from .context_provider import ToolContextProvider
@@ -261,34 +262,63 @@ LOCAL_SERVER_INSTRUCTIONS = (
 
 def create_server(
     context_provider: ToolContextProvider, runtime: ToolRuntime | None = None, *, read_budget_tokens=None,
+    tool_mode="direct",
 ) -> Server:
     adapter = MCPToolAdapter(
         runtime if runtime is not None else build_default_tool_runtime(), context_provider,
         read_budget_tokens=read_budget_tokens,
     )
-    return _create_adapter_server(adapter, SERVER_INSTRUCTIONS)
+    return _create_adapter_server(adapter, SERVER_INSTRUCTIONS, mode="standalone", tool_mode=tool_mode)
 
 
-def create_service_server(client, project_id, version_id=None, *, read_budget_tokens=None) -> Server:
+def create_service_server(client, project_id, version_id=None, *, read_budget_tokens=None, tool_mode="direct") -> Server:
     from .service_client import ServiceMCPToolAdapter
 
     return _create_adapter_server(ServiceMCPToolAdapter(client, project_id, version_id,
-        read_budget_tokens=read_budget_tokens), SERVICE_SERVER_INSTRUCTIONS)
+        read_budget_tokens=read_budget_tokens), SERVICE_SERVER_INSTRUCTIONS, mode="service", tool_mode=tool_mode)
 
 
-def create_local_server(session, *, read_budget_tokens=None) -> Server:
+def create_local_server(session, *, read_budget_tokens=None, tool_mode="direct") -> Server:
     from .local_adapter import LocalMCPToolAdapter
 
     return _create_adapter_server(LocalMCPToolAdapter(session, read_budget_tokens=read_budget_tokens),
-                                  LOCAL_SERVER_INSTRUCTIONS)
+                                  LOCAL_SERVER_INSTRUCTIONS, mode="local", tool_mode=tool_mode,
+                                  cam_cancelled=getattr(session, "cam_cancelled", None))
 
 
-def _create_adapter_server(adapter, instructions):
+async def _run_cam(operation, limiter, cancelled):
+    # Keep the serial slot until the worker observes cancellation and exits.
+    done = anyio.Event()
+
+    async def watch():
+        try:
+            await done.wait()
+        except anyio.get_cancelled_exc_class():
+            cancelled.set()
+            raise
+
+    async with limiter:
+        cancelled.clear()
+        async with anyio.create_task_group() as group:
+            group.start_soon(watch)
+            try:
+                return await anyio.to_thread.run_sync(operation)
+            finally:
+                done.set()
+
+
+def _create_adapter_server(adapter, instructions, *, mode, tool_mode="direct", cam_cancelled=None):
+    if tool_mode == "compact":
+        from .discovery import DiscoveryAdapter, compact_instructions
+        adapter = DiscoveryAdapter(adapter, mode=mode)
+        instructions = compact_instructions(instructions)
+    elif tool_mode != "direct":
+        raise ValueError("Unknown MCP tool mode")
     if adapter.read_budget_tokens is not None:
         instructions = instructions.replace(LEGACY_READ_INSTRUCTIONS, HOSTED_READ_INSTRUCTIONS)
     limiter = anyio.CapacityLimiter(1)
     query_limiter = anyio.CapacityLimiter(4)
-    cached_controls = {'get_operation_status', 'get_native_engineering_session',
+    cached_controls = {'gxworks_discover', 'get_operation_status', 'get_native_engineering_session',
                        'pause_native_engineering_session'}
 
     def read_budget(ctx):
@@ -309,10 +339,17 @@ def _create_adapter_server(adapter, instructions):
         ctx: ServerRequestContext, params: CallToolRequestParams
     ) -> CallToolResult:
         budget = read_budget(ctx)
-        return await anyio.to_thread.run_sync(
-            lambda: adapter.call_tool(params.name, params.arguments, str(ctx.request_id), read_budget_tokens=budget),
-            limiter=query_limiter if params.name in cached_controls else limiter,
-        )
+        target = params.name
+        if tool_mode == "compact" and params.name in {"gxworks_read", "gxworks_apply"}:
+            target = (params.arguments or {}).get("name")
+
+        def invoke():
+            return adapter.call_tool(params.name, params.arguments, str(ctx.request_id), read_budget_tokens=budget)
+
+        if isinstance(target, str) and target in CANCELLABLE_MOTION_TOOLS and cam_cancelled is not None:
+            return await _run_cam(invoke, limiter, cam_cancelled)
+        return await anyio.to_thread.run_sync(invoke, limiter=(
+            query_limiter if isinstance(target, str) and target in cached_controls else limiter))
 
     return Server(
         MCP_SERVER_INFO["name"], version=MCP_SERVER_INFO["version"], instructions=instructions,
@@ -322,22 +359,23 @@ def _create_adapter_server(adapter, instructions):
     )
 
 
-async def serve_stdio(context_provider: ToolContextProvider, read_budget_tokens=None) -> None:
+async def serve_stdio(context_provider: ToolContextProvider, read_budget_tokens=None, tool_mode="direct") -> None:
     # SDK v2 owns UTF-8 framing and diverts stray Python/native stdout to stderr.
     async with stdio_server() as (read_stream, write_stream):
-        server = create_server(context_provider, read_budget_tokens=read_budget_tokens)
+        server = create_server(context_provider, read_budget_tokens=read_budget_tokens, tool_mode=tool_mode)
         await server.run(
             read_stream, write_stream, server.create_initialization_options()
         )
 
 
-async def serve_service_stdio(client, project_id, version_id=None, read_budget_tokens=None) -> None:
+async def serve_service_stdio(client, project_id, version_id=None, read_budget_tokens=None, tool_mode="direct") -> None:
     async with stdio_server() as (read_stream, write_stream):
-        server = create_service_server(client, project_id, version_id, read_budget_tokens=read_budget_tokens)
+        server = create_service_server(client, project_id, version_id, read_budget_tokens=read_budget_tokens,
+                                       tool_mode=tool_mode)
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
-async def serve_local_stdio(session, read_budget_tokens=None) -> None:
+async def serve_local_stdio(session, read_budget_tokens=None, tool_mode="direct") -> None:
     async with stdio_server() as (read_stream, write_stream):
-        server = create_local_server(session, read_budget_tokens=read_budget_tokens)
+        server = create_local_server(session, read_budget_tokens=read_budget_tokens, tool_mode=tool_mode)
         await server.run(read_stream, write_stream, server.create_initialization_options())

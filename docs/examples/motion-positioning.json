@@ -1,0 +1,21 @@
+{
+  "positions": [
+    {"axis": 1, "number": 1, "method": "absolute", "address": 1000, "speed": 12000,
+     "partners": [{"axis": 2, "address": 0}]},
+    {"axis": 1, "number": 2, "method": "arc_incremental_via", "address": 2000, "arc_address": 1000, "speed": 8000,
+     "partners": [{"axis": 2, "address": 0, "arc_address": 1000}]},
+    {"axis": 1, "number": 3, "method": "speed_position_forward", "address": 800, "speed": 5000},
+    {"axis": 1, "number": 4, "method": "position_speed_reverse", "address": 200, "speed": 3000},
+    {"axis": 1, "number": 5, "method": "address_change", "address": 0},
+    {"axis": 1, "number": 6, "method": "loop", "repetitions": 3},
+    {"axis": 1, "number": 7, "method": "incremental", "address": 500, "speed": 5000, "pattern": "continue"},
+    {"axis": 1, "number": 8, "method": "lend"},
+    {"axis": 1, "number": 9, "method": "nop"},
+    {"axis": 1, "number": 10, "method": "jump", "jump_to": 12, "condition": 1},
+    {"axis": 1, "number": 11, "method": "incremental", "address": -500, "speed": 5000},
+    {"axis": 1, "number": 12, "method": "absolute", "address": 0, "speed": 5000}
+  ],
+  "blocks": [
+    {"axis": 1, "number": 0, "conditions": [{"number": 1, "target": 3, "operator": 1, "address": 120, "p1": 10}]}
+  ]
+}

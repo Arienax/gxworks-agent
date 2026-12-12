@@ -460,9 +460,30 @@ def output_schema(name):
             "pulses_per_revolution", "travel_per_revolution_raw", "speed_limit_raw"]}
     axis_result = {"output_path": {"type": "string"}, "changed": {"type": "boolean"},
                    "before": axis, "after": axis, "validation": {"const": "offline_readback"}}
+    cam_project = {
+        "template_path": {"type": "string"}, "hardware_configuration": {"enum": ["inherited_from_template", "configured"]},
+        "output_path": {"type": ["string", "null"]}, "published": {"type": "boolean"},
+        "output_policy": {"enum": ["preview", "checked", "draft"]}, "point_count": {"type": "integer"},
+        "axes": {"type": "array", "items": axis}, "motion_check": {"type": "object"},
+        "preserved_cam_numbers": {"type": "array", "items": {"type": "integer"}},
+        "cams": {"type": "array", "minItems": 1, "items": {"type": "object",
+                 "required": ["cam_number", "point_count", "cycle_length", "stroke", "sampling",
+                              "motion_check", "sampled_dynamics"]}},
+        "validation": {"const": "offline_readback"}}
+    motion = {"path": {"type": "string"}, "model": {"type": "string"}, "module_member": {"type": ["string", "null"]},
+              "motion": {"type": "object"}}
     data_properties = {
+        "inspect_motion_project": {**motion, "next_position": {"type": ["integer", "null"]}},
+        "configure_motion_project": {**motion, "output_path": {"type": ["string", "null"]},
+                                     "published": {"type": "boolean"}, "changed": {"type": "boolean"},
+                                     "validation": {"const": "offline_readback"}},
         "audit_plc_communication": {"projects": {"type": "object"}, "network_findings": {"type": "array"}},
         "rewrite_pcw_axis_parameters": axis_result,
+        "create_pcw_project": {**cam_project, "model": {"enum": ["QD77MS2", "QD77MS4", "QD77MS16"]},
+                               "cam_storage_bytes": {"type": "integer", "minimum": 16, "maximum": 262144}},
+        "create_gx3_cam_project": {**cam_project, "model": {"const": "RD77GF4"}, "module_member": {"type": "string"},
+                                   "cam_storage_estimated": {"type": "boolean"},
+                                   "cam_storage_bytes": {"type": "integer", "minimum": 2048, "maximum": 3145728}},
         "rewrite_gx3_axis_parameters": {**axis_result, "module_member": {"type": "string"}},
         "rewrite_plc_ethernet": {"output_path": {"type": "string"}, "changed": {"type": "boolean"},
                                  "before": {"type": "object"}, "after": {"type": "object"},
@@ -470,7 +491,9 @@ def output_schema(name):
         "diagnose_cam_curve": {"point_count": {"type": "integer"}, "diagnostics": {"type": "object"},
                                "interpolation": {"enum": ["linear_coordinate_table", "linear_stroke_table",
                                                              "standard_stroke_curve", "none"]}},
-        "adjust_cam_curve": {"output_path": {"type": "string"}, "point_count": {"type": "integer"},
+        "adjust_cam_curve": {"output_path": {"type": ["string", "null"]}, "point_count": {"type": "integer"},
+                             "published": {"type": "boolean"}, "output_policy": {"enum": ["preview", "checked", "draft"]},
+                             "sampling": {"type": "object"}, "motion_check": {"type": "object"},
                              "design": {"type": "object"}, "exported_linear_table": {"type": "object"},
                              "sampled_dynamics": {"type": "object"}, "validation": {"const": "offline_readback"}},
         'inspect_native_environment': {'status': {'type': 'string'}, 'capabilities': {'type': 'object'}},
@@ -512,8 +535,8 @@ def output_schema(name):
     }
     properties = (_gxw2_ui_properties(name) if name in {"inspect_gxworks2_ui", "save_gxworks2_ui_profile"}
                   else data_properties.get(name, {}))
-    from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_SCENARIO_TOOL
-    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL):
+    from agent_runtime.tool_policy import GX3_TOOL_NAMES
+    if name in GX3_TOOL_NAMES:
         from .gx3_output_schema import gx3_output_schema
         return gx3_output_schema(name)
     if name in {"prepare_simulator_scenario", "start_simulator_trace", "get_simulator_trace", "stop_simulator_trace"}:

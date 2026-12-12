@@ -1,5 +1,7 @@
 # 工具职责索引
 
+`--tool-mode compact` 下，用 `gxworks_discover` 查询下表的操作，按返回的 `via` 和 `inputSchema` 调用。搜索工具不会执行工程操作或查阅 PLC 手册。
+
 这是查找入口的索引，不复制完整参数 schema。实际名称、可用性、权限与字段以当前服务 `tools/list` 和 instructions 为准。安装版落后于源码时，按其支持的合同工作并说明差异；不要给旧工具发送新字段。
 
 ## 工程、设计和规格
@@ -72,9 +74,17 @@
 | `audit_plc_communication` | 传 `projects`，每项指定 `id` 和 `path`。`ethernet_domain` 区分独立网络，`station_domains` 将本地网络名映射到物理总线，`bus_windows` 指定总线保留区。CC-Link 解析覆盖 G2-2 实证的通用 Ver.1 主站及单个远程设备站刷新。 |
 | `rewrite_plc_ethernet` | Q03UDV 可改 IP 和已有 MC TCP 端口，多槽位时指定 `slot`。FX5U 需七处显式 IP 一致，R04CPU 需三处一致。R08CPU 可审计。查看 `validation`、`before` 和 `after`。 |
 | `diagnose_cam_curve` | 读取 QD77MS 和 RD77GF4 的 101 型坐标 CSV、QD77MS PCW 和 RD77GF4 GX3。用 `cam_number` 选表，GX3 有多个模块时用 `module_member`。行程比模型以主轴度数和输出百分比报告，可传电机及同步区间参数。 |
-| `adjust_cam_curve` | 输出新坐标 CSV、QD77MS PCW 或 RD77GF4 GX3。指定 `cam_number` 选择坐标凸轮，GX3 多模块传 `module_member`。精确总点数用 `point_count`，与每过渡段的 `subdivisions` 二选一。分别检查连续设计、导出折线和差分估计（含周期接缝）。 |
-| `rewrite_gx3_axis_parameters` | RD77GF4 毫米 ×1 轴。Pr.2、Pr.3、Pr.8 分别填写每转脉冲数、每转移动量（0.1 μm）、速度上限（0.01 mm/min）的原始整数。 |
+| `inspect_motion_project` | 查看 PCW / GX3 系统、标记、轴、定位、块启动、同步和凸轮清单。`findings` 核对引用，`plc_interface` 列出模块相对地址。 |
+| `configure_motion_project` | 通过 `motion` 编辑已有文件。特殊定位用 `positions`，多轴插补从基准轴传 `partners`。`preview=true` 预览，或传新 `output_path`。创建工具可传同样的 `motion`。 |
+| `create_pcw_project` | 通过 `template_path` 选择 QD77MS2/4/16 PCW，编号 1–256，每表 2–16,384 点。`axes` 可同时更新 pulse ×1 轴。 |
+| `create_gx3_cam_project` | 选择已初始化 RD77GF4 模块扩展参数的 ZIP GX3，多模块时指定 `module_member`。编号 1–1024，每表 2–65,535 点。两端均在 `cams` 传唯一 `cam_number` 和整数 `points` 或同号 `csv_path`，已有表时用 `append=true` 追加新编号，`output_path` 使用新路径。 |
+| `adjust_cam_curve` | 预览或输出新坐标 CSV、QD77MS PCW 或 RD77GF4 GX3。选表和模块沿用诊断参数。固定采样用 `point_count` 或 `subdivisions`。求最少点数时传 `motor`、`sync` 及 `sampling`，其中设置 `strategy="constrained"`、`max_points`、`max_position_error`、`max_velocity_error`、`max_velocity_jump`、`max_acceleration`、`max_jerk`。 |
+| `rewrite_gx3_axis_parameters` | RD77GF4 的 pulse 或毫米 ×1 轴。Pr.2、Pr.3、Pr.8 在脉冲轴上使用 pulse/转、pulse/转、pulse/s，在毫米轴上使用 pulse/转、0.1 μm/转、0.01 mm/min。 |
 | `rewrite_pcw_axis_parameters` | 输出新 QD77MS PCW。选择 pulse 且 ×1 的轴，可更新每转脉冲数、每转移动量和速度上限。 |
+
+凸轮仅预览时传 `output_policy="preview"`，无需输出路径。指定电机或采样限值时默认 `checked`。`motion_check.violations` 区分连续设计、整数折线和差分估计。未给限值时默认导出 `draft`，`not_checked` 表示没有核对限值。不要为了绕过超限自动改成草稿。以 `published` 判断文件是否写出。
+
+`grid_exhausted` 表示当前采样网格没有解，`budget_exhausted` 表示搜索触及资源上限，两者都不能推断为 `infeasible`。从 `error.sampling.reason` 查原因。已取消或未找到合格坐标表时，不会输出部分结果。
 
 ## 活动窗口读写
 

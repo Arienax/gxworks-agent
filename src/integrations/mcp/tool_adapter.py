@@ -27,6 +27,21 @@ from .context_provider import ToolContextProvider
 from agent_runtime.inspection_tools import output_schema
 
 
+# Both transports use the same MCP annotations. An operation must explicitly
+# appear here to be routed through the compact read entry point.
+MCP_READ_ONLY_TOOL_NAMES = frozenset({
+    RESTORE_TOOL, *BUS_MOTION_READ_TOOLS, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES,
+    *LIVE_EDITOR_READ_TOOL_NAMES, "get_current_project", "get_project_spec", "get_current_program_info",
+    "read_network", "search_plc_manual", "read_official_manual_pages", "get_diagnostics",
+    "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",
+    "inspect_gxworks2_csv_files", "inspect_gxworks2_ui", "get_generation_context", "get_fbd_catalog",
+    "read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps",
+    "read_fbd_libraries", "read_fbd_definition", "get_simulator_status", "read_simulator_devices",
+    "list_projects", "get_operation_status", "connect_simulator", "prepare_simulator_scenario",
+    "start_simulator_trace", "get_simulator_trace", "stop_simulator_trace",
+})
+
+
 def _sdk_field(model, snake_case, camel_case):
     for field in (snake_case, camel_case):
         if field in model.model_fields:
@@ -52,19 +67,9 @@ def mcp_tool(schema, *, read_budget_tokens=None):
             else output_schema(name),
     }
     return Tool(name=name, description=description, **schemas,
-                annotations={"readOnlyHint": function["name"] in {RESTORE_TOOL, *BUS_MOTION_READ_TOOLS, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES, *LIVE_EDITOR_READ_TOOL_NAMES,
-                    "get_current_project", "get_project_spec", "get_current_program_info", "read_network", "search_plc_manual",
-                    "read_official_manual_pages",
-                    "get_diagnostics", "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",
-                    "inspect_gxworks2_csv_files", "inspect_gxworks2_ui", "get_generation_context", "get_fbd_catalog",
-                    "read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps",
-                    "read_fbd_libraries",
-                    "read_fbd_definition",
-                    "get_simulator_status", "read_simulator_devices", "list_projects", "get_operation_status",
-                    "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
-                    "get_simulator_trace", "stop_simulator_trace"},
+                annotations={"readOnlyHint": name in MCP_READ_ONLY_TOOL_NAMES,
                     **({"openWorldHint": True} if name == "read_official_manual_pages" else {}),
-                    "destructiveHint": function["name"] in {
+                    "destructiveHint": name in {
                         "import_current_program_to_gxworks2", "execute_native_engineering", *LIVE_EDITOR_WRITE_TOOL_NAMES}})
 
 

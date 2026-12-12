@@ -28,6 +28,26 @@ from agent_runtime.engineering_schema import (
 )
 
 
+def tool_context_requirement(name):
+    """Shared project context used by execution and discovery."""
+    if name in DISCOVERY_TOOL_NAMES or name in {
+            "list_projects", "create_project", "select_project", "import_gxw_project", "get_project_artifacts",
+            "get_operation_status", "get_design_context", "propose_design_plan", "confirm_design_plan",
+            "get_native_engineering_session", "pause_native_engineering_session"}:
+        return "none"
+    if name == "search_plc_manual":
+        return "model"
+    if name in {'read_fbd_project', 'read_st_project', 'read_sfc_project'}:
+        return 'project'
+    if name in {'read_fbd_definition', 'read_gxw_source', 'edit_gxw_project'}:
+        return 'version'
+    if name in SOURCE_TOOL_NAMES or name == "compile_project":
+        return "program"
+    if name in {"patch_program", "import_current_program_to_gxworks2", "execute_native_engineering"} | NATIVE_INSPECTION_TOOL_NAMES:
+        return "version"
+    return "project"
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str
@@ -43,22 +63,7 @@ class ToolDefinition:
 
     @property
     def context_requirement(self):
-        if self.name in DISCOVERY_TOOL_NAMES or self.name in {
-                "list_projects", "create_project", "select_project", "import_gxw_project", "get_project_artifacts", "get_operation_status",
-                "get_design_context", "propose_design_plan", "confirm_design_plan",
-                "get_native_engineering_session", "pause_native_engineering_session"}:
-            return "none"
-        if self.name == "search_plc_manual":
-            return "model"
-        if self.name in {'read_fbd_project', 'read_st_project', 'read_sfc_project'}:
-            return 'project'
-        if self.name in {'read_fbd_definition', 'read_gxw_source', 'edit_gxw_project'}:
-            return 'version'
-        if self.name in SOURCE_TOOL_NAMES or self.name == "compile_project":
-            return "program"
-        if self.name in {"patch_program", "import_current_program_to_gxworks2", "execute_native_engineering", "read_fbd_definition"} | NATIVE_INSPECTION_TOOL_NAMES:
-            return "version"
-        return "project"
+        return tool_context_requirement(self.name)
 
     def api_schema(self) -> Dict[str, Any]:
         return {

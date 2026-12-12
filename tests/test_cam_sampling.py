@@ -5,11 +5,13 @@
 
 from dataclasses import replace
 from itertools import combinations
+from math import nextafter
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
-from plc.cam import CamTable, Motor, Point, Sync, adjust, analyze, linear_segments, parse_csv
-from plc.cam_sampling import Limits, measure, optimize
+from plc.cam import CamTable, Motor, Point, Sync, adjust, analyze, linear_segments, parse_csv, sampled_dynamics
+from plc.cam_sampling import Limits, SearchBudget, measure, optimize
 from tools.flying_shear_sampling import flying_shear, run
 
 
@@ -65,6 +67,81 @@ def test_nonzero_advance_exact_fractional_sync():
     result = optimize(table, sync=(Sync(0, 100, 0.29),), motor=Motor(60, 100, 1),
                       cycle_advance=29, limits=Limits(0, 0, 0, 0, 0), max_points=2)
     assert result.table.points == table.points
+
+
+@pytest.mark.parametrize("resource", ["max_candidates", "max_edges", "max_states"])
+def test_early_stop_is_not_infeasibility(resource):
+    table, sync, motor, limits = flying_shear()
+    result = optimize(table, sync=sync, motor=motor, limits=limits, max_points=64,
+                      budget=SearchBudget(**{resource: 7}))
+    assert result.status == "budget_exhausted" and result.reason == resource and result.table is None
+    assert dict(max_candidates=result.candidate_points, max_edges=result.edges, max_states=result.states)[resource] <= 7
+    if resource == "max_candidates":
+        assert result.edges == result.states == 0
+    with pytest.raises(ValueError, match=resource):
+        SearchBudget(**{resource: True})
+
+
+def test_timeout_and_cancellation_during_search(monkeypatch):
+    table, sync, motor, limits = flying_shear()
+    params = dict(sync=sync, motor=motor, limits=limits, max_points=64)
+    checks = iter([False] * 8)
+    result = optimize(table, **params, cancelled=lambda: next(checks, True))
+    assert result.status == "cancelled" and result.edges > 0 and result.table is None
+    clock = iter([0.0] * 9)
+    monkeypatch.setattr("plc.cam_sampling.monotonic", lambda: next(clock, 1.0))
+    result = optimize(table, **params, budget=SearchBudget(timeout_ms=10))
+    assert result.status == "budget_exhausted" and result.reason == "timeout_ms"
+    assert result.edges > 0 and result.table is None
+
+
+def test_large_design_honors_deadline_while_measuring_extrema(monkeypatch):
+    from plc import cam
+
+    points = tuple(Point(i * 4, 0 if i in (0, 1, 16383) else i % 17) for i in range(16384))
+    extrema, calls = cam._extrema, 0
+
+    def count_extrema(*args):
+        nonlocal calls
+        calls += 1
+        return extrema(*args)
+
+    monkeypatch.setattr(cam, "_extrema", count_extrema)
+    monkeypatch.setattr("plc.cam_sampling.monotonic", lambda: 1.0 if calls >= 128 else 0.0)
+    result = optimize(CamTable(points, (), b""), sync=[Sync(0, 4, 0)], motor=Motor(60, 10000, 1),
+                      limits=Limits(1, 2, 2, 500, 15000), max_points=len(points), budget=SearchBudget(timeout_ms=100))
+    assert result.status == "budget_exhausted" and result.reason == "timeout_ms"
+    assert 128 <= calls < 512 and result.table is None
+
+
+@given(steps=st.lists(st.tuples(st.integers(1, 500), st.integers(-500, 500)), min_size=2, max_size=20))
+@settings(max_examples=48, deadline=None)
+def test_signed_motion_and_reversal_include_the_periodic_seam(steps):
+    points = [Point(0, 0)]
+    for width, delta in steps:
+        points.append(Point(points[-1].master + width, points[-1].position + delta))
+    table = CamTable(tuple(points), (), b"")
+    reverse = replace(table, points=tuple(Point(p.master, -p.position) for p in points))
+    mirrored = replace(table, points=tuple(Point(points[-1].master - p.master, p.position) for p in reversed(points)))
+    a, b, c = map(sampled_dynamics, (table, reverse, mirrored))
+    assert max(a["peak_speedup_estimate"], a["peak_slowdown_estimate"]) == a["peak_acceleration_estimate"]
+    assert a["peak_speedup_estimate"] == b["peak_speedup_estimate"] == c["peak_slowdown_estimate"]
+    assert a["peak_slowdown_estimate"] == b["peak_slowdown_estimate"] == c["peak_speedup_estimate"]
+    assert a["peak_jerk_estimate"] == b["peak_jerk_estimate"] == c["peak_jerk_estimate"]
+
+
+def test_motor_and_table_limits_use_tighter_bound_in_solver_and_readback():
+    table, sync, motor, limits = flying_shear()
+    sampled, design = adjust(table, sync=sync, point_count=36)
+    metrics = measure(sampled, design, motor=motor)
+    peak = metrics["peak_jerk_estimate"]
+    assert not limits.violations(metrics, replace(motor, max_jerk_rpm_s2=peak))
+    assert limits.violations(metrics, replace(motor, max_jerk_rpm_s2=nextafter(peak, 0))) == ("peak_jerk_estimate",)
+    strict = replace(motor, max_accel_rpm_s=440, max_jerk_rpm_s2=12000)
+    loose = replace(limits, max_acceleration=1e6, max_jerk=1e8)
+    result = optimize(table, sync=sync, motor=strict, limits=loose, max_points=64)
+    assert result.status == "feasible"
+    assert not loose.violations(measure(result.table, design, motor=strict), strict)
 
 
 def test_integer_rounding_cannot_fit_a_sub_count_tolerance():

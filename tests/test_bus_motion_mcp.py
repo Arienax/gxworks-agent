@@ -19,10 +19,62 @@ from agent_runtime.tool_policy import BUS_MOTION_FILE_TOOLS, BUS_MOTION_READ_TOO
 from application.engineering_session import EngineeringSession
 from gxw.communication import rewrite_ethernet
 from integrations.mcp.server import create_local_server
+from plc import cam_sampling
 from mcp_test_support import isolated_mcp_command, isolated_mcp_environment
 from tests.test_communication_parameters import r04_project, sample
 from tests.test_gx3_offline import archive
-from tests.test_motion_projects import _coordinate, _harmonic, motion_iut, pcw_project
+from tests.test_motion_projects import _coordinate, _harmonic, motion_iut, pcw_project, shear_request
+from tests.test_pcw_creation import coordinates, design
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_motion_project_mcp(tmp_path, compact):
+    from tests.test_motion_settings import CONFIG, CAM, project
+
+    source, target, copy = [tmp_path / name for name in ("template.pcw", "out.pcw", "copy.pcw")]
+    source.write_bytes(project("QD77MS2"))
+
+    async def exercise():
+        with EngineeringSession(tmp_path / "workspace", state_dir=tmp_path / "state") as session:
+            options = {"tool_mode": "compact"} if compact else {}
+            async with Client(create_local_server(session, **options)) as client:
+                if compact:
+                    for query, expected in (("PCW 修改定位数据", "configure_motion_project"),
+                                            ("多轴插补 圆弧插补", "configure_motion_project"),
+                                            ("helical interpolation", "configure_motion_project"),
+                                            ("GX3 检查定位数据", "inspect_motion_project")):
+                        response = await client.call_tool("gxworks_discover", dict(query=query))
+                        assert response.structured_content["data"]["matches"][0]["name"] == expected
+
+                async def invoke(name, **args):
+                    if compact:
+                        info = (await client.call_tool("gxworks_discover", {"name": name})).structured_content["data"]
+                        Draft202012Validator(info["inputSchema"]).validate(args)
+                        result = await client.call_tool(info["via"], dict(name=name, arguments=args))
+                    else:
+                        result = await client.call_tool(name, args)
+                    assert not result.is_error, result.structured_content
+                    return result.structured_content["data"]
+
+                built = await invoke("create_pcw_project", template_path=str(source), output_path=str(target),
+                                     cams=[CAM], motion=CONFIG)
+                assert built["motion"]["synchronous_axes"][1]["cam_number"] == 2
+                partner = dict(axis=2, address=0, arc_address=500)
+                rows = [dict(axis=1, number=2, address=-1350),
+                        dict(axis=1, number=4, method="jump", jump_to=5),
+                        dict(axis=1, number=5, method="arc_incremental_via", speed=5000,
+                             address=1000, arc_address=500, partners=[partner])]
+                edited = await invoke("configure_motion_project", path=str(target), output_path=str(copy),
+                                      motion=dict(positions=rows))
+                assert edited["published"]
+                saved = await invoke("inspect_motion_project", path=str(copy), axes=[1],
+                                     sections=["positions"], first=2, count=4)
+                positions = saved["motion"]["positions"]
+                assert positions[0]["address"] == -1350
+                assert positions[2]["jump_to"] == 5
+                assert positions[3]["partners"] == [partner]
+
+    anyio.run(exercise)
 
 
 def test_bus_motion_local_tools_and_file_delivery(tmp_path):
@@ -93,6 +145,182 @@ async def _run_stdio(tmp_path, exercise):
                 await exercise(invoke)
     (tmp_path / "stdio-receipts.json").write_text(json.dumps(receipts, ensure_ascii=False, indent=2),
                                                  encoding="utf-8")
+
+
+def _creation_paths(tmp_path, name):
+    if name == "create_pcw_project":
+        original, suffix = pcw_project(), ".pcw"
+    else:
+        member = "123456789abcdef0_RD77GF4_202600000000001.iut"
+        original, suffix = archive({member: motion_iut("RD77GF4", 4, None)}), ".gx3"
+    source = tmp_path / ("blank" + suffix)
+    source.write_bytes(original)
+    return source, tmp_path / ("generated" + suffix)
+
+
+@pytest.mark.parametrize("name", ["create_pcw_project", "create_gx3_cam_project"])
+def test_create_cam_project_over_stdio(tmp_path, name):
+    source, output = _creation_paths(tmp_path, name)
+    original = source.read_bytes()
+    args = dict(template_path=str(source), cams=[design()], axes=[dict(axis=1, speed_limit=200000)])
+
+    async def exercise(invoke):
+        preview = await invoke(name, dict(args, output_policy="preview"))
+        assert not preview["published"] and preview["cams"][0]["point_count"] == 16
+        write = dict(args, output_path=str(output))
+        second = dict(coordinates(), motor=dict(master_rpm=60, position_units_per_load_rev=1000,
+                                                motor_to_load_ratio=1, max_rpm=1))
+        failed = await invoke(name, dict(write, cams=[design(), second]), error=True)
+        assert failed["code"] == "CAM_LIMIT_EXCEEDED" and not output.exists()
+        assert {v["cam_number"] for v in failed["motion_check"]["violations"]} == {12}
+        stopped = design()
+        stopped["sampling"]["max_points"] = 5
+        error = await invoke(name, dict(write, cams=[stopped], output_policy="draft"), error=True)
+        assert error["code"] == "CAM_INFEASIBLE" and not output.exists()
+        assert error["cam_number"] == 1 and error["sampling"]["reason"]
+        result = await invoke(name, write)
+        assert result["published"] and result["axes"][0]["speed_limit_raw"] == 200000
+        inspected = await invoke("diagnose_cam_curve", dict(path=str(output)))
+        assert inspected["point_count"] == 16 and inspected["cam"]["stroke"] == 300
+        duplicate = await invoke(name, write, error=True)
+        assert duplicate["code"] == "OUTPUT_EXISTS" and source.read_bytes() == original
+
+    anyio.run(_run_stdio, tmp_path, exercise)
+
+
+@pytest.mark.parametrize("name,queries", [
+    ("create_pcw_project", ("空白模板生成PCW多凸轮", "PCW 生成电子凸轮", "PCW 新規作成 複数カム", "create PCW from blank template")),
+    ("create_gx3_cam_project", ("GX3 RD77GF4 追加凸轮", "GX3 生成电子凸轮", "GX3 カム新規 複数カム", "create GX3 multiple cams")),
+])
+def test_compact_create_cam_project(tmp_path, name, queries):
+    source, output = _creation_paths(tmp_path, name)
+
+    async def exercise():
+        with EngineeringSession(tmp_path / "workspace", state_dir=tmp_path / "state") as session:
+            async with Client(create_local_server(session, tool_mode="compact")) as client:
+                for query in queries:
+                    reply = await client.call_tool("gxworks_discover", dict(query=query))
+                    match = reply.structured_content["data"]["matches"][0]
+                    assert match["name"] == name and match["via"] == "gxworks_apply"
+                entry = await client.call_tool("gxworks_discover", dict(name=name))
+                validate = Draft202012Validator(entry.structured_content["data"]["inputSchema"])
+                args = dict(template_path=str(source), output_path=str(output), cams=[coordinates(1), coordinates()])
+                validate.validate(args)
+                limit = 16384 if name == "create_pcw_project" else 65535
+                assert validate.is_valid(dict(args, cams=[dict(coordinates(), point_count=limit)]))
+                assert not validate.is_valid(dict(args, cams=[dict(coordinates(), point_count=limit + 1)]))
+                assert not validate.is_valid(dict(args, cams=[dict(coordinates(), csv_path="x.csv")]))
+                assert not validate.is_valid(dict(args, axes=[dict(axis=1)]))
+                response = await client.call_tool("gxworks_apply", dict(name=name, arguments=args))
+                assert not response.is_error, response.structured_content
+                assert response.structured_content["data"]["published"] and output.is_file()
+                assert session.project_id is None
+
+    anyio.run(exercise)
+
+
+def test_cam_limits_and_constrained_export_over_stdio(tmp_path):
+    args, sampling = shear_request(tmp_path / "source.pcw")
+    output = tmp_path / "selected.pcw"
+
+    async def exercise(invoke):
+        preview = await invoke("adjust_cam_curve", dict(args, output_policy="preview", point_count=64))
+        assert not preview["published"] and preview["motion_check"]["status"] == "failed"
+        write = dict(args, output_path=str(output))
+        blocked = await invoke("adjust_cam_curve", dict(write, point_count=64), error=True)
+        assert blocked["code"] == "CAM_LIMIT_EXCEEDED" and blocked["motion_check"] == preview["motion_check"]
+        missing = await invoke("adjust_cam_curve", dict(path=args["path"], output_path=str(output),
+                                                        output_policy="checked"), error=True)
+        assert missing["code"] == "CAM_LIMITS_REQUIRED"
+        for update, code in ((dict(divisions=8), "CAM_GRID_EXHAUSTED"), (dict(max_points=5), "CAM_INFEASIBLE"),
+                             (dict(budget={"max_candidates": 8}), "CAM_BUDGET_EXHAUSTED")):
+            error = await invoke("adjust_cam_curve", dict(write, sampling=dict(sampling, **update)), error=True)
+            assert error["code"] == code and not error["published"] and not output.exists()
+        result = await invoke("adjust_cam_curve", dict(write, sampling=sampling))
+        assert result["point_count"] == 20 and result["published"] and output.is_file()
+        assert result["motion_check"]["status"] == "passed"
+
+    anyio.run(_run_stdio, tmp_path, exercise)
+
+
+def test_compact_cam_discovery_and_execution(tmp_path):
+    args, sampling = shear_request(tmp_path / "source.gx3")
+    output = tmp_path / "optimized.gx3"
+
+    async def exercise():
+        with EngineeringSession(tmp_path / "workspace", state_dir=tmp_path / "state") as session:
+            async with Client(create_local_server(session, tool_mode="compact")) as client:
+                for query in ("GX2 电子凸轮约束采样", "GX3 RD77GF4 修改凸轮", "GX3 電子カム 制約付きサンプリング",
+                              "flying shear constrained sampling"):
+                    reply = await client.call_tool("gxworks_discover", dict(query=query))
+                    top = reply.structured_content["data"]["matches"][0]
+                    assert top["name"] == "adjust_cam_curve" and top["via"] == "gxworks_apply"
+                entry = await client.call_tool("gxworks_discover", {"name": "adjust_cam_curve"})
+                schema = entry.structured_content["data"]["inputSchema"]
+                arguments = dict(args, output_policy="preview", sampling=sampling)
+                Draft202012Validator(schema).validate(arguments)
+                call = dict(name="adjust_cam_curve", arguments=arguments)
+                preview = await client.call_tool("gxworks_apply", call)
+                data = preview.structured_content["data"]
+                assert data["point_count"] == 20 and not data["published"]
+                arguments.update(output_path=str(output), output_policy="checked")
+                checked = await client.call_tool("gxworks_apply", call)
+                assert checked.structured_content["data"]["published"] and output.is_file()
+                assert checked.structured_content["data"]["motion_check"] == data["motion_check"]
+
+    anyio.run(exercise)
+
+
+@pytest.mark.parametrize("operation,model", [
+    ("adjust_cam_curve", None),
+    ("create_pcw_project", None),
+    ("create_gx3_cam_project", None),
+    ("configure_motion_project", "QD77MS2"),
+    ("configure_motion_project", "RD77GF4"),
+])
+def test_cancelled_mcp_cam_call_releases_slot_after_worker_stops(tmp_path, monkeypatch, operation, model):
+    from application import bus_motion
+    from tests.test_motion_settings import project
+
+    owner, method = cam_sampling._Search, "check"
+    if operation == "configure_motion_project":
+        suffix = ".gx3" if model == "RD77GF4" else ".pcw"
+        source, output = [tmp_path / (name + suffix) for name in ("input", "output")]
+        source.write_bytes(project(model))
+        args = dict(path=str(source), motion=dict(axis_parameters=[dict(axis=1, acceleration_ms=310)]))
+        owner, method = bus_motion, "_settings_report"
+    elif operation == "adjust_cam_curve":
+        args, sampling = shear_request(tmp_path / "source.csv")
+        args["sampling"] = sampling
+        output = tmp_path / "output.csv"
+    else:
+        blank, output = _creation_paths(tmp_path, operation)
+        args = dict(template_path=str(blank), cams=[design()])
+    request = dict(name=operation, arguments=dict(args, output_path=str(output)))
+
+    async def exercise():
+        started, stopped = anyio.Event(), anyio.Event()
+        check = getattr(owner, method)
+        with EngineeringSession(tmp_path / "workspace", state_dir=tmp_path / "state") as session:
+            def wait_for_cancel(*args, **kwargs):
+                anyio.from_thread.run_sync(started.set)
+                if session.cam_cancelled.wait(3):
+                    anyio.from_thread.run_sync(stopped.set)
+                return check(*args, **kwargs)
+
+            async with Client(create_local_server(session, tool_mode="compact")) as client:
+                with anyio.fail_after(6), monkeypatch.context() as patch:
+                    patch.setattr(owner, method, wait_for_cancel)
+                    async with anyio.create_task_group() as group:
+                        group.start_soon(client.call_tool, "gxworks_apply", request)
+                        await started.wait()
+                        group.cancel_scope.cancel()
+                    await stopped.wait()
+                assert not output.exists()
+                retry = await client.call_tool("gxworks_apply", request)
+                assert not retry.is_error and retry.structured_content["data"]["published"] and output.exists()
+
+    anyio.run(exercise)
 
 
 def test_bus_motion_native_samples_over_real_stdio(tmp_path, sample):

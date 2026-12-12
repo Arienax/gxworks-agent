@@ -454,6 +454,10 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 | `tests/test_gxw_sfc_offline.py` | existing SFC graph encoding, source-bound edits and unknown-region preservation |
 | `tests/test_communication_parameters.py` | Native GXW/GX3 layouts, rewrite refusal and preservation, and shared conflict audit |
 | `tests/test_motion_projects.py` | QD77MS PCW and RD77GF4 GX3 coordinate growth, axis updates, record preservation and layout refusals |
+| `tests/test_pcw_creation.py` | QD77MS2/4/16 PCW template initialization, append, capacity limits and output policy |
+| `tests/test_gx3_cam_creation.py` | RD77GF4 template creation, module selection and preservation of other GX3 entries |
+| `tests/test_motion_settings.py` | Simple Motion parameter codecs, synchronization, mark detection and block references |
+| `tests/test_motion_interpolation.py` | QD77MS and RD77GF4 positioning methods, coordinated axes and invalid partner combinations |
 | `tests/test_gxw_offline_project.py` | whole-project offline instruction/comment transactions, ordered warehouse source and refusal boundaries |
 | `tests/test_gxw_offline_application.py` | offline GXW import, inspection and version/proposal parity across Web services and MCP |
 | `tests/test_gxw_delivery.py` | shared GXW-first delivery, automatic native compilation, source fallback and installation discovery |
@@ -560,6 +564,7 @@ Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and M
 | `tests/test_mcp_onboarding_routes.py` | focused coverage for mcp onboarding routes |
 | `tests/test_mcp_product_launcher.py` | focused coverage for mcp product launcher |
 | `tests/test_bus_motion_mcp.py` | Local communication and motion tool discovery, real stdio input/output contracts, successful copies and refusals |
+| `tests/test_mcp_discovery.py` | Compact MCP discovery, language and platform ranking, visibility and read/write routing |
 | `tests/test_mcp_service.py` | focused coverage for mcp service |
 | `tests/test_mcp_tool_adapter_compat.py` | local MCP tool discovery and wire schema compatibility across SDK versions |
 | `tests/test_live_editor_tools.py` | local-only active editor discovery, input schemas, read limits and write receipts |

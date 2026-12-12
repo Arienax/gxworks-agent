@@ -62,6 +62,8 @@ def main(argv=None) -> int:
     parser = _StderrParser(description="GXWorks Agent MCP server (Python 3.10+).",
                            epilog=f"GitHub project: {PROJECT_URL}")
     parser.add_argument("--stdio", action="store_true", help="Use stdio (the current MCP transport and default).")
+    parser.add_argument("--tool-mode", choices=("direct", "compact"), default="direct",
+                        help="Expose named tools (default) or a fixed discovery, read and change interface.")
     parser.add_argument("--read-budget-tokens", type=int,
         default=os.environ.get("GXWORKS_MCP_READ_BUDGET_TOKENS", "").strip() or None,
         help="Estimated tokens the host can receive in one assembled engineering read (1000–128000).")
@@ -167,7 +169,8 @@ def main(argv=None) -> int:
                     confirm_full_access=args.confirm_full_access)
                 if args.install_codex:
                     from application.mcp_integrations import install_local_codex
-                    check_result = install_local_codex(session, read_budget_tokens=args.read_budget_tokens)
+                    check_result = install_local_codex(session, read_budget_tokens=args.read_budget_tokens,
+                                                       tool_mode=args.tool_mode)
                     runner = runner_args = None
                 elif args.check:
                     check_result = session.check()
@@ -183,11 +186,15 @@ def main(argv=None) -> int:
 
     if args.check or args.install_codex:
         # --check is an explicit diagnostic command, not an MCP protocol stream.
+        if args.tool_mode == "compact":
+            check_result.update(tool_mode="compact", tool_count=3)
         print(json.dumps(check_result, ensure_ascii=False))
         return 0
     try:
-        if args.read_budget_tokens is not None:
+        if args.read_budget_tokens is not None or args.tool_mode != "direct":
             runner_args += (args.read_budget_tokens,)
+        if args.tool_mode != "direct":
+            runner_args += (args.tool_mode,)
         anyio.run(runner, *runner_args)
     except KeyboardInterrupt:
         pass
