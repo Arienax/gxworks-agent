@@ -1,0 +1,11 @@
+{
+  "positions": [
+    {"axis": 1, "number": 3, "method": "helical_incremental_ccw", "address": 2000, "arc_address": 1000,
+     "speed": 6000, "partners": [{"axis": 2, "address": 0, "arc_address": 0},
+                                {"axis": 3, "address": 500, "pitches": 2}]},
+    {"axis": 1, "number": 4, "method": "absolute", "address": 1500, "speed": 5000,
+     "interpolation_speed": 2, "partners": [{"axis": 4, "address": 400},
+                                           {"axis": 2, "address": 200},
+                                           {"axis": 3, "address": 300}]}
+  ]
+}

@@ -5,7 +5,9 @@
 
 import re
 
-from plc.iut import motion_identity, read_motion_iut, replace_coordinate_cam, replace_rd77_axis as _replace_rd77_axis
+from plc.iut import (create_coordinate_cams, motion_identity, read_motion_iut, replace_coordinate_cam,
+                     replace_rd77_axis as _replace_rd77_axis)
+from plc.motion_settings import configure_iut
 
 from .container import read_container
 from .models import GX3FormatError
@@ -30,7 +32,8 @@ def _read_modules(container):
                 raise GX3FormatError(f"{name}: {error}") from error
             modules[name] = motion
     if not modules:
-        raise GX3FormatError("No recognized RD77GF4 motion member in the GX3 project")
+        raise GX3FormatError("No recognized RD77GF4 motion member in the GX3 project. "
+                             "Open RD77GF4 extended parameters in GX Works3, close Simple Motion and save the project")
     return modules
 
 
@@ -57,6 +60,23 @@ def _rewrite_motion(raw, module_member, edit):
     if read_container(result).members != expected:
         raise GX3FormatError("GX3 motion rewrite changed an unrelated archive member")
     return result
+
+
+def rd77_iut(raw, module_member):
+    container = read_container(raw)
+    if module_member not in _read_modules(container):
+        raise GX3FormatError("Select an existing RD77GF4 module")
+    return container.members[module_member]
+
+
+def create_rd77_cams(raw, cams, *, axes=(), module_member=None, append=False, settings=None, system=None):
+    """Replace just the selected RD77GF4 member in a new GX3 archive."""
+    def edit(data, _):
+        if cams or settings is None or axes:
+            data = create_coordinate_cams(data, cams, axes=axes, append=append)
+        return configure_iut(data, settings, system=system) if settings is not None else data
+
+    return _rewrite_motion(raw, module_member, edit)
 
 
 def rewrite_rd77_cam(raw, table, *, number=None, module_member=None):

@@ -3,7 +3,7 @@
 
 """Synthesized motion records exercise PCW and GX3 diagnostics and persistence."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from math import pi
 from struct import pack, pack_into
 
@@ -18,7 +18,7 @@ from gxw.container_builder import build_compound_file
 from gxw.container_writer import validate_cfb_streams
 from gxw.pcw import read_pcw, rewrite_pcw_cam
 from gxw.protection import GXWProtectionError
-from plc.cam import adjust, sampled_dynamics
+from plc.cam import adjust, parse_csv, sampled_dynamics
 from plc.cam_sampling import optimize
 from plc.iut import _directory, read_motion_iut
 from tests.test_gx3_offline import archive
@@ -43,8 +43,7 @@ def _axis(unit=3):
     return bytes(data)
 
 
-def _coordinate():
-    points = ((0, 0), (450, 320), (1500, 0))
+def _coordinate(points=((0, 0), (450, 320), (1500, 0))):
     data = bytearray(33285)
     pack_into("<HII", data, 35, 1, len(points), 3)
     pack_into("<HdHdI", data, 33261, 3, 1500, 3, 400, len(points))
@@ -60,7 +59,7 @@ def _harmonic():
     return bytes(data)
 
 
-def motion_iut(model, axes, cam, *, axis_unit=3):
+def motion_iut(model, axes, cam, *, axis_unit=3, extra_records=()):
     identity = b"\x01\0\0\0\0\0" + _text(model + "_202600000000001")
     second = _text(model)
     header = bytearray(identity + bytes(78) + second + bytes(14))
@@ -68,6 +67,7 @@ def motion_iut(model, axes, cam, *, axis_unit=3):
                for number in range(1, axes + 1)]
     if cam is not None:
         records.append(_record("99999\\7000\\1", cam))
+    records.extend(extra_records)
     records.append(_record("unknown", b"unrelated motion data"))
     trailer = pack("<8I", 28, 4, 0, 16, 4, 0, 4, 0)
     size = len(header) + sum(map(len, records)) + len(trailer)
@@ -77,8 +77,8 @@ def motion_iut(model, axes, cam, *, axis_unit=3):
     return bytes(header) + b"".join(records) + trailer
 
 
-def pcw_project(model="QD77MS2", axes=2, *, cam=None, protected=False, invalid_digest=False):
-    payload = motion_iut(model, axes, cam)
+def pcw_project(model="QD77MS2", axes=2, *, cam=None, protected=False, invalid_digest=False, extra_records=()):
+    payload = motion_iut(model, axes, cam, extra_records=extra_records)
     identity = model + "_202600000000001.iut"
     project_list = ("<DSPROJECT><D_Project><bUserManage>"
                     f"{str(protected).lower()}</bUserManage></D_Project></DSPROJECT>").encode()
@@ -145,6 +145,106 @@ def test_flying_shear_pcw_round_trip_preserves_discrete_dynamics(count):
     readback = saved.coordinate_table()
     assert readback.points == sampled.points
     assert sampled_dynamics(readback, motor=motor) == sampled_dynamics(sampled, motor=motor)
+
+
+def shear_request(path):
+    table, sync, motor, limits = flying_shear()
+    if path.suffix == ".csv":
+        raw = table.export()
+    else:
+        data = _coordinate([(p.master, p.position) for p in table.points])
+        if path.suffix == ".pcw":
+            raw = pcw_project(cam=data)
+        else:
+            member = "123456789abcdef0_RD77GF4_202600000000001.iut"
+            raw = archive({member: motion_iut("RD77GF4", 4, data + bytes(1693), axis_unit=0)})
+    path.write_bytes(raw)
+    return dict(path=str(path), sync=[asdict(w) for w in sync], motor=asdict(motor)), dict(
+        strategy="constrained", max_points=64, **asdict(limits))
+
+
+@pytest.mark.parametrize("extension", [".csv", ".pcw", ".gx3"])
+def test_cam_publication_checks_actual_integer_table_in_each_format(tmp_path, extension):
+    source, output = tmp_path / ("anchors" + extension), tmp_path / ("result" + extension)
+    args, sampling = shear_request(source)
+    original = source.read_bytes()
+    result = adjust_cam_curve(**args, output_path=output, point_count=64)
+    assert result["output_policy"] == "checked" and not result["published"]
+    assert not output.exists() and result["output_path"] is None
+    assert not result["design"]["exceedances"] and not result["exported_linear_table"]["exceedances"]
+    assert result["motion_check"]["status"] == "failed"
+    assert result["sampled_dynamics"]["peak_jerk_estimate"] == pytest.approx(120000)
+    assert {v["source"] for v in result["motion_check"]["violations"]} == {"sampled_dynamics"}
+    draft = tmp_path / ("draft" + extension)
+    flagged = adjust_cam_curve(**args, output_path=draft, point_count=64, output_policy="draft")
+    assert flagged["published"] and flagged["motion_check"] == result["motion_check"]
+    assert diagnose_cam_curve(**dict(args, path=draft))["motion_check"] == flagged["motion_check"]
+    preview = adjust_cam_curve(**args, point_count=36, output_policy="preview", output_path=output)
+    assert preview["motion_check"]["status"] == "passed" and not output.exists()
+    assert not preview["published"] and preview["output_path"] is None
+
+    checked = adjust_cam_curve(**args, output_path=output, sampling=dict(sampling, divisions=600))
+    assert checked["published"] and checked["motion_check"]["status"] == "passed"
+    assert checked["sampling"]["full_grid"] and checked["point_count"] == 16
+    assert checked["validation"] == "offline_readback"
+    assert checked["sampled_dynamics"]["max_position_error"] == pytest.approx(1.968661, abs=1e-6)
+    if extension == ".csv":
+        saved = parse_csv(output.read_bytes())
+    elif extension == ".pcw":
+        saved = read_pcw(output.read_bytes()).select_cam().coordinate_table()
+    else:
+        saved = read_rd77_motion(output)[checked["module_member"]].select_cam().coordinate_table()
+    assert set(flying_shear()[0].points) <= set(saved.points)
+    assert len(saved.points) == 16 and source.read_bytes() == original
+
+
+def test_conversion_only_and_partial_limits_cannot_claim_full_checks(tmp_path):
+    source, output = tmp_path / "input.csv", tmp_path / "output.csv"
+    args, _ = shear_request(source)
+    motor = {k: v for k, v in args["motor"].items() if not k.startswith("max_")}
+    args.update(motor=motor, point_count=36, output_path=output)
+    blocked = adjust_cam_curve(**args, output_policy="checked")
+    assert not blocked["published"] and not output.exists()
+    assert not blocked["design"]["motor_limits_checked"] and blocked["motion_check"]["status"] == "not_checked"
+    assert blocked["design"]["peaks"]["velocity"]["unit"] == "rpm"
+    error = adjust_cam_curve(**args, sampling=dict(max_position_error=1))
+    assert not error["published"] and error["motion_check"]["violations"][0]["code"] == "max_position_error"
+    speed = adjust_cam_curve(**dict(args, motor=dict(motor, max_rpm=25)))
+    assert {e["source"] for e in speed["motion_check"]["violations"]} == {
+        "design", "exported_linear_table", "sampled_dynamics"}
+    assert speed["design"]["motor_limits"] == {"max_rpm": 25} and not output.exists()
+    draft = adjust_cam_curve(**args)
+    assert draft["published"] and draft["output_policy"] == "draft" and draft["motion_check"]["status"] == "not_checked"
+
+
+@pytest.mark.parametrize(("overrides", "status"), [
+    (dict(divisions=8), "grid_exhausted"), (dict(max_points=5), "infeasible"),
+    (dict(budget={"max_states": 2}), "budget_exhausted"),
+])
+def test_no_fallback_to_draft_on_stopped_search(tmp_path, overrides, status):
+    args, sampling = shear_request(tmp_path / "input.csv")
+    output = tmp_path / "out.csv"
+    result = adjust_cam_curve(**args, output_policy="draft", output_path=output, sampling=dict(sampling, **overrides))
+    assert result["sampling"]["status"] == result["motion_check"]["status"] == status
+    assert not result["published"] and not output.exists() and result["validation"] == "not_run"
+
+
+def test_invalid_sampling_and_cancelled_publication_leave_no_file(tmp_path):
+    args, sampling = shear_request(tmp_path / "input.csv")
+    output = tmp_path / "out.csv"
+    with pytest.raises(ValueError, match="output_path"):
+        adjust_cam_curve(**args)
+    for bad in (dict(sampling, point_count=12), dict(sampling, strategy="typo"), dict(sampling, budget={"timeout_ms": 0}),
+                dict(sampling, max_jerk=None), dict(strategy="constrained", max_points=36)):
+        with pytest.raises(ValueError):
+            adjust_cam_curve(**args, output_path=output, sampling=bad)
+    for option in (dict(point_count=36), dict(subdivisions=16)):
+        with pytest.raises(ValueError, match="max_points"):
+            adjust_cam_curve(**args, output_path=output, sampling=sampling, **option)
+    for option in (dict(point_count=36), dict(sampling=sampling)):
+        result = adjust_cam_curve(**args, output_path=output, cancelled=lambda: True, **option)
+        assert result["motion_check"]["status"] == "cancelled" and not result["published"]
+    assert not output.exists()
 
 
 def test_pcw_axis_write_preserves_cam_and_other_axis(tmp_path):
@@ -238,8 +338,11 @@ def test_rd77_rewrite_refuses_unknown_models_members_and_axis_units():
     for model in ("FX5-40SSC-S", "FX5-80SSC-S", "RD77MS4"):
         with pytest.raises(GX3FormatError, match="No recognized RD77GF4"):
             rewrite_rd77_axis(archive({name.replace("RD77GF4", model): b"unknown"}), 1, speed_limit=100)
+    saved = rewrite_rd77_axis(source, 1, speed_limit=100000)
+    assert read_rd77_motion(saved)[name].axes[0].speed_limit_raw == 100000
+    invalid = archive({name: motion_iut("RD77GF4", 4, _coordinate(), axis_unit=1)})
     with pytest.raises(GX3FormatError, match="millimeter units"):
-        rewrite_rd77_axis(source, 1, speed_limit=100000)
+        rewrite_rd77_axis(invalid, 1, speed_limit=100000)
     with pytest.raises(GX3FormatError, match="Select an RD77GF4 module member"):
         rewrite_rd77_axis(source, 1, module_member="other.iut", speed_limit=100000)
     wrong_model = archive({name: motion_iut("QD77MS4", 4, _coordinate())})

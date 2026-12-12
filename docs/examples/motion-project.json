@@ -1,0 +1,126 @@
+{
+  "output_policy": "preview",
+  "cams": [
+    {
+      "cam_number": 2,
+      "stroke": 400,
+      "points": [
+        {
+          "master": 0,
+          "position": 0
+        },
+        {
+          "master": 375,
+          "position": 200
+        },
+        {
+          "master": 750,
+          "position": 400
+        },
+        {
+          "master": 1125,
+          "position": 200
+        },
+        {
+          "master": 1500,
+          "position": 0
+        }
+      ]
+    }
+  ],
+  "motion": {
+    "axis_parameters": [
+      {
+        "axis": 1,
+        "acceleration_ms": 310,
+        "deceleration_ms": 415,
+        "acceleration_1_ms": 720,
+        "deceleration_2_ms": 825,
+        "home_address": -500,
+        "home_speed": 6000,
+        "jog_speed_limit": 16000
+      }
+    ],
+    "marks": [
+      {
+        "number": 1,
+        "compensation_us": -32,
+        "upper": 1500,
+        "lower": -220,
+        "data_type": 2,
+        "source_axis": 1,
+        "mode_count": 3
+      }
+    ],
+    "positions": [
+      {
+        "axis": 1,
+        "number": 1,
+        "method": "absolute",
+        "pattern": "continue",
+        "acceleration": 1,
+        "deceleration": 2,
+        "address": 1500,
+        "speed": 12000,
+        "m_code": 20,
+        "dwell_ms": 200
+      },
+      {
+        "axis": 1,
+        "number": 2,
+        "method": "incremental",
+        "address": -1500,
+        "speed": 10000
+      },
+      {
+        "axis": 1,
+        "number": 3,
+        "method": "absolute",
+        "address": 100,
+        "speed": 16000
+      }
+    ],
+    "blocks": [
+      {
+        "axis": 1,
+        "number": 0,
+        "steps": [
+          1,
+          3
+        ]
+      },
+      {
+        "axis": 1,
+        "number": 1,
+        "steps": [
+          {
+            "position": 3,
+            "start": "wait",
+            "parameter": 1
+          }
+        ],
+        "conditions": [
+          {
+            "number": 1,
+            "target": 3,
+            "operator": 1,
+            "address": 120,
+            "p1": 10
+          }
+        ]
+      }
+    ],
+    "synchronous_axes": [
+      {
+        "axis": 2,
+        "main_axis": 1,
+        "cam_number": 2,
+        "gear_numerator": 3,
+        "gear_denominator": 2,
+        "clutch_mode": 1,
+        "cam_phase_advance_us": 80,
+        "output_smoothing_ms": 20
+      }
+    ]
+  }
+}
