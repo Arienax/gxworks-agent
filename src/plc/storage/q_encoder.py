@@ -451,7 +451,10 @@ def _literal_code(op, index, text, *, profile, source=None, cpu=None, token_code
                 0xed if float_match and float_match[2] else 0xec)
             return selected(normal, {0xe3, 0xe4} if modern else {0xec, 0xed})
     codes = set()
-    for header, count in _header_choices(op, profile=profile):
+    headers = _header_choices(op, profile=profile)
+    if not headers and source is None:
+        raise StorageRuleError(f'{profile} has no proven storage descriptor for {op}')
+    for header, count in headers:
         if index >= count:
             continue
         family = header[1]

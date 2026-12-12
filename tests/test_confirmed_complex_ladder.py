@@ -3,6 +3,7 @@
 """Offline generation and saved source checks for multi-operand ladder programs."""
 
 import base64
+import copy
 import json
 
 import pytest
@@ -17,6 +18,77 @@ from model_runtime.provider import TextDelta
 from plc.validation import PLCJsonValidationError, validate_ladder_full
 from test_web_api import ORIGIN, _app, _complete, offline, offline_runtime_profile
 from tests.test_context_compiler import wire_context
+
+
+# One representative per (source grammar, CPU storage mode). A menu entry
+# such as Q02/Q02H is a single target in a saved GX Works2 project.
+GXW_REPRESENTATIVES = {
+    ("fx1s", None): "FX1S", ("fx3g", None): "FX3G/FX3GC", ("fx3u", None): "FX3U/FX3UC",
+    ("q", "q61"): "Q00J", ("q", "q63"): "Q02PH", ("q", "q66"): "Q00UJ",
+    ("q", "q02"): "Q06H", ("q", "q71"): "Q04UDV", ("q02", "q02"): "Q02/Q02H",
+    ("q03udv", "q71"): "Q03UDV", ("l", "q66"): "L02/L02-P",
+}
+
+
+def test_gxw_representatives_cover_programmable_storage_groups():
+    from gxw.token_profiles import source_token_profile
+    from plc.storage.tables import cpu_storage_mode
+    from plc.target_identity import CPU_GROUPS, PARAMETER_ONLY
+
+    groups = {cpu: (source_token_profile(cpu), cpu_storage_mode(cpu))
+              for _, models in CPU_GROUPS for cpu in models if cpu not in PARAMETER_ONLY}
+    assert set(groups.values()) == set(GXW_REPRESENTATIVES)
+    assert all(groups[cpu] == key for key, cpu in GXW_REPRESENTATIVES.items())
+
+
+@pytest.mark.parametrize("cpu", GXW_REPRESENTATIVES.values())
+def test_gxw_complex_source_round_trip_per_storage_group(cpu):
+    from gxw.token_encoder import encode_instruction
+    from gxw.token_listing import decode_token_program
+    from gxw.token_pou import parse_token_fragment
+    from gxw.token_profiles import source_token_profile
+
+    profile = source_token_profile(cpu)
+
+    def encode(line):
+        op, *args = line.split()
+        return encode_instruction(op, args, profile=profile, plc_model=cpu, text_encoding="cp936")
+
+    lines = ["LD M0", "DMOV K100000 D20", "BMOV D20 D40 K4"]
+    shift = "SFTL M10 M100 K16 K1"
+    if profile == "q02":
+        # The Q02 descriptor table has no SFTL entry. Never borrow Q03UDV bytes.
+        with pytest.raises(GXWFormatError, match="no proven storage descriptor for SFTL"):
+            encode(shift)
+    else:
+        lines.append(shift)
+    if cpu.startswith(("Q", "L")):
+        lines.extend([r"MOV U0\G100Z1 D10", r"MOV D10 U1\G200", "LD M1", r"OUT U9\G36320.1"])
+    lines.append("END")
+    raw = b"".join(map(encode, lines))
+    listing = decode_token_program(parse_token_fragment(raw, 0, len(raw)), profile=profile, text_encoding="cp936")
+    assert not listing.gaps
+    assert [" ".join([row.mnemonic, *row.args]) for row in listing.instructions] == lines
+    assert listing.reconstruct() == raw
+
+
+def test_compiled_owner_dependencies_survive_without_family_catalogue():
+    from plc.instruction_knowledge import compose_programming_facts
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+
+    registry = copy.copy(DEFAULT_INSTRUCTION_REGISTRY)
+    registry._family_knowledge = ()
+    arity = {"id": "family:SFTL:example", "dimension": "parameters.arity",
+             "scope": {"models": ["Q03UDV"], "forms": ["SFTL"], "languages": ["ladder"]},
+             "conditions": [{"context": "project_mode", "equals": "native_ladder_instruction"}],
+             "sources": [], "value": {"minimum": 4, "maximum": 4}}
+    order = {**arity, "id": "owner:example", "dimension": "parameters.order",
+             "value": {"order": ["S", "D", "N1", "N2"]}, "depends_on": [arity["id"]]}
+    facts, _ = compose_programming_facts(registry, "SFTL", cpu="Q03UDV", existing=[arity, order])
+    assert facts[:2] == [arity, order]
+    registry._family_knowledge = ({"vendor": "mitsubishi", "base_opcode": "SFTL", "facts": []},)
+    with pytest.raises(ValueError, match="retired family scope"):
+        compose_programming_facts(registry, "SFTL", cpu="Q03UDV", existing=[arity, order])
 
 
 @pytest.fixture
@@ -40,14 +112,19 @@ def generation(offline, tmp_path):
         yield client, service, provider
 
 
-def _generate(generation, pid, text, **fields):
+def _save(generation, pid, text, **fields):
     client, service, provider = generation
     _, result = _complete(client, service, client.post("/api/jobs", json={
         "kind": "generation", "project_id": pid, "request_id": "complex-ladder",
         "text": text, "response_language": "en", **fields}))
     assert result["status"] == "saved", result
     assert len(provider.requests) == 1
-    raw = service.projects.artifact(pid, result["version_id"], "gxw").read_bytes()
+    return result["version_id"]
+
+
+def _generate(generation, pid, text, **fields):
+    vid = _save(generation, pid, text, **fields)
+    raw = generation[1].projects.artifact(pid, vid, "gxw").read_bytes()
     return read_ordered_program(read_offline_project(raw))
 
 
@@ -103,14 +180,35 @@ def test_fx3u_complex_generation_saved_in_one_request(generation, rows, expected
     assert _lines(saved) == [*expected, "END"]
 
 
-@pytest.mark.parametrize("indexed", [r"U0Z1\G100", r"U0\G100Z1"])
-def test_q03udv_source_edit_round_trips_module_words_bits_and_index(generation, indexed):
+def test_q00uj_parallel_compare_and_block_move_keep_source_without_template(generation, monkeypatch):
+    from application import gxw_delivery
+    from plc.ir import ir_to_ladder, lower_rung_instructions
+
+    def unavailable(*args, **kwargs):
+        raise gxw_delivery.DeliveryUnavailable("No offline template")
+
+    monkeypatch.setattr(gxw_delivery, "create_blank", unavailable)
+    client, service, provider = generation
+    pid = client.post("/api/projects", json={"name": "source", "plc_model": "Q00UJ"}).json()["id"]
+    text = "Compare two input paths and transfer a double word and a block."
+    service.store.set_confirmed_spec(pid, {"summary": text, "io_table": [], "parameters": []})
+    provider.answer = lambda request: {"r": [
+        {"i": [{"or": [["NO X0", "NC X1"], ["NO X2", ">= D0 K5"]]}], "o": ["DMOV D10 D20"]},
+        {"i": ["NO X3"], "o": ["BMOV D30 D40 K4"]}]}
+    vid = _save(generation, pid, text)
+    program = service.projects.program(pid, vid)
+    assert program["plc"]["cpu"] == "Q00UJ"
+    assert [" ".join([row["op"], *row["args"]]) for rung in ir_to_ladder(program)["rungs"]
+            for row in lower_rung_instructions(rung)] == [
+        "LD X0", "ANI X1", "LD X2", "AND>= D0 K5", "ORB", "DMOV D10 D20", "LD X3", "BMOV D30 D40 K4"]
+    assert service.projects.artifact(pid, vid, "program_csv").stat().st_size
+
+
+def _insert_q03udv_source(generation, lines):
     _, service, provider = generation
     raw = blank_ladder_baseline("Q03UDV")
     name = read_ordered_program(read_offline_project(raw))["selected"]["source_name"]
     imported = service.gxw_files.import_project(data_base64=base64.b64encode(raw).decode(), program=name)
-    lines = ["LD M0", f"MOV {indexed} D10", r"DMOV U2\G120 D20", r"MOV D10 U1\G200",
-             "LD M1", r"OUT U9\G36320.1"]
 
     def answer(request):
         assert request.response_contract.name == "gxw_existing_edit"
@@ -120,13 +218,25 @@ def test_q03udv_source_edit_round_trips_module_words_bits_and_index(generation, 
                 for row in network["raw_instructions"] if row["op"] == "END"]
         edit = {"operation": "insert_before", "record_index": end["record_index"],
                 "instructions": [{"op": line.split()[0], "args": line.split()[1:]} for line in lines]}
-        return {"summary": "Add module transfers", "arguments": {"patch": {"instruction_edits": [edit]}}}
+        return {"summary": "Insert networks", "arguments": {"patch": {"instruction_edits": [edit]}}}
 
     provider.answer = answer
-    saved = _generate(generation, imported["project_id"], "Add module transfers to MAIN",
+    saved = _generate(generation, imported["project_id"], "Insert networks before END in MAIN",
                       version_id=imported["version_id"], generation_action="edit")
     assert _lines(saved) == [*lines, "END"]
-    ir = saved["program_ir"]
+    return saved["program_ir"]
+
+
+def test_q03udv_source_edit_preserves_shift_instead_of_substituting_bit_operations(generation):
+    _insert_q03udv_source(generation, [
+        "LD X0", "ANI X1", "LD X2", "AND>= D0 K5", "ORB", "DMOV D10 D20",
+        "LD X3", "SFTL M10 M100 K16 K1"])
+
+
+@pytest.mark.parametrize("indexed", [r"U0Z1\G100", r"U0\G100Z1"])
+def test_q03udv_source_edit_round_trips_module_words_bits_and_index(generation, indexed):
+    ir = _insert_q03udv_source(generation, [
+        "LD M0", f"MOV {indexed} D10", r"DMOV U2\G120 D20", r"MOV D10 U1\G200", "LD M1", r"OUT U9\G36320.1"])
     first, second = ir["networks"]
     assert {"Z1", r"U0\G100", r"U2\G120"} <= set(first["reads"])
     assert {"D10", "D20", "D21", r"U1\G200"} <= set(first["writes"])

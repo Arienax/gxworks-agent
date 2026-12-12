@@ -152,6 +152,61 @@ _OUTPUT_INPUTS = {
 }
 
 
+@pytest.mark.parametrize("cpu,address,add", [("FX5U", "X10", "ADD"), ("R04CPU", "X1A", "+")])
+def test_complex_lddb_signed_double_word_and_block_copy(tmp_path, cpu, address, add):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    compare = dict(kind="compare", op=">=", width=32, left="D0", right=100000)
+    rows = [
+        rung(group("series", contact(address), compare), output("DMOV", -100000, "D20")),
+        rung(contact("M0"), output("BMOV", "D20", "D40", 4)),
+        rung(contact("M1"), output("ADD", "D40", 2, "D50")),
+    ]
+    report, body = plan_ladder_rungs(rows, plc_model=cpu)
+    assert report["status"] == "passed" and report["write_path"] == "lddb" and body is None
+    saved = write_ld_rungs(blank_ladder(tmp_path, cpu), rows).raw
+    project = read_gx3_project(saved)
+    load, copy, arithmetic, end = project["sources"][0]["blocks"]
+    assert end["kind"] == "end"
+
+    def decoded(block):
+        assert block["analysis_state"].status == "checked"
+        return [(cell["operator"], [arg.get("device") or arg.get("value") for arg in cell["operands"]])
+                for cell in block["cells"]]
+
+    assert decoded(load) == [("a", [address]), (">=", ["D0", 100000]), ("DMOV", [-100000, "D20"])]
+    assert decoded(copy)[-1] == ("BMOV", ["D20", "D40", 4])
+    assert decoded(arithmetic)[-1] == (add, ["D40", 2, "D50"])
+    devices = build_gx3_xref(project)["devices"]
+    for device in ("D20", "D40"):
+        assert [ref["access"] for ref in devices[device]] == ["write", "read"]
+    bad, _ = plan_ladder_rungs([rung(contact("M0"), output("BMOV", "D20", "D40"))], plc_model=cpu)
+    assert bad["diagnostics"][0]["code"] == "GX3_LD_ARGUMENTS"
+    assert bad["diagnostics"][0]["path"] == "rungs[0].outputs[0].args"
+
+
+@pytest.mark.parametrize("cpu,address", [("FX5U", "X10"), ("R04CPU", "X1A")])
+def test_complex_bodymld_shift_and_block_copy_preserve_branch_stack(cpu, address):
+    from xml.etree import ElementTree as ET
+    from gx3.ld_mld import plan_ladder_rungs
+    from gxworks3.project_xml import ladder_mld_contents, ladder_mld_import_xml
+
+    rows = [{"conditions": contact(address), "branches": [
+        rung(contact("M1"), output("SFTL", "M10", "M100", 16, 1)),
+        rung(contact("M2", "nc"), output("BMOV", "D0", "D20", 4)),
+    ]}]
+    report, body = plan_ladder_rungs(rows, plc_model=cpu)
+    assert report["status"] == "passed" and report["write_path"] == "bodyMLD"
+    original = ET.fromstring("""<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+        <fileHeader/><contentHeader/><types><pous><pou name="ProgPou" pouType="program">
+        <body><LD/><addData><data><bodyMLD><instruction content="END"/>
+        </bodyMLD></data></addData></body></pou></pous></types></project>""")
+    payload, *_ = ladder_mld_import_xml(original, body, cpu=cpu)
+    assert ladder_mld_contents(ET.fromstring(payload).find(".//{*}pou")) == (
+        f"LD {address}", "MPS", "AND M1", "SFTL M10 M100 K16 K1",
+        "MPP", "ANI M2", "BMOV D0 D20 K4", "END")
+
+
 @pytest.mark.parametrize("cpu", LD_CPUS)
 def test_all_supported_forms_and_comparison_widths(cpu):
     info = validate_gx3_ladder([], plc_model=cpu)
