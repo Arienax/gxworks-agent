@@ -555,6 +555,16 @@ def _compact_edit_context(context, arguments, current_ladder, confirmed_spec, ca
                             'Do not repeat selection records. Read additional saved networks with read_network.'}}
 
 
+def _serial_error(opcode, applicability):
+    from agent_runtime.tool_errors import ToolPreconditionError
+
+    minimum = applicability['cpu_serial_first_five_minimum']
+    return ToolPreconditionError('CPU_SERIAL_BELOW_MINIMUM',
+        f'{opcode} 要求 CPU 序列号前五位至少为 {minimum:05d}，当前已确认值低于要求。'
+        '请核对硬件或确认替代方案，不要重复提交同一指令。',
+        details={'opcode': opcode, 'applicability': applicability, 'retryable': False})
+
+
 def _create_program_candidate(
     context: ToolContext, arguments: Mapping[str, Any], *, generation_handoff=None,
 ) -> Dict[str, Any]:
@@ -636,6 +646,7 @@ def _create_program_candidate(
             generation_handoff = {**generation_handoff, **{key: prepared[key] for key in (
                 'operation_binding', 'construction_binding', 'confirmed_predicate_binding')}}
     local_repairs = []
+    applicability = {}
     if arguments.get('_instruction_research') is not None:
         from application.compact_bindings import CompactBindings, positional_form_issues
         from application.field_repair import repair_duplicate_modifiers
@@ -647,6 +658,14 @@ def _create_program_candidate(
                 requirement=(generation_handoff or {}).get('raw_requirement', ''), specification=candidate_spec)
             if local_repairs:
                 issues = positional_form_issues(ladder, candidate_spec or {}, bindings)
+        if is_direct and not fragment_receipt and not issues:
+            from application.field_repair import repair_zone_order
+            local_repairs.extend(repair_zone_order(ladder.get('rungs', []), context.plc_model,
+                                                   generation_handoff.get('raw_requirement')))
+        applicability = bindings.applicability
+        for issue in issues:
+            if issue['reason'] == 'cpu_serial_below_minimum':
+                raise _serial_error(issue['opcode'], applicability[issue['opcode']])
         if issues:
             missing = list(dict.fromkeys(row['opcode'] for row in issues
                                          if row['reason'] == 'instruction_form_unresolved'))
@@ -677,6 +696,8 @@ def _create_program_candidate(
         ladder = apply(ladder, deterministic_response({'repair_mode': 'field_patch', **repair}), repair)
         candidate = prepare(ladder)
         local_repairs.append({'path': target['path'], 'after': target['deterministic_value']})
+    if applicability:
+        candidate['diagnostics']['instruction_applicability'] = applicability
     from simulator.io_example import check_independent_acceptance, check_io_example
     from application.spec_document import project_acceptance_cases, project_behavior_cpu
     from plc.ir import ir_to_ladder
@@ -770,6 +791,8 @@ def _create_program_candidate(
     generation_handoff["external_model_use"] = "not_observed"
     if local_repairs:
         generation_handoff['local_repairs'] = local_repairs
+    if applicability:
+        generation_handoff['instruction_applicability'] = applicability
     action = {
         "type": "accept_generated_program",
         "project_id": context.project_id,
@@ -880,6 +903,8 @@ class GenerationToolHandlers:
         except CompactProtocolError as error:
             diagnostic = getattr(error, 'binding_diagnostic', None)
             if diagnostic:
+                if diagnostic.get('reason') == 'cpu_serial_below_minimum':
+                    raise _serial_error(diagnostic['opcode'], diagnostic['expected']) from error
                 actions = []
                 if diagnostic.get('opcode') and diagnostic.get('reason') == 'instruction_form_unresolved':
                     actions.append({'tool': 'search_plc_manual', 'arguments': {

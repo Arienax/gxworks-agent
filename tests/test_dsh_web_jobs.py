@@ -167,6 +167,15 @@ def completed(client, service, job_id):
     return response.json()
 
 
+@pytest.fixture
+def offline_facts(monkeypatch):
+    """Exercise fact delivery with synthetic records, independent of installed assets."""
+    monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', 'full_facts')
+    monkeypatch.setattr('knowledge.fact_corpus.model_corpus_status', lambda model: {'status': 'facts_available'})
+    monkeypatch.setattr('knowledge.retriever.retrieve_fact_aware_knowledge', lambda *_args, **_kw: [])
+
+
+@pytest.mark.usefixtures('offline_facts')
 @pytest.mark.parametrize('mode', ['design', 'direct'])
 def test_dsh_web_analysis_confirm_generate_and_edit_keep_one_session(offline_web, mode, monkeypatch):
     from application import generation_context
@@ -316,6 +325,7 @@ def test_dsh_web_analysis_confirm_generate_and_edit_keep_one_session(offline_web
     assert all(text in query for query in knowledge_requests[retrievals:])
 
 
+@pytest.mark.usefixtures('offline_facts')
 def test_mcp_design_read_reopens_the_saved_task_without_reretrieval(offline_web, tmp_path, monkeypatch):
     from agent_runtime.messages import ToolCall
     from application.engineering_session import EngineeringSession
@@ -576,6 +586,148 @@ def test_dsh_external_change_after_own_save_still_ends_job(offline_web):
         assert len(service.projects.raw_project(project_id)['versions']) == 1
 
 
+def test_manual_workflow_reads_pages_then_saves_positional_word_shift(offline_web, monkeypatch):
+    open_web, _, _ = offline_web
+    monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', 'references_only')
+
+    def read(manual_id, pdf_pages, **options):
+        assert manual_id == 'sh080809engx' and pdf_pages == [414, 415]
+        return {'manual_id': manual_id, 'manual_number': 'SH080809', 'revision': 'X', 'total_pages': 500,
+                'official_url': 'https://dl.mitsubishielectric.com/', 'cache_path': 'sample.pdf',
+                'pages': [{'pdf_page': n, 'text': 'WSFL S D n1 n2'} for n in pdf_pages]}
+
+    monkeypatch.setattr('knowledge.official_manual_pages.read_official_manual_pages', read)
+    monkeypatch.setattr('agent_runtime.tool_registry.research_plan', lambda *_: pytest.fail('unexpected fact plan'))
+
+    def author(runtime):
+        names = {row['function']['name'] for row in runtime.request('/tools')['tools']}
+        assert 'read_official_manual_pages' in names and 'gxworks_read_context_unit' not in names
+        assert 'knowledge_version' not in runtime.prompt
+        context = runtime.prompt['engineering_context']
+        assert 'instruction_research' not in context
+        manual = runtime.tool('search_plc_manual', query='WSFL', top_k=1)['document']
+        request, = manual['manual_workflow']['page_requests']
+        pages = runtime.tool('read_official_manual_pages', **request)['pages']
+        assert pages[0]['text'] == 'WSFL S D n1 n2'
+        runtime.tool('create_program_candidate', ladder={'r': [
+            {'b': [{'i': ['NO X4'], 'o': ['WSFL D12 D200 K16 K2']}]}]})
+
+    service, client = open_web(author)
+    with client:
+        pid = client.post('/api/projects', json={'name': 'Manual', 'plc_model': 'Q03UDV'}).json()['id']
+        job = submit(client, pid, 'direct_generation', 'manual', text='X4 时用 WSFL 向 D200 开头的 16 字区移入 D12 起的两个字。')
+        assert completed(client, service, job)['status'] == 'saved'
+
+
+def test_direct_q_shift_retains_the_requested_operands(offline_web):
+    from gxw.offline_project import read_offline_project, read_ordered_program
+
+    open_web, _, _ = offline_web
+    def author(runtime):
+        row = {'b': [{'i': ['NO X3'], 'o': ['SFTL M20 M300 K32 K2']}]}
+        result = runtime.invoke('create_program_candidate', ladder={'r': [row]})
+        assert result['ok'], result
+
+    service, client = open_web(author)
+    with client:
+        pid = client.post('/api/projects', json={'name': 'Shift', 'plc_model': 'Q03UDV'}).json()['id']
+        job = submit(client, pid, 'direct_generation', 'shift', text='X3 接通时执行 SFTL M20 M300 K32 K2。')
+        output = completed(client, service, job)
+        assert output['status'] == 'saved'
+        raw = service.projects.artifact(pid, output['version_id'], 'gxw').read_bytes()
+        saved = read_ordered_program(read_offline_project(raw))
+        assert [' '.join([r['op'], *r['args']]) for r in saved['source_records']] == [
+            'LD X3', 'SFTL M20 M300 K32 K2', 'END']
+
+
+def test_manual_lookup_keeps_saved_cpu_scope_for_members_but_rejects_siblings():
+    from application.dsh_jobs import ToolBridge
+    bridge = SimpleNamespace(snapshot={'project': {'plc_model': 'FX3U'}},
+                             write_snapshot={'version': {'plc_model': 'FX3U/FX3UC'}})
+
+    def query(model):
+        return ToolBridge._context_arguments(bridge, 'search_plc_manual', {'query': 'ZCP', 'plc_model': model})
+
+    assert query('FX3U') == {'query': 'ZCP'}
+    assert query('Q03UDV')['plc_model'] == 'Q03UDV'
+    bridge.write_snapshot['version']['plc_model'] = 'FX3U'
+    assert query('FX3U/FX3UC') == {'query': 'ZCP'}
+    assert query('FX3UC')['plc_model'] == 'FX3UC'
+
+
+def test_binding_stop_distinguishes_a_changed_reference_from_a_hardware_conflict():
+    from application.dsh_jobs import ToolBridge
+
+    bridge = SimpleNamespace(unresolved_calls=set())
+    def attempt(ref):
+        return ToolBridge._binding_stop(bridge, {'code': 'INVALID_COMPACT_LADDER',
+            'binding_diagnostic': {'reason': 'instruction_form_unresolved', 'actual': ref}})
+
+    assert attempt('FX3U:MOVQ:3') is None
+    assert attempt('FX3U:MOVQ:2') is None
+    assert 'FX3U:MOVQ:2' in attempt('FX3U:MOVQ:2')
+    assert 'CPU' in ToolBridge._binding_stop(bridge, {
+        'code': 'CPU_SERIAL_BELOW_MINIMUM', 'message': 'CPU serial does not meet the requirement.'})
+
+
+def test_direct_repeated_unresolved_call_requests_input_once(offline_web):
+    open_web, _, _ = offline_web
+
+    def author(runtime):
+        def send(dest):
+            return runtime.invoke('create_program_candidate', ladder={'r': [
+                {'b': [{'i': ['NO X0'], 'o': ['MOVQ D0 ' + dest]}]}]})['error']
+        for dest in ('D2', 'D4'):
+            error = send(dest)
+            assert error['code'] == 'INSTRUCTION_BINDING_FAILED' and error.get('repair_id')
+        blocked = send('D4')
+        assert blocked['retryable'] is False and not blocked['next_actions']
+        assert 'repair_id' not in blocked and 'MOVQ D0 D4' in blocked['message']
+        assert send('D4') == blocked
+
+    service, client = open_web(author)
+    with client:
+        pid = create_project(client)
+        job = submit(client, pid, 'direct_generation', 'retry', text='X0 controls a data transfer.')
+        output = completed(client, service, job)
+        assert output['status'] == 'needs_input'
+        question, = output['generation']['missing_info']
+        assert 'MOVQ D0 D4' in question['question']
+
+
+def test_repeated_bad_shift_is_not_executed_again_and_changed_operands_can_save(offline_web, monkeypatch):
+    from application.engineering_session import EngineeringSession
+    open_web, _, _ = offline_web
+    invoked = []
+    original = EngineeringSession.invoke
+
+    def track(self, call, *args, **kwargs):
+        if call.name == 'create_program_candidate':
+            invoked.append(call.name)
+        return original(self, call, *args, **kwargs)
+
+    def author(runtime):
+        for _ in range(2):
+            empty = runtime.invoke('create_program_candidate')
+        assert empty['error']['retryable'] is False
+        row = {'b': [{'i': ['NO X0'], 'o': ['WSFL D10 D100 K2 K16']}]}
+        first = runtime.invoke('create_program_candidate', ladder={'r': [row]})
+        assert not first['ok'] and 'n2' in first['error']['message'], first
+        runtime.tool('get_generation_context')
+        second = runtime.invoke('create_program_candidate', r=[row])
+        assert not second['error']['retryable'] and not second['error']['next_actions']
+        row['b'][0]['o'] = ['WSFL D10 D100 K16 K2']
+        runtime.tool('create_program_candidate', ladder={'r': [row]})
+
+    monkeypatch.setattr(EngineeringSession, 'invoke', track)
+    service, client = open_web(author)
+    with client:
+        pid = client.post('/api/projects', json={'name': 'Shift', 'plc_model': 'Q03UDV'}).json()['id']
+        job = submit(client, pid, 'direct_generation', 'correct', text='X0 时将 D10 的两字移入 D100 开始的 16 字区。')
+        assert completed(client, service, job)['status'] == 'saved'
+        assert len(invoked) == 2
+
+
 def test_dsh_direct_and_ordered_edit_bind_timer_presets_locally(offline_web, monkeypatch):
     open_web, instances, _ = offline_web
     bmov = {'id': 'bmov-fixture', 'fact_kind': 'instruction', 'fact_target': 'BMOV',
@@ -619,8 +771,10 @@ def test_dsh_direct_and_ordered_edit_bind_timer_presets_locally(offline_web, mon
             invalid = runtime.invoke('patch_program', patch=patch)['error']['binding_diagnostic']
             assert invalid['path'] == 'content.instruction_edits.0.instructions.0'
             assert invalid['reason'] == 'timer_timebase_mismatch' and invalid['expected']['tick_ms'] == 100
+            repeated = runtime.invoke('patch_program', patch=patch)['error']
+            assert repeated['retryable'] is False and not repeated['next_actions']
             invalid_timer['tick_ms'] = 100
-            result = runtime.invoke('patch_program', patch=patch)
+            result = runtime.invoke('patch_program', patch=patch, implementation_review={'selected': 'Timer'})
         assert result['ok'] and result['status'] == 'saved', result
         assert result['data']['program_size']['steps'] > 0
 
@@ -641,6 +795,7 @@ def test_dsh_direct_and_ordered_edit_bind_timer_presets_locally(offline_web, mon
         assert instances[0].session_id == instances[1].session_id
 
 
+@pytest.mark.usefixtures('offline_facts')
 def test_dsh_direct_binds_fact_ids_to_saved_candidate(offline_web):
     open_web, instances, _ = offline_web
 
@@ -785,6 +940,7 @@ def test_manual_receipt_remains_valid_after_the_specification_changes(offline_we
             assert result['data']['implementation_review']['manual_documents'] == [manual_id]
 
 
+@pytest.mark.usefixtures('offline_facts')
 @pytest.mark.parametrize('references', ['explicit_manual', 'fact_only', 'lost_document', 'lost_receipt'])
 def test_completed_receipts_reopen_without_retrieval_or_model_calls(offline_web, monkeypatch, references):
     from agent_runtime.messages import ToolCall

@@ -207,7 +207,7 @@ def generation_definitions(generation):
                     "type": "string", "maxLength": 64000,
                     "description": "新 Direct 任务传用户原文，编辑只传本轮用户修改。确认后的 Design 直接沿用保存的规格和选中方案。不得加入模型提出的方案、容量、地址或检索词。",
                 },
-                "instruction_details": {"type": "boolean", "description": "新建程序时随上下文一次读取当前型号和工程语言的候选指令事实与缺项。读完后在同一次生成中比较和提交。"},
+                "instruction_details": {"type": "boolean", "description": "完整库模式可随上下文读取候选指令事实与缺项。公开手册模式直接按 manual_workflow.page_requests 选取参数调用 read_official_manual_pages。"},
                 "workflow": {"type": "string", "enum": ["direct_generation", "detailed", "plan_review"],
                              "description": "新程序直接生成（含跨品牌代码移植转写与已给定完整规格）使用 direct_generation；Ladder/ST/FBD/SFC 处于未确认 Design 会话时，均可显式传 direct_generation 配合 user_requirement 退出 Design 切换为直接生成；已确认 Design 规格按 detailed 实施（确认后的 Design 工程省略此项时也默认返回 compact_ladder），已保存的 canonical Ladder 返回 compact 局部编辑合同，只需传入本次修改；原生有序源码沿用来源补丁入口。"},
                 "program": {"type": "string", "minLength": 1, "description": "已有 GXW 中要规划或修改的完整逻辑程序名。"},

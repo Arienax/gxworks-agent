@@ -358,6 +358,9 @@ def ladder_patch_candidate(context, patch, *, generation_handoff=None):
         if 'instructions' in edit:
             edit['instructions'] = [bindings.ordered_record(record, f'instruction_edits[{index}].instructions[{position}]')
                                     for position, record in enumerate(edit['instructions'])]
+    from application.field_repair import repair_zone_order
+    repairs = repair_zone_order(edits, context.plc_model, (generation_handoff or {}).get('change_request'),
+                                ordered=True)
     result = edit_ladder_project(context.native_snapshot, context.program_ir['program_name'],
         edits, device_comments=patch.get('device_comments'),
         comment_table=patch.get('comment_table'), declaration_edits=patch.get('declaration_edits'),
@@ -368,12 +371,15 @@ def ladder_patch_candidate(context, patch, *, generation_handoff=None):
         after = _check_ladder_edit(payload, directory, context, spec)
         handoff = direct_history_fields((context.version or {}).get('generation_handoff'))
         handoff.update(copy.deepcopy(generation_handoff or {}))
+        if repairs:
+            handoff['local_repairs'] = repairs
         if handoff:
             payload['metadata']['generation_handoff'] = handoff
         snapshot = pack_candidate(payload, directory)
     from plc.core import PLCCore
     diff = PLCCore().diff_programs(context.program_ir, after)
     return {'requires_confirmation': True, 'diff': diff, 'validation': payload['metadata']['validation'],
+        **({'local_repairs': repairs} if repairs else {}),
         'behavior_result': payload['metadata']['behavior_result'],
         'program_size': payload['metadata']['program_size'],
         'pending_action': {'type': 'accept_gxw_candidate', 'project_id': context.project_id,

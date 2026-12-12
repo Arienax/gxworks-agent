@@ -149,6 +149,9 @@ def test_schema_and_engineering_content_survive_final_runtime_wire():
 
 
 def test_programming_conditions_and_list_notes_are_not_review_states():
+    conditions = {'additional_conditions': [{'context': 'cpu_version', 'minimum': '2.20'}]}
+    assert _positive_contract(conditions) == conditions
+    assert _positive_contract({'additional_conditions': 'not_established'}) == {}
     raw = {'conditions': [{'context': 'input_enabled'}],
            'notes': ['Reset explicitly.', 'Unverified by the local executor.']}
     assert model_knowledge_value(raw) == {

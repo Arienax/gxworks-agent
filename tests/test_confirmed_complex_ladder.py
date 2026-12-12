@@ -99,6 +99,68 @@ def test_combined_cpu_binds_matching_member_signatures_only(monkeypatch, cpu):
     assert not CompactBindings(cpu).instruction_forms(["DMOV"])
 
 
+def test_serial_binding_survives_projection_and_cannot_be_overridden_by_literal(monkeypatch):
+    from application.compact_bindings import CompactBindingError, CompactBindings, positional_form_issues
+    from application.confirmed_generation_context import project_confirmed_specification
+
+    def signature(groups, *, structural_requirements, **kwargs):
+        structural_requirements["cpu_serial_first_five_minimum"] = 1234
+        return ("S", "D", "N1", "N2")
+
+    monkeypatch.setattr("plc.instruction_constraints.bind_operand_signature", signature)
+    instance = {"opcode": "SFTL", "operands": ["M20", "M300", "K32", "K2"]}
+    ladder = {"rungs": [{"rung_id": 1, "branches": [{"outputs": [{"type": "APP_INSTR", **instance}]}]}]}
+    spec = {"selected_approach": {"explicit_user_constraints": {"instruction_instances": [instance]}}}
+    for hardware, status in [({}, "unverified"), ({"cpu_serial_first_five": "01233"}, "failed"),
+                             ({"serial_first5": 1234}, "passed"),
+                             ({"serial_first5": 1234, "cpu_serial_first_five": 1233}, "unverified")]:
+        projected = project_confirmed_specification({"hardware_profile": hardware})
+        bindings = CompactBindings("Q03UDV", projected)
+        issues = positional_form_issues(ladder, spec, bindings)
+        assert bindings.applicability["SFTL"]["status"] == status
+        assert bool(issues) == (status == "failed")
+        if issues:
+            assert issues[0]["reason"] == "cpu_serial_below_minimum"
+            with pytest.raises(CompactBindingError) as error:
+                bindings.call({"form_ref": "Q03UDV:SFTL:4", "parameters": []}, "output")
+            assert error.value.reason == "cpu_serial_below_minimum"
+
+
+def test_manual_mode_uses_unique_cpu_arity_without_requiring_literal_user_code(monkeypatch):
+    from application.compact_bindings import CompactBindings
+    bindings = CompactBindings("Q03UDV")
+    monkeypatch.setattr("knowledge.mode.is_references_only", lambda: False)
+    assert not bindings.matches_stored_arity("WSFL", 4)
+    monkeypatch.setattr("knowledge.mode.is_references_only", lambda: True)
+    assert not bindings.matches_stored_arity("WSFL", 2)
+    assert not bindings.matches_stored_arity("MOVQ", 4)
+    monkeypatch.setattr("plc.instructions.source_instruction_arities", lambda *_: frozenset({3, 4}))
+    assert not bindings.matches_stored_arity("WSFL", 4)
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+@pytest.mark.parametrize("prefix", ["", "K"])
+def test_zone_order_repair_requires_unique_explicit_roles_and_preserves_dynamic_bounds(ordered, prefix):
+    from application.field_repair import repair_zone_order
+    clause = f"DZCP 比较值 D24，下限为 {prefix}-50000，上限为 {prefix}70000，结果 M16。"
+    args = ["D24", "K-50000", "K70000", "M16"]
+    expected = ["K-50000", "K70000", "D24", "M16"]
+    if ordered:
+        call = {"op": "DZCP", "args": args}
+        rows = [{"instructions": [call]}]
+    else:
+        call = {"type": "APP_INSTR", "opcode": "DZCP", "operands": args}
+        rows = [{"branches": [{"outputs": [call]}]}]
+    for request in ("DZCP D24 K-50000 K70000 M16", clause * 2, clause.replace("70000", "65000"),
+                    clause.replace("结果 M16", "结果 M8"), clause.replace("下限", "阈值")):
+        assert not repair_zone_order(rows, "FX3U", request, ordered=ordered)
+    assert not repair_zone_order(rows * 2, "FX3U", clause, ordered=ordered)
+    change, = repair_zone_order(rows, "FX3U", clause, ordered=ordered)
+    assert change["before"] == args and change["after"] == expected
+    assert call["args" if ordered else "operands"] == expected
+    assert not repair_zone_order(rows, "FX3U", clause, ordered=ordered)
+
+
 def test_compiled_owner_dependencies_survive_without_family_catalogue():
     from plc.instruction_knowledge import compose_programming_facts
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
@@ -300,3 +362,27 @@ def test_compact_validation_rejects_bad_arity_and_invalid_buffer_digits(cpu, out
     ladder = expand_compact_ladder({"r": [{"i": ["NO M0"], "o": [output]}]})
     with pytest.raises(PLCJsonValidationError, match=reason):
         validate_ladder_full(ladder, plc_model=cpu)
+
+
+@pytest.mark.parametrize("cpu", ["Q03UDV", "L02/L02-P"])
+@pytest.mark.parametrize("line,valid", [
+    (r"BMOV U0\G120Z1 D200 K8", True), (r"BMOV D200 UAZ2\G96 K8", True),
+    (r"BMOV U1Z2\G20Z1 D200 K4", False), (r"BMOV U1\G20.0 D200 K4", False),
+    (r"BMOV D200 D210 U1\G20", False), (r"BMOV U1\G1F D20 K4", False),
+    ("WSFL D0 D50 K16 K2", True), ("WSFR D0 D50 K2 K16", False),
+    ("WSFL D0 D50 K16 K-1", False),
+    ("DZCP K-60000 K60000 D20 M0", True), ("DZCP K2 K-2 D20 M0", False),
+    ("DZCP D20 K-60000 K60000 M0", True),
+])
+def test_graphical_and_ordered_operand_checks_agree(cpu, line, valid):
+    from plc.ordered_source import validate_ordered_rung
+    op, *args = line.split()
+    ladder = expand_compact_ladder({"r": [{"i": ["NO M0"], "o": [line]}]})
+    rung = {"rung_id": 1, "ordered_instructions": [{"op": "LD", "args": ["M0"]}, {"op": op, "args": args}]}
+    for validate in (lambda: validate_ladder_full(ladder, plc_model=cpu),
+                     lambda: validate_ordered_rung(rung, plc_model=cpu)):
+        if valid:
+            validate()
+        else:
+            with pytest.raises(ValueError, match="operand"):
+                validate()

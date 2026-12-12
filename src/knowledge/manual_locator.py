@@ -48,6 +48,8 @@ _IQF_ARITHMETIC = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV"}
 _IQR_ARITHMETIC = {name: symbol for symbol, name in _IQF_ARITHMETIC.items()}
 _GX3_LADDER_CHAPTER = re.compile(r"\d+ (?:SEQUENCE|BASIC) INSTRUCTIONS")
 _GX3_OUTPUT_CHAPTER = re.compile(r"\d+\.\d+ Output Instructions")
+_FX_COMPARISON = re.compile(r"(?<![A-Z0-9_])(LD|AND|OR)D?(?:<>|>=|<=|=|>|<)(?![<>=])", re.I)
+_FX_COMPARISON_HEADING = re.compile(r"\b(LD|AND|OR)\s*=,.*?/\s*Data Comparison\b", re.I)
 _CHECK_ITEMS = {
     "instruction": ("核对操作数、设备类型和取值范围", "核对执行条件、状态标志和适用 CPU"),
     "device": ("核对设备范围、编号进制和读写限制", "核对型号及设备的详细说明"),
@@ -312,7 +314,7 @@ def _reference(row, manual, kind, target, terms, aspects, legacy):
     ref = {key: row[key] for key in ("manual_id", "section", "section_number", "outline_path", "pdf_pages")}
     ref.update(manual_number=manual["manual_number"], revision=manual["revision"],
                manual_title=manual["title"], official_url=manual["official_url"],
-               matched_targets=[target], search_terms=list(dict.fromkeys(terms)),
+               reference_kind=kind, matched_targets=[target], search_terms=list(dict.fromkeys(terms)),
                check_items=[*_CHECK_ITEMS[kind], *([f"在手册核对所选方面：{', '.join(aspects)}"] if aspects else [])],
                lookup_state="located_read_manual_to_verify")
     if legacy:
@@ -360,6 +362,12 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         return None
 
     reference_query = _PLC_MODEL_REFERENCE.sub(" ", query)
+    fx_comparisons = {}
+    if not gx3 and model.startswith("FX") and language in {"", "ladder"}:
+        # FX places each contact family in a chapter, not in the individual
+        # opcode table. Splitting AND>= into AND and >= selects logical AND.
+        fx_comparisons = {match[0].upper(): match[1].upper() for match in _FX_COMPARISON.finditer(reference_query)}
+        reference_query = _FX_COMPARISON.sub(" ", reference_query)
     route = route_analysis_request(reference_query, resolve_opcode=resolve)
     explicit = set()
     opcode_text = instruction_reference_text(route.query_text)
@@ -375,6 +383,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             explicit.add(token.upper())
     query_text = route.query_text.casefold()
     opcodes = {opcode: resolve(opcode).base_mnemonic.upper() for opcode in route.opcodes if opcode in explicit}
+    opcodes.update((name, name) for name in fx_comparisons)
     devices = {}
     legacy_devices = {}
     new_special_devices = series in {SERIES_IQF, SERIES_IQR} or model.startswith(("Q", "L"))
@@ -414,6 +423,19 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     if not manuals:
         coverage["status"] = "model_not_covered"
         return {**result, "coverage": coverage, "guidance": f"官方手册目录暂未覆盖 {model}。"}
+
+    # FX manuals group D/P variants under the base FNC. Keep the requested
+    # spelling, and prefer an exact in-scope entry when one exists.
+    if not gx3 and model.startswith("FX"):
+        from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+        for target, opcode in opcodes.items():
+            if not opcode.startswith("D") or any(
+                    row["manual_id"] in manuals and scope_matches(row.get("plc_models"), model)
+                    for row in instruction_rows.get(opcode, ())):
+                continue
+            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(target, cpu=model)
+            if form and form.base_mnemonic == opcode[1:] and form.spec.supports_cpu(model):
+                opcodes[target] = form.base_mnemonic
 
     authority = {}
     for rule in _authority_rules():
@@ -482,6 +504,10 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         if row["manual_id"] not in manuals:
             continue
         heading = row["section"].casefold()
+        if fx_comparisons and (match := _FX_COMPARISON_HEADING.search(heading)):
+            for target, family in fx_comparisons.items():
+                if match[1].upper() == family:
+                    add(row, "instruction", target, (target, row["section"]))
         for target in devices:
             if alias_occurs(heading, target.casefold()):
                 add(row, "device", target, (target, devices[target], row["section"]), detail=4)
@@ -493,6 +519,8 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
 
     index = _metadata_index(catalog_key, tuple(manuals), model)
     for target, base in fallback_opcodes.items():
+        if ("instruction", target) in candidates:
+            continue
         sources = [row for opcode in dict.fromkeys((target, base)) for row in instruction_rows.get(opcode, ())
                    if row["manual_id"] not in manuals]
         for hit in _bridge_matches(index, sources, base):
@@ -620,6 +648,32 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         result["coverage"] = {**coverage, "status": "no_matching_locations"}
         result["guidance"] = f"目录有适用于 {model} 的官方手册，本次查询没有定位到对应章节。"
     return result
+
+
+def manual_read_workflow(references):
+    """Suggest the first read of relevant sections, without retrieving PDF contents."""
+    from knowledge.official_manual_pages import MAX_PAGES
+
+    # Secondary manuals and sibling chapters remain available in references.
+    # Start with the highest-ranked location per requested instruction.
+    instructions = {}
+    for row in references:
+        if row.get("reference_kind") == "instruction":
+            instructions.setdefault(row["matched_targets"][0], row)
+    pages = {}
+    for row in instructions.values() if instructions else references[:1]:
+        batch = pages.setdefault(row["manual_id"], [])
+        for number in row["pdf_pages"][:MAX_PAGES]:
+            if number not in batch:
+                batch.append(number)
+    return {
+        "mode": "references_only",
+        "instructions": "按需选取 page_requests 中的参数调用 read_official_manual_pages。先读适用章节，核对 CPU、"
+                        "参数顺序、宽度、地址和执行条件。长章节按 pdf_pages 续读。缺少定位时用 search_plc_manual "
+                        "补查具体指令。定位结果不能代替原文，读不到时保留待核实项。",
+        "page_requests": [{"manual_id": manual, "pdf_pages": numbers[i:i + MAX_PAGES]}
+                          for manual, numbers in pages.items() for i in range(0, len(numbers), MAX_PAGES)],
+    }
 
 
 def manual_reference_context(query, *, plc_model, language=None, top_k=5, aspects=None):

@@ -27,7 +27,11 @@ class CompactBindingError(CompactProtocolError):
 
 class CompactBindings:
     def __init__(self, plc_model, confirmed_spec=None):
+        from plc.validation import _confirmed_instruction_versions
+
         self.plc_model = str(plc_model).strip().upper()
+        self.serial = _confirmed_instruction_versions(confirmed_spec).get("cpu_serial_first_five")
+        self.applicability = {}
         bindings = (confirmed_spec or {}).get("io_bindings")
         self.conditions = generation_input_conditions(bindings, plc_model=self.plc_model)
         rows = self.conditions["level_predicates"]
@@ -92,7 +96,7 @@ class CompactBindings:
         owner = registry.definition_header(opcode, cpu=self.plc_model) or {}
         return None if owner.get("call_available") is False else form
 
-    def _member_parameters(self, opcode, count):
+    def _member_parameters(self, opcode, count, requirements):
         """A combined CPU name may have separate, equivalent owner facts."""
         from plc.target_identity import target_identity_state
 
@@ -104,6 +108,9 @@ class CompactBindings:
             signature = CompactBindings(cpu)._signature(opcode, count)
             if signature is None:
                 return None
+            if "applicability" in signature:
+                key = "cpu_serial_first_five_minimum"
+                requirements[key] = max(requirements.get(key, 0), signature["applicability"][key])
             params = [{**param, "name": param["name"].upper()} for param in signature["parameters"]]
             if len({param["name"] for param in params}) != count or (common is not None and params != common):
                 return None
@@ -119,15 +126,17 @@ class CompactBindings:
             return None
         from plc.instruction_constraints import bind_operand_signature
         spec = form.spec
+        requirements = {}
         if {"arity", "operand_order"} <= set(spec.verified_fields) and spec.contract_sources:
             names = spec.native_operand_order
         else:
             names = bind_operand_signature(spec.definition_facts, target=opcode, plc_model=self.plc_model,
-                language="ladder", context={"project_mode": "native_ladder_instruction"})
+                language="ladder", context={"project_mode": "native_ladder_instruction"},
+                structural_requirements=requirements)
         if not spec.accepts_arity(count):
             return None
         if names is None:
-            params = self._member_parameters(opcode, count) if "/" in self.plc_model else None
+            params = self._member_parameters(opcode, count, requirements) if "/" in self.plc_model else None
             if params is None:
                 return None
         else:
@@ -144,6 +153,10 @@ class CompactBindings:
                         item["words"] = operand.word_count
                 params.append(item)
         result = {"form_ref": f"{self.plc_model}:{opcode}:{count}", "opcode": opcode, "parameters": params}
+        if requirements:
+            minimum = requirements["cpu_serial_first_five_minimum"]
+            result["applicability"] = {**requirements, "status": (
+                "unverified" if self.serial is None else "passed" if self.serial >= minimum else "failed")}
         self._forms[key] = result
         return result
 
@@ -164,15 +177,38 @@ class CompactBindings:
                     result.append(signature)
         return result
 
-    def accepts_positional(self, opcode, count):
+    def positional_binding(self, opcode, count):
+        """Return structural acceptance and any separate hardware conditions."""
         form = self._form(opcode, count)
         if form is None:
-            return False
+            return False, None
         spec = form.spec
         # Existing complete positional contracts remain callable. An opcode
         # entry with no arity does not authorize arbitrary operands.
-        return (spec.min_operands is not None and spec.max_operands is not None
-                and spec.accepts_arity(count)) or self._signature(opcode, count) is not None
+        bounded = spec.min_operands is not None and spec.max_operands is not None
+        if bounded and not spec.definition_facts:
+            return spec.accepts_arity(count), None
+        signature = self._signature(opcode, count)
+        if signature:
+            return True, signature.get("applicability")
+        return bounded and spec.accepts_arity(count), None
+
+    def accepts_positional(self, opcode, count):
+        accepted, condition = self.positional_binding(opcode, count)
+        return accepted and (not condition or condition["status"] != "failed")
+
+    def matches_stored_arity(self, opcode, count):
+        """Check public positional syntax independently of manual interpretation."""
+        from knowledge.mode import is_references_only
+        from plc.instructions import source_instruction_arities
+
+        if not is_references_only():
+            return False
+        form = self._form(opcode, count)
+        if (form is None or form.spec.definition_facts or not form.spec.operands
+                or not form.spec.accepts_arity(count)):
+            return False
+        return source_instruction_arities(opcode, self.plc_model) == {count}
 
     def check_literal_widths(self, opcode, operands):
         from plc.validation import _validate_reviewed_integer_literal_width
@@ -194,6 +230,9 @@ class CompactBindings:
         if signature is None or signature["form_ref"] != ref:
             raise CompactBindingError(path, "instruction_form_unresolved", actual=ref,
                                       expected={"plc_model": self.plc_model, "language": "ladder"}, opcode=opcode)
+        if signature.get("applicability", {}).get("status") == "failed":
+            raise CompactBindingError(path, "cpu_serial_below_minimum", actual=self.serial,
+                                      expected=signature["applicability"], opcode=opcode)
         names = [item["name"] for item in signature["parameters"]]
         supplied = {item["name"]: item["value"] for item in value["parameters"]}
         if set(supplied) != set(names) or len(supplied) != len(value["parameters"]):
@@ -248,6 +287,7 @@ def positional_form_issues(ladder, spec, bindings, *, previous=None):
     from plc.generation_contract import intent_context
 
     issues = []
+    bindings.applicability.clear()
     selected = spec.get("selected_approach") or {}
     explicit = [*selected.get("explicit_user_constraints", {}).get("instruction_instances", []),
                 *intent_context(spec).get("explicit_instruction_instances", [])]
@@ -267,11 +307,19 @@ def positional_form_issues(ladder, spec, bindings, *, previous=None):
                 opcode, operands = output.get("opcode"), output.get("operands", [])
                 if not isinstance(opcode, str) or not isinstance(operands, list):
                     continue
-                accepted = bindings.accepts_positional(opcode, len(operands)) or any(
+                accepted, condition = bindings.positional_binding(opcode, len(operands))
+                accepted = accepted or any(
                     row.get("opcode") == opcode and row.get("operands") == operands
                     for row in explicit if isinstance(row, dict)
                 )
                 reason, actual = "instruction_form_unresolved", operands
+                if condition:
+                    bindings.applicability[opcode] = condition
+                    if condition["status"] == "failed":
+                        reason, actual, accepted = "cpu_serial_below_minimum", bindings.serial, False
+                elif not accepted and bindings.matches_stored_arity(opcode, len(operands)):
+                    accepted = True
+                    bindings.applicability[opcode] = {"status": "unverified", "basis": "stored_arity"}
                 path = f'$.rungs[{rung_index}].branches[{branch_index}].outputs[{output_index}]'
                 field = 'opcode'
                 if accepted:

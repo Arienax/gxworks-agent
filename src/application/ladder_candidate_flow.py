@@ -63,6 +63,7 @@ class LadderCandidateFlow:
             for row in self.spec.get("io_bindings", []) + self.spec.get("io_table", [])
             if isinstance(row, dict) and isinstance(row.get("address"), str))
         self.bindings = CompactBindings(self.plc_model, self.spec)
+        self.user_text = user_text
         self.traces = finite_behavior_traces(self.spec) if self.spec.get("behavior_constraints") else None
 
     def assess(self, program, *, allow_field_repair=True):
@@ -82,6 +83,10 @@ class LadderCandidateFlow:
                 self.expansion = prepare_model_candidate(self.wire, self.spec, self.plc_model)
                 self.expansion["changes"] = [*changes, *self.expansion["changes"]]
                 ladder = self.expansion["ladder"]
+                if self.user_text:
+                    from application.field_repair import repair_zone_order
+                    self.expansion["changes"].extend(
+                        repair_zone_order(ladder.get('rungs', []), self.plc_model, self.user_text))
             self.ladder = (materialize_partial(self.previous, ladder) if ladder.get("mode") == "partial" else ladder)
             self.prepared = self.candidates.prepare(
                 ladder, plc_model=self.plc_model, program_name=self.program_name, revision=self.revision,

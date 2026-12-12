@@ -204,6 +204,18 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
         return absent("excluded", "repair_scope_only")
 
     engineering = retrieval_projection(confirmed_context)
+    if is_references_only():
+        from knowledge.manual_locator import manual_reference_context
+        locator_query = _build_knowledge_query(primary_query, metadata.get("capability_requirement"),
+                                               engineering, evidence)
+        if not str(locator_query or "").strip():
+            return absent("excluded", "no_specific_fact_target")
+        context = manual_reference_context(locator_query, plc_model=plc_model, language=metadata.get("target_mode"),
+                                           top_k=_KNOWLEDGE_TASK_TOP_K.get(normalized_task, 5))
+        context.manifest["stage"] = normalized_task
+        audit_section("manual_context", str(context), status=context.manifest["status"], source="manual_locator")
+        return context
+
     if getattr(primary_query, "precompiled", False):
         query = primary_query
     else:
@@ -236,16 +248,6 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
         )
     if not should_lookup:
         return absent("excluded", lookup_reason)
-
-    if is_references_only():
-        from knowledge.manual_locator import manual_reference_context
-        locator_query = _build_knowledge_query(primary_query, metadata.get("capability_requirement"),
-                                               engineering, evidence)
-        context = manual_reference_context(locator_query, plc_model=plc_model, language=metadata.get("target_mode"),
-                                           top_k=_KNOWLEDGE_TASK_TOP_K.get(normalized_task, 5))
-        context.manifest["stage"] = normalized_task
-        audit_section("manual_context", str(context), status=context.manifest["status"], source="manual_locator")
-        return context
 
     base_top_k = _KNOWLEDGE_TASK_TOP_K.get(
         normalized_task, _KNOWLEDGE_TASK_TOP_K["generate"]

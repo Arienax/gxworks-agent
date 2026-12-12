@@ -250,7 +250,12 @@ class ToolRegistry:
                 "code": "PERMISSION_DENIED", "message": str(error), "next_actions": []}}
         except Exception as error:  # tool errors are data, not agent-loop crashes
             from gxw.models import GXWFormatError
+            from plc.validation import PLCJsonValidationError, ValidationProfileUnavailableError
             details = {}
+            if ((isinstance(error, PLCJsonValidationError) and not isinstance(error, ValidationProfileUnavailableError))
+                    or (name == 'patch_program' and isinstance(error, GXWFormatError)
+                        and ('instructions[' in str(error) or 'operands[' in str(error)))):
+                details['input_validation'] = True
             binding_diagnostic = getattr(error, 'binding_diagnostic', None)
             if isinstance(binding_diagnostic, dict):
                 details['binding_diagnostic'] = copy.deepcopy(binding_diagnostic)
@@ -284,7 +289,23 @@ class ToolRegistry:
                 except ValueError as error:
                     raise ToolPreconditionError('INVALID_TOOL_RESULT', '工具业务结果结构无效。') from error
                 public = _model_tool_value(definition.name, envelope)
-                if (name == 'get_generation_context' and not context.version_id
+                from knowledge.mode import is_references_only
+                if name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only():
+                    from knowledge.manual_locator import manual_read_workflow
+                    document = public['data']
+                    inputs = document.get('generation_input') or {}
+                    if (name == 'get_generation_context' and context.version_id and decoded.get('user_requirement')
+                            and 'manual_references' not in document and 'manual_references' not in inputs):
+                        # Editing an existing source needs locations for the change,
+                        # not a fresh retrieval over every instruction in the file.
+                        from knowledge.manual_locator import locate_manuals
+                        document['manual_references'] = locate_manuals(
+                            decoded['user_requirement'], plc_model=context.plc_model,
+                            language=document.get('target_mode'))['references']
+                    refs = (document.get('references') if name == 'search_plc_manual' else
+                            document.get('manual_references') or inputs.get('manual_references'))
+                    document['manual_workflow'] = manual_read_workflow(refs or [])
+                elif (name == 'get_generation_context' and not context.version_id
                         and (decoded.get('user_requirement') or data.get('has_confirmed_spec'))
                         and data.get('output_contract', {}).get('tool') in CANDIDATE_TOOLS):
                     plan = research_plan(public['data'])

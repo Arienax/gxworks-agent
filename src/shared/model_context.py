@@ -84,9 +84,9 @@ def _positive_contract(value):
         for key, item in value.items():
             if key in _HEDGE_KEYS:
                 continue
-            if key == 'additional_conditions' and item in _HEDGE_CONDITIONS:
+            if key == 'additional_conditions' and isinstance(item, str) and item in _HEDGE_CONDITIONS:
                 continue
-            if key == 'knowledge_status' and item not in {'source_verified', 'conflict'}:
+            if key == 'knowledge_status' and item not in ('source_verified', 'conflict'):
                 continue
             result[key] = _positive_contract(item)
         return result
@@ -137,7 +137,7 @@ def _technical_facts(groups):
 _MANUAL_REFERENCE_FIELDS = frozenset({
     "source_ref", "manual_id", "manual_number", "revision", "manual_title", "official_url",
     "section", "section_number", "outline_path", "pdf_pages", "matched_targets",
-    "search_terms", "check_items", "lookup_state", "legacy_fallback_from",
+    "search_terms", "check_items", "lookup_state", "legacy_fallback_from", "reference_kind",
 })
 
 

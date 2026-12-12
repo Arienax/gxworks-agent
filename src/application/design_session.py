@@ -142,7 +142,8 @@ class DesignSession:
                 '# Official manual lookup scope\n' + GUIDANCE + ' 定位列表见 manual_references。', 1)
         elif prompt.knowledge_context.strip():
             instructions = instructions.replace(prompt.knowledge_context.strip(), 'See the knowledge field.', 1)
-        if manual_context is not None:
+        from knowledge.mode import is_references_only
+        if manual_context is not None and not is_references_only():
             from application.instruction_research import include_manual_facts, research_plan
             language = project['target_mode']
             discovery = prompt.knowledge_context.manifest.get('capability_discovery', {})
