@@ -52,11 +52,17 @@ def test_http_unbound_analysis_split_confirmation_save_and_regeneration(tmp_path
                 payload = ENTRY_FIXTURE["analysis"]
             else:
                 prompt = next(m.content for m in request.messages if isinstance(m, SystemMessage))
-                projected = wire_context(request.messages)['confirmed_spec']
+                document = wire_context(request.messages)
+                projected = document['confirmed_spec']
                 stop = next((b for b in projected["io_bindings"] if b.get("role") == "stop"), None)
                 assert not projected.get("execution_semantics")
                 facts = generation_input_conditions(projected["io_bindings"])
-                delivered, _ = json.JSONDecoder().raw_decode(prompt.split("# Settled input predicates (not a new requirement)\n", 1)[1])
+                source_edit = request.response_contract.name == "gxw_existing_edit"
+                if source_edit:
+                    assert document["output_contract"]["tool"] == "patch_program"
+                    delivered = document["input_conditions"]
+                else:
+                    delivered, _ = json.JSONDecoder().raw_decode(prompt.split("# Settled input predicates (not a new requirement)\n", 1)[1])
                 inputs = [{"or": [["NO X1"], ["NO Y0"]]}]
                 if self.stop_address is None:
                     assert stop is None
@@ -70,7 +76,17 @@ def test_http_unbound_analysis_split_confirmation_save_and_regeneration(tmp_path
                     assert predicate in facts["level_predicates"]
                     inputs.append(expected)
                 payload = {"r": [{"b": [{"i": inputs, "o": ["COIL Y0"]}]}]}
-                if request.response_contract.name != "compact_ladder":
+                if source_edit:
+                    rows = document["current_model"]["networks"][0]["raw_instructions"]
+                    contact, = [row for row in rows if row["op"] in {"AND", "ANI"}]
+                    assert contact["args"] == (["X0"] if self.stop_address else ["X2"])
+                    assert contact["op"] == ("ANI" if active else "AND")
+                    edit = {"operation": "delete", "record_index": contact["record_index"]}
+                    if self.stop_address:
+                        edit.update(operation="replace", instructions=[
+                            {"op": contact["op"], "args": [self.stop_address]}])
+                    payload = {"summary": "Update stop contact", "arguments": {"patch": {"instruction_edits": [edit]}}}
+                elif request.response_contract.name != "compact_ladder":
                     # Regeneration with a saved version enters the existing edit
                     # protocol, which requests ladder_v1 rather than compact JSON.
                     from application.compact_protocol import expand_compact_ladder

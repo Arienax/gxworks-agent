@@ -37,6 +37,21 @@ from plc.specification.legacy_migration import migrate_legacy_approach
 from knowledge.patterns import classify_request
 
 
+@pytest.mark.parametrize("lines, feedback", [
+    (["LD X0", "OR Y0", "ANI X1", "OUT Y0"], True),
+    (["LD X0", "OR Y0", "MPS", "AND X1", "OUT M0", "MPP", "OUT Y0"], True),
+    (["LD X0", "MPS", "OR Y0", "OUT M0", "MPP", "OUT Y0"], False),
+    (["LD X0", "ORI Y0", "OUT Y0"], False),
+    (["LD Y0", "OUT M0", "LD X0", "OUT Y0"], False),
+])
+def test_ordered_self_hold_follows_the_coil_accumulator_across_display_breaks(lines, feedback):
+    rows = [{"op": line.split()[0], "args": line.split()[1:]} for line in lines]
+    ladder = {"rungs": [{"ordered_instructions": rows[:2]}, {"ordered_instructions": rows[2:]}]}
+    features = inspect_ladder_features(ladder, plc_model="FX3U")
+    assert ("self_hold" in features["structures"]) is feedback
+    assert "OUT" in features["opcodes"] and "Y0" in features["devices"]
+
+
 def _construction_expression(op, name=None, value=None, args=()):
     result = {'op': op, 'type': {'kind':'bool'}}
     if name is not None: result['name'] = name

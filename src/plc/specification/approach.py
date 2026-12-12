@@ -762,6 +762,32 @@ def _devices_in_value(value):
     return {item.upper() for item in _DEVICE_RE.findall(str(value or ""))}
 
 
+def _ordered_self_hold(rows):
+    """Match a positive contact to its own coil on the stored accumulator path."""
+    from plc.ordered_source import project_ordered_graph
+
+    if not any(row.get("op") == "OUT" and len(row.get("args", [])) == 1 for row in rows):
+        return False
+    contacts = {}
+    for event in project_ordered_graph({"ordered_instructions": rows}):
+        if event["kind"] == "expression":
+            pending, addresses = [event["expression"]], set()
+            while pending:
+                node = pending.pop()
+                if node["kind"] in {"and", "or"}:
+                    pending.extend(node["children"])
+                elif node["kind"] == "reference":
+                    addresses.update(contacts[node["anchor"]])
+                elif node["kind"] == "contact" and node["op"] in {"LD", "AND", "OR"}:
+                    addresses.update(node["args"])
+            contacts[event["anchor"]] = addresses
+        elif event["kind"] == "output" and event["op"] == "OUT" and len(event["args"]) == 1:
+            target = event["args"][0]
+            if target in contacts[event["anchor"]]:
+                return True
+    return False
+
+
 def inspect_ladder_features(ladder, *, plc_model=None):
     opcodes = set()
     devices = set()
@@ -778,8 +804,24 @@ def inspect_ladder_features(ladder, *, plc_model=None):
         for address, label in ((ladder or {}).get("device_comments") or {}).items()
     }
 
-    for rung in (ladder or {}).get("rungs") or []:
-        if not isinstance(rung, Mapping):
+    rungs = (ladder or {}).get("rungs") or []
+    ordered = [row for rung in rungs if isinstance(rung, Mapping)
+               for row in rung.get("ordered_instructions", [])]
+    if ordered:
+        from plc.ir import analyze_instruction_access
+        from plc.ordered_source import split_ordered_circuits
+
+        for row in ordered:
+            if not row.get("op"):
+                continue
+            opcodes.add(row["op"])
+            reads, writes = analyze_instruction_access(row["op"], row.get("args", []), plc_model=plc_model or "FX3U")
+            devices.update(reads)
+            devices.update(writes)
+        if any(_ordered_self_hold(rows) for _, rows, _ in split_ordered_circuits(ordered)):
+            structures.add("self_hold")
+    for rung in rungs:
+        if not isinstance(rung, Mapping) or "ordered_instructions" in rung:
             continue
         rung_reads = set()
         rung_coils = set()
