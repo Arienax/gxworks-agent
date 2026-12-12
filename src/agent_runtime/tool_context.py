@@ -36,6 +36,7 @@ class ToolContext:
     allow_gx3_file_output: bool = False
     allow_gx3_scenario: bool = False
     allow_live_editor: bool = False
+    cancelled: Optional[Callable[[], bool]] = None
 
     @property
     def project_id(self) -> str:

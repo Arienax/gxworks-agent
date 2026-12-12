@@ -564,6 +564,7 @@ Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and M
 | `tests/test_mcp_onboarding_routes.py` | focused coverage for mcp onboarding routes |
 | `tests/test_mcp_product_launcher.py` | focused coverage for mcp product launcher |
 | `tests/test_bus_motion_mcp.py` | Local communication and motion tool discovery, real stdio input/output contracts, successful copies and refusals |
+| `tests/test_mcp_discovery.py` | Compact MCP discovery, language and platform ranking, visibility and read/write routing |
 | `tests/test_mcp_service.py` | focused coverage for mcp service |
 | `tests/test_mcp_tool_adapter_compat.py` | local MCP tool discovery and wire schema compatibility across SDK versions |
 | `tests/test_live_editor_tools.py` | local-only active editor discovery, input schemas, read limits and write receipts |
