@@ -298,10 +298,13 @@ class ToolRegistry:
                             and 'manual_references' not in document and 'manual_references' not in inputs):
                         # Editing an existing source needs locations for the change,
                         # not a fresh retrieval over every instruction in the file.
+                        from application.generation_context import generation_lookup_requested
                         from knowledge.manual_locator import locate_manuals
-                        document['manual_references'] = locate_manuals(
-                            decoded['user_requirement'], plc_model=context.plc_model,
-                            language=document.get('target_mode'))['references']
+                        request = decoded['user_requirement']
+                        language = document.get('target_mode')
+                        if generation_lookup_requested(request, context.plc_model, target_mode=language):
+                            document['manual_references'] = locate_manuals(
+                                request, plc_model=context.plc_model, language=language)['references']
                     refs = (document.get('references') if name == 'search_plc_manual' else
                             document.get('manual_references') or inputs.get('manual_references'))
                     document['manual_workflow'] = manual_read_workflow(refs or [])

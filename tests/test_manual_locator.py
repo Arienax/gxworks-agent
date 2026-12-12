@@ -535,6 +535,20 @@ def test_external_mount_and_runtime_status(monkeypatch, tmp_path, layout):
     assert not _annotations() and not entries()
 
 
+@pytest.mark.parametrize("cpu,request_text,opcode", [
+    ("FX3U", "X0 接通时用 DZCP 比较双字 D20 与上下限。", "DZCP"),
+    ("Q03UDV", "X1 接通时执行 WSFL D20 D200 K16 K2。", "WSFL"),
+    ("Q03UDV", r"X2 接通时执行 BMOV U1\G80Z1 D200 K4。", "BMOV"),
+])
+def test_direct_generation_retains_explicit_manual_targets(cpu, request_text, opcode):
+    from application.confirmed_generation_context import build_direct_generation_context
+    from application.generation_context import generation_lookup_requested
+
+    assert generation_lookup_requested(request_text, cpu, target_mode="ladder")
+    context = build_direct_generation_context(request_text, cpu)
+    assert any(opcode in row["matched_targets"] for row in context.knowledge_context.manual_references)
+
+
 def test_fx_comparison_contacts_select_operand_tables_instead_of_logical_operations():
     from knowledge.manual_locator import locate_manuals, manual_read_workflow
     for op, page in [('LD>=', 656), ('AND>=', 658), ('ANDD<>', 658), ('OR<=', 660)]:
