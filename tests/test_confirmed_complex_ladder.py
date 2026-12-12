@@ -217,8 +217,13 @@ def test_q00uj_parallel_compare_and_block_move_keep_source_without_template(gene
     monkeypatch.setattr(gxw_delivery, "create_blank", unavailable)
     client, service, provider = generation
     pid = client.post("/api/projects", json={"name": "source", "plc_model": "Q00UJ"}).json()["id"]
-    text = "Compare two input paths and transfer a double word and a block."
-    service.store.set_confirmed_spec(pid, {"summary": text, "io_table": [], "parameters": []})
+    text = "Compare two input paths, execute DMOV D10 D20, then BMOV D30 D40 K4 on X3."
+    # The public references-only catalogue has no Q00UJ DMOV parameter order.
+    # Bind the exact requested operands in the confirmed specification.
+    service.store.set_confirmed_spec(pid, {
+        "summary": text, "io_table": [], "parameters": [],
+        "selected_approach": {"name": "Transfer", "explicit_user_constraints": {
+            "instruction_instances": [{"opcode": "DMOV", "operands": ["D10", "D20"]}]}}})
     provider.answer = lambda request: {"r": [
         {"i": [{"or": [["NO X0", "NC X1"], ["NO X2", ">= D0 K5"]]}], "o": ["DMOV D10 D20"]},
         {"i": ["NO X3"], "o": ["BMOV D30 D40 K4"]}]}
