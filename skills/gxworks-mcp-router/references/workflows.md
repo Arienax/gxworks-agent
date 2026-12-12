@@ -1,5 +1,25 @@
 # 按任务选择工作流
 
+## 创建 GX3 或 PCW 坐标凸轮
+
+本地工具直接读写工程副本，无需选定 Agent 工程。对 RD77GF4 GX3 使用 `create_gx3_cam_project`，对 QD77MS2/4/16 PCW 使用 `create_pcw_project`。用 `diagnose_cam_curve` 确认模板的 `model`、`axes` 和 `cams`。GX3 须已打开过 RD77GF4 的模块扩展参数并保存，多个运动模块时传 `module_member`。省略 `template_path` 时使用 `%LOCALAPPDATA%\gxworks-agent\templates` 下的 `RD77GF4.gx3` 或 `QD77MS2.pcw`。CPU 和模块地址沿用模板，放大器分配可另外导入。
+
+`cams` 每张表传 `cam_number`，并传整数 `master`、`position` 组成的 `points` 或同号 101 型脉冲 `csv_path`。默认保留坐标，传采样选项后从锚点求解。`axes` 可一起更新 Pr.2、Pr.3、Pr.8，先确认单位和倍率。默认使用零凸轮模板，已有表时用 `append=true` 追加未占用编号。修改已有表用 `adjust_cam_curve`。
+
+预览用 `output_policy="preview"`。给定限值后默认 `checked`，所有新增表均须具备限值并通过。核对 `published`、`motion_check`、`preserved_cam_numbers` 和各表点数。有 `cam_storage_estimated=true` 时总容量含估算值。`offline_readback` 表示文件回读，原生冷开、导出和设备运行分别记录。
+
+## 配置 Simple Motion 工程
+
+用 `inspect_motion_project(path=...)` 核对模块、轴单位、凸轮清单和 `findings`。`axes` 和 `sections` 可筛选，`first`、`count` 分页读取 1–600 号定位行。`plc_interface` 给出模块相对地址与已配启动号。
+
+多轴插补从基准轴的 `motion.positions[]` 传完整有序的 `partners`。例如 `{"axis":1,"number":20,"method":"absolute","address":1000,"speed":5000,"partners":[{"axis":2,"address":0}]}`。圆弧两轴都给 `arc_address`，RD77GF4 螺旋再给直线轴的 `address` 和 `pitches`。四轴直线和多轴速度控制用基准轴速度，圆弧与螺旋用合成速度。核对轴参数 Pr.20 与 RD 行内 Da.29，两者的枚举不同。回读的 `interpolation_axis` 从 `reference_axis` 修改，省略 `partners` 保持原组，改回单轴显式传 `[]`。
+
+定位表用 `jump` 的 `jump_to` 和 `condition`（0 无条件，1–10 对应启动块的条件号），`loop` 的 `repetitions` 和 `lend`。块启动的 `for`、`next` 独立配置。速度转位置用 `speed_position_forward` 或 `speed_position_reverse`，位置转速度用 `position_speed_forward` 或 `position_speed_reverse`，位移传非负整数。
+
+用 `configure_motion_project(path=..., motion=..., preview=true)` 预览，再改用新 `output_path`。新建凸轮时可把同一个 `motion` 传给创建工具。完整字段见 `configure_motion_project`。`system_path` 从同型号原生工程替换全部轴的驱动设置。`axis_parameters` 用原始整数单位，不能与创建工具的 `axes` 简写并用。`marks` 按号编辑。`positions` 按轴和编号逐行更新，`blocks[].steps` 替换整段，`conditions` 按号替换。`servo_inputs` 配置输入，`synchronous_axes` 以 `axis`、`main_axis` 和 `cam_number` 绑定输出。`cams[].sync` 仅约束曲线。保存后回读 `findings` 并区分离线文件状态和设备运行。
+
+新绑定编码器时用 `encoder_inputs` 配置 1–4，`main_axis` 为 801–804。`encoder_type=201` 表示 CPU 传入编码器值。`main_axis=201` 则是 QD77MS 第 1 指令生成轴，用 `command_axes` 和 `command_positions`，每轴 100 行，需模板已有对应记录。
+
 ## 新建 Direct / Design
 
 完整步序、时序、算法、跨品牌/语言移植以及明确要求“直接生成”使用 Direct。开放式工艺需要权衡方案时使用 Design；不能仅因程序复杂就强制 Design。

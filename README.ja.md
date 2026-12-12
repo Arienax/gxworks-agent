@@ -127,6 +127,16 @@ GX Works3 COM はローカルに登録された TypeLib を使用します。第
 
 ![GXW の版レビューと任意のローカルコンパイル、GX3 の内容確認、編集、コンパイル、Simulator3 のシナリオ](resources/assets/feature-workflow-ja.png)
 
+## 電子カムの作成・診断と調整
+
+[RD77GF4 の GX3 には `create_gx3_cam_project`、QD77MS2/4/16 の PCW には `create_pcw_project`](docs/pcw-creation.md) を使います。カム未登録のテンプレートから複数のカムを作成したり、既存のプロジェクトのコピーに空き番号で追加したりできます。パルス座標、形式 101 の CSV、基準点からの制約付きサンプリングに対応し、軸パラメータも同時に設定できます。
+
+[Simple Motion の設定](docs/motion-project.md)は新規作成時の `motion` と既存ファイルの編集で共通です。`inspect_motion_project` で内容を確認し、`configure_motion_project` で同一機種のドライブ設定の取り込み、マーク検出、位置決めデータ、ブロック始動、同期制御の設定を行い、別ファイルに保存できます。
+
+`diagnose_cam_curve` で形式 101 の座標 CSV、QD77MS の PCW、RD77GF4 を含む GX3 を読み取れます。`adjust_cam_curve` は同じ形式の新しいファイルに出力します。点数を指定する場合は `point_count`、同期区間と基準点を保ちながら候補の中から最小点数を求める場合は `sampling.strategy="constrained"` を使います。
+
+`output_policy="preview"` ではファイルを作成せずに結果を確認できます。制限値を指定すると、既定では検査に合格した場合に出力します。[追従切断の計算例と MCP の呼び出し方](docs/flying-shear-sampling.md)（中国語）
+
 <a name="diagnostics"></a>
 
 ## 診断とシミュレーション
