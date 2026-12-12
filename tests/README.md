@@ -359,6 +359,7 @@ Owns confirmed-spec to Agent B generation, selected-approach contracts, candidat
 | `tests/test_candidate_diff.py` | focused coverage for candidate diff |
 | `tests/test_change_scope.py` | focused coverage for change scope |
 | `tests/test_confirmed_compatibility.py` | focused coverage for confirmed compatibility |
+| `tests/test_confirmed_complex_ladder.py` | FX3U multi-operand generation, double-word access, Q03UDV indexed module memory edits, offline GXW readback and invalid operand diagnostics |
 | `tests/test_confirmed_generation_regressions.py` | focused coverage for confirmed generation regressions |
 | `tests/test_contract_conflict_resolution.py` | focused coverage for contract conflict resolution |
 | `tests/test_contract_repair_planner.py` | contract-repair violation structure, repair scope and repairability policy |
