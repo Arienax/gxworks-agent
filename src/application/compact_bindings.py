@@ -92,6 +92,24 @@ class CompactBindings:
         owner = registry.definition_header(opcode, cpu=self.plc_model) or {}
         return None if owner.get("call_available") is False else form
 
+    def _member_parameters(self, opcode, count):
+        """A combined CPU name may have separate, equivalent owner facts."""
+        from plc.target_identity import target_identity_state
+
+        members, reason = target_identity_state(self.plc_model)
+        if reason or not members or len(members) < 2:
+            return None
+        common = None
+        for cpu in members:
+            signature = CompactBindings(cpu)._signature(opcode, count)
+            if signature is None:
+                return None
+            params = [{**param, "name": param["name"].upper()} for param in signature["parameters"]]
+            if len({param["name"] for param in params}) != count or (common is not None and params != common):
+                return None
+            common = params
+        return common
+
     def _signature(self, opcode, count):
         key = opcode, count
         if key in self._forms:
@@ -106,18 +124,25 @@ class CompactBindings:
         else:
             names = bind_operand_signature(spec.definition_facts, target=opcode, plc_model=self.plc_model,
                 language="ladder", context={"project_mode": "native_ladder_instruction"})
-        if names is None or len(names) != count or not spec.accepts_arity(count) or len(set(names)) != count:
+        if not spec.accepts_arity(count):
             return None
-        params = []
-        for index, name in enumerate(names):
-            item = {"name": name}
-            if index < len(spec.operands):
-                operand = spec.operands[index]
-                if operand.data_type != "any":
-                    item.update(type=operand.data_type, role=operand.role.value)
-                if operand.word_count > 1:
-                    item["words"] = operand.word_count
-            params.append(item)
+        if names is None:
+            params = self._member_parameters(opcode, count) if "/" in self.plc_model else None
+            if params is None:
+                return None
+        else:
+            if len(names) != count or len(set(names)) != count:
+                return None
+            params = []
+            for index, name in enumerate(names):
+                item = {"name": name}
+                if index < len(spec.operands):
+                    operand = spec.operands[index]
+                    if operand.data_type != "any":
+                        item.update(type=operand.data_type, role=operand.role.value)
+                    if operand.word_count > 1:
+                        item["words"] = operand.word_count
+                params.append(item)
         result = {"form_ref": f"{self.plc_model}:{opcode}:{count}", "opcode": opcode, "parameters": params}
         self._forms[key] = result
         return result
@@ -129,7 +154,7 @@ class CompactBindings:
             if form is None:
                 continue
             spec = form.spec
-            counts = {len(spec.native_operand_order), *(len(s.operands) for s in spec.native_overloads)}
+            counts = {len(spec.native_operand_order), len(spec.operands), *(len(s.operands) for s in spec.native_overloads)}
             if spec.min_operands is not None:
                 counts.add(spec.min_operands)
             if spec.max_operands is not None:

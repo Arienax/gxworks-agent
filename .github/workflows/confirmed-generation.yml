@@ -6,6 +6,7 @@ on:
     paths:
       - 'src/application/analysis_context.py'
       - 'src/application/analysis_results.py'
+      - 'src/application/compact_bindings.py'
       - 'src/application/compact_protocol.py'
       - 'src/application/confirmed_generation_context.py'
       - 'src/application/context_compiler.py'
@@ -79,7 +80,7 @@ jobs:
           from="$BASE_SHA"
           to="$HEAD_SHA"
           git diff --name-only "$from"..."$to" > changed-files.txt
-          if grep -Eq '^(requirements(\.txt|/)|src/(application/(analysis_context\.py|analysis_results\.py|compact_protocol\.py|confirmed_generation_context\.py|context_compiler\.py|generation_receipts\.py|planning\.py|prompts\.py|request_intent\.py)|knowledge/|gx3/(ld[^/]*\.py|writer\.py)|gxworks3/project_xml\.py|gxw/token[^/]*\.py|plc/(storage/|instruction_knowledge\.py|ir\.py|ordered_source\.py|specification/))|tests/(test_analysis_.*\.py|test_confirmed_.*\.py|test_gx3_ld_builder\.py|test_context_compiler\.py|test_context_refresh_runtime\.py|test_instruction_fact_context\.py|test_intent_evidence_handoff\.py|test_optional_hardware_parameters\.py|test_spec_choice_metadata\.py|test_approach_contracts\.py|test_program_exploration\.py)|\.github/workflows/confirmed-generation\.yml$)' changed-files.txt; then
+          if grep -Eq '^(requirements(\.txt|/)|src/(application/(analysis_context\.py|analysis_results\.py|compact_bindings\.py|compact_protocol\.py|confirmed_generation_context\.py|context_compiler\.py|generation_receipts\.py|planning\.py|prompts\.py|request_intent\.py)|knowledge/|gx3/(ld[^/]*\.py|writer\.py)|gxworks3/project_xml\.py|gxw/token[^/]*\.py|plc/(storage/|instruction_knowledge\.py|ir\.py|ordered_source\.py|specification/))|tests/(test_analysis_.*\.py|test_confirmed_.*\.py|test_gx3_ld_builder\.py|test_context_compiler\.py|test_context_refresh_runtime\.py|test_instruction_fact_context\.py|test_intent_evidence_handoff\.py|test_optional_hardware_parameters\.py|test_spec_choice_metadata\.py|test_approach_contracts\.py|test_program_exploration\.py)|\.github/workflows/confirmed-generation\.yml$)' changed-files.txt; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"

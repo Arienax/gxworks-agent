@@ -72,6 +72,33 @@ def test_gxw_complex_source_round_trip_per_storage_group(cpu):
     assert listing.reconstruct() == raw
 
 
+@pytest.mark.parametrize("cpu", ["Q02/Q02H", "FX3U/FX3UC", "L02/L02-P"])
+def test_combined_cpu_binds_matching_member_signatures_only(monkeypatch, cpu):
+    from application.compact_bindings import CompactBindings
+
+    first, second = cpu.split("/")
+    signatures = {first: ["s", "d"], second: ["S", "D"]}
+    # Both owner stores may be available even when the combined menu entry
+    # has no operand order. Exercise the same condition in references-only CI.
+    def signature(groups, *, plc_model, **kwargs):
+        return signatures.get(plc_model)
+
+    monkeypatch.setattr("plc.instruction_constraints.bind_operand_signature", signature)
+    bindings = CompactBindings(cpu)
+    form, = bindings.instruction_forms(["DMOV"])
+    assert form["form_ref"] == f"{cpu}:DMOV:2"
+    assert [item["name"] for item in form["parameters"]] == ["S", "D"]
+    assert bindings.accepts_positional("DMOV", 2)
+    assert not bindings.accepts_positional("DMOV", 3)
+    value = bindings.call({"form_ref": form["form_ref"], "parameters": [
+        {"name": "D", "value": "D20"}, {"name": "S", "value": "K100000"}]}, "output")
+    assert value["operands"] == ["K100000", "D20"]
+    signatures[second] = ["D", "S"]
+    assert not CompactBindings(cpu).accepts_positional("DMOV", 2)
+    del signatures[second]
+    assert not CompactBindings(cpu).instruction_forms(["DMOV"])
+
+
 def test_compiled_owner_dependencies_survive_without_family_catalogue():
     from plc.instruction_knowledge import compose_programming_facts
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
