@@ -555,6 +555,16 @@ def _compact_edit_context(context, arguments, current_ladder, confirmed_spec, ca
                             'Do not repeat selection records. Read additional saved networks with read_network.'}}
 
 
+def _serial_error(opcode, applicability):
+    from agent_runtime.tool_errors import ToolPreconditionError
+
+    minimum = applicability['cpu_serial_first_five_minimum']
+    return ToolPreconditionError('CPU_SERIAL_BELOW_MINIMUM',
+        f'{opcode} 要求 CPU 序列号前五位至少为 {minimum:05d}，当前已确认值低于要求。'
+        '请核对硬件或确认替代方案，不要重复提交同一指令。',
+        details={'opcode': opcode, 'applicability': applicability, 'retryable': False})
+
+
 def _create_program_candidate(
     context: ToolContext, arguments: Mapping[str, Any], *, generation_handoff=None,
 ) -> Dict[str, Any]:
@@ -594,6 +604,9 @@ def _create_program_candidate(
         facts = (context.direct_input or {}).get('facts')
         candidate_spec = (facts if isinstance(facts, Mapping) else
                           project_direct_user_facts(generation_handoff['raw_requirement'], context.plc_model, confirmed_spec))
+    if arguments.get('_added_devices'):
+        from application.candidate_edits import check_edit_devices
+        check_edit_devices(arguments['_added_devices'], (generation_handoff or {}).get('raw_requirement'), candidate_spec)
     wrapped = set(ladder) == {'result'} or ('program' in ladder and set(ladder) <= {'program', 'decisions', 'open_items'})
     if is_direct or wrapped:
         from plc.specification.decision_basis import DecisionSources
@@ -632,11 +645,27 @@ def _create_program_candidate(
         if generation_handoff is not None:
             generation_handoff = {**generation_handoff, **{key: prepared[key] for key in (
                 'operation_binding', 'construction_binding', 'confirmed_predicate_binding')}}
+    local_repairs = []
+    applicability = {}
     if arguments.get('_instruction_research') is not None:
         from application.compact_bindings import CompactBindings, positional_form_issues
+        from application.field_repair import repair_duplicate_modifiers
         from agent_runtime.tool_errors import ToolPreconditionError
-        issues = positional_form_issues(ladder, candidate_spec or {},
-                                       CompactBindings(context.plc_model, candidate_spec))
+        bindings = CompactBindings(context.plc_model, candidate_spec)
+        issues = positional_form_issues(ladder, candidate_spec or {}, bindings)
+        if issues and not fragment_receipt:
+            ladder, local_repairs = repair_duplicate_modifiers(ladder, issues, context.plc_model,
+                requirement=(generation_handoff or {}).get('raw_requirement', ''), specification=candidate_spec)
+            if local_repairs:
+                issues = positional_form_issues(ladder, candidate_spec or {}, bindings)
+        if is_direct and not fragment_receipt and not issues:
+            from application.field_repair import repair_zone_order
+            local_repairs.extend(repair_zone_order(ladder.get('rungs', []), context.plc_model,
+                                                   generation_handoff.get('raw_requirement')))
+        applicability = bindings.applicability
+        for issue in issues:
+            if issue['reason'] == 'cpu_serial_below_minimum':
+                raise _serial_error(issue['opcode'], applicability[issue['opcode']])
         if issues:
             missing = list(dict.fromkeys(row['opcode'] for row in issues
                                          if row['reason'] == 'instruction_form_unresolved'))
@@ -646,13 +675,29 @@ def _create_program_candidate(
                 next_actions=[{'tool': 'search_plc_manual', 'arguments': {
                     'query': ' '.join(missing), 'plc_model': context.plc_model, 'language': 'ladder',
                     'aspects': ['arity', 'order', 'roles', 'devices', 'constraints']}}] if missing else [])
-    candidate = core.create_program_candidate(
-        ladder,
-        plc_model=context.plc_model,
-        program_name=arguments.get("program_name", (context.program_ir or {}).get("program_name", "MAIN")),
-        confirmed_spec=candidate_spec,
-        previous_program=context.program_ir,
-    )
+    def prepare(value):
+        return core.create_program_candidate(
+            value, plc_model=context.plc_model,
+            program_name=arguments.get("program_name", (context.program_ir or {}).get("program_name", "MAIN")),
+            confirmed_spec=candidate_spec, previous_program=context.program_ir)
+    from plc.validation import PLCJsonValidationError
+    try:
+        candidate = prepare(ladder)
+    except PLCJsonValidationError as error:
+        from plc.candidate_repair import validation_diagnostic
+        from application.field_repair import plan, apply, deterministic_response
+        diagnostic = validation_diagnostic(error)
+        if not diagnostic['path'].endswith(('.branch_id', '.y_offset_level')):
+            raise
+        repair = plan(ladder, [diagnostic], context.plc_model)
+        if not repair or repair['target']['strategy'] != 'deterministic':
+            raise
+        target = repair['target']
+        ladder = apply(ladder, deterministic_response({'repair_mode': 'field_patch', **repair}), repair)
+        candidate = prepare(ladder)
+        local_repairs.append({'path': target['path'], 'after': target['deterministic_value']})
+    if applicability:
+        candidate['diagnostics']['instruction_applicability'] = applicability
     from simulator.io_example import check_independent_acceptance, check_io_example
     from application.spec_document import project_acceptance_cases, project_behavior_cpu
     from plc.ir import ir_to_ladder
@@ -708,9 +753,8 @@ def _create_program_candidate(
                         fragment_review=copy.deepcopy((fragment_receipt or {}).get('interference_review')))
         if "program_size" in compiled:
             metadata["program_size"] = compiled["program_size"]
-        import hashlib
         payload = dict(target_mode="ladder", plc_model=context.plc_model, staging_dir=directory, metadata=metadata,
-                       artifacts={key: {"path": value, "sha256": hashlib.sha256((Path(directory) / value).read_bytes()).hexdigest()}
+                       artifacts={key: {"path": value, "sha256": compiled["hashes"][key]}
                                   for key, value in compiled["artifacts"].items()})
         frozen_candidate = pack_candidate(payload, directory)
     if not isinstance(generation_handoff, dict):
@@ -745,6 +789,10 @@ def _create_program_candidate(
     generation_handoff["confirmed_spec_sha256"] = (
         canonical_sha256(confirmed_spec) if confirmed_spec is not None else None)
     generation_handoff["external_model_use"] = "not_observed"
+    if local_repairs:
+        generation_handoff['local_repairs'] = local_repairs
+    if applicability:
+        generation_handoff['instruction_applicability'] = applicability
     action = {
         "type": "accept_generated_program",
         "project_id": context.project_id,
@@ -775,6 +823,7 @@ def _create_program_candidate(
         action.update(base_version_id=context.version_id, base_ir_sha256=canonical_sha256(context.program_ir))
     return {
         "requires_confirmation": True,
+        **({'local_repairs': local_repairs} if local_repairs else {}),
         "message": "程序候选已通过结构检查和临时编译，等待工程确认；有限行为回放见独立结果，原生验证尚未执行。",
         "candidate_id": candidate["candidate_id"],
         "revision": candidate["revision"],
@@ -847,7 +896,27 @@ class GenerationToolHandlers:
         return handoff
 
     def candidate(self, context, arguments):
-        return self.candidate_builder(context, arguments, generation_handoff=self._handoff(context, arguments))
+        from application.compact_protocol import CompactProtocolError
+        from agent_runtime.tool_errors import ToolPreconditionError
+        try:
+            return self.candidate_builder(context, arguments, generation_handoff=self._handoff(context, arguments))
+        except CompactProtocolError as error:
+            diagnostic = getattr(error, 'binding_diagnostic', None)
+            if diagnostic:
+                if diagnostic.get('reason') == 'cpu_serial_below_minimum':
+                    raise _serial_error(diagnostic['opcode'], diagnostic['expected']) from error
+                actions = []
+                if diagnostic.get('opcode') and diagnostic.get('reason') == 'instruction_form_unresolved':
+                    actions.append({'tool': 'search_plc_manual', 'arguments': {
+                        'query': diagnostic['opcode'], 'plc_model': context.plc_model, 'language': 'ladder',
+                        'aspects': ['arity', 'order', 'roles', 'devices', 'constraints']}})
+                raise ToolPreconditionError('INVALID_COMPACT_LADDER',
+                    f'{error.path} 的参数与当前工程不符，请根据 binding_diagnostic 核对实际值和要求。',
+                    details={'path': error.path, 'binding_diagnostic': diagnostic}, next_actions=actions) from error
+            raise ToolPreconditionError('INVALID_COMPACT_LADDER',
+                f'{error} 请检查 ladder 内的程序。r 是梯级数组，b 是分支数组，i 和 o 各为数组。'
+                '触点、线圈和位置指令可写成字符串。Direct 可直接传 r、device_comments，选型记录放在同级 decisions。',
+                details={'path': error.path, 'reason': error.reason, 'keyword': error.schema_keyword}) from error
 
     def fbd(self, context, arguments):
         handoff = self._handoff(context, arguments)

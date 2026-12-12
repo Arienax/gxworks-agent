@@ -107,16 +107,14 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
     if is_references_only():
         from application.compact_bindings import CompactBindings
         from knowledge.manual_locator import locate_manuals
-        from knowledge.analysis_router import route_analysis_request
-        from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 
         located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
                                  aspects=arguments.get('aspects'), debug=debug)
         forms = []
         if language in {None, 'ladder'} and located['references']:
-            route = route_analysis_request(query, resolve_opcode=lambda opcode:
-                DEFAULT_INSTRUCTION_REGISTRY.resolve_form(opcode, cpu=context.plc_model))
-            forms = CompactBindings(context.plc_model).instruction_forms(route.opcodes)
+            targets = {op for row in located['references'] if row.get('reference_kind') == 'instruction'
+                       for op in row['matched_targets'] if re.fullmatch(r'[A-Z][A-Z0-9_]*', op)}
+            forms = CompactBindings(context.plc_model).instruction_forms(targets)
         return {**scope, **located, 'mode': 'references_only', 'results': [],
                 'count': len(located['references']), **({'instruction_forms': forms} if forms else {})}
 

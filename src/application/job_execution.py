@@ -198,6 +198,7 @@ class JobExecution:
         elif kind == "agent":
             from agent_runtime.agent import run_tool_agent
             result = run_tool_agent(text, context=context, runtime=self.projects.runtime, provider=provider, read_only=True,
+                                    focused_tools=True,
                 conversation_history=project.get("messages", []), response_language=language,
                 on_progress=lambda m: ctx.emit("progress", {"message": m}),
                 on_reasoning_chunk=lambda t: ctx.emit("reasoning", {"text": t}),

@@ -96,6 +96,18 @@ def project_confirmed_specification(confirmed_spec):
     source = (generation_io_snapshot(dict(confirmed_spec), protected_ids=QUESTION_IDS)
               if isinstance(confirmed_spec, Mapping) else None)
     projected = public_generation_specification(source) or {}
+    # Carry the normalized five digits even when the source was a project or
+    # execution field outside the public hardware projection.
+    from plc.validation import _confirmed_instruction_versions
+    serial = _confirmed_instruction_versions(confirmed_spec).get('cpu_serial_first_five')
+    if serial is not None:
+        if not isinstance(projected.get('hardware_profile'), dict):
+            projected['hardware_profile'] = {}
+        projected['hardware_profile']['serial_first5'] = serial
+    else:
+        for field in ('hardware_profile', 'hardware_context'):
+            if isinstance(projected.get(field), dict):
+                projected[field].pop('serial_first5', None)
     if projected:
         projected["schema_version"] = 4
     # Preserve the existing public-projection contract: malformed optional

@@ -363,6 +363,45 @@ def _node_interfaces(nodes, interfaces, path, issues):
     return result
 
 
+def normalize_fbd_wiring(candidate, context):
+    """Match declared pins and fixed INT literals without inferring types or connections."""
+    from copy import deepcopy
+
+    changes = []
+    interfaces = {row["name"].casefold(): row for row in context["blocks"]}
+    result = deepcopy(candidate)
+    for n, network in enumerate(result.get("networks") or ()):
+        nodes = network.get("nodes") or ()
+        root = f"networks[{n}]"
+        errors = []
+        blocks = _node_interfaces(nodes, interfaces, root, errors)
+        if errors or len(blocks) != len(nodes):
+            continue
+        targets = defaultdict(set)
+        for i, edge in enumerate(network.get("connections") or ()):
+            for side, direction in (("source", "outputs"), ("target", "inputs")):
+                end = edge[side]
+                block, port = blocks.get(end["node"]), end.get("port")
+                if not block or not port:
+                    continue
+                matches = [pin["name"] for pin in block[direction] if pin["name"].casefold() == port.casefold()]
+                if len(matches) == 1 and matches[0] != port:
+                    end["port"] = matches[0]
+                    changes.append(dict(path=f"{root}.connections[{i}].{side}.port", before=port, after=matches[0]))
+            target = edge["target"]
+            dtype = _signal_type({"kind": "block"}, blocks.get(target["node"]), target.get("port"),
+                                 "inputs", {}, context["cpu"])
+            targets[edge["source"]["node"]].add(dtype)
+        for i, node in enumerate(nodes):
+            symbol = node.get("symbol") or ""
+            if (context["cpu"] == "FX5U" and node["kind"] == "inVariable" and targets[node["key"]] == {"INT"}
+                    and re.fullmatch(r"INT#[+-]?[0-9]{1,5}", symbol, re.I | re.ASCII)
+                    and -32768 <= (value := int(symbol[4:])) <= 32767):
+                node["symbol"] = f"K{value}"
+                changes.append(dict(path=f"{root}.nodes[{i}].symbol", before=symbol, after=node["symbol"]))
+    return result, changes
+
+
 def lint_gx3_fbd_candidate(candidate, context, *, reuse_requirements=()):
     """Check candidate interfaces, one-off ST wrappers and explicit graph requirements."""
     issues, calls = [], defaultdict(list)

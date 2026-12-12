@@ -44,6 +44,21 @@ def test_planning_row_shape_is_checked_and_repaired_at_the_failing_path(section,
     assert current_analysis_protocol_violations(prepare_analysis_payload(repaired)) == []
 
 
+def test_empty_legacy_metadata_is_removed_without_removing_constraints():
+    from application.analysis_repair import plan_analysis_repair
+
+    item = {"name": "A", "description": "copy", "implementation_semantics": [], "generation_contract": {}}
+    payload = {"summary": "copy", "approaches": [item]}
+    plan = plan_analysis_repair(payload, "")
+    assert "generation_contract" not in plan["base"]["approaches"][0]
+    assert {"path": "/approaches/0/generation_contract", "action": "remove_empty_metadata"} in plan["receipt"]["local"]
+    assert item["generation_contract"] == {}
+    item["generation_contract"]["required_structures"] = ["self_hold"]
+    review = plan_analysis_repair(payload, "")
+    assert review["base"]["approaches"][0]["generation_contract"] == item["generation_contract"]
+    assert any(row["path"] == "/approaches/0/generation_contract" for row in review["targets"])
+
+
 def test_instruction_choices_use_local_analysis_repair():
     from application.analysis_repair import apply_analysis_repair, plan_analysis_repair
 

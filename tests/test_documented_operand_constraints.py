@@ -8,6 +8,42 @@ from plc.instruction_constraints import _condition
 from plc.instruction_definition import UnknownInstructionSemantics
 
 
+def test_serial_qualified_form_keeps_hardware_check_separate_from_editor_binding():
+    from plc.instruction_constraints import bind_operand_signature
+
+    uint = {'kind': 'int', 'bits': 32, 'signed': False}
+    guard = {'kind': 'serial_number_minimum', 'digits': 5, 'minimum': '01234',
+             'required_context': [{'digits': 5, 'field': 'cpu_serial_first_five', 'type': 'UINT32',
+                                   'meaning': 'first_five_CPU_serial_digits_as_decimal'}],
+             'predicate': {'op': 'ge', 'type': {'kind': 'bool'}, 'args': [
+                 {'op': 'state', 'type': uint, 'name': 'cpu_serial_first_five'},
+                 {'op': 'constant', 'type': uint, 'value': 1234}]}}
+    fact = {'id': 'example', 'dimension': 'parameters.typed_operands',
+            'status': 'source_verified', 'verification': 'source_checked',
+            'sources': [{'source_id': 'synthetic_serial'}],
+            'scope': {'models': ['Q03UDV'], 'forms': ['TEST'], 'languages': ['ladder']},
+            'conditions': [guard, {'context': 'project_mode', 'equals': 'native_ladder_instruction'}],
+            'value': {'operand_count': 2, 'operands': [{'name': 'S'}, {'name': 'D'}]}}
+    args = dict(target='TEST', plc_model='Q03UDV', language='ladder')
+    context = {'project_mode': 'native_ladder_instruction'}
+    requirements = {}
+    assert bind_operand_signature([fact], **args, context=context) is None
+    assert bind_operand_signature([fact], **args, context=context, structural_requirements=requirements) == ('S', 'D')
+    assert requirements == {'cpu_serial_first_five_minimum': 1234}
+    assert check_fact_constraints([fact], {}, **args, context=context)['status'] == 'unverified'
+    for serial, status in [(1233, 'failed'), (1234, 'passed'), (True, 'unverified')]:
+        current = dict(context, cpu_serial_first_five=serial)
+        assert check_fact_constraints([fact], {}, **args, context=current)['status'] == status
+        assert bool(bind_operand_signature([fact], **args, context=current)) == (status == 'passed')
+    for change in [{'minimum': '01233'}, {'digits': 4}, {'kind': 'unrecognized'}]:
+        changed = dict(fact, conditions=[dict(guard, **change)])
+        assert bind_operand_signature([changed], **args, context=context, structural_requirements={}) is None
+    assert bind_operand_signature([dict(fact, depends_on=['missing'])], **args,
+                                  context=context, structural_requirements={}) is None
+    assert bind_operand_signature([fact], **args, context={'project_mode': 'structured_ladder_block'},
+                                  structural_requirements={}) is None
+
+
 def report(value, *, operands=('M10', 'M100', 'K64', 'K1'), numbers=None,
            model='FX3U', verified=True, extra_signature=None):
     def fact(identity, dimension, body):

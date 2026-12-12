@@ -160,6 +160,18 @@ def _select_system_prompt(target_mode, is_edit_mode=False, user_requirement="", 
     return result
 
 
+def generation_lookup_requested(query, plc_model, *, target_mode=None):
+    """Decide whether the generation request needs a lookup before selecting its source."""
+    from knowledge.analysis_router import has_generation_fact_target
+    from plc.device_definitions import device_definition_targets
+
+    metadata = getattr(query, "metadata", {})
+    return bool(str(query or "").strip()) and (
+        has_generation_fact_target(query, plc_model=plc_model)
+        or bool(device_definition_targets(metadata.get("capability_requirement") or query, plc_model))
+        or (target_mode or metadata.get("target_mode")) == "st")
+
+
 def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="generate",
                              confirmed_context=None, evidence=None,
                              include_design=False, design_query=None):
@@ -217,14 +229,7 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
             else "analysis_fact_retrieval"
         )
     elif normalized_task in {"generate", "edit"}:
-        from knowledge.analysis_router import has_generation_fact_target
-        from plc.device_definitions import device_definition_targets
-        query_metadata = getattr(query, 'metadata', {})
-        feature_query = query_metadata.get('capability_requirement') or query if isinstance(query_metadata, dict) else query
-        should_lookup = bool(query_text) and (
-            has_generation_fact_target(query, plc_model=plc_model)
-            or bool(device_definition_targets(feature_query, plc_model))
-            or query_metadata.get('target_mode') == 'st')
+        should_lookup = generation_lookup_requested(query, plc_model)
         lookup_reason = (
             "generation_fact_retrieval"
             if should_lookup else "no_specific_fact_target"

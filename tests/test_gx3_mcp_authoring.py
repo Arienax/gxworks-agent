@@ -240,6 +240,11 @@ def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkey
         assert context["status"] == "ready" and context["target"]["program"] == "ProgPou"
         assert context["version"] == context["context"]["cpu_capability"]["version"] == version
         assert context["context"]["blocks"]
+        chosen = await call("get_gx3_fbd_context", plc_model="FX5U", requirement=requirement,
+                            block_names=["ton", "unknown_fb"])
+        assert [item["name"] for item in chosen["context"]["blocks"]] == ["TON"]
+        assert chosen["context"]["next_block_offset"] is None
+        assert chosen["context"]["missing_block_names"] == ["unknown_fb"]
         repair = await call("author_gx3_fbd", plc_model="FX5U", requirement=requirement,
                             candidate={"networks": []}, output_path=str(failure))
         assert repair["status"] == "needs_repair" and repair["diagnostics"][0]["repair"] and not failure.exists()
@@ -425,6 +430,15 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
         assert (changed["rung_comment_count"], changed["device_comment_count"]) == (1, 6)
         assert changed["next_actions"][0]["tool"] == "compile_gx3_project"
         assert changed["ladder_static_check"]["rung_summaries"][0]["comment"] == "初始化"
+        checked = await call("edit_gx3_project", gx3_ref=created["gx3_ref"], output_path=str(tmp_path / "ready.gx3"),
+                             ld_rungs=dict(mode="append", rungs=[extra]), device_comments={"D0": "初始值"},
+                             compile_after_edit=True, verify_output=True)
+        assert checked.get("compile_state") == "compiled" and checked["compile"]["cold_reopen"]["status"] == "passed", checked
+        assert checked["output_check"]["comments_checked"] == 1 and not checked["output_check"]["comment_differences"]
+        assert checked["output_check"]["source_count"] > 0
+        lint = await call("lint_gx3_project", gx3_ref=checked["gx3_ref"])
+        assert checked["output_check"]["finding_count"] == lint["finding_count"]
+        assert all(action["tool"] != "compile_gx3_project" for action in checked["next_actions"])
         result = await call("compile_gx3_project", gx3_ref=changed["gx3_ref"], save_output_path=str(compiled))
         trace = await call("trace_gx3_device", gx3_ref=result["gx3_ref"], device="Y10")
         assert trace["comment"] == "运行输出" and trace["unresolved_path_count"] == 0

@@ -535,6 +535,40 @@ def test_external_mount_and_runtime_status(monkeypatch, tmp_path, layout):
     assert not _annotations() and not entries()
 
 
+@pytest.mark.parametrize("cpu,request_text,opcode", [
+    ("FX3U", "X0 接通时用 DZCP 比较双字 D20 与上下限。", "DZCP"),
+    ("Q03UDV", "X1 接通时执行 WSFL D20 D200 K16 K2。", "WSFL"),
+    ("Q03UDV", r"X2 接通时执行 BMOV U1\G80Z1 D200 K4。", "BMOV"),
+])
+def test_direct_generation_retains_explicit_manual_targets(cpu, request_text, opcode):
+    from application.confirmed_generation_context import build_direct_generation_context
+    from application.generation_context import generation_lookup_requested
+
+    assert generation_lookup_requested(request_text, cpu, target_mode="ladder")
+    context = build_direct_generation_context(request_text, cpu)
+    assert any(opcode in row["matched_targets"] for row in context.knowledge_context.manual_references)
+
+
+def test_fx_comparison_contacts_select_operand_tables_instead_of_logical_operations():
+    from knowledge.manual_locator import locate_manuals, manual_read_workflow
+    for op, page in [('LD>=', 656), ('AND>=', 658), ('ANDD<>', 658), ('OR<=', 660)]:
+        refs = locate_manuals(op, plc_model='FX3U/FX3UC', language='ladder')['references']
+        assert refs[0]['matched_targets'][0] == op
+        assert manual_read_workflow(refs)['page_requests'] == [
+            {'manual_id': 'fx3_programming_r', 'pdf_pages': [page, page + 1]}]
+    assert 'Logical product' in locate_manuals('AND', plc_model='FX3U')['references'][0]['section']
+
+
+def test_fx_double_word_manual_requests_use_base_fnc_sections():
+    from knowledge.manual_locator import locate_manuals, manual_read_workflow
+    references = locate_manuals('DZCP DDIV DMUL', plc_model='FX3U', language='ladder', top_k=3)['references']
+    assert {row['matched_targets'][0]: row['pdf_pages'][0] for row in references} == {
+        'DZCP': 249, 'DDIV': 280, 'DMUL': 277}
+    requests = manual_read_workflow(references + references)['page_requests']
+    assert all(row['manual_id'] == 'fx3_programming_r' and 1 <= len(row['pdf_pages']) <= 6 for row in requests)
+    assert sorted(page for row in requests for page in row['pdf_pages']) == [249, 250, *range(277, 283)]
+
+
 def test_mcp_context_and_design_preserve_public_references(tmp_path, monkeypatch):
     from agent_runtime.messages import ToolCall
     from agent_runtime.runtime import build_default_tool_runtime
@@ -573,6 +607,10 @@ def test_mcp_context_and_design_preserve_public_references(tmp_path, monkeypatch
         "user_requirement": "X0 controls Y0. Check PLSY operands.", "workflow": "direct_generation",
     })
     references = generation["generation_input"]["manual_references"]
+    assert "instruction_research" not in generation
+    request = generation["manual_workflow"]["page_requests"][0]
+    assert request["manual_id"] == references[0]["manual_id"]
+    assert request["pdf_pages"][0] == references[0]["pdf_pages"][0]
     assert references[0]["manual_number"] == "JY997D16601"
     assert references[0]["pdf_pages"] and references[0]["official_url"]
     clean = technical_value({"manual_references": [{**references[0], "_local_id": "private", "facts": ["private"]}],

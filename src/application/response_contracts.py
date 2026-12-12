@@ -37,9 +37,10 @@ ANALYSIS_RESPONSE = ResponseContract("analysis", "json", (
 DEBUG_RESPONSE = ResponseContract("debug", "json", (
     "summary", "possible_causes", "recommended_changes", "fix_instruction",
 ))
-DIAGNOSIS_RESPONSE = ResponseContract("diagnosis", "json", ("root_cause", "recommended_change"))
 _PATCH = ("device_comments.*", "operations.*.ladder.**.label",
           "operations.*.ladder.debug_note", "operations.*.ladder.comment")
+DIAGNOSIS_RESPONSE = ResponseContract("diagnosis", "json", ("root_cause", "recommended_change", *_PATCH),
+                                      annotation_paths=_PATCH)
 PATCH_RESPONSE = ResponseContract("patch", "json", _PATCH, annotation_paths=_PATCH)
 _FINDING_TEXT = (
     "title", "message", "description", "summary", "suggestion", "recommendation",

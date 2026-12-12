@@ -139,9 +139,18 @@ def _complete_read_sequence(runtime, call, context):
     request, with its actual model window, before sending anything.
     """
     from agent_runtime.messages import ToolResult
-    from application.read_delivery import PAGED_READ_TOOLS
+    from application.read_delivery import PAGED_READ_TOOLS, merge_read_documents
     result = runtime.invoke(call, context)
     envelope = result.data or {}
+    if (call.name in PAGED_READ_TOOLS and result.is_error
+            and (envelope.get('error') or {}).get('code') == 'READ_BUDGET_TOO_SMALL'):
+        # A single knowledge card may contain many indivisible facts. The
+        # object transport can page these without slicing a fact or source.
+        from agent_runtime.tool_registry import ToolRegistry
+        arguments = ToolRegistry._decode_arguments(call.arguments)
+        if not arguments.get('cursor') and 'read_format' not in arguments:
+            result = runtime.invoke(replace(call, arguments={**arguments, 'read_format': 'paged'}), context)
+            envelope = result.data or {}
     if (result.is_error or call.name not in PAGED_READ_TOOLS
             or not isinstance(envelope.get('data', {}).get('delivery'), Mapping)):
         return result
@@ -169,12 +178,19 @@ def _complete_read_sequence(runtime, call, context):
         page_number += 1
         if delivery['document_id'] != document_id or delivery['page'] != page_number:
             raise ValueError('Read continuation changed document or skipped a page')
-        data['objects'].update(copy.deepcopy(page['objects']))
+        if page.get('context_schema_version') != data.get('context_schema_version'):
+            raise ValueError('Read continuation changed document format')
+        if data.get('context_schema_version') == 4:
+            data['document'] = merge_read_documents(data['document'], page['document'], in_place=True)
+        else:
+            data['objects'].update(copy.deepcopy(page['objects']))
     data['delivery'] = {'version': first['version'], 'document_id': document_id,
         'complete': True, 'scope': 'complete_read_sequence', 'pages_received': len(seen) + 1,
         'assembly': first.get('assembly', '')}
     if delivery.get('coverage'):
         data['delivery']['coverage'] = copy.deepcopy(delivery['coverage'])
+    if first.get('fact_version'):
+        data['delivery']['fact_version'] = first['fact_version']
     return ToolResult(call_id=call.id, name=call.name,
         content=json.dumps(merged, ensure_ascii=False, separators=(',', ':')), data=merged)
 
@@ -189,6 +205,7 @@ def run_tool_agent(
     provider: Optional[ModelProvider] = None,
     registry: Any = None,
     read_only: bool = False,
+    focused_tools: bool = False,
     max_rounds: int = 5,
     on_reasoning_chunk=None,
     on_content_chunk=None,
@@ -224,6 +241,24 @@ def run_tool_agent(
         UserMessage(str(user_text).strip()),
     ]
 
+    # The availability policy remains in ReadOnlyToolRuntime. For project
+    # questions, start with the common tools and allow on-demand discovery.
+    tools = tuple(runtime.list_tools(context))
+    initial_tools = tools
+    if read_only and focused_tools and len(tools) > 12:
+        common = {'get_current_project', 'get_project_spec', 'get_current_program_info',
+                  'read_network', 'validate_project', 'get_diagnostics', 'search_plc_manual',
+                  'get_operation_status', 'validate_current_program'}
+        mode = str((getattr(context, 'project', {}) or {}).get('target_mode') or 'ladder')
+        if mode in {'st', 'sfc', 'fbd'}:
+            common.add('read_' + mode + '_project')
+        if not re.search(r'GX[ ._-]*(?:Works[ ]*)?3|仿真|模拟器|シミュレ|simulator|\.gxw|手册|マニュアル|manual|'
+                         r'凸轮|通信|窗口|原生|FBD|SFC', str(user_text), re.I):
+            initial_tools = tuple(row for row in tools if row['function']['name'] in common) + ({
+                'type': 'function', 'function': {'name': 'show_more_read_tools',
+                'description': '需要外部工程、手册原页、原生编译、通信或仿真等查询时展开完整只读工具目录。',
+                'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False}}},)
+    available = initial_tools
     audit: List[Dict[str, Any]] = []
     pending_actions: List[Dict[str, Any]] = []
     for round_number in range(1, max_rounds + 1):
@@ -233,7 +268,7 @@ def run_tool_agent(
         )
         request = ModelRequest(
             tuple(messages),
-            tools=tuple(runtime.list_tools(context)),
+            tools=available,
             tool_response_contracts=tuple(
                 (name, tool_argument_contract(name))
                 for name in (() if read_only else
@@ -283,7 +318,14 @@ def run_tool_agent(
         for call in calls:
             _emit_stream(on_progress, tr("已确认工具：{name}", name=call.name or tr("未知工具")))
             _emit_stream(on_progress, tr("正在执行工具：{name}", name=call.name or tr("未知工具")))
-            result = _complete_read_sequence(runtime, call, context)
+            if read_only and call.name == 'show_more_read_tools' and initial_tools is not tools:
+                from agent_runtime.messages import ToolResult
+                available = tools
+                result = ToolResult(call.id, call.name, '{"ok":true}', {'ok': True})
+            else:
+                result = _complete_read_sequence(runtime, call, context)
+                if result.is_error:
+                    available = tools
             from model_runtime.usage import tool_executed
             tool_executed(call.name, not result.is_error)
             envelope = dict(result.data or {})

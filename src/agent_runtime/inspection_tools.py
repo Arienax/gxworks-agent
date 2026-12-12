@@ -327,6 +327,7 @@ def _register_gx3_authoring_tools(registry):
                          "symbol_edits": {**edits({"node": text, "symbol": text}, ["node", "symbol"]), "minItems": 0},
                          "reuse_requirements": {**edits(fbd_issue_requirements, []), "minItems": 0},
                      }}
+    verify_output = {**flag(), "description": "发布时读取成品，汇总源码数、lint 和注释核对结果，无需再次打开工程。"}
     definitions = (
         ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。可传现有工程绑定标签和设备上下文，传 source_plc_model 检查迁移。读取 diagnostics 的位置、出处和修改建议。",
          {**handle, "plc_model": model, "st_text": st, "source_plc_model": model,
@@ -340,6 +341,8 @@ def _register_gx3_authoring_tools(registry):
         ("get_gx3_fbd_context", "按自然语言需求、CPU 和已有工程返回 FBD/LD 编写上下文、可用块和引脚类型。"
          "用返回的编写约定生成逻辑连接图，再把原需求和完整候选传给 author_gx3_fbd。",
          {**fbd_target, "new_pous": {**fbd_pous, "minItems": 0},
+          "block_names": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1,
+                          "description": "按块名读取所需接口，如 [\"TON\"]。省略时浏览全部。"},
           "block_offset": {"type": "integer", "minimum": 0, "default": 0}},
          ["plc_model", "requirement"], fbd_selectors),
         ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
@@ -350,7 +353,8 @@ def _register_gx3_authoring_tools(registry):
          "LD、ST 和 FBD/LD 按本机型号菜单开放。无头 SFC 返回 unsupported_headless_sfc，参数专用远程头站返回 parameter_only_target。"
          "SFCPU/PSFCPU 可新建受保护空工程并返回路径。写入源码、声明、注释或编译须在 GX Works3 中操作。",
          {"plc_model": model, "output_path": output, "language": {"enum": ["st", "ladder", "fbd", "sfc"], "default": "st"},
-          "initial_st_text": st, "initial_rungs": rungs, "device_comments": comments, "compile_after_create": flag()},
+          "initial_st_text": st, "initial_rungs": rungs, "device_comments": comments,
+          "compile_after_create": flag(), "verify_output": verify_output},
          ["plc_model", "output_path"], {}),
         ("edit_gx3_project", "仅 local 模式。写入 ST、Inline ST、LD 梯级（ld_rungs.mode=replace/append）、LD 操作数和软元件注释到新 .gx3。"
          "交付 LD/ST 时请用 device_comments 补齐所用软元件的中文短注释，并为 LD 梯级填写 ld_rungs.rungs[i].comment 行声明。"
@@ -369,17 +373,18 @@ def _register_gx3_authoring_tools(registry):
           "ld_rungs": {"type": "object", "required": ["rungs"], "additionalProperties": False,
                        "properties": {"source": text, "mode": {"enum": ["replace", "append"], "default": "replace"},
                                       "rungs": rungs}},
-          "device_comments": {**comments, "minProperties": 1}, "allow_static_errors": flag()},
+          "device_comments": {**comments, "minProperties": 1}, "allow_static_errors": flag(),
+          "verify_output": verify_output, "compile_after_edit": {**flag(), "description": "修改后若尚未编译，编译并冷重开成功后再发布。"}},
          ["output_path"], {**source_choice, "anyOf": [{"required": [key]} for key in
              ("st_edits", "inline_st_edits", "ld_operand_edits", "ld_rungs", "device_comments", *declarations)]}),
         ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
-         {**handle, "save_output_path": output, "export_xml": flag(), "check_program": flag(True),
+         {**handle, "save_output_path": output, "export_xml": flag(), "check_program": flag(True), "verify_output": verify_output,
           "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [], source_choice),
         ("author_gx3_fbd", "仅 local 模式。提交从 get_gx3_fbd_context 生成的 FBD/LD 连接图。"
          "networks 提供具名节点及端口连接，布局和布线由工具生成。local_labels 是目标 Program 的 VAR 声明，"
          "new_pous 可提供新的 ST 功能块定义。用 symbol_edits 按已有 local_id 改操作数。"
          "先修正 diagnostics，再重提完整候选。工程经原生编译和独立重开后发布到新路径。",
-         {**fbd_target, "candidate": fbd_candidate, "output_path": output,
+         {**fbd_target, "candidate": fbd_candidate, "output_path": output, "verify_output": verify_output,
           "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}},
          ["plc_model", "requirement", "candidate", "output_path"], fbd_selectors),
         (GX3_SCENARIO_TOOL, "仅 local 模式。用已编译的可编程非安全 iQ-F/iQ-R 工程 gx3_ref 或 path 启动独立 Simulator3，"

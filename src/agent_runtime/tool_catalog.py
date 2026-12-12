@@ -207,7 +207,7 @@ def generation_definitions(generation):
                     "type": "string", "maxLength": 64000,
                     "description": "新 Direct 任务传用户原文，编辑只传本轮用户修改。确认后的 Design 直接沿用保存的规格和选中方案。不得加入模型提出的方案、容量、地址或检索词。",
                 },
-                "instruction_details": {"type": "boolean", "description": "新建程序时随上下文一次读取当前型号和工程语言的候选指令事实与缺项。读完后在同一次生成中比较和提交。"},
+                "instruction_details": {"type": "boolean", "description": "完整库模式可随上下文读取候选指令事实与缺项。公开手册模式直接按 manual_workflow.page_requests 选取参数调用 read_official_manual_pages。"},
                 "workflow": {"type": "string", "enum": ["direct_generation", "detailed", "plan_review"],
                              "description": "新程序直接生成（含跨品牌代码移植转写与已给定完整规格）使用 direct_generation；Ladder/ST/FBD/SFC 处于未确认 Design 会话时，均可显式传 direct_generation 配合 user_requirement 退出 Design 切换为直接生成；已确认 Design 规格按 detailed 实施（确认后的 Design 工程省略此项时也默认返回 compact_ladder），已保存的 canonical Ladder 返回 compact 局部编辑合同，只需传入本次修改；原生有序源码沿用来源补丁入口。"},
                 "program": {"type": "string", "minLength": 1, "description": "已有 GXW 中要规划或修改的完整逻辑程序名。"},
@@ -234,7 +234,7 @@ def generation_definitions(generation):
                 },
                 "ladder": {
                     "type": "object",
-                    "description": "按 output_schema 直接将程序对象传入此字段。Direct 使用 result 对象，先在 decisions 记录候选及指令选择，再输出 program 和 open_items。已确认的 Design 使用 {r:[...]}，旧版上下文兼容 ladder_v1 {rungs:[...]}。device_comments 兼容 [{address,comment}] 与 {address:comment}。不要外包 {ladder:...} 或 {networks:...}，不要用示例或空工程试格式。",
+                    "description": "按 output_schema 直接传程序对象。Direct 使用 result 对象，含 decisions、program 和 open_items。已确认的 Design 使用 {r:[...]}，兼容 ladder_v1 {rungs:[...]}。device_comments 兼容 [{address,comment}] 与 {address:comment}。收到 repair_id 后可改传 {repair_id,repairs:[{index,rung}]}，只替换指出的梯级。不要空调用。",
                 },
                 "io_example": IO_EXAMPLE_SCHEMA,
                 "workflow": {"type": "string", "enum": ["direct_generation", "detailed"],

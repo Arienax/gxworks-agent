@@ -442,6 +442,23 @@ def test_gx3_fbd_lint_repairs_fx5u_integer_constants():
     assert lint_gx3_fbd_candidate(candidate, ctx) == []
 
 
+def test_fbd_wiring_uses_declared_int_pin_and_preserves_ambiguous_values():
+    from application.gx3_fbd_context import build_gx3_fbd_context, normalize_fbd_wiring
+
+    context = build_gx3_fbd_context("FX5U", "1.128.0.1", "比较")
+    source = dict(key="n", kind="inVariable", symbol="INT#+12")
+    target = dict(key="cmp", kind="block", type_name="EQ")
+    edge = dict(source=dict(node="n"), target=dict(node="cmp", port="in1"))
+    candidate = dict(networks=[dict(nodes=[source, target], connections=[edge])])
+    fixed, changes = normalize_fbd_wiring(candidate, context)
+    assert len(changes) == 2 and source["symbol"] == "INT#+12" and edge["target"]["port"] == "in1"
+    assert fixed["networks"][0]["nodes"][0]["symbol"] == "K12"
+    assert fixed["networks"][0]["connections"][0]["target"]["port"] == "IN1"
+    for symbol, port in (("INT#32768", "IN1"), ("INT#12", "missing"), ("DINT#12", "IN1")):
+        source["symbol"], edge["target"]["port"] = symbol, port
+        assert normalize_fbd_wiring(candidate, context) == (candidate, [])
+
+
 def test_gx3_fbd_lint_checks_mux_arity_and_pin_types():
     from application.gx3_fbd_context import build_gx3_fbd_context, lint_gx3_fbd_candidate
 

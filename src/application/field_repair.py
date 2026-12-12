@@ -251,6 +251,99 @@ def plan(base, violations, plc_model="FX3U"):
     return _blocked(saved, row, segments, current)
 
 
+def repair_zone_order(rows, plc_model, requirement, *, ordered=False):
+    """Reorder an existing comparison only when every role is explicit and unique."""
+    if not isinstance(rows, list) or not isinstance(requirement, str) or 'ZCP' not in requirement.upper():
+        return []
+    mentions = list(re.finditer(r'(?<![A-Z0-9_])(D?ZCPP?)(?![A-Z0-9_])', requirement.upper()))
+    if len(mentions) != 1:
+        return []
+    mention, = mentions
+    opcode = mention[1]
+    clause = re.split(r'[。；;!！?\n]', mention.string[mention.end():], maxsplit=1)[0]
+    # Literal calls and dynamic bounds retain their original order. Never
+    # infer the compared value just because it happens to be a register.
+    def named(label, token):
+        values = re.findall(r'(?:' + label + r')\s*[:：=为]?\s*(' + token + r')(?![A-Z0-9_.])', clause)
+        return values[0] if len(values) == 1 else None
+
+    lower = named(r'下限|LOWER(?: BOUND)?', r'K?[+-]?\d+')
+    upper = named(r'上限|UPPER(?: BOUND)?', r'K?[+-]?\d+')
+    source = named(r'对|比较值?|VALUE|COMPARE', r'D\d+')
+    destination = named(r'结果(?:起点|起始地址)?|RESULT', r'M\d+')
+    if (not all((lower, upper, source, destination))
+            or re.findall(r'(?<![A-Z0-9_])[DM]\d+', clause) != [source, destination]
+            or len(re.findall(r'(?<![A-Z0-9_])K?[+-]?\d+', clause)) != 2):
+        return []
+    expected = ['K' + lower.removeprefix('K'), 'K' + upper.removeprefix('K'), source, destination]
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu=plc_model)
+    if not spec or tuple(spec.native_operand_order or ()) not in {('S1', 'S2', 'S', 'D'), ('S1', 'S2', 'S3', 'D')}:
+        return []
+    calls = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return []
+        if ordered:
+            for j, record in enumerate(row.get('instructions') or []):
+                if isinstance(record, dict) and record.get('op') == opcode:
+                    calls.append((record, 'args', f'/instruction_edits/{i}/instructions/{j}/args'))
+        else:
+            for j, branch in enumerate(row.get('branches') or []):
+                if not isinstance(branch, dict):
+                    return []
+                for k, record in enumerate(branch.get('outputs') or []):
+                    if isinstance(record, dict) and record.get('type') == 'APP_INSTR' and record.get('opcode') == opcode:
+                        calls.append((record, 'operands', f'/rungs/{i}/branches/{j}/outputs/{k}/operands'))
+    if len(calls) != 1:
+        return []
+    record, key, path = calls[0]
+    actual = record.get(key)
+    if (not isinstance(actual, list) or len(actual) != 4 or not all(isinstance(v, str) for v in actual)
+            or actual == expected or actual[-1] != destination or sorted(actual) != sorted(expected)):
+        return []
+    record[key] = expected
+    return [{'rule': 'explicit_zone_operand_order', 'path': path, 'before': actual, 'after': expected}]
+
+
+def repair_duplicate_modifiers(ladder, issues, plc_model, *, requirement="", specification=None):
+    """Only normalize invalid doubled modifiers, never resolve a valid opcode by arity."""
+    changes = []
+    protected = None
+    replacements = {}
+    for issue in issues:
+        opcode = issue.get('opcode', '')
+        if (issue.get('reason') != 'instruction_form_unresolved' or not isinstance(opcode, str)
+                or not (opcode.startswith('DD') or opcode.endswith('PP'))
+                or DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu=plc_model) is not None):
+            continue
+        if protected is None:
+            protected = (str(requirement) + ' ' + json.dumps(specification or {}, ensure_ascii=False)).upper()
+        if re.search(r'(?<![A-Z0-9_])' + re.escape(opcode.upper()) + r'(?![A-Z0-9_])', protected):
+            continue
+        path = _segments(issue.get('path'))
+        if not path or path[0] != 'rungs' or path[-1] != 'opcode':
+            continue
+        try:
+            parent = _lookup(ladder, path[:-1])
+        except KeyError:
+            continue
+        if (not isinstance(parent, dict) or parent.get('type') != 'APP_INSTR'
+                or parent.get('opcode') != opcode or not isinstance(parent.get('operands'), list)):
+            continue
+        # The scalar rule depends on mnemonic and arity. Never copy or
+        # serialize the whole program per occurrence of the same typo.
+        key = (opcode, len(parent['operands']))
+        if key not in replacements:
+            choices, _, unique = _opcode_repair_candidates(opcode, parent['operands'], plc_model)
+            replacements[key] = choices[0] if unique else None
+        if replacements[key]:
+            if not changes:
+                ladder = copy.deepcopy(ladder)
+            _lookup(ladder, path[:-1])['opcode'] = replacements[key]
+            changes.append({'path': _pointer(path), 'before': opcode, 'after': replacements[key]})
+    return ladder, changes
+
+
 def deterministic_response(repair_payload):
     """Materialize a field-patch response without calling a model."""
     if not isinstance(repair_payload, dict) or repair_payload.get("repair_mode") != MODE:

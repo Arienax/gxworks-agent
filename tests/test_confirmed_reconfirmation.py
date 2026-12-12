@@ -1,6 +1,5 @@
 """Repeated confirmation must preserve the edited wiring through actual delivery."""
 import copy
-import itertools
 import json
 from types import SimpleNamespace
 
@@ -11,7 +10,7 @@ from responses_fixture import chat_body, chat_stream
 from tests.test_context_compiler import wire_context
 
 from plc.specification.confirmed import build_review_draft, canonicalize_confirmed_spec, validate_spec_draft
-from test_confirmed_compatibility import operator_spec, profile_for
+from test_confirmed_compatibility import _truth_table, operator_spec, profile_for
 
 
 def _save_and_confirm_spec(client, url, headers, document, changes, *, version_id=None):
@@ -53,11 +52,17 @@ def test_http_unbound_analysis_split_confirmation_save_and_regeneration(tmp_path
                 payload = ENTRY_FIXTURE["analysis"]
             else:
                 prompt = next(m.content for m in request.messages if isinstance(m, SystemMessage))
-                projected = wire_context(request.messages)['confirmed_spec']
+                document = wire_context(request.messages)
+                projected = document['confirmed_spec']
                 stop = next((b for b in projected["io_bindings"] if b.get("role") == "stop"), None)
                 assert not projected.get("execution_semantics")
                 facts = generation_input_conditions(projected["io_bindings"])
-                delivered, _ = json.JSONDecoder().raw_decode(prompt.split("# Settled input predicates (not a new requirement)\n", 1)[1])
+                source_edit = request.response_contract.name == "gxw_existing_edit"
+                if source_edit:
+                    assert document["output_contract"]["tool"] == "patch_program"
+                    delivered = document["input_conditions"]
+                else:
+                    delivered, _ = json.JSONDecoder().raw_decode(prompt.split("# Settled input predicates (not a new requirement)\n", 1)[1])
                 inputs = [{"or": [["NO X1"], ["NO Y0"]]}]
                 if self.stop_address is None:
                     assert stop is None
@@ -71,7 +76,17 @@ def test_http_unbound_analysis_split_confirmation_save_and_regeneration(tmp_path
                     assert predicate in facts["level_predicates"]
                     inputs.append(expected)
                 payload = {"r": [{"b": [{"i": inputs, "o": ["COIL Y0"]}]}]}
-                if request.response_contract.name != "compact_ladder":
+                if source_edit:
+                    rows = document["current_model"]["networks"][0]["raw_instructions"]
+                    contact, = [row for row in rows if row["op"] in {"AND", "ANI"}]
+                    assert contact["args"] == (["X0"] if self.stop_address else ["X2"])
+                    assert contact["op"] == ("ANI" if active else "AND")
+                    edit = {"operation": "delete", "record_index": contact["record_index"]}
+                    if self.stop_address:
+                        edit.update(operation="replace", instructions=[
+                            {"op": contact["op"], "args": [self.stop_address]}])
+                    payload = {"summary": "Update stop contact", "arguments": {"patch": {"instruction_edits": [edit]}}}
+                elif request.response_contract.name != "compact_ladder":
                     # Regeneration with a saved version enters the existing edit
                     # protocol, which requests ladder_v1 rather than compact JSON.
                     from application.compact_protocol import expand_compact_ladder
@@ -139,27 +154,6 @@ def test_http_unbound_analysis_split_confirmation_save_and_regeneration(tmp_path
         # a resurrected physical binding or a runnable input reference.
         assert all(not {"X0", "X2"} & set(network["reads"] + network["writes"])
                    for network in program["networks"])
-
-
-def _truth_table(ladder, polarity="NO", *, addresses=("X0", "X1", "Y0")):
-    def evaluate(item, state):
-        if item is None:
-            return True
-        if item["type"] == "parallel_block":
-            return any(all(evaluate(child, state) for child in path) for path in item["branches"])
-        assert item["type"] in {"NO", "NC"}
-        return state[item["address"]] if item["type"] == "NO" else not state[item["address"]]
-    start_address, stop_address, output_address = addresses
-    for start, stop, previous in itertools.product((False, True), repeat=3):
-        state = {start_address: start, stop_address: stop, output_address: previous}
-        for rung in ladder["rungs"]:
-            prefix = evaluate(rung.get("header_element"), state) and all(evaluate(i, state) for i in rung["shared_inputs"])
-            for branch in rung["branches"]:
-                enabled = prefix and all(evaluate(i, state) for i in branch["inputs"])
-                for output in branch["outputs"]:
-                    assert output["type"] == "COIL"
-                    state[output["address"]] = enabled
-        assert state[output_address] == ((start or previous) and (not stop if polarity == "NO" else stop))
 
 
 @pytest.mark.parametrize("contact", ["常开", "常闭"])

@@ -1200,7 +1200,9 @@ def compose_programming_facts(registry, mnemonic, *, cpu, existing):
         (fact['id'] in templates
          and (cpu not in templates[fact['id']]['scope']['models']
               or not {form['opcode'], '$opcode'}.intersection(templates[fact['id']]['scope']['forms'])))
-        or (form and fact['id'].startswith('family:' + form['family'] + ':')
+        # The compiled owner store can ship without the family catalogue.
+        # An absent catalogue provides no evidence of a retired template.
+        or (registry._family_knowledge and form and fact['id'].startswith('family:' + form['family'] + ':')
             and fact['id'] not in templates))
         and not has_exact_owner_source(fact)]
     retired_ids = {fact['id'] for fact in retired}

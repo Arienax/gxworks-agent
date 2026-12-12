@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from gxw.protection import GXWProtectionError
 from application.instruction_research import CANDIDATE_TOOLS, REVIEW_SCHEMA, new_candidate, research_plan
+from application.candidate_edits import CandidateEdits, candidate_arguments
 from agent_runtime.tool_schema import validate_schema
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS, SOURCE_ACTIONS
 from agent_runtime.tool_policy import (
@@ -76,6 +77,7 @@ class ToolRegistry:
 
     _tools: Dict[str, ToolDefinition] = field(default_factory=dict)
     _read_delivery: Any = field(default=None, init=False, repr=False)
+    _candidate_edits: CandidateEdits = field(default_factory=CandidateEdits, init=False, repr=False)
     public_read_validator: Any = field(default=None, repr=False)
 
     def register(self, definition: ToolDefinition) -> None:
@@ -160,6 +162,8 @@ class ToolRegistry:
             }
         try:
             decoded = self._decode_arguments(arguments)
+            if name == 'create_program_candidate':
+                decoded = candidate_arguments(decoded)
             if definition.name == 'create_st_candidate' and 'st_code' in decoded:
                 if 'st_text' in decoded:
                     raise ValueError('Provide st_text (do not pass both st_text and st_code)')
@@ -180,6 +184,11 @@ class ToolRegistry:
         try:
             project_context = context
             context = resolve_tool_context(definition, context, decoded)
+            repair_id = None
+            if (name == 'create_program_candidate' and isinstance(decoded.get('ladder'), dict)
+                    and 'repair_id' in decoded['ladder']):
+                repair_id = decoded['ladder']['repair_id']
+                decoded = self._candidate_edits.expand(decoded)
             from application.read_delivery import PAGED_READ_TOOLS, ReadDeliveryStore, read_binding, manual_binding, read_review_binding
             if definition.name in PAGED_READ_TOOLS:
                 if self._read_delivery is None:
@@ -211,7 +220,16 @@ class ToolRegistry:
                         decoded['_instruction_research'] = research
                 if name == 'create_program_candidate' and review and review.get('assumptions'):
                     decoded['_implementation_assumptions'] = review['assumptions']
-            data = dict(definition.handler(context, decoded) or {})
+            try:
+                data = dict(definition.handler(context, decoded) or {})
+            except ToolPreconditionError as error:
+                if name == 'create_program_candidate' and error.code in {
+                        'INSTRUCTION_BINDING_FAILED', 'CANDIDATE_BEHAVIOR_MISMATCH', 'INVALID_COMPACT_LADDER'}:
+                    original = {**decoded, 'implementation_review': review} if review is not None else decoded
+                    self._candidate_edits.offer(original, error)
+                raise
+            if repair_id:
+                self._candidate_edits.discard(repair_id)
             if review is not None:
                 data['implementation_review'] = review
             if context.analysis_source is not None:
@@ -232,7 +250,12 @@ class ToolRegistry:
                 "code": "PERMISSION_DENIED", "message": str(error), "next_actions": []}}
         except Exception as error:  # tool errors are data, not agent-loop crashes
             from gxw.models import GXWFormatError
+            from plc.validation import PLCJsonValidationError, ValidationProfileUnavailableError
             details = {}
+            if ((isinstance(error, PLCJsonValidationError) and not isinstance(error, ValidationProfileUnavailableError))
+                    or (name == 'patch_program' and isinstance(error, GXWFormatError)
+                        and ('instructions[' in str(error) or 'operands[' in str(error)))):
+                details['input_validation'] = True
             binding_diagnostic = getattr(error, 'binding_diagnostic', None)
             if isinstance(binding_diagnostic, dict):
                 details['binding_diagnostic'] = copy.deepcopy(binding_diagnostic)
@@ -266,7 +289,26 @@ class ToolRegistry:
                 except ValueError as error:
                     raise ToolPreconditionError('INVALID_TOOL_RESULT', '工具业务结果结构无效。') from error
                 public = _model_tool_value(definition.name, envelope)
-                if (name == 'get_generation_context' and not context.version_id
+                from knowledge.mode import is_references_only
+                if name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only():
+                    from knowledge.manual_locator import manual_read_workflow
+                    document = public['data']
+                    inputs = document.get('generation_input') or {}
+                    if (name == 'get_generation_context' and context.version_id and decoded.get('user_requirement')
+                            and 'manual_references' not in document and 'manual_references' not in inputs):
+                        # Editing an existing source needs locations for the change,
+                        # not a fresh retrieval over every instruction in the file.
+                        from application.generation_context import generation_lookup_requested
+                        from knowledge.manual_locator import locate_manuals
+                        request = decoded['user_requirement']
+                        language = document.get('target_mode')
+                        if generation_lookup_requested(request, context.plc_model, target_mode=language):
+                            document['manual_references'] = locate_manuals(
+                                request, plc_model=context.plc_model, language=language)['references']
+                    refs = (document.get('references') if name == 'search_plc_manual' else
+                            document.get('manual_references') or inputs.get('manual_references'))
+                    document['manual_workflow'] = manual_read_workflow(refs or [])
+                elif (name == 'get_generation_context' and not context.version_id
                         and (decoded.get('user_requirement') or data.get('has_confirmed_spec'))
                         and data.get('output_contract', {}).get('tool') in CANDIDATE_TOOLS):
                     plan = research_plan(public['data'])

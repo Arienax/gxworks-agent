@@ -197,7 +197,11 @@ Rules:
 - Diagnose the observed failure, not unrelated style or safety improvements.
 - Environment unavailable/error is never a program diagnosis; such runs are
   filtered before this prompt.
-- Do not output ladder JSON or a patch in this response.
+- If the evidence uniquely identifies a complete fix for one affected network,
+  you may include "operations" with one {"operation":"modify_network",
+  "network":"N0001","ladder":{...}}. Use the real network ID and its complete
+  replacement ladder, preserving the rung ID and unrelated behavior.
+  Omit operations if uncertain. The host binds the version and validates the plan.
 - If evidence is ambiguous, lower confidence but still identify the best
   evidence-bound hypothesis. Never invent a device, network or field value.
 """

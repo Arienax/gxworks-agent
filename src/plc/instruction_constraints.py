@@ -1207,15 +1207,36 @@ def _additional_constraint(dimension, rule, values, context, model, *, target=No
     return None
 
 
+def _serial_minimum(condition):
+    """Recognize the exact five-digit CPU guard, including its executable predicate."""
+    if condition.get('kind') != 'serial_number_minimum':
+        return None
+    text = condition.get('minimum')
+    if not isinstance(text, str) or not re.fullmatch(r'[0-9]{5}', text):
+        return None
+    field = 'cpu_serial_first_five'
+    uint = {'kind': 'int', 'bits': 32, 'signed': False}
+    predicate = {'op': 'ge', 'type': {'kind': 'bool'}, 'args': [
+        {'op': 'state', 'name': field, 'type': uint},
+        {'op': 'constant', 'value': int(text), 'type': uint}]}
+    required = [{'field': field, 'digits': 5, 'type': 'UINT32',
+                 'meaning': 'first_five_CPU_serial_digits_as_decimal'}]
+    if condition == {'kind': 'serial_number_minimum', 'digits': 5, 'minimum': text,
+                     'predicate': predicate, 'required_context': required}:
+        return int(text)
+    return None
+
+
 def bind_operand_signature(groups, *, target, plc_model, language=None, version=None, context=None,
-                           signature_cache=None):
+                           signature_cache=None, structural_requirements=None):
     """Bind names from a source-checked, applicable signature and its closure.
 
     This is structural binding, not evaluation of operand values or memory.
     An optional replay cache keeps closures for immutable fact groups. Context
     conditions are still evaluated for each binding.
     Retrieval and constraint checking share it; internal caller keys cannot
-    manufacture a documented signature.
+    manufacture a documented signature. Native Ladder editors can request a
+    structural form with its serial requirement. Ordinary callers must meet it.
     """
     from plc.instruction_definition import select_fact_dependencies
     parsed = [g if isinstance(g, InstructionFactGroup) else InstructionFactGroup.from_mapping(g) for g in groups]
@@ -1228,7 +1249,7 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
     bound_context['$LANGUAGE'] = language
     bound_context['$CHECK_CPU_VERSION'] = (bool(bound_context.get('check_cpu_version'))
                                           or bound_context.get('cpu_version') is not None)
-    def available(group):
+    def available(group, minimums):
         if (_scope(group, target=target, model=plc_model, language=language, version=version) != 'passed'
                 or any(source.get('conditions') or source.get('applicability') for source in group.sources)):
             return False
@@ -1236,6 +1257,16 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
             if not isinstance(condition, Mapping):
                 return False
             try:
+                minimum = _serial_minimum(condition)
+                if minimum is not None:
+                    if (structural_requirements is not None and language == 'ladder'
+                            and bound_context.get('project_mode') in ('native_ladder_instruction', 'native_ladder')):
+                        minimums.append(minimum)
+                        continue
+                    serial = bound_context.get('cpu_serial_first_five')
+                    if type(serial) is not int or not minimum <= serial <= 99999:
+                        return False
+                    continue
                 if not (set(condition) == {'context', 'equals'}
                         or condition.get('kind') == 'cpu_model' and set(condition) == {'kind', 'models'}
                         or version_condition_bounds(condition, model=plc_model) is not None):
@@ -1253,9 +1284,10 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
             dependencies = cached[1]
         else:
             signature_cache[key] = (groups, dependencies)
-    signatures = set()
+    signatures = {}
     for group in parsed:
-        if group.dimension != 'parameters.typed_operands' or not available(group):
+        minimums = []
+        if group.dimension != 'parameters.typed_operands' or not available(group, minimums):
             continue
         if group.id not in dependencies:
             closure = select_fact_dependencies(parsed, [group.id], opcode=target, model=plc_model,
@@ -1263,15 +1295,21 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
             dependencies[group.id] = (tuple(by_id[fact['id']] for fact in closure['groups'])
                                       if closure['source_verification_complete'] and not closure['gaps'] else ())
         required = dependencies[group.id]
-        if not required or not all(available(dependency) for dependency in required):
+        if not required or not all(available(dependency, minimums) for dependency in required):
             continue
         operands = group.value.get('operands')
         if isinstance(operands, list) and (operands or group.value.get('operand_count') == 0) and all(
                 isinstance(item, Mapping) and isinstance(item.get('name'), str) and item['name'] for item in operands):
             names = tuple(item['name'].upper() for item in operands)
             if len(names) == len(set(names)) and group.value.get('operand_count', len(names)) == len(names):
-                signatures.add(names)
-    return next(iter(signatures)) if len(signatures) == 1 else None
+                # All dependencies must hold. Equivalent declarations are alternatives.
+                signatures.setdefault(names, []).append(max(minimums, default=None))
+    if len(signatures) != 1:
+        return None
+    names, bounds = next(iter(signatures.items()))
+    if structural_requirements is not None and None not in bounds:
+        structural_requirements['cpu_serial_first_five_minimum'] = min(bounds)
+    return names
 
 
 def check_fact_constraints(groups, values, *, target, plc_model, language=None, version=None,
@@ -1298,9 +1336,15 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
     context['$LANGUAGE'] = language
     context['$CHECK_CPU_VERSION'] = (bool(context.get('check_cpu_version'))
                                     or context.get('cpu_version') is not None)
+    requirements = {}
     signature = bind_operand_signature(groups if signature_cache is not None else list(by_id.values()),
         target=target, plc_model=plc_model, language=language, version=version, context=context,
-        signature_cache=signature_cache)
+        signature_cache=signature_cache, structural_requirements=requirements)
+    minimum = requirements.get('cpu_serial_first_five_minimum')
+    serial = context.get('cpu_serial_first_five')
+    serial_known = type(serial) is int and 0 <= serial <= 99999
+    if minimum is not None and (not serial_known or serial < minimum):
+        signature = None
     if signature is not None:
         context['$OPERAND_ROLES'] = signature
         for index, name in enumerate(signature):
@@ -1623,6 +1667,15 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
         roots = selected
     for identity in roots:
         cached[identity] = visit(identity)
+    if minimum is not None and signature is None and root_ids is None:
+        detail = {'target': target, 'phase': phase, 'dimension': 'constraints.cpu_availability',
+                  'code': 'CPU_SERIAL_MINIMUM', 'minimum': minimum,
+                  'status': 'failed' if serial_known else 'unverified',
+                  'severity': 'error' if serial_known else 'unverified',
+                  'reason': 'cpu_serial_below_minimum' if serial_known else 'cpu_serial_required',
+                  'message': f'{target} requires CPU serial first five digits >= {minimum:05d}'}
+        checks.append(detail)
+        findings.append(detail)
     statuses = [row['status'] for row in checks]
     execution_qualifications = [g.id for g in by_id.values()
         if g.dimension == 'execution.source_qualifications'

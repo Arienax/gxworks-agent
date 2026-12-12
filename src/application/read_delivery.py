@@ -330,16 +330,21 @@ def manual_binding(context, language=None):
             language.lower(), *fact_binding())
 
 
-def merge_read_documents(left, right):
+_INSTRUCTION_SECTIONS = {'analysis_instructions', 'generation_instructions'}
+
+
+def merge_read_documents(left, right, *, in_place=False):
     """Application consumers join readable sections; models simply read them."""
-    result = copy.deepcopy(left)
+    result = left if in_place else copy.deepcopy(left)
     for key, value in right.items():
         if key not in result:
             result[key] = copy.deepcopy(value)
         elif isinstance(result[key], dict) and isinstance(value, dict):
-            result[key] = merge_read_documents(result[key], value)
+            result[key] = merge_read_documents(result[key], value, in_place=True)
         elif isinstance(result[key], list) and isinstance(value, list):
             result[key].extend(copy.deepcopy(value))
+        elif key in _INSTRUCTION_SECTIONS and isinstance(result[key], str) and isinstance(value, str):
+            result[key] += value
         elif result[key] != value:
             raise ValueError('Conflicting resolved document sections')
     return result
@@ -706,6 +711,16 @@ class ReadDeliveryStore:
                 yield part
                 return
             key = str(path[-1]) if path else ''
+            if len(path) == 1 and key in _INSTRUCTION_SECTIONS and isinstance(value, str):
+                # Long host-authored instructions are independent titled sections.
+                # Keep paragraphs, JSON examples, evidence and source bodies intact.
+                for section in re.split(r'(?<=\n)(?=# )', value):
+                    part = wrap(path, section)
+                    if not _fits(page(part, 99999), tokens, byte_limit):
+                        raise ToolPreconditionError('READ_OBJECT_TOO_LARGE', '完整说明章节超过单页上限。',
+                            details=oversize(part, section, path))
+                    yield part
+                return
             atomic = (key == 'schema' or key.endswith('_schema')
                       or len(path) >= 2 and path[-2] in {'structures', 'call_interface', 'existing_declarations'})
             if isinstance(value, Mapping) and not atomic:
@@ -713,13 +728,39 @@ class ReadDeliveryStore:
                     yield from sections(child, (*path, key))
                 return
             if isinstance(value, list) and not atomic:
-                for child in value:
-                    part = wrap(path, [child])
-                    if not _fits(page(part, 99999), tokens, byte_limit):
+                start = 0
+                while start < len(value):
+                    # Grow by runs, then locate the last complete object that
+                    # fits. Include the preceding section in the first page.
+                    def fits_until(end):
+                        chunk = wrap(path, value[start:end])
+                        if current:
+                            chunk = merge_read_documents(current, chunk)
+                        return _fits(page(chunk, len(pages)), tokens, byte_limit)
+
+                    low, high = start, start + 1
+                    while fits_until(high):
+                        low = high
+                        if low == len(value):
+                            break
+                        high = min(len(value), start + 2 * (low - start))
+                    while high - low > 1:
+                        middle = (high + low) // 2
+                        if fits_until(middle):
+                            low = middle
+                        else:
+                            high = middle
+                    if low > start:
+                        yield wrap(path, value[start:low])
+                        start = low
+                    elif current:
+                        # Flush the preceding page and retry at full capacity.
+                        yield None
+                    else:
+                        child = value[start]
                         raise ToolPreconditionError('READ_OBJECT_TOO_LARGE',
                             '一个完整事实、接口或源码对象超过正文上限；请缩小查询范围。',
-                            details=oversize(part, child, path))
-                    yield part
+                            details=oversize(wrap(path, [child]), child, path))
                 return
             raise ToolPreconditionError('READ_OBJECT_TOO_LARGE',
                 '完整正文对象超过单次上限，未截断内容。',
@@ -736,6 +777,10 @@ class ReadDeliveryStore:
 
         pages, current = [], {}
         for part in sections(document):
+            if part is None:
+                pages.append(page(current, len(pages)))
+                current = {}
+                continue
             combined = merge_read_documents(current, part)
             if current and not _fits(page(combined, len(pages)), tokens, byte_limit):
                 pages.append(page(current, len(pages)))
@@ -924,7 +969,7 @@ def assemble_read_pages(pages):
             if (page['data'].get('context_schema_version') != 4
                     or delivery['document_id'] != identity or delivery['page'] != index):
                 raise ValueError('read pages belong to different documents or are out of order')
-            document = merge_read_documents(document, page['data']['document'])
+            merge_read_documents(document, page['data']['document'], in_place=True)
         return document
     objects = {}
     for index, page in enumerate(pages):

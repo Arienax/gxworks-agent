@@ -243,24 +243,19 @@ def test_response_plan_uses_scoped_capabilities_without_mutating_user_values(mod
     assert resolved.options["temperature"] == .733 and profile == before
 
 
-def _truth_table(ladder, polarity="NO"):
-    def evaluate(item, state):
-        if item is None:
-            return True
-        if item["type"] == "parallel_block":
-            return any(all(evaluate(child, state) for child in path) for path in item["branches"])
-        assert item["type"] in {"NO", "NC"}
-        return state[item["address"]] if item["type"] == "NO" else not state[item["address"]]
+def _truth_table(ladder, polarity="NO", *, addresses=("X0", "X1", "Y0")):
+    from simulator.bounded import ScanMachine
+
+    # Saved GXW programs can use ordered instructions instead of graphical branches.
+    start_address, stop_address, output_address = addresses
     for start, stop, previous in itertools.product((False, True), repeat=3):
-        state = {"X0": start, "X1": stop, "Y0": previous}
-        for rung in ladder["rungs"]:
-            prefix = evaluate(rung.get("header_element"), state) and all(evaluate(i, state) for i in rung["shared_inputs"])
-            for branch in rung["branches"]:
-                enabled = prefix and all(evaluate(i, state) for i in branch["inputs"])
-                for output in branch["outputs"]:
-                    assert output["type"] == "COIL"
-                    state[output["address"]] = enabled
-        assert state["Y0"] == ((start or previous) and (not stop if polarity == "NO" else stop))
+        initial = {start_address: start, stop_address: stop, output_address: previous}
+        machine = ScanMachine(ladder, plc_model="FX3U", initial=initial, execution_context={})
+        result = machine.scan({"inputs": {}}, first_scan=True)
+        assert not machine.gaps, machine.gaps
+        assert [write["device"] for write in result["writes"]] == [output_address]
+        expected = (start or previous) and (not stop if polarity == "NO" else stop)
+        assert result["after"][output_address] == expected, f"self-hold mismatch for {initial}"
 
 
 class SDKFixture:
@@ -389,7 +384,7 @@ def test_null_normalization_is_representation_only_and_does_not_rewrite_logic():
     ladder = expand_compact_ladder(bad)
     from plc.specification.approach import inspect_ladder_features
     assert "self_hold" in inspect_ladder_features(ladder)["structures"]
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="self-hold mismatch"):
         _truth_table(ladder)
 
 

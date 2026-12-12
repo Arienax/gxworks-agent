@@ -480,13 +480,13 @@ def _validate_app_instruction_write_targets(
         from plc.device_identity import digit_specified_operand_devices, digit_specified_operand_reference
         operand = operands[operand_idx]
         definition = spec.operands[operand_idx] if operand_idx < len(spec.operands) else None
+        if _validate_reviewed_buffer_operand(spec, definition, operand,
+                                             f"{path}.operands[{operand_idx}]", plc_model):
+            continue
         if allow_buffer_references:
             from plc.ordered_source import buffer_memory_reference
             if buffer_memory_reference(operand):
                 continue
-        if _validate_reviewed_buffer_operand(spec, definition, operand,
-                                             f"{path}.operands[{operand_idx}]", plc_model):
-            continue
         reference = (digit_specified_operand_reference(operand, plc_model, maximum_groups=definition.digit_groups_max)
                      if definition and definition.digit_groups_max else None)
         grouped = ([reference['base']] if reference and reference['indexed'] else
@@ -552,6 +552,20 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
 
     if spec is None:
         return
+    op = opcode or spec.mnemonic
+    if language == 'ladder' and len(operands) == 4:
+        if op in {'ZCP', 'DZCP', 'ZCPP', 'DZCPP'}:
+            lower, upper = map(_parse_decimal_k_constant, operands[:2])
+            if lower is not None and upper is not None and lower > upper:
+                _fail(f"{path}.operands[1]", f"{op} expects lower bound, upper bound, value, result. "
+                      f"Upper bound {upper} is below lower bound {lower}.")
+        if op in {'SFTL', 'SFTLP', 'SFTR', 'SFTRP', 'WSFL', 'WSFLP', 'WSFR', 'WSFRP'}:
+            length, shift = map(_parse_decimal_k_constant, operands[2:])
+            if length is not None and length < 0:
+                _fail(f"{path}.operands[2]", f"{op} length n1 cannot be negative.")
+            if shift is not None and (shift < 0 or length is not None and shift > length):
+                _fail(f"{path}.operands[3]", f"{op} expects source, destination, length n1, shift n2. "
+                      "Require 0 <= n2 <= n1.")
     coverage = spec.contract_coverage()
     if coverage.get("numeric_and_memory_boundaries") != "source_verified":
         from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
@@ -661,11 +675,30 @@ def _validate_operand_token(value, path):
 
 
 def _validate_reviewed_buffer_operand(spec, definition, value, path, plc_model):
-    """Check a source-authorized address form, without certifying module setup."""
-    if (spec is None or definition is None or not isinstance(value, str) or '\\' not in value
-            or not definition.address_forms
-            or not {'operand_types', 'device_classes'} <= set(spec.verified_fields)):
+    """Check address shape and operand role, without certifying module setup."""
+    if spec is None or definition is None or not isinstance(value, str) or '\\' not in value:
         return False
+    if not definition.address_forms or not {'operand_types', 'device_classes'} <= set(spec.verified_fields):
+        # Some Q/L transfer tables define the word heads but omit the device
+        # class table. Never extend a specified class list or the count slot.
+        from plc.target_identity import target_family
+        if (spec.mnemonic not in {'MOV', 'MOVP', 'BMOV', 'BMOVP'}
+                or target_family(plc_model) not in {'Q', 'L'}
+                or not value.strip().upper().startswith('U')
+                or not {'operand_types', 'operand_roles', 'operand_order'} <= set(spec.verified_fields)):
+            return False
+        from plc.ordered_source import buffer_memory_reference
+        from plc.device_identity import external_operand_reference
+        if ('device_classes' in spec.verified_fields or definition.address_forms
+                or definition.name.upper() not in {'S', 'D'} or definition.data_type != 'word'):
+            _fail(path, f'{spec.mnemonic} requires a permitted source or destination word for module access')
+        reference = external_operand_reference(value, plc_model)
+        if (not buffer_memory_reference(value) or not reference or reference['form'] != 'buffer_memory'
+                or 'bit_selector' in reference or reference.get('digit_groups')):
+            _fail(path, r'invalid operand token for a Q/L module word; use Uhex\Gdecimal with at most one Z index')
+        for register in reference['index_registers']:
+            _validate_device_address(register, path, plc_model, expected_prefixes={'Z'})
+        return True
     if (definition.data_type not in {'any', 'word', 'dword', 'real', 'lreal', 'string'}
             and (str(plc_model).upper().startswith('FX') or definition.data_type not in {'bit', 'bool'})):
         _fail(path, 'Buffer-memory operands require a reviewed word value type')
@@ -1140,6 +1173,8 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             continue
         if _validate_reviewed_program_pointer(spec, operands, index, operand_path, plc_model):
             continue
+        if _validate_reviewed_buffer_operand(spec, definition, value, operand_path, plc_model):
+            continue
         if allow_buffer_references:
             from plc.ordered_source import (buffer_memory_reference, source_label_reference,
                                            source_grouped_reference, source_extended_reference)
@@ -1188,8 +1223,6 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 # The source keeps its hardware-qualified address and explicit
                 # unverified finding. No ordinary-device access is certified.
                 continue
-        if _validate_reviewed_buffer_operand(spec, definition, value, operand_path, plc_model):
-            continue
         if definition.digit_groups_max and re.match(r"K\d+[A-Z]", value, re.I):
             from plc.device_identity import digit_specified_operand_devices
             try:
@@ -2331,15 +2364,16 @@ def _confirmed_instruction_versions(confirmed_spec):
     for source in [*common, *hardware]:
         if not isinstance(source, Mapping):
             continue
-        value = source.get('cpu_serial_first_five')
-        if value is None or value == '':
-            continue
-        if type(value) is int and 0 <= value <= 99999:
-            serials.append(value)
-        elif isinstance(value, str) and re.fullmatch(r'[0-9]{5}', value.strip()):
-            serials.append(int(value.strip()))
-        else:
-            invalid = True
+        for alias in ('cpu_serial_first_five', 'serial_first5'):
+            value = source.get(alias)
+            if value is None or value == '':
+                continue
+            if type(value) is int and 0 <= value <= 99999:
+                serials.append(value)
+            elif isinstance(value, str) and re.fullmatch(r'[0-9]{5}', value.strip()):
+                serials.append(int(value.strip()))
+            else:
+                invalid = True
     if not invalid and serials and all(value == serials[0] for value in serials):
         result['cpu_serial_first_five'] = serials[0]
     return result

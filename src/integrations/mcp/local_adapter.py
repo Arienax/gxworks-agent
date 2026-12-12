@@ -24,11 +24,14 @@ class LocalMCPToolAdapter:
         self.read_budget_tokens = read_budget_tokens
         self._session_id = uuid.uuid4().hex
         self._call_ids = {}
+        self._available_names = None
 
     def list_tools(self, *, read_budget_tokens=None):
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
-        return [mcp_tool(schema, read_budget_tokens=budget)
-                for schema in [*self.session.list_tools(), restore_tool_schema()]]
+        tools = [mcp_tool(schema, read_budget_tokens=budget)
+                 for schema in [*self.session.list_tools(), restore_tool_schema()]]
+        self._available_names = frozenset(tool.name for tool in tools)
+        return tools
 
     def call_tool(self, name, arguments, call_id, *, read_budget_tokens=None):
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
@@ -40,8 +43,10 @@ class LocalMCPToolAdapter:
             result = invoke_host_read(ToolCall(logical_id, name, arguments), self.session.invoke,
                                       budget, read_units=self.read_units,
                                       finish_read=getattr(self.session, 'finish_host_read', None))
+            if self._available_names is None:
+                self._available_names = frozenset(schema['function']['name'] for schema in self.session.list_tools()) | {RESTORE_TOOL}
             return to_mcp_result(ToolResult(call_id, name, result.content, result.data, result.is_error),
-                                 read_units=self.read_units, available_tools={tool.name for tool in self.list_tools()})
+                                 read_units=self.read_units, available_tools=self._available_names)
         except Exception:
             logger.exception("Independent MCP call failed: tool=%s call_id=%s", name, call_id)
             return _error(call, "TOOL_FAILED", "Engineering operation failed; check the MCP server logs and saved receipt before retrying.")

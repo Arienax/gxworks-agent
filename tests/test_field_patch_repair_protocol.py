@@ -77,6 +77,22 @@ def test_duplicate_modifier_opcode_is_repaired_deterministically():
     assert fixed["operands"] == ["D0", "D2", "D4"]
 
 
+def test_batch_modifier_repair_preserves_explicit_requests_and_operands():
+    from application.field_repair import repair_duplicate_modifiers
+
+    base = _base()
+    output = base["rungs"][0]["branches"][0]["outputs"][0]
+    output.update(opcode="DDADDP", operands=["D0", "D2", "D4"])
+    base["rungs"].append(copy.deepcopy(base["rungs"][0]))
+    issues = [dict(path=f"$.rungs[{i}].branches[0].outputs[0].opcode", opcode="DDADDP",
+                   reason="instruction_form_unresolved") for i in (0, 1)]
+    assert repair_duplicate_modifiers(base, issues, "FX3U", requirement="use DDADDP") == (base, [])
+    fixed, repairs = repair_duplicate_modifiers(base, issues, "FX3U")
+    assert len(repairs) == 2 and output["opcode"] == "DDADDP"
+    for row in fixed["rungs"]:
+        assert row["branches"][0]["outputs"][0] == dict(output, opcode="DADDP")
+
+
 def test_ambiguous_opcode_unlocks_only_the_reported_field_with_small_enum():
     base = _base()
     output = base["rungs"][0]["branches"][0]["outputs"][0]

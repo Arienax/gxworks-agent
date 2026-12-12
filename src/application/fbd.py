@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import copy
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from difflib import unified_diff
 import hashlib
 import json
@@ -227,15 +228,32 @@ def editor_snapshot(raw, program_name=None):
             'source_svg': context.svg(), 'gx_compile': 'not_run'}
 
 
+_local_artifacts = ContextVar("local_artifacts", default=False)
+
+
+@contextmanager
+def in_process_artifacts():
+    """The workbench consumes private bytes synchronously in the same process."""
+    token = _local_artifacts.set(True)
+    try:
+        yield
+    finally:
+        _local_artifacts.reset(token)
+
+
 def pack_candidate(payload, root):
     """Keep prepared artifacts private when a runtime has no managed staging."""
+    files = staged_bytes(payload, root)
+    if not _local_artifacts.get():
+        files = {name: base64.b64encode(data).decode('ascii') for name, data in files.items()}
     return {key: copy.deepcopy(payload[key]) for key in ('target_mode', 'plc_model', 'artifacts', 'metadata')} | {
-        'files': {name: base64.b64encode(data).decode('ascii') for name, data in staged_bytes(payload, root).items()}}
+        'files': files}
 
 
 def unpack_candidate(snapshot, output):
     """Restore the already prepared candidate into the existing proposal flow."""
-    files = {name: base64.b64decode(data, validate=True) for name, data in snapshot['files'].items()}
+    files = {name: data if isinstance(data, bytes) else base64.b64decode(data, validate=True)
+             for name, data in snapshot['files'].items()}
     if set(files) != set(snapshot['artifacts']):
         raise ValueError('FBD candidate artifact manifest differs from its files')
     if 'gxw' not in files:

@@ -359,6 +359,7 @@ Owns confirmed-spec to Agent B generation, selected-approach contracts, candidat
 | `tests/test_candidate_diff.py` | focused coverage for candidate diff |
 | `tests/test_change_scope.py` | focused coverage for change scope |
 | `tests/test_confirmed_compatibility.py` | focused coverage for confirmed compatibility |
+| `tests/test_confirmed_complex_ladder.py` | FX/Q/L storage group round trips, multi-operand generation, Q00UJ source fallback, Q03UDV indexed module edits, double-word access and operand diagnostics |
 | `tests/test_confirmed_generation_regressions.py` | focused coverage for confirmed generation regressions |
 | `tests/test_contract_conflict_resolution.py` | focused coverage for contract conflict resolution |
 | `tests/test_contract_repair_planner.py` | contract-repair violation structure, repair scope and repairability policy |
@@ -504,7 +505,7 @@ Owns GX Works3 installation discovery, native menus, isolated project operations
 | Test file | File-level focus |
 | --- | --- |
 | `tests/test_gx3_offline.py` | generated ZIP, 7z and SQLite projects, language parsing, analysis and writes |
-| `tests/test_gx3_ld_builder.py` | structured ladder validation, integer comparison routing, LDDB grid layout, operand decoding and immutable rung edits |
+| `tests/test_gx3_ld_builder.py` | structured ladder validation, signed double-word comparisons, LDDB grid readback, bodyMLD branch stacks, operand decoding and immutable rung edits |
 | `tests/test_gx3_samples.py` | ten official samples when the private sample directory is available |
 | `tests/test_gx3_native.py` | native LD, ST, declarations, FB/FUN records, independent cold reopen and Simulator3 scenarios with `GXWORKS3_LIVE_TEST=1` |
 | `tests/test_gx3_st_semantics.py` | GX3 ST and Inline ST syntax, static severity, CPU device rules and unverified compiler behavior |

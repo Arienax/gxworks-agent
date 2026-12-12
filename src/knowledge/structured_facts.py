@@ -29,6 +29,7 @@ from knowledge.scope import (
 )
 from knowledge.text_matching import (
     alias_occurs,
+    normalize_text,
     error_terms,
     explicit_error_terms,
     canonical_error_code,
@@ -1473,7 +1474,19 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
             schema = index_access.schema(connection)
             _meta = index_access.load_meta(connection, schema)
     if connection is not None and connection.execute("SELECT 1 FROM sqlite_master WHERE name='fact_aliases'").fetchone():
-        for row in connection.execute('SELECT DISTINCT alias,opcode,alias_type,plc_models FROM fact_aliases ORDER BY alias,opcode'):
+        # These derived rows live exactly as long as the indexed connection.
+        # Avoid compiling a separate boundary regexp for every absent alias.
+        rows = index_access.cached_value(connection, 'normalized_fact_aliases')
+        if rows is None:
+            sql = 'SELECT DISTINCT alias,opcode,alias_type,plc_models FROM fact_aliases ORDER BY alias,opcode'
+            rows = index_access.cache_value(connection, 'normalized_fact_aliases', tuple(
+                (normalize_text(row['alias']).casefold(), row) for row in connection.execute(sql)))
+        normalized = normalize_text(query).casefold()
+        # Python re.I also equates plain i with dotless i.
+        searchable = normalized.replace('ı', 'i')
+        for alias, row in rows:
+            if alias not in searchable and alias not in normalized:
+                continue
             if not alias_occurs(query, row['alias']):
                 continue
             if plc_model and not scope_matches(row['plc_models'], plc_model):

@@ -124,6 +124,7 @@ _AUTHORING = {
     "author_gx3_fbd": (
         {"status": {"enum": ["passed", "failed", "needs_repair"]}, "code": _NULLABLE_TEXT,
          "cpu": _TEXT, "version": _TEXT, **_ARTIFACT, "diagnostic_count": _COUNT, "diagnostics": _OBJECTS,
+         "local_repair_count": _COUNT, "local_repairs": _OBJECTS,
          "truncated": _FLAG, "layout_metrics": _OBJECT, "topology": _OBJECT, "comparison": _OBJECT,
          "worksheet_id": _TEXT, "canvas_index": _COUNT, "source_id": _TEXT, "program": _NULLABLE_TEXT,
          "worker_process_ids": {"type": "object", "required": ["compile", "cold_reopen"],
@@ -206,6 +207,8 @@ def gx3_output_schema(name):
                                "properties": {**detail, "native_diagnostic": _SIMULATOR_NATIVE_DIAGNOSTIC}})
     if name in _AUTHORING:
         detail, required = _AUTHORING[name]
+        if "output_path" in detail:
+            detail = {**detail, "output_check": _OBJECT}
         return _envelope(name, {"type": "object", "required": [*required, *_AUTHORING_COMMON],
                                 "properties": {**_AUTHORING_COMMON, **detail}})
     detail = {"inspect_gx3_project": _INSPECT, "read_gx3_source": _READ,

@@ -361,6 +361,19 @@ class WorkbenchService:
             current["candidate_proposal_id"] = response["proposal_id"]
         self._mcp_activity[project_id] = current
 
+    def _agent_record(self, project_id, call_id):
+        request_key = hashlib.sha256((project_id + ":" + call_id).encode()).hexdigest()
+        return self.state_dir / "agent_calls" / (request_key + ".json")
+
+    def saved_read(self, project_id, call_id, name):
+        try:
+            response = read_json(self._agent_record(project_id, call_id))["response"]
+        except FileNotFoundError as error:
+            raise ConflictError("Missing saved read for this call") from error
+        if response["call_id"] != call_id or response["name"] != name or response.get("proposal_id"):
+            raise ConflictError("Saved read does not match this call")
+        return response["data"]
+
     def agent_call(self, command, *, observe_client=True, direct_request=False, before_write=None, direct_input=None):
         self.writable()
         if command.get('name') in {'get_operation_status', 'get_native_engineering_session', 'pause_native_engineering_session'}:
@@ -377,8 +390,8 @@ class WorkbenchService:
             envelope = public_tool_result_data(result)
             return {'data': envelope, 'content': json.dumps(envelope, ensure_ascii=False),
                     'is_error': result.is_error, 'call_id': command['call_id'], 'name': command['name']}
-        request_key = hashlib.sha256((command["project_id"] + ":" + command["call_id"]).encode()).hexdigest()
-        path = self.state_dir / "agent_calls" / (request_key + ".json")
+        path = self._agent_record(command["project_id"], command["call_id"])
+        request_key = path.stem
         # This is an application invocation option, never an Agent argument.
         digest = canonical_hash({"command": command, "direct_request": direct_request,
                                  **({'direct_input': direct_input} if direct_input is not None else {})}
@@ -390,6 +403,8 @@ class WorkbenchService:
                 saved = read_json(path)
                 if saved["input_hash"] != digest:
                     raise ConflictError("Agent call ID was already used with other arguments")
+                if "content" not in saved["response"]:
+                    saved["response"]["content"] = json.dumps(saved["response"]["data"], ensure_ascii=False)
                 if observe_client:
                     self._observe_mcp_call(command, saved["response"])
                 return saved["response"]
@@ -402,8 +417,10 @@ class WorkbenchService:
                               native_session_status=self.native_session_status,
                               native_session_pause=self.native_session_pause, direct_input=direct_input)
             scope = self._command_scope(command, context)
-            result = self.projects.runtime.invoke(ToolCall(command["call_id"], command["name"], command.get("arguments", {}),
-                defer_read=command.get('defer_read') is True), context)
+            from application.fbd import in_process_artifacts
+            with in_process_artifacts():
+                result = self.projects.runtime.invoke(ToolCall(command["call_id"], command["name"], command.get("arguments", {}),
+                    defer_read=command.get('defer_read') is True), context)
             envelope = public_tool_result_data(result)
             response = {"data": envelope, "content": json.dumps(envelope, ensure_ascii=False), "is_error": result.is_error,
                         "call_id": command["call_id"], "name": command["name"]}
@@ -418,7 +435,9 @@ class WorkbenchService:
                     response["version_id"] = proposal["result"]["version_id"]
                 if proposal.get("execution_job_id"):
                     response["execution_job_id"] = proposal["execution_job_id"]
-            atomic_json(path, {"input_hash": digest, "response": response})
+            # content is the JSON encoding of data. Recreate it on replay.
+            atomic_json(path, {"input_hash": digest, "response": {
+                key: value for key, value in response.items() if key != "content"}})
             if observe_client:
                 self._observe_mcp_call(command, response)
             return response

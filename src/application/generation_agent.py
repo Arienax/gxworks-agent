@@ -50,6 +50,8 @@ def direct_response_parts(value, *, decision_sources=None):
         value = value["result"]
     if value.get("status") == "needs_input":
         raise CompactProtocolError("Direct 响应必须包含程序；模型返回了旧 needs_input 格式。")
+    if "program" in value and set(value) - {"program", "decisions", "open_items"}:
+        raise CompactProtocolError("Direct program 与其他程序字段不能混用。", schema_keyword="additionalProperties")
     notes = {key: value.get(key, []) for key in ("decisions", "open_items")}
     selection = notes["decisions"]
     if isinstance(selection, dict):
