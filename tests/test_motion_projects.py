@@ -164,6 +164,19 @@ def shear_request(path):
 
 
 @pytest.mark.parametrize("extension", [".csv", ".pcw", ".gx3"])
+def test_jump_objective_roundtrips_and_honors_budget(tmp_path, extension):
+    args, sampling = shear_request(tmp_path / ("anchors" + extension))
+    output = tmp_path / ("smooth" + extension)
+    sampling.update(objective="min_velocity_jump", divisions=32)
+    stopped = adjust_cam_curve(**args, output_path=output, sampling=dict(sampling, budget={"max_states": 5}))
+    assert stopped["sampling"]["status"] == "budget_exhausted" and not output.exists()
+    result = adjust_cam_curve(**args, output_path=output, sampling=sampling)
+    assert result["published"] and result["validation"] == "offline_readback"
+    assert result["sampling"]["divisions"] == 32 and result["point_count"] == 26
+    assert result["sampled_dynamics"]["max_velocity_jump"] == pytest.approx(8.947368)
+
+
+@pytest.mark.parametrize("extension", [".csv", ".pcw", ".gx3"])
 def test_cam_publication_checks_actual_integer_table_in_each_format(tmp_path, extension):
     source, output = tmp_path / ("anchors" + extension), tmp_path / ("result" + extension)
     args, sampling = shear_request(source)
@@ -235,7 +248,8 @@ def test_invalid_sampling_and_cancelled_publication_leave_no_file(tmp_path):
     with pytest.raises(ValueError, match="output_path"):
         adjust_cam_curve(**args)
     for bad in (dict(sampling, point_count=12), dict(sampling, strategy="typo"), dict(sampling, budget={"timeout_ms": 0}),
-                dict(sampling, max_jerk=None), dict(strategy="constrained", max_points=36)):
+                dict(sampling, max_jerk=None), dict(strategy="constrained", max_points=36),
+                dict(sampling, objective="typo"), dict(strategy="fixed", objective="min_velocity_jump")):
         with pytest.raises(ValueError):
             adjust_cam_curve(**args, output_path=output, sampling=bad)
     for option in (dict(point_count=36), dict(subdivisions=16)):

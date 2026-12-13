@@ -69,6 +69,38 @@ def test_nonzero_advance_exact_fractional_sync():
     assert result.table.points == table.points
 
 
+def test_jump_objective_uses_more_of_the_point_budget_with_the_same_limits():
+    table = CamTable((Point(0, 0), Point(5000, 25000), Point(95000, 295000),
+                      Point(105000, 305000), Point(195000, 575000), Point(200000, 600000)), (), b"")
+    sync = (Sync(0, 5000, 5), Sync(95000, 105000, 1), Sync(195000, 200000, 5))
+    motor = Motor(100, 600000, 4, max_rpm=750, max_accel_rpm_s=3500, max_decel_rpm_s=3500, max_jerk_rpm_s2=65000)
+    limits = Limits(80, 15, 7.4, 3000, 37000)
+    params = dict(sync=sync, motor=motor, limits=limits, max_points=256, cycle_advance=600000)
+    sparse = optimize(table, **params, divisions=256)
+    smooth = optimize(table, **params, objective="min_velocity_jump")
+    assert smooth.divisions == sparse.divisions == 256
+    assert smooth.candidate_points == sparse.candidate_points == 516
+    for result, count, jump in ((sparse, 176, 7.397894), (smooth, 180, 7.344060)):
+        assert len(result.table.points) == count
+        assert set(table.points) <= set(result.table.points)
+        metrics = measure(result.table, result.design, motor=motor)
+        assert metrics["max_velocity_jump"] == pytest.approx(jump)
+        assert not limits.violations(metrics, motor)
+
+
+def test_jump_objective_can_improve_feasible_anchors_and_respects_point_cap():
+    table, sync, motor, _ = flying_shear()
+    params = dict(sync=sync, motor=Motor(60, 1500, 1), limits=Limits(500, 100, 100, 2000, 1e6), divisions=16)
+    original = optimize(table, **params, max_points=24)
+    assert original.table.points == table.points
+    params.update(objective="min_velocity_jump")
+    assert optimize(table, **params, max_points=6).table.points == table.points
+    result = optimize(table, **params, max_points=24)
+    assert 6 < len(result.table.points) <= 24
+    assert (sampled_dynamics(result.table, motor=motor)["max_velocity_jump"]
+            < sampled_dynamics(table, motor=motor)["max_velocity_jump"])
+
+
 @pytest.mark.parametrize("resource", ["max_candidates", "max_edges", "max_states"])
 def test_early_stop_is_not_infeasibility(resource):
     table, sync, motor, limits = flying_shear()
@@ -165,14 +197,24 @@ def test_minimum_matches_all_subsets_with_one_locked_interval_and_advance(limits
         for subset in combinations(optional, n):
             points = tuple(sorted(table.points + subset, key=lambda p: p.master))
             trial = replace(table, points=points)
-            if not limits.violations(measure(trial, design, motor=motor), motor):
-                feasible.append(len(points))
+            metrics = measure(trial, design, motor=motor)
+            if not limits.violations(metrics, motor):
+                feasible.append((metrics["max_velocity_jump"], len(points)))
     result = optimize(table, motor=motor, sync=sync, limits=limits, max_points=10, cycle_advance=1)
     if feasible:
-        assert len(result.table.points) == min(feasible)
+        assert len(result.table.points) == min(count for _, count in feasible)
         assert analyze(linear_segments(result.table), cycle_advance=1)["continuity"]["C0"]
     else:
         assert result.status == "infeasible" and result.table is None
+    for cap in (4, 6, 8, 10):
+        best = min((pair for pair in feasible if pair[1] <= cap), default=None)
+        smooth = optimize(table, motor=motor, sync=sync, limits=limits, max_points=cap,
+                          cycle_advance=1, objective="min_velocity_jump")
+        if best is None:
+            assert smooth.status == "infeasible" and smooth.table is None
+        else:
+            jump = sampled_dynamics(smooth.table, motor=motor)["max_velocity_jump"]
+            assert (jump, len(smooth.table.points)) == best
 
 
 @pytest.mark.parametrize(("points", "sync", "advance"), [

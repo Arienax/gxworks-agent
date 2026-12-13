@@ -27,8 +27,10 @@ def sampling_options(sampling, motor, point_count, subdivisions):
         raise ValueError("sampling.strategy must be fixed or constrained")
     if point_count is not None or subdivisions is not None:
         raise ValueError("Constrained sampling uses max_points instead of point_count or subdivisions")
-    if set(options) - {"max_points", "divisions", "budget"} or "max_points" not in options:
-        raise ValueError("Constrained sampling requires max_points and accepts divisions and budget")
+    if set(options) - {"max_points", "objective", "divisions", "budget"} or "max_points" not in options:
+        raise ValueError("Constrained sampling requires max_points and accepts objective, divisions and budget")
+    if "divisions" in options and options["divisions"] is None:
+        raise ValueError("divisions must be a positive integer")
     if len(limits) != len(LIMIT_NAMES):
         raise ValueError("Missing sampling limits: " + ", ".join(k for k in LIMIT_NAMES if k not in limits))
     try:
@@ -48,7 +50,8 @@ def sample(table, *, motor, windows, advance, point_count, subdivisions, search,
     info = dict(strategy="constrained", status=result.status, reason=result.reason,
                 candidate_points=result.candidate_points, full_grid=result.full_grid,
                 interval_lower_bounds=result.interval_lower_bounds, edges=result.edges, states=result.states,
-                budget=asdict(search["budget"]), max_points=search["max_points"], divisions=search.get("divisions", 32))
+                budget=asdict(search["budget"]), max_points=search["max_points"], divisions=result.divisions,
+                objective=result.objective)
     return result.table, result.design, info
 
 

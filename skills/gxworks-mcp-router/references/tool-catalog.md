@@ -86,6 +86,8 @@
 
 凸轮仅预览时传 `output_policy="preview"`，无需输出路径。指定电机或采样限值时默认 `checked`。`motion_check.violations` 区分连续设计、整数折线和差分估计。未给限值时默认导出 `draft`，`not_checked` 表示没有核对限值。不要为了绕过超限自动改成草稿。以 `published` 判断文件是否写出。
 
+约束采样默认 `sampling.objective="min_points"`。要优先减小全周期最大转速跳变，设为 `"min_velocity_jump"`，跳变相同时选点数更少的表。`max_points` 限制输出点数，`divisions` 控制每个自由区间的候选分段数。平滑优先时自动分段数按 `max_points` 取值，范围为 32 至 256，可显式指定其他分段数。该选项也适用于新建 PCW 和 GX3 时的 `cams[].sampling`。
+
 `grid_exhausted` 表示当前采样网格没有解，`budget_exhausted` 表示搜索触及资源上限，两者都不能推断为 `infeasible`。从 `error.sampling.reason` 查原因。已取消或未找到合格坐标表时，不会输出部分结果。
 
 ## 活动窗口读写

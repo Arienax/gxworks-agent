@@ -105,6 +105,8 @@ class Result:
     edges: int = 0
     states: int = 0
     design: tuple = ()
+    objective: str = "min_points"
+    divisions: int = 32
 
 
 def _errors(segment, edge, velocity_scale):
@@ -219,8 +221,8 @@ def _lower_bounds(outgoing, anchors, start, search):
     return remaining, bounds
 
 
-def _shortest_cycle(outgoing, start, cycle, limits, max_points, valid, remaining, motor, search):
-    """Find the shortest cycle that includes the mandatory sync edge."""
+def _best_cycle(outgoing, start, cycle, limits, max_points, valid, remaining, motor, search, smooth):
+    """Minimize (peak speed step, length), ignoring the first cost in point-count mode."""
     bounds = metric_limits(motor, **vars(limits))
     speedup = min(limits.max_acceleration, bounds.get("peak_speedup_estimate", inf))
     slowdown = min(limits.max_acceleration, bounds.get("peak_slowdown_estimate", inf))
@@ -234,10 +236,18 @@ def _shortest_cycle(outgoing, start, cycle, limits, max_points, valid, remaining
     def triple(a, b, c):
         return abs(cam._jerk(a, b, c)) <= bounds["peak_jerk_estimate"]
 
+    def peak_after(peak, previous, edge, opening):
+        if not smooth:
+            return 0
+        peak = max(peak, abs(edge.velocity - previous.velocity))
+        if edge.right.master % cycle == start:
+            peak = max(peak, abs(opening.velocity - edge.velocity))
+        return peak
+
     # A* on pairs of successive intervals. Fix the opening pair so the
     # two jerk stencils across the cut can be checked when the cycle closes.
     best = None
-    best_length = max_points  # A table with N points has N - 1 intervals.
+    best_cost = (inf, max_points)
     order = count()
     for first in outgoing[start]:
         if not valid(first):
@@ -247,16 +257,17 @@ def _shortest_cycle(outgoing, start, cycle, limits, max_points, valid, remaining
             if not follows(first, second):
                 continue
             search.add_state()
-            seed = (first, second)
-            parents = {seed: None}
-            queue = [(2 + remaining.get(second.right.master % cycle, inf), 2, next(order), seed)]
+            shortest = {}
+            peak = peak_after(0, first, second, first)
+            estimate = 2 + remaining.get(second.right.master % cycle, inf)
+            queue = [(peak, estimate, 2, next(order), (first, second, None))]
             while queue:
                 search.tick()
-                bound, length, _, state = heappop(queue)
-                if bound >= best_length:
+                peak, bound, length, _, state = heappop(queue)
+                if (peak, bound) >= best_cost:
                     break
-                previous, current = state
-                if not valid(current):
+                previous, current, _ = state
+                if bound >= max_points or not valid(current):
                     continue
                 x = current.right.master % cycle
                 if x == start:
@@ -265,51 +276,60 @@ def _shortest_cycle(outgoing, start, cycle, limits, max_points, valid, remaining
                         points = [first.left]
                         while state is not None:
                             points.append(state[1].left)
-                            state = parents[state]
+                            state = state[2]
                         best = sorted(points, key=lambda p: p.master)
-                        best_length = length
+                        best_cost = (peak, length)
                         break
                     continue
                 for edge in outgoing[x]:
                     search.tick()
                     nxt = (current, edge)
                     estimate = length + 1 + remaining.get(edge.right.master % cycle, inf)
-                    # All parents of nxt end at x and thus have the same
-                    # heuristic. The first to expand has minimum prefix length.
-                    if estimate >= best_length or nxt in parents:
+                    # Parents are popped in nondecreasing peak order. The added
+                    # jump for a given pair is fixed, so a later arrival can help
+                    # only if shorter. Keep earlier paths intact in the queue.
+                    if estimate >= max_points or length + 1 >= shortest.get(nxt, max_points):
+                        continue
+                    next_peak = peak_after(peak, current, edge, first)
+                    if (next_peak, estimate) >= best_cost:
                         continue
                     if follows(current, edge) and triple(previous, current, edge):
                         search.add_state()
-                        parents[nxt] = state
-                        heappush(queue, (estimate, length + 1, next(order), nxt))
+                        shortest[nxt] = length + 1
+                        heappush(queue, (next_peak, estimate, length + 1, next(order), (current, edge, state)))
     return best
 
 
-def optimize(table, *, motor: cam.Motor, sync, limits: Limits, max_points, cycle_advance=0, divisions=32,
-             budget=SearchBudget(), cancelled=None):
-    """Minimize point count on a finite grid of integer masters with nearest-integer output.
+def optimize(table, *, motor: cam.Motor, sync, limits: Limits, max_points, cycle_advance=0, divisions=None,
+             objective="min_points", budget=SearchBudget(), cancelled=None):
+    """Minimize point count or peak velocity jump on a finite integer grid.
 
     All input points are mandatory. Motor limits screen both the smooth design
     and the sampled estimates. A stopped search never returns a partial path.
     """
     if not isinstance(budget, SearchBudget) or not isinstance(limits, Limits):
         raise ValueError("Expected SearchBudget and Limits")
+    if type(max_points) is not int or not 2 <= max_points <= table.point_limit:
+        raise ValueError(f"max_points must be in 2..{table.point_limit}")
+    if objective not in ("min_points", "min_velocity_jump"):
+        raise ValueError("objective must be min_points or min_velocity_jump")
+    smooth = objective == "min_velocity_jump"
+    if divisions is None:
+        divisions = min(256, max(32, max_points)) if smooth else 32
+    if type(divisions) is not int or divisions < 1:
+        raise ValueError("divisions must be a positive integer")
     search = _Search(budget, cancelled)
     try:
         search.check()
-        result = _optimize(table, motor, tuple(sync), limits, max_points, cycle_advance, divisions, search)
+        result = _optimize(table, motor, tuple(sync), limits, max_points, cycle_advance, divisions, search, smooth)
         search.check()
     except _Stopped as exc:
         status = "cancelled" if str(exc) == "cancelled" else "budget_exhausted"
         result = Result(status, str(exc), candidate_points=search.candidates)
-    return replace(result, edges=search.edges, states=search.states)
+    return replace(result, edges=search.edges, states=search.states, objective=objective, divisions=divisions)
 
 
-def _optimize(table, motor, sync, limits, max_points, cycle_advance, divisions, search):
-    if type(max_points) is not int or not 2 <= max_points <= table.point_limit:
-        raise ValueError(f"max_points must be in 2..{table.point_limit}")
-    if type(divisions) is not int or divisions < 1:
-        raise ValueError("divisions must be a positive integer")
+def _optimize(table, motor, sync, limits, max_points, cycle_advance, divisions, search, smooth):
     if not isinstance(motor, cam.Motor):
         raise ValueError("A constant-speed Motor model is required")
     if not sync:
@@ -336,10 +356,12 @@ def _optimize(table, motor, sync, limits, max_points, cycle_advance, divisions, 
         return Result("infeasible", "Fixed design exceeds " + ", ".join(e["code"] for e in report["exceedances"]),
                       design=design)
     search.check()
-    if not limits.violations(measure(anchors, design, motor=motor, _tick=search.tick), motor):
-        return Result("feasible", "Anchors suffice", anchors, len(anchors.points),
-                      interval_lower_bounds=(1,) * len(design), design=design)
-    if len(anchors.points) == max_points:
+    metrics = measure(anchors, design, motor=motor, _tick=search.tick)
+    if not limits.violations(metrics, motor):
+        if not smooth or metrics["max_velocity_jump"] == 0 or len(anchors.points) == max_points:
+            return Result("feasible", "Anchors suffice", anchors, len(anchors.points),
+                          interval_lower_bounds=(1,) * len(design), design=design)
+    elif len(anchors.points) == max_points:
         return Result("infeasible", "Anchors violate table limits and no additional points fit")
 
     cycle = anchors.points[-1].master
@@ -374,12 +396,16 @@ def _optimize(table, motor, sync, limits, max_points, cycle_advance, divisions, 
         return dy <= limits.max_position_error and dv <= limits.max_velocity_error
 
     start = sync[0].first
+    if smooth:
+        # Two consecutive locked intervals give a single opening pair.
+        locked = {s.first for s in design if len(s.coefficients) == 2}
+        start = next((s.first for s in design if s.first in locked and s.last % cycle in locked), start)
     remaining, bounds = _lower_bounds(outgoing, anchors.points, start, search)
     search.check()
     path = None
     try:
         if bounds and sum(bounds) < max_points:
-            path = _shortest_cycle(outgoing, start, cycle, limits, max_points, valid, remaining, motor, search)
+            path = _best_cycle(outgoing, start, cycle, limits, max_points, valid, remaining, motor, search, smooth)
     finally:
         valid.cache_clear()
     if path is None:
@@ -388,5 +414,6 @@ def _optimize(table, motor, sync, limits, max_points, cycle_advance, divisions, 
     result = replace(anchors, points=(*path, anchors.points[-1]))
     if limits.violations(measure(result, design, motor=motor, _tick=search.tick), motor):
         raise ArithmeticError("Reconstructed path disagrees with the cyclic diagnostics")
-    return Result("feasible", "Minimum on candidate grid", result, search.candidates, full_grid, bounds,
+    reason = "Minimum peak velocity jump on candidate grid" if smooth else "Minimum on candidate grid"
+    return Result("feasible", reason, result, search.candidates, full_grid, bounds,
                   design=design)
