@@ -62,6 +62,8 @@ def main(argv=None) -> int:
     parser = _StderrParser(description="GXWorks Agent MCP server (Python 3.10+).",
                            epilog=f"GitHub project: {PROJECT_URL}")
     parser.add_argument("--stdio", action="store_true", help="Use stdio (the current MCP transport and default).")
+    parser.add_argument("--dev", action="store_true",
+                        help="Reload source between calls on a local stdio connection. Use --local with --workspace.")
     parser.add_argument("--tool-mode", choices=("direct", "compact"), default="direct",
                         help="Expose named tools (default) or a fixed discovery, read and change interface.")
     parser.add_argument("--read-budget-tokens", type=int,
@@ -103,6 +105,8 @@ def main(argv=None) -> int:
     explicit_workspace = _has_option(raw_args, "--workspace")
     service_mode = bool(args.service or args.service_url or _has_option(raw_args, "--service-token-env"))
     standalone = bool(args.standalone or (explicit_workspace and not args.local and not service_mode and not args.install_codex))
+    if args.dev and (standalone or service_mode or args.check or args.install_codex or getattr(sys, "frozen", False)):
+        parser.error("--dev requires a local stdio server running from source. Specify --local with --workspace.")
     if (args.local or args.standalone or args.install_codex) and service_mode:
         parser.error("independent/snapshot mode cannot be combined with service connection options")
     if service_mode and explicit_workspace:
@@ -160,6 +164,14 @@ def main(argv=None) -> int:
                     ServiceMCPToolAdapter(client, project_id, args.version)
                     runner, runner_args = serve_service_stdio, (client, project_id, args.version)
                     check_result = None
+            elif args.dev:
+                import anyio
+                from .runtime_manager import serve_dev_stdio
+
+                runner = serve_dev_stdio
+                runner_args = (dict(workspace=args.workspace, project_id=args.project, version_id=args.version,
+                                    state_dir=args.state_dir, approval_mode=args.approval_mode,
+                                    confirm_full_access=args.confirm_full_access),)
             else:
                 from application.engineering_session import EngineeringSession
                 from .server import serve_local_stdio

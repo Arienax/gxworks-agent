@@ -10,6 +10,8 @@
 
 `--mode` 决定使用哪个工程运行环境。`--tool-mode` 决定客户端看到什么工具。两者可以组合使用。`local`、`service` 和 `standalone` 沿用各自的工程范围、审批策略和能力。不同客户端可以在自己的启动配置里分别选择。切换参数后重新连接该客户端。
 
+本地源码开发可加 [`--dev`](mcp-development.md)。精简模式重载后仍显示三项工具，用 `gxworks_discover` 重新查询修改过的操作、搜索词和参数。
+
 ```powershell
 .\gxworks-agent-mcp.exe --mode local --tool-mode compact --check
 .\gxworks-agent-mcp.exe --mode local --tool-mode compact

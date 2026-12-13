@@ -560,6 +560,7 @@ Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and M
 | --- | --- |
 | `tests/test_mcp.py` | public MCP tool contracts and end-to-end MCP data paths |
 | `tests/test_mcp_discovery.py` | multilingual discovery, client-visible tools, operation permissions and compact/direct receipt parity |
+| `tests/test_mcp_dev_reload.py` | local stdio hot reload, both handshakes, compact routing, GX2 version selection, GX3 reference renewal and recovery after failed edits |
 | `tests/test_gx3_mcp.py` | read-only GX3 MCP contracts, routing, coverage and paging with synthetic archives |
 | `tests/test_gx3_mcp_authoring.py` | GX3 MCP authoring, static diagnostics, immutable file output, compile recovery and native receipts with synthetic archives |
 | `tests/test_design_claim_receipts.py` | design claim receipt persistence and dropped-claim reporting |

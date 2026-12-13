@@ -1008,9 +1008,11 @@ raise SystemExit(main())
                     async with ClientSession(*streams) as client:
                         initialized = await client.initialize()
                         assert "no Web workbench is required" in initialized.instructions
-                        assert "read_native_device_assignments" in initialized.instructions
-                        assert "does not establish execution correspondence" in initialized.instructions
-                        assert {tool.name for tool in (await client.list_tools()).tools} == set(SAFE_TOOL_NAMES) | set(SESSION_TOOL_NAMES) | {"gxworks_read_context_unit"}
+                        assert not initialized.capabilities.tools.list_changed
+                        assert "Background COM and live plans return CAPABILITY_UNSUPPORTED" in initialized.instructions
+                        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                        assert set(tools) == set(SAFE_TOOL_NAMES) | set(SESSION_TOOL_NAMES) | {"gxworks_read_context_unit"}
+                        assert "CAPABILITY_UNSUPPORTED" in tools["read_native_device_assignments"].description
                         unselected = await client.call_tool("get_current_project", {})
                         assert not unselected.is_error and _mcp_body(unselected)["data"]["selection_status"] == "none"
                         created = await client.call_tool("create_project", {"name": "Direct", "plc_model": "FX3U", "target_mode": "ladder"})

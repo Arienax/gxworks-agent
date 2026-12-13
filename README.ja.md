@@ -185,6 +185,8 @@ py -3.13 -m venv .venv-mcp
 .\.venv-mcp\Scripts\python.exe .\scripts\mcp_entry.py --mode local
 ```
 
+MCP ツールの開発時は、クライアントのローカル起動引数に `--dev` を追加すると、[ホットリロード](docs/mcp-development.md)（中国語）が有効になります。直接モードとコンパクトモードのどちらでも、ソースの変更後に stdio 接続、選択中のプロジェクト、固定したバージョンを維持できます。
+
 - 公開ソースと実行パッケージには基本命令仕様とネイティブプロジェクトのテンプレートが含まれます。公式マニュアルの検索とページ参照には、下記の内蔵カタログを使います。[ソース公開方針](publication/README.md)
 - Full パッケージのビルドでは、`--dsh-source` または `GXWORKS_DSH_SOURCE` で DeepSeek Harness ランタイムを指定します。[リリースビルダー](scripts/build_release.py)
 

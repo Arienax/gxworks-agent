@@ -19,6 +19,8 @@ metadata:
 
 若当前连接列出 `gxworks_discover`、`gxworks_read`、`gxworks_apply`，下文工具名均为操作名。用 `query` 搭配工程格式或 CPU 搜索。连续读取可一次说明顺序，例如“先盘点 .gx3，再追踪 Y3”。复用各项的 `inputSchema`，按 `via` 逐项传 `name` 和 `arguments`，后一步使用上一步实际返回的引用。缺少参数定义时用 `gxworks_discover(name=操作名)` 单独查询。返回的 `next_actions` 也按同一方式调用。
 
+源码版以 `scripts/mcp_entry.py --local --dev` 启动时，热重载会保留所选工程和固定版本。重载后刷新工具列表，精简模式重新查询操作参数。临时文件引用、窗口或仿真会话失效时，按原目标重新检查或列举。写入结果不明确时先查回执。修改网关或初始化说明后需重连，修改本技能后通过宿主重新加载技能。
+
 ## 入口选择
 
 | 用户目标 | 入口与下一步 |
