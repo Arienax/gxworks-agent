@@ -155,7 +155,8 @@ class ProposalWorkflow:
                 from application.native_engineering import normalize_native_plan, validate_native_baseline
                 from application.execution import native_saved_cpu
                 background = (command.get('plan') or {}).get('mode') == 'background'
-                modes = {'ladder', 'st', 'fbd', 'sfc'} if background else {'fbd', 'st'}
+                from application.native_engineering import native_plan_modes
+                modes = native_plan_modes(command.get('plan'))
                 if version.get('target_mode') not in modes or command.get('plan_id') is not None:
                     raise ValueError('Native engineering requires a saved version supported by the selected mode and an explicit plan')
                 cpu = native_saved_cpu(version, self.store.get_project(project_id))

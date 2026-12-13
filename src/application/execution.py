@@ -603,15 +603,19 @@ class GXExecutionCoordinator:
             verified = verified_background_result({'data': result.data, 'report': result.report}, raw)
             return {'status': 'completed', 'passed': True,
                     '_background_result': {'data': verified.data, 'report': verified.report}}
-        if version.get('target_mode') not in {'fbd', 'st'}:
-            raise ValueError('Native engineering requires a saved structured FBD or ST version')
+        from application.native_engineering import native_plan_modes
+        if version.get('target_mode') not in native_plan_modes(payload.get('plan')):
+            raise ValueError('Native engineering plan does not match the saved project language')
         cpu = native_saved_cpu(version, self.store.get_project(project_id))
         if isinstance(payload.get('plan'), dict) and payload['plan'].get('mode') == 'live':
             return self._live_native_engineering(payload, version, root, project_id, cpu, progress)
         plan = normalize_native_plan(payload.get('plan'), plc_model=cpu)
         artifacts = {name: contained(root / artifact_relative_path(filename), root).read_bytes()
                      for name, filename in version['artifacts'].items()}
-        if version['target_mode'] == 'st':
+        if version['target_mode'] == 'ladder':
+            from application.gxw_files import validate_ladder_candidate
+            validate_ladder_candidate(artifacts)
+        elif version['target_mode'] == 'st':
             from application.native_st import validate_candidate
             validate_candidate(artifacts, plc_model=cpu, program_name=version.get('program_name'), metadata=version)
         else:
@@ -633,6 +637,7 @@ class GXExecutionCoordinator:
                     'create_structure': '建立结构类型', 'create_global_labels': '建立全局标签表',
                     'edit_global_labels': '写入全局声明', 'edit_pou_labels': '写入局部声明',
                     'create_st_fb': '建立 ST 功能块', 'edit_st_fb': '写入 ST 实现',
+                    'create_ladder_fb': '建立梯形图功能块',
                     'create_st_program': '建立 ST 程序并登录任务', 'edit_st_program': '写入 ST 程序',
                     'edit_fbd_graph': '修改图形连接',
                     'create_fbd_call': '建立功能块调用', 'configure_project': '设置自动分配范围',

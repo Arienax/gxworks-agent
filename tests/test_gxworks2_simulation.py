@@ -468,6 +468,19 @@ def test_native_listener_inventory_distinguishes_listening_closed_and_unsupporte
     assert _loopback_listener_present('http://[::1]:' + str(port)) is None
 
 
+@pytest.mark.parametrize('notice', [
+    '存在未编译的程序，因此监视可能会无法正常运行。是否开始全窗口的监视？',
+    '未选择FB实例，因此无法开始监视。请选择FB实例后，再次执行。',
+])
+def test_simulator_does_not_confirm_blocked_label_monitor(monkeypatch, notice):
+    from types import SimpleNamespace
+    ui = SimpleNamespace(_native_dialog_handles=lambda _: [42], _native_dialog_text=lambda _: notice)
+    automation = NativeGXWorks2SimulationAutomation(ui)
+    monkeypatch.setattr(automation, '_plc_write_window_handles', lambda _: [])
+    result = automation.handle_startup_dialogs(_Session())
+    assert not result['handled'] and result['failure'] == notice
+
+
 def test_plc_write_completion_dialog_is_closed_before_ready_probe(monkeypatch):
     class DialogAutomation:
         @staticmethod
@@ -658,7 +671,7 @@ def test_menu_query_reads_only_unique_owned_popup_direct_items(monkeypatch, popu
     assert calls == (['popup_root', 'direct_items'] if len(popups) == 1 else [])
 
 
-@pytest.mark.parametrize('state', ['closed', 'already_open', 'missing_bar', 'multiple_bars',
+@pytest.mark.parametrize('state', ['closed', 'chinese', 'already_open', 'missing_bar', 'multiple_bars',
                                   'disabled_debug', 'duplicate_debug'])
 def test_open_debug_menu_never_sends_an_accelerator_to_the_editor(monkeypatch, state):
     import sys
@@ -672,12 +685,13 @@ def test_open_debug_menu_never_sends_an_accelerator_to_the_editor(monkeypatch, s
     monkeypatch.setattr(ui, '_foreground_native_session', lambda _: events.append('foreground_confirmed'))
     monkeypatch.setattr(ui, '_main_window', lambda _: frame)
     monkeypatch.setattr(ui, '_native_popup_menu_handles', lambda _: [20] if state == 'already_open' else [])
-    monkeypatch.setattr(ui, '_native_window_title', lambda handle: 'Debug' if handle == 20 else 'MenuBar')
+    bar = '菜单栏' if state == 'chinese' else 'MenuBar'
+    monkeypatch.setattr(ui, '_native_window_title', lambda handle: 'Debug' if handle == 20 else bar)
     bars = [] if state == 'missing_bar' else [30, 31] if state == 'multiple_bars' else [30]
     monkeypatch.setattr(ui, '_native_descendants', lambda _: bars)
     monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(
         IsWindowVisible=lambda _: True, GetClassName=lambda _: 'XTPToolBar'))
-    item = SimpleNamespace(window_text=lambda: 'Debug',
+    item = SimpleNamespace(window_text=lambda: '调试(B)' if state == 'chinese' else 'Debug',
         is_enabled=lambda: state != 'disabled_debug', invoke=lambda: events.append('invoke_debug'))
     def children(**criteria):
         assert criteria == {'control_type': 'MenuItem'}

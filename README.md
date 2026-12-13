@@ -90,9 +90,9 @@ The Web workbench uses one GXW import flow and supports mixed-language POU switc
 
 | Language | Typical GXW edits |
 | --- | --- |
-| Ladder | Edit existing instructions and networks, operands, labels, and comments |
+| Ladder | Edit instructions, networks, operands, labels and comments. Inspect decode gaps by network and FB pin bindings by instance. Use `edit_gxw_project` in a labelled simple project to create a Ladder FB and wire multiple instances with BOOL pins. |
 | ST | Edit Program, FB, and FUNCTION bodies and declarations; check affected callers when interfaces change |
-| FBD | Edit networks, objects, connections, and existing FB instances; use `create_fbd_candidate` with `operation="create_st_fb"` to create an ST FB or `operation="import_library"` to transfer supported ST library implementations (excluding FBD library bodies) |
+| FBD | Edit networks, objects, connections and FB instances. Use `create_fbd_candidate` offline to create an ST FB with its interface and body (`create_st_fb`) or register an empty FBD FB in a saved project (`create_fb`). |
 | SFC | Edit supported charts, steps, transitions, actions, child sources, and project registrations |
 
 ![GX Works2 GXW editing examples showing a ladder diagram, ST source, FBD networks, and an SFC chart](resources/assets/feature-languages-en.png)

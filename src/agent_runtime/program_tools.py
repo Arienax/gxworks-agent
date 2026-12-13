@@ -103,6 +103,7 @@ def _get_current_program_info(
         return {"available": True, "version_id": None, "editable": False,
                 "source_ref": source["source_ref"], "plc_model": source["plc_model"],
                 "program_name": source["program_name"], "coverage": source["coverage"],
+                **({'fb_calls': source['fb_calls']} if source.get('fb_calls') else {}),
                 "network_count": len(raw), "networks_truncated": len(raw) > 100,
                 "networks": [{key: value for key, value in row.items()
                               if key not in {"raw_instructions", "source_map", "statements"}}
@@ -178,6 +179,14 @@ def _get_current_program_info(
                 },
             }
         )
+        current = _saved_ordered_program(context)
+        if current is not None:
+            result.update(coverage=current['coverage'], fb_calls=current['fb_calls'])
+            details = {n['id']: n for n in current['raw_networks']}
+            for network in networks:
+                source = details.get(network['id'], {})
+                network.update({key: source[key] for key in ('parse_status', 'unknown_record_indices',
+                                'decoded_instruction_count', 'fb_call_indices') if key in source})
     return result
 
 
@@ -287,6 +296,22 @@ def _validate_current_program(
     }
 
 
+def _saved_ordered_program(context):
+    if context.native_snapshot is None or (context.program_ir.get('source') or {}).get('format') not in {
+            'instruction_sequence_v1', 'instruction_sequence_v2'}:
+        return None
+    from gxw.offline_project import read_offline_project, read_ordered_program
+    return read_ordered_program(read_offline_project(context.native_snapshot), context.program_ir['program_name'])
+
+
+def _ladder_network_details(source, network):
+    if 'unknown_record_indices' not in network:
+        return {}
+    return {'network_parse_status': network['parse_status'],
+            'unknown_record_indices': network['unknown_record_indices'],
+            'fb_calls': [source['fb_calls'][i] for i in network.get('fb_call_indices', [])]}
+
+
 def _read_network(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     from plc.core import PLCCore
     if context.analysis_source is not None:
@@ -299,6 +324,7 @@ def _read_network(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[st
             return {"network": copy.deepcopy(raw), "coverage": "raw_instructions_only"}
         network = PLCCore().read_network(context.program_ir, arguments["network_id"])
         payload = {"network": network, "raw_instructions": copy.deepcopy(raw["raw_instructions"]),
+                   **_ladder_network_details(context.analysis_source, raw),
                    "coverage": copy.deepcopy(context.analysis_source["coverage"])}
         if raw.get("source_map"):
             # CSV-sourced networks keep their original row/step binding here; the
@@ -312,11 +338,11 @@ def _read_network(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[st
         _require_program_ir(context),
         str(arguments.get("network_id") or ""),
     )
-    if context.native_snapshot is not None and (context.program_ir.get('source') or {}).get('format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
-        from gxw.offline_project import read_offline_project, read_ordered_program
-        current = read_ordered_program(read_offline_project(context.native_snapshot), context.program_ir['program_name'])
+    current = _saved_ordered_program(context)
+    if current is not None:
         source = next(row for row in current['raw_networks'] if row['id'] == arguments['network_id'])
         return {'network': network, 'raw_instructions': source['raw_instructions'],
+                **_ladder_network_details(current, source),
                 'device_comments': {key: value for key, value in current['device_comments'].items()
                                     if key in set(network.get('reads', []) + network.get('writes', []))}}
     return {"network": network}

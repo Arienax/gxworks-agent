@@ -42,10 +42,13 @@ class ProjectCreator:
         elif kind.selected_text() != kind_text:
             raise NativeEngineeringDriverError('此 CPU 当前没有已验证的工程页面类型。')
         labels = dialog.child_window(control_id=10068, class_name='Button')
-        if labels.is_enabled() and labels.get_check_state() != int(structured):
+        use_labels = structured or (language == 'ladder' and getattr(self.desktop, '_ladder_labels', False))
+        if labels.is_enabled() and labels.get_check_state() != int(use_labels):
             labels.click()
-        if labels.get_check_state() != int(structured):
+        if labels.get_check_state() != int(use_labels):
             raise NativeEngineeringDriverError('未确认新工程的标签选项。')
+        if getattr(self.desktop, '_ladder_labels', False) and dialog.child_window(control_id=10003, class_name='ComboBox').selected_text() != self.desktop.cpu:
+            raise NativeEngineeringDriverError('启用标签后原生 CPU 与请求的机型不一致。')
         self.desktop.ui._select_native_combo(dialog.child_window(control_id=10070, class_name='ComboBox'),
                                      'ST' if language == 'st' else self.desktop._text(language_key))
         self.desktop._click(dialog, 1)
@@ -95,7 +98,7 @@ class ProjectCreator:
         self.desktop._last_saved = self.desktop.path.read_bytes()
         if language == 'fbd':
             self.desktop._prepare_empty_fbd()
-        if structured and getattr(self.desktop, '_initialize_creation_allocation', True):
+        if use_labels and getattr(self.desktop, '_initialize_creation_allocation', True):
             self.desktop._initialize_new_allocation()
         self.desktop._visible('工程导航树', cpu=self.desktop.cpu, path=str(self.desktop.path))
 

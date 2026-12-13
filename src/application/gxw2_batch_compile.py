@@ -8,7 +8,7 @@ import threading
 import time
 
 from gxw.models import GXWFormatError
-from gxw.offline_edit import prepare_offline_edit
+from gxw.offline_edit import creates_ladder_fb, edit_offline_project, prepare_offline_edit
 from gxw.offline_project import read_offline_project
 from gxw.project_writer import write_prepared_project
 from gxworks2.engineering_errors import NativeEngineeringDriverError
@@ -46,14 +46,21 @@ def batch_edit_and_compile(baseline, *, edits, declaration_edits=None, cpu, sess
         actual = native_project_profile(read_offline_project(baseline).context['cpu'])
         if expected is None or not expected.program_supported or actual != expected:
             raise GXWFormatError('GXW CPU 与本次可见编译目标不一致。')
-        prepared, offline = prepare_offline_edit(baseline, edits, declaration_edits=declaration_edits,
-                                                 save_policy=save_policy, target_model=cpu)
+        data = None
+        if creates_ladder_fb(edits):
+            registered = edit_offline_project(baseline, edits, declaration_edits=declaration_edits,
+                                              save_policy=save_policy, target_model=cpu)
+            data, offline = registered.data, registered.report
+        else:
+            prepared, offline = prepare_offline_edit(baseline, edits, declaration_edits=declaration_edits,
+                                                     save_policy=save_policy, target_model=cpu)
         failures = [check for check in offline['source_checks']
                     if 'failed' in (check.get('status'), check.get('syntax'), check.get('semantic'))
                     or any(finding.get('severity') == 'error' for finding in check.get('findings', ()))]
         if failures:
             raise GXWFormatError('GXW 离线源码语法或语义检查失败。')
-        data = write_prepared_project(prepared).data
+        if data is None:
+            data = write_prepared_project(prepared).data
     except GXWFormatError as error:
         return dict(status='precheck_failed', offline=offline, error=str(error),
                     findings=getattr(error, 'findings', []),

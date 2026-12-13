@@ -5288,6 +5288,23 @@
             "title": "Device Comments",
             "type": "object"
           },
+          "fb_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/JsonValue"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fb Calls"
+          },
           "integrity": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JsonValue"
@@ -5448,6 +5465,30 @@
         "title": "GXWInspectionCommand",
         "type": "object"
       },
+      "GXWLadderCall": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Arguments",
+            "type": "object"
+          },
+          "instance": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Instance",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance",
+          "arguments"
+        ],
+        "title": "GXWLadderCall",
+        "type": "object"
+      },
       "GXWLadderEdit": {
         "additionalProperties": false,
         "properties": {
@@ -5470,6 +5511,54 @@
           "instruction_edits"
         ],
         "title": "GXWLadderEdit",
+        "type": "object"
+      },
+      "GXWLadderFBCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/GXWLadderCall"
+            },
+            "maxItems": 256,
+            "title": "Calls",
+            "type": "array"
+          },
+          "declarations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 8192,
+            "title": "Declarations",
+            "type": "array"
+          },
+          "instructions": {
+            "items": {
+              "$ref": "#/components/schemas/SourceInstruction"
+            },
+            "maxItems": 8192,
+            "title": "Instructions",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "operation": {
+            "const": "create_ladder_fb",
+            "title": "Operation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "name",
+          "declarations"
+        ],
+        "title": "GXWLadderFBCreate",
         "type": "object"
       },
       "GXWProjectDiff": {
@@ -5733,6 +5822,9 @@
                 "$ref": "#/components/schemas/GXWLadderEdit"
               },
               {
+                "$ref": "#/components/schemas/GXWLadderFBCreate"
+              },
+              {
                 "$ref": "#/components/schemas/GXWSTEdit"
               },
               {
@@ -5774,6 +5866,17 @@
               }
             ],
             "title": "Capabilities"
+          },
+          "decoded_instruction_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decoded Instruction Count"
           },
           "language": {
             "anyOf": [
@@ -5872,6 +5975,17 @@
           "unit_kind": {
             "title": "Unit Kind",
             "type": "string"
+          },
+          "unknown_record_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Record Count"
           }
         },
         "required": [
@@ -5897,6 +6011,20 @@
             "title": "Capabilities",
             "type": "object"
           },
+          "coverage": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
           "declaration_tables": {
             "items": {
               "additionalProperties": {
@@ -5906,6 +6034,23 @@
             },
             "title": "Declaration Tables",
             "type": "array"
+          },
+          "fb_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/JsonValue"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fb Calls"
           },
           "language": {
             "enum": [

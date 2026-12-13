@@ -33,6 +33,7 @@ _PRODUCT_FIELDS = {
     'edit_global_labels': {'operation', 'source_name', 'declarations'},
     'edit_pou_labels': {'operation', 'source_name', 'declarations'},
     'create_st_fb': {'operation', 'source_name', 'declarations', 'st_text'},
+    'create_ladder_fb': {'operation', 'source_name'},
     'edit_st_fb': {'operation', 'source_name', 'declarations', 'st_text'},
     'create_st_program': {'operation', 'source_name', 'declarations', 'st_text', 'resource', 'task', 'scope_mode'},
     'edit_st_program': {'operation', 'source_name', 'declarations', 'st_text'},
@@ -43,6 +44,15 @@ _PRODUCT_FIELDS = {
     'compile': {'operation'}, 'show_assignments': {'operation', 'queries'},
     'save': {'operation'}, 'reopen': {'operation'},
 }
+
+
+def native_plan_modes(plan):
+    if isinstance(plan, dict) and plan.get('mode') == 'background':
+        return {'ladder', 'st', 'fbd', 'sfc'}
+    if isinstance(plan, dict) and 'mode' not in plan and isinstance(plan.get('commands'), list):
+        if any(isinstance(c, dict) and c.get('operation') == 'create_ladder_fb' for c in plan['commands']):
+            return {'ladder'}
+    return {'st', 'fbd'}
 
 
 def normalize_native_plan(plan, *, plc_model=None):
@@ -56,7 +66,9 @@ def normalize_native_plan(plan, *, plc_model=None):
             from plc.target_support import require_native_program_target
             require_native_program_target(plc_model)
         return copy.deepcopy(plan)
-    if plc_model is not None and str(plc_model).upper() != 'FX3U':
+    # Imported Ladder versions retain the combined native menu identity.
+    imported_ladder = (native_plan_modes(plan) == {'ladder'} and str(plc_model).upper() == 'FX3U/FX3UC')
+    if plc_model is not None and str(plc_model).upper() != 'FX3U' and not imported_ladder:
         raise ValueError('Visible native engineering is verified only for FX3U (FX3U/FX3UC native menu)')
     return _normalize_native_syntax(plan, plc_model=plc_model, live=False)
 
@@ -189,12 +201,17 @@ def _normalize_native_syntax(plan, *, plc_model=None, live=False):
         raise ValueError('Native engineering commands must be JSON values') from error
     if len(encoded.encode('utf-8')) > 4 * 1024 * 1024:
         raise ValueError('Native engineering plan is too large')
+    ladder_batch = native_plan_modes(plan) == {'ladder'}
     compiled, last_edit, last_layers = False, -1, {}
     for index, command in enumerate(plan['commands']):
         if (not isinstance(command, dict) or not isinstance(command.get('operation'), str)
                 or command['operation'] not in _PRODUCT_FIELDS):
             raise ValueError('This native engineering operation is not verified for product execution')
         operation = command['operation']
+        if operation == 'create_ladder_fb' and live:
+            raise ValueError('Ladder FB registration requires the visible batch')
+        if ladder_batch and operation not in {'create_ladder_fb', 'save', 'compile', 'reopen'}:
+            raise ValueError('Ladder FB registration cannot be mixed with structured engineering commands')
         if set(command) - _PRODUCT_FIELDS[operation]:
             raise ValueError('Unknown native engineering command fields')
         required = _PRODUCT_FIELDS[operation] - ({'declarations'} if operation in ('edit_st_fb', 'edit_st_program') else set())
@@ -510,7 +527,7 @@ class NativeEngineeringSession:
             raise RuntimeError('The native process, window, project, software version or CPU changed during the session')
         return current
 
-    def _observe_saved(self, *, verify_current=True):
+    def _observe_saved(self, *, verify_current=True, ladder_copy=False):
         self._inspect()
         raw = self.driver.read_saved_project()
         if not isinstance(raw, (bytes, bytearray)) or not raw:
@@ -523,7 +540,12 @@ class NativeEngineeringSession:
         from gxworks2.project_profiles import native_project_profile
         if native_project_profile(projection['cpu']).cpu != native_project_profile(self.expected_cpu).cpu:
             raise GXWFormatError('The saved active project CPU differs from the selected native target')
-        if verify_current and hasattr(self.driver, 'verify_saved_source'):
+        if verify_current and ladder_copy:
+            # Simple projects have no structured FB/FUN editor tree. Reload
+            # the owned copy before dispatch, stopping on any unsaved prompt.
+            self.driver.verify_saved_ladder_copy(raw)
+            self._inspect()
+        elif verify_current and hasattr(self.driver, 'verify_saved_source'):
             # A file read must not hide an unsaved external source edit. The
             # native driver compares current pages without dispatching Save.
             self.driver.verify_saved_source(raw)
@@ -557,6 +579,9 @@ class NativeEngineeringSession:
                     or any(not isinstance(command, Mapping) for command in commands)):
                 raise ValueError('A visible engineering run requires 1 to 256 domain commands')
             commands = copy.deepcopy(list(commands))
+            ladder_copy = native_plan_modes({'commands': commands}) == {'ladder'}
+            if ladder_copy:
+                normalize_native_plan({'schema_version': 1, 'commands': commands}, plc_model=self.expected_cpu)
             for command in commands:
                 if command.get('operation') not in AUTHORING_OPERATIONS | _AUXILIARY_OPERATIONS | {'create_fbd_call', 'edit_fbd_graph'}:
                     raise ValueError('Unsupported visible engineering operation')
@@ -574,7 +599,8 @@ class NativeEngineeringSession:
                 result['steps'].append(step)
                 self._emit(step)
                 self._inspect()
-                observed, latest_projection = self._observe_saved()
+                observed, latest_projection = self._observe_saved(
+                    verify_current=not (ladder_copy and operation == 'reopen'), ladder_copy=ladder_copy)
                 if latest_projection != projection:
                     raise GXWFormatError('The active native source changed outside this engineering step')
                 _require_current_assignments(observed, result)
@@ -611,7 +637,7 @@ class NativeEngineeringSession:
                     if after_projection != projection:
                         raise GXWFormatError('Declarations, code, graph or configuration changed after cold reopen')
                     _require_current_assignments(saved, result)
-                    actual, actual_projection = self._observe_saved()
+                    actual, actual_projection = self._observe_saved(verify_current=not ladder_copy)
                     if actual_projection != after_projection:
                         raise GXWFormatError('Cold reopened document differs from its returned saved bytes')
                     _require_current_assignments(actual, result)
@@ -626,7 +652,9 @@ class NativeEngineeringSession:
                     step['observation'] = copy.deepcopy(observation)
                     step['visible_completion'] = self._visible(observation)
                     self._inspect()
-                    saved, after_projection = self._observe_saved()
+                    # The simple-project driver has just saved and checked
+                    # the mutation. Compare its bytes and the entire projection.
+                    saved, after_projection = self._observe_saved(verify_current=not ladder_copy)
                     if operation in AUTHORING_OPERATIONS:
                         verification = verify_authoring_readback(current, command, saved, prepared)
                     elif operation == 'create_fbd_call':

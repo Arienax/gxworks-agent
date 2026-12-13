@@ -90,9 +90,9 @@ Web ワークベンチでは GXW のインポート手順が共通化され、�
 
 | 言語 | 主な GXW 編集機能 |
 | --- | --- |
-| Ladder | 既存の命令・ネットワーク、オペランド、ラベル、コメントの編集 |
+| Ladder | 命令、ネットワーク、オペランド、ラベル、コメントを編集。ネットワークごとの未解析箇所とインスタンスごとの FB 端子割り付けを確認。ラベルを使うシンプルプロジェクトでは `edit_gxw_project` でラダー FB を作成し、複数インスタンスの BOOL 端子を接続可能 |
 | ST | Program、FB、FUNCTION の本文と宣言の編集、インターフェース変更時の呼び出し元チェック |
-| FBD | ネットワーク、オブジェクト、配線、既存 FB インスタンスの編集。`create_fbd_candidate` の `operation="create_st_fb"` で ST FB を作成、`operation="import_library"` で対応する ST ライブラリ実装を移行（FBD ライブラリ本体は対象外） |
+| FBD | ネットワーク、オブジェクト、配線、FB インスタンスを編集。`create_fbd_candidate` で宣言と本体を含む ST FB をオフライン作成（`create_st_fb`）。保存済みプロジェクトには空の FBD FB を登録可能（`create_fb`） |
 | SFC | 対応するチャート、ステップ、移行条件、アクション、子ソース、プロジェクト登録の編集 |
 
 ![GX Works2 の GXW 編集例。ラダー図、ST ソース、FBD ネットワーク、SFC チャートを表示](resources/assets/feature-languages-ja.png)

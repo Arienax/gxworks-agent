@@ -1251,11 +1251,11 @@ def test_http_created_fb_uses_saved_roles_then_rebinds_formals_and_caller(tmp_pa
 
     # Replay actual, CPU-specific native observations at the application seam;
     # these HTTP tests do not claim a new native execution.
-    def create(_self, baseline, name, *, pou_kind, timeout=None):
+    def create(baseline, name, language):
+        assert language == 'fbd'
+        pou_kind = 'function_block'
         assert baseline == raw and name == case['created_name']
-        assert pou_kind == 'function_block' and timeout is None
-        with pytest.raises(execution.ExecutionUnavailableError), native_lock(lock_path):
-            pass
+        assert pou_kind == 'function_block'
         calls.append('create')
         return verify_native_source_creation(baseline, name, created, case['native_creation'], pou_kind=pou_kind)
 
@@ -1264,7 +1264,7 @@ def test_http_created_fb_uses_saved_roles_then_rebinds_formals_and_caller(tmp_pa
         calls.append('save')
         return verify_native_save(prepared, formal_context.raw, {'operation': 'application_fixture_replay'})
 
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
+    monkeypatch.setattr('gxw.fb_registration.register_fb', create)
     monkeypatch.setattr(NativeWorkspaceSourceSave, 'save', save)
     with TestClient(_app(tmp_path / 'workspace', tmp_path / 'state'), base_url=ORIGIN) as client:
         headers = {"Origin": ORIGIN}
@@ -1350,35 +1350,35 @@ def test_create_fb_rejects_unbound_or_mixed_requests_before_native_call(service,
     assert len(service.projects.raw_project(p['id'])['versions']) == 1
 
 
-def test_create_fb_native_failure_or_busy_lock_does_not_save_a_version(service, monkeypatch):
+def test_create_fb_offline_registration_without_desktop_lock_rejects_duplicates(service, monkeypatch):
     import application.execution as execution
     from application.fbd import FBDValidationError
-    from gxworks2.workspace_adapter import NativeWorkspaceSourceSave, WorkspaceSaveError
-    raw, _, case = source_creation_witness()
-    project = service.create_project(name='FB failure', target_mode='fbd')
-    base = accept(service, service.fbd.propose(dict(operation='import', project_id=project['id'],
-        request_id='import', data_base64=base64.b64encode(raw).decode())))
+    from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
+    from gxw.offline_project import read_offline_project
+    project = service.create_project(name='FB registration', target_mode='fbd')
+    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', lambda *_a, **_k: pytest.fail('background create'))
+    monkeypatch.setattr(NativeWorkspaceSourceSave, 'author', lambda *_a, **_k: pytest.fail('background author'))
     lock = execution.DesktopResourceLock
     path = service.state_dir / 'native.lock'
     monkeypatch.setattr(execution, 'DesktopResourceLock', lambda: lock(path))
-    calls = []
-
-    def create(_self, baseline, name, *, pou_kind, timeout=None):
-        assert baseline == raw and name == case['created_name']
-        assert pou_kind == 'function_block' and timeout is None
-        calls.append(True)
-        raise WorkspaceSaveError('creation-readback-failed')
-
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
-    command = dict(operation='create_fb', project_id=project['id'], version_id=base,
-                   request_id='create', source_name=case['created_name'])
-    with lock(path), pytest.raises(ConflictError, match='原生资源'):
-        service.fbd.propose(command)
-    assert not calls
-    with pytest.raises(FBDValidationError, match='creation-readback-failed'):
-        service.fbd.propose(command)
-    assert calls == [True]
-    assert len(service.projects.raw_project(project['id'])['versions']) == 1
+    first = dict(operation='create_st_fb', project_id=project['id'], request_id='first', source_name='RunCtrl',
+        declarations=[dict(name='RequestBit', class_name='VAR_INPUT', data_type='BOOL'),
+                      dict(name='RunBit', class_name='VAR_OUTPUT', data_type='BOOL')], st_text='RunBit := RequestBit;')
+    with lock(path):
+        base = accept(service, service.fbd.propose(first))
+        raw = service.projects.artifact(project['id'], base, 'gxw').read_bytes()
+        assert read_offline_project(raw).select('RunCtrl.Program.pou')['language'] == 'st'
+        command = dict(operation='create_fb', project_id=project['id'], version_id=base,
+                       request_id='create', source_name='GraphCtrl')
+        proposal = service.fbd.propose(command)
+        assert service.fbd.propose(command)['id'] == proposal['id']
+        version = accept(service, proposal)
+    saved = read_offline_project(service.projects.artifact(project['id'], version, 'gxw').read_bytes())
+    assert saved.select('GraphCtrl.Program.pou')['language'] == 'fbd'
+    assert saved.streams['RunCtrl.Program.pou'] == read_offline_project(raw).streams['RunCtrl.Program.pou']
+    with pytest.raises(FBDValidationError, match='already exists'):
+        service.fbd.propose({**command, 'request_id': 'duplicate', 'version_id': version})
+    assert len(service.projects.raw_project(project['id'])['versions']) == 2
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
 
 
@@ -1572,21 +1572,17 @@ def test_selected_pou_draft_is_bound_to_its_own_base_for_review(service):
     assert diff['before_object_count'] == len(selected['model']['nodes'])
 
 
-def test_native_created_noop_keeps_source_bytes_without_implicit_native_save(service, monkeypatch):
-    from gxw.native_write import verify_native_source_creation
+def test_offline_created_noop_keeps_source_bytes_without_implicit_native_save(service, monkeypatch):
+    from gxw.project_templates import blank_fbd_baseline
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
-    raw, saved, case = source_creation_witness()
-    def create(_self, before, name, *, pou_kind, timeout=None):
-        assert pou_kind == 'function_block' and timeout is None
-        return verify_native_source_creation(before, name, saved, case['native_creation'], pou_kind=pou_kind)
-
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
-    project = service.create_project(name='Native backend retention', target_mode='fbd')
+    raw = blank_fbd_baseline('FX3U')
+    project = service.create_project(name='Offline backend retention', target_mode='fbd')
     base = accept(service, service.fbd.propose(dict(operation='import', project_id=project['id'],
         request_id='import', data_base64=base64.b64encode(raw).decode())))
     created = accept(service, service.fbd.propose(dict(operation='create_fb', project_id=project['id'],
-        version_id=base, request_id='create', source_name=case['created_name'])))
+        version_id=base, request_id='create', source_name='GraphCtrl')))
     monkeypatch.setattr(NativeWorkspaceSourceSave, 'save', lambda *_: pytest.fail('unchanged source must not call native save'))
+    saved = service.projects.artifact(project['id'], created, 'gxw').read_bytes()
     model = service.fbd.editor(project['id'], version_id=created)['model']
     noop = accept(service, service.fbd.propose(dict(operation='edit', project_id=project['id'], version_id=created,
         request_id='noop', model=model)))
@@ -1602,11 +1598,13 @@ def test_current_explicit_model_edit_of_created_fb_uses_the_native_backend(servi
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
     raw, created, case = source_creation_witness()
     formal_context, _ = source_creation_stage()
-    def create(_self, before, name, *, pou_kind, timeout=None):
-        assert pou_kind == 'function_block' and timeout is None
+    def create(before, name, language):
+        assert language == 'fbd'
+        pou_kind = 'function_block'
+        assert pou_kind == 'function_block'
         return verify_native_source_creation(before, name, created, case['native_creation'], pou_kind=pou_kind)
 
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
+    monkeypatch.setattr('gxw.fb_registration.register_fb', create)
     project = service.create_project(name='Model native edit', target_mode='fbd')
     base = accept(service, service.fbd.propose(dict(operation='import', project_id=project['id'],
         request_id='import', data_base64=base64.b64encode(raw).decode())))
@@ -1922,7 +1920,9 @@ def test_menu_completion_application_uses_native_preview_and_save_then_reopens_c
     original, created = entries['original.gxw'], entries['created.gxw']
     calls = []
 
-    def create(_self, baseline, name, *, pou_kind='function_block', timeout=None):
+    def create(baseline, name, language):
+        assert language == 'fbd'
+        pou_kind = 'function_block'
         assert baseline == original and name == 'APP_CONTEXT_FB' and pou_kind == 'function_block'
         calls.append('create')
         return verify_native_source_creation(baseline, name, created,
@@ -1935,7 +1935,7 @@ def test_menu_completion_application_uses_native_preview_and_save_then_reopens_c
         candidate = entries['preview-candidate.gxw' if stage == 'preview' else 'candidate.gxw']
         return verify_native_save(prepared, candidate, json.loads(entries[stage + '-observation.json']))
 
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
+    monkeypatch.setattr('gxw.fb_registration.register_fb', create)
     monkeypatch.setattr(NativeWorkspaceSourceSave, 'save', save)
     project = service.create_project(name='FX0S module closure', plc_model=case['cpu'], target_mode='fbd')
     base = accept(service, service.fbd.propose(dict(operation='import', project_id=project['id'],
@@ -1989,7 +1989,9 @@ def test_fxu_application_edit_save_reopen_and_check_use_the_same_source_snapshot
                                        else merged_menu_application_witness(cpu))
     calls = []
 
-    def create(_self, baseline, name, *, pou_kind='function_block', timeout=None):
+    def create(baseline, name, language):
+        assert language == 'fbd'
+        pou_kind = 'function_block'
         assert baseline == entries['original.gxw'] and name == 'MODULE_FB' and pou_kind == 'function_block'
         calls.append('create')
         return verify_native_source_creation(baseline, name, entries['created.gxw'], json.loads(entries['create-observation.json']))
@@ -2006,7 +2008,7 @@ def test_fxu_application_edit_save_reopen_and_check_use_the_same_source_snapshot
         evidence_stage = 'save' if stage == 'preview' else stage
         return verify_native_save(prepared, entries[candidate], json.loads(entries[evidence_stage + '-observation.json']))
 
-    monkeypatch.setattr(adapter.NativeWorkspaceSourceSave, 'create', create)
+    monkeypatch.setattr('gxw.fb_registration.register_fb', create)
     monkeypatch.setattr(adapter.NativeWorkspaceSourceSave, 'save', save)
     project = service.create_project(name=menu_cpu + ' current source closure', plc_model=menu_cpu, target_mode='fbd')
     base = accept(service, service.fbd.propose(dict(operation='import', project_id=project['id'],
@@ -2435,7 +2437,8 @@ def test_fbd_source_context_carries_st_bodies_interfaces_and_callers_in_one_tran
     paths = generation['supported_paths']
     assert paths['edit_existing_source']['supported'] is True
     assert paths['joint_multi_source_transaction']['supported'] is True
-    assert paths['create_pou']['supported'] is False
+    assert paths['create_pou']['operations'] == ['create_st_fb', 'create_fb']
+    assert paths['library_import']['supported'] is False
     assert paths['ladder_fbd_conversion']['supported'] is False
 
 

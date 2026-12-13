@@ -68,7 +68,7 @@ def read_source(raw, program=None):
                                    or row.get('scope') == 'global'],
             'capabilities': selected['capabilities'], 'write_backend': 'offline', 'native_required': False}
     if source_records is not None:
-        result['source_records'] = source_records
+        result.update(source_records=source_records, coverage=ordered['coverage'], fb_calls=ordered['fb_calls'])
     return result
 
 
@@ -206,7 +206,7 @@ def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程',
         ir = current['program_ir']
         ladder = ir_to_ladder(ir)
         report = {'schema_version': 1, 'operation': 'gxw_file_import', 'write_backend': 'offline',
-            'source_records': current['source_records'], 'coverage': current['coverage'],
+            'source_records': current['source_records'], 'coverage': current['coverage'], 'fb_calls': current['fb_calls'],
             'validation': {'native_compile': 'not_run', 'runtime': 'not_run'}}
         if write_report is not None:
             report.update(copy.deepcopy(write_report))
@@ -441,8 +441,11 @@ def generate_candidate(output, snapshot, context, images, job):
     registry = build_default_tool_registry()
     schemas = {item['function']['name']: item['function']['parameters'] for item in registry.schemas()}
     schema = schemas[tool]
+    definition_operations = ['edit_global_labels', 'edit_pou_labels']
+    if fbd_target:
+        definition_operations.extend(['create_st_fb', 'create_fb'])
     declaration_tool = {'tool': 'create_fbd_candidate',
-        'operations': ['edit_global_labels', 'edit_pou_labels'], 'schema': schemas['create_fbd_candidate']}
+        'operations': definition_operations, 'schema': schemas['create_fbd_candidate']}
     transaction_tool = {'tool': 'edit_gxw_project', 'schema': schemas['edit_gxw_project'],
                         'version_id': context.version_id}
     instructions = generation.get('generation_instructions', '') + (
@@ -458,8 +461,10 @@ def generate_candidate(output, snapshot, context, images, job):
         'If the request cannot be expressed safely, return {"unsupported":"reason"}. '
         'Modify the selected existing source or its existing declaration tables. Internal instructions, '
         'graph objects and declarations may be added or removed using the supplied contracts. '
-        'Do not create engineering-level POUs, FB definitions, declaration tables, resources or tasks; '
-        'do not change task registration or request native operations. '
+        'For a requested new FB follow fb_creation or supported_paths.create_pou. '
+        'Use edit_gxw_project with one create_ladder_fb edit on the calling Program in a labelled simple project, '
+        'or create_fbd_candidate with create_st_fb or create_fb in a structured FBD project. '
+        'Do not create other POUs, standalone tables, resources or tasks, change task registration or request native operations. '
         'patch_program arguments must contain the nested patch object.')
     from application.fbd_context import compile_envelope, json_text
     from application.generation_wire import context_system_prompt
@@ -559,8 +564,8 @@ def generate_candidate(output, snapshot, context, images, job):
     selected_tool = answer.get('tool', tool)
     if not isinstance(selected_tool, str) or selected_tool not in {tool, 'create_fbd_candidate', 'edit_gxw_project'}:
         raise GXWFormatError('offline generation only uses the selected source or existing declaration contract')
-    if selected_tool not in {tool, 'edit_gxw_project'} and arguments.get('operation') not in {'edit_global_labels', 'edit_pou_labels'}:
-        raise GXWFormatError('alternate offline tool only edits existing declaration tables')
+    if selected_tool not in {tool, 'edit_gxw_project'} and arguments.get('operation') not in definition_operations:
+        raise GXWFormatError('alternate offline definition operation is unavailable for this project')
     tool = selected_tool
     if tool == 'edit_gxw_project':
         arguments.setdefault('version_id', context.version_id)
@@ -580,14 +585,15 @@ def generate_candidate(output, snapshot, context, images, job):
     if tool == 'create_sfc_candidate' and arguments.get('operation') != 'edit':
         raise GXWFormatError('offline SFC generation only edits an existing source')
     if tool == 'create_fbd_candidate' and arguments.get('operation') not in {
-            'edit_st_fb', 'edit_st_function', 'edit_st_source', 'edit_global_labels', 'edit_pou_labels'}:
-        raise GXWFormatError('offline definition generation only edits existing definitions or tables')
+            'edit_st_fb', 'edit_st_function', 'edit_st_source', *definition_operations}:
+        raise GXWFormatError('unsupported offline definition operation')
     job.checkpoint()
     result = registry.call(tool, arguments, context)
     if not result['ok']:
         raise GXWFormatError(result['error']['message'])
     pending = result['data']['pending_action']
     key = {'accept_gxw_candidate': '_gxw_candidate', 'accept_st_candidate': '_st_candidate',
+           'accept_fbd_candidate': '_fbd_candidate',
            'accept_sfc_candidate': '_sfc_candidate'}[pending['type']]
     payload = unpack_candidate(pending[key], output)
     from application.confirmed_generation_context import direct_history_fields

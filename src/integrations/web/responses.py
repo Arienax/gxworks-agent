@@ -157,6 +157,8 @@ class GXWSourceSummary(PublicResource):
     reason: str | None
     parse_status: str | None = None
     preserved_records: int | None = None
+    decoded_instruction_count: int | None = None
+    unknown_record_count: int | None = None
     capabilities: EngineeringObject | None = None
     native_requirements: list[EngineeringObject] | None = None
 
@@ -178,6 +180,7 @@ class GXWInspection(PublicResource):
     coverage: EngineeringObject | None = None
     networks: list[EngineeringObject] | None = None
     source_records: list[EngineeringObject] | None = None
+    fb_calls: list[EngineeringObject] | None = None
 
 
 class GXWImportResult(PublicResource):
@@ -196,6 +199,8 @@ class GXWSourceView(PublicResource):
     unit_kind: str
     model: EngineeringObject
     source_records: list[EngineeringObject] | None = None
+    coverage: EngineeringObject | None = None
+    fb_calls: list[EngineeringObject] | None = None
     svg: str | None = None
     programs: list[GXWSourceSummary]
     declaration_tables: list[EngineeringObject]

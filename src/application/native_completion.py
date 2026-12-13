@@ -49,14 +49,19 @@ class NativeCompletion:
         # Artifact projection is pure Core readback. Do not open an offline
         # Workspace or compile a second copy to replace this GUI evidence.
         with tempfile.TemporaryDirectory(dir=self.state_dir, prefix='native-result-') as directory:
-            if version['target_mode'] == 'st':
-                from application.native_st import prepare_candidate
+            if version['target_mode'] == 'ladder':
+                from application.gxw_files import prepare_candidate
+                candidate = prepare_candidate(directory, raw=raw, program=version.get('program_name'),
+                    revision=(version.get('revision') or 0) + 1, summary='可见原生梯形图功能块创建')
             else:
-                from application.fbd import prepare_candidate
-            candidate = prepare_candidate(directory, imported=raw, plc_model=cpu,
-                program_name=payload.get('st_program_name') or version.get('program_name'), summary='可见原生工程会话',
-                **(dict(confirmed_spec=self.store.get_project(project_id).get('confirmed_spec'),
-                        compile_status=summary['gx_compile_status'], native_receipt=receipt) if version['target_mode'] == 'st' else {}))
+                if version['target_mode'] == 'st':
+                    from application.native_st import prepare_candidate
+                else:
+                    from application.fbd import prepare_candidate
+                candidate = prepare_candidate(directory, imported=raw, plc_model=cpu,
+                    program_name=payload.get('st_program_name') or version.get('program_name'), summary='可见原生工程会话',
+                    **(dict(confirmed_spec=self.store.get_project(project_id).get('confirmed_spec'),
+                            compile_status=summary['gx_compile_status'], native_receipt=receipt) if version['target_mode'] == 'st' else {}))
             validation = candidate['metadata']['validation']
             validation.update(native_save='passed', native_source_save_required=True,
                 gx_compile=summary['gx_compile_status'],

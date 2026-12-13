@@ -47,7 +47,7 @@ def register_inspection_tools(registry):
             "required": ["at_ms"], "additionalProperties": False}}},
         "required": ["signals"], "additionalProperties": False}
     definitions = (
-        ('inspect_gxw_project', '离线读取 Ladder/ST/FBD/SFC GXW：提供 data_base64 或本机 path（二选一），无需打开 GX Works2 或选择 Agent 工程。返回实际 CPU、Program/FB/FUNCTION 清单、声明、注释和各源码读写能力；可分析的所选源码返回 source_ref，多程序用 program 选择。原文件保持不变。',
+        ('inspect_gxw_project', '离线读取 Ladder/ST/FBD/SFC GXW：提供 data_base64 或本机 path（二选一），无需打开 GX Works2 或选择 Agent 工程。返回实际 CPU、Program/FB/FUNCTION 清单、声明、注释和各源码读写能力；可分析的所选源码返回 source_ref，多程序用 program 选择。Ladder 的 partial 表示存在未解码记录，按 coverage 区分完整、部分和未解析网络，另看 fb_calls 的实例、引脚与绑定缺项。原文件保持不变。',
          {'data_base64': {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
           'path': {'type': 'string', 'minLength': 1, 'maxLength': 32767},
           'program': {'type': 'string', 'minLength': 1, 'maxLength': 512}}, (), 'inspect_gxw_project'),

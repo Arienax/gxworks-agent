@@ -159,6 +159,9 @@ def _operation_schema(commands, *, declarations=None):
 
 def _native_commands(*, live=False):
     commands = _engineering_authoring_commands(visible=True, live=live)
+    if not live:
+        commands['create_ladder_fb'] = _engineering_object({'source_name': _engineering_text(maximum=255)},
+                                                            ['source_name'])
     text = _engineering_text(maximum=512)
     commands.update(create_fbd_call=_engineering_object({'caller': text, 'instance': text, 'definition': text,
         'arguments': {'type': 'object', 'minProperties': 1, 'maxProperties': 256,
@@ -259,6 +262,8 @@ def _engineering_fbd_schema():
         compile=_engineering_object({}))
     commands['import'] = _engineering_object({'data_base64': _engineering_text(), 'program': _engineering_text(),
                                              'native_save': {'type': 'boolean'}}, ['data_base64'])
+    for operation in ('create_fb', 'create_st_fb'):
+        commands[operation]['properties']['save_policy'] = {'enum': ['draft', 'checked']}
     extras = {'summary': _engineering_text(empty=True),
               'generation_context_id': _engineering_text(maximum=128)}
     variants = [_engineering_object({'operation': {'type': 'string', 'enum': [name]},
@@ -322,6 +327,12 @@ def _gxw_edit_schema(*, graph_edits):
         'return_type': _engineering_text(maximum=255)},
         anyOf=[{'required': [key]} for key in ('st_text', 'declarations', 'return_type')])
     source_command = {'oneOf': [
+        _engineering_object({'operation': {'enum': ['create_ladder_fb']}, 'name': identity,
+            'declarations': _engineering_declarations('fb', maximum=8192),
+            'instructions': {'type': 'array', 'maxItems': 8192, 'items': _source_instruction_schema()},
+            'calls': {'type': 'array', 'maxItems': 256, 'items': _engineering_object({
+                'instance': identity, 'arguments': {'type': 'object', 'additionalProperties': identity}},
+                ['instance', 'arguments'])}}, ['operation', 'name', 'declarations']),
         _engineering_object({'operation': op, 'instruction_edits': {'type': 'array', 'maxItems': 8192,
             'items': _source_instruction_edit_schema()}}, ['instruction_edits']),
         st,

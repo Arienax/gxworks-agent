@@ -1084,6 +1084,11 @@ pre {
   line-height: 1.5;
 }
 .gxw-import .gxw-filename { margin: 0; overflow-wrap: anywhere; }
+.gxw-coverage { font-size: 13px; overflow-wrap: anywhere; line-height: 1.6; }
+.gxw-coverage p { margin: 0; }
+.gxw-coverage summary { cursor: pointer; margin-block-start: 6px; }
+.gxw-coverage ul { max-height: 12rem; overflow: auto; padding-inline-start: 20px; margin: 4px 0; }
+.gxw-coverage li + li { margin-block-start: 6px; }
 .gxw-import-error { color: var(--bad); overflow-wrap: anywhere; }
 .gxw-import select { width: 100%; }
 .composer-mode {

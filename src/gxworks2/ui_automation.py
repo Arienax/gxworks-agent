@@ -242,7 +242,7 @@ class PywinautoGXWorks2UIAutomation(GXWorks2UIAutomation):
         bars = [handle for handle in self._native_descendants(session.window_handle)
                 if win32gui.IsWindowVisible(handle)
                 and win32gui.GetClassName(handle) == 'XTPToolBar'
-                and self._native_window_title(handle) == 'MenuBar']
+                and self._native_window_title(handle) in ('MenuBar', '菜单栏')]
         if len(bars) != 1:
             raise RuntimeError('当前工程的原生菜单栏不唯一或尚未显示。')
         items = Desktop(backend='uia').window(handle=bars[0]).children(control_type='MenuItem')

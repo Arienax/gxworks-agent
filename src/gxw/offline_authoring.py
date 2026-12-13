@@ -101,7 +101,6 @@ def _token_checks(streams, groups, sources, documents, *, text_encoding, bind_so
     from plc.target_identity import target_family
     profile = source_token_profile(sources.cpu)
     q_source = target_family(sources.cpu) == 'Q'
-    source_label_tokens = profile in ('q02', 'q03udv', 'q', 'l')
     checks = []
     for logical in groups:
         raw = streams[logical]
@@ -112,6 +111,7 @@ def _token_checks(streams, groups, sources, documents, *, text_encoding, bind_so
         current.program_name = logical
         changed = current.with_declarations(documents)
         findings, references, invalid_labels, previous_errors = [], set(), [], []
+        bound_calls = False
         try:
             if kind == 240:
                 source = parse_sfc_pou(raw)
@@ -133,6 +133,16 @@ def _token_checks(streams, groups, sources, documents, *, text_encoding, bind_so
                     previous_errors = _token_instruction_findings(old_regions, cpu=sources.cpu,
                         profile=profile, text_encoding=text_encoding)
             tokens = [token for _, region in regions for token in region.tokens]
+            aliases = {}
+            if kind == 1 and any(t.raw[1] == 0x80 and t.raw[3:-1].startswith(b';FB BLK START ') for t in tokens):
+                from .ladder_fb import call_aliases
+                listing = decode_token_program(regions[0][1], profile=profile, text_encoding=text_encoding)
+                if logical not in bind_sources:
+                    # A declaration-only edit must not silently break a
+                    # previously resolved caller outside the edited source.
+                    call_aliases(listing, current)
+                    bound_calls = True
+                aliases = call_aliases(listing, changed)
             if profile.startswith('fx'):
                 for child, region in regions:
                     listing = decode_token_program(region, profile=profile, text_encoding=text_encoding)
@@ -144,9 +154,9 @@ def _token_checks(streams, groups, sources, documents, *, text_encoding, bind_so
                                 source_offset=record.tokens[0].offset,
                                 **({'subprogram': {key: child[key] for key in ('kind', 'name', 'number')}} if child else {})))
             for token in tokens:
-                if token.raw[1] != 0xDF or not source_label_tokens:
+                if token.raw[1] != 0xDF:
                     continue
-                # The shared Q lexical reader identifies DF as a source label;
+                # Both FX and Q/L use DF for a source label;
                 # a quoted EE string and an instruction's text are not labels.
                 try:
                     text = token.raw[2:-1].decode(text_encoding)
@@ -154,12 +164,16 @@ def _token_checks(streams, groups, sources, documents, *, text_encoding, bind_so
                     findings.append(dict(code='TOKEN_LABEL_ENCODING', severity='unverified',
                                          message='source label bytes cannot be decoded with the project codepage'))
                     continue
+                if text.casefold() in aliases.get(token.offset, ()):
+                    continue
                 match = re.match(r'[^\W\d]\w*', text, re.UNICODE)
                 if match:
                     references.add(match[0])
                 else:
                     invalid_labels.append(text)
         except GXWFormatError as error:
+            if logical in bind_sources or bound_calls:
+                raise
             findings.append(dict(code='TOKEN_SOURCE_COVERAGE', severity='unverified', message=str(error)))
         if invalid_labels and logical in bind_sources:
             raise GXWFormatError('token source label has no supported declaration identity: ' + invalid_labels[0])

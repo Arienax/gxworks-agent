@@ -43,7 +43,9 @@ WORKFLOW_INSTRUCTIONS = (
 ) + CLIENT_MANAGED_READ_INSTRUCTIONS + (
     "Report task, save, compile, cold reopen and behavior results separately. Use engineering_delivery.goal_status "
     "and keep pending or unknown outcomes explicit. On error do not start an automatic repeated-submission loop. "
-    "GX2 public builds use offline GXW files. For vendor compilation use CompileInspector in a bound visible "
+    "GX2 public builds use offline GXW files. Check Ladder body coverage separately from fb_calls. "
+    "For labelled simple projects use edit_gxw_project with create_ladder_fb. For structured FBD projects use "
+    "create_fbd_candidate with create_st_fb or create_fb. For vendor compilation use CompileInspector in a bound visible "
     "GX Works2 window. Background COM and live plans return CAPABILITY_UNSUPPORTED. "
     "Tool arguments cannot approve proposals, grant permissions or authorize physical PLC writes. "
 )

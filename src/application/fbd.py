@@ -436,9 +436,13 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
         if authoring['operation'] in ('edit_global_labels','create_global_labels'):
             authoring={**authoring,'device_profile':plc_model}
         from gxw.offline_authoring import EXISTING_DEFINITION_OPERATIONS, write_existing_definition
-        result = (write_existing_definition(baseline, authoring, save_policy=save_policy)
-                  if authoring['operation'] in EXISTING_DEFINITION_OPERATIONS
-                  else _native_candidate('author', baseline, authoring))
+        if authoring['operation'] == 'create_st_fb':
+            from gxw.fb_registration import create_st_fb
+            result = create_st_fb(baseline, authoring, save_policy=save_policy)
+        elif authoring['operation'] in EXISTING_DEFINITION_OPERATIONS:
+            result = write_existing_definition(baseline, authoring, save_policy=save_policy)
+        else:
+            result = _native_candidate('author', baseline, authoring)
         raw, report = result.data, result.report
         program_name = report['caller'] if authoring['operation']=='remove_empty_program' else result.saved_object_name(program_name or report['caller'])
     elif library_source is not None or library_name is not None:
@@ -452,9 +456,13 @@ def prepare_candidate(output, *, model=None, baseline=None, imported=None, progr
         if baseline is None or any(value is not None for value in (model, imported, program_name, source_ladder)):
             raise ValueError('新建 FBD POU 需要已有 GXW 基础版本和 source_name。')
         baseline = _target_baseline(baseline, plc_model)
-        result = (_native_program_candidate(baseline, source_name, resource=resource, task=task, scope_mode=scope_mode)
-                  if pou_kind == 'program' else
-                  _native_candidate('create', baseline, source_name, pou_kind=pou_kind))
+        if pou_kind == 'function_block':
+            from gxw.fb_registration import register_fb
+            result = register_fb(baseline, source_name, 'fbd')
+        elif pou_kind == 'program':
+            result = _native_program_candidate(baseline, source_name, resource=resource, task=task, scope_mode=scope_mode)
+        else:
+            result = _native_candidate('create', baseline, source_name, pou_kind=pou_kind)
         raw, report = result.data, result.report
         program_name = report['created_program']
     elif imported is None:
@@ -941,9 +949,10 @@ class FBDService:
                 raise ValueError('members、declarations、st_text 和 options 只用于编写项目定义或配置。')
             args = {"plc_model": project.get("plc_model", "FX3U"), 'save_policy': save_policy}
             if operation in AUTHORING_OPERATIONS:
-                if baseline is None:
+                if baseline is None and (operation != 'create_st_fb' or version):
                     raise ValueError('编写项目定义需要已保存的 FBD 基础版本。')
-                args.update(baseline=baseline, authoring=authoring_command(command), program_name=version.get('program_name'),
+                args.update(baseline=baseline, create_new=baseline is None, authoring=authoring_command(command),
+                            program_name=(version or {}).get('program_name'),
                             summary='编写项目定义：' + command['source_name'])
             elif operation == 'compile':
                 if baseline is None or any(command.get(key) is not None for key in ('model','data_base64','program')):

@@ -30,6 +30,8 @@ from .token_pou import parse_token_fragment, observed_source_encodings
 
 
 _FX_PROFILES = FX_CODEC_PROFILES
+_FX_LABEL_BITS = {'LD', 'LDI', 'AND', 'ANI', 'OR', 'ORI', 'OUT', 'SET', 'RST'}
+_FX_LABEL_MOVES = {'DMOV': '054c090105', 'DEMOV': '054c090f05', 'DFLT': '0553092305'}
 _PROFILES = _FX_PROFILES | {"q02", "q03udv", "l02", "q", "l"}
 _ALIASES = {"ANDI": "ANI", "OUT_T_C": "OUT"}
 _FX_DEVICES = {"M": 0x90, "S": 0x98, "X": 0x9c, "Y": 0x9d,
@@ -402,6 +404,17 @@ def _fx_header(op: str, args: tuple[str, ...], operands: tuple[bytes, ...], *,
                allow_draft: bool = False,
                text_encoding: str | None = None) -> bytes:
     from plc.instruction_constraints import fx_out_preset_error
+    if any(raw[1] == 0xdf for raw in operands):
+        # Simple FX3U label circuits have their own stored widths. Keep this
+        # lexical path separate from the device-dependent step calculator.
+        if profile == 'fx3u' and len(args) == 1 and op in _FX_LABEL_BITS:
+            headers = [raw for raw in _fx_headers(profile)[op, 1]
+                       if len(raw) == 3 and (op != 'OUT' or raw[1] == 0x20)]
+            if len(headers) == 1:
+                return headers[0]
+        if profile == 'fx3u' and len(args) == 2 and op in _FX_LABEL_MOVES:
+            return bytes.fromhex(_FX_LABEL_MOVES[op])
+        raise GXWFormatError('unobserved FX source label instruction form: ' + op)
     preset_error = fx_out_preset_error(op, args)
     if preset_error:
         if allow_draft:
@@ -550,6 +563,15 @@ def encode_instruction(op: str, args: Sequence[str | Mapping] = (), *, profile: 
                 continue
         if profile in _FX_PROFILES:
             raw = None
+            if arg.startswith("'") and profile == 'fx3u':
+                if op not in _FX_LABEL_BITS and op not in _FX_LABEL_MOVES:
+                    raise GXWFormatError('unobserved FX source label instruction form: ' + op)
+                if not text_encoding or not re.fullmatch(r"'[^\W\d]\w*", arg):
+                    raise GXWFormatError('expected an FX label name and the project encoding')
+                try:
+                    raw = _token(0xdf, arg[1:].encode(text_encoding))
+                except UnicodeError as exc:
+                    raise GXWFormatError('FX label is outside the project code page') from exc
             if op in {'CALL', 'CALLP'} and index == 0 and profile == 'fx3u' and plc_model == 'FX3U':
                 from plc.storage.errors import StorageRuleError
                 from plc.storage.operands_fx import call_indexed_pointer_operand

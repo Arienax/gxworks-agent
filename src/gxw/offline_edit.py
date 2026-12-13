@@ -193,13 +193,50 @@ def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
     return prepared, report
 
 
+def creates_ladder_fb(edits):
+    return isinstance(edits, list) and any(
+        isinstance(e, Mapping) and isinstance(e.get('command'), Mapping)
+        and e['command'].get('operation') == 'create_ladder_fb' for e in edits)
+
+
 def edit_offline_project(baseline: bytes, edits, *, declaration_edits=None,
                          device_comments=None, comment_table=None, save_policy='draft',
                          expected_sources=None, target_model=None):
+    registration = None
+    if creates_ladder_fb(edits):
+        from .fb_registration import prepare_ladder_fb, registration_report
+        if len(edits) != 1 or declaration_edits:
+            raise GXWFormatError('submit one Ladder FB definition and its calls in a separate edit')
+        original = read_offline_project(baseline)
+        if target_model is not None:
+            from plc.target_support import require_native_program_target
+            if require_native_program_target(original.context['cpu']).cpu != require_native_program_target(target_model).cpu:
+                raise GXWFormatError('Ladder FB target CPU differs from the saved project')
+        if expected_sources is not None and (not isinstance(expected_sources, Mapping) or
+                any(k not in original.streams or original.streams[k] != v for k, v in expected_sources.items())):
+            raise GXWFormatError('stale or foreign offline transaction source')
+        creation = edits[0]
+        registration, edits, declaration_edits = prepare_ladder_fb(baseline, creation)
+        baseline = registration.data
     prepared, report = prepare_offline_edit(baseline, edits, declaration_edits=declaration_edits,
         save_policy=save_policy, expected_sources=expected_sources, target_model=target_model)
     result = write_prepared_project(prepared, device_comments=device_comments, comment_table=comment_table)
     # All projections below read the final bytes, after comment storage and
     # source-pending metadata have joined the same container transaction.
-    read_offline_project(result.data)
+    saved = read_offline_project(result.data)
+    if registration:
+        from .offline_project import read_ordered_program
+        logical = registration.report['created_program']
+        body = read_ordered_program(saved, logical)
+        if body['listing'].gaps or len(body['listing'].instructions) != len(creation['command'].get('instructions', [])):
+            raise GXWFormatError('Ladder FB instructions failed readback')
+        calls = creation['command'].get('calls', [])
+        if calls:
+            current = read_ordered_program(saved, creation['source_name'])
+            actual = [c for c in current['fb_calls'] if c.get('source_name') == logical]
+            if ([c.get('instance') for c in actual] != [c['instance'] for c in calls] or
+                    any(c['binding_status'] != 'bound' for c in actual)):
+                raise GXWFormatError('Ladder FB instance or pin binding failed readback')
+            report['created_fb_calls'] = actual
+        report = {**registration_report(registration, result), **report}
     return replace(result, report={**result.report, **report})

@@ -343,6 +343,7 @@ class ProgramInspectionService:
                 fbd_baseline=entry['raw'] if source['target_mode'] == 'fbd' else None,
                 st_text=parsed.get('st_text'), sfc_graph=parsed.get('sfc_graph'), inspection=self,
                 analysis_source={**source, 'raw_networks': parsed.get('raw_networks', []),
+                                 'fb_calls': parsed.get('fb_calls', []),
                                  'device_comments': parsed.get('device_comments', {}),
                                  'source_model': parsed.get('source_model')})
         try:
@@ -410,6 +411,8 @@ class ProgramInspectionService:
         self._sources[ref] = {'source': source, 'parsed': parsed, 'raw': raw, 'created': self._clock()}
         return {**public, **source, 'next_actions': [
             {'tool': 'get_current_program_info', 'arguments': {'source_ref': ref}},
+            *([{'tool': 'read_network', 'arguments': {'source_ref': ref,
+                'network_id': parsed['raw_networks'][0]['id']}}] if parsed.get('raw_networks') else []),
             {'tool': 'import_gxw_project', 'required_arguments': ['data_base64_or_path', 'program']}]}
 
     def list_simulator_targets(self):
