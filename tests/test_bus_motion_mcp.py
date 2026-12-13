@@ -236,8 +236,13 @@ def test_cam_limits_and_constrained_export_over_stdio(tmp_path):
                              (dict(budget={"max_candidates": 8}), "CAM_BUDGET_EXHAUSTED")):
             error = await invoke("adjust_cam_curve", dict(write, sampling=dict(sampling, **update)), error=True)
             assert error["code"] == code and not error["published"] and not output.exists()
+        smooth = await invoke("adjust_cam_curve", dict(args, output_policy="preview",
+                                                       sampling=dict(sampling, objective="min_velocity_jump")))
+        assert smooth["sampling"]["objective"] == "min_velocity_jump" and smooth["sampling"]["divisions"] == 64
+        assert smooth["point_count"] == 32 and not output.exists()
         result = await invoke("adjust_cam_curve", dict(write, sampling=sampling))
         assert result["point_count"] == 20 and result["published"] and output.is_file()
+        assert result["sampled_dynamics"]["max_velocity_jump"] > smooth["sampled_dynamics"]["max_velocity_jump"]
         assert result["motion_check"]["status"] == "passed"
 
     anyio.run(_run_stdio, tmp_path, exercise)

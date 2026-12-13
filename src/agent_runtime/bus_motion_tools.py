@@ -145,7 +145,10 @@ def register_bus_motion_tools(registry):
     cam_number = {"type": "integer", "minimum": 1, "maximum": 65535}
     sampling = _object({
         "strategy": {"enum": ["fixed", "constrained"], "type": "string"},
-        "divisions": {"type": "integer", "minimum": 1, "default": 32},
+        "objective": {"type": "string", "enum": ["min_points", "min_velocity_jump"], "default": "min_points",
+                      "description": "约束采样默认最少点数。min_velocity_jump 优先压低全周期最大转速跳变，同值时取最少点。"},
+        "divisions": {"type": "integer", "minimum": 1,
+                      "description": "每个自由区间的候选分段数。默认 32，平滑优先时按 max_points 取值，默认范围 32 至 256。"},
         "budget": _object({key: {"type": "integer", "minimum": 1, "maximum": limit}
                            for key, limit in vars(SearchBudget()).items()}),
         **{key: {"type": "number", "minimum": 0, "description": unit} for key, unit in zip(
@@ -153,7 +156,7 @@ def register_bus_motion_tools(registry):
     })
     sampling["oneOf"] = [
         {"properties": {"strategy": {"enum": ["fixed"]}},
-         "not": {"anyOf": [{"required": [key]} for key in ("max_points", "divisions", "budget")]}},
+         "not": {"anyOf": [{"required": [key]} for key in ("max_points", "objective", "divisions", "budget")]}},
         {"properties": {"strategy": {"enum": ["constrained"]}}, "required": ["strategy", "max_points", *LIMIT_NAMES]},
     ]
     output = {"path": path, "output_path": path}
@@ -233,7 +236,8 @@ def register_bus_motion_tools(registry):
          "在指定同步区间与每周期位移约束下平滑坐标凸轮，输出新 CSV、QD77MS PCW 或 RD77GF4 GX3。"
          "固定采样传 point_count 或 subdivisions。QD77MS 最多 16384 点，RD77GF4 最多 65535 点。"
          "约束采样传 motor、sync、sampling.strategy=constrained、"
-         "sampling.max_points 和五项采样限值，保留锚点。preview 不写文件。给定限值时默认 checked，通过后才写入。"
+         "sampling.max_points 和五项采样限值，保留锚点。平滑优先用 sampling.objective=min_velocity_jump。"
+         "preview 不写文件。给定限值时默认 checked，通过后才写入。"
          "未给限值时默认 draft，显式 draft 可导出超限草稿。检查 published 和 motion_check。",
          {**cam, "cam_number": cam_number, "module_member": path, **publication, **sampling_fields(RD77_LAYOUT)}, ("path",)),
         (bus_motion.rewrite_pcw_axis_parameters,
