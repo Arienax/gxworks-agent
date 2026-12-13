@@ -1,4 +1,4 @@
-"""GXW-first application delivery, automatic compilation and explicit fallback."""
+"""GXW delivery, offline templates, compile receipts and language-specific exports."""
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -168,8 +168,16 @@ def test_new_st_semantic_error_never_creates_a_saved_version(tmp_path, monkeypat
 from tests.test_web_api import offline
 
 
+@pytest.fixture
+def missing_template(monkeypatch):
+    def unavailable(output, language, cpu, **kwargs):
+        raise delivery.DeliveryUnavailable(f'No {language} template for {cpu}')
+
+    monkeypatch.setattr(delivery, 'create_blank', unavailable)
+
+
 @pytest.mark.parametrize('mode,primary', [('ladder', 'program_csv'), ('st', 'st'), ('fbd', 'fbd'), ('sfc', 'sfc')])
-def test_unavailable_creation_has_explicit_language_fallback(tmp_path, monkeypatch, mode, primary):
+def test_unavailable_creation_has_explicit_language_fallback(tmp_path, missing_template, mode, primary):
     if mode == 'ladder':
         from plc.core import PLCCore
         from tests.test_generation_workflow import _ladder
@@ -185,7 +193,7 @@ def test_unavailable_creation_has_explicit_language_fallback(tmp_path, monkeypat
     assert metadata['delivery']['preferred_format'] == 'gxw'
     assert metadata['delivery']['degraded'] is True
     assert metadata['delivery']['primary_artifact'] == primary
-    assert 'not found' in metadata['delivery']['reason']
+    assert metadata['delivery']['reason'] == f'No {mode} template for FX3U'
     assert (tmp_path / metadata['artifacts'][primary]).is_file()
 
 
@@ -278,18 +286,24 @@ def test_new_generation_discovery_never_starts_native_processes(monkeypatch, mod
 
 
 @pytest.mark.parametrize('mode', ['ladder', 'st', 'fbd', 'sfc'])
-def test_new_delivery_uses_headless_adapter_without_ide_creation(tmp_path, monkeypatch, mode):
+def test_new_delivery_uses_offline_templates_without_com_or_ide_creation(tmp_path, monkeypatch, mode):
+    from gxw.project_templates import blank_fbd_baseline, blank_ladder_baseline
     from gxworks2.engineering_driver import NativeEngineeringDriver
-    from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
+    from gxworks2.workspace_adapter import HEADLESS_REASON, NativeWorkspaceSourceSave
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Offline creation must not invoke the GUI or a headless COM workspace')
+
     monkeypatch.setattr(delivery, 'installation', lambda: Path('D:/GXWORKS2/GPPW2/GD2.exe'))
-    monkeypatch.setattr(NativeEngineeringDriver, 'start_new', lambda *a, **k: pytest.fail('IDE creation used'))
-    calls = []
-    def create(self, cpu, language, *, block):
-        calls.append((cpu, language, block))
-        return b'headless-created-project'
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create_project', create)
-    assert delivery.create_blank(tmp_path, mode, 'L02') == b'headless-created-project'
-    assert calls == [('L02', mode, None)]
+    monkeypatch.setattr(NativeEngineeringDriver, 'start_new', forbidden)
+    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create_project', forbidden)
+    if mode in ('ladder', 'fbd'):
+        template = blank_ladder_baseline if mode == 'ladder' else blank_fbd_baseline
+        assert delivery.create_blank(tmp_path, mode, 'FX3U') == template('FX3U')
+    else:
+        with pytest.raises(delivery.DeliveryUnavailable) as caught:
+            delivery.create_blank(tmp_path, mode, 'L02')
+        assert str(caught.value) == HEADLESS_REASON
     assert list(tmp_path.iterdir()) == []
 
 
@@ -379,24 +393,14 @@ def test_l02_st_timer_and_counter_views_do_not_become_invalid_devices():
     assert report['native_compile'] == 'unverified'
 
 
-@pytest.mark.parametrize('adapter_failed', [False, True])
-def test_local_mcp_saves_the_prepared_ladder_once_and_reports_csv_fallback(tmp_path, monkeypatch, adapter_failed):
+@pytest.mark.parametrize('installed', [False, True])
+def test_local_mcp_saves_offline_ladder_once_without_claiming_native_compilation(tmp_path, monkeypatch, installed):
     from application.engineering_session import EngineeringSession
     from agent_runtime.messages import ToolCall
     from tests.test_generation_workflow import _ladder
     from plc.core import PLCCore
-    if adapter_failed:
-        from gxworks2.workspace_adapter import WorkspaceSaveError
-
-        observation = {'status': 'failed', 'compile': 'not_requested', 'calls': [
-            {'operation': 'CoCreateInstance:navigator', 'hresult': 0, 'code': 0}]}
-
-        def fail_creation(*args, **kwargs):
-            raise WorkspaceSaveError('外部组件发生异常。', observation)
-
+    if installed:
         monkeypatch.setattr(delivery, 'installation', lambda: Path('E:/GX/GPPW2/GD2.exe'))
-        monkeypatch.setattr('gxworks2.workspace_adapter.NativeWorkspaceSourceSave', lambda: SimpleNamespace(
-            executable=Path('E:/adapter.exe'), installation=Path('E:/GX'), create_project=fail_creation))
     calls = []
     original = PLCCore.compile_project
     def compile_once(self, *args, **kwargs):
@@ -408,21 +412,21 @@ def test_local_mcp_saves_the_prepared_ladder_once_and_reports_csv_fallback(tmp_p
         assert not created.is_error, created.content
         result = session.invoke(ToolCall('generate', 'create_program_candidate', {'ladder': _ladder()}))
         assert not result.is_error, result.content
-        assert result.data['data']['delivery']['actual_format'] == 'csv'
+        assert result.data['data']['delivery']['actual_format'] == 'gxw'
         version = result.data['data']['version_id']
-        assert version
-        if adapter_failed:
-            path = session.service.projects.artifact(session.project_id, version, 'native_diagnostics')
-            record = json.loads(path.read_bytes())
-            assert record['phase'] == 'create_project'
-            assert record['observation'] == observation
+        saved = session.service.projects.raw_version(session.project_id, version)
+        assert saved['validation']['gx_compile'] == 'not_run'
+        assert session.service.projects.artifact(session.project_id, version, 'gxw').is_file()
+        if installed:
+            from gxworks2.workspace_adapter import HEADLESS_REASON
+            assert saved['validation']['native_compile_reason'] == HEADLESS_REASON
         repeated = session.invoke(ToolCall('generate', 'create_program_candidate', {'ladder': _ladder()}))
         assert repeated.data['data']['version_id'] == result.data['data']['version_id']
         assert len(calls) == 1
 
 
 @pytest.mark.parametrize('mode,cpu', [('st', 'FX3U'), ('st', 'L02'), ('sfc', 'FX3U'), ('fbd', 'FX3U')])
-def test_local_mcp_new_source_fallback_is_saved_and_downloadable(tmp_path, mode, cpu):
+def test_local_mcp_new_source_delivery_is_saved_and_downloadable(tmp_path, mode, cpu):
     from application.engineering_session import EngineeringSession
     from agent_runtime.messages import ToolCall
     arguments = {'operation': 'generate', 'st_text': 'IF X0 AND NOT(X1) THEN D0 := D1 + D2; END_IF;'} if mode == 'st' else {
@@ -438,7 +442,9 @@ def test_local_mcp_new_source_fallback_is_saved_and_downloadable(tmp_path, mode,
         assert not session.invoke(ToolCall('create', 'create_project', {'name': 'Source', 'plc_model': cpu, 'target_mode': mode})).is_error
         result = session.invoke(ToolCall('generate', 'create_' + mode + '_candidate', arguments))
         assert not result.is_error, result.content
-        assert result.data['data']['delivery']['degraded'] is True
+        receipt = result.data['data']['delivery']
+        assert receipt['degraded'] is (mode != 'fbd')
+        assert receipt['primary_artifact'] == ('gxw' if mode == 'fbd' else mode)
         artifacts = session.invoke(ToolCall('files', 'get_project_artifacts', {}))
         assert not artifacts.is_error, artifacts.content
         assert all(Path(row['path']).is_file() for row in artifacts.data['data']['artifacts'])
@@ -598,6 +604,7 @@ def test_new_project_gui_initialization_preserves_source_and_workspace_ranges():
     fixed = initialize_created_project_gui(uninitialized)
     assert project_gui_configuration(fixed)['status'] == 'matched'
     assert source_projection(fixed) == source_projection(uninitialized)
+    assert initialize_created_project_gui(fixed) == fixed
 
 
 @pytest.mark.parametrize('allocation_first', [False, True])
@@ -612,14 +619,13 @@ def test_gui_range_edit_preserves_repeated_native_option_sections(allocation_fir
     assert changed.decode('utf-16le') == text.replace('DMax\tTYPE_DWORD\t19', 'DMax\tTYPE_DWORD\t29')
 
 
-def test_new_factory_initialization_aligns_inactive_pools_before_gui_mirroring(monkeypatch):
+def test_offline_template_rejects_incompatible_inactive_register_pool():
     import struct
+    from gxw.models import GXWFormatError
     from gxw.project_templates import blank_fbd_baseline
     from gxw.offline_project import read_offline_project
-    from gxw.project_metadata import read_project_system_variables, project_gui_configuration
+    from gxw.project_metadata import initialize_created_project_gui, read_project_system_variables, project_gui_configuration
     from gxw.project_writer import write_project_replacements
-    from gxw.visible_engineering import source_projection
-    from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
 
     raw = blank_fbd_baseline('FX3U')
     project = read_offline_project(raw)
@@ -629,26 +635,11 @@ def test_new_factory_initialization_aligns_inactive_pools_before_gui_mirroring(m
     metadata = bytearray(original)
     struct.pack_into('<II', metadata, offset, 512, 7999)
     raw = write_project_replacements(raw, {name: (project.mapping[name], original, bytes(metadata))}, invalidate=False).data
-    calls = []
-
-    def native_setter(self, before, command, *, timeout=None):
-        calls.append(command)
-        assert command == {'operation': 'configure_project', 'source_name': name,
-                           'options': {'system_variable_ranges': {'R': None}}}
-        current = read_offline_project(before)
-        metadata = bytearray(current.streams[name])
-        struct.pack_into('<II', metadata, offset, 0xffffffff, 0xffffffff)
-        return write_project_replacements(before, {name: (current.mapping[name], current.streams[name], bytes(metadata))}, invalidate=False)
-
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'author', native_setter)
-    native = NativeWorkspaceSourceSave(installation=Path('.'))
-    fixed = native._initialize_created_project(raw)
-    assert project_gui_configuration(fixed)['status'] == 'matched'
-    expected = source_projection(raw)
-    expected['configuration']['ranges']['R'] = (0xffffffff, 0xffffffff)
-    assert source_projection(fixed) == expected
-    assert native._initialize_created_project(fixed) == fixed
-    assert len(calls) == 1
+    # The offline initializer mirrors the active D/M selectors. It cannot silently
+    # discard an incompatible workspace allocation via the retired COM setter.
+    assert project_gui_configuration(raw)['differences']['R']['workspace'] == [512, 7999]
+    with pytest.raises(GXWFormatError, match='GUI ranges differ from its workspace'):
+        initialize_created_project_gui(raw)
 
 
 @pytest.mark.parametrize('missing_result', [False, True])
@@ -691,7 +682,7 @@ def test_interrupted_delivery_retains_its_allocated_files_and_recovery_location(
 
 
 @pytest.mark.parametrize('mode', ['fbd', 'sfc'])
-def test_web_structured_source_preview_and_saved_fallback_use_public_contract(tmp_path, mode):
+def test_web_structured_source_preview_and_saved_fallback_use_public_contract(tmp_path, missing_template, mode):
     from fastapi.testclient import TestClient
     from application.workbench import WorkbenchService
     from tests.test_web_api import _app, ORIGIN
@@ -761,7 +752,9 @@ def test_web_new_source_generation_saves_shared_delivery_without_native_install(
         _, output = _complete(client, service, client.post('/api/jobs', json={'kind': 'generation',
             'project_id': project['id'], 'request_id': 'generate-source', 'text': 'X0 drives Y0'}, headers=headers))
         assert len(requests) == 1
-        assert output['generation']['delivery']['degraded']
+        receipt = output['generation']['delivery']
+        assert receipt['degraded'] is (mode != 'fbd')
+        assert receipt['primary_artifact'] == ('gxw' if mode == 'fbd' else mode)
         saved = service.projects.raw_version(project['id'], output['version_id'])
         if mode == 'st':
             candidate = json.loads(service.projects.artifact(project['id'], saved['id'], 'source_candidate').read_bytes())

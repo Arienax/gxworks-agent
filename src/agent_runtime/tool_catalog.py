@@ -197,7 +197,7 @@ def generation_definitions(generation):
         "get_generation_context",
         (
             "读取 Ladder/ST/FBD/SFC 的生成或离线编辑上下文，按 output_contract 提交候选或联合事务。无 GXW 的 ST/SFC 返回 operation=generate；FBD 返回语言、地址规则、完整接口及关联源码。"
-            "候选确认保存优先交付 GXW；可用 GX Works2 自动编译、保存及冷重开。无安装时保留可生成的离线 GXW 并标注未原生编译；无法生成 GXW 时才按语言降级。"
+            "确认保存优先交付离线 GXW，无法生成时按语言交付源码。保存、原生编译和冷重开分别以回执为准。"
             "编译失败仍保留 GXW 与诊断，失败版本不激活。结果的 delivery 含 preferred_format/actual_format/primary_artifact/degraded/reason，validation 返回验证状态。上下文读取只读。"
         ),
         {
@@ -224,7 +224,7 @@ def generation_definitions(generation):
     )
     yield ToolDefinition(
         "create_program_candidate",
-        "提交完整或局部 ladder JSON，经共享解析、结构检查和本地编译生成待确认候选。可用 generation_context_id 或 implementation_review 引用本次上下文；多个任务并行时明确引用。确认保存优先通过本机 GX Works2 与 v4 后台组件按所选 CPU 无基底创建并编译保存 GXW（型号是否支持 Program 工程见 output_contract.gxw_delivery；仅参数型号或未安装 GX Works2 时返回程序与注释 CSV 及降级原因）。device_comments 填最多16字符的软元件用途短名称。",
+        "提交完整或局部 ladder JSON，经共享解析、结构检查和本地编译生成待确认候选。可用 generation_context_id 或 implementation_review 引用本次上下文；多个任务并行时明确引用。有对应 CPU 的离线模板时可保存 GXW，无法生成时查看程序与注释 CSV 及降级原因。型号是否支持 Program 工程见 output_contract.gxw_delivery。device_comments 填最多16字符的软元件用途短名称。",
         {
             "type": "object",
             "properties": {
@@ -252,7 +252,7 @@ def generation_definitions(generation):
     )
     yield ToolDefinition(
         "patch_program",
-        "在当前保存版本上修改 Network 或来源绑定的 GXW 指令，生成差异及候选。GXW 补丁使用 patch.instruction_edits 的原始 record_index；已绑定的源码由后端读取旧记录，省略 expected。新增记录写在 instructions，P/I 标签用 op=P0 或 I0、args=[]。declaration_edits 使用既有表名及 upserts/renames/remove；指令、标签、声明、注释联合离线写回。确认后保存新版本，发现可用 GX Works2 后自动编译、保存及冷重开，原文件保留。",
+        "在当前保存版本上修改 Network 或来源绑定的 GXW 指令，生成差异及候选。GXW 补丁使用 patch.instruction_edits 的原始 record_index；已绑定的源码由后端读取旧记录，省略 expected。新增记录写在 instructions，P/I 标签用 op=P0 或 I0、args=[]。declaration_edits 使用既有表名及 upserts/renames/remove；指令、标签、声明、注释联合离线写回。确认后保存离线新版本，保留原文件。",
         {
             "type": "object",
             "properties": {
@@ -382,16 +382,13 @@ def native_definitions(generation):
         '新工程可使用兼容的离线 FBD 模板。已有定义和主图的修改以当前保存的 GXW 为准。'
         '先读取 get_generation_context，按其中 FBD 语言、地址和接口规则编写工程副本。ST 接口/正文与受影响 FBD 调用者联合修改用 edit_gxw_project。generate/edit 的 model 可只填 networks：calls 用 id/type/instance/argum'
         'ents，组合逻辑用 nodes 和 from/to 端口连接。Core 从当前定义生成接口、IN_OUT、分块和布线，不需要坐标；参数 schema 见 ge'
-        't_fbd_catalog.parameter_schema。原有 v2 对象编辑仍支持。create_structure 用 source_name/memb'
-        'ers 新建类型。公开版离线候选无法注册新的 ST FB：在 GX Works2 注册空 ST FB 后导入工程，'
+        't_fbd_catalog.parameter_schema。原有 v2 对象编辑仍支持。新 ST FB 请先在 GX Works2 注册空 ST FB 后导入工程，'
         '再用 edit_st_fb 提交完整接口和正文。edit_st_fb 省'
         '略 declarations 时保留接口；edit_st_function/edit_st_source 编辑既有 FUNCTION 或明确选中的 ST 正文。已有图形、ST 和声明编辑使用离线事务；'
-        '确认保存后优先交付 GXW，发现 GX Works2 自动编译、保存及冷重开；native_save=true 也可要求准备阶段原生保存。edit_global_labels/edit_pou_labels 可用 remove_declarations 删除本表已有行。create_global_labels/edit_global_labels 用表名和 declarations 新'
-        '建或更新全局表，结构设备映射用 member_devices；edit_pou_labels 用 POU 名和 declarations 更新局部表。confi'
-        'gure_project 用目录 project_configuration 的 source_name 和 options 修改 system_variabl'
-        'e_ranges，program_capacity 当前仅支持已验证 FX3U/FX3UC 的 16000/64000。create_fb 新建空 FBD FB'
-        ' 后用 edit 编写图形。定义和配置操作需绑定实际来源工程。import_library 转移已覆盖的 ST 库实现，不能转移 FBD 库正文；create_program 需资源和任务。compile '
-        '在当前基础版本上原生编译、完整检查、保存并冷重开比较三个代码通道，不接受源码修改参数。无法生成 GXW 时交付结构化候选及已有预览；编译失败保留 GXW 与诊断，失败版本不激活。'
+        '确认保存优先交付离线 GXW，无法生成时返回结构化候选及已有预览。edit_global_labels 用表名和 declarations 更新已有全局表，结构设备映射用 member_devices。'
+        'edit_pou_labels 用 POU 名和 declarations 更新局部表。两者可用 remove_declarations 删除本表已有行。'
+        '公开版已停用依赖后台 COM 的 compile、native_save=true、import_library、create_fb、create_program、create_structure、create_global_labels 和 configure_project。'
+        '请在 GX Works2 中完成库导入、对象注册或工程配置后重新导入。厂商编译使用已绑定工程的可见 GX Works2 窗口。'
     ),
     _engineering_fbd_schema(),
     generation.fbd, confirmation_required=True)
@@ -401,22 +398,23 @@ def native_definitions(generation):
      'additionalProperties': False}, _read_st_project)
     yield ToolDefinition('create_st_candidate',
     (
-        'ST 候选：新工程用 generate 提交 st_text 与 declarations；create_st_program 向已有工程添加 Program，使用该工程实际 resource/task。'
+        '新工程用 generate 提交 st_text 与 declarations。公开版已停用本工具的 create_st_program。'
+        '明确要求可见操作时，可在支持的 execute_native_engineering 批次中使用 create_st_program 和已有工程的实际 resource/task。'
         'edit_st_program/edit_st_fb/edit_st_function/edit_st_source 联合离线写入正文与声明，保留源码身份及 FUNCTION 返回类型；declarations 给出完整列表则替换，省略则保留。'
         'import 导入 GXW；from_candidate 接受 v2 的 program、declaration_edits.upserts 和 task_binding。'
-        '确认保存优先交付 GXW，新工程由 GX Works2 1.635.0.1 与 v4 后台组件按实际 CPU 无基底创建，正文和声明绑定实际 Program/任务，自动编译、保存及冷重开。'
-        '无法生成 GXW 时返回代码 TXT、全局标签 CSV 与原因；编译失败保留 GXW 和诊断，失败版本不激活。'
+        '已有 GXW 的正文和声明绑定实际 Program 与任务。'
+        '新建时未提供 GXW 则交付 ST 源码和全局标签 CSV，交付格式与检查状态见 delivery 和 validation。'
     ),
     _engineering_st_schema(),
     _create_st_candidate, confirmation_required=True)
     yield ToolDefinition('read_sfc_project',
-    '读取当前 GXW 或上传工程中 SFC 的 CPU、声明、图形引用和子程序。native=true 在隔离工作区只读取得原生格点；已有对应证据时复用，不推断执行语义。',
+    '读取当前 GXW 或上传工程中 SFC 的 CPU、声明、图形引用和子程序。默认离线读取。native=true 可复用已有原生格点，缺失时公开版无法通过后台 COM 补读。',
     {'type': 'object', 'properties': {'program': {'type': 'string'}, 'data_base64': {'type': 'string'}, 'native': {'type': 'boolean'}},
      'additionalProperties': False}, _read_sfc_project)
     sfc_definition = ToolDefinition('create_sfc_candidate',
     (
         'generate 新建 SFC：graph_edits 中的 rebuild 提交完整 symbols，child_edits 写子程序与注册；block 默认 Block/0/SFC，用户可指定 data_name/title/number。'
-        '确认保存由 GX Works2 1.635.0.1 与 v4 后台组件按实际 CPU 无基底创建、编译、保存及冷重开。无法生成 GXW 时返回结构化候选及已有预览；编译失败保留 GXW 与诊断。'
+        '没有已保存的 GXW 时交付结构化候选及已有预览。'
         'import 导入 GXW；edit 离线编辑既有 SFC。child_edits 按 kind/name 定位内部 action/zoom/transition，可 create/edit/delete/rename/renumber；'
         'zoom/transition 正文用 instructions、来源绑定 instruction_edits 或原有 records_hex，action 用 number/registrations 绑定 zoom。'
         'graph_edits 的 rebuild 用完整 symbols 增删步骤/条件/分支/汇合/跳转并联合维护内部注册；FX步骤可显式 action_number。'
@@ -474,7 +472,7 @@ def native_definitions(generation):
         'edits 的 source_name 使用检查返回的逻辑身份，command 复用该语言的已有编辑契约；'
         '同时修改 ST 接口/正文和 FBD 调用者时在一次事务提交；从 get_generation_context.output_contract 取得版本和可编辑源码。'
         'save_policy 默认 draft，保留诊断；checked 拒绝新增已知源码错误，两种策略均拒绝新增非法 FBD 字面量。旧错误保留不表示编译通过。'
-        '返回联合离线写回的差异和候选；确认后保存新版本，发现可用 GX Works2 后自动编译、保存及冷重开。编译失败保留可下载 GXW 与诊断，当前有效版本保持不变。',
+        '返回联合离线写回的差异和候选，确认后保存新版本。请分别核对保存和原生编译结果。',
         _gxw_edit_schema(graph_edits=sfc_definition.parameters['properties']['graph_edits']),
         transaction_candidate, confirmation_required=True)
 

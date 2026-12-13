@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from application import native_providers as providers
 
 
@@ -63,12 +65,12 @@ def test_registry_prefers_first_available_provider_for_same_capability():
     assert registry.unsupported('shared') is None
 
 
-def test_background_plan_returns_capability_without_queuing_job():
-    import pytest
+@pytest.mark.parametrize('language', ['ladder', 'st', 'fbd', 'sfc'])
+def test_background_plan_returns_capability_without_queuing_job(language):
     from agent_runtime.native_tools import _request_native_engineering
     from agent_runtime.tool_errors import ToolPreconditionError
 
-    context = SimpleNamespace(version={'target_mode': 'st', 'plc_model': 'FX3U'}, project={},
+    context = SimpleNamespace(version={'target_mode': language, 'plc_model': 'FX3U'}, project={},
                               native_snapshot=b'bypassed', fbd_baseline=None)
     plan = {'schema_version': 1, 'mode': 'background',
             'commands': [{'operation': name} for name in ('compile', 'save', 'reopen')]}
