@@ -203,3 +203,11 @@ MCP ツールの開発時は、クライアントのローカル起動引数に 
 実機への試運転前に、生成ロジックを実際の CPU、配線、運転モード、機械動作範囲と照合し、対応する GX エディターで検証したうえでメーカー製ソフトウェアから書き込んでください。非常停止、安全インターロック、オーバートラベル保護は独立したハードウェア安全回路または安全システムで実装してください。
 
 オリジナルの作者は [Arienax](https://github.com/Arienax) です。コントリビューターが権利を持つソースコードには [AGPL-3.0](LICENSE) が適用されます。[ライセンス範囲](LICENSE-SCOPE.md)、[第三者の権利表記](THIRD_PARTY_NOTICES.md)、[NOTICE](NOTICE) も参照してください。[コントリビューション](CONTRIBUTING.md) · [Issue](https://github.com/Arienax/gxworks-agent/issues)
+
+---
+
+## ☕ コーヒーで応援
+
+GXWorks Agent が作業時間の短縮に役立ったら、コーヒー一杯分のご支援をいただけるとうれしいです。[Afdian（愛発電）](https://ifdian.net/a/arienax) から、または下のコードを WeChat で読み取って応援できます。
+
+<img src="resources/assets/wechat-reward.jpg" width="320" alt="WeChat の支援用コード">
