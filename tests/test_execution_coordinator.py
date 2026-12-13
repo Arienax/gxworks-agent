@@ -115,10 +115,8 @@ def background_save_result(raw):
     return verify_native_compilation_save(raw, raw, validation, cold, observation)
 
 
-@pytest.mark.parametrize('phase', ['compile', 'reopen'])
-def test_background_native_failure_retains_phase_and_check_diagnostics(phase):
+def background_check_failure(phase):
     from application.native_engineering import background_engineering_failure
-    from application.workspace import public_payload
     from gxworks2.workspace_adapter import WorkspaceSaveError
     error = WorkspaceSaveError('native check rejected')
     error.phase = phase
@@ -126,7 +124,13 @@ def test_background_native_failure_retains_phase_and_check_diagnostics(phase):
         'public_check': {'status': 'failed'}, 'diagnostic_projection': {'public_diagnostics': [
             {'kind': 2, 'code': 0x050c9512, 'name': {'text': 'MAIN.Block.Action'},
              'arguments': [{'text': 'Y002'}], 'step': 0, 'network': 1, 'raw_bytes': b'private'}]}}
-    summary = public_payload(background_engineering_failure(error))
+    return background_engineering_failure(error)
+
+
+@pytest.mark.parametrize('phase', ['compile', 'reopen'])
+def test_background_native_failure_retains_phase_and_check_diagnostics(phase):
+    from application.workspace import public_payload
+    summary = public_payload(background_check_failure(phase))
     assert summary['phase'] == phase and summary['passed'] is False
     assert summary['diagnostics'] == [dict(phase='public_check' if phase == 'compile' else 'reopen_public_check',
         kind=2, code=0x050c9512, name='MAIN.Block.Action', text='Y002', step=0, network=1)]
@@ -155,28 +159,48 @@ def test_background_plan_uses_backend_cpu_admission_without_visible_fx3u_restric
     assert normalize_native_plan(plan, plc_model=cpu) == plan
 
 
-@pytest.mark.parametrize('mismatch', ['cpu', 'language', 'program', 'artifacts'])
-def test_background_execution_rejects_source_mismatch_before_native_factory(store, tmp_path, mismatch):
-    from application.gxw_files import prepare_candidate
-    raw = background_source('ladder')
-    prepared = prepare_candidate(store.version_dir('p1', 'v1'), raw=raw)
-    store.version.update(prepared['metadata'], id='v1',
-        artifacts={key: row['path'] for key, row in prepared['artifacts'].items()})
-    if mismatch == 'cpu':
-        store.version['plc_model'] = 'Q03UDV'
-    elif mismatch == 'language':
-        store.version['target_mode'] = 'sfc'
-    elif mismatch == 'program':
-        store.version['program_name'] = 'Missing.Program.pou'
-    else:
-        (store.version_dir('p1', 'v1') / 'ladder.json').write_text('{}')
+def test_background_execution_rejects_retired_workspace_before_opening_artifacts(store):
     def forbidden(*args, **kwargs):
-        pytest.fail('A mismatched saved version reached the native backend')
+        pytest.fail('A retired background request reached a native backend')
+
     service = GXExecutionCoordinator(store, dependencies_factory=forbidden, com_factory=forbidden)
-    payload = dict(project_id='p1', version_id='v1', plan=dict(schema_version=1, mode='background',
-        commands=[{'operation': name} for name in ('compile', 'save', 'reopen')]))
-    with pytest.raises(ValueError):
-        service._native_engineering(payload, store.version, store.version_dir('p1', 'v1'), 'p1', None)
+    plan = dict(schema_version=1, mode='background',
+                commands=[{'operation': name} for name in ('compile', 'save', 'reopen')])
+    payload = dict(project_id='p1', version_id='v1', plan=plan)
+    version = dict(store.version, plc_model='FX3U', target_mode='ladder', artifacts={'gxw': 'missing.gxw'})
+    result = service._native_engineering(payload, version, store.version_dir('p1', 'v1'), 'p1', None)
+    assert result['code'] == 'CAPABILITY_UNSUPPORTED'
+    assert result['capability'] == 'gxw2_headless_workspace'
+    assert result['mode'] == 'background' and result['passed'] is False
+    assert result['status'] == 'unsupported' and 'gxw2_gui_compile' in result['alternatives']
+
+
+@pytest.mark.parametrize('mismatch,reason', [
+    ('cpu', 'CPU differs'),
+    ('language', 'language differs'),
+    ('program', 'Select one unambiguous program'),
+    ('artifacts', 'source document differs'),
+])
+def test_background_artifacts_reject_mismatched_saved_source(tmp_path, mismatch, reason):
+    from application.gxw_files import prepare_candidate
+    from application.native_engineering import validate_background_artifacts
+
+    raw = background_source('ladder')
+    prepared = prepare_candidate(tmp_path, raw=raw)
+    version = prepared['metadata']
+    artifacts = {key: (tmp_path / row['path']).read_bytes() for key, row in prepared['artifacts'].items()}
+    assert validate_background_artifacts(artifacts, version, plc_model='FX3U') == raw
+    cpu = 'FX3U'
+    if mismatch == 'cpu':
+        cpu = 'Q03UDV'
+    elif mismatch == 'language':
+        version['target_mode'] = 'sfc'
+    elif mismatch == 'program':
+        version['program_name'] = 'Missing.Program.pou'
+    else:
+        artifacts['json'] = b'{}'
+    with pytest.raises(ValueError, match=reason):
+        validate_background_artifacts(artifacts, version, plc_model=cpu)
 
 
 @pytest.mark.parametrize('failure', ['source', 'compile', 'reopen', 'save'])

@@ -171,111 +171,46 @@ def test_native_engineering_mcp_uses_shared_approval_and_public_saved_result(tmp
 
 
 @pytest.mark.parametrize('language', ['ladder', 'st', 'fbd', 'sfc'])
-@pytest.mark.parametrize('fails', [False, True])
-def test_background_native_mcp_delivers_same_language_without_visible_driver(tmp_path, monkeypatch, language, fails):
-    from concurrent.futures import Future
+def test_background_native_mcp_rejects_retired_workspace_before_dispatch(tmp_path, monkeypatch, language):
     from application.engineering_session import EngineeringSession
     from application.execution import GXExecutionCoordinator
     from application.gxw_files import prepare_candidate
     from integrations.mcp.local_adapter import LocalMCPToolAdapter
-    from tests.test_execution_coordinator import background_source, background_save_result
+    from tests.test_execution_coordinator import background_source
+
     raw = background_source(language)
     store = SessionStore(base_dir=tmp_path / 'workspace', legacy_dir=tmp_path / 'legacy')
     project = store.create_project('Background native MCP', plc_model='FX3U', target_mode=language)
-    version_id, output = store.prepare_version(project['id'])
+    pid = project['id']
+    version_id, output = store.prepare_version(pid)
     prepared = prepare_candidate(output, raw=raw)
-    store.complete_version(project['id'], version_id, {**prepared['metadata'],
+    assert prepared['metadata']['target_mode'] == language
+    store.complete_version(pid, version_id, {**prepared['metadata'],
         'artifacts': {name: entry['path'] for name, entry in prepared['artifacts'].items()}}, activate=True)
-    calls, errors = [], []
-    from application.native_completion import NativeCompletion
-    complete = NativeCompletion.complete_background
-    def complete_background(self, *args):
-        try:
-            return complete(self, *args)
-        except Exception as error:
-            errors.append(repr(error))
-            raise
-    monkeypatch.setattr(NativeCompletion, 'complete_background', complete_background)
-    def backend(data, *, timeout):
-        assert data == raw and timeout is None
-        calls.append(language)
-        if fails:
-            if language == 'sfc':
-                from gxworks2.workspace_adapter import WorkspaceSaveError
-                failure = WorkspaceSaveError('public_check=failed; public_check_diagnostics=0x050c9512')
-                failure.validation = {
-                    'compilation': {'acceptance': 'accepted', 'diagnostics': []},
-                    'public_check': {'status': 'failed'},
-                    'diagnostic_projection': {'public_diagnostics': [
-                        dict(kind=2, code=0x050c9512, name={'text': 'MAIN_Block001.Action'},
-                             arguments=[{'text': 'MAIN'}, {'text': 'Y002'}], step=0, network=1)]}}
-                raise failure
-            raise ValueError('Controlled background compiler failure')
-        return background_save_result(data)
-    def dependencies(operation):
-        assert operation == 'native_background', 'Background request reached a visible driver'
-        return {'compile_project': backend}
-    def execute(coordinator, operation, payload, **options):
-        assert operation == 'native_engineering' and options['approval_id']
-        coordinator._dependencies_factory = dependencies
-        future = Future()
-        version = store.get_version(project['id'], version_id)
-        try:
-            outcome = coordinator._native_engineering(payload, version, output, project['id'], None)
-        except ValueError as error:
-            outcome = dict(status='error', passed=False, message=str(error))
-        future.set_result(outcome)
-        return future
-    monkeypatch.setattr(GXExecutionCoordinator, 'submit_approved', execute)
-    session = EngineeringSession(store.base_dir, project_id=project['id'], state_dir=tmp_path / 'state')
-    try:
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('A retired background request must not dispatch a native job or fall back to the GUI')
+
+    monkeypatch.setattr(GXExecutionCoordinator, 'submit_approved', forbidden)
+    with EngineeringSession(store.base_dir, project_id=pid, state_dir=tmp_path / 'state') as session:
         adapter = LocalMCPToolAdapter(session)
         plan = dict(schema_version=1, mode='background',
                     commands=[{'operation': name} for name in ('compile', 'save', 'reopen')])
         result = adapter.call_tool('execute_native_engineering', {'plan': plan}, 'background-native')
-        assert not errors, errors
-        if language == 'fbd':
-            assert result.is_error and not calls
-            error = _mcp_body(result)['error']
-            assert error['code'] == 'CAPABILITY_UNSUPPORTED'
-            assert 'gxw2_gui_compile' in error['alternatives']
-            assert store.get_project(project['id'])['active_version_id'] == version_id
-            assert not (store.version_dir(project['id'], 'v0002')).exists()
-            return
-        if fails:
-            assert result.is_error and store.get_project(project['id'])['active_version_id'] == version_id
-            assert not (store.version_dir(project['id'], 'v0002')).exists()
-            if language == 'sfc':
-                body = _mcp_body(result)
-                assert '0x050c9512' in json.dumps(body) and 'Y002' in json.dumps(body)
-                status = adapter.call_tool('get_operation_status', {'proposal_id': body['data']['proposal_id']}, 'failed-status')
-                failure = _mcp_body(status)['data']['execution_result']
-                assert failure['mode'] == 'background' and failure['phase'] == 'compile'
-                assert failure['diagnostics'] == [dict(phase='public_check', kind=2, code=0x050c9512,
-                    name='MAIN_Block001.Action', text='MAIN Y002', step=0, network=1)]
-                assert failure['findings'] == [dict(kind='native_compile', status='accepted'),
-                                               dict(kind='public_check', status='failed')]
-            assert _mcp_body(adapter.call_tool('execute_native_engineering', {'plan': plan}, 'background-native')) == _mcp_body(result)
-            assert calls == [language]
-            return
-        assert not result.is_error, _mcp_body(result)
+        assert result.is_error
         body = _mcp_body(result)
-        final = body['data']['execution_result']
-        assert final['status'] == 'completed' and final['mode'] == 'background'
-        assert final['gx_compile_status'] == 'passed' and final['simulation_status'] == 'not_run'
-        saved = store.get_version(project['id'], final['version_id'])
-        assert saved['target_mode'] == language and saved['program_name'] == prepared['metadata']['program_name']
-        assert saved['validation']['native_save'] == saved['validation']['cold_reopen'] == 'passed'
-        report = json.loads((store.version_dir(project['id'], saved['id']) / saved['artifacts']['native_write_report']).read_bytes())
-        assert report['native_validation']['compilation']['diagnostics_complete'] is True
-        assert store.get_project(project['id'])['active_version_id'] == saved['id'] != version_id
-        assert (store.version_dir(project['id'], saved['id']) / saved['artifacts']['gxw']).read_bytes() == raw
-        assert not (store.project_dir(project['id']) / 'gxw_runs').exists()
-        assert '_background_result' not in result.model_dump_json() and 'native_workspace' not in result.model_dump_json()
-        assert _mcp_body(adapter.call_tool('execute_native_engineering', {'plan': plan}, 'background-native')) == body
-        assert calls == [language]
-    finally:
-        session.close()
+        error = body['error']
+        assert error['code'] == 'CAPABILITY_UNSUPPORTED'
+        assert error['capability'] == 'gxw2_headless_workspace'
+        assert error['status'] == error['availability'] == 'unsupported'
+        assert {'gxw2_gui_compile', 'gxw2_offline_write'} <= set(error['alternatives'])
+        replay = adapter.call_tool('execute_native_engineering', {'plan': plan}, 'background-native')
+        assert replay.is_error and _mcp_body(replay) == body
+        assert not session.service.proposals.list(pid)
+        assert not session.service.jobs.list(pid)
+        assert store.get_project(pid)['active_version_id'] == version_id
+        assert not store.version_dir(pid, 'v0002').exists()
+        assert (output / prepared['artifacts']['gxw']['path']).read_bytes() == raw
 
 
 def test_local_and_service_mcp_share_persisted_live_session_and_saved_revision_receipts(tmp_path, monkeypatch):
@@ -3421,8 +3356,13 @@ def test_mcp_st_native_workflow_guidance_matches_the_shared_tool_contracts(instr
     tools = {tool.name: tool for tool in adapter.list_tools()}
     for name in ('read_st_project', 'create_st_candidate', 'execute_native_engineering'):
         assert name in instructions and name in tools
-    assert 'operation=generate prepares a new ST candidate' in instructions
-    assert 'create_st_program only adds a Program to an existing project' in instructions
+    assert 'create_st_candidate(operation=generate, st_text=' in instructions
+    assert 'disables create_st_candidate(operation=create_st_program)' in instructions
+    assert 'execute_native_engineering with create_st_program' in instructions
+    assert 'disables the headless import_library operation' in instructions
+    assert '已停用本工具的 create_st_program' in tools['create_st_candidate'].description
+    assert '已停用依赖后台 COM 的 compile、native_save=true、import_library' in tools['create_fbd_candidate'].description
+    assert '复用已有原生格点' in tools['read_sfc_project'].description
     assert 'actual resource and task' in instructions
 
     imported = tools['create_st_candidate'].input_schema
@@ -3434,7 +3374,17 @@ def test_mcp_st_native_workflow_guidance_matches_the_shared_tool_contracts(instr
         assert field in import_shape['required']
     assert 'operation=import' in instructions and 'program=<exact logical source>' in instructions
     assert 'data_base64' in instructions and 'st_text' not in import_shape['properties']
-    assert 'background edits' in instructions and 'exact logical source_name' in instructions
+    assert 'offline edits' in instructions and 'exact logical source_name' in instructions
+    assert 'CompileInspector' in instructions and 'visible GX Works2 window' in instructions
+    assert 'CAPABILITY_UNSUPPORTED for background and live plans' in instructions
+    assert 'plan.mode=background' not in instructions and 'plan.mode=live' not in instructions
+    assert 'automatically compiles' not in instructions
+    for name in ('create_program_candidate', 'patch_program', 'create_fbd_candidate',
+                 'create_st_candidate', 'create_sfc_candidate', 'edit_gxw_project'):
+        assert 'v4 后台组件' not in tools[name].description
+        assert '自动编译、保存及冷重开' not in tools[name].description
+    assert 'CAPABILITY_UNSUPPORTED' in tools['execute_native_engineering'].description
+    assert 'CAPABILITY_UNSUPPORTED' in tools['validate_project'].description
     assert 'Omitted declarations preserve' in instructions
     assert 'replace the complete declaration list' in instructions
     assert 'confirmation before activation' in instructions

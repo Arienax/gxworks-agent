@@ -306,20 +306,25 @@ def test_http_native_engineering_accepts_only_explicit_saved_version_plan_with_o
         assert service.execution._thread is None
 
 
-def test_http_background_native_sfc_uses_shared_version_transaction(service, monkeypatch):
+@pytest.mark.parametrize('language,rejected', [('ladder', False), ('st', False), ('sfc', False), ('sfc', True)])
+def test_http_background_receipt_preserves_saved_source_and_language(service, monkeypatch, language, rejected):
+    """Exercise receipt handling with a supplied result, without invoking a GX2 backend."""
     from concurrent.futures import Future
-    from tests.test_execution_coordinator import background_source, background_save_result
-    raw = background_source('sfc')
+    from tests.test_execution_coordinator import background_source, background_save_result, background_check_failure
+    raw = background_source(language)
     imported = service.gxw_files.import_project(data_base64=base64.b64encode(raw).decode(), filename='background.gxw')
     pid, base = imported['project_id'], imported['version_id']
     calls = []
     def execute(operation, payload, **options):
         assert operation == 'native_engineering' and options['approval_id']
         calls.append(payload)
-        result = background_save_result(raw)
         future = Future()
-        future.set_result({'status': 'completed', 'passed': True,
-            '_background_result': {'data': result.data, 'report': result.report}})
+        if rejected:
+            future.set_result(background_check_failure('compile'))
+        else:
+            result = background_save_result(raw)
+            future.set_result({'status': 'completed', 'passed': True,
+                '_background_result': {'data': result.data, 'report': result.report}})
         return future
     monkeypatch.setattr(service.execution, 'submit_approved', execute)
     with TestClient(_app(service.store.base_dir, service.state_dir, service=service), base_url=ORIGIN) as client:
@@ -330,11 +335,30 @@ def test_http_background_native_sfc_uses_shared_version_transaction(service, mon
         response = client.post('/api/proposals', json=command, headers=headers)
         assert response.status_code == 201, response.text
         service.jobs._futures[response.json()['execution_job_id']].result(timeout=15)
-        result = service.proposals.get(response.json()['id'])['result']
-        assert result['status'] == 'completed' and result['mode'] == 'background'
-        assert service.projects.raw_version(pid, result['version_id'])['target_mode'] == 'sfc'
-        assert service.store.get_project(pid)['active_version_id'] == result['version_id'] != base
+        result = service.operation_status(pid, proposal_id=response.json()['id'])['execution_result']
+        assert result['mode'] == 'background'
+        replay = client.post('/api/proposals', json=command, headers=headers)
+        assert replay.json()['id'] == response.json()['id']
         assert len(calls) == 1 and service.execution._thread is None
+        if rejected:
+            assert result['passed'] is False and result['phase'] == 'compile'
+            assert result['diagnostics'] == [dict(phase='public_check', kind=2, code=0x050c9512,
+                name='MAIN.Block.Action', text='Y002', step=0, network=1)]
+            assert result['findings'] == [dict(kind='native_compile', status='accepted'),
+                                           dict(kind='public_check', status='failed')]
+            assert service.store.get_project(pid)['active_version_id'] == base
+            return
+        assert result['status'] == 'completed'
+        assert result['gx_compile_status'] == 'passed' and result['simulation_status'] == 'not_run'
+        saved = service.projects.raw_version(pid, result['version_id'])
+        assert saved['target_mode'] == language
+        assert saved['program_name'] == service.projects.raw_version(pid, base)['program_name']
+        assert saved['validation']['native_save'] == saved['validation']['cold_reopen'] == 'passed'
+        assert service.projects.artifact(pid, saved['id'], 'gxw').read_bytes() == raw
+        report = json.loads(service.projects.artifact(pid, saved['id'], 'native_write_report').read_bytes())
+        assert report['native_validation']['compilation']['diagnostics_complete'] is True
+        assert '_background_result' not in result and 'native_workspace' not in result
+        assert service.store.get_project(pid)['active_version_id'] == result['version_id'] != base
 
 
 def program_creation_native_replay(monkeypatch, tmp_path):

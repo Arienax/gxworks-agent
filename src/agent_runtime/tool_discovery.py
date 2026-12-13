@@ -75,7 +75,7 @@ _TERMS = {
     "edit_gx3_project": "修改 编辑 另存 标签 変更 編集 edit modify replace",
     "edit_gxw_project": "联合修改 联合编辑 离线修改 編集 修正 edit modify",
     "compile_gx3_project": "编译 冷重开 发布 复测 重新验证 保存成品 再検証 再オープン コンパイル コールド 保存先 compile publish publishing reopen recheck save_output_path",
-    "execute_native_engineering": "原生编译 冷重开 原生保存 后台编译 ネイティブ コンパイル compile native reopen",
+    "execute_native_engineering": "原生编译 冷重开 原生保存 可见批次 ネイティブ コンパイル compile native reopen visible batch",
     "search_plc_manual": "查手册 说明书 指令 软元件 错误码 命令 マニュアル エラーコード manual instruction operand",
     "read_official_manual_pages": "读取手册 页码 页面 手册原文 ページ pdf pages manual_id",
     "read_active_st": "当前编辑器 活动st 选中代码 アクティブ 選択範囲 active st editor selection",

@@ -186,7 +186,13 @@ def test_compact_stdio_entry_and_hosted_read_contract(tmp_path):
                 async with ClientSession(*streams) as client:
                     initialized = await client.initialize()
                     assert DISCOVER in initialized.instructions and "The host configures" in initialized.instructions
+                    assert "CompileInspector" in initialized.instructions
+                    assert "plan.mode=background" not in initialized.instructions
                     assert {t.name for t in (await client.list_tools()).tools} == {DISCOVER, READ, APPLY}
+                    native = await client.call_tool(DISCOVER, {"name": "execute_native_engineering"})
+                    entry = body(native)["data"]
+                    assert entry["via"] == APPLY and "CAPABILITY_UNSUPPORTED" in entry["description"]
+                    assert "后台编译" not in entry["search_terms"]
                     description = await client.call_tool(DISCOVER, {"name": "get_generation_context"})
                     assert "read_budget_tokens" not in body(description)["data"]["inputSchema"]["properties"]
                     project = await client.call_tool(READ, {"name": "get_current_project", "arguments": {}})
