@@ -193,6 +193,8 @@ py -3.13 -m venv .venv-mcp
 .\.venv-mcp\Scripts\python.exe .\scripts\mcp_entry.py --mode local
 ```
 
+开发 MCP 工具时，在客户端启动参数中追加 `--dev` 即可启用[源码热重载](docs/mcp-development.md)。保存修改后，客户端保持连接，当前工程和固定版本随新进程继续使用。直接模式和精简模式都可用。
+
 - 公开源码与可执行包内置基础指令规格和原生工程模板。官方手册定位与读页使用下方所述的内置目录。[源码发布规则](publication/README.md)
 - 构建 Full 包还需通过 `--dsh-source` 或 `GXWORKS_DSH_SOURCE` 提供 DeepSeek Harness 运行时。[发布构建器](scripts/build_release.py)
 

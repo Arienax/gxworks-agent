@@ -52,6 +52,19 @@ Other native components use specialized scripts, such as `tools/build_hardware_r
 
 Web Ladder generation uses an optional DeepSeek Harness SDK runtime staged at `.runtime/dsh-runtime/`; copy `dsh-runtime/` from a `Full` release package or run `python scripts/stage_dsh_runtime.py --help` to inspect runtime staging options.
 
+### MCP hot reload
+
+Point the client's stdio command at the checkout's Python interpreter and pass the absolute path to `scripts/mcp_entry.py` followed by `--local --dev`. From the repository root the equivalent command is
+
+```powershell
+$env:GXW2_KNOWLEDGE_MODE = "references_only"
+.\.venv\Scripts\python.exe .\scripts\mcp_entry.py --local --dev --workspace .\.tmp\dev-projects --state-dir .\.tmp\dev-state
+```
+
+Use a trusted checkout and a separate development workspace. The child process runs edited code with your account's permissions. The gateway keeps the client connected while it waits for active calls and simulator traces to finish. A failed import or tool listing leaves the previous worker in place. Fix the error and save again.
+
+Clients with tool change notifications can refresh their direct tool list. With `--tool-mode compact`, call `gxworks_discover` again to see updated operations. Reconnect after changing startup options, the gateway or initialization instructions. See the [development guide](docs/mcp-development.md) for examples and the [stdio tests](tests/test_mcp_dev_reload.py) for both protocol handshakes.
+
 ### Language Conventions
 
 - **Discussions & Issues:** Issues, pull request descriptions, and review discussions may use **English or Chinese**.

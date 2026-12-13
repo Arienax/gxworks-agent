@@ -92,7 +92,8 @@ def create_local_server(session, *, read_budget_tokens=None, tool_mode="direct")
 
 
 async def _run_cam(operation, limiter, cancelled):
-    # Keep the serial slot until the worker observes cancellation and exits.
+    # The worker keeps the serial slot until it observes cancellation. In dev
+    # mode the event is shared with the active engineering subprocess.
     done = anyio.Event()
 
     async def watch():
@@ -112,13 +113,24 @@ async def _run_cam(operation, limiter, cancelled):
                 done.set()
 
 
-def _create_adapter_server(adapter, instructions, *, mode, tool_mode="direct", cam_cancelled=None):
+def _exposed_tools(adapter, mode, tool_mode):
+    if tool_mode == "direct":
+        return adapter
     if tool_mode == "compact":
-        from .discovery import DiscoveryAdapter, compact_instructions
-        adapter = DiscoveryAdapter(adapter, mode=mode)
+        from .discovery import DiscoveryAdapter
+        return DiscoveryAdapter(adapter, mode=mode)
+    raise ValueError("Unknown MCP tool mode")
+
+
+def _create_adapter_server(adapter, instructions, *, mode, tool_mode="direct", cam_cancelled=None):
+    return _tool_server(_exposed_tools(adapter, mode, tool_mode), instructions, tool_mode=tool_mode,
+                        cam_cancelled=cam_cancelled)
+
+
+def _tool_server(adapter, instructions, *, tool_mode, observe_context=None, on_listen=None, cam_cancelled=None):
+    if tool_mode == "compact":
+        from .discovery import compact_instructions
         instructions = compact_instructions(instructions)
-    elif tool_mode != "direct":
-        raise ValueError("Unknown MCP tool mode")
     if adapter.read_budget_tokens is not None:
         instructions = instructions.replace(CLIENT_MANAGED_READ_INSTRUCTIONS, HOSTED_READ_INSTRUCTIONS)
     limiter = anyio.CapacityLimiter(1)
@@ -127,6 +139,8 @@ def _create_adapter_server(adapter, instructions, *, mode, tool_mode="direct", c
                        'pause_native_engineering_session'}
 
     def read_budget(ctx):
+        if observe_context is not None:
+            observe_context(ctx)
         capacities = ctx.session.client_capabilities
         extensions = capacities.extensions if capacities else None
         advertised = ((extensions or {}).get(READ_DELIVERY_EXTENSION) or {}).get("readBudgetTokens")
@@ -161,6 +175,7 @@ def _create_adapter_server(adapter, instructions, *, mode, tool_mode="direct", c
         title=MCP_SERVER_INFO["title"], website_url=MCP_SERVER_INFO["websiteUrl"],
         description=MCP_SERVER_INFO["description"],
         on_list_tools=list_tools, on_call_tool=call_tool,
+        on_subscriptions_listen=on_listen,
     )
 
 

@@ -193,6 +193,8 @@ py -3.13 -m venv .venv-mcp
 .\.venv-mcp\Scripts\python.exe .\scripts\mcp_entry.py --mode local
 ```
 
+When developing MCP tools, append `--dev` to the local source command in your client. [Hot reload](CONTRIBUTING.md#mcp-hot-reload) keeps the stdio connection, project selection and pinned version across edits in both direct and compact mode.
+
 - The source and executable packages include basic instruction specifications and native project templates. Manual lookup and page reading use the built-in catalog described below. [Source publication policy](publication/README.md)
 - Building a Full package also requires the DeepSeek Harness runtime, supplied via `--dsh-source` or `GXWORKS_DSH_SOURCE`. [Release builder](scripts/build_release.py)
 
