@@ -6,8 +6,8 @@
 The figures use a flat engineering-software style (light panels, thin borders,
 square corners) and are drawn as SVG in three languages (zh-CN, en, ja), then
 rasterised with a headless Chromium-based browser (Microsoft Edge or Chrome).
-The banner combines the product mark, the captured workbench navigation and
-chat, and a localized ladder example drawn by the product renderer.
+The banner embeds the entire localized Web workbench capture, including the
+ladder, toolbar and comments from the same saved project.
 
     python tools/capture_readme_ui_shots.py [--gxw PROJECT.gxw]
     python tools/generate_readme_assets.py [--scale 2] [--keep-svg DIR]
@@ -186,21 +186,6 @@ def png_size(path):
     return struct.unpack('>II', header[16:24])
 
 
-def ui_shot(c, x, y, h):
-    """Keep the navigation and chat from the capture, omitting the sample project pane."""
-    path = ASSETS / ('web-workbench' + SUFFIX[c.lang] + '.png')
-    if not path.is_file():
-        raise SystemExit(f'Missing {path.name}; run tools/capture_readme_ui_shots.py first.')
-    width, height = png_size(path)
-    visible_width = width * 0.6
-    shown_width = visible_width * h / height
-    data = base64.b64encode(path.read_bytes()).decode('ascii')
-    c.add(f'<svg x="{x}" y="{y}" width="{shown_width}" height="{h}" viewBox="0 0 {visible_width} {height}">'
-          f'<image x="0" y="0" width="{width}" height="{height}" '
-          f'href="data:image/png;base64,{data}"/></svg>')
-    return shown_width
-
-
 LOGO = ASSETS / 'logo.svg'
 
 
@@ -227,34 +212,23 @@ def banner(lang):
                           'MCP engineering tools and an AI workbench',
                           '三菱 PLC 向け MCP ツールサービスと AI ワークベンチ'), lang), 19, INK, 400, maxw=520)
     lines(c, 64, 261, pick((
-        ('68 个 MCP 工具 · GX Works2 四语言 · GX Works3 编写与编译', '21 款 iQ-F / iQ-R CPU 的本机 Simulator3 采样与激励'),
-        ('68 MCP tools · Four GX Works2 languages · Native GX Works3', 'Local Simulator3 sampling and stimuli on 21 iQ-F / iQ-R CPUs'),
-        ('MCP 68 ツール · GX Works2 の 4 言語 · GX Works3 作成・コンパイル', 'iQ-F / iQ-R 21 機種で Simulator3 のサンプリングと入力刺激'),
+        ('GX Works2 四语言工程编辑 · GX Works3 编写与编译', 'Simulator2 版本回归测试 · Simulator3 多步场景验证'),
+        ('Edit four GX Works2 languages · Author and compile GX Works3 projects', 'Simulator2 regression tests · Multi-step Simulator3 scenarios'),
+        ('GX Works2 の 4 言語を編集 · GX Works3 の作成とコンパイル', 'Simulator2 の回帰テスト · Simulator3 の多段シナリオ検証'),
     ), lang), 14, 19, maxw=552)
     x = 64
-    for chip, w in (('GXWorks Agent 0.5.0', 143),
-                    ('GX Works2 1.576A+ / GX Works3', 198),
+    for chip, w in (('GX Works2 · .gxw', 128),
+                    ('GX Works3 · .gx3', 128),
                     (pick(('89 本官方手册目录', '89 official manual entries', '公式マニュアル 89 冊の目録'), lang), 184)):
         c.rect(x, 299, w, 26, '#ffffff', LINE, 1, 2)
         c.text(x + w / 2, 316.5, chip, 11.5, INK, 400, 'middle', maxw=w - 12)
         x += w + 8
     c.text(64, 380, 'AGPL-3.0  ·  Windows 10/11 x64  ·  github.com/Arienax/gxworks-agent', 12, SOFT, mono=True)
 
-    wx, wy, right, wh = 632, 38, 1216, 365
-    c.rect(wx + 4, wy + 5, right - wx, wh, '#000000', None, opacity=0.07)
-    divider = wx + ui_shot(c, wx, wy, wh)
-    block(c, divider, wy, right - divider, wh,
-          pick(('梯形图示例', 'Ladder example', 'ラダー図の例'), lang), BLUE)
-    c.text(divider + 14, wy + 50, 'FX3U · MAIN', 13, MUTED, 600, mono=True)
-    place_ladder(c, divider + 7, wy + 64, right - divider - 14, 193, lang, source_width=420)
-    c.line(divider + 14, wy + 248, right - 14, wy + 248, LIGHT)
-    c.text(divider + 14, wy + 274,
-           pick(('软元件注释', 'Device comments', 'デバイスコメント'), lang), 12.5, INK, 600)
-    comments = pick(LADDER_COMMENTS, lang)
-    for index, (device, comment) in enumerate(comments.items()):
-        col, row = index % 2, index // 2
-        c.text(divider + 14 + col * 104, wy + 302 + row * 22, f'{device}  {comment}', 12, MUTED)
-    c.rect(wx, wy, right - wx, wh, 'none', '#9aa3ac')
+    wx, wy, ww, wh = 608, 25, 624, 390
+    c.rect(wx + 4, wy + 5, ww, wh, '#000000', None, opacity=0.07)
+    place_capture(c, wx, wy, ww, wh, 'web-workbench' + SUFFIX[lang])
+    c.rect(wx, wy, ww, wh, 'none', '#9aa3ac')
     return c
 
 
@@ -262,9 +236,9 @@ def banner(lang):
 def feature_architecture(lang):
     c = Canvas(lang, 1200, 553, 'architecture')
     frame(c, *pick((
-        ('系统架构', 'GXWorks Agent 0.5.0 · 68 个 MCP 工具（含 11 个 GX3 工具）与 Web 工作台'),
-        ('System architecture', 'GXWorks Agent 0.5.0 · 68 MCP tools including 11 for GX3, plus the Web workbench'),
-        ('システム構成', 'GXWorks Agent 0.5.0 · MCP 68 ツール（GX3 用 11 ツールを含む）と Web ワークベンチ'),
+        ('系统架构', 'GX Works2 按工程版本管理，GX Works3 按文件交付。两端均可按 request_key 找回操作结果。'),
+        ('System architecture', 'GX Works2 versions and GX Works3 files share request recovery through request_key.'),
+        ('システム構成', 'GX Works2 は版単位、GX Works3 はファイル単位で管理。どちらも request_key で処理結果を確認できます。'),
     ), lang))
 
     client_top, client_height = 91, 82
@@ -298,16 +272,16 @@ def feature_architecture(lang):
             (('离线 Core', '无需安装 GX Works2', 'Ladder / ST / FBD / SFC · 解析、编辑与静态校验'),
              ('Offline Core', 'No GX Works2 installation required', 'Ladder / ST / FBD / SFC · parse, edit and check'),
              ('オフライン Core', 'GX Works2 のインストール不要', 'Ladder / ST / FBD / SFC · 解析、編集、静的検証')),
-            (('本地 GX Works2 集成', '1.576A+ · 新建、编译、程序检查与保存', '三层 ABI 自动适配：工作区、编译诊断、可见编辑器'),
-             ('Local GX Works2 integration', '1.576A+ · create, compile, check and save projects', 'Three-layer ABI adaptation: workspace, compiler and live editor'),
-             ('GX Works2 とのローカル連携', '1.576A+ · プロジェクトの作成、コンパイル、チェック、保存', 'ワークスペース、コンパイラー、エディターの 3 層で ABI を自動検出')),
-            (('持续可见会话', '1.635M · 交互式 ST / FBD', '按实际 CPU、界面语言和操作判定'),
-             ('Persistent visible sessions', '1.635M · interactive ST / FBD', 'Availability depends on CPU, UI language and operation'),
-             ('継続可視セッション', '1.635M · 対話型 ST / FBD', 'CPU、UI 言語、操作ごとに利用可否を判定')),
+            (('本地 GX Works2 集成', 'CSV 导入导出、可见工程编译与诊断', '活动窗口中的 ST 与简单梯形图编辑'),
+             ('Local GX Works2 integration', 'CSV transfer, visible project compilation and diagnostics', 'Edit ST and simple ladder logic in the active window'),
+             ('GX Works2 とのローカル連携', 'CSV 入出力、開いたプロジェクトのコンパイルと診断', 'アクティブな画面で ST と単純なラダーを編集')),
+            (('工程版本与操作恢复', '按原工程查询提案、执行任务与保存版本', 'get_operation_status · request_key'),
+             ('Versions and recovery', 'Find the proposal, job or saved version in the original project', 'get_operation_status · request_key'),
+             ('版管理と処理結果の確認', '元のプロジェクトで提案、ジョブ、保存した版を確認', 'get_operation_status · request_key')),
         ), (
-            ('已登记 CPU 的实时信号只读采样', '波形时间轴与回放'),
-            ('Read-only live signal traces for registered CPUs', 'Waveform timeline and replay'),
-            ('登録済み CPU の実行中の信号を読み取り専用で採取', '波形タイムラインと再生'),
+            ('工作台 · Ladder 版本测试、分步写入激励、断言与轨迹回放', 'MCP · 准备场景、读取软元件与实时采样'),
+            ('Workbench · Ladder regression tests, stimuli, assertions and trace replay', 'MCP · Prepare scenarios, read devices and record live traces'),
+            ('ワークベンチ · ラダーの版別テスト、段階的な入力、期待値照合と波形再生', 'MCP · シナリオ作成、デバイスの読み取りとリアルタイム監視'),
         )),
         (615, TEAL, 'GX Works3 · .gx3', 'GX Simulator3', (
             (('离线读写与校验', '基础梯级合成 · LD / ST / Inline ST 检查与 6 条安全 lint', 'FBD 局部连线读取 · FX3 → FX5 与 Q/L → iQ-R 的 ST 迁移检查'),
@@ -316,13 +290,13 @@ def feature_architecture(lang):
             (('本地编写与编译', 'PLCopen XML bodyMLD · 扩展梯级及 LD 调用 FB / FUN', '结构体、标签和 ST POU · 编译、保存、冷重开'),
              ('Local authoring and compilation', 'PLCopen XML bodyMLD · extended rungs and LD calls to FBs / FUNs', 'Structures, labels and ST POUs · compile, save and cold-reopen'),
              ('ローカルでの作成とコンパイル', 'PLCopen XML bodyMLD · 拡張ラングと LD からの FB / FUN 呼び出し', '構造体、ラベル、ST POU · コンパイル、保存、コールド再オープン')),
-            (('CPU 与交付范围', '21 款可编程非安全 CPU（iQ-F 4 款、iQ-R 17 款）', '8 款安全 CPU 需 GUI · 3 款远程头站仅参数'),
-             ('CPU coverage and delivery', '21 programmable non-safety targets (4 iQ-F and 17 iQ-R)', '8 safety CPUs require the GUI · 3 parameter-only remote heads'),
-             ('CPU と納品の対応範囲', 'プログラム可能な非安全系 CPU 21 機種（iQ-F 4、iQ-R 17）', '安全 CPU 8 機種は GUI が必要 · リモートヘッド 3 機種はパラメータ専用')),
+            (('文件发布与操作恢复', '编译时指定 save_output_path，重连后查看结果和输出路径', 'get_gx3_compile_status · request_key'),
+             ('File delivery and recovery', 'Set save_output_path at compile time and recover the result by key', 'get_gx3_compile_status · request_key'),
+             ('ファイルの出力と処理結果の確認', 'コンパイル時に save_output_path を指定し、再接続後に結果と出力先を確認', 'get_gx3_compile_status · request_key')),
         ), (
-            ('全部 21 款 CPU · 本机上电只读采样与隔离多步激励', 'I/O 覆盖率回执 · 写入前执行三重仿真隔离检查'),
-            ('All 21 CPUs · local power-on sampling and isolated multi-step stimuli', 'I/O coverage receipt · three isolation checks before writes'),
-            ('全 21 機種 · ローカル起動時の読み取りと隔離した多段入力', 'I/O カバレッジを報告 · 書き込み前に 3 段階の隔離確認'),
+            ('21 款可编程非安全 CPU · iQ-F 4 款、iQ-R 17 款', '本机上电采样、多步激励、断言与 I/O 覆盖率'),
+            ('21 programmable non-safety CPUs · 4 iQ-F and 17 iQ-R', 'Power-on sampling, multi-step stimuli, assertions and I/O coverage'),
+            ('プログラム可能な非安全系 CPU 21 機種（iQ-F 4、iQ-R 17）', '起動時のサンプリング、段階的な入力、期待値照合と I/O カバレッジ'),
         )),
     )
 
@@ -362,14 +336,14 @@ ST_SAMPLE = (
 )
 
 
-def place_capture(c, x, y, w, h, name, crop):
+def place_capture(c, x, y, w, h, name, crop=None):
     """Fit the selected screenshot region inside the pane without further clipping."""
     path = ASSETS / (name + '.png')
     if not path.is_file():
         raise SystemExit(f'Missing {path.name}; run tools/capture_readme_ui_shots.py --panel first.')
     width, height = png_size(path)
     data = base64.b64encode(path.read_bytes()).decode('ascii')
-    left, top, crop_w, crop_h = crop
+    left, top, crop_w, crop_h = crop or (0, 0, width, height)
     scale = min(w / crop_w, h / crop_h)
     shown_w, shown_h = crop_w * scale, crop_h * scale
     c.add(f'<svg x="{x + (w - shown_w) / 2}" y="{y + (h - shown_h) / 2}" '
@@ -479,21 +453,21 @@ def feature_workflow(lang):
               ('Review and save', 'Review diff and policy'),
               ('レビューと保存', '差分を確認して方針を選択')),
              ('save_policy="draft"', 'save_policy="checked"')),
-            ((('可选显式原生操作', '编译 → 保存 → 重开'),
-              ('Optional native run', 'compile → save → reopen'),
-              ('任意のネイティブ実行', 'コンパイル → 保存 → 再オープン')),
-             ('execute_native_engineering', 'plan.mode="background"')),
-            ((('核对版本与交付结果', '查看离线版本和各阶段状态'),
-              ('Check version & delivery', 'Review version and outcomes'),
-              ('版と納品結果の確認', '保存済み版と工程結果を確認')),
-             ('gx_compile · public_check', 'native_save · cold_reopen')),
+            ((('断线后找回版本', '查看原提案与保存结果'),
+              ('Recover after reconnect', 'Find the original version'),
+              ('再接続後の確認', '元の提案と保存結果を確認')),
+             ('get_operation_status', 'request_key')),
+            ((('工作台 · Simulator2', '按步骤写入激励并检查响应'),
+              ('Web · Simulator2', 'Apply inputs and verify'),
+              ('Web · Simulator2', '入力を与えて応答を検証')),
+             ('Ladder', 'set · wait_for · expect')),
         ), (
-            ('保存符合条件时会自动尝试原生交付。可直接查看离线版本，或走虚线对已有版本执行原生操作（plan.schema_version=1）。',
-             'Eligible saves attempt native delivery. Review the version directly or take the dashed native path (plan.schema_version=1).',
-             '条件を満たすと保存時にネイティブ処理を試行します。版を直接確認するか、破線の処理へ進みます（plan.schema_version=1）。'),
-            ('Web 统一导入并审阅跨语言差异 · 本机原生操作使用三层 ABI 自动适配',
-             'Web unifies import and cross-language diff review · local native operations use three-layer ABI adaptation',
-             'Web でインポートと異言語差分を確認 · ローカルのネイティブ操作では 3 層の ABI を自動検出'),
+            ('按 request_key 找回保存结果。需要回归测试时，为当前启用的 Ladder 版本准备计划，获批后在 Simulator2 执行。',
+             'Recover the save by request_key. To test the active Ladder version, run its approved plan in Simulator2.',
+             'request_key で保存結果を確認。必要に応じて、有効なラダー版の承認済みテスト計画を Simulator2 で実行します。'),
+            ('测试结果和波形随版本保存。MCP 的 start_simulator_trace 独立采样，不执行测试计划。',
+             'The version stores test results and traces. MCP start_simulator_trace observes a running target without running the plan.',
+             '結果と波形を版ごとに保存します。MCP の start_simulator_trace はテスト計画を実行せず、稼働中の対象を監視します。'),
         ), 3),
         (294, TEAL, 'GX Works3 · .gx3', (
             ((('离线盘点', '从目录查看源码'),
@@ -520,9 +494,9 @@ def feature_workflow(lang):
             ('写文件与编译使用 MCP local。Windows 发行包内置适配器，原生操作需本机 GX Works3。',
              'Use MCP local for edits and compilation. The Windows release bundles the adapter. Native operations require local GX Works3.',
              '編集とコンパイルは MCP local で実行。Windows 版はアダプター同梱。ネイティブ操作にはローカルの GX Works3 が必要。'),
-            ('lint_gx3_project 检查 6 条工控安全规则。用返回的 gx3_ref 回读编译结果。',
-             'lint_gx3_project checks six industrial-control rules. Read back the compiled result with the returned gx3_ref.',
-             'lint_gx3_project で産業制御向け 6 ルールを確認。返された gx3_ref でコンパイル結果を読み戻す。'),
+            ('发布编译成品时可提供 request_key。重连后用 get_gx3_compile_status 取回结果，重新读取输出文件后再仿真。',
+             'Use request_key when publishing. After reconnecting, call get_gx3_compile_status and reopen the output before simulation.',
+             '保存時に request_key を指定し、再接続後は get_gx3_compile_status で結果を確認してから出力ファイルを開いてテストします。'),
             ('Simulator3 写入前核对当前进程持有会话、仿真已激活、模拟器在线 CPU 一致。',
              'Before writing, check session ownership, active simulation, and the online simulator CPU identity.',
              '書き込み前にセッション所有権、シミュレーション稼働状態、オンラインの模擬 CPU の一致を確認。'),
@@ -636,20 +610,20 @@ def feature_functions(lang):
             ('GX Works2 のローカル設定', 'ローカル環境を確認して設定を保存'),
         ), ('inspect_native_environment · configure_native_environment',)),
         (ORANGE, (
-            ('GXW 后台编译', '对已保存版本隔离编译、保存与冷重开'),
-            ('GXW background build', 'Compile, save and cold-reopen a saved version in isolation'),
-            ('GXW のバックグラウンド処理', '保存済み版を隔離環境でコンパイル、保存、再オープン'),
-        ), ('execute_native_engineering · plan.mode="background"',)),
+            ('GX2 操作回执', '在原工程找回提案、任务或版本'),
+            ('GX2 request recovery', 'Find the original proposal, job or saved version'),
+            ('GX2 の処理結果', '元のプロジェクトで提案、ジョブ、保存した版を確認'),
+        ), ('get_operation_status · request_key',)),
         (ORANGE, (
-            ('GXW 持续可见会话', '1.635M 下编辑 ST / FBD 并查询会话状态'),
-            ('GXW visible sessions', 'Edit ST / FBD on 1.635M and query session state'),
-            ('GXW の継続可視セッション', '1.635M で ST / FBD を編集し、セッション状態を確認'),
-        ), ('execute_native_engineering · plan.mode="live"', 'get_native_engineering_session')),
+            ('GX Works2 活动编辑器', '在活动窗口中编辑 ST 或简单梯形图并回读'),
+            ('GX Works2 active editor', 'Edit and read back ST or simple ladder logic'),
+            ('GX Works2 エディター', '開いている ST または単純なラダーを編集し、読み戻して確認'),
+        ), ('read_gxworks2_active_st · edit_st_selection', 'read_live_ladder · apply_live_ladder_diff')),
         (ORANGE, (
-            ('GXW 源码级诊断', '定位步号、查询分配地址、比对编译产物'),
-            ('GXW source diagnostics', 'Map code steps, query addresses and compare compiled code'),
-            ('GXW のソース診断', 'ステップ位置と割付アドレスを確認し、コンパイル結果を比較'),
-        ), ('locate_native_code_steps · compare_native_compiled_code', 'read_native_device_assignments')),
+            ('GXW 程序检查', '检查当前程序并查看诊断'),
+            ('GXW program checks', 'Check the current program and review diagnostics'),
+            ('GXW のプログラム検証', '現在のプログラムを検証し、診断結果を確認'),
+        ), ('validate_project · get_diagnostics',)),
         (TEAL, (
             ('GX3 盘点与安全 lint', '读取源码、追踪软元件并执行 6 条工控安全检查'),
             ('GX3 inspection and lint', 'Read sources, trace devices and run six safety lint rules'),
@@ -669,12 +643,19 @@ def feature_functions(lang):
             ('GX3 编译交付', 'local 模式编译、冷重开，可选发布与 XML 导出'),
             ('GX3 compile and deliver', 'Local compile and cold reopen. Optional publish and XML.'),
             ('GX3 のコンパイルと納品', 'local でコンパイル・再オープン。ファイルと XML の出力は任意'),
-        ), ('compile_gx3_project', 'save_output_path · export_xml')),
+        ), ('compile_gx3_project · save_output_path', 'get_gx3_compile_status · request_key')),
         (GREEN, (
-            ('Simulator2 实时波形', '对已运行目标的类型化信号只读采样'),
-            ('Simulator2 live traces', 'Sample typed signals from a running target read-only'),
-            ('Simulator2 のライブ波形', '起動済みターゲットの型付き信号を読み取り専用で採取'),
-        ), ('connect_simulator · start_simulator_trace',)),
+            ('Simulator2 版本测试', '在工作台执行获批的激励与断言，按版本回放轨迹'),
+            ('Simulator2 regression tests', 'Run approved stimuli and assertions, then replay traces'),
+            ('Simulator2 回帰テスト', '承認済みの入力と期待値を検証し、記録した波形を再生'),
+        ), pick((('Web 工作台 · Ladder 仿真测试计划',),
+                 ('Web workbench · Ladder test plan',),
+                 ('Web ワークベンチ · ラダーのテスト計画',)), lang)),
+        (GREEN, (
+            ('Simulator2 场景与采样', '准备场景，或只读观察正在运行的目标'),
+            ('Simulator2 plans and traces', 'Prepare a plan or sample a running target in read-only mode'),
+            ('Simulator2 計画と監視', 'シナリオを作成、または稼働中の対象を読み取り専用で監視'),
+        ), ('prepare_simulator_scenario', 'connect_simulator · start_simulator_trace')),
         (GREEN, (
             ('Simulator3 上电只读采样', '21 款 CPU · 隔离副本上电后采样 D 字与 M/Y/SM 位'),
             ('Simulator3 power-on sampling', 'All 21 CPUs · D words and M/Y/SM bits on isolated copies'),
@@ -689,15 +670,15 @@ def feature_functions(lang):
     left, table_width, top, row_height = 30, 1140, 120, 44
     c = Canvas(lang, 1200, top + row_height * len(rows) + 26, 'functions')
     frame(c, *pick((
-        ('功能一览', '0.5.0 提供 68 个 MCP 工具（其中 11 个用于 GX Works3）· 常用入口'),
-        ('Function overview', 'Common tools in 0.5.0 · 68 MCP tools, including 11 for GX Works3'),
-        ('機能一覧', '0.5.0 の主なツール · MCP 68 ツール、うち GX Works3 専用は 11'),
+        ('功能一览', 'GX Works2 与 GX Works3 的工程编辑、请求恢复和仿真测试'),
+        ('Function overview', 'Editing, request recovery and simulation in GX Works2 and GX Works3'),
+        ('機能一覧', 'GX Works2 と GX Works3 の編集、処理結果の確認とシミュレーション'),
     ), lang))
     columns = ((left, 233), (263, 425), (688, 482))
     headers = pick((
-        ('功能', '用途', 'MCP 工具与参数'),
-        ('Capability', 'Use', 'MCP tools and arguments'),
-        ('機能', '用途', 'MCP ツールと引数'),
+        ('功能', '用途', 'MCP 工具或工作台入口'),
+        ('Capability', 'Use', 'MCP tool or workbench entry point'),
+        ('機能', '用途', 'MCP ツールまたはワークベンチの操作'),
     ), lang)
     c.rect(left, 88, table_width, 32, HEAD, LINE)
     for (x, width), header in zip(columns, headers):

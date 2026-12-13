@@ -31,6 +31,8 @@ GXWorks Agent 是一套面向三菱 PLC 的工程工具链，可通过 MCP 接�
 .\gxworks-agent-mcp.exe --install-codex
 ```
 
+默认使用短说明和直接工具名。客户端会把全部工具参数放进每次模型请求时，可加 `--tool-mode compact`，按需搜索操作、读取参数，分开调用只读与变更入口。已有延迟加载能力的客户端建议保留默认设置。[模式选择与实测对比](docs/mcp-discovery.md)
+
 | 模式 | 说明 |
 | --- | --- |
 | `local` | 默认模式。独立的可写工程工作区；指定自定义目录时使用 `--mode local --workspace PATH`。 |
@@ -55,16 +57,20 @@ Full 包内置 `dsh-runtime/`，直接支持 Web 端 Ladder 的 Design、单方�
 
 ## 能力概览
 
-![GXWorks Agent 架构：MCP 与 Web 入口、GX Works2 和 GX Works3 工程链路及对应的模拟器](resources/assets/feature-architecture.png)
+![GX Works2 和 GX Works3 的工程流程，以及 Simulator2 版本测试、实时观察和 Simulator3 场景测试](resources/assets/feature-architecture.png)
 
 | 平台与 CPU | 离线读写与校验 | 原生工程 | 仿真与监控 |
 | --- | --- | --- | --- |
-| GX Works2 `.gxw` · 可编程 FX / Q / L | Ladder、ST、FBD、SFC 的离线解析、编辑与校验 | Windows 界面支持显式 CSV 交换与可见编译。源码编辑与校验可离线完成。 | Ladder 版本测试与已登记 CPU 的 Simulator2 只读波形 |
+| GX Works2 `.gxw` · 可编程 FX / Q / L | Ladder、ST、FBD、SFC 的离线解析、编辑与校验 | Windows 界面支持显式 CSV 交换与可见编译。源码编辑与校验可离线完成。 | Simulator2 支持 Ladder 版本回归测试，可分步写入激励、检查期望值、回放轨迹，也可实时观察软元件 |
 | GX Works3 `.gx3` · 21 款可编程非安全 iQ-F / iQ-R CPU | 基础梯级合成，LD、ST、Inline ST 读写与静态校验，自由画布 FBD/LD 离线读取和[按型号编辑](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入) | PLCopen XML 扩展 LD，支持 ST、结构体、标签和 POU，支持编译、保存和冷重开 | 21 款均支持本机 Simulator3 上电只读采样与多步激励，回报 I/O 覆盖率 |
 
 <a name="gxworks2"></a>
 
 ## GX Works2 · `.gxw`
+
+MCP 的 `local` 和 `service` 模式支持给候选保存、工程编辑和原生操作传入 `request_key`。断线后选回原工程，用 `get_operation_status` 和原标识找回提案、任务或保存版本。参见[GX2 与 GX3 请求恢复流程](docs/engineering-requests.md)。
+
+通过 `engineering_delivery` 分别查看保存、编译、冷重开和行为验证结果。GX2 按版本选择 Simulator2 运行记录，GX3 可在编译成品上逐组执行 Simulator3 场景，修复后按原场景复测。参见[交付判定与复测示例](docs/engineering-delivery.md)。
 
 <a name="offline-gxw"></a>
 
@@ -116,15 +122,20 @@ GX Works3 提供专用 MCP 工具处理工程文件和 Simulator3。Web 常规�
 
 GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认。详见 [GX Works3 接口来源](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)。
 
-**型号范围。** GX Works3 `1.128.0.1` 下，**21 款可编程非安全 CPU** 支持编写、编译、冷重开与 Simulator3 仿真。iQ-F 共 4 款（FX5S、FX5U、FX5UC、FX5UJ），其中 FX5UC 使用 FX5U 新建菜单，保存及在线识别均为 FX5U。iQ-R 共 17 款（8 款标准型、5 款内置以太网型、4 款过程控制型）。[完整型号与工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+**型号范围。** GX Works3 工程工具支持 **21 款可编程非安全 CPU** 的 LD、ST 编写、编译、保存、冷重开和 Simulator3 仿真。iQ-F 共 4 款（FX5S、FX5U、FX5UC、FX5UJ），其中 FX5UC 使用 FX5U 新建菜单，保存及在线识别均为 FX5U。iQ-R 共 17 款（8 款标准型、5 款内置以太网型、4 款过程控制型）。[完整型号与工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+
+**版本与实测。** `GXW3.exe` 文件版本为 `1.128.0.1` 时，原生验证覆盖上述 21 款 CPU。在 `1.130.0.1` 上，FX5U 和 R04CPU 也通过了 LD 编译、冷重开和 Simulator3 仿真验证。其他版本也可尝试导入 LD 和声明。[导入与验证详情](docs/NATIVE-CAPABILITIES.md#gx-works3-ladder-and-declaration-imports)
 
 1. **盘点与静态检查。** 用 `inspect_gx3_project(include_declarations=true)` 和 `read_gx3_source` 查看程序、标签和结构体字段。用 `trace_gx3_device` 追踪软元件。`lint_gx3_project` 包含 6 条工控安全 lint，检查分支联锁不对称、模式联锁仅约束启动、无保护复位、同一扫描内状态级联、字对重叠及未使用的 I/O，同时报告写入冲突和扫描顺序问题。
 2. **校验与编写 LD。** `validate_gx3_ladder` 按 CPU 预检并返回 `write_path`。基础梯级使用离线网格合成，全指令编写路径通过原生 PLCopen XML `bodyMLD` 支持扩展形式，包括浮点及字符串比较、中断指针、多分支子条件、新建 Inline ST，以及 LD 调用已声明的 FB 实例与自定义函数（`fb_call`、`fun_call`）。具体指令和操作数取决于 CPU 及工程配置。
 3. **编辑程序与声明。** 在 `local` 模式用 `create_gx3_project(initial_rungs=...)` 新建梯级，或用 `edit_gx3_project` 替换、追加 LD 梯级，编辑 ST 和已有 Inline ST，并写入结构体、全局与局部标签、ST Program、FB 与 Function。梯级注释保存为 LD 行声明，软元件注释写入原生注释表。FB 定义可在声明实例前编译。下载文件的验证结果单独查看 `pou_download`。
 4. **迁移与编译。** `validate_gx3_st` 检查 ST 与 Inline ST，传入 `source_plc_model` 可获取 FX3 → FX5、Q/L → iQ-R 的迁移诊断。在 `local` 模式下，`compile_gx3_project` 使用隔离副本编译，默认执行程序检查，并冷重开。传入新的 `.gx3` 绝对路径作为 `save_output_path` 可保存成品。设置 `export_xml=true` 可同时导出工程 XML。
+
+   给保存成品的请求加上 `request_key`，可在断线后用 `get_gx3_compile_status` 找回回执。此时本机会保留输入工程副本。参见[编译请求与重连](docs/gx3-compile-requests.md)。
+
 5. **编写自由画布 FBD/LD。** 本机 MCP 流程预检符号候选、自动布局新网络，增量编辑时保留未改区域的 XML。工程经原生编译和独立冷重开后交付。
 
-   自由画布编写流程在 GX Works3 1.128.0.1 和 1.130.0.1 上对 21 款非安全 CPU 使用统一准入矩阵。FX5U 和 R04CPU 各有 45 个已实证标准库块名，覆盖 EN/ENO 形态、DINT/REAL 重载和类型转换。FX5UJ 和 R04ENCPU 各有 6 个实证块。其余 17 款 CPU 仍待验证，编写入口拒绝在这些 CPU 或其他 GX Works3 版本上写入 FBD。已有工程可继续离线读取。
+   `author_gx3_fbd` 支持在 GX Works3 `1.128.0.1` 和 `1.130.0.1` 上为 4 款 CPU 写入自由画布 FBD/LD。FX5U 和 R04CPU 各有 45 个已验证的标准库块名，覆盖 EN/ENO 形态、DINT/REAL 重载和类型转换。FX5UJ 和 R04ENCPU 各有 6 个已验证的块名。该工具会拒绝其余 17 款 CPU 或其他版本的写入请求。已有工程仍可离线读取。
 
    1.130.0.1 的原生验证覆盖 8 个新建工程、278 个块用法，均通过编译和独立冷重开。本次直接调用编写接口，未在虚拟机中单独验证 MCP stdio 调用或增量编辑。
 
@@ -132,7 +143,7 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 
 **已知边界。** 8 款 SFCPU/PSFCPU 安全 CPU 可新建受保护空工程，后续编辑、编译与测试须使用 GX Works3 GUI。3 款远程头站（RJ72GF15-T2 的标准、SR、LR 型）仅支持参数工程。CPU 和模块参数只读。暂不支持无头 SFC 合成。FBD/LD 空工程按本机 CPU 菜单新建。
 
-![GXW 版本审阅与可选本地编译，以及 GX3 的盘点、编辑、编译和 Simulator3 场景仿真](resources/assets/feature-workflow.png)
+![GXW 版本审阅与 Simulator2 测试，以及 GX3 编译与 Simulator3 场景测试](resources/assets/feature-workflow.png)
 
 <a name="diagnostics"></a>
 
@@ -155,15 +166,15 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 | GX Works2 快照与 CSV | `list_gxworks2_sessions` 发现已打开窗口、`read_gxworks2_snapshot` 读取只读快照；`inspect_gxworks2_csv_files` 按指定 CPU 读取导出的程序与注释 CSV。两条路径均无需先选 Agent 工程即可返回 `source_ref`。 |
 | 活动窗口编辑 | `--mode local` 支持 GX Works2 ST、简单 LD 和 GX Works3 ST。经回读确认的修改留在活动编辑器内，等待保存。[写入范围与实测边界](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 原生源码诊断 | 用 CompileInspector 获取已绑定可见工程的编译结果。旧后台地址分配、代码对比和位置查询返回 CAPABILITY_UNSUPPORTED。 |
-| Ladder 版本测试 | 在配置的仿真后端上执行版本绑定的测试计划、激励与断言。 |
-| Simulator2 实时波形 | 通过 `connect_simulator` 与 `start_simulator_trace` 从已运行目标只读采样，并在内置时间轴查看器中展示（场景输入仅作计划参考，采样全程只读）。 |
+| Simulator2 自动化测试 | 在 Web 工作台为当前启用的 Ladder 版本编写或生成测试计划。获批后，工作台导入该版本的程序和注释，启动 Simulator2，按步骤写入允许的激励值、等待并读取响应，检查断言和跨步骤约束。结果与轨迹按版本保存，可在时间轴回放。 |
+| Simulator2 场景准备与实时观察 | MCP 的 `prepare_simulator_scenario` 生成测试计划，返回 `execution_started=false`。用 `connect_simulator` 连接已运行的目标，再用 `start_simulator_trace` 只读采样。采样不会执行计划中的写入或断言。 |
 | Simulator3 上电只读采样 | `read_gx3_simulator_devices` 对全部 21 款 CPU 的已编译隔离副本上电采样。单次 1–64 个不同地址，D 为无符号 16 位字，M/Y/SM 为位。检查 `simulation.stopped` 和 `native_diagnostic`。 |
 | Simulator3 多步激励 | 在 `local` 模式用 `run_gx3_simulator_scenario` 对全部 21 款 CPU 的隔离副本执行 1–32 步激励、等待、读数和断言。`coverage` 回执报告程序 X 输入激励与 Y 输出观测的覆盖情况。 |
 | Web 实机监控 | FX3U 和 FX5U 可通过 MX Component 与已配置的逻辑站只读采样。操作员授权绑定工程版本、地址范围与有效期。 |
 
-场景写入仅限本机 Simulator3。每次写入前执行三重仿真隔离检查：确认会话由当前进程启动并持有、GX Works3 报告仿真已激活、通信端确认在线目标为匹配 CPU 的模拟器。编译和仿真结果只在回执所述范围内验证软件行为。实际 I/O、硬件时序及脉冲波形须单独验证。
+Simulator2 执行测试时按目标 CPU 校验可写软元件和数值范围。`run_gx3_simulator_scenario` 每次写入 Simulator3 前，都会核对会话归属、仿真激活状态和在线模拟器的 CPU 型号。仿真结论适用于实际执行的用例，现场 I/O、硬件时序及脉冲波形需单独验证。
 
-![GX Works2 与 GX Works3 常用 MCP 工具一览，涵盖工程编辑、编译、诊断与仿真采样](resources/assets/feature-functions.png)
+![GX Works2 与 GX Works3 的工程编辑、请求恢复和仿真测试入口](resources/assets/feature-functions.png)
 
 ## 从源码运行与安装资源
 

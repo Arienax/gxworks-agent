@@ -31,6 +31,8 @@ Register the full path to `gxworks-agent-mcp.exe` as a stdio server with `--mode
 .\gxworks-agent-mcp.exe --install-codex
 ```
 
+The default keeps named tools and short startup instructions. For clients that send the entire catalog on every model turn, add `--tool-mode compact` for on-demand schemas and separate read and action tools. Keep the default if the client already loads tools on demand. [Mode selection and measurements](docs/mcp-discovery.md) (Chinese).
+
 | Mode | Behavior |
 | --- | --- |
 | `local` | Default mode. Runs an independent, writable engineering workspace; pass `--mode local --workspace PATH` for a custom directory. |
@@ -55,16 +57,20 @@ The Full package bundles `dsh-runtime/` for Web Ladder Design, single-plan analy
 
 ## Capability overview
 
-![GXWorks Agent architecture showing the MCP and Web entry points, GX Works2 and GX Works3 project paths, and their simulators](resources/assets/feature-architecture-en.png)
+![GX Works2 and GX Works3 workflows, Simulator2 regression tests and live monitoring, and Simulator3 scenarios](resources/assets/feature-architecture-en.png)
 
 | Platform and CPU | Offline source and checks | Native engineering | Simulation and monitoring |
 | --- | --- | --- | --- |
-| GX Works2 `.gxw` · programmable FX / Q / L | Offline parsing, editing, and checks for Ladder, ST, FBD, and SFC | GX Works2 Windows controls support explicit CSV transfer and visible compilation. Source editing and checks also run offline. | Ladder version tests and read-only Simulator2 traces for registered CPUs |
+| GX Works2 `.gxw` · programmable FX / Q / L | Offline parsing, editing, and checks for Ladder, ST, FBD, and SFC | GX Works2 Windows controls support explicit CSV transfer and visible compilation. Source editing and checks also run offline. | Simulator2 regression tests for saved Ladder versions, with stepwise stimuli, assertions, trace replay, and live device monitoring |
 | GX Works3 `.gx3` · 21 programmable non-safety iQ-F / iQ-R targets | Basic LD rung synthesis, LD/ST/Inline ST inspection and editing, and static checks. Free-canvas FBD/LD inspection and [CPU-specific editing](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入). | Extended LD via PLCopen XML, ST, structures, labels, and POUs. Compile, save, and cold-reopen. | Local Simulator3 power-on sampling and multi-step scenarios with I/O coverage on all 21 targets |
 
 <a name="gxworks2"></a>
 
 ## GX Works2 · `.gxw`
+
+In MCP `local` and `service` modes, pass a stable `request_key` when submitting a candidate, a project edit, or a native operation. After reconnecting, select the same project and call `get_operation_status` with that key to find the original proposal, job, or saved version. See [GX2 and GX3 request recovery](docs/engineering-requests.md) (Chinese).
+
+Use `engineering_delivery` to check saving, compilation, cold reopen and behavior separately. GX2 ties Simulator2 runs to a saved version. GX3 can run Simulator3 scenarios against the published output and repeat them after an edit. See [delivery checks and retesting](docs/engineering-delivery.md) (Chinese).
 
 <a name="offline-gxw"></a>
 
@@ -116,15 +122,20 @@ GX Works3 has dedicated MCP tools for file workflows and Simulator3. The Web wor
 
 GX Works3 COM uses the locally registered TypeLib. Third-party integration authorization remains unconfirmed. See [interface provenance](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib).
 
-**CPU coverage.** GX Works3 `1.128.0.1` supports authoring, compilation, cold reopen, and Simulator3 on **21 programmable non-safety targets**. The four iQ-F targets are FX5S, FX5U, FX5UC, and FX5UJ. FX5UC uses the FX5U creation menu and saves and appears online as FX5U. The 17 iQ-R targets are eight standard CPUs, five Ethernet CPUs, and four process CPUs. [Supported models and workflow](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+**CPU coverage.** The GX Works3 tools support LD and ST authoring, compilation, saving, cold reopen, and Simulator3 on **21 programmable non-safety CPUs**. The four iQ-F targets are FX5S, FX5U, FX5UC, and FX5UJ. FX5UC uses the FX5U creation menu and saves and appears online as FX5U. The 17 iQ-R targets are eight standard CPUs, five Ethernet CPUs, and four process CPUs. [Supported models and workflow](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+
+**Version coverage.** Native tests covered all 21 CPUs with `GXW3.exe` version `1.128.0.1`. On `1.130.0.1`, FX5U and R04CPU also passed LD compilation, cold reopen, and Simulator3 checks. The adapter can attempt LD and declaration imports on other versions. [Import and validation details](docs/NATIVE-CAPABILITIES.md#gx-works3-ladder-and-declaration-imports)
 
 1. **Inspect and lint.** Use `inspect_gx3_project(include_declarations=true)` and `read_gx3_source` to read sources, labels, and structure fields. `trace_gx3_device` traces device use. `lint_gx3_project` checks six industrial-control patterns: asymmetric interlocks, start-only mode interlocks, unguarded resets, same-scan state cascades, word-pair overlap, and unused I/O. It also reports write conflicts and scan-order issues.
 2. **Validate and author LD.** `validate_gx3_ladder` reports the CPU-specific `write_path`. Basic rungs use offline grid synthesis. The full instruction authoring path uses native PLCopen XML `bodyMLD` for extended forms such as floating-point and string comparisons, interrupt pointers, per-branch conditions, new Inline ST, and calls to declared FB instances and custom functions (`fb_call` and `fun_call`). Instruction and operand availability follows the selected CPU and its configuration.
 3. **Edit programs and declarations.** In `local`, pass `initial_rungs` to `create_gx3_project` or use `edit_gx3_project` to replace or append LD rungs, edit ST and existing Inline ST, and write structures, global and local labels, and ST Programs, FBs, and Functions. Rung comments persist as LD row statements alongside native device comments. An FB definition can compile before an instance is declared. Check `pou_download` separately for download files.
 4. **Migrate and compile.** `validate_gx3_st` checks ST and Inline ST, with FX3 → FX5 and Q/L → iQ-R migration diagnostics when `source_plc_model` is set. In `local`, `compile_gx3_project` compiles a copy, runs program checks by default, and cold-reopens the result. Give `save_output_path` a new absolute `.gx3` path to save it. `export_xml=true` also exports project XML.
+
+   To recover a saved compile after reconnecting, supply a stable `request_key` with `save_output_path`. This retains a local input copy and a receipt. Use `get_gx3_compile_status` with the same key in the same workspace. See [compile requests and recovery](docs/gx3-compile-requests.md) (Chinese).
+
 5. **Author free-canvas FBD/LD.** The local MCP workflow checks symbolic candidates, lays out new networks and preserves untouched XML during incremental edits. It publishes after native compilation and an independent cold reopen.
 
-   For GX Works3 1.128.0.1 and 1.130.0.1, the authoring workflow uses one admission matrix for 21 non-safety CPUs. FX5U and R04CPU each expose 45 verified standard-library block names, including EN/ENO forms, DINT/REAL overloads and type conversions. FX5UJ and R04ENCPU each expose six verified blocks. The authoring tools reject FBD writes for the other 17 CPUs pending validation and for other GX Works3 versions. Saved projects remain readable offline.
+   `author_gx3_fbd` writes free-canvas FBD/LD for four CPUs on GX Works3 `1.128.0.1` and `1.130.0.1`. FX5U and R04CPU each expose 45 verified standard-library block names, including EN/ENO forms, DINT/REAL overloads and type conversions. FX5UJ and R04ENCPU each expose six verified blocks. The tool rejects writes for the other 17 CPUs or other GX Works3 versions. Saved projects remain readable offline.
 
    On 1.130.0.1, the native validation run covered 278 block uses across 8 new projects. All passed compilation and independent cold reopen. The run called the authoring API directly. It did not separately exercise MCP over stdio or incremental edits in the VM.
 
@@ -132,7 +143,7 @@ GX Works3 COM uses the locally registered TypeLib. Third-party integration autho
 
 **Known boundaries.** The eight SFCPU and PSFCPU safety models can produce protected blank projects. Continue editing, compilation, and testing in the GX Works3 GUI. The three RJ72GF15-T2 variants (standard, SR, and LR) are parameter-only remote heads. CPU and module parameters are read-only in this workflow. Headless SFC synthesis is unavailable. Blank FBD/LD project creation follows the installed CPU menu.
 
-![GXW version review and optional local compilation, plus GX3 inspection, editing, compilation, and Simulator3 scenarios](resources/assets/feature-workflow-en.png)
+![GXW version review and Simulator2 tests alongside GX3 compilation and Simulator3 scenarios](resources/assets/feature-workflow-en.png)
 
 <a name="diagnostics"></a>
 
@@ -155,15 +166,15 @@ The [flying-shear example](docs/flying-shear-sampling.md) shows how to minimize 
 | GX Works2 snapshots and CSVs | `list_gxworks2_sessions` discovers open windows and `read_gxworks2_snapshot` captures a read-only copy; `inspect_gxworks2_csv_files` reads exported program and comment CSVs for an explicit CPU. Both return a `source_ref` without selecting an Agent project. |
 | Active-window editing | `--mode local` supports GX Works2 ST and simple LD, and GX Works3 ST. Verified changes remain in the editor pending save. [Write scope and tested limits](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 native source diagnostics | Use CompileInspector on a visible, bound GX Works2 project for vendor compile output. The legacy headless assignment, code comparison and location tools return CAPABILITY_UNSUPPORTED. |
-| Ladder version tests | Execute version-bound test plans, stimuli, and assertions in the configured simulation backend. |
-| Simulator2 live trace | `connect_simulator` and `start_simulator_trace` sample typed signals read-only from a running target for the bundled timeline viewer (scenario inputs act as a plan; tracing itself is read-only). |
+| Simulator2 automated tests | Create or generate a test plan for the active Ladder version in the Web workbench. After approval, the workbench imports the program and comments, starts Simulator2, writes permitted stimuli, waits for responses, and checks assertions and invariants. Results and traces are saved with the version for timeline replay. |
+| Simulator2 planning and monitoring | The MCP tool `prepare_simulator_scenario` returns a plan with `execution_started=false`. Use `connect_simulator` and `start_simulator_trace` to sample a running target. This read-only trace does not apply stimuli or evaluate assertions. |
 | Simulator3 power-on sampling | `read_gx3_simulator_devices` samples an isolated compiled copy on all 21 targets. Read 1–64 distinct devices per call. D returns unsigned 16-bit words, and M/Y/SM return bits. Check `simulation.stopped` and `native_diagnostic`. |
 | Simulator3 scenarios | In `local`, `run_gx3_simulator_scenario` applies 1–32 steps of stimuli, waits, reads, and assertions on the same isolated copy across all 21 targets. The `coverage` receipt tracks program X inputs stimulated and Y outputs observed. |
 | Web PLC monitoring | Read-only access for FX3U and FX5U through MX Component and a configured logical station. Operator authorization is scoped to the project version, address range, and expiry. |
 
-Scenario writes are limited to local Simulator3. Before every write, the worker verifies that it started and owns the session, GX Works3 reports active simulation, and the communication endpoint reports an online simulator with the expected CPU. Compilation and simulator results verify software behavior within their reported scope. Physical I/O, hardware timing, and pulse waveforms require separate validation.
+Simulator2 tests validate device addresses and stimulus values against the target CPU. Before each Simulator3 write, `run_gx3_simulator_scenario` checks session ownership, active simulation, and the online simulator's CPU model. Results cover the cases run. Physical I/O, hardware timing, and pulse waveforms require separate validation.
 
-![Common MCP tools for GX Works2 and GX Works3, covering project editing, compilation, diagnostics, and simulator sampling](resources/assets/feature-functions-en.png)
+![GX Works2 and GX Works3 entry points for editing, request recovery, and simulation](resources/assets/feature-functions-en.png)
 
 ## Run from source and install resources
 

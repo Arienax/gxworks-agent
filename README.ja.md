@@ -31,6 +31,8 @@ Windows 10/11 x64 用のリリースパッケージをダウンロードし、ZI
 .\gxworks-agent-mcp.exe --install-codex
 ```
 
+既定では短い初期説明と個別のツール名を使います。毎回すべてのツール定義をモデルに送るクライアントでは、`--tool-mode compact` で必要な定義を検索し、読み取りと変更を分けて呼び出せます。すでに遅延読み込みに対応する場合は既定のまま使えます。[モードの選び方と測定結果](docs/mcp-discovery.md)（中国語）
+
 | モード | 動作 |
 | --- | --- |
 | `local` | 既定モード。独立した書き込み可能なワークスペースを使用します（保存先指定は `--mode local --workspace PATH`）。 |
@@ -55,16 +57,20 @@ Full パッケージには `dsh-runtime/` が同梱されており、Web 上で�
 
 ## 対応機能
 
-![GXWorks Agent の構成図。MCP と Web の入口、GX Works2 と GX Works3 のプロジェクト形式、および対応するシミュレーター](resources/assets/feature-architecture-ja.png)
+![GX Works2 と GX Works3 の構成、Simulator2 の回帰テストと監視、Simulator3 のシナリオテスト](resources/assets/feature-architecture-ja.png)
 
 | プラットフォームと CPU | オフライン読み書きと検証 | ネイティブ操作 | シミュレーション・監視 |
 | --- | --- | --- | --- |
-| GX Works2 `.gxw` · プログラマブル FX / Q / L | Ladder、ST、FBD、SFC のオフライン解析・編集・検証 | Windows の画面操作で CSV 交換とコンパイルが可能。ソース編集と検証はオフラインでも実行可能。 | バージョン別 Ladder テストと登録済み CPU の Simulator2 読み取り専用波形 |
+| GX Works2 `.gxw` · プログラマブル FX / Q / L | Ladder、ST、FBD、SFC のオフライン解析・編集・検証 | Windows の画面操作で CSV 交換とコンパイルが可能。ソース編集と検証はオフラインでも実行可能。 | Simulator2 で Ladder の版ごとに回帰テストを実行。段階的な入力、期待値の照合、波形の再生、デバイスのリアルタイム監視に対応 |
 | GX Works3 `.gx3` · プログラム可能な非安全系 iQ-F / iQ-R CPU 21 機種 | LD ラングの基本生成、LD・ST・Inline ST の読み取りと編集、FBD/LD フリーキャンバスの読み取りと[機種別の編集](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)、静的検証 | PLCopen XML による拡張 LD、ST、構造体、ラベル、POU の編集。コンパイル、保存、コールド再オープン | 全 21 機種でローカル Simulator3 の起動時サンプリングと、I/O カバレッジ付きの多段入力シナリオ |
 
 <a name="gxworks2"></a>
 
 ## GX Works2 · `.gxw`
+
+MCP の `local` と `service` では、候補の保存、プロジェクトの編集、ネイティブ操作に `request_key` を指定できます。再接続後に元のプロジェクトを選び、同じキーで `get_operation_status` を呼び出すと、提案、実行ジョブ、保存した版を確認できます。[GX2 と GX3 の処理結果の確認方法](docs/engineering-requests.md)（中国語）
+
+`engineering_delivery` で保存、コンパイル、コールド再オープン、動作検証の結果を個別に確認できます。GX2 では保存した版に対応する Simulator2 の実行記録を選択できます。GX3 ではコンパイル後の出力に対して Simulator3 の各シナリオを実行し、修正後に同じ条件で再検証できます。[判定と再検証の例](docs/engineering-delivery.md)（中国語）
 
 <a name="offline-gxw"></a>
 
@@ -116,18 +122,24 @@ GX Works3 のプロジェクトファイルと Simulator3 は専用の MCP ツ�
 
 GX Works3 COM はローカルに登録された TypeLib を使用します。第三者による統合の許諾は未確認です。詳細は [GX Works3 インターフェースの来歴](docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)を参照してください。
 
-**CPU の対応範囲。** GX Works3 `1.128.0.1` では、**プログラム可能な非安全系 CPU 21 機種**で作成、コンパイル、コールド再オープン、Simulator3 に対応します。iQ-F は FX5S、FX5U、FX5UC、FX5UJ の 4 機種です。FX5UC は作成メニュー、保存後、オンラインのいずれも FX5U として扱われます。iQ-R は標準型 8 機種、Ethernet 内蔵型 5 機種、プロセス型 4 機種の計 17 機種です。[対応機種一覧と手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+**CPU の対応範囲。** GX Works3 用ツールは、**プログラム可能な非安全系 CPU 21 機種**で LD・ST の作成、コンパイル、保存、コールド再オープン、Simulator3 によるシミュレーションに対応します。iQ-F は FX5S、FX5U、FX5UC、FX5UJ の 4 機種です。FX5UC は作成メニュー、保存後、オンラインのいずれも FX5U として扱われます。iQ-R は標準型 8 機種、Ethernet 内蔵型 5 機種、プロセス型 4 機種の計 17 機種です。[対応機種一覧と手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
+
+**バージョン別の検証結果。** `GXW3.exe` のファイルバージョン `1.128.0.1` で、上記 21 機種すべての動作を GX Works3 上で確認しました。`1.130.0.1` でも FX5U と R04CPU で LD のコンパイル、コールド再オープン、Simulator3 によるシミュレーションを確認しました。他のバージョンでも LD と宣言のインポートを試せます。[インポートと検証の詳細](docs/NATIVE-CAPABILITIES.md#gx-works3-ladder-and-declaration-imports)
 
 1. **確認と静的検査。** `inspect_gx3_project(include_declarations=true)` と `read_gx3_source` でプログラム、ラベル、構造体フィールドを読み、`trace_gx3_device` でデバイスの使用箇所を確認します。`lint_gx3_project` の産業制御向け 6 ルールは、分岐間のインターロックの非対称、起動時にしか働かないモードインターロック、ガードのないリセット、同一スキャン内の連鎖的な状態遷移、ワードペアの重複、未使用 I/O を検査します。書き込み競合とスキャン順序の問題も報告します。
 2. **LD の検証と作成。** `validate_gx3_ladder` は CPU ごとに事前検証し、`write_path` を返します。基本ラングはオフラインで生成します。全命令向けの作成経路では GX Works3 の PLCopen XML `bodyMLD` を使い、浮動小数点・文字列比較、割込みポインタ、分岐ごとの条件、Inline ST の新規作成、宣言済み FB インスタンスやユーザー定義 Function の呼び出し（`fb_call`、`fun_call`）などを扱います。利用可能な命令とオペランドは CPU とプロジェクト設定に従います。
 3. **プログラムと宣言の編集。** `local` モードの `create_gx3_project(initial_rungs=...)` でラングを作成します。`edit_gx3_project` では LD ラングの置換・追加、ST と既存 Inline ST の編集、構造体、グローバル・ローカルラベル、ST Program、FB、Function の作成ができます。ラングコメントは LD の行ステートメントとして、デバイスコメントは専用テーブルに保存します。新規 FB/FUN はコンパイル前にスキャンプログラムから呼び出します。
 4. **移行とコンパイル。** `validate_gx3_st` は ST と Inline ST を検証します。`source_plc_model` を指定すると FX3 → FX5、Q/L → iQ-R の移行診断も取得できます。`local` の `compile_gx3_project` は隔離コピーをコンパイルし、既定でプログラムチェックを実行してコールド再オープンします。`save_output_path` に新しい `.gx3` の絶対パスを指定して保存します。`export_xml=true` でプロジェクト XML も出力できます。
 
+   保存時に `request_key` を指定すると、入力のコピーと結果がローカルに保存されます。再接続後は同じキーで `get_gx3_compile_status` を呼び出してください。[コンパイル結果の確認方法](docs/gx3-compile-requests.md)（中国語）
+
+5. **FBD/LD フリーキャンバスの作成。** `author_gx3_fbd` は GX Works3 `1.128.0.1` と `1.130.0.1` で 4 機種への書き込みに対応します。検証済みの標準ライブラリのブロック名は FX5U と R04CPU が各 45 種類、FX5UJ と R04ENCPU が各 6 種類です。残りの 17 機種や他のバージョンでは、このツールは書き込みを拒否します。保存済みのプロジェクトは引き続きオフラインで読み取れます。
+
 **対応範囲の制限。** SFCPU と PSFCPU の 8 機種は保護された空のプロジェクトを作成できます。以降の編集、コンパイル、検証は GX Works3 の GUI で行います。リモートヘッド RJ72GF15-T2 の標準、SR、LR の 3 機種はパラメータ専用です。CPU・ユニットパラメータは読み取り専用です。ヘッドレスでの SFC 生成は未対応です。FBD/LD フリーキャンバスで利用できる公式ブロックとデータ型は [CPU 別の検証結果](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)を参照してください。空の FBD/LD プロジェクトはローカルの CPU メニューに従って作成します。
 
-![GXW の版レビューと任意のローカルコンパイル、GX3 の内容確認、編集、コンパイル、Simulator3 のシナリオ](resources/assets/feature-workflow-ja.png)
+![GXW の版レビューと Simulator2 のテスト、GX3 のコンパイルと Simulator3 のシナリオテスト](resources/assets/feature-workflow-ja.png)
 
-## 電子カムの作成・診断と調整
+## 電子カムの診断と調整
 
 [RD77GF4 の GX3 には `create_gx3_cam_project`、QD77MS2/4/16 の PCW には `create_pcw_project`](docs/pcw-creation.md) を使います。カム未登録のテンプレートから複数のカムを作成したり、既存のプロジェクトのコピーに空き番号で追加したりできます。パルス座標、形式 101 の CSV、基準点からの制約付きサンプリングに対応し、軸パラメータも同時に設定できます。
 
@@ -146,15 +158,15 @@ GX Works3 COM はローカルに登録された TypeLib を使用します。第
 | GX Works2 スナップショットと CSV | `list_gxworks2_sessions` で開いているウィンドウを検出し、`read_gxworks2_snapshot` で読み取り専用コピーを取得。`inspect_gxworks2_csv_files` は指定 CPU で出力 CSV を読み取ります。いずれも Agent プロジェクト未選択のまま `source_ref` を取得可能です。 |
 | 開いているエディターの編集 | `--mode local` で GX Works2 の ST と単純な LD、および GX Works3 の ST を扱えます。読み戻しで確認した変更はエディターに残り、保存は操作者が行います。[書き込み範囲と実測結果](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 ネイティブソース診断 | 画面で開いた GX Works2 プロジェクトのコンパイル結果は CompileInspector で確認できます。旧バックグラウンドのアドレス割付・コード比較・位置照会は CAPABILITY_UNSUPPORTED を返します。 |
-| Ladder バージョンテスト | 設定済みシミュレーションバックエンド上で、バージョン紐づくテスト計画・刺激・アサーションを実行します。 |
-| Simulator2 ライブ波形 | `connect_simulator` と `start_simulator_trace` で起動中ターゲットから型付き信号を読み取り専用でサンプリングし、同梱タイムラインで表示します（シナリオ入力は計画用途で、サンプリング自体は読み取り専用）。 |
+| Simulator2 自動テスト | Web ワークベンチで現在有効な Ladder の版に対してテスト計画を作成または生成します。承認後、プログラムとコメントを取り込んで Simulator2 を起動し、許可されたデバイスに順に値を書き込み、応答を待って期待値と不変条件を検証します。結果と波形は版ごとに保存し、タイムラインで再生できます。 |
+| Simulator2 の計画作成と監視 | MCP の `prepare_simulator_scenario` は計画と `execution_started=false` を返します。`connect_simulator` と `start_simulator_trace` は稼働中の対象を読み取り専用で監視します。監視中に計画の書き込みや期待値の照合は行いません。 |
 | Simulator3 起動時の読み取り専用サンプリング | `read_gx3_simulator_devices` で全 21 機種のコンパイル済み隔離コピーを起動時にサンプリングします。1 回に重複しない 1～64 アドレスを読み取り、D は符号なし 16 ビットワード、M/Y/SM はビットです。`simulation.stopped` と `native_diagnostic` を確認します。 |
 | Simulator3 多段入力シナリオ | `local` で `run_gx3_simulator_scenario` を使い、全 21 機種の隔離コピーに 1～32 ステップの入力、待機、読み取り、期待値の比較を実行します。`coverage` はプログラムの X 入力に与えた刺激と Y 出力の観測範囲を報告します。 |
 | Web 実機監視 | FX3U と FX5U を MX Component と設定済みの論理局経由で読み取り専用監視できます。操作者の承認はプロジェクトの版、アドレス範囲、有効期限に紐づきます。 |
 
-シナリオの書き込み先はローカルの Simulator3 に限られます。書き込みのたびに、ワーカー自身が開始して所有するセッションであること、GX Works3 がシミュレーションの稼働を報告していること、通信先が対象 CPU と一致するオンラインのシミュレーターであることを確認します。コンパイルとシミュレーションは、結果に記載された範囲でソフトウェアの動作を検証します。実機 I/O、ハードウェアのタイミング、パルス波形は別途検証が必要です。
+Simulator2 のテストでは対象 CPU に応じて書き込み先のデバイスと値の範囲を検証します。`run_gx3_simulator_scenario` は Simulator3 への書き込みごとに、セッションの所有権、シミュレーションの稼働状態、接続先のシミュレーターの CPU 型式を確認します。テスト結果は実行したケースに対するものです。実機 I/O、ハードウェアのタイミング、パルス波形は別途検証が必要です。
 
-![GX Works2 と GX Works3 の主な MCP ツール。プロジェクト編集、コンパイル、診断、シミュレーターのサンプリングを一覧表示](resources/assets/feature-functions-ja.png)
+![GX Works2 と GX Works3 の編集、処理結果の確認、シミュレーションの操作一覧](resources/assets/feature-functions-ja.png)
 
 ## ソースからの実行とリソース配置
 

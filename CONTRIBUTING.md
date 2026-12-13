@@ -69,6 +69,8 @@ Maintain a strict boundary between product-specific implementations and shared e
 
 Do not assume that GX Developer, GX Works2, and GX Works3 share native file formats, object models, language support, automation interfaces, or editing capabilities. Design extensible interfaces that respect each product's native semantics without forcing one tool's model onto another.
 
+For changes to project creation, editing, compilation, recovery, simulation, or evaluation, trace the GX Works2 and GX Works3 paths before changing either one. When both products have an equivalent operation, update both implementations, affected clients, and documentation together. Check a success and a failure case for each affected product. Explain any product-specific scope and report saved versions, compilation, cold reopen, and behavioral checks separately. The [request recovery flow](docs/engineering-requests.md) shows how the two products share request handling while retaining their own project and file identities.
+
 Direct, object- and AST-level manipulation of native project files is a foundational architectural pillar of this project, not an incidental GX Works2 constraint. (Note: this refers to operating directly on the internal binary records, object models, and syntax trees of native files across both Simple and Structured project types—including Ladder, ST, FBD, and SFC—rather than the Mitsubishi classification of "Structured Projects".) While UI automation is appropriate for driving live editor sessions, replacing direct file-level manipulation with lossy alternatives (such as CSV/text import or simulated keystrokes) represents a major architectural shift. Any such design change must be discussed and approved in advance.
 
 Avoid speculative compatibility layers, duplicated semantic logic, unrelated refactoring, and committing unvetted generated artifacts.
@@ -107,6 +109,9 @@ docs: clarify multi-product integration
 ```
 
 ### Testing and Verification
+
+For a serial comparison of DSH and the workbench's Python workflow, see the
+[ladder behavior benchmark](docs/benchmark-runtime.md). Its default command lists the tasks without calling a model.
 
 **Validate changes within the affected subsystem, and report only the checks that were genuinely performed.** Add focused automated tests for behavior changes where practical. (Documentation changes do not require executing code test suites.)
 
