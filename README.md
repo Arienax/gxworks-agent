@@ -211,3 +211,11 @@ For specification-driven generation, read `get_project_spec`, submit `changes` t
 Before commissioning any machine, verify generated logic against the actual CPU, wiring, operating modes, and mechanical limits, and validate the project in the corresponding GX editor before writing through vendor software. Emergency stops, safety interlocks, and overtravel protection must be implemented in independent hardware safety circuits or safety systems.
 
 Originally created by [Arienax](https://github.com/Arienax). Contributor-owned source is licensed under [AGPL-3.0](LICENSE). See [license scope](LICENSE-SCOPE.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [NOTICE](NOTICE). [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/Arienax/gxworks-agent/issues)
+
+---
+
+## ☕ Buy me a coffee
+
+If GXWorks Agent has saved you time, you can buy me a coffee on [Afdian](https://ifdian.net/a/arienax) or scan the code below with WeChat. Thanks for your support!
+
+<img src="resources/assets/wechat-reward.jpg" width="320" alt="WeChat tip code">

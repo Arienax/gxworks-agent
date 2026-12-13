@@ -211,3 +211,11 @@ py -3.13 -m venv .venv-mcp
 设备投运前，请务必结合实际 CPU、接线、运行模式与机械行程复核生成逻辑，并在对应 GX 编辑器中检查目标工程后再通过厂商软件写入。急停、安全联锁与超程保护必须由独立硬件安全回路或安全系统实现。
 
 项目由 [Arienax](https://github.com/Arienax) 原创，贡献者享有权利的源码采用 [AGPL-3.0](LICENSE) 许可。另见[许可范围](LICENSE-SCOPE.md)、[第三方权利声明](THIRD_PARTY_NOTICES.md)与 [NOTICE](NOTICE)。[贡献指南](CONTRIBUTING.md) · [问题反馈](https://github.com/Arienax/gxworks-agent/issues)
+
+---
+
+## ☕ 请我喝咖啡
+
+如果 GXWorks Agent 帮你省了时间，欢迎通过[爱发电](https://ifdian.net/a/arienax)或用微信扫描下方赞赏码，请我喝杯咖啡。谢谢你的支持！
+
+<img src="resources/assets/wechat-reward.jpg" width="320" alt="微信赞赏码">
