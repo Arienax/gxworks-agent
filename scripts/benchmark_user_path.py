@@ -41,6 +41,7 @@ from scripts.benchmark_agent_b import (
     summarize,
     _wire_items, _wire_text, _wire_generation_payload, _write_wire_payload,
 )
+from application.generation_runtime import DSH, PYTHON_WORKFLOW
 from shared.tracing import sanitize
 
 EXAMPLE_BLOCK = re.compile(r"\n# Routed construction examples \([^\n]*\)\n.*?\n# End routed construction examples\n", re.S)
@@ -251,8 +252,11 @@ def preflight(case, spec, provider, *, include_no_rag=False):
 
 
 class Journey:
-    def __init__(self, directory, provider, *, cases=None, expected_requests=None):
+    def __init__(self, directory, provider, *, cases=None, expected_requests=None,
+                 generation_runtime=PYTHON_WORKFLOW, dsh_runtime_factory=None):
         from application.workbench import WorkbenchService
+        from knowledge.mode import current_knowledge_mode
+        self.knowledge_mode = current_knowledge_mode()
         self.directory, self.provider = directory, provider
         self.current = None
         self.cases = {case["case_id"]: case for case in cases or []}
@@ -260,8 +264,8 @@ class Journey:
         checked = RequestCheckedProvider(provider, lambda: self.expected_requests[
             self.current["case_id"]][self.current["arm"]]) if expected_requests is not None else provider
         self.observed = ObservedProvider(checked)
-        self.provider.observation_sink = self.capture_request
         self.service = WorkbenchService(directory / "workspace", directory / "state",
+            generation_runtime=generation_runtime, dsh_runtime_factory=dsh_runtime_factory,
             model_factory=lambda: (self.observed, {"profile_id": provider.profile["id"],
                 "model": provider.profile["model"], "response_language": "zh-CN"}))
 
@@ -272,9 +276,19 @@ class Journey:
                 self.current["transport_errors"].append({"type": type(error).__name__, "message": str(error)})
 
     def __enter__(self):
+        with ExitStack() as stack:
+            # DSH sends requests from its own runtime, outside these Python hooks.
+            if self.service.generation_runtime == PYTHON_WORKFLOW:
+                self._observe_python_workflow(stack)
+            self.service.start()
+            self.stack = stack.pop_all()
+        return self
+
+    def _observe_python_workflow(self, stack):
+        stack.callback(setattr, self.provider, "observation_sink", getattr(self.provider, "observation_sink", None))
+        self.provider.observation_sink = self.capture_request
         import application.model_api as api
         import application.generation_agent as agent
-        self.stack = ExitStack()
         original = api._build_knowledge_context
 
         def observe(query, **kwargs):
@@ -299,8 +313,8 @@ class Journey:
                     "elapsed_ms": (time.perf_counter() - start) * 1000})
             return context
 
-        self.stack.enter_context(patch.object(api, "_build_knowledge_context", observe))
-        self.stack.enter_context(patch.object(agent, "_build_knowledge_context", observe))
+        stack.enter_context(patch.object(api, "_build_knowledge_context", observe))
+        stack.enter_context(patch.object(agent, "_build_knowledge_context", observe))
         import shared.diagnostics as diagnostics
         original_emit = diagnostics.emit
         def observe_result(event, **fields):
@@ -308,13 +322,13 @@ class Journey:
                 self.current.setdefault("provider_results", []).append({key: fields.get(key) for key in
                     ("model", "stream", "finish_reason", "finish_seen")})
             return original_emit(event, **fields)
-        self.stack.enter_context(patch.object(diagnostics, "emit", observe_result))
-        self.service.start()
-        return self
+        stack.enter_context(patch.object(diagnostics, "emit", observe_result))
 
     def __exit__(self, *args):
-        self.service.close()
-        self.stack.close()
+        try:
+            self.service.close()
+        finally:
+            self.stack.close()
 
     def job(self, command, *, case_id, arm=None, repeat=None, experiment_seed=None):
         case = self.cases.get(case_id, {})
@@ -346,10 +360,21 @@ class Journey:
                 record["submission_ms"] = (time.perf_counter()-submitted)*1000
                 job_id = job["id"]
                 # JobManager owns cancellation, retries and worker exceptions.
-                while self.service.jobs.get(job_id)["status"] in {"queued", "running", "cancelling"}:
-                    time.sleep(0.25)
-                record["job"] = self.service.jobs.get(job_id)
+                record["job"] = self.service.jobs.wait(job_id)
+                record["job_ms"] = (time.perf_counter() - submitted) * 1000
                 record["events"] = self.service.jobs.events(job_id)
+                runtime = next((e["payload"]["name"] for e in record["events"]
+                                if e["event_type"] == "generation_runtime"), None)
+                record["requested_runtime"] = self.service.generation_runtime
+                record["runtime"] = runtime
+                record["knowledge_mode"] = self.knowledge_mode
+                usage = record["job"].get("model_usage") or {}
+                record["model"] = usage.get("model") or self.provider.profile["model"]
+                requests = sum(e["event_type"] == "model_request" for e in record["events"])
+                record["model_calls"] = (requests if runtime == DSH else
+                                         len(record["actual_requests"]) or requests or len(record["attempts"]))
+                record["candidate_attempts"] = [e["payload"] for e in record["events"]
+                                                if e["event_type"] == "candidate_attempt"]
                 try:
                     record["output"] = self.service.output(job_id)
                 except KeyError:
@@ -358,22 +383,26 @@ class Journey:
                 if version_id:
                     from plc.ir import ir_to_ladder
                     record["version_id"] = version_id
-                    record["program"] = self.service.projects.program(command["project_id"], version_id)
+                    record["program"] = self.service.projects.verified_program(command["project_id"], version_id)
                     if record["program"]:
                         record["ladder"] = ir_to_ladder(record["program"])
                         if case.get("held_out_cases"):
-                            from simulator.io_example import check_independent_acceptance
-                            record["held_out_behavior"] = check_independent_acceptance(
-                                record["ladder"], record["program"]["plc"]["cpu"], project_id=command["project_id"],
-                                loaded_cases=(case["held_out_cases"], None))
-                    record["generation_handoff"] = self.service.projects.raw_version(
-                        command["project_id"], version_id).get("generation_handoff")
+                            record["held_out_behavior"] = held_out_behavior(
+                                self.service.projects, record["program"], command["project_id"], case["held_out_cases"])
+                    metadata = self.service.projects.raw_version(command["project_id"], version_id)
+                    from application.engineering_delivery import gx2_delivery
+                    record["engineering_delivery"] = gx2_delivery(
+                        command["project_id"], metadata,
+                        held_out=record.get("held_out_behavior", {}) if case.get("held_out_cases") else None)
+                    record["generation_handoff"] = metadata.get("generation_handoff")
+                    record["native_compile"] = (metadata.get("validation") or {}).get("gx_compile")
+                    record["activation_blocked"] = bool(metadata.get("activation_blocked"))
                     if arm in CONSTRUCTION_ARMS:
-                        metadata = self.service.projects.raw_version(command['project_id'], version_id)
                         record['final_behavior_check'] = copy.deepcopy(metadata.get('behavior_check'))
         finally:
             record["wall_ms"] = (time.perf_counter() - start) * 1000
             self.current = None
+        record["repair_attempts"] = repair_count(record)
         if diagnostic:
             case = self.cases[case_id]
             spec = self.service.projects.raw_project(command["project_id"])["confirmed_spec"]
@@ -395,9 +424,30 @@ class Journey:
             assert_no_rag_request(record["actual_requests"][0], record["retrieval"])
         print(json.dumps({"case_id": case_id, "phase": command["kind"], "arm": arm,
                           "repeat": repeat, "status": record["job"]["status"],
-                          "calls": len(record["attempts"]), "job_id": job_id,
+                          "runtime": runtime, "calls": record["model_calls"], "job_id": job_id,
                           "wall_ms": round(record["wall_ms"])}, ensure_ascii=False), flush=True)
         return record
+
+
+def held_out_behavior(projects, program, project_id, cases):
+    """Judge the saved IR after the turn. Never place the hidden cases in the project."""
+    from application.spec_document import project_behavior_cpu
+    from plc.ir import ir_to_ladder
+    from simulator.io_example import check_independent_acceptance, validate_acceptance_cases
+    cpu = project_behavior_cpu(projects.raw_project(project_id), program["plc"]["cpu"])
+    return check_independent_acceptance(ir_to_ladder(program), cpu, project_id=project_id,
+                                        loaded_cases=validate_acceptance_cases(cases, cpu))
+
+
+def repair_count(record):
+    if record["runtime"] == DSH:
+        # A new edit following an accepted save is not necessarily a repair.
+        return sum(row["status"] in {"rejected", "diagnostic"} for row in record["candidate_attempts"][:-1])
+    generation = (record.get("output") or {}).get("generation") or {}
+    if "repair_attempts" in generation:
+        return generation["repair_attempts"]
+    return sum(e["event_type"] == "progress" and e["payload"].get("stage") in
+               {"candidate_repair", "field_repair", "structural_repair"} for e in record["events"])
 
 
 def diagnostic_specification(case):
@@ -837,7 +887,7 @@ def main(argv=None):
         from scripts.benchmark_construction import construction_main
         return construction_main(args, cases, directory)
     if diagnostic and args.include_no_rag:
-        parser.error("The legacy no-RAG ablation is separate from the evidence-only experiment")
+        parser.error("The no-RAG ablation is separate from the evidence-only experiment")
     if diagnostic and args.phase == "summary":
         result = summarize_evidence_experiment(directory)
         path = directory / ("summary-" + uuid.uuid4().hex[:8] + ".json")

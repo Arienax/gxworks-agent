@@ -15,11 +15,11 @@ from agent_runtime.tool_registry import tool_context_requirement
 from plc.target_identity import PLATFORM_GXWORKS2, PLATFORM_GXWORKS3, target_platform
 
 
-_SHARED = {"inspect_native_environment", "configure_native_environment", "search_plc_manual",
+_SHARED = {"export_project_review", "inspect_native_environment", "configure_native_environment", "search_plc_manual",
            "read_official_manual_pages", "gxworks_read_context_unit", *BUS_MOTION_TOOLS}
 _PROJECT = {"list_projects", "create_project", "select_project", "import_gxw_project",
             "get_current_project", "get_project_spec", "update_project_spec", "confirm_project_spec"}
-_RECEIPTS = {"get_operation_status", "get_project_artifacts"}
+_RECEIPTS = {"get_operation_status", "get_gx3_compile_status", "get_project_artifacts", "export_project_review"}
 _DESIGN = {"get_design_context", "propose_design_plan", "confirm_design_plan", "get_generation_context"}
 _MANUALS = {"search_plc_manual", "read_official_manual_pages", "gxworks_read_context_unit"}
 _NATIVE = {"execute_native_engineering", "import_current_program_to_gxworks2",
@@ -32,19 +32,33 @@ _CATEGORIES = {
 # Aliases express engineering intent. Names, descriptions and schemas come from the adapter.
 _CREATE_CAMS = ("新建凸轮 创建凸轮 生成凸轮 新增凸轮 追加凸轮 多凸轮 空白模板 新建电子凸轮 创建电子凸轮 生成电子凸轮 "
                 "カム新規 カム作成 複数カム create add append blank template multiple cams")
+_AXIS_EDITS = ("修改轴参数 轴参数修改 设置轴参数 每转脉冲数 每转移动量 速度上限 軸パラメータ変更 "
+               "軸パラメータを変更 速度制限値 pulse pulses revolution pr.2 pr.3 pr.8")
+_AXIS_PHRASES = ("change axis", "update axis", "edit axis", "set axis")
+_PHRASES = {
+    "inspect_motion_project": ("read axis", "inspect axis", "list cams", "cam list"),
+    "rewrite_pcw_axis_parameters": _AXIS_PHRASES,
+    "rewrite_gx3_axis_parameters": _AXIS_PHRASES,
+}
 _TERMS = {
-    "inspect_motion_project": "读取运动工程 查看轴参数 检查定位数据 插补轴 读取多轴插补 块启动 同步控制 标记检测 伺服 simple motion inspect interpolation pcw rd77gf4 qd77ms カム 補間 読取",
+    "export_project_review": "git 工程审阅 审阅目录 版本差异 导出文本 レビュー 差分 テキスト出力 review directory export diff",
+    "inspect_motion_project": ("读取运动工程 查看轴参数 读取轴参数 读取pr. 查看pr. 凸轮清单 凸轮列表 检查定位数据 插补轴 读取多轴插补 "
+                               "块启动 同步控制 标记检测 伺服 simple motion inspect interpolation pcw rd77gf4 qd77ms "
+                               "カム カム一覧 軸パラメータ 補間 読取"),
+    "rewrite_pcw_axis_parameters": _AXIS_EDITS,
+    "rewrite_gx3_axis_parameters": _AXIS_EDITS,
     "configure_motion_project": "配置运动工程 修改定位数据 多轴插补 直线插补 圆弧插补 螺旋插补 特殊定位 跳转 循环 JUMP LOOP LEND 速度位置切换 块启动 伺服分配 同步控制 系统设置 标记检测 回原点 齿轮 离合器 同步编码器 指令生成轴 simple motion configure positioning interpolation helical circular block start encoder pcw rd77gf4 qd77ms 位置決め 円弧補間 直線補間 同期制御",
     "create_gx3_cam_project": _CREATE_CAMS + " rd77gf4",
     "create_pcw_project": _CREATE_CAMS + " 新建pcw 生成pcw 新規作成 空のテンプレート simple motion qd77ms",
     "adjust_cam_curve": "修改凸轮 调整凸轮 电子凸轮 追剪 约束采样 凸轮预览 電子カム 制約付きサンプリング cam constrained sampling flying shear rd77gf4 qd77ms",
-    "diagnose_cam_curve": "凸轮诊断 诊断凸轮 電子カム 診断 cam diagnostics rd77gf4 qd77ms",
+    "diagnose_cam_curve": "凸轮诊断 诊断凸轮 诊断电子凸轮 カム診断 カムを診断 電子カム 診断 cam diagnose diagnostics rd77gf4 qd77ms",
     "list_projects": "工程列表 已保存工程 项目列表 プロジェクト一覧 list projects saved projects",
     "select_project": "选择工程 切换工程 切り替え 選択 select switch",
     "create_project": "新建工程 创建项目 新規作成 new project create project",
     "get_current_project": "当前工程 当前选择 現在のプロジェクト current project",
     "import_gxw_project": "导入工程 导入gxw 取り込み import",
-    "get_operation_status": "交付 回执 提案 进度 重连 运行记录 恢复 断线 请求标识 检查结果 承認状況 再接続 実行結果 検証結果 受付 receipt status proposal recover delivery reconnect run_ids",
+    "get_operation_status": "交付 回执 提案 进度 重连 运行记录 恢复 断线 请求标识 检查结果 承認状況 再接続 実行結果 検証結果 受付 receipt status proposal recover delivery reconnect run_ids request_key",
+    "get_gx3_compile_status": "交付 编译结果 回执 查询编译 重连 恢复 断线 观测 进度 编译状态 再接続 コンパイル結果 観測値 receipt status recover observations reconnect scenario_id request_key",
     "get_project_artifacts": "产物 成品路径 文件路径 成果物 保存先 artifacts output paths",
     "get_design_context": "设计方案 方案对比 設計 比較 design approaches",
     "get_generation_context": "生成上下文 生成程序 自保持 编写 新建梯形图 自己保持 生成 コンテキスト generate generation self-hold latch context",
@@ -59,9 +73,9 @@ _TERMS = {
     "get_diagnostics": "双线圈 重复线圈 重复写入 多重写入 写入冲突 静态诊断 诊断 二重コイル 重複書き込み 診断 duplicate coil multiple writes diagnostics",
     "lint_gx3_project": "双线圈 重复线圈 重复写入 多重写入 写入冲突 静态检查 互锁 扫描顺序 二重コイル 重複書き込み インターロック duplicate coil multiple writes lint interlock conflict",
     "trace_gx3_device": "追踪 追溯 交叉引用 写入位置 谁写 线圈来源 書き込み箇所 クロスリファレンス 追跡 trace writes writer cross-reference",
-    "read_gx3_source": "读取源码 源码 正文 ソース 読み出し source code",
+    "read_gx3_source": "读取源码 源码 正文 ST标签 引用 ソース 読み出し ラベル参照 source code st references",
     "read_gxw_source": "读取源码 源码 离线编辑 声明 ソース source code",
-    "read_st_project": "读取st st源码 st程序 stソース st source",
+    "read_st_project": "读取st st源码 st程序 ST交叉引用 读写位置 stソース クロスリファレンス st source st references cross-reference",
     "read_fbd_project": "读取fbd 功能块图 fbd図 fbd graph",
     "read_sfc_project": "读取sfc 顺序功能图 sfc図 sfc chart",
     "create_st_candidate": "提交st st候选 st候補 st candidate",
@@ -74,7 +88,8 @@ _TERMS = {
     "create_gx3_project": "新建工程 创建工程 新規作成 new project create",
     "edit_gx3_project": "修改 编辑 另存 标签 変更 編集 edit modify replace",
     "edit_gxw_project": "联合修改 联合编辑 离线修改 編集 修正 edit modify",
-    "compile_gx3_project": "编译 冷重开 发布 复测 重新验证 保存成品 再検証 再オープン コンパイル コールド 保存先 compile publish publishing reopen recheck save_output_path",
+    "compile_gx3_project": "编译 冷重开 发布 复测 重新验证 保存成品 再検証 再オープン コンパイル コールド 保存先 compile publish publishing reopen recheck recheck_of save_output_path",
+    "compile_project": "离线编译 本地编译 梯形图编译 离线梯形图 オフラインコンパイル offline compile core",
     "execute_native_engineering": "原生编译 冷重开 原生保存 可见批次 ネイティブ コンパイル compile native reopen visible batch",
     "search_plc_manual": "查手册 说明书 指令 软元件 错误码 命令 マニュアル エラーコード manual instruction operand",
     "read_official_manual_pages": "读取手册 页码 页面 手册原文 ページ pdf pages manual_id",
@@ -95,7 +110,8 @@ _TERMS = {
     "stop_simulator_trace": "停止采样 停止波形 計測停止 stop trace",
 }
 _NEXT = {
-    "inspect_motion_project": ("configure_motion_project", "diagnose_cam_curve"),
+    "inspect_motion_project": ("configure_motion_project", "diagnose_cam_curve",
+                               "rewrite_pcw_axis_parameters", "rewrite_gx3_axis_parameters"),
     "configure_motion_project": ("inspect_motion_project", "diagnose_cam_curve"),
     "create_pcw_project": ("diagnose_cam_curve", "adjust_cam_curve", "rewrite_pcw_axis_parameters"),
     "create_gx3_cam_project": ("diagnose_cam_curve", "adjust_cam_curve", "rewrite_gx3_axis_parameters"),
@@ -114,7 +130,7 @@ _NEXT = {
     "get_gx3_fbd_context": ("author_gx3_fbd",),
     "create_gx3_project": ("edit_gx3_project", "compile_gx3_project"),
     "edit_gx3_project": ("lint_gx3_project", "compile_gx3_project"),
-    "compile_gx3_project": ("run_gx3_simulator_scenario"),
+    "compile_gx3_project": ("get_gx3_compile_status", "run_gx3_simulator_scenario"),
     "search_plc_manual": ("read_official_manual_pages",),
     "list_simulator_targets": ("get_simulator_status", "read_simulator_devices"),
     "connect_simulator": ("start_simulator_trace",), "start_simulator_trace": ("get_simulator_trace", "stop_simulator_trace"),
@@ -149,6 +165,8 @@ def platform(name):
 
 
 def requirements(name):
+    if name == "export_project_review":
+        return "file path or saved version"
     if name == "gxworks_read_context_unit":
         return "conversation_ref"
     if name in _DESIGN or name in {"get_operation_status", "get_native_engineering_session",
@@ -166,7 +184,7 @@ def effect(name, read_only, mode):
         return "live_editor"
     if name == "compile_gx3_project":
         return "compile_optional_publish_and_simulate"
-    if name in GX3_FILE_TOOL_NAMES or name in BUS_MOTION_FILE_TOOLS:
+    if name == "export_project_review" or name in GX3_FILE_TOOL_NAMES or name in BUS_MOTION_FILE_TOOLS:
         return "file_output"
     if name == "read_gx3_simulator_devices":
         return "isolated_simulation_read"
@@ -187,13 +205,13 @@ def effect(name, read_only, mode):
     return "configuration" if name in {"save_gxworks2_ui_profile", "configure_native_environment"} else "project_or_session"
 
 
-def next_tools(name, visible):
+def next_tools(name, visible, target=None):
     names = _NEXT.get(name, ("get_operation_status",) if name in GX2_REQUEST_TOOLS else ())
-    return [item for item in names if item in visible]
+    return [item for item in names if item in visible and (not target or platform(item) in {target, "shared"})]
 
 
 def search_terms(name):
-    return list(dict.fromkeys(name.split("_") + _TERMS.get(name, "").split()))
+    return list(dict.fromkeys([*name.split("_"), *_TERMS.get(name, "").split(), *_PHRASES.get(name, ())]))
 
 
 def _normal(text):
@@ -215,13 +233,15 @@ def _target(text):
     return None
 
 
-def rank_tools(tools, *, query="", platform_hint=None, category_hint=None):
-    text = _normal(query).strip()
-    target = platform_hint or _target(text)
+_MOTION_TOPIC = re.compile(r"凸轮|カム|轴参数|軸パラメータ|rd77gf4|qd77ms|\b(?:cams?|pcw|axis parameters)\b", re.ASCII)
+
+
+def _rank(tools, text, target, category_hint):
     words = set(re.findall(r"[a-z0-9_]+", text))
     words -= {"a", "in", "the", "and", "gx", "project", "gxw", "gx3", "gx2", "works2", "works3"}
     cjk = set(re.findall(r"(?=([一-鿿ぁ-ヿ]{2}))", text))
     compact = re.sub(r"\s+", "", text)
+    motion = bool(_MOTION_TOPIC.search(text))
     ranked = []
     for name, tool in tools.items():
         family = platform(name)
@@ -235,16 +255,49 @@ def rank_tools(tools, *, query="", platform_hint=None, category_hint=None):
                 score += 1000
             elif name in words:
                 score += 200
+            score += 13 * sum(phrase in text for phrase in _PHRASES.get(name, ()))
             terms = _TERMS.get(name, "").split()
-            for term in terms:
+            for raw_term in terms:
+                term = _normal(raw_term)
                 if (term in words if term.isascii() and term.isalnum() else term in compact):
-                    score += 5 + min(len(term), 8)
+                    # A module or file family is weaker than an explicit read or edit.
+                    score += 2 if term in {"pcw", "rd77gf4", "qd77ms"} else 5 + min(len(term), 8)
             description = _normal(tool.description or "")
             score += min(4, sum(1 for token in words if len(token) >= 3 and token in description))
             score += min(5, sum(1 for phrase in cjk if phrase in description))
-            if target and name in {"inspect_gx3_project", "inspect_gxw_project"}:
+            if motion and name == "diagnose_cam_curve" and ("诊断" in text or "診断" in text):
+                score += 12
+            if name == "inspect_motion_project" and target == "gx2" and "pcw" in words:
+                score += 4
+            if not motion and target and name in {"inspect_gx3_project", "inspect_gxw_project"}:
                 score += 11 if re.search(r"\.gx[w3]\b", text, re.ASCII) else 2
             if not score and (not target or family == "shared"):
                 continue
         ranked.append((score, name))
-    return [name for _, name in sorted(ranked, key=lambda item: (-item[0], item[1]))]
+    return sorted(ranked, key=lambda item: (-item[0], item[1]))
+
+
+# Only promote explicitly ordered steps that are linked in this session's catalog.
+# The second clause often has more searchable words than the first.
+_SEQUENCE = re.compile(r"\bthen\b|[、,;。]\s*(?:然后|接着|再(?!(?:実行|接続|コンパイル))|次に|返された)|"
+                       r"してから[、, ]*|之后再|然后再?")
+
+
+def search_tools(tools, *, query="", platform_hint=None, category_hint=None):
+    """Rank visible operations and preserve a known target for follow-up suggestions."""
+    text = _normal(query).strip()
+    target = platform_hint or _target(text)
+    names = [name for _, name in _rank(tools, text, target, category_hint)]
+    parts = _SEQUENCE.split(text, maxsplit=1)
+    if len(parts) == 2 and all(part.strip() for part in parts):
+        first, second = (_rank(tools, part.strip(), target, category_hint) for part in parts)
+        if first and second and min(first[0][0], second[0][0]) >= 6:
+            start, follow = first[0][1], second[0][1]
+            if follow in next_tools(start, tools, target):
+                return [start, follow, *(n for n in names if n not in (start, follow))], follow, target
+    return names, None, target
+
+
+def rank_tools(tools, *, query="", platform_hint=None, category_hint=None):
+    names, _, _ = search_tools(tools, query=query, platform_hint=platform_hint, category_hint=category_hint)
+    return names

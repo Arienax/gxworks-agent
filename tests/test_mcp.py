@@ -609,6 +609,228 @@ def test_local_mcp_native_dispatch_requires_startup_consent_and_returns_actual_r
     assert store.get_project(project_id)["active_version_id"] == version["id"]
 
 
+def test_gx2_keyed_save_recovers_original_version_and_rejects_changes(empty_project, tmp_path, monkeypatch):
+    from application.engineering_session import EngineeringSession
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+    from agent_runtime.tool_policy import GX2_REQUEST_TOOLS
+
+    monkeypatch.setattr("application.gxw_delivery.installation", lambda: None)
+    store, pid = empty_project
+    state = tmp_path / "state"
+    args = {"request_key": "save-01", "ladder": _generation_ladder()}
+    with EngineeringSession(store.base_dir, project_id=pid, state_dir=state) as session:
+        client = LocalMCPToolAdapter(session)
+        schemas = {tool.name: tool.input_schema for tool in client.list_tools()}
+        assert all("request_key" in schemas[name]["properties"] for name in GX2_REQUEST_TOOLS)
+        first = _mcp_body(client.call_tool("create_program_candidate", args, "first"))
+        assert first["status"] == "saved" and first["data"]["request"]["state"] == "completed", first
+        assert not first["data"]["request"]["replayed"]
+        version = first["version_id"]
+        assert len(store.get_project(pid)["versions"]) == 1
+
+    with EngineeringSession(store.base_dir, project_id=pid, state_dir=state) as session:
+        client = LocalMCPToolAdapter(session)
+        monkeypatch.setattr(session.service, "start", lambda: pytest.fail("Recovery must not start a writer"))
+        status = _mcp_body(client.call_tool("get_operation_status", {"request_key": "save-01"}, "query"))["data"]
+        assert status["request"]["task_id"] == first["data"]["request"]["task_id"]
+        assert status["request"]["state"] == "completed" and status["version_id"] == version
+        assert status["proposal_id"] == first["proposal_id"] and not status["activation_blocked"]
+        assert status["validation"]["gx_compile"] == "not_run"
+        retry = _mcp_body(client.call_tool("create_program_candidate", args, "new-transport-id"))
+        assert retry["data"]["request"]["replayed"] and retry["version_id"] == version
+        assert retry["proposal_id"] == first["proposal_id"]
+        assert len(store.get_project(pid)["versions"]) == 1
+        changed = _mcp_body(client.call_tool("create_program_candidate", {**args, "program_name": "OTHER"}, "changed"))
+        assert changed["error"]["code"] == "GX2_REQUEST_CONFLICT"
+        assert "arguments" in changed["error"]["changed_fields"]
+        other = _mcp_body(client.call_tool("patch_program", {"request_key": "save-01", "patch": {}}, "other"))
+        assert "operation" in other["error"]["changed_fields"]
+        mixed = _mcp_body(client.call_tool("get_operation_status", {"request_key": "save-01",
+                                "proposal_id": first["proposal_id"]}, "mixed"))
+        assert mixed["error"]["code"] == "INVALID_ARGUMENTS"
+
+    with EngineeringSession(store.base_dir, project_id=pid, version_id=version, state_dir=state) as session:
+        changed = session.invoke(ToolCall("pinned", "create_program_candidate", args))
+        assert changed.data["error"]["changed_fields"] == ["version_id"]
+    other_pid = store.create_project("different", plc_model="FX3U")["id"]
+    with EngineeringSession(store.base_dir, project_id=other_pid, state_dir=state) as session:
+        query = session.invoke(ToolCall("read", "get_operation_status", {"request_key": "save-01"}))
+        assert query.data["error"]["code"] == "GX2_REQUEST_NOT_FOUND"
+    monkeypatch.setenv("GXWORKS_MCP_CALLER_SCOPE", "different-host")
+    with EngineeringSession(store.base_dir, project_id=pid, state_dir=state) as session:
+        query = session.invoke(ToolCall("read", "get_operation_status", {"request_key": "save-01"}))
+        assert query.data["error"]["code"] == "GX2_REQUEST_NOT_FOUND"
+
+
+def test_gx2_keyed_patch_is_bound_to_first_selected_version(saved_project, tmp_path, monkeypatch):
+    from application.engineering_session import EngineeringSession
+    from plc.ir import ir_to_ladder
+
+    monkeypatch.setattr("application.gxw_delivery.installation", lambda: None)
+    store, pid, version, program = saved_project
+    rung = ir_to_ladder(program)["rungs"][0]
+    rung["branches"][0]["inputs"].append({"type": "NC", "address": "X1", "label": ""})
+    key = {"request_key": "edit-sequence-01"}
+    patch = {"operations": [{"operation": "modify_network", "network": "N0001", "ladder": rung}]}
+    args = {**key, "patch": patch}
+    options = dict(project_id=pid, version_id=version["id"], state_dir=tmp_path / "state")
+    with EngineeringSession(store.base_dir, **options) as session:
+        saved = session.invoke(ToolCall("edit", "patch_program", args)).data
+        assert saved["status"] == "saved", saved
+        assert store.get_version(pid, saved["version_id"])["parent_version_id"] == version["id"]
+    with EngineeringSession(store.base_dir, **options) as session:
+        receipt = session.invoke(ToolCall("query", "get_operation_status", key)).data["data"]
+        assert receipt["request"]["base_version_id"] == version["id"]
+        again = session.invoke(ToolCall("retry", "patch_program", args)).data
+        assert again["version_id"] == saved["version_id"] and again["data"]["request"]["replayed"]
+        assert len(store.get_project(pid)["versions"]) == 2
+
+
+@pytest.mark.parametrize("mode,outcome,state", [
+    ("ask", "completed", "pending"), ("full", "completed", "completed"), ("full", "unavailable", "failed")])
+def test_gx2_keyed_native_replay_never_approves_or_executes_again(saved_project, tmp_path, monkeypatch, mode, outcome, state):
+    from concurrent.futures import Future
+    from application.engineering_session import EngineeringSession
+    from application.execution import GXExecutionCoordinator
+
+    store, pid, version, _ = saved_project
+    executions = []
+    def execute(_self, operation, payload, **options):
+        executions.append(options["approval_id"])
+        result = Future()
+        result.set_result({"status": outcome, "passed": outcome == "completed", "operation": operation})
+        return result
+    monkeypatch.setattr(GXExecutionCoordinator, "submit_approved", execute)
+    options = dict(project_id=pid, state_dir=tmp_path / "state")
+    name, args = "import_current_program_to_gxworks2", {"request_key": "import-001"}
+    with EngineeringSession(store.base_dir, **options, approval_mode=mode, confirm_full_access=mode == "full") as session:
+        original = session.invoke(ToolCall("one", name, args)).data
+        field = "data" if original["ok"] else "error"
+        assert original[field]["request"]["state"] == state, original
+    with EngineeringSession(store.base_dir, **options, approval_mode="full", confirm_full_access=True) as session:
+        receipt = session.invoke(ToolCall("query", "get_operation_status", args)).data["data"]
+        assert receipt["request"]["state"] == state and receipt["base_version_id"] == version["id"]
+        assert receipt["proposal_id"] == original["proposal_id"]
+        if mode == "full":
+            assert original["execution_job_id"] == receipt["execution_job_id"]
+            assert receipt["execution_result"]["status"] == outcome
+        replay = session.invoke(ToolCall("another-connection", name, args)).data
+        assert replay[field]["request"]["replayed"]
+        assert original[field]["request"]["task_id"] == replay[field]["request"]["task_id"]
+        assert replay["status"] == original["status"]
+        assert len(executions) == (1 if mode == "full" else 0)
+
+
+def test_gx2_keyed_query_reads_inflight_native_job_across_sessions(saved_project, tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from application.engineering_session import EngineeringSession
+    from application.execution import GXExecutionCoordinator
+
+    store, pid, _, _ = saved_project
+    entered, pending, calls = threading.Event(), Future(), []
+    def execute(_self, operation, payload, **options):
+        calls.append(options["approval_id"])
+        entered.set()
+        return pending
+    monkeypatch.setattr(GXExecutionCoordinator, "submit_approved", execute)
+    options = dict(project_id=pid, state_dir=tmp_path / "state")
+    args = {"request_key": "inflight"}
+    submit = ToolCall("submit", "import_current_program_to_gxworks2", args)
+    query = ToolCall("query", "get_operation_status", args)
+    with EngineeringSession(store.base_dir, **options, approval_mode="full", confirm_full_access=True) as first, \
+            EngineeringSession(store.base_dir, **options) as second, ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(first.invoke, submit)
+        try:
+            assert entered.wait(8)
+            current = pool.submit(first.invoke, query).result(3).data["data"]
+            assert current["request"]["state"] == "dispatched" and current["proposal_id"] == calls[0]
+            assert current["execution_job_id"]
+            busy = second.invoke(submit).data["error"]
+            assert busy["code"] == "GX2_REQUEST_IN_PROGRESS"
+            assert busy["request"]["task_id"] == current["request"]["task_id"]
+            assert not writer.done() and len(calls) == 1
+        finally:
+            pending.set_result({"status": "completed", "passed": True})
+        result = writer.result(8).data
+        assert result["execution_job_id"] == current["execution_job_id"]
+        assert second.invoke(query).data["data"]["request"]["state"] == "completed"
+
+
+def test_gx2_keyed_lost_final_response_does_not_resave(empty_project, tmp_path, monkeypatch):
+    from application.engineering_session import EngineeringSession
+    import application.gx2_operation_requests as requests
+
+    store, pid = empty_project
+    monkeypatch.setattr("application.gxw_delivery.installation", lambda: None)
+    options = dict(project_id=pid, state_dir=tmp_path / "state")
+    key = {"request_key": "lost-response"}
+    call = ToolCall("original", "create_program_candidate", {**key, "ladder": _generation_ladder()})
+    write = requests.atomic_json
+    def lost_response(path, row):
+        if "proposal_id" in row:
+            raise OSError("connection lost after save")
+        write(path, row)
+    monkeypatch.setattr(requests, "atomic_json", lost_response)
+    with EngineeringSession(store.base_dir, **options) as session:
+        error = session.invoke(call).data["error"]
+        assert error["code"] == "GX2_REQUEST_OUTCOME_UNKNOWN"
+    with EngineeringSession(store.base_dir, **options) as session:
+        status = session.invoke(ToolCall("status", "get_operation_status", key)).data["data"]
+        assert status["version_id"] == store.get_project(pid)["active_version_id"]
+        assert status["request"]["state"] == "completed" and status["proposal"]["status"] == "accepted"
+        retry = session.invoke(call).data
+        assert retry["data"]["request"]["replayed"] and retry["version_id"] == status["version_id"]
+        assert len(store.get_project(pid)["versions"]) == 1
+
+
+def test_gx2_keyed_interruption_without_receipt_does_not_redispatch(empty_project, tmp_path, monkeypatch):
+    from application.engineering_session import EngineeringSession
+
+    store, pid = empty_project
+    key = {"request_key": "no-reply"}
+    call = ToolCall("original", "create_program_candidate", {**key, "ladder": _generation_ladder()})
+    options = dict(project_id=pid, state_dir=tmp_path / "state")
+    with EngineeringSession(store.base_dir, **options) as session:
+        def interrupted(*args, **kwargs):
+            raise SystemExit("worker stopped before reply")
+        monkeypatch.setattr(session.service, "agent_call", interrupted)
+        with pytest.raises(SystemExit):
+            session.invoke(call)
+    with EngineeringSession(store.base_dir, **options) as session:
+        monkeypatch.setattr(session.service, "start", lambda: pytest.fail("Must not dispatch again"))
+        status = session.invoke(ToolCall("query", "get_operation_status", key)).data["data"]
+        assert status["request"]["state"] == "outcome_unknown"
+        assert session.invoke(call).data["error"]["code"] == "GX2_REQUEST_OUTCOME_UNKNOWN"
+        assert not store.get_project(pid)["versions"]
+
+
+def test_gx2_keyed_status_recovers_proposal_before_agent_reply(empty_project, tmp_path, monkeypatch):
+    import application.workbench as workbench
+    from application.engineering_session import EngineeringSession
+
+    monkeypatch.setattr("application.gxw_delivery.installation", lambda: None)
+    store, pid = empty_project
+    key = {"request_key": "lost-agent-reply"}
+    call = ToolCall("original", "create_program_candidate", {**key, "ladder": _generation_ladder()})
+    options = dict(project_id=pid, state_dir=tmp_path / "state")
+    write = workbench.atomic_json
+    def stop_before_reply(path, payload):
+        if path.parent.name == "agent_calls":
+            raise SystemExit("stopped after proposal committed")
+        write(path, payload)
+    monkeypatch.setattr(workbench, "atomic_json", stop_before_reply)
+    with EngineeringSession(store.base_dir, **options) as session:
+        with pytest.raises(SystemExit):
+            session.invoke(call)
+    with EngineeringSession(store.base_dir, **options) as session:
+        status = session.invoke(ToolCall("status", "get_operation_status", key)).data["data"]
+        assert status["request"]["state"] == "completed" and status["proposal"]["status"] == "accepted"
+        assert status["version_id"] == store.get_project(pid)["active_version_id"]
+        assert "_candidate_ir" not in json.dumps(status)
+        assert len(store.get_project(pid)["versions"]) == 1
+
+
 def test_local_operation_query_uses_one_shared_schema_and_receipt_reader(tmp_path):
     from application.engineering_session import EngineeringSession
     from integrations.mcp.local_adapter import LocalMCPToolAdapter
@@ -621,9 +843,10 @@ def test_local_operation_query_uses_one_shared_schema_and_receipt_reader(tmp_pat
     shared = next(tool for tool in build_default_tool_runtime().list_tools()
                   if tool['function']['name'] == 'get_operation_status')
     assert schemas[0].input_schema == shared['function']['parameters']
-    for arguments in ({'proposal_id': 'proposal1'}, {'execution_job_id': 'job1'}):
+    for arguments in ({'request_key': 'edit-1'}, {'proposal_id': 'proposal1'}, {'execution_job_id': 'job1'}):
         assert list(Draft202012Validator(schemas[0].input_schema).iter_errors(arguments)) == []
-    for arguments in ({}, {'proposal_id': 'proposal1', 'execution_job_id': 'job1'}):
+    for arguments in ({}, {'proposal_id': 'proposal1', 'execution_job_id': 'job1'},
+                      {'request_key': 'edit-1', 'proposal_id': 'proposal1'}, {'request_key': ''}):
         assert list(Draft202012Validator(schemas[0].input_schema).iter_errors(arguments))
     result = adapter.call_tool('get_operation_status', {'proposal_id': 'proposal1'}, 'unselected-status')
     assert _mcp_body(result)['error']['code'] == 'NO_PROJECT_SELECTED'
@@ -3354,16 +3577,14 @@ def test_mcp_st_native_workflow_guidance_matches_the_shared_tool_contracts(instr
     instructions = getattr(server, instruction_name)
     adapter = MCPToolAdapter(build_default_tool_runtime(), StaticToolContextProvider(build_tool_context({})))
     tools = {tool.name: tool for tool in adapter.list_tools()}
+    assert 'get_generation_context' in instructions and 'next_actions' in instructions
+    assert 'create_st_program' not in instructions
     for name in ('read_st_project', 'create_st_candidate', 'execute_native_engineering'):
-        assert name in instructions and name in tools
-    assert 'create_st_candidate(operation=generate, st_text=' in instructions
-    assert 'disables create_st_candidate(operation=create_st_program)' in instructions
-    assert 'execute_native_engineering with create_st_program' in instructions
-    assert 'disables the headless import_library operation' in instructions
-    assert '已停用本工具的 create_st_program' in tools['create_st_candidate'].description
-    assert '已停用依赖后台 COM 的 compile、native_save=true、import_library' in tools['create_fbd_candidate'].description
-    assert '复用已有原生格点' in tools['read_sfc_project'].description
-    assert 'actual resource and task' in instructions
+        assert name in tools
+    guidance = tools['create_st_candidate'].description
+    assert '新工程用 generate' in guidance
+    assert '已停用本工具的 create_st_program' in guidance
+    assert 'execute_native_engineering' in guidance and '实际 resource/task' in guidance
 
     imported = tools['create_st_candidate'].input_schema
     assert set(imported['properties']['operation']['enum']) == {
@@ -3372,24 +3593,25 @@ def test_mcp_st_native_workflow_guidance_matches_the_shared_tool_contracts(instr
     import_shape = next(shape for shape in imported['oneOf'] if shape['properties']['operation']['enum'] == ['import'])
     for field in ('operation', 'program', 'data_base64'):
         assert field in import_shape['required']
-    assert 'operation=import' in instructions and 'program=<exact logical source>' in instructions
-    assert 'data_base64' in instructions and 'st_text' not in import_shape['properties']
-    assert 'offline edits' in instructions and 'exact logical source_name' in instructions
+    assert 'operation=import' in guidance and 'program 与 data_base64' in guidance
+    assert 'st_text' not in import_shape['properties']
+    assert '离线写入' in guidance and 'read_st_project' in guidance and '逻辑 source_name' in guidance
+    assert 'declarations 给出完整列表则替换，省略则保留' in guidance
+    assert 'ST 源码和全局标签 CSV' in guidance
     assert 'CompileInspector' in instructions and 'visible GX Works2 window' in instructions
-    assert 'CAPABILITY_UNSUPPORTED for background and live plans' in instructions
-    assert 'plan.mode=background' not in instructions and 'plan.mode=live' not in instructions
+    assert 'Background COM and live plans return CAPABILITY_UNSUPPORTED' in instructions
     assert 'automatically compiles' not in instructions
+    assert 'plan.mode=background' not in instructions and 'plan.mode=live' not in instructions
     for name in ('create_program_candidate', 'patch_program', 'create_fbd_candidate',
                  'create_st_candidate', 'create_sfc_candidate', 'edit_gxw_project'):
         assert 'v4 后台组件' not in tools[name].description
         assert '自动编译、保存及冷重开' not in tools[name].description
     assert 'CAPABILITY_UNSUPPORTED' in tools['execute_native_engineering'].description
     assert 'CAPABILITY_UNSUPPORTED' in tools['validate_project'].description
-    assert 'Omitted declarations preserve' in instructions
-    assert 'replace the complete declaration list' in instructions
-    assert 'confirmation before activation' in instructions
+    assert '已停用依赖后台 COM 的 compile、native_save=true、import_library' in tools['create_fbd_candidate'].description
+    assert '复用已有原生格点' in tools['read_sfc_project'].description
     for operation in ('edit_st_program', 'edit_st_fb', 'edit_st_function', 'edit_st_source'):
-        assert operation in instructions
+        assert operation in guidance
         shape = next(row for row in imported['oneOf'] if row['properties']['operation']['enum'] == [operation])
         assert {'operation', 'source_name', 'st_text'} <= set(shape['required'])
         assert 'declarations' not in shape['required']

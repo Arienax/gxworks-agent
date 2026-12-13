@@ -205,7 +205,7 @@ def _register_gx3_tools(registry):
 
 def _register_gx3_authoring_tools(registry):
     from agent_runtime.plc_tools import ToolDefinition
-    from agent_runtime.tool_policy import GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL
+    from agent_runtime.tool_policy import GX3_COMPILE_STATUS_TOOL, GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL, REQUEST_KEY_SCHEMA
     from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
     text = {"type": "string", "minLength": 1, "maxLength": 512}
@@ -292,6 +292,13 @@ def _register_gx3_authoring_tools(registry):
             "reads": {"type": "array", "maxItems": 64, "uniqueItems": True, "items": device},
             "expect": {**device_values, "description": "断言项必须在本步 reads 中。字值按 16 位模式比较。"},
         }}}
+    scenario_id = {"type": "string", "minLength": 1, "maxLength": 64}
+    scenario_timeout = {"type": "integer", "minimum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[0],
+                        "maximum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[1], "default": SIMULATOR_SCENARIO_TIMEOUT}
+    scenarios = {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+        "type": "object", "additionalProperties": False, "required": ["id", "steps"],
+        "properties": {"id": scenario_id, "timeout": scenario_timeout, "steps": {
+            **scenario_steps, "contains": {"required": ["expect"], "properties": {"expect": {"minProperties": 1}}}}}}}
     fbd_target = {**handle, "plc_model": model, "requirement": {**text, "maxLength": 4000},
                   "source": text, "worksheet_id": text,
                   "canvas_index": {"type": "integer", "minimum": 0, "default": 0}}
@@ -329,8 +336,8 @@ def _register_gx3_authoring_tools(registry):
                      }}
     verify_output = {**flag(), "description": "发布时读取成品，汇总源码数、lint 和注释核对结果，无需再次打开工程。"}
     definitions = (
-        ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。可传现有工程绑定标签和设备上下文，传 source_plc_model 检查迁移。读取 diagnostics 的位置、出处和修改建议。",
-         {**handle, "plc_model": model, "st_text": st, "source_plc_model": model,
+        ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。绑定工程时可用 source 选择 POU 或 source_id，同语言有多个来源时必选。传 source_plc_model 检查迁移。读取 diagnostics 的位置、声明和修改建议。",
+         {**handle, "plc_model": model, "st_text": st, "source_plc_model": model, "source": text,
           "language": {"enum": ["st", "inline_st"], "default": "st"}, "device_points": {"type": "object",
               "maxProperties": 64, "additionalProperties": {"type": "integer", "minimum": 0}}},
          ["plc_model", "st_text"], {"not": {"required": ["gx3_ref", "path"]}}),
@@ -377,9 +384,19 @@ def _register_gx3_authoring_tools(registry):
           "verify_output": verify_output, "compile_after_edit": {**flag(), "description": "修改后若尚未编译，编译并冷重开成功后再发布。"}},
          ["output_path"], {**source_choice, "anyOf": [{"required": [key]} for key in
              ("st_edits", "inline_st_edits", "ld_operand_edits", "ld_rungs", "device_comments", *declarations)]}),
-        ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
-         {**handle, "save_output_path": output, "export_xml": flag(), "check_program": flag(True), "verify_output": verify_output,
-          "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [], source_choice),
+        ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。"
+         "指定输出路径时可传 request_key，保存输入副本和回执，断线后用 get_gx3_compile_status 查询。"
+         "明确要求行为验证时可随 request_key 传 scenarios。每组 id 唯一且至少有一项断言，在冷重开通过的成品上分别启动 Simulator3。"
+         "修复后用新请求和新路径，传 recheck_of=原 request_key 重新执行原场景。"
+         "按 engineering_delivery.goal_status 判断交付目标，status 只反映编译。"
+         "查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
+         {**handle, "save_output_path": output, "request_key": REQUEST_KEY_SCHEMA, "scenarios": scenarios,
+          "recheck_of": REQUEST_KEY_SCHEMA,
+          "export_xml": flag(), "check_program": flag(True), "verify_output": verify_output,
+          "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [],
+         {**source_choice, "not": {"required": ["scenarios", "recheck_of"]},
+          "dependentRequired": {"request_key": ["save_output_path"], "scenarios": ["request_key", "save_output_path"],
+                                "recheck_of": ["request_key", "save_output_path"]}}),
         ("author_gx3_fbd", "仅 local 模式。提交从 get_gx3_fbd_context 生成的 FBD/LD 连接图。"
          "networks 提供具名节点及端口连接，布局和布线由工具生成。local_labels 是目标 Program 的 VAR 声明，"
          "new_pous 可提供新的 ST 功能块定义。用 symbol_edits 按已有 local_id 改操作数。"
@@ -391,17 +408,19 @@ def _register_gx3_authoring_tools(registry):
          "按步骤写 X/M/Y/B/L 位或 D/W/R 字、等待、读取并断言。只在适配器自建的仿真会话写入，禁止写 SM/SD 或连接真实 PLC。"
          "每步等待最多 15000 ms，累计最多 45000 ms。检查 steps、failed_step、simulation.stopped 和 coverage。"
          "先验证正常流程，再依据覆盖缺口安排独立的联锁与故障响应场景。",
-         {**handle, "steps": scenario_steps, "timeout": {"type": "integer", "minimum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[0],
-                                                         "maximum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[1],
-                                                         "default": SIMULATOR_SCENARIO_TIMEOUT}},
+         {**handle, "steps": scenario_steps, "timeout": scenario_timeout},
          ["steps"], source_choice),
+        (GX3_COMPILE_STATUS_TOOL, "仅 local 模式。按 request_key 查询同一工作区的 GX3 编译回执，无需选择工程。"
+         "已知场景名且需要原始观测时，首次查询就同时传 request_key 和 scenario_id。省略场景名时返回汇总。"
+         "outcome_unknown 表示结果待核实。查询不会再次编译或仿真。",
+         {"request_key": REQUEST_KEY_SCHEMA, "scenario_id": scenario_id}, ["request_key"], {}),
     )
     for name, description, properties, required, constraints in definitions:
         def handler(context, arguments, name=name):
-            if name == GX3_SCENARIO_TOOL and not context.allow_gx3_scenario:
+            if (name == GX3_SCENARIO_TOOL or "scenarios" in arguments or "recheck_of" in arguments) and not context.allow_gx3_scenario:
                 raise ToolPreconditionError("PERMISSION_DENIED", "Simulator3 场景需要 MCP --mode local。")
-            if name in GX3_FILE_TOOL_NAMES and not context.allow_gx3_file_output:
-                raise ToolPreconditionError("PERMISSION_DENIED", "GX3 文件产出需要 MCP --mode local。")
+            if name in (*GX3_FILE_TOOL_NAMES, GX3_COMPILE_STATUS_TOOL) and not context.allow_gx3_file_output:
+                raise ToolPreconditionError("PERMISSION_DENIED", "GX3 文件产出与编译回执查询需要 MCP --mode local。")
             if context.inspection is None:
                 raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供 GX3 分析服务。")
             return context.inspection.gx3_authoring.invoke(name, arguments)

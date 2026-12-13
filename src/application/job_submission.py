@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 from dataclasses import replace
+from application.generation_runtime import DSH, PYTHON_WORKFLOW, canonical_runtime_name
 from application.projects import record_id
 from application.workspace import (
     ConflictError,
@@ -22,7 +23,7 @@ from shared.context_audit import ContextAudit, context_audit_scope
 class JobSubmission:
     """Freeze job inputs, user facts and idempotent submission."""
 
-    generation_runtime = 'legacy'
+    generation_runtime = PYTHON_WORKFLOW
 
     def __init__(self, *,
                  projects,
@@ -37,7 +38,7 @@ class JobSubmission:
                  read_gx,
                  validate_snapshot,
                  require_writable,
-                 generation_runtime='legacy',
+                 generation_runtime=PYTHON_WORKFLOW,
                  ):
         self.projects = projects
         self.state_dir = state_dir
@@ -51,7 +52,7 @@ class JobSubmission:
         self.read_gx = read_gx
         self.validate_snapshot = validate_snapshot
         self.require_writable = require_writable
-        self.generation_runtime = generation_runtime
+        self.generation_runtime = canonical_runtime_name(generation_runtime)
 
     def submit(self, command):
         self.require_writable()
@@ -71,7 +72,7 @@ class JobSubmission:
             raise ValueError("生成动作仅适用于生成程序任务。")
         if command.get("generation_action") is None:
             command.pop("generation_action", None)
-        clarification_kinds = {'direct_generation'} | ({'analysis', 'generation'} if self.generation_runtime == 'dsh' else set())
+        clarification_kinds = {'direct_generation'} | ({'analysis', 'generation'} if self.generation_runtime == DSH else set())
         if command.get("clarification_job_id") and command.get("kind") not in clarification_kinds:
             raise ValueError("当前任务不支持续答。")
         if not command.get("clarification_job_id"):
@@ -114,7 +115,7 @@ class JobSubmission:
         project_id = command["project_id"]
         with self.lock.thread_lock:
             parent = None
-            if command.get('clarification_job_id') and self.generation_runtime == 'dsh':
+            if command.get('clarification_job_id') and self.generation_runtime == DSH:
                 parent = self.jobs.record(record_id(command['clarification_job_id']))
                 source = parent.get('snapshot') or {}
                 if (parent.get('kind') != command['kind'] or parent.get('status') != 'completed'
@@ -265,15 +266,15 @@ class JobSubmission:
             )
             provider, model = self.model_factory() if requires_model else (None, {})
             snapshot["model"] = model
-            if (requires_model and self.generation_runtime == 'dsh'
+            if (requires_model and self.generation_runtime == DSH
                     and command['kind'] in {'analysis', 'generation', 'direct_generation'}
                     and (context.version or {}).get('target_mode', project['target_mode']) == 'ladder'):
-                snapshot['generation_runtime'] = 'dsh'
+                snapshot['generation_runtime'] = DSH
             conversation_id = snapshot.get("conversation_id")
             keep_model_turn = (requires_model and (conversation_id or snapshot.get("start_conversation"))
                                and command["kind"] in {"analysis", "generation", "direct_generation"}
                                and not (snapshot.get("repair_mode") or snapshot.get("format_repair"))
-                               and snapshot.get('generation_runtime') != 'dsh')
+                               and snapshot.get('generation_runtime') != DSH)
             previous_turns = (self.jobs.completed_conversation_jobs(project_id, conversation_id)
                               if keep_model_turn and conversation_id else ())
             snapshot["approval_consent"] = self.approval.read()

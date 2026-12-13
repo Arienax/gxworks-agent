@@ -92,3 +92,24 @@ def test_official_strict_st_labels_memory_and_inline(official_samples):
     assert outputs
     paths = trace_gx3_device(inline, outputs[0])["writers"][0]["enable_paths"]
     assert paths[0]["condition"]["contacts"][0]["device"] == "X0"
+
+
+def test_gx3_sample_review_preserves_source_changes_and_protection(official_samples):
+    from application.project_review import compare_reviews, review_path
+    from gx3.models import GX3ProtectionError
+
+    records, paths = official_samples
+    exported = {}
+    for item in records:
+        path = paths[item['name']]
+        if path.name.endswith('_password_protected.gx3'):
+            with pytest.raises(GX3ProtectionError):
+                review_path(path)
+            continue
+        review = review_path(path)
+        assert review.cpu == item['cpu'] and review.archive() == review_path(path).archive()
+        exported[path.name] = review
+    for a, b, kinds in [('r04cpu_mixed_core', 'r04cpu_uncompiled_dirty', {'ladder', 'inline_st'}),
+                        ('fx5u_st_strict', 'fx5u_st_uncompiled_dirty', {'st'})]:
+        delta = compare_reviews(exported[a + '.gx3'], exported[b + '.gx3'])
+        assert {change['kind'] for change in delta['changes']} == kinds, delta

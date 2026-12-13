@@ -38,15 +38,19 @@ def emit_token_usage(usage):
     sink = _sink.get()
     if sink is None or usage is None:
         return
+    sink("model_token_usage", token_usage_fields(usage))
+
+
+def token_usage_fields(usage):
+    """Extract the same metered fields for live jobs and offline report builders."""
     raw = usage.raw_usage
     cached = raw.get("prompt_cache_hit_tokens")
     if cached is None:
         details = raw.get("prompt_tokens_details") or raw.get("input_tokens_details")
         if isinstance(details, Mapping):
             cached = details.get("cached_tokens")
-    sink("model_token_usage", {"input_tokens": usage.input_tokens,
-                              "output_tokens": usage.output_tokens,
-                              "cached_input_tokens": cached})
+    return {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
+            "cached_input_tokens": cached}
 
 
 def public_token_counts(value):

@@ -405,7 +405,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_pattern_routing_boundaries.py` | focused coverage for pattern routing boundaries |
 | `tests/test_plc_agent.py` | focused coverage for plc agent |
 | `tests/test_plc_condition_normalizer.py` | focused coverage for plc condition normalizer |
-| `tests/test_plc_core_boundary.py` | Python-Core ownership of PLC semantics versus TS presentation/C# native adapters |
+| `tests/test_plc_core_boundary.py` | Python-Core ownership of PLC semantics versus TS presentation/C# native adapters, GX2 ST scope, retargeting and reference paging |
 | `tests/test_gx3_migration.py` | source-backed FX3 → FX5 and Q/L → iQ-R ST migration findings |
 | `tests/test_plc_debug_loop.py` | focused coverage for plc debug loop |
 | `tests/test_plc_ir.py` | IR/artifact integrity, headless generation and edits, historical workspace identity |
@@ -459,6 +459,7 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 | `tests/test_motion_settings.py` | Simple Motion parameter codecs, synchronization, mark detection and block references |
 | `tests/test_motion_interpolation.py` | QD77MS and RD77GF4 positioning methods, coordinated axes and invalid partner combinations |
 | `tests/test_gxw_offline_project.py` | whole-project offline instruction/comment transactions, ordered warehouse source and refusal boundaries |
+| `tests/test_project_review.py` | GXW/GX3 Git review text, stable ZIPs, isolated object diffs, unreadable members and directory updates |
 | `tests/test_gxw_offline_application.py` | offline GXW import, inspection and version/proposal parity across Web services and MCP |
 | `tests/test_gxw_delivery.py` | shared GXW-first delivery, automatic native compilation, source fallback and installation discovery |
 | `tests/test_native_check_findings.py` | rejected native check projection: per-device findings, operator summary, retained repair baseline and the repair entry |
@@ -512,7 +513,7 @@ Owns GX Works3 installation discovery, native menus, isolated project operations
 | `tests/test_gx3_ld_builder.py` | structured ladder validation, signed double-word comparisons, LDDB grid readback, bodyMLD branch stacks, operand decoding and immutable rung edits |
 | `tests/test_gx3_samples.py` | ten official samples when the private sample directory is available |
 | `tests/test_gx3_native.py` | native LD, ST, declarations, FB/FUN records, independent cold reopen and Simulator3 scenarios with `GXWORKS3_LIVE_TEST=1` |
-| `tests/test_gx3_st_semantics.py` | GX3 ST and Inline ST syntax, static severity, CPU device rules and unverified compiler behavior |
+| `tests/test_gx3_st_semantics.py` | GX3 ST and Inline ST syntax, scope-aware cross-references, static severity, CPU device rules and unverified compiler behavior |
 
 ### Simulation and verification
 
@@ -551,20 +552,22 @@ Owns model catalog/profile/capabilities, provider requests, detection/verificati
 
 ### MCP integration
 
+[Client input and routing measurements](../docs/mcp-discovery.md) use synthetic operations with a separately enabled model run.
+
 Owns MCP tool schemas, service/onboarding/client/product-launcher behavior and MCP entry-path parity. Core PLC meaning remains in Python Core.
 
 | Test file | File-level focus |
 | --- | --- |
 | `tests/test_mcp.py` | public MCP tool contracts and end-to-end MCP data paths |
+| `tests/test_mcp_discovery.py` | multilingual discovery, client-visible tools, operation permissions and compact/direct receipt parity |
 | `tests/test_gx3_mcp.py` | read-only GX3 MCP contracts, routing, coverage and paging with synthetic archives |
-| `tests/test_gx3_mcp_authoring.py` | GX3 MCP authoring, static diagnostics, immutable file output and native receipts with synthetic archives |
+| `tests/test_gx3_mcp_authoring.py` | GX3 MCP authoring, static diagnostics, immutable file output, compile recovery and native receipts with synthetic archives |
 | `tests/test_design_claim_receipts.py` | design claim receipt persistence and dropped-claim reporting |
 | `tests/test_mcp_client_activity.py` | focused coverage for mcp client activity |
 | `tests/test_mcp_local_onboarding.py` | focused coverage for mcp local onboarding |
 | `tests/test_mcp_onboarding_routes.py` | focused coverage for mcp onboarding routes |
 | `tests/test_mcp_product_launcher.py` | focused coverage for mcp product launcher |
 | `tests/test_bus_motion_mcp.py` | Local communication and motion tool discovery, real stdio input/output contracts, successful copies and refusals |
-| `tests/test_mcp_discovery.py` | Compact MCP discovery, language and platform ranking, visibility and read/write routing |
 | `tests/test_mcp_service.py` | focused coverage for mcp service |
 | `tests/test_mcp_tool_adapter_compat.py` | local MCP tool discovery and wire schema compatibility across SDK versions |
 | `tests/test_live_editor_tools.py` | local-only active editor discovery, input schemas, read limits and write receipts |
@@ -611,6 +614,7 @@ Owns diagnostics capture/export, error privacy, response-language/presentation t
 | Test file | File-level focus |
 | --- | --- |
 | `tests/test_agent_b_measurement.py` | paired real-generation experiment harness and complete metering/transport observation; offline providers only |
+| `tests/test_benchmark_runtime.py` | Runtime selection, candidate attempts and held-out behavior of saved ladder versions across DSH and the Python workflow |
 | `tests/test_diagnostics_workflow_regressions.py` | focused coverage for diagnostics workflow regressions |
 | `tests/test_multimodal_inputs.py` | Image payload/media handling and persisted attachments, not widget state |
 | `tests/test_provider_error_privacy.py` | focused coverage for provider error privacy |

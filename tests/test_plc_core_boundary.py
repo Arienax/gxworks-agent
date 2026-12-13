@@ -1835,3 +1835,81 @@ def test_full_ladder_validation_visits_each_rung_once_without_mutating_input(mon
     assert validation.validate_ladder_full(data, "FX3U") is data
     assert visits == [1, 2, 3]
     assert data == before
+
+
+@pytest.mark.parametrize('hiding', [True, False, None])
+def test_gx2_reference_and_validation_follow_the_saved_hiding_option(hiding):
+    from plc.st_references import STAnalysis
+    from plc.st_validation import inspect_analysis
+
+    def declaration(device):
+        return dict(name='Shared', data_type='INT', device=device)
+
+    for owner, device in [('First', 'D7'), ('Second', 'D9')]:
+        context = dict(selected_source=owner + '.Program.pou',
+            configuration=dict(compile_options=dict(global_variable_hiding=hiding)),
+            globals=[dict(source='Global.gh', declarations=[declaration('D100')])],
+            pous=[dict(name=name, program=name + '.Program.pou', labels=name + '.Labels.lh',
+                       kind='program', language='st', declarations=[declaration(address)])
+                  for name, address in [('First', 'D7'), ('Second', 'D9')]])
+        analysis = STAnalysis('(* 位置 *)\nShared := Shared + 1;', 'FX3U', project_context=context)
+        report = inspect_analysis(analysis)
+        refs = list(analysis.reference_rows())
+        assert {r['access'] for r in refs} == {'read', 'write'}
+        assert all(analysis.source[r['offset']:r['end_offset']] == 'Shared' for r in refs)
+        if hiding is True:
+            assert not any(row['code'] == 'ST_BINDING' for row in report['findings'])
+            assert all(r['binding']['device'] == device and r['binding']['table'] == owner + '.Labels.lh'
+                       for r in refs)
+        else:
+            finding = next(row for row in report['findings'] if row['code'] == 'ST_BINDING')
+            assert finding['line'] == 2 and finding['repair_scope'] == 'declaration'
+            assert all(r['binding']['status'] == 'ambiguous' and 'device' not in r['binding'] for r in refs)
+            assert finding['binding'] == refs[0]['binding']
+            assert {c['table'] for c in finding['binding']['candidates']} == {owner + '.Labels.lh', 'Global.gh'}
+
+
+def test_gx2_retarget_reports_both_uses_and_unresolved_address():
+    from types import SimpleNamespace
+    from gxw.offline_authoring import _check_st_reference_bindings
+    from gxw.declarations import CLASS_CODES
+    from plc.st_references import STAnalysis, reference_impact
+
+    row = SimpleNamespace(name='Count', data_type='INT', class_code=CLASS_CODES['VAR'], device='', initial_value='')
+    local = SimpleNamespace(label=lambda name: ('Main.Labels.lh', row))
+    global_ = SimpleNamespace(label=lambda name: ('Global.gh', row))
+    text = 'Count := Count + 1;'
+    before = STAnalysis(text, 'FX3U', callable_sources=local)
+    after = STAnalysis(text, 'FX3U', callable_sources=global_)
+    errors = _check_st_reference_bindings(after, local)
+    assert {r['access'] for r in errors} == {'read', 'write'}
+    assert all(r['code'] == 'ST_DECLARATION_BINDING' and r['previous_table'] == 'Main.Labels.lh'
+               and r['binding']['table'] == 'Global.gh' and r['binding']['address_status'] == 'unverified'
+               for r in errors)
+    impact = reference_impact(before, after)
+    assert impact['added_count'] == impact['removed_count'] == 2
+
+
+def test_gx2_source_only_reference_paging_does_not_invent_declarations():
+    from agent_runtime.native_tools import _read_st_project
+    from agent_runtime.tool_context import ToolContext
+    context = ToolContext(project={'plc_model': 'FX3U'}, st_text='D0 := Missing;\n' * 18)
+    assert 'references' not in _read_st_project(context, {})
+    first = _read_st_project(context, dict(include_references=True))['references']
+    last = _read_st_project(context, dict(include_references=True, reference_offset=32))['references']
+    assert first['total'] == 36 and first['truncated'] and len(first['items']) == 32
+    assert len(last['items']) == 4 and not last['truncated']
+    refs = {row['symbol']: row for row in last['items']}
+    assert refs['MISSING']['binding']['status'] == 'unverified'
+    assert refs['D0']['binding']['device'] == 'D0'
+
+
+@pytest.mark.parametrize('cpu', ['FX3U', 'FX5U'])
+def test_st_references_use_the_selected_fb_interface_for_parameter_directions(cpu):
+    from plc.st_references import STAnalysis
+    text = ('FUNCTION_BLOCK Mix VAR_INPUT A:INT; END_VAR VAR_IN_OUT B:INT; END_VAR '
+            'VAR_OUTPUT Q:INT; END_VAR Q:=A; END_FUNCTION_BLOCK '
+            'PROGRAM Main VAR instance:Mix; END_VAR instance(A:=D1, B:=D2, Q=>D3); END_PROGRAM')
+    analysis = STAnalysis(text, cpu)
+    refs = {row['symbol']: row['access'] for row in analysis.reference_rows() if row['symbol'].startswith('D')}
+    assert refs == {'D1': 'read', 'D2': 'read_write', 'D3': 'write'}

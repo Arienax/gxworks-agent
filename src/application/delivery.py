@@ -10,10 +10,11 @@ import re
 from datetime import datetime, timezone
 
 from application.projects import public
+from application.engineering_delivery import evaluate_gx2_version
 from application.generation_support import public_generation_value
 
 
-def delivery_summary(workbench, project_id, version_id):
+def delivery_summary(workbench, project_id, version_id, *, run_ids=None, required_checks=None):
     projects = workbench.projects
     project = projects.raw_project(project_id)
     version = projects.raw_version(project_id, version_id)
@@ -25,20 +26,8 @@ def delivery_summary(workbench, project_id, version_id):
             item["sha256"] = hashlib.sha256(projects.artifact(project_id, version_id, item["id"]).read_bytes()).hexdigest()
         artifacts.append(item)
     runs = []
-    for entry in version.get("simulator_runs") or []:
-        if not isinstance(entry, dict):
-            runs.append({"run_id": None, "status": "evidence_unavailable"})
-            continue
-        try:
-            evidence = projects.simulator_run(project_id, version_id, entry["run_id"])
-            runs.append({"run_id": entry["run_id"], "status": evidence.get("verification", {}).get("status", "unverified"),
-                         "verification": evidence.get("verification"),
-                         "binding": evidence.get("binding"),
-                         "backend_kinds": evidence.get("result", {}).get("backend_kinds", []),
-                         "counts": evidence.get("result", {}).get("counts", {}),
-                         "suite_name": evidence.get("suite", {}).get("name")})
-        except (KeyError, ValueError):
-            runs.append({"run_id": entry.get("run_id"), "status": "evidence_unavailable"})
+    evaluation = evaluate_gx2_version(projects, project_id, version, run_ids=run_ids,
+                                      required_checks=required_checks, history=runs)
     native = None
     if version.get("target_mode") == "fbd" and 'gxw' in version.get('artifacts', {}):
         from application.native_validation import NativeValidationService
@@ -71,7 +60,8 @@ def delivery_summary(workbench, project_id, version_id):
         "generation_handoff": version.get("generation_handoff"),
         "decision_receipt_id": receipt_id, "decision_receipt": receipt,
         "decision_receipt_status": "available" if receipt else "not_recorded",
-        "delivery": version.get("delivery"), "static_validation": version.get("validation"), "simulation_runs": runs,
+        "delivery": version.get("delivery"), "engineering_delivery": evaluation,
+        "static_validation": version.get("validation"), "simulation_runs": runs,
         "behavior_check": version.get('behavior_check'), "activation_blocked": version.get('activation_blocked', False),
         "construction_binding": (version.get('generation_metadata') or {}).get('construction_binding'),
         "requirements": requirements, "native_validation": native,
@@ -118,8 +108,33 @@ def render_delivery(value):
              f"导出时间：{value['created_at']}", "",
              f"程序指纹：{value.get('ir_sha256') or '未记录 / 使用产物指纹'}",
              f"规格指纹：{value.get('confirmed_spec_hash') or '未记录'}", "",
-             text(value.get("summary") or "此版本没有工程说明。"), "", "## I/O 与引用", "",
-             "| 地址 | 说明 | 读取网络 | 写入网络 |", "| --- | --- | --- | --- |"]
+             text(value.get("summary") or "此版本没有工程说明。"), ""]
+    goal = value.get("engineering_delivery")
+    if goal:
+        labels = {"save": "版本保存", "native_save": "原生保存", "compile": "原生编译",
+                  "cold_reopen": "冷重开", "scenarios": "测试用例", "simulator2": "Simulator2 实际执行"}
+        states = {"passed": "通过", "failed": "失败", "blocked": "受阻", "unverified": "待核实",
+                  "not_run": "未执行", "pending": "待执行", "running": "执行中"}
+        lines += ["## 本次交付目标", "", f"目标判定为{states[goal['goal_status']]}。",
+                  "", "| 检查 | 本次要求 | 结果 |", "| --- | --- | --- |"]
+        for key, state in goal["checks"].items():
+            required = "是" if key in goal["required_checks"] else "否"
+            lines.append(f"| {labels[key]} | {required} | {cell(states.get(state, state))} |")
+        if goal["activation_blocked"]:
+            lines.append("当前版本包含阻止启用的诊断。")
+        for row in goal["scenarios"]:
+            environment = "、".join(row.get("environment", [])) or "环境未确认"
+            lines.append(f"- {cell(row['scenario_id'])} · {cell(row['run_id'])} · {cell(environment)} · {states[row['status']]}")
+            if row.get("reason"):
+                lines.append(f"  原因 {cell(row['reason'])}")
+            failure = row.get("failure")
+            if failure:
+                writers = "、".join(w["network"] for w in failure["writers"]) or "尚未定位"
+                lines.append(f"  步骤 {cell(failure.get('step_id', failure['kind']))} · {cell(failure.get('address'))}"
+                             f" · 期望 {cell(failure.get('expected'))} · 实际 {cell(failure.get('actual'))}"
+                             f" · 写入网络 {cell(writers)}")
+        lines.append("")
+    lines += ["## I/O 与引用", "", "| 地址 | 说明 | 读取网络 | 写入网络 |", "| --- | --- | --- | --- |"]
     for address, device in value["device_io"].items():
         lines.append(f"| {cell(address)} | {cell(device.get('comment', ''))} | {cell(', '.join(device.get('read_by', [])))} | {cell(', '.join(device.get('written_by', [])))} |")
     if not value["device_io"]:
@@ -261,7 +276,10 @@ def render_delivery(value):
         lines.append("尚无保存的仿真执行证据。")
     lines += ["", "## 原生验证", ""]
     records = (value.get("native_validation") or {}).get("records", [])
-    lines.append("自动原生验证：未提供通过证明。")
+    if not goal or goal["checks"]["compile"] != "passed":
+        lines.append("自动原生验证：未提供通过证明。")
+    else:
+        lines.append("该版本原生编译通过。原生保存和冷重开的结果见本次交付目标。")
     for record in records:
         outcome = {"passed": "报告通过", "failed": "报告失败", "inconclusive": "报告待确认"}.get(record["outcome"], record["outcome"])
         lines.append(f"- 操作员记录 {cell(record['id'])}：{cell(outcome)}；绑定当前文件：{readable(record['binding_current'])}；来源：操作员报告。")

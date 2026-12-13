@@ -208,6 +208,13 @@ class SimulationViewService:
 _views = None
 
 
+def simulation_recording():
+    if _views is None:
+        return False
+    with _views._lock:
+        return bool(_views._workers)
+
+
 def get_simulation_views():
     global _views
     if _views is None:

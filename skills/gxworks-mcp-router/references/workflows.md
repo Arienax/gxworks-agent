@@ -73,6 +73,8 @@ ST 正文、接口、FBD 调用者和声明有联动时，优先使用 `edit_gxw
 
 ### GX Works3 编写与交付
 
+用户要求在编译成品上验证指定行为时，给 `compile_gx3_project` 传入新的 `request_key`、`save_output_path` 和 `scenarios`。按 `engineering_delivery.goal_status` 判断交付，在 `get_gx3_compile_status` 中用原标识和 `scenario_id` 查看观测。环境中断时先核实执行状态。断言不符时核对失败步骤和写入位置，按授权范围修改后另存，用新请求和 `recheck_of` 指向原请求重跑各组。
+
 FBD/LD 自由画布以 `get_gx3_fbd_context` 获取精确 CPU、GX Works3 版本、官方块真实引脚与已保存 ST FB。宿主依据需求生成 `networks` 中的逻辑节点和有向端口连接。带触点的网络从 `leftPowerRail` 接入，块名与端口名采用查询结果。自动布局生成坐标、执行号和正交折线。
 
 显式多实例复用用 `reuse_requirements` 提交 FB 类型、最低独立实例数、主图可见的块和保护、输出信号。内部状态优先在各 FB 的私有 `VAR` 声明。增量更新通过 `symbol_edits` 指定已有图元 `local_id`，也可以追加独立网络。
@@ -141,9 +143,13 @@ GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verifie
 
 使用支持的离线 GXW 读写流程保存工程。`compile_project` 构建 Core 产物。需要厂商编译结果时在已绑定的可见 GX Works2 工程中使用 CompileInspector。界面状态不明确时，用 `list_gxworks2_sessions` 识别窗口，再用 `inspect_gxworks2_ui(mode="live")` 查看实际控件和状态栏。旧 `validate_project(native=true)` 与 `execute_native_engineering` 的 `background` 及依赖进程内存的 `live` 请求返回 `CAPABILITY_UNSUPPORTED`。可用范围见[原生能力](../../../docs/NATIVE-CAPABILITIES.md)。
 
-## Simulator2 观察
+## Simulator2 测试与观察
 
-发现目标后查看状态、读取设备或 trace。`connect_simulator` 连接观察通道；`prepare_simulator_scenario` 准备场景计划，不是已执行测试。读取 `get_simulator_trace` 后结束自己的采样。除非返回证实程序身份匹配，不能把观测结果归因于本次生成程序。下载、RUN、写入/强制设备需要相应工具及明确授权，不能从生成或观察请求推导。
+在原工程用 `get_operation_status` 传入 `version_id` 和本次 `run_ids`，需要实际 Simulator2 结果时在 `required_checks` 中指定 `simulator2`。分开报告版本保存、原生检查和测试结果，重新编辑后按新版本核对。
+
+需要自动化测试时，使用 Web 工作台中绑定当前启用 Ladder 版本的测试计划。按审批设置获批后，工作台导入程序与注释、准备 Simulator2、分步写入激励并检查响应。按版本查看执行结果、断言和轨迹。MCP 的 `prepare_simulator_scenario` 返回计划，`execution_started=false` 表示尚未执行。
+
+实时观察时用 `connect_simulator` 连接目标，查看状态、读取设备或用 `start_simulator_trace` 开始只读采样。读取 `get_simulator_trace` 后结束自己的采样。除非返回证实程序身份匹配，不能把观测结果归因于本次生成程序。下载、RUN、写入或强制设备需要相应工具及明确授权，不能从生成或观察请求推导。
 
 ## 指定本地模型与 token 统计
 

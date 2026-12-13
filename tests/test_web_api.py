@@ -1050,6 +1050,47 @@ def test_agent_candidate_is_persisted_by_service_and_only_operator_accepts(tmp_p
         assert len(store.get_project(project)["versions"]) == 1
 
 
+def test_gx2_keyed_service_reconnect_keeps_original_proposal_and_operator_decision(tmp_path, monkeypatch):
+    monkeypatch.setattr("application.gxw_delivery.installation", lambda: None)
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    store = SessionStore(base_dir=workspace, legacy_dir=tmp_path)
+    project = store.create_project("Keyed GX2 operation")["id"]
+    headers = {"Authorization": "Bearer " + AGENT}
+    key = {"request_key": "agent-save-01"}
+    command = {"project_id": project, "name": "create_program_candidate",
+               "arguments": {**key, "ladder": _ladder()}, "call_id": "first"}
+    route = "/api/agent/tools/call"
+    with TestClient(_app(workspace, state), base_url=ORIGIN) as client:
+        tools = client.get("/api/agent/tools", headers=headers).json()["tools"]
+        candidate = next(row["function"] for row in tools if row["function"]["name"] == command["name"])
+        assert "request_key" in candidate["parameters"]["properties"]
+        first = client.post(route, json=command, headers=headers).json()
+        assert first["data"]["data"]["request"]["state"] == "pending", first
+        proposal = first["proposal_id"]
+        assert not store.get_project(project)["versions"]
+
+    with TestClient(_app(workspace, state), base_url=ORIGIN) as client:
+        query = dict(project_id=project, name="get_operation_status", arguments=key, call_id="status")
+        status = client.post(route, json=query, headers=headers).json()["data"]["data"]
+        assert status["proposal_id"] == proposal and status["request"]["state"] == "pending"
+        retry = client.post(route, json={**command, "call_id": "second"}, headers=headers).json()
+        assert retry["call_id"] == "second" and retry["proposal_id"] == proposal
+        assert retry["data"]["data"]["request"]["replayed"] and not store.get_project(project)["versions"]
+        assert "_candidate_ir" not in json.dumps(retry)
+        assert client.post(f"/api/proposals/{proposal}/decision", json={"decision": "accept"}).is_success
+        updated = client.post(route, json=query, headers=headers).json()["data"]["data"]
+        assert updated["request"]["state"] == "completed" and updated["version_id"]
+        goal = updated["engineering_delivery"]
+        assert goal["artifact"]["version_id"] == updated["version_id"] and goal["goal_status"] == "passed"
+        checks = {"version_id": updated["version_id"], "required_checks": ["compile", "cold_reopen", "simulator2"]}
+        evaluated = client.post(route, json={**query, "arguments": checks}, headers=headers).json()["data"]["data"]
+        assert evaluated["engineering_delivery"]["goal_status"] == "unverified"
+        conflict = client.post(route, json={**command, "call_id": "third",
+            "arguments": {**command["arguments"], "program_name": "DIFFERENT"}}, headers=headers).json()
+        assert conflict["data"]["error"]["code"] == "GX2_REQUEST_CONFLICT"
+        assert len(store.get_project(project)["versions"]) == 1
+
+
 def test_artifact_paths_cannot_escape_the_selected_version(tmp_path):
     workspace = tmp_path / "workspace"
     store, project, version, _ = _legacy_workspace(workspace)

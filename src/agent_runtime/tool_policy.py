@@ -6,6 +6,8 @@ from __future__ import annotations
 import re
 
 
+REQUEST_KEY_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 128,
+                      "description": "调用方生成的稳定请求标识。断线重试沿用原值，新的操作使用新值。"}
 GX2_REQUEST_TOOLS = frozenset({
     "create_program_candidate", "patch_program", "edit_gxw_project",
     "create_st_candidate", "create_fbd_candidate", "create_sfc_candidate",
@@ -18,7 +20,8 @@ GX3_INSPECTION_TOOL_NAMES = (
 )
 GX3_FILE_TOOL_NAMES = ("create_gx3_project", "edit_gx3_project", "compile_gx3_project", "author_gx3_fbd")
 GX3_SCENARIO_TOOL = "run_gx3_simulator_scenario"
-GX3_LOCAL_TOOL_NAMES = (*GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL)
+GX3_COMPILE_STATUS_TOOL = "get_gx3_compile_status"
+GX3_LOCAL_TOOL_NAMES = (*GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL, GX3_COMPILE_STATUS_TOOL)
 LIVE_EDITOR_READ_TOOL_NAMES = ("read_live_ladder", "read_active_st", "read_gxworks2_active_st")
 LIVE_EDITOR_WRITE_TOOL_NAMES = ("edit_st_selection", "apply_live_ladder_diff", "replace_active_st")
 LIVE_EDITOR_TOOL_NAMES = (*LIVE_EDITOR_READ_TOOL_NAMES, *LIVE_EDITOR_WRITE_TOOL_NAMES)
@@ -31,7 +34,7 @@ BUS_MOTION_TOOLS = (*BUS_MOTION_READ_TOOLS, *BUS_MOTION_FILE_TOOLS)
 LOCAL_TOOL_NAMES = (*GX3_LOCAL_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS)
 GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context")
 GX3_AUTHORING_TOOL_NAMES = (*GX3_VALIDATION_TOOL_NAMES, *GX3_FILE_TOOL_NAMES)
-GX3_TOOL_NAMES = (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL)
+GX3_TOOL_NAMES = (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL, GX3_COMPILE_STATUS_TOOL)
 
 
 SAFE_TOOL_NAMES = (
@@ -85,9 +88,7 @@ SAFE_TOOL_NAMES = (
     "read_native_device_assignments",
     "compare_native_compiled_code",
     "locate_native_code_steps",
-    *GX3_INSPECTION_TOOL_NAMES,
-    *GX3_AUTHORING_TOOL_NAMES,
-    GX3_SCENARIO_TOOL,
+    *GX3_TOOL_NAMES,
     *BUS_MOTION_TOOLS,
     *LIVE_EDITOR_TOOL_NAMES,
 )
@@ -111,6 +112,7 @@ READ_ONLY_TOOL_NAMES = frozenset({
     "get_simulator_trace", "stop_simulator_trace",
     *GX3_INSPECTION_TOOL_NAMES,
     *GX3_VALIDATION_TOOL_NAMES,
+    GX3_COMPILE_STATUS_TOOL,
     *BUS_MOTION_READ_TOOLS,
 })
 
@@ -128,8 +130,7 @@ DISCOVERY_TOOL_NAMES = frozenset({"get_current_project", "list_gxworks2_sessions
                                 "read_gxworks2_snapshot", "list_simulator_targets",
                                 "get_simulator_status", "read_simulator_devices",
                                 "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
-                                "get_simulator_trace", "stop_simulator_trace", *GX3_INSPECTION_TOOL_NAMES,
-                                *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL, *LIVE_EDITOR_TOOL_NAMES,
+                                "get_simulator_trace", "stop_simulator_trace", *GX3_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES,
                                 *BUS_MOTION_TOOLS})
 
 

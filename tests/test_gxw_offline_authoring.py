@@ -158,6 +158,15 @@ def test_st_program_body_and_new_local_rows_form_one_offline_transaction(monkeyp
     selected = next(row for row in checks if row['source'] == 'CalcOutput_ST.Program.pou')
     assert selected['syntax'] == 'passed' and selected['coverage']['project_context_bound']
     assert selected['native_compile'] == 'unverified' and selected['execution'] == 'not_run'
+    assert {(row['symbol'], row['access'], row['table']) for row in selected['reference_impact']['added']} == {
+        ('COUNTER', role, 'CalcOutput_ST.Labels.lh') for role in ('read', 'write')}
+    from agent_runtime.native_tools import _read_st_project
+    from agent_runtime.tool_context import ToolContext
+    context = ToolContext(project={}, native_snapshot=result.data)
+    page = _read_st_project(context, dict(program=command['source_name'], include_references=True))['references']
+    assert page['total'] == 3
+    assert all(row['binding']['table'] == 'CalcOutput_ST.Labels.lh' for row in page['items'])
+    assert {row['access'] for row in page['items']} == {'read', 'write'}
 
 
 def test_st_fb_body_edit_preserves_native_formals_labels_and_all_other_source_streams():
@@ -862,3 +871,22 @@ def test_global_declaration_rejects_bad_xy_iec_and_system_pool_overlap(declarati
         save_policy='draft',
     )
     assert draft.data
+
+
+def test_gxw_review_one_assignment_changes_only_its_source_not_the_graph():
+    import json
+    from application.project_review import compare_reviews, review_bytes
+    raw = native_project()
+    logical = 'ScaleValue.Program.pou'
+    text = 'IF Enabled THEN OutValue := InValue * Gain + 29; ELSE OutValue := 0; END_IF;'
+    edited = write_existing_definition(raw, dict(operation='edit_st_fb', source_name=logical, st_text=text))
+    original, revised = review_bytes(raw), review_bytes(edited.data)
+    assert original.archive() == review_bytes(raw).archive()
+    assert {'programs/POU_01/logic.json', 'programs/POU_01/layout.json'} <= original.content.keys()
+    assert json.loads(original.content['programs/POU_01/logic.json'])['nets']
+    exported = revised.files()
+    assert {key for key, value in original.files().items() if exported[key] != value} == {
+        'programs/ScaleValue/body.st'}
+    change, = compare_reviews(original, revised)['changes']
+    assert change['source'] == logical and change['change'] == 'modified'
+    assert {row['symbol'] for row in change['changed_writes']} == {'OUTVALUE'}

@@ -1135,6 +1135,9 @@
             "title": "Device Io",
             "type": "object"
           },
+          "engineering_delivery": {
+            "$ref": "#/components/schemas/EngineeringDelivery"
+          },
           "fbd_declarations": {
             "additionalProperties": {
               "items": {
@@ -1246,6 +1249,7 @@
           }
         },
         "required": [
+          "engineering_delivery",
           "project_id",
           "project_name",
           "version_id",
@@ -1590,6 +1594,68 @@
           "kind"
         ],
         "title": "EffectTarget",
+        "type": "object"
+      },
+      "EngineeringDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "activation_blocked": {
+            "title": "Activation Blocked",
+            "type": "boolean"
+          },
+          "artifact": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Artifact",
+            "type": "object"
+          },
+          "checks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Checks",
+            "type": "object"
+          },
+          "goal_status": {
+            "enum": [
+              "passed",
+              "failed",
+              "unverified",
+              "blocked",
+              "pending",
+              "running"
+            ],
+            "title": "Goal Status",
+            "type": "string"
+          },
+          "required_checks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Checks",
+            "type": "array"
+          },
+          "scenarios": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Scenarios",
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifact",
+          "required_checks",
+          "checks",
+          "goal_status",
+          "activation_blocked",
+          "scenarios"
+        ],
+        "title": "EngineeringDelivery",
         "type": "object"
       },
       "EngineeringPropertyChange": {
@@ -28505,6 +28571,52 @@
               "title": "Version Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "run_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Ids"
+            }
+          },
+          {
+            "in": "query",
+            "name": "required_checks",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "save",
+                      "compile",
+                      "native_save",
+                      "cold_reopen",
+                      "scenarios",
+                      "simulator2"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Required Checks"
+            }
           }
         ],
         "responses": {
@@ -28780,6 +28892,55 @@
           }
         },
         "summary": "Fresh Gxworks2 Csv"
+      }
+    },
+    "/api/projects/{project_id}/versions/{version_id}/exports/review.zip": {
+      "get": {
+        "operationId": "project_review_api_projects__project_id__versions__version_id__exports_review_zip_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Project Review"
       }
     },
     "/api/projects/{project_id}/versions/{version_id}/hardware": {

@@ -53,7 +53,9 @@ _DIAGNOSTIC = {"type": "object", "required": ["code", "severity", "line", "colum
                "properties": {"code": _TEXT, "severity": {"enum": ["error", "warning", "unverified"]},
                               "line": _NULLABLE_COUNT, "column": _NULLABLE_COUNT, "message": _TEXT,
                               "manual_ref": _NULLABLE_TEXT, "suggestion": _TEXT, "source_id": _TEXT,
-                              "block_id": _TEXT, "language": _TEXT, "observed_in_project": _FLAG}}
+                              "block_id": _TEXT, "language": _TEXT, "observed_in_project": _FLAG,
+                              "offset": _COUNT, "end_offset": _COUNT, "access": _TEXT, "binding": _OBJECT,
+                              "repair_scope": _TEXT}}
 _STATIC_COUNTS = {key: _COUNT for key in ("error_count", "warning_count", "unverified_count")}
 _DIAGNOSTICS = {"dialect": {"const": "gx3_strict"}, **_STATIC_COUNTS, "truncated": _FLAG,
                 "diagnostics": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 30}}
@@ -116,6 +118,11 @@ _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
             "xml_export": _OBJECT, "xml_import": _OBJECT, "pou_download": _POU_DOWNLOAD,
             "warm_pou_download": _OBJECT, "message": _TEXT,
             "readback_diff": _LD_READBACK_DIFF, "ladder_import_diagnostic": _LD_IMPORT_DIAGNOSTIC}
+_REQUEST = {"type": "object", "required": ["request_key", "task_id", "state", "replayed", "cpu", "save_output_path"],
+            "properties": {"request_key": _TEXT, "task_id": _TEXT, "cpu": _TEXT, "save_output_path": _TEXT,
+                           "created_at": _TEXT, "updated_at": _TEXT, "native_status": _TEXT, "native_code": _NULLABLE_TEXT,
+                           "replayed": _FLAG, "state": {"enum": ["accepted", "dispatched", "returned", "verifying", "completed",
+                                                                  "failed", "interrupted", "outcome_unknown"]}}}
 _AUTHORING = {
     "get_gx3_fbd_context": (
         {"status": {"const": "ready"}, "cpu": _TEXT, "version": _TEXT, "gx3_ref": _NULLABLE_TEXT,
@@ -132,7 +139,7 @@ _AUTHORING = {
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE}},
         ["status", "code", "cpu", "version", *list(_ARTIFACT), "diagnostic_count", "diagnostics"]),
     "validate_gx3_st": ({**_STATIC_CHECK, "migration_findings": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 12},
-                         "migration_finding_count": _COUNT}, list(_STATIC_CHECK)),
+                         "migration_finding_count": _COUNT, "source_id": _TEXT}, list(_STATIC_CHECK)),
     "validate_gx3_ladder": (_LD_CHECK_PROPERTIES, list(_LD_CHECK)),
     "create_gx3_project": (
         {"status": _STAGE_STATUS, "code": _NULLABLE_TEXT, **_ARTIFACT, "cpu": _TEXT, "language": _TEXT,
@@ -150,11 +157,11 @@ _AUTHORING = {
          "changed_member_count": _COUNT, "applied_edits": _COUNT, "static_check_count": _COUNT,
          "static_checks_truncated": _FLAG, "static_checks": {"type": "array", "items": {"type": "object",
              "required": [*list(_STATIC_CHECK), "source_id", "block_id"],
-             "properties": {**_STATIC_CHECK, "source_id": _TEXT, "block_id": _TEXT}}}},
+             "properties": {**_STATIC_CHECK, "source_id": _TEXT, "block_id": _TEXT, "reference_impact": _OBJECT}}}},
         ["status", "code", *list(_ARTIFACT), "changed_members", "applied_edits", "static_checks",
          "static_check_count", "static_checks_truncated"]),
     "compile_gx3_project": (
-        {**_COMPILE, **_ARTIFACT, "static_diagnostics": {"type": "object",
+        {**_COMPILE, **_ARTIFACT, "request": _REQUEST, "static_diagnostics": {"type": "object",
              "required": [*list(_DIAGNOSTICS), "checked_blocks"],
              "properties": {**_DIAGNOSTICS, "checked_blocks": _COUNT,
                             "diagnostics": {**_DIAGNOSTICS["diagnostics"], "maxItems": 15}}}},
@@ -193,6 +200,11 @@ _SCENARIO_COVERAGE = dict.fromkeys(("exercised_inputs", "constant_inputs", "unex
 
 
 def gx3_output_schema(name):
+    if name == "get_gx3_compile_status":
+        result = gx3_output_schema("compile_gx3_project")["properties"]["data"]
+        return _envelope(name, {"type": "object", "required": ["request", "result"],
+                                "properties": {"request": _REQUEST, "result": {"anyOf": [result, {"type": "null"}]},
+                                               "error": _OBJECT, "scenario": _OBJECT}})
     if name == "read_gx3_simulator_devices":
         return _envelope(name, {"type": "object", "required": list(_SIMULATION),
                                "properties": {**_SIMULATION, "native_diagnostic": _SIMULATOR_NATIVE_DIAGNOSTIC}})
@@ -208,7 +220,11 @@ def gx3_output_schema(name):
     if name in _AUTHORING:
         detail, required = _AUTHORING[name]
         if "output_path" in detail:
-            detail = {**detail, "output_check": _OBJECT}
+            detail = {**detail, "output_check": _OBJECT, "engineering_delivery": {
+                "type": "object", "required": ["artifact", "checks", "required_checks", "goal_status", "scenarios"],
+                "properties": {"artifact": _OBJECT, "checks": _OBJECT, "required_checks": _TEXTS,
+                               "goal_status": {"enum": ["passed", "failed", "unverified", "blocked", "pending", "running"]},
+                               "scenarios": _OBJECTS, "activation_blocked": _FLAG, "scenario_details_truncated": _FLAG}}}
         return _envelope(name, {"type": "object", "required": [*required, *_AUTHORING_COMMON],
                                 "properties": {**_AUTHORING_COMMON, **detail}})
     detail = {"inspect_gx3_project": _INSPECT, "read_gx3_source": _READ,

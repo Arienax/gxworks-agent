@@ -69,6 +69,7 @@ def test_create_native_protected_blank_preserves_the_container(tmp_path, monkeyp
         reply = authoring.create_gx3_project(plc_model=cpu, language=language, output_path=str(path))
         assert reply["status"] == "passed" and reply["gx3_ref"] is None
         assert reply["compile_state"] == "unavailable" and path.read_bytes() == data
+        assert reply["engineering_delivery"]["required_checks"] == ["save"]
         assert inspection.inspect_gx3_project(path=str(path))["status"] == "protected"
     denied = tmp_path / "with_st.gx3"
     result = authoring.create_gx3_project(plc_model=cpu, output_path=str(denied), initial_st_text="M0 := TRUE;")
@@ -181,6 +182,14 @@ END_PROGRAM""")
         project.write_bytes(_raw(tmp_path))
         bound = await call("validate_gx3_st", plc_model="R04CPU", st_text="outputWord := WORD#1;", path=str(project))
         assert bound["status"] == "passed", bound
+        selected = await call("validate_gx3_st", plc_model="R04CPU", st_text="missing := 1;",
+                              source=bound["source_id"], path=str(project))
+        assert selected["status"] == "unverified" and selected["source_id"] == bound["source_id"]
+        finding = selected["diagnostics"][0]
+        assert finding["binding"]["status"] == "unverified" and finding["end_offset"] == 7
+        assert finding["repair_scope"] == "declaration"
+        assert (await call("validate_gx3_st", plc_model="R04CPU", st_text="D0 := 1;",
+                           source="other", path=str(project)))["code"] == "GX3_SOURCE_NOT_FOUND"
         async with Client(_server()) as restricted:
             listed = {tool.name for tool in (await restricted.list_tools()).tools}
             assert read_tools <= listed and not listed.intersection(GX3_LOCAL_TOOL_NAMES)
@@ -531,6 +540,13 @@ def test_edit_combines_changes_and_never_publishes_an_incomplete_project(tmp_pat
         read = await call("inspect_gx3_project", data_base64=base64.b64encode(raw).decode("ascii"))
         result = await call("edit_gx3_project", gx3_ref=read["gx3_ref"], output_path=str(output), **changes)
         assert result["applied_edits"] == 5 and result["compile_state"] == "stale" and result["static_check_count"] == 2
+        impacts = {check["language"]: check["reference_impact"] for check in result["static_checks"]}
+        assert any(row["symbol"] == "D0" and row["access"] == "write" for row in impacts["st"]["added"])
+        assert impacts["inline_st"]["added_count"] == 0  # D90 was already written.
+        assert {row["symbol"] for row in impacts["inline_st"]["removed"]} == {"M19", "D10"}
+        offline = result["engineering_delivery"]
+        assert offline["required_checks"] == ["save"] and offline["goal_status"] == "passed"
+        assert offline["checks"]["compile"] == offline["checks"]["scenarios"] == "not_run"
         assert source.read_bytes() == raw and result["gx3_ref"] != read["gx3_ref"]
         assert (await call("inspect_gx3_project", path=str(output)))["compile_state"] == "stale"
         project = read_gx3_project(output)
@@ -617,6 +633,9 @@ def test_compile_only_publishes_verified_output_and_always_reports_static_findin
         assert tools["compile_gx3_project"].input_schema["properties"]["check_program"] == {"type": "boolean", "default": True}
         check_only = await call("compile_gx3_project", path=str(source))
         assert check_only["status"] == "passed" and check_only["output_path"] is check_only["gx3_ref"] is None
+        isolated = check_only["engineering_delivery"]
+        assert isolated["goal_status"] == "passed" and isolated["required_checks"] == ["compile", "cold_reopen"]
+        assert isolated["checks"]["save"] == "not_requested" and isolated["artifact"]["artifact_id"] is None
         assert check_only["compile"]["check_program_enabled"] is True and check_only["compile"]["check_warnings"] == 4
         assert any("4 条 check_warnings" in item and "static_diagnostics" in item for item in check_only["evidence_boundary"])
         disabled = await call("compile_gx3_project", path=str(source), check_program=False)
@@ -635,7 +654,404 @@ def test_compile_only_publishes_verified_output_and_always_reports_static_findin
         unavailable = await call("compile_gx3_project", gx3_ref=bad["gx3_ref"])
         assert unavailable["code"] == "GXWORKS3_UNAVAILABLE" and unavailable["static_diagnostics"]["error_count"] == 1
         assert unavailable["compile"]["check_program_enabled"] is None
+        assert unavailable["engineering_delivery"]["goal_status"] == "blocked"
     _run(tmp_path, exercise)
+
+
+def test_delivery_compares_two_scenarios_against_compiled_bytes_and_keeps_prior_edit(tmp_path, monkeypatch):
+    from gxworks3.adapter import SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    source = tmp_path / "original.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch)
+    compile_native = GxWorks3Adapter.compile_and_reopen_gx3
+    observed = []
+    compiled = []
+
+    def compile_copy(self, input_path, **options):
+        reply = compile_native(self, input_path, **options)
+        members = dict(read_container(input_path).members)
+        members["compiled-metadata.txt"] = b"separate output"
+        compiled.append(archive(members))
+        options["save_output_path"].write_bytes(compiled[-1])
+        return reply
+
+    def run(self, raw, steps, *, plc_model, timeout):
+        observed.append(raw)
+        assert raw == compiled[-1]
+        mismatch = len(observed) == 2
+        if mismatch:
+            from application.gx3_compile_requests import GX3CompileRequests
+            reader = GX3CompileRequests(tmp_path / "workspace", tmp_path / "state")
+            progress = reader.status("sequence1", scenario_id="start")
+            assert progress["request"]["state"] == "verifying"
+            assert progress["scenario"]["observation"]["steps"][0]["values"] == {"Y3": 1}
+            assert progress["result"]["engineering_delivery"]["goal_status"] == "running"
+        status, code = ("failed", "assertion_mismatch") if mismatch else ("passed", None)
+        rows = []
+        for i, step in enumerate(steps):
+            failed = mismatch and i == 3
+            rows.append(SimulatorScenarioStepReceipt(
+                i, step["label"], not failed, {"Y3": int(not failed)},
+                {"Y3": {"expected": 1, "actual": 0}} if failed else {}, None))
+        return SimulatorScenarioReceipt(status, code, SimulationReceipt(status, code, active=True, stopped=True),
+                                        steps=tuple(rows), completed_writes=tuple(s["writes"] for s in steps))
+
+    monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", compile_copy)
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", run)
+    steps = [{"label": f"observe-{i}", "writes": {"X0": 1}, "reads": ["Y3"], "expect": {"Y3": 1}}
+             for i in range(1, 5)]
+    plans = [{"id": "start", "steps": steps[:1]}, {"id": "restart", "steps": steps}]
+    command = dict(path=str(source), save_output_path=str(tmp_path / "published.gx3"),
+                   request_key="sequence1", scenarios=plans)
+    previous = {}
+
+    async def submit(client, call, tools):
+        reply = await call("compile_gx3_project", **command)
+        assert "request" in reply, reply
+        assert reply["request"]["state"] == "completed" and reply["status"] == "passed"
+        goal = reply["engineering_delivery"]
+        previous.update(goal)
+        assert goal["artifact"]["task_id"] == reply["request"]["task_id"]
+        assert goal["goal_status"] == "failed"
+        assert goal["checks"] == dict(save="passed", compile="passed", cold_reopen="passed", scenarios="failed")
+        first, second = goal["scenarios"]
+        assert first["status"] == "passed" and second["repair_allowed"]
+        failure = second["failure"]
+        assert failure["step_number"] == 4 and failure["step_index"] == 3 and failure["label"] == "observe-4"
+        assert failure["address"] == "Y3" and (failure["expected"], failure["actual"]) == (1, 0)
+        assert any(row["member"] == ST_MEMBER for row in failure["writers"])
+        assert observed == [compiled[0]] * 2 and compiled[0] != source.read_bytes()
+
+    async def reconnect(client, call, tools):
+        replay = await call("compile_gx3_project", **command)
+        assert replay["request"]["replayed"] and replay["engineering_delivery"] == previous
+        query = await call("get_gx3_compile_status", request_key="sequence1", scenario_id="start")
+        assert query["scenario"]["plan"] == plans[0]
+        assert query["scenario"]["observation"]["steps"][0]["values"] == {"Y3": 1}
+        changed = await call("compile_gx3_project", **dict(command, scenarios=plans[:1]))
+        assert changed["code"] == "GX3_REQUEST_CONFLICT"
+        assert len(observed) == 2 and len(compiled) == 1
+        edit = await call("edit_gx3_project", path=command["save_output_path"], output_path=str(tmp_path / "edited.gx3"),
+                          st_edits=[{"st_text": "Y3 := X0;"}])
+        fresh = edit["engineering_delivery"]
+        assert fresh["artifact"]["source_id"] == previous["artifact"]["artifact_id"]
+        assert not fresh["scenarios"] and fresh["checks"]["compile"] == "not_run"
+        fixed = await call("compile_gx3_project", path=edit["output_path"], recheck_of="sequence1",
+                           save_output_path=str(tmp_path / "fixed.gx3"), request_key="sequence2")
+        goal = fixed["engineering_delivery"]
+        assert goal["artifact"]["source_id"] == fresh["artifact"]["artifact_id"]
+        assert goal["artifact"]["recheck_of"] == previous["artifact"]["artifact_id"]
+        assert [s["revision"] for s in goal["scenarios"]] == [s["revision"] for s in previous["scenarios"]]
+        rerun = await call("get_gx3_compile_status", request_key="sequence2", scenario_id="restart")
+        assert rerun["scenario"]["plan"] == plans[1] and rerun["scenario"]["observation"]["passed"]
+        assert goal["goal_status"] == "passed" and goal["artifact"]["artifact_id"] != previous["artifact"]["artifact_id"]
+        assert len(compiled) == 2 and observed == [compiled[0]] * 2 + [compiled[1]] * 2
+        old = await call("get_gx3_compile_status", request_key="sequence1", scenario_id="restart")
+        assert old["result"]["engineering_delivery"] == previous
+        assert old["scenario"]["observation"]["steps"][3]["values"] == {"Y3": 0}
+
+    _run(tmp_path, submit)
+    _run(tmp_path, reconnect)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "not_started", "stop_unconfirmed", "cold_reopen", "interrupted"])
+def test_delivery_does_not_repair_or_repeat_environment_failures(tmp_path, monkeypatch, failure):
+    from gxworks3.adapter import SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    source = tmp_path / "input.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch, cold_pass=failure != "cold_reopen")
+    calls = []
+
+    def run(self, source, steps, **options):
+        calls.append(steps)
+        if len(calls) == 1:
+            return SimulatorScenarioReceipt("passed", None, SimulationReceipt("passed", None, active=True, stopped=True),
+                steps=(SimulatorScenarioStepReceipt(0, None, True, {"Y3": 1}, {}, None),), completed_writes=({},))
+        if failure == "interrupted":
+            raise OSError("connection lost")
+        if failure == "stop_unconfirmed":
+            return SimulatorScenarioReceipt("failed", "assertion_mismatch",
+                SimulationReceipt("failed", "assertion_mismatch", active=True, stopped=False),
+                steps=(SimulatorScenarioStepReceipt(0, None, False, {"Y3": 0},
+                       {"Y3": {"expected": 1, "actual": 0}}, None),), completed_writes=({},))
+        raise GxWorks3Error(failure, "environment")
+
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", run)
+    plans = [{"id": name, "steps": [{"reads": ["Y3"], "expect": {"Y3": 1}}]} for name in ("a", "b", "c")]
+    command = dict(path=str(source), save_output_path=str(tmp_path / "out.gx3"), request_key="verify", scenarios=plans)
+
+    async def exercise(client, call, tools):
+        bad = await call("compile_gx3_project", **dict(command, scenarios=[plans[0], plans[0]]))
+        assert bad["code"] == "INVALID_ARGUMENTS"
+        bad = await call("compile_gx3_project", **command, recheck_of="other")
+        assert bad["code"] == "INVALID_ARGUMENTS"
+        invalid = dict(plans[1], steps=[{"reads": ["Y3"], "expect": {"Y4": 1}}])
+        bad = await call("compile_gx3_project", **dict(command, scenarios=[plans[0], invalid]))
+        assert bad["code"] == "invalid_scenario" and not calls
+        await call("compile_gx3_project", **command)
+        status = await call("get_gx3_compile_status", request_key="verify", scenario_id="a")
+        goal = status["result"]["engineering_delivery"]
+        first, second, third = goal["scenarios"]
+        assert third["status"] == "not_run"
+        if failure == "cold_reopen":
+            assert not calls and goal["goal_status"] == "failed" and first["status"] == "not_run"
+            assert goal["artifact"]["artifact_id"] is None and status["scenario"]["observation"] is None
+            return
+        assert goal["goal_status"] == "blocked" and first["status"] == "passed"
+        assert status["scenario"]["observation"]["steps"][0]["values"]["Y3"] == 1
+        assert second["status"] == "blocked" and not second["repair_allowed"]
+        replay = await call("compile_gx3_project", **command)
+        if failure == "interrupted":
+            assert second["reason"] == status["request"]["state"] == "outcome_unknown"
+            assert replay["code"] == "GX3_COMPILE_OUTCOME_UNKNOWN"
+        else:
+            assert second["reason"] == failure and replay["request"]["replayed"]
+        assert len(calls) == 2
+
+    _run(tmp_path, exercise)
+
+
+def test_large_delivery_keeps_full_failure_details_in_the_keyed_receipt(tmp_path, monkeypatch):
+    from gxworks3.adapter import SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    source = tmp_path / "source.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch)
+    label = "停机后确认" * 24
+    plans = [{"id": f"test-{i}", "steps": [{"label": label, "reads": ["Y3"], "expect": {"Y3": 1}}]}
+             for i in range(8)]
+
+    def fail(self, source, steps, **options):
+        return SimulatorScenarioReceipt("failed", "assertion_mismatch",
+            SimulationReceipt("failed", "assertion_mismatch", active=True, stopped=True),
+            steps=(SimulatorScenarioStepReceipt(0, label, False, {"Y3": 0},
+                   {"Y3": {"expected": 1, "actual": 0}}, None),), completed_writes=({},))
+
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", fail)
+
+    async def exercise(client, call, tools):
+        reply = await call("compile_gx3_project", request_key="many", path=str(source),
+                           save_output_path=str(tmp_path / "out.gx3"), scenarios=plans)
+        goal = reply["engineering_delivery"]
+        assert goal["scenario_details_truncated"] and goal["goal_status"] == "failed"
+        assert len(goal["scenarios"]) == 8 and all(s["status"] == "failed" for s in goal["scenarios"])
+        raw = await client.call_tool("get_gx3_compile_status", {"request_key": "many", "scenario_id": "test-7"})
+        data = raw.structured_content["data"]
+        assert data["scenario"]["observation"]["steps"][0]["label"] == label
+        assert data["result"]["engineering_delivery"]["scenarios"][7]["failure"]["writers"]
+
+    _run(tmp_path, exercise)
+
+
+def test_keyed_compile_reconnects_without_project_or_live_ref(tmp_path, monkeypatch):
+    raw = _raw(tmp_path)
+    source, output = tmp_path / "input.gx3", tmp_path / "compiled.gx3"
+    source.write_bytes(raw)
+    _mock_compile(monkeypatch, warnings=1)
+    compile_once = GxWorks3Adapter.compile_and_reopen_gx3
+    invocations = []
+
+    def count(self, input_path, **options):
+        invocations.append(input_path.read_bytes())
+        return compile_once(self, input_path, **options)
+
+    monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", count)
+    command = {"request_key": "release-01", "save_output_path": str(output)}
+    original = {}
+
+    async def submit(client, call, tools):
+        query = tools["get_gx3_compile_status"]
+        assert query.annotations.read_only_hint
+        Draft202012Validator.check_schema(query.input_schema)
+        Draft202012Validator.check_schema(query.output_schema)
+        command["gx3_ref"] = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
+        result = await call("compile_gx3_project", **command)
+        assert result["request"]["state"] == "completed" and not result["request"]["replayed"]
+        assert result["gx3_ref"] and result["output_path"] == str(output)
+        original.update(result)
+
+    _run(tmp_path, submit)
+    source.write_bytes(b"the original file changed")
+
+    async def reconnect(client, call, tools):
+        status = await call("get_gx3_compile_status", request_key="release-01")
+        assert status["request"]["task_id"] == original["request"]["task_id"]
+        assert status["request"]["state"] == "completed"
+        assert status["result"]["output_path"] == str(output)
+        assert status["result"]["gx3_ref"] is None
+        assert status["result"]["compile"] == original["compile"]
+        assert status["result"]["cold_reopen"] == original["cold_reopen"]
+        retry = await call("compile_gx3_project", **command, check_program=True, timeout=90)
+        assert retry["request"] == status["request"] and retry["request"]["replayed"]
+        assert retry["output_path"] == str(output) and retry["gx3_ref"] is None
+        for changed in ({"save_output_path": str(tmp_path / "other.gx3")}, {"timeout": 30},
+                        {"gx3_ref": "different"}, {"check_program": False}, {"verify_output": True},
+                        {"export_xml": True}):
+            conflict = await call("compile_gx3_project", **{**command, **changed})
+            assert conflict["code"] == "GX3_REQUEST_CONFLICT" and conflict["changed_fields"] == list(changed)
+        another = await call("compile_gx3_project", **{**command, "request_key": "release-02"})
+        assert another["code"] == "GX3_OUTPUT_EXISTS"
+        assert (await call("get_gx3_compile_status", request_key="release-02"))["code"] == "GX3_REQUEST_NOT_FOUND"
+
+    _run(tmp_path, reconnect)
+    assert invocations == [raw] and output.read_bytes() == raw
+    assert next((tmp_path / "state" / "gx3_compile_requests").rglob("input.gx3")).read_bytes() == raw
+
+
+def test_keyed_compile_validates_scope_and_preserves_failure(tmp_path, monkeypatch):
+    source, output = tmp_path / "input.gx3", tmp_path / "bad.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch, cold_pass=False)
+    command = dict(request_key="bad", path=str(source), save_output_path=str(output))
+
+    async def submit(client, call, tools):
+        assert (await call("compile_gx3_project", path=str(source), request_key="bad"))["code"] == "INVALID_ARGUMENTS"
+        assert (await call("compile_gx3_project", **{**command, "request_key": " "}))["code"] == "INVALID_ARGUMENTS"
+        result = await call("compile_gx3_project", **command)
+        assert result["request"]["state"] == "failed" and not output.exists()
+        assert result["compile"]["status"] == "passed" and result["cold_reopen"]["status"] == "failed"
+        source.write_bytes(b"replaced")
+        retry = await call("compile_gx3_project", **command)
+        assert retry["request"]["replayed"] and retry["cold_reopen"] == result["cold_reopen"]
+
+    _run(tmp_path, submit)
+
+    async def missing(client, call, tools):
+        result = await call("get_gx3_compile_status", request_key="bad")
+        assert result["code"] == "GX3_REQUEST_NOT_FOUND"
+
+    monkeypatch.setenv("GXWORKS_MCP_CALLER_SCOPE", "another-client")
+    _run(tmp_path, missing)
+    runtime = build_default_tool_runtime()
+    denied = runtime.invoke(ToolCall("x", "get_gx3_compile_status", {"request_key": "bad"}), build_tool_context({}))
+    assert denied.data["error"]["code"] == "PERMISSION_DENIED"
+
+
+@pytest.mark.parametrize("failure", ["dispatch", "published", "timeout"])
+def test_keyed_compile_never_reissues_an_uncertain_request(tmp_path, monkeypatch, failure):
+    import application.gx3_compile_requests as requests
+
+    source, output = tmp_path / "input.gx3", tmp_path / "target.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch)
+    original = GxWorks3Adapter.compile_and_reopen_gx3
+    calls = []
+
+    def unreliable(self, *args, **kwargs):
+        calls.append(1)
+        if failure == "dispatch":
+            raise ConnectionError("worker connection lost")
+        if failure == "timeout":
+            raise GxWorks3Error("timeout", "no terminal receipt")
+        return original(self, *args, **kwargs)
+
+    write = requests.atomic_json
+
+    def interrupted(path, row):
+        if failure == "published" and row["state"] == "completed":
+            assert output.exists()
+            raise OSError("final receipt write failed")
+        write(path, row)
+
+    monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", unreliable)
+    monkeypatch.setattr(requests, "atomic_json", interrupted)
+    command = dict(request_key="incomplete", path=str(source), save_output_path=str(output))
+
+    async def submit(client, call, tools):
+        result = await call("compile_gx3_project", **command)
+        assert result["request"]["state"] == "outcome_unknown"
+        assert result.get("status") != "passed"
+
+    async def reconnect(client, call, tools):
+        status = await call("get_gx3_compile_status", request_key="incomplete")
+        assert status["request"]["state"] == "outcome_unknown"
+        assert not (status["result"] or {}).get("output_path")
+        retry = await call("compile_gx3_project", **command)
+        assert retry["request"]["state"] == "outcome_unknown" and retry.get("status") != "passed"
+
+    _run(tmp_path, submit)
+    _run(tmp_path, reconnect)
+    assert calls == [1]
+    assert output.exists() == (failure == "published")
+
+
+def test_keyed_compile_live_query_and_parallel_retry_use_one_worker(tmp_path, monkeypatch):
+    from threading import Event
+
+    source, output = tmp_path / "source.gx3", tmp_path / "result.gx3"
+    source.write_bytes(_raw(tmp_path))
+    command = dict(request_key="live", path=str(source), save_output_path=str(output))
+    entered, release = Event(), Event()
+    _mock_compile(monkeypatch)
+    compile_once = GxWorks3Adapter.compile_and_reopen_gx3
+
+    def hold(self, *args, **kwargs):
+        assert not entered.is_set()
+        entered.set()
+        assert release.wait(8)
+        return compile_once(self, *args, **kwargs)
+
+    monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", hold)
+
+    async def exercise(client, call, tools):
+        completed = {}
+
+        async def submit():
+            completed.update(await call("compile_gx3_project", **command))
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(submit)
+            try:
+                with anyio.fail_after(5):
+                    while not entered.is_set():
+                        await anyio.sleep(0.01)
+                    status = await call("get_gx3_compile_status", request_key="live")
+                    assert status["request"]["state"] == "dispatched" and status["result"] is None
+                    with EngineeringSession(tmp_path / "workspace", state_dir=tmp_path / "state") as other:
+                        retry = other.invoke(ToolCall("other", "compile_gx3_project", command))
+                        assert retry.data["error"]["code"] == "GX3_COMPILE_IN_PROGRESS"
+                        assert retry.data["error"]["request"]["task_id"] == status["request"]["task_id"]
+            finally:
+                release.set()
+        assert completed["request"]["task_id"] == status["request"]["task_id"]
+        assert completed["request"]["state"] == "completed"
+
+    _run(tmp_path, exercise)
+
+
+def test_keyed_compile_interruption_before_dispatch_and_workspace_isolation(tmp_path, monkeypatch):
+    import application.gx3_compile_requests as requests
+
+    source, output = tmp_path / "source.gx3", tmp_path / "output.gx3"
+    source.write_bytes(_raw(tmp_path))
+    command = dict(request_key="before", path=str(source), save_output_path=str(output))
+    write = requests.atomic_json
+
+    def fail_dispatch(path, row):
+        if row["state"] == "dispatched":
+            raise OSError("could not record dispatch")
+        write(path, row)
+
+    monkeypatch.setattr(requests, "atomic_json", fail_dispatch)
+    monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", lambda *_a, **_kw: pytest.fail("not dispatched"))
+
+    async def exercise(client, call, tools):
+        interrupted = await call("compile_gx3_project", **command)
+        assert interrupted["code"] == "GX3_COMPILE_INTERRUPTED"
+        assert interrupted["request"]["state"] == "interrupted"
+        assert not interrupted["request"]["replayed"]
+        monkeypatch.setattr(requests, "atomic_json", write)
+        retry = await call("compile_gx3_project", **command)
+        assert retry["code"] == "GX3_COMPILE_INTERRUPTED" and retry["request"]["replayed"]
+        assert (await call("get_gx3_compile_status", request_key="before"))["request"]["state"] == "interrupted"
+        with EngineeringSession(tmp_path / "different", state_dir=tmp_path / "state") as other:
+            result = other.invoke(ToolCall("lookup", "get_gx3_compile_status", {"request_key": "before"}))
+            assert result.data["error"]["code"] == "GX3_REQUEST_NOT_FOUND"
+
+    _run(tmp_path, exercise)
+    assert not output.exists()
 
 
 def test_output_published_by_another_caller_is_preserved(tmp_path, monkeypatch):

@@ -22,8 +22,8 @@ def _get_operation_status(context: ToolContext, arguments: Mapping[str, Any]) ->
     if not context.project_id:
         raise ToolPreconditionError('NO_PROJECT_SELECTED', '请先明确选择需要查询执行回执的工程。',
                                     next_actions=PROJECT_ACTIONS)
-    if sum(key in arguments for key in ('proposal_id', 'execution_job_id')) != 1:
-        raise ToolPreconditionError('INVALID_ARGUMENTS', '请提供 proposal_id 或 execution_job_id 中的一项。')
+    if sum(key in arguments for key in ('request_key', 'proposal_id', 'execution_job_id', 'version_id')) != 1:
+        raise ToolPreconditionError('INVALID_ARGUMENTS', '请提供一种查询标识。')
     if not callable(context.operation_status):
         raise ToolPreconditionError('OPERATION_STATUS_UNAVAILABLE', '当前接入方式没有绑定应用执行回执查询。')
     return context.operation_status(context.project_id, **arguments)

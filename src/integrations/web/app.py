@@ -406,6 +406,15 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
     def version_diff(project_id: str, version_id: str, base_version_id: str):
         return service.projects.version_diff(project_id, version_id, base_version_id)
 
+    @app.get("/api/projects/{project_id}/versions/{version_id}/exports/review.zip", response_class=Response,
+             responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}})
+    def project_review(project_id: str, version_id: str):
+        from application.project_review import review_version
+        review = review_version(service.projects, project_id, version_id)
+        return Response(review.archive(), media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="review-{version_id}.zip"',
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
     @app.get("/api/projects/{project_id}/versions/{version_id}/program", response_model=dto.ProgramDocument | None, response_model_exclude_unset=True)
     def program(project_id: str, version_id: str):
         return public(service.projects.program(project_id, version_id), document="program")
@@ -640,7 +649,7 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
 
     @app.get("/api/agent/tools", response_model=dto.AgentTools)
     def agent_tools():
-        return {"tools": service.projects.runtime.list_tools()}
+        return {"tools": service.agent_tools()}
 
     @app.post("/api/agent/tools/call", response_model=dto.AgentToolResult, response_model_exclude_unset=True)
     def agent_call(command: AgentCall, request: Request):

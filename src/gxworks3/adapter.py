@@ -790,6 +790,11 @@ def _scenario_values(cpu, values, *, writing=False):
     return normalized
 
 
+def validate_scenario_steps(plc_model, steps):
+    """Validate a proposed run without launching a native worker."""
+    _scenario_plan(_simulator_cpu(plc_model, scenario=True), steps)
+
+
 def _scenario_plan(cpu, steps):
     if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)) or not 1 <= len(steps) <= 32:
         raise GxWorks3Error("invalid_scenario", "Provide 1 to 32 scenario steps.")

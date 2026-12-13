@@ -250,3 +250,121 @@ def test_gx3_offline_parser_retains_new_legal_syntax_and_device_references():
     assert [(row['symbol'], row['access']) for row in parsed['references']] == [
         ('D20', 'write'), ('D0', 'read'), ('D10', 'write'), ('TIMER1', 'call'), ('W0.F', 'write'),
     ]
+
+
+def _scope_project(*, cpu='FX5U', text='shared := shared + 1;'):
+    from gx3.models import AnalysisState
+
+    def group(table, owner, device, scope='local'):
+        def row(number, name, data_type='', device=''):
+            return dict(RowID=number, name=name, type=data_type, device=device, type_code=0,
+                        related_labels=[], **{'class': 'VAR'})
+        return dict(scope=scope, LabelID=table, rows=[row(-1, owner), row(1, 'shared', 'INT', device)])
+
+    sources = []
+    for name, language in [('First', 'ST'), ('Second', 'ST'), ('Rungs', 'LD'), ('Other', 'ST')]:
+        block = dict(id='body', source=text, **parse_st(text))
+        source = dict(name=name, member=name + '.db', language=language, blocks=[])
+        if language == 'LD':
+            source['inline_st'] = {'body': dict(block, rung_ids=['network'])}
+        else:
+            source['blocks'].append(block)
+        sources.append(source)
+    groups = {1: group(1, 'Global', 'D100', 'global'), 2: group(2, 'First', ''),
+              3: group(3, 'Second', 'D7'), 4: group(4, 'Rungs', 'D9')}
+    return dict(cpu=cpu, labels=dict(groups=groups), sources=sources, memory=[], comments=[],
+                analysis_state=AnalysisState())
+
+
+def test_st_and_inline_select_same_declaration_for_validation_and_both_sides_of_assignment():
+    from gx3.analysis import build_gx3_xref
+    from gx3.st_context import GX3STContext
+    from plc.st_validation import inspect_analysis
+
+    project = _scope_project()
+    context = GX3STContext(project)
+    xref = build_gx3_xref(project, st_context=context)
+    for source, (table, device) in zip(project['sources'], [(2, None), (3, 'D7'), (4, 'D9'), (1, 'D100')]):
+        inline = source['language'] == 'LD'
+        block = source['inline_st']['body'] if inline else source['blocks'][0]
+        analysis = context.block(source, block, 'inline_st' if inline else 'st')
+        report = inspect_analysis(analysis)
+        assert report['status'] == 'passed', report
+        refs = [r for r in xref['references'] if r['member'] == source['member']]
+        assert {r['access'] for r in refs} == {'read', 'write'}
+        for ref in refs:
+            assert ref['binding']['table'] == table and ref['binding']['row_id'] == 1
+            assert ref['device'] == device
+            assert ref['binding']['address_status'] == ('bound' if device else 'unverified')
+            assert block['source'][ref['offset']:ref['end_offset']] == 'shared'
+        writer = next(r for r in refs if r['access'] == 'write')
+        assert writer['input_devices'] == ([device] if device else [])
+        assert writer['unresolved_inputs'] == ([] if device else ['SHARED'])
+    assert {ref['pou'] for ref in xref['devices']['D100']} == {'Other'}
+
+
+@pytest.mark.parametrize('problem', ['duplicate', 'mapping', 'owner', 'type', 'cpu'])
+def test_uncertain_label_never_inherits_a_global_device(problem):
+    from gx3.analysis import build_gx3_xref
+    from gx3.st_context import GX3STContext
+    from plc.st_validation import inspect_analysis
+
+    project = _scope_project(text='// 位置\nshared := 1;')
+    group = project['labels']['groups'][2]
+    row = group['rows'][1]
+    if problem == 'duplicate':
+        group['rows'].append(dict(row, RowID=2))
+    elif problem == 'owner':
+        project['sources'][1]['name'] = 'First'
+    elif problem == 'type':
+        row['type'] = ''
+    else:
+        row['device'] = 'D8000' if problem == 'cpu' else 'unmapped'
+    context = GX3STContext(project)
+    source = project['sources'][0]
+    analysis = context.block(source, source['blocks'][0], 'st')
+    report = inspect_analysis(analysis)
+    ref = build_gx3_xref(project, st_context=context)['references'][0]
+    assert ref['device'] is None
+    finding = next(row for row in report['findings'] if row.get('access') == 'write')
+    assert finding['binding'] == ref['binding']
+    assert (finding['line'], finding['column']) == (2, 1)
+    assert analysis.source[finding['offset']:finding['end_offset']] == 'shared'
+    if problem == 'duplicate':
+        assert ref['binding']['status'] == 'ambiguous' and len(ref['binding']['candidates']) == 2
+    if problem == 'cpu':
+        assert finding['code'] == 'GX3_DEVICE_UNAVAILABLE'
+
+
+@pytest.mark.parametrize('cpu, form', [('FX5U', 'bound'), ('R04CPU', 'unavailable'), ('R08CPU', 'unverified')])
+def test_xref_uses_the_same_cpu_for_ouths(cpu, form):
+    from gx3.analysis import build_gx3_xref
+    project = _scope_project(cpu=cpu, text='OUTHS(X1, TC0, K10);')
+    ref = build_gx3_xref(project)['references'][0]
+    assert ref['access'] == 'call' and ref['binding']['cpu_form'] == form
+    report = inspect_st_program('OUTHS(X1, TC0, K10);', plc_model=cpu)
+    if form != 'bound':
+        assert report['findings'][-1]['binding'] == ref['binding']
+
+
+def test_indexed_st_elements_do_not_claim_the_array_base_as_their_effective_device():
+    from gx3.analysis import build_gx3_xref
+
+    project = _scope_project(text='shared[1] := D3; D4 := shared[2];')
+    row = project['labels']['groups'][1]['rows'][1]
+    row['type'] = 'ARRAY[0..3] OF INT'
+    refs = [ref for ref in build_gx3_xref(project)['references'] if ref['pou'] == 'Other']
+    uses = [ref for ref in refs if ref['symbol'] == 'SHARED']
+    assert len(uses) == 2 and all(ref['device'] is None and ref['binding']['table'] == 1 for ref in uses)
+    writer = next(ref for ref in refs if ref['device'] == 'D4')
+    assert writer['input_devices'] == [] and writer['unresolved_inputs'] == ['SHARED']
+
+
+def test_embedded_st_declarations_do_not_leak_between_units_or_hide_the_whole_block():
+    from gx3.analysis import build_gx3_xref
+
+    project = _scope_project(text='PROGRAM A VAR shared:INT; END_VAR shared := 1; END_PROGRAM '
+                                  'PROGRAM B shared := 2; END_PROGRAM')
+    refs = [ref for ref in build_gx3_xref(project)['references'] if ref['pou'] == 'Other']
+    assert [(ref['binding']['unit'], ref['binding']['scope'], ref['device']) for ref in refs] == [
+        ('A', 'local', None), ('B', 'global', 'D100')]

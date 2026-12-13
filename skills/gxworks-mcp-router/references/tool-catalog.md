@@ -13,7 +13,8 @@
 | `import_gxw_project` | local 将实际 GXW 导入为源码版本，多程序文件明确 program。 |
 | `get_design_context`, `propose_design_plan`, `confirm_design_plan` | local Design 分析、修复草稿、确认方案和用户参数答案。 |
 | `get_project_spec`, `update_project_spec`, `confirm_project_spec` | 读取规格、修改草稿、确认指定修订；后两者经过共享提案/保存流程。 |
-| `get_operation_status` | 查看实际操作/提案完成状态，不能用于授予权限。 |
+| `export_project_review` | local 模式下将 .gxw、.gx3 或当前 GX2 工程的保存版本导出到工作区外的绝对路径 `output_dir`。可传 `base_path` 或 `base_version_id` 比较差异。只写审阅目录，不回写工程或执行 Git 操作。 |
+| `get_operation_status` | 选择原 GX2 工程，用 `request_key`、`proposal_id`、`execution_job_id` 或 `version_id` 查询。可传 `run_ids`、`required_checks`，要求 Simulator2 执行时选 `simulator2`。查询不会批准或重试操作。 |
 
 `create_project.plc_model` 使用 GX Works2 新建对话框的 CPU 系列名，如 `FX3U`、`FX3U/FX3UC`、`FX3G/FX3GC`、`L02/L02-P`、`Q03UDV`；不传 `FX3U-48M`、`FX3U-48MR/ES` 等完整订货型号。点数、输出类型与环境等级另存为工程参数。完备规格/转写用 `generation_mode="direct"`，开放式方案比较用 `design`。
 
@@ -29,7 +30,7 @@
 | `get_fbd_catalog` | FBD 参数合同、块/端口/任务等定义；按文档分页读取。 |
 | `read_fbd_project`, `read_fbd_libraries`, `read_fbd_definition` | FBD 源码、库和完整定义。 |
 | `create_fbd_candidate` | FBD 图形与定义操作；新建 generate、ST FB、库导入等操作以 parameter_schema 为准。 |
-| `read_st_project`, `create_st_candidate` | ST 正文/声明读取、新建或既有源码操作；当前 public 新建用 generate/st_text。 |
+| `read_st_project`, `create_st_candidate` | 新建 ST 用 generate/st_text。读取已有正文和声明时，指定 `program` 和 `include_references=true` 可查询读写位置，用 `reference_offset` 翻页。 |
 | `read_sfc_project`, `create_sfc_candidate` | SFC 结构读取、新建或既有源码操作；不沿用旧版一律要求基底的结论。 |
 | `read_gxw_source`, `edit_gxw_project` | 读取保存版本的实际源码身份，联合修改 ST/FBD 调用者及声明等；编辑绑定 version_id。 |
 
@@ -47,7 +48,7 @@
 | `get_native_engineering_session`, `pause_native_engineering_session` | 为历史持续会话保留的兼容工具。公开版的可见编译走 CompileInspector。 |
 | `inspect_gxw_project`, `inspect_gxworks2_csv_files` | 外部 GXW/CSV 只读检查并获得来源引用。 |
 | `inspect_gx3_project` | 盘点外部 .gx3。传 `path` 或 `data_base64`，可读时获得会话 `gx3_ref`。`include_declarations` 可分页读标签和结构字段。 |
-| `read_gx3_source` | 用 `source_id` 分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。 |
+| `read_gx3_source` | 用 `source` 指定 `source_id`，分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。ST 块内引用与诊断用 `detail_offset` 续读。 |
 | `trace_gx3_device` | 查看指定软元件的写入、已验证 LD 条件和软元件注释。 |
 | `read_gx3_simulator_devices` | 读取隔离 Simulator3 的上电快照，采样 D 字和 M/Y/SM 位。CPU 故障或停机时，查看 `simulation` 中的诊断。 |
 | `run_gx3_simulator_scenario` | 仅 local 模式。用编译后的可编程非安全 iQ-F/iQ-R 工程 `gx3_ref` 或 `path`，在同一个隔离 Simulator3 中顺序执行 1–32 步。`timeout` 默认 180 秒，范围 15–300 秒。每步可包含 `label`、`writes`、`wait_ms`、`reads`、`expect`。`coverage` 回报程序 X 输入激励与 Y 输出观测。只写仿真 CPU 的 X/M/Y/B/L 位和 D/W/R 字。SM/SD 只读，R 取决于工程的文件寄存器配置。 |
@@ -58,7 +59,8 @@
 | `get_gx3_fbd_context` | 按精确 CPU、版本和需求提供自由画布可调用块和端口。来源可为已有工程。 |
 | `author_gx3_fbd` | local 模式布局和写入候选 FBD/LD。预检、原生编译和冷重开通过后发布文件。 |
 | `edit_gx3_project` | local 模式编辑源码、声明和注释。ST 或 LD Program 的局部 `VAR` 可独立用 `local_labels` 修改。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。FB 定义可先编译，实例化后核对下载文件。 |
-| `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 保存通过的工程。需要下载列表核验时单独查看 `pou_download`。默认模式下该核验返回 `unsupported`。 |
+| `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 保存通过的工程。带 `request_key` 时可传 `scenarios` 验证成品，或以 `recheck_of` 复测原场景。需要下载列表核验时单独查看 `pou_download`。默认模式下该核验返回 `unsupported`。 |
+| `get_gx3_compile_status` | local 模式下按 `request_key` 找回编译回执，查看 `result.engineering_delivery.goal_status`。传 `scenario_id` 查看原始步骤和观测，查询无需选择工程。 |
 | `list_gxworks2_sessions`, `read_gxworks2_snapshot` | 窗口发现及绑定快照；不等同于持续编辑会话。 |
 | `inspect_gxworks2_ui` | 只读检查窗口或安装对应的 UI 画像。`auto` 优先匹配画像，`cache` 只查缓存与本机安装信息，`live` 采集可见窗口。 |
 | `save_gxworks2_ui_profile` | 显式采集单个可见窗口，将稳定 UI 样本写入用户数据目录。两项 UI 工具均无需选择 Agent 工程。 |
@@ -99,6 +101,8 @@
 实测范围和拒绝条件见[活编辑工作流](workflows.md#活动窗口读写)。
 
 ## Simulator2
+
+Web 工作台为当前启用的 Ladder 版本执行获批测试计划，可分步写入激励、等待响应、检查断言并回放结果。MCP 场景准备和实时采样各有独立入口。
 
 `list_simulator_targets` 发现目标；`connect_simulator` 连接观察通道；`get_simulator_status`、`read_simulator_devices` 查看状态/值；`prepare_simulator_scenario` 准备计划；`start_simulator_trace`、`get_simulator_trace`、`stop_simulator_trace` 管理采样。上述能力不能推导为已下载、RUN 或写入设备。
 

@@ -105,11 +105,9 @@ def _source_body_diff(original, current, name, language):
                              fromfile='base/' + name, tofile='candidate/' + name)
         return ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n' for line in lines)
     if language == 'ladder':
+        from gxw.review import ordered_records
         def text(project):
-            records = [{key: value for key, value in row.items()
-                        if key not in {'record_index', 'source_offset', 'step', 'operand_details'}}
-                       for row in read_ordered_program(project, name)['source_records']]
-            return json.dumps(records, ensure_ascii=False, indent=2).splitlines(True)
+            return json.dumps(ordered_records(project, name), ensure_ascii=False, indent=2).splitlines(True)
         return ''.join(unified_diff(text(original), text(current),
                                     fromfile='base/' + name, tofile='candidate/' + name))
     if language == 'fbd':

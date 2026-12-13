@@ -17,8 +17,8 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.runtime import ToolRuntime, public_tool_result_data
 from agent_runtime.tool_policy import (
-    BUS_MOTION_READ_TOOLS, GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, GX3_VALIDATION_TOOL_NAMES,
-    LIVE_EDITOR_READ_TOOL_NAMES, LIVE_EDITOR_WRITE_TOOL_NAMES, LOCAL_TOOL_NAMES,
+    GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, LIVE_EDITOR_READ_TOOL_NAMES,
+    LIVE_EDITOR_WRITE_TOOL_NAMES, LOCAL_TOOL_NAMES, READ_ONLY_TOOL_NAMES,
 )
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema
 from gxw.protection import GXWProtectionError
@@ -27,19 +27,11 @@ from .context_provider import ToolContextProvider
 from agent_runtime.inspection_tools import output_schema
 
 
-# Both transports use the same MCP annotations. An operation must explicitly
-# appear here to be routed through the compact read entry point.
-MCP_READ_ONLY_TOOL_NAMES = frozenset({
-    RESTORE_TOOL, *BUS_MOTION_READ_TOOLS, *GX3_INSPECTION_TOOL_NAMES, *GX3_VALIDATION_TOOL_NAMES,
-    *LIVE_EDITOR_READ_TOOL_NAMES, "get_current_project", "get_project_spec", "get_current_program_info",
-    "read_network", "search_plc_manual", "read_official_manual_pages", "get_diagnostics",
-    "validate_current_program", "list_gxworks2_sessions", "inspect_native_environment", "list_simulator_targets",
-    "inspect_gxworks2_csv_files", "inspect_gxworks2_ui", "get_generation_context", "get_fbd_catalog",
-    "read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps",
-    "read_fbd_libraries", "read_fbd_definition", "get_simulator_status", "read_simulator_devices",
-    "list_projects", "get_operation_status", "connect_simulator", "prepare_simulator_scenario",
-    "start_simulator_trace", "get_simulator_trace", "stop_simulator_trace",
-})
+# Keep the existing per-tool MCP action hints for project validation and compilation.
+# Session and context reads are provided by the adapter outside the PLC registry.
+MCP_READ_ONLY_TOOL_NAMES = (READ_ONLY_TOOL_NAMES - {"validate_project", "compile_project"}) | {
+    RESTORE_TOOL, *LIVE_EDITOR_READ_TOOL_NAMES, "list_projects", "get_project_artifacts", "get_generation_context",
+}
 
 
 def _sdk_field(model, snake_case, camel_case):
@@ -70,7 +62,7 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                 annotations={"readOnlyHint": name in MCP_READ_ONLY_TOOL_NAMES,
                     **({"openWorldHint": True} if name == "read_official_manual_pages" else {}),
                     "destructiveHint": name in {
-                        "import_current_program_to_gxworks2", "execute_native_engineering", *LIVE_EDITOR_WRITE_TOOL_NAMES}})
+                        "export_project_review", "import_current_program_to_gxworks2", "execute_native_engineering", *LIVE_EDITOR_WRITE_TOOL_NAMES}})
 
 
 logger = logging.getLogger(__name__)

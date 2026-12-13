@@ -32,6 +32,7 @@ def tool_context_requirement(name):
     """Shared project context used by execution and discovery."""
     if name in DISCOVERY_TOOL_NAMES or name in {
             "list_projects", "create_project", "select_project", "import_gxw_project", "get_project_artifacts",
+            "export_project_review",
             "get_operation_status", "get_design_context", "propose_design_plan", "confirm_design_plan",
             "get_native_engineering_session", "pause_native_engineering_session"}:
         return "none"

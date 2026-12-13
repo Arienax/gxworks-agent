@@ -193,6 +193,7 @@ def register_bus_motion_tools(registry):
     definitions = (
         (bus_motion.inspect_motion_project,
          "读取 QD77MS PCW、RD77GF4 GX3 的系统、标记检测、轴、定位、块启动、同步参数和凸轮清单。"
+         '只查凸轮清单用 sections=["cams"]。按 motion.cams[].cam_number 选表，再用同一 path 和 cam_number 调用 diagnose_cam_curve。'
          "plc_interface 返回模块相对地址和已配启动号，findings 检查模块引用。axes 筛轴，sections 筛节点，"
          "first 和 count 分页读取非空定位行，默认 1 到 50。",
          {"path": path, "module_member": path, "sections": _array({"type": "string", "enum": list(READ_SECTIONS)}, len(READ_SECTIONS)),

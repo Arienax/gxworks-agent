@@ -200,6 +200,14 @@ def test_gx3_mcp_paging_bounds_st_and_fbd(tmp_path):
                 result = await _call(client, "read_gx3_source", gx3_ref=ref, source=ST_MEMBER, offset=offset)
                 assert result["total_blocks"] == 1 and result["offset_unit"] == "text_chunk"
                 assert result["items"][0]["static_check"]["dialect"] == "gx3_strict"
+                if offset == 0:
+                    first = result["items"][0]
+                    following = await _call(client, "read_gx3_source", gx3_ref=ref, source=ST_MEMBER,
+                                            offset=first["item_offset"], detail_offset=first["next_detail_offset"])
+                    second, = following["items"]
+                    assert second["detail_offset"] == len(first["references"])
+                    assert second["references"][0]["line"] == first["references"][-1]["line"] + 1
+                    assert second["references"][0]["binding"]["device"] == "D0"
                 chunks.extend(row["source"] for row in result["items"])
                 assert result["next_offset"] is None or result["next_offset"] > offset
                 offset = result["next_offset"]

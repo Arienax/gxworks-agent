@@ -3,7 +3,7 @@
 
 import { GitCommitHorizontal } from "lucide-react";
 import { useState } from "react";
-import type { Project } from "../api/client";
+import { projectReviewUrl, type Project } from "../api/client";
 import { Badge, Button, Modal } from "../components/ui";
 import type { Locale } from "../i18n";
 import { useResource } from "../lifecycle/useResource";
@@ -77,6 +77,11 @@ export function VersionHistory({ project, viewedId, canActivate, locale, t, onCl
             ))}</p>}
             <div className="version-history-actions">
               <Button onClick={() => onView(selected.id)}>{t("查看版本")}</Button>
+              {selected.artifacts?.some(a => a.available && (a.id === "gxw" || a.id === "st")) && (
+                <a className="text-button" href={projectReviewUrl(project.id, selected.id)} download>
+                  {t("下载 Git 审阅目录 (ZIP)")}
+                </a>
+              )}
               <Button disabled={!canActivate || selected.id === project.active_version_id} onClick={() => onActivate(selected.id)}>
                 {t("设为当前版本")}
               </Button>

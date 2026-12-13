@@ -17,7 +17,7 @@ metadata:
 
 先确定输入是新需求、Agent 保存版本、外部 GXW/CSV，还是已打开的 GX Works2 / GX Works3 工程，再选择对应入口。用户指定的工作目录、CPU、语言、程序名和版本直接沿用。当前连接的 MCP 可能来自另一份安装；更新本技能不会重启或切换服务，不能把某份源码的能力当成当前连接已支持的能力。
 
-若当前连接列出 `gxworks_discover`、`gxworks_read`、`gxworks_apply`，下文工具名均为操作名。已知名称时用 `gxworks_discover(name=操作名)` 查参数，按 `via` 传 `name` 和 `arguments`。未知名称时用 `query` 搭配工程格式或 CPU 搜索。返回的 `next_actions` 也按同一方式调用。
+若当前连接列出 `gxworks_discover`、`gxworks_read`、`gxworks_apply`，下文工具名均为操作名。用 `query` 搭配工程格式或 CPU 搜索。连续读取可一次说明顺序，例如“先盘点 .gx3，再追踪 Y3”。复用各项的 `inputSchema`，按 `via` 逐项传 `name` 和 `arguments`，后一步使用上一步实际返回的引用。缺少参数定义时用 `gxworks_discover(name=操作名)` 单独查询。返回的 `next_actions` 也按同一方式调用。
 
 ## 入口选择
 

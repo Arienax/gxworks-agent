@@ -266,6 +266,7 @@ class GenerationWorkflow:
                     program_name=self.program_name, revision=self.revision, previous_ladder=self.previous_json,
                     project_id=self.project_id, native_delivery=self.dependencies.native_delivery,
                     acceptance_cases=self.acceptance_cases,
+                    on_assessed=lambda row: self._emit("candidate_attempt", row),
                     on_stage=lambda stage, message: self._emit("progress", {"stage": stage, "message": message}),
                 )
             from plc.specification.provenance import handoff_snapshot
