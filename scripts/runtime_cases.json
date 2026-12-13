@@ -1,0 +1,61 @@
+{
+  "cases": [
+    {
+      "case_id": "contact",
+      "plc_model": "FX3U",
+      "initial_request": "FX3U 梯形图。Y0 每个扫描周期跟随常开输入 X0，无保持。",
+      "held_out_cases": [
+        {"case_id": "pulse", "scan_ms": 10, "steps": [
+          {"at_ms": 0, "set": {"X0": 0}, "expect": {"Y0": 0}},
+          {"at_ms": 10, "set": {"X0": 1}, "expect": {"Y0": 1}},
+          {"at_ms": 20, "set": {"X0": 0}, "expect": {"Y0": 0}}
+        ]}
+      ]
+    },
+    {
+      "case_id": "stop_priority",
+      "plc_model": "FX3U",
+      "initial_request": "FX3U 梯形图。X0 和 X1 均为常开按钮，按下为 1。X0 启动 Y0 并自保持，X1 停止 Y0，停止优先。初始 Y0 为 0。",
+      "acceptance_cases": [
+        {"case_id": "start_hold", "scan_ms": 10, "steps": [
+          {"at_ms": 0, "set": {"X0": 1, "X1": 0}},
+          {"at_ms": 10, "set": {"X0": 0}, "expect": {"Y0": 1}}
+        ]}
+      ],
+      "held_out_cases": [
+        {"case_id": "simultaneous_then_release", "scan_ms": 10, "steps": [
+          {"at_ms": 0, "set": {"X0": 1, "X1": 0}, "expect": {"Y0": 1}},
+          {"at_ms": 10, "set": {"X0": 0}, "expect": {"Y0": 1}},
+          {"at_ms": 20, "set": {"X0": 1, "X1": 1}, "expect": {"Y0": 0}},
+          {"at_ms": 30, "set": {"X0": 0, "X1": 0}, "expect": {"Y0": 0}}
+        ]}
+      ]
+    },
+    {
+      "case_id": "mutual_exclusion",
+      "plc_model": "FX3U",
+      "initial_request": "FX3U 梯形图。仅 X0 为 1 时 Y0 亮，仅 X1 为 1 时 Y1 亮，两个输入相同则两个输出都灭，不保持。",
+      "held_out_cases": [
+        {"case_id": "both_directions", "scan_ms": 10, "steps": [
+          {"at_ms": 0, "set": {"X0": 0, "X1": 0}, "expect": {"Y0": 0, "Y1": 0}},
+          {"at_ms": 10, "set": {"X0": 1}, "expect": {"Y0": 1, "Y1": 0}},
+          {"at_ms": 20, "set": {"X1": 1}, "expect": {"Y0": 0, "Y1": 0}},
+          {"at_ms": 30, "set": {"X0": 0}, "expect": {"Y0": 0, "Y1": 1}}
+        ]}
+      ]
+    },
+    {
+      "case_id": "threshold",
+      "plc_model": "FX3U",
+      "initial_request": "FX3U 梯形图。D0 是有符号 16 位整数。仅当 X0 为 1 且 D0 大于或等于 50 时置 Y0 为 1，其他情况置 0，无保持。",
+      "held_out_cases": [
+        {"case_id": "limit_and_enable", "scan_ms": 10, "steps": [
+          {"at_ms": 0, "set": {"X0": 1, "D0": 49}, "expect": {"Y0": 0}},
+          {"at_ms": 10, "set": {"D0": 50}, "expect": {"Y0": 1}},
+          {"at_ms": 20, "set": {"D0": 51}, "expect": {"Y0": 1}},
+          {"at_ms": 30, "set": {"X0": 0}, "expect": {"Y0": 0}}
+        ]}
+      ]
+    }
+  ]
+}

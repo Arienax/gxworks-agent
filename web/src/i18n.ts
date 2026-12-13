@@ -1084,6 +1084,7 @@ const words: Record<string, string> = {
   "正在查看": "Viewing",
   "后续版本": "Child versions",
   "查看版本": "Open version",
+  "下载 Git 审阅目录 (ZIP)": "Download Git review (ZIP)",
   "对比版本": "Compare with version",
   "查看差异": "View differences",
   "暂无可比较的程序": "No comparable saved programs",

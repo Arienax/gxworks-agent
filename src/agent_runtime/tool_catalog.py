@@ -4,7 +4,7 @@
 """Public tool declarations grouped by their stable capabilities."""
 from __future__ import annotations
 from itertools import chain
-from agent_runtime.tool_policy import SAFE_TOOL_NAMES
+from agent_runtime.tool_policy import REQUEST_KEY_SCHEMA, SAFE_TOOL_NAMES
 from agent_runtime.tool_registry import ToolDefinition
 from knowledge.manual_locator import PDF_READ_GUIDANCE
 from simulator.io_example import IO_EXAMPLE_SCHEMA
@@ -56,18 +56,28 @@ _EMPTY_OBJECT_SCHEMA = {"type": "object", "properties": {}, "additionalPropertie
 def project_definitions(generation):
     yield ToolDefinition(
         "get_current_project",
-        "查询 Agent 工程选择状态；未选中时正常返回 selection_status=none 和发现入口，不代表 GX Works2 没有打开工程。",
+        "查询 Agent 工程选择状态。已选工程的版本、仿真或交付结果直接用 get_operation_status。"
+        "未选中时正常返回 selection_status=none 和发现入口，不代表 GX Works2 没有打开工程。",
         _EMPTY_OBJECT_SCHEMA,
         _get_current_project,
     )
     yield ToolDefinition('get_operation_status',
-    '查询当前选定工程中真实的提案或执行任务回执。提供 proposal_id 或 execution_job_id 中的一项；返回当前状态、已有执行结果及其保存版本标识，不批准或重试操作。',
+    '直接核对已选 GX2 工程的版本、仿真结果或操作回执。给出 version_id 时无需先查询工程列表或选择状态。'
+    '用 request_key、proposal_id 或 execution_job_id 找回原回执，或用 version_id 汇总该版本交付证据。'
+    '可指定 run_ids 和 required_checks。要求 Simulator2 实际执行时使用 simulator2，内存测试不能满足此项。查询不会执行编译、仿真或审批。',
     {'type': 'object', 'properties': {
+        'request_key': REQUEST_KEY_SCHEMA,
+        'version_id': {'type': 'string', 'minLength': 1, 'maxLength': 128},
+        'run_ids': {'type': 'array', 'minItems': 1, 'uniqueItems': True,
+                    'items': {'type': 'string', 'minLength': 1, 'maxLength': 128}},
+        'required_checks': {'type': 'array', 'minItems': 1, 'uniqueItems': True,
+                            'items': {'type': 'string', 'enum': ['save', 'compile', 'native_save', 'cold_reopen',
+                                                                 'scenarios', 'simulator2']}},
         'proposal_id': {'type': 'string', 'minLength': 1, 'maxLength': 128,
                         'pattern': r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}'},
         'execution_job_id': {'type': 'string', 'minLength': 1, 'maxLength': 128,
                              'pattern': r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}'}},
-        'oneOf': [{'required': ['proposal_id']}, {'required': ['execution_job_id']}],
+        'oneOf': [{'required': [key]} for key in ('request_key', 'proposal_id', 'execution_job_id', 'version_id')],
         'additionalProperties': False}, _get_operation_status)
     yield ToolDefinition('get_native_engineering_session',
     '读取选定工程的持续原生会话、当前确认修订、未保存状态和真实执行回执；省略 session_id 时查询该工程唯一的活动会话，不操作原生页面。',
@@ -393,15 +403,18 @@ def native_definitions(generation):
     _engineering_fbd_schema(),
     generation.fbd, confirmation_required=True)
     yield ToolDefinition('read_st_project',
-    '读取保存 GXW 中既有 ST Program、FB 或 FUNCTION 的正文、返回类型、局部声明、资源及任务成员；program 使用返回的逻辑 POU 名称。只读，不根据正文生成工程。',
-    {'type': 'object', 'properties': {'program': {'type': 'string'}, 'data_base64': {'type': 'string'}},
+    '读取 GXW 的 ST Program、FB 或 FUNCTION 正文、返回类型、局部声明、资源及任务成员。program 使用逻辑 POU 名称。'
+    '选择单个来源后 include_references=true 可查询读写位置、声明和地址，使用 reference_offset 翻页。只读。',
+    {'type': 'object', 'properties': {'program': {'type': 'string'}, 'data_base64': {'type': 'string'},
+        'include_references': {'type': 'boolean'}, 'reference_offset': {'type': 'integer', 'minimum': 0}},
      'additionalProperties': False}, _read_st_project)
     yield ToolDefinition('create_st_candidate',
     (
         '新工程用 generate 提交 st_text 与 declarations。公开版已停用本工具的 create_st_program。'
         '明确要求可见操作时，可在支持的 execute_native_engineering 批次中使用 create_st_program 和已有工程的实际 resource/task。'
         'edit_st_program/edit_st_fb/edit_st_function/edit_st_source 联合离线写入正文与声明，保留源码身份及 FUNCTION 返回类型；declarations 给出完整列表则替换，省略则保留。'
-        'import 导入 GXW；from_candidate 接受 v2 的 program、declaration_edits.upserts 和 task_binding。'
+        '先用 read_st_project 读取准确的逻辑 source_name。operation=import 导入 GXW，传 program 与 data_base64。'
+        'from_candidate 接受 v2 的 program、declaration_edits.upserts 和 task_binding。'
         '已有 GXW 的正文和声明绑定实际 Program 与任务。'
         '新建时未提供 GXW 则交付 ST 源码和全局标签 CSV，交付格式与检查状态见 delivery 和 validation。'
     ),

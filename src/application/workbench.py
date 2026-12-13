@@ -23,10 +23,13 @@ from application.workspace import (
 )
 from agent_runtime.messages import ToolCall
 from agent_runtime.runtime import public_tool_result_data
+from agent_runtime.tool_errors import ToolPreconditionError
+from agent_runtime.tool_policy import GX2_REQUEST_TOOLS, REQUEST_KEY_SCHEMA
 
 
 from application.attachments import AttachmentService
 from application.project_commands import ProjectCommands
+from application.generation_runtime import DSH, GENERATION_RUNTIMES, PYTHON_WORKFLOW, canonical_runtime_name
 from application.job_submission import JobSubmission
 from application.job_execution import JobExecution
 from application.proposal_workflow import ProposalWorkflow
@@ -46,6 +49,8 @@ class WorkbenchService:
         self.receipt_store = None if read_only else ToolReceiptStore(self.state_dir / "tool_receipts")
         self.projects = ProjectService(workspace, receipt_store=self.receipt_store)
         self.store = self.projects.store
+        from application.gx2_operation_requests import GX2OperationRequests
+        self.gx2_requests = GX2OperationRequests(self)
         self.read_only = read_only
         self.exclusive_workspace = exclusive_workspace
         if settings is None:
@@ -54,10 +59,11 @@ class WorkbenchService:
         self.settings = settings
         self.model_factory = model_factory or self.settings.model_snapshot
         # Injected model factories retain their existing offline/test contract.
-        self.generation_runtime = generation_runtime or (
-            'legacy' if model_factory is not None else os.environ.get('GXWORKS_GENERATION_RUNTIME', 'dsh'))
-        if self.generation_runtime not in {'dsh', 'legacy'}:
-            raise ValueError('GXWORKS_GENERATION_RUNTIME must be dsh or legacy')
+        runtime = generation_runtime or (
+            PYTHON_WORKFLOW if model_factory is not None else os.environ.get('GXWORKS_GENERATION_RUNTIME', DSH))
+        self.generation_runtime = canonical_runtime_name(runtime)
+        if self.generation_runtime not in GENERATION_RUNTIMES:
+            raise ValueError('GXWORKS_GENERATION_RUNTIME must be ' + ' or '.join(GENERATION_RUNTIMES))
         self._dsh_jobs = None
         self._dsh_runtime_factory = dsh_runtime_factory
         self.lock = None
@@ -320,7 +326,11 @@ class WorkbenchService:
         return self.job_execution.read_gx(ctx, snapshot)
 
     def _run_job(self, ctx, snapshot, context, images, provider):
-        if snapshot.get('generation_runtime') == 'dsh':
+        use_dsh = snapshot.get('generation_runtime') == DSH
+        if snapshot['kind'] in {'analysis', 'generation', 'direct_generation'}:
+            # Record the actual dispatch, including jobs that fail before producing output.
+            ctx.emit('generation_runtime', {'name': DSH if use_dsh else PYTHON_WORKFLOW})
+        if use_dsh:
             with self._lifecycle_lock:
                 if self._closing:
                     raise RuntimeError('Workbench service is closing')
@@ -374,8 +384,43 @@ class WorkbenchService:
             raise ConflictError("Saved read does not match this call")
         return response["data"]
 
+    def agent_tools(self):
+        """Advertise request recovery on application-backed tools, outside model input schemas."""
+        tools = self.projects.runtime.list_tools()
+        for schema in tools:
+            tool = schema["function"]
+            if tool["name"] in GX2_REQUEST_TOOLS:
+                tool["parameters"]["properties"]["request_key"] = dict(REQUEST_KEY_SCHEMA)
+                tool["description"] += " 可用 request_key 重试并通过 get_operation_status 查询原请求。"
+        return tools
+
+    def _requested_agent_call(self, command, *, observe_client, before_write, direct_input):
+        arguments = dict(command["arguments"])
+        key = arguments.pop("request_key")
+        identifiers = ("proposal_id", "execution_job_id", "version_id")
+
+        def dispatch(task_id):
+            result = self.agent_call(dict(command, call_id=task_id, arguments=arguments),
+                                     observe_client=observe_client, before_write=before_write, direct_input=direct_input)
+            return {**result["data"], **{k: result[k] for k in identifiers if result.get(k)}}
+
+        try:
+            envelope = self.gx2_requests.submit(key, project_id=command["project_id"],
+                version_id=command.get("version_id"), operation=command["name"], arguments=arguments,
+                change_scope=command.get("change_scope"), direct_input=direct_input, program=command.get("program"),
+                access="service", invoke=dispatch)
+        except ToolPreconditionError as error:
+            envelope = {"ok": False, "tool": command["name"], "error": error.payload()}
+        return {"data": envelope, "content": json.dumps(envelope, ensure_ascii=False),
+                "is_error": not envelope["ok"], "call_id": command["call_id"], "name": command["name"],
+                **{k: envelope[k] for k in identifiers if envelope.get(k)}}
+
     def agent_call(self, command, *, observe_client=True, direct_request=False, before_write=None, direct_input=None):
         self.writable()
+        if (not direct_request and command.get("name") in GX2_REQUEST_TOOLS
+                and "request_key" in (command.get("arguments") or {})):
+            return self._requested_agent_call(command, observe_client=observe_client,
+                                              before_write=before_write, direct_input=direct_input)
         if command.get('name') in {'get_operation_status', 'get_native_engineering_session', 'pause_native_engineering_session'}:
             # Execution workers may hold the workspace writer lock while GX
             # runs. Read atomic public receipts without waiting for that write
@@ -465,8 +510,24 @@ class WorkbenchService:
             raise KeyError('No native session is owned by this application process')
         return self.execution.request_live_session_pause(project_id, session_id)
 
-    def operation_status(self, project_id, *, proposal_id=None, execution_job_id=None):
-        return self.operation_receipts.get(project_id, proposal_id=proposal_id, execution_job_id=execution_job_id)
+    def operation_status(self, project_id, *, proposal_id=None, execution_job_id=None, request_key=None,
+                         version_id=None, run_ids=None, required_checks=None):
+        from application.engineering_delivery import evaluate_gx2_version
+        if sum(v is not None for v in (proposal_id, execution_job_id, request_key, version_id)) != 1:
+            raise ValueError("Provide exactly one operation or version identifier")
+        if version_id is not None:
+            result = {"project_id": project_id, "version_id": version_id, "status": "saved"}
+        elif request_key is not None:
+            result = self.gx2_requests.status(project_id, request_key)
+        else:
+            result = self.operation_receipts.get(project_id, proposal_id=proposal_id, execution_job_id=execution_job_id)
+        if result.get("version_id"):
+            version = self.projects.raw_version(project_id, result["version_id"])
+            result["engineering_delivery"] = evaluate_gx2_version(
+                self.projects, project_id, version, run_ids=run_ids, required_checks=required_checks)
+        elif run_ids or required_checks:
+            raise ToolPreconditionError("GX2_VERSION_REQUIRED", "该操作还没有保存版本，不能关联仿真结果。")
+        return result
 
     @staticmethod
     def _command_scope(command, context):

@@ -1,0 +1,270 @@
+# Copyright 2026 Arienax
+# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+
+"""ST reference locations and access directions shared by GXW and GX3."""
+from functools import cached_property
+import re
+
+from plc.st_frontend import GX3_TYPED_DEVICE, Node, Parser, STUncovered, parse_source
+from plc.st_semantics import Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable, literal_value
+from plc.target_identity import PLATFORM_GXWORKS3, target_platform
+from plc.validation import DEVICE_ADDRESS_RE, device_address_status
+
+_SYMBOL = re.compile(r"(?:%[A-Z]+)?[^\W\d]\w*(?:\.\w+)*")
+
+
+class STReferences:
+    def __init__(self, interfaces=None, *, gx3=False, scope_for=None):
+        self.gx3 = gx3
+        self.scope_for = scope_for
+        self.unit_index = 0
+        self.interfaces = interfaces or {}
+        self.references = []
+        self.reasons = []
+        self.guards = ()
+
+    def add(self, node, symbol, access):
+        self.references.append(dict(
+            symbol=symbol, access=access, line=node.span.line, column=node.span.column,
+            offset=node.span.start, end_offset=node.span.end, unit_index=self.unit_index,
+            guards=self.guards,
+        ))
+
+    def visit(self, node, access="read"):
+        if node is None:
+            return
+        if not isinstance(node, Node):
+            if isinstance(node, (tuple, list)):
+                for part in node:
+                    self.visit(part, access)
+            return
+        kind, *fields = node
+        if fields and isinstance(fields[-1], int):
+            fields.pop()  # Expression tuples include their source offset.
+        if kind == "atom":
+            symbol = fields[0]
+            device = self.gx3 and GX3_TYPED_DEVICE.fullmatch(symbol)
+            if device:
+                self.add(node, device[1], access)
+            elif _SYMBOL.fullmatch(symbol):
+                try:
+                    if literal_value(symbol) is None:
+                        self.add(node, symbol, access)
+                except ValueError:
+                    self.reasons.append("ST literal could not be verified")
+        elif kind == "index":
+            base, indices = fields
+            start = len(self.references)
+            self.visit(base, access)
+            if len(self.references) > start:
+                self.references[start]["indexed"] = True
+            self.visit(indices)
+        elif kind == "member":
+            base, _ = fields
+            self.visit(base, access)
+            self.reasons.append("ST access to an indexed structure member is only resolved to its base")
+        elif kind == "assign":
+            start = len(self.references)
+            self.visit(fields[1])
+            inputs = tuple(dict.fromkeys(ref["symbol"] for ref in self.references[start:]
+                                       if ref["access"] in {"read", "read_write"}))
+            indexed = tuple(ref["symbol"] for ref in self.references[start:] if ref.get("indexed"))
+            start = len(self.references)
+            self.visit(fields[0], "write")
+            for ref in self.references[start:]:
+                if ref["access"] == "write":
+                    ref["inputs"] = inputs
+                    ref["statement_end"] = node.span.end
+                    if indexed:
+                        ref["indexed_inputs"] = indexed
+        elif kind in {"binary", "unary"}:
+            self.visit(fields[1:])
+        elif kind == "call":
+            self.call(node, *fields)
+        elif kind == "if":
+            self.if_statement(*fields)
+        elif kind == "for":
+            self.visit(fields[0], "read_write")
+            self.visit(fields[1:])
+        elif kind in {"while", "repeat", "case"}:
+            self.visit(fields)
+            self.reasons.append(f"ST {kind.upper()} execution conditions are not resolved")
+        else:
+            self.visit(fields, access)
+
+    def if_statement(self, arms, otherwise):
+        outer = self.guards
+        rejected = ()
+        for condition, body in arms:
+            self.guards = outer + rejected
+            self.visit(condition)
+            self.guards += ((True, condition),)
+            self.visit(body)
+            rejected += ((False, condition),)
+        self.guards = outer + rejected
+        self.visit(otherwise)
+        self.guards = outer
+
+    def call(self, node, name, args):
+        parameters = self.interfaces.get(name)
+        self.add(node, name, "call")
+        self.references[-1].update(arity=len(args), positional=all(arg.kind != "named" for arg in args))
+        outputs = {"VAR_OUTPUT": "write", "VAR_IN_OUT": "read_write", "VAR_INPUT": "read",
+                   "VAR_INPUT_CONSTANT": "read", "VAR_IN_EXT": "read"}
+        roles = {}
+        if self.scope_for:
+            try:
+                symbols = self.scope_for(self.unit)
+                definition, instance = symbols.callable(name)
+                if instance or definition:
+                    parameters = None  # A flattened name map cannot disambiguate scoped FB instances.
+                if definition and (instance or definition.kind == 'function'):
+                    roles = {id(value): outputs.get(formal.class_name)
+                             for formal, value, _ in bind_arguments(definition, args).values()}
+            except ValueError:
+                parameters = None
+        for index, arg in enumerate(args):
+            if arg.kind == "named":
+                _, formal, operator, value, _ = arg
+                role = outputs.get((parameters or {}).get(formal))
+                if operator == "=>":
+                    role = "write"
+                elif formal == "EN":
+                    role = "read"
+            else:
+                value = arg
+                if self.gx3 and name == "OUT_T":  # FX5U sample includes explicit TC coil destination.
+                    role = "write" if index == len(args) - 2 else "read"
+                elif parameters is not None and all(cls == "VAR_INPUT" for cls in parameters.values()):
+                    role = "read"
+                else:
+                    role = None
+            role = roles.get(id(value), role)
+            if role is None:
+                self.reasons.append(f"ST call parameter direction is unresolved for {name}")
+            self.visit(value, role or "unknown")
+
+    def collect(self, parsed):
+        for self.unit_index, self.unit in enumerate(parsed.units):
+            self.visit(self.unit.body)
+        return self.references
+
+
+class STAnalysis:
+    """Own a single source revision, its CPU and its declaration environment."""
+    def __init__(self, source, cpu, *, language='st', project_context=None, callable_sources=None,
+                 parsed=None, references=None, interfaces=None):
+        from plc.target_support import normalize_target_cpu
+
+        self.source = source
+        self.cpu = normalize_target_cpu(cpu)
+        self.gx3 = target_platform(self.cpu) == PLATFORM_GXWORKS3
+        self.language = language
+        self.context = project_context
+        self.callable_sources = callable_sources
+        self.interfaces = interfaces
+        if parsed is not None:
+            self.parsed = parsed
+            # Calls need the selected POU's formals, which can differ between revisions.
+            if references is not None and not any(ref['access'] == 'call' for ref in references):
+                self.references = references
+        self._scopes = {}
+
+    @cached_property
+    def parsed(self):
+        if not isinstance(self.source, str) or len(self.source) > 512000:
+            raise STUncovered('ST source is absent or exceeds the inspection size limit')
+        return parse_source(self.source, gx3=self.gx3)
+
+    @cached_property
+    def parser(self):
+        parser = Parser(self.source, gx3=self.gx3)
+        parser.body(parsed=self.parsed)
+        return parser
+
+    def scope(self, unit):
+        if id(unit) not in self._scopes:
+            self._scopes[id(unit)] = Symbols(unit, parsed=self.parsed, project_context=self.context,
+                                             callable_sources=self.callable_sources, gx3=self.gx3)
+        return self._scopes[id(unit)]
+
+    @cached_property
+    def references(self):
+        return STReferences(self.interfaces, gx3=self.gx3, scope_for=self.scope).collect(self.parsed)
+
+    def resolve(self, ref, symbol=None):
+        unit = self.parsed.units[ref['unit_index']]
+        symbols = self.scope(unit)
+        name = symbol or ref['symbol']
+        root = name.split('.')[0]
+        binding = symbols.binding(root)
+        declaration = binding.declaration
+        origin = dict(binding.origin)
+        if unit.name != '__BODY__':
+            origin['unit'] = unit.name
+        if binding.error:
+            return dict(origin, status='ambiguous' if origin.get('candidates') else 'unverified')
+        indexed = ref.get('indexed') if symbol is None else name in ref.get('indexed_inputs', ())
+        if declaration is not None:
+            origin.update(data_type=declaration.data_type, name=declaration.name)
+            # A member's address cannot be inferred from the base declaration.
+            address = declaration.address.upper() if name == root and not origin.get('address_status') and not indexed else ''
+            state = 'bound' if declaration.data_type and name == root else 'unverified'
+        elif symbol is None and ref['access'] == 'call':
+            if name in symbols.pous and symbols.pous[name].kind in {'function', 'function_block'}:
+                return dict(origin, status='bound', scope='call')
+            form = gx3_call_form(self.cpu, name, ref['arity'], ref['positional']) if self.gx3 else 'unverified'
+            return dict(origin, status='bound' if form == 'bound' else 'unverified', scope='call', cpu_form=form)
+        else:
+            address = '' if indexed else name
+            state = 'bound'
+            if DEVICE_ADDRESS_RE.fullmatch(name):
+                origin['scope'] = 'device'
+        if address and self.gx3 and (gx3_device_unavailable(self.cpu, address)
+                                     or self.cpu == 'R04CPU' and address.rstrip('0123456789') in {'LST', 'LSTS'}):
+            address = ''
+        if address and state == 'bound' and device_address_status(address, self.cpu) == 'valid':
+            if declaration is None:
+                origin['scope'] = 'device'
+            return dict(origin, status=state, device=address, address_status='bound')
+        if declaration is None:
+            state = 'unverified'
+        return dict(origin, status=state, address_status='unverified')
+
+    def reference_rows(self):
+        for ref in self.references:
+            yield dict(reference_location(ref), symbol=ref['symbol'], binding=self.resolve(ref))
+
+
+def reference_location(ref):
+    return {key: ref[key] for key in ('access', 'offset', 'end_offset', 'line', 'column')}
+
+
+def reference_impact(before, after, *, limit=6):
+    """Compare read/write targets within a single POU, ignoring formatting and repeated uses."""
+    def targets(analysis):
+        result, uncertain = {}, 0
+        for ref in analysis.references:
+            if ref['access'] == 'call':
+                continue
+            binding = analysis.resolve(ref)
+            if binding['status'] != 'bound' or ref['access'] == 'unknown':
+                uncertain += 1
+                continue
+            owner = {key: binding[key] for key in ('scope', 'unit', 'table', 'row_id', 'device') if key in binding}
+            for access in ('read', 'write') if ref['access'] == 'read_write' else (ref['access'],):
+                key = (access, ref['symbol'], *owner.items())
+                result[key] = dict(owner, symbol=ref['symbol'], access=access)
+        return result, uncertain
+
+    try:
+        old, old_unknown = targets(before)
+        new, new_unknown = targets(after)
+    except (ValueError, RecursionError):
+        return dict(status='unverified')
+    added = [row for key, row in new.items() if key not in old]
+    removed = [row for key, row in old.items() if key not in new]
+    return dict(status='partial' if old_unknown or new_unknown else 'compared',
+                unverified_before=old_unknown, unverified_after=new_unknown,
+                added_count=len(added), removed_count=len(removed),
+                added=added[:limit], removed=removed[:limit], truncated=max(len(added), len(removed)) > limit)

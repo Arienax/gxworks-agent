@@ -451,7 +451,17 @@ class DeliveryDiff(PublicResource):
     property_changes: ProgramPropertyChanges
 
 
+class EngineeringDelivery(PublicResource):
+    artifact: JsonObject
+    required_checks: list[str]
+    checks: dict[str, str]
+    goal_status: Literal["passed", "failed", "unverified", "blocked", "pending", "running"]
+    activation_blocked: bool
+    scenarios: list[JsonObject]
+
+
 class DeliverySummary(ExtensibleResource):
+    engineering_delivery: EngineeringDelivery
     delivery: JsonObject | None = None
     project_id: str
     project_name: str

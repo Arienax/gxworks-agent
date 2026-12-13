@@ -20,7 +20,7 @@ from plc.validation import PLCJsonValidationError, should_auto_repair_validation
 
 class LadderCandidateFlow:
     def __init__(self, *, candidates, output_dir, plc_model, program_name, revision, previous_ladder,
-                 project_id=None, native_delivery=False, on_stage=None, acceptance_cases=None):
+                 project_id=None, native_delivery=False, on_stage=None, acceptance_cases=None, on_assessed=None):
         self.candidates = candidates
         self.output_dir = output_dir
         self.plc_model = plc_model
@@ -30,6 +30,7 @@ class LadderCandidateFlow:
         self.project_id = project_id
         self.native_delivery = native_delivery
         self.on_stage = on_stage or (lambda stage, message: None)
+        self.on_assessed = on_assessed
         self.wire = None
         self.ladder = None
         self.prepared = None
@@ -67,6 +68,13 @@ class LadderCandidateFlow:
         self.traces = finite_behavior_traces(self.spec) if self.spec.get("behavior_constraints") else None
 
     def assess(self, program, *, allow_field_repair=True):
+        self._assess(program, allow_field_repair=allow_field_repair)
+        if self.on_assessed:
+            self.on_assessed({"status": "rejected" if self.issues else "accepted",
+                              "code": self.issues[0].get("category") if self.issues else None,
+                              "gx_compile_status": self.delivery.get("validation", {}).get("gx_compile")})
+
+    def _assess(self, program, *, allow_field_repair):
         from application.generation_agent import prepare_model_candidate
 
         self.wire = program
@@ -129,7 +137,8 @@ class LadderCandidateFlow:
         value = apply(self.ladder, patch, repair)
         self.local_field_repair = True
         self.on_stage("deterministic_field_repair", "已按唯一可核对的指令或字段写法修正候选")
-        self.assess(value, allow_field_repair=False)
+        # A deterministic correction is part of this same submission.
+        self._assess(value, allow_field_repair=False)
 
     def _partial(self, program):
         if "r" in program:
@@ -142,6 +151,8 @@ class LadderCandidateFlow:
         self.wire, self.error = program, error
         self._validation_failure(error)
         self.issues[0].update(diagnostic)
+        if self.on_assessed:
+            self.on_assessed({"status": "rejected", "code": "format"})
 
     def _validation_failure(self, error):
         if isinstance(error, CompactProtocolError):

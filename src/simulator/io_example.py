@@ -250,7 +250,11 @@ def load_acceptance_cases(project_id, plc_model, *, project_file=None, spec_revi
     if (stored and 'spec_revision' not in document
             or 'spec_revision' in document and document['spec_revision'] != spec_revision):
         return None, 'acceptance_spec_revision_mismatch'
-    cases = document.get('cases')
+    return validate_acceptance_cases(document.get('cases'), plc_model)
+
+
+def validate_acceptance_cases(cases, plc_model):
+    """Validate in-memory cases with the same rules as managed acceptance files."""
     if not isinstance(cases, list) or not 1 <= len(cases) <= 16:
         return None, 'invalid_acceptance_cases'
     ids = set()

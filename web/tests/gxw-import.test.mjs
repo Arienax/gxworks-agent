@@ -83,6 +83,7 @@ function sandbox() {
     api: async (...args) => { calls.push(args); return transport(...args); },
     key: () => `gxw-request-${++sequence}`, activeJob: () => false, isFBDModel: (value) => value?.nodes !== undefined,
     isSFCModel: (value) => value?.graph !== undefined, artifactUrl: (...parts) => parts.join("/"),
+    projectReviewUrl: (pid, vid) => `/api/projects/${pid}/versions/${vid}/exports/review.zip`,
   };
   function load(relative) {
     const filename = path.resolve(root, relative);
@@ -626,9 +627,11 @@ test("Version History shows a change of source language and added and removed PO
     ],
   }));
   const h = s.host(VersionHistory, {
-    project: { id: "p", versions: [{ id: "v1" }, { id: "v2", parent_version_id: "v1" }] },
+    project: { id: "p", versions: [{ id: "v1" }, { id: "v2", parent_version_id: "v1",
+      artifacts: [{ id: "gxw", available: true }] }] },
     viewedId: "v2", t: x => x,
   });
+  assert.equal(find(h.value, el => el.props?.download)?.props.href, "/api/projects/p/versions/v2/exports/review.zip");
   find(h.value, el => el.props?.children === "查看差异").props.onClick();
   const comparison = find(h.render(), el => el.props?.baseId === "v1");
   const comparisonHost = s.host(comparison.type, comparison.props);

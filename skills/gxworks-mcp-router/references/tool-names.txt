@@ -20,12 +20,14 @@ diagnose_cam_curve
 edit_gxw_project
 edit_st_selection
 execute_native_engineering
+export_project_review
 get_current_program_info
 get_current_project
 get_design_context
 get_diagnostics
 get_fbd_catalog
 get_generation_context
+get_gx3_compile_status
 get_gx3_fbd_context
 get_native_engineering_session
 get_operation_status

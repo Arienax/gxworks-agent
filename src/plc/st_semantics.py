@@ -4,7 +4,7 @@
 """ST semantic binding over the existing GXW and PLC fact owners."""
 from __future__ import annotations
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from copy import copy
 import re
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
@@ -155,13 +155,25 @@ def literal_value(text):
     return kind.decode_bits(value), kind
 
 
+@dataclass(frozen=True)
+class LabelBinding:
+    """A lexical lookup, independent of whether a PLC address is available."""
+    declaration: Declaration | None
+    origin: dict
+    error: ValueError | None = None
+    native_class: int | None = None
+
+
 class Symbols:
     """Bind one current POU using the existing GXW declaration projection."""
     def __init__(self, unit=None, *, parsed=None, project_context=None, callable_sources=None, gx3=False):
         self.unit = unit or Unit('__BODY__', 'program')
         self.context = project_context or {}
+        selected_source = self.context.get('selected_source')
+        if isinstance(selected_source, Mapping):
+            selected_source = selected_source.get('program')
         selected = [pou for pou in self.context.get('pous', [])
-                    if pou.get('program') == self.context.get('selected_source') and pou.get('kind') == 'function']
+                    if selected_source and pou.get('program') == selected_source and pou.get('kind') == 'function']
         if self.unit.name == '__BODY__' and self.unit.kind == 'program' and len(selected) == 1:
             # A saved FUNCTION stores only its implementation in the C1 source.
             # Its return slot is owned by the paired declaration header, rather
@@ -173,6 +185,8 @@ class Symbols:
         self.callable_sources = callable_sources
         self.gx3 = gx3
         self.locals, self.globals, self.pous, self.errors = {}, {}, {}, []
+        self._origins = {}
+        self._bindings = {}
         self.types = dict(parsed.types if parsed else self.unit.types)
         self.options = self.context.get('configuration', {}).get('compile_options', {})
         source_names = {d.name.upper() for d in self.unit.declarations if not d.class_name.startswith('VAR_GLOBAL')}
@@ -183,11 +197,15 @@ class Symbols:
             self.types[structure['name'].upper()] = [self.row(r, gx3=gx3) for r in structure.get('members', [])]
         for table in self.context.get('globals', []):
             for row in table.get('declarations', []):
-                self.add(self.globals, self.row(row, gx3=gx3))
+                self.add(self.globals, self.row(row, gx3=gx3), table.get('source'), row)
         for declaration in (parsed.declarations if parsed else []):
             self.add(self.globals, declaration)
         for pou in self.context.get('pous', []):
-            if pou.get('language') == 'st' and isinstance(pou.get('st_text'), str):
+            selected_pou = (pou.get('program') == selected_source if selected_source else
+                            pou['name'].upper() == self.unit.name.upper())
+            if selected_pou and parsed and parsed.body_only and pou.get('st_text') == self.unit.source:
+                model = replace(self.unit)
+            elif pou.get('language') == 'st' and isinstance(pou.get('st_text'), str):
                 try:
                     model = parse_body(pou['st_text'], gx3=gx3)
                 except ValueError as error:
@@ -200,10 +218,10 @@ class Symbols:
             model.return_type = pou.get('return_type', '')
             model.project_source = pou
             self.pous[model.name.upper()] = model
-            if (pou.get('program') == self.context.get('selected_source') or pou['name'].upper() == self.unit.name.upper()):
-                for declaration in model.declarations:
+            if selected_pou:
+                for declaration, row in zip(model.declarations, pou.get('declarations', [])):
                     if declaration.name.upper() not in source_names:
-                        self.add(self.locals, declaration)
+                        self.add(self.locals, declaration, pou.get('labels') or pou.get('program'), row)
         for pou in parsed.units if parsed else []:
             if pou.kind in {'function', 'function_block'}:
                 if pou.name.upper() in self.pous:
@@ -236,22 +254,71 @@ class Symbols:
         return Declaration(row['name'], row['data_type'], row.get('class_name') or classes.get(row.get('class_code'), 'VAR'),
             initial, initial_text, row.get('device') or '')
 
-    def add(self, table, declaration):
+    def add(self, table, declaration, owner=None, row=None):
         name = declaration.name.upper()
+        scope = 'local' if table is self.locals else 'global'
+        origin = dict(scope=scope)
+        if owner is not None:
+            origin['table'] = owner
+        if row is not None and row.get('row_id') is not None:
+            origin['row_id'] = row['row_id']
+        if row and row.get('address_storage_status') == 'unresolved':
+            origin['address_status'] = 'unverified'
+        if declaration.span:
+            origin.update(start=declaration.span.start, end=declaration.span.end)
+        self._origins.setdefault((scope, name), []).append(origin)
+        self._bindings.pop(name, None)
         if name in table:
             self.errors.append(('ST_DECLARATION', 'Duplicate declaration: ' + declaration.name, 'error'))
         else:
             table[name] = declaration
 
-    def lookup(self, name):
+    def binding(self, name):
         name = name.upper()
+        if name not in self._bindings:
+            self._bindings[name] = self._bind(name)
+        return self._bindings[name]
+
+    def _bind(self, name):
         if self.callable_sources is not None:
-            match = self.callable_sources.label(name)
+            try:
+                match = self.callable_sources.label(name)
+            except GXWFormatError as error:
+                origins = [item for scope in ('local', 'global')
+                           for item in self._origins.get((scope, name), ())]
+                return LabelBinding(None, dict(candidates=origins[:2]) if len(origins) > 1 else {},
+                                    GXWFormatError(str(error)))
             if match:
-                return self.row({key: getattr(match[1], key) for key in ('name', 'data_type', 'class_code', 'device', 'initial_value')}, gx3=self.gx3)
+                table, row = match
+                declaration = self.row({key: getattr(row, key) for key in
+                                        ('name', 'data_type', 'class_code', 'device', 'initial_value')}, gx3=self.gx3)
+                scope = 'global' if table.endswith('.gh') else 'local'
+                origin = next((item for item in self._origins.get((scope, name), ()) if item.get('table') == table),
+                              dict(scope=scope, table=table))
+                return LabelBinding(declaration, origin, native_class=row.class_code)
+        if name in self.context.get('unresolved_locals', ()) and name not in self.locals:
+            return LabelBinding(None, {}, ValueError('Unresolved POU ownership for declaration: ' + name))
+        for scope in ('local', 'global'):
+            origins = self._origins.get((scope, name), ())
+            if len(origins) > 1:
+                return LabelBinding(None, dict(candidates=origins[:2]), ValueError('Duplicate declaration: ' + name))
         if name in self.locals and name in self.globals and self.options.get('global_variable_hiding') is not True:
-            raise ValueError('Ambiguous local/global declaration: ' + name)
-        return self.locals.get(name) or self.globals.get(name)
+            candidates = [self._origins.get((scope, name), [dict(scope=scope)])[0] for scope in ('local', 'global')]
+            return LabelBinding(None, dict(candidates=candidates), ValueError('Ambiguous local/global declaration: ' + name))
+        scope = 'local' if name in self.locals else 'global'
+        declaration = self.locals.get(name) or self.globals.get(name)
+        if declaration is None:
+            return LabelBinding(None, {})
+        origin = self._origins.get((scope, name), [dict(scope=scope)])[0]
+        if not declaration.data_type:
+            return LabelBinding(None, origin, ValueError('Unverified declaration type: ' + name))
+        return LabelBinding(declaration, origin)
+
+    def lookup(self, name):
+        binding = self.binding(name)
+        if binding.error is not None:
+            raise type(binding.error)(str(binding.error))
+        return binding.declaration
 
     def parts(self, data_type, seen=()):
         # Keep the GX declaration parser as the type owner. Resolve named
@@ -1650,8 +1717,10 @@ class Inspector(_DeviceInspector):
                 return 'unknown'
             if literal:
                 return type_family(literal[1])
-            if DEVICE_ADDRESS_RE.fullmatch(node[1]) and self.symbols.lookup(node[1].split('.')[0]) is None:
-                return super().value_type(node)
+            if DEVICE_ADDRESS_RE.fullmatch(node[1]):
+                binding = self.symbols.binding(node[1].split('.')[0])
+                if not binding.error and binding.declaration is None:
+                    return super().value_type(node)
         if kind in {'atom', 'index', 'member'}:
             if kind == 'index':
                 for index in node[2]:
@@ -1839,7 +1908,8 @@ class Inspector(_DeviceInspector):
         if declaration and declaration.address and not initializing:
             self.device_fact(declaration.address, write=True)
             self.guard(_validate_writable_device, declaration.address, '$.st_code', self.model)
-        if target[0] == 'atom' and DEVICE_ADDRESS_RE.fullmatch(target[1]):
+        if (target[0] == 'atom' and DEVICE_ADDRESS_RE.fullmatch(target[1]) and declaration is None
+                and not self.symbols.binding(target[1].split('.')[0]).error):
             self.device_fact(target[1], write=True)
             if self.model in SUPPORTED_PLC_MODELS:
                 self.guard(_validate_writable_device, target[1], '$.st_code', self.model)
@@ -2162,6 +2232,24 @@ _GX3_ST_CALLS = {
 }
 
 
+def gx3_call_form(cpu, name, arity, positional):
+    """Classify the instruction form, separately from operand validation."""
+    if cpu == 'R04CPU' and name == 'OUTHS':
+        return 'unavailable'
+    if (positional and arity in _GX3_ST_CALLS.get(name, ())
+            and (name != 'OUTHS' or gx3_target_identity(cpu)[0] == SERIES_IQF)):
+        return 'bound'
+    return 'unverified'
+
+
+def gx3_device_unavailable(cpu, base):
+    # JY997D55401-AG pp. 58–67 / SH-082488ENG-J pp. 422–439.
+    word = base.split('.')[0]
+    if gx3_target_identity(cpu)[0] == SERIES_IQF:
+        return word in {'M8000', 'D8000'} or word.rstrip('0123456789') in {'LT', 'LST', 'LTS', 'LSTS'}
+    return cpu == 'R04CPU' and word in {'SM8000', 'SD8000'}
+
+
 class GX3Inspector(Inspector):
     """Inspect GX3 source without applying GX2 call or device contracts."""
 
@@ -2175,11 +2263,7 @@ class GX3Inspector(Inspector):
         match = DEVICE_ADDRESS_RE.fullmatch(base)
         prefix, _, bit = match.groups() if match else (base.rstrip('0123456789'), None, None)
         r04 = self.model == 'R04CPU'
-        # JY997D55401-AG pp. 58–67 / SH-082488ENG-J pp. 422–439.
-        if self.fx5 and (base.split('.')[0] in {'M8000', 'D8000'} or prefix in {'LT', 'LST', 'LTS', 'LSTS'}):
-            self.finding('GX3_DEVICE_UNAVAILABLE', f'{base} is unavailable on {self.model}', offset=offset, device=base)
-            return None
-        if r04 and base.split('.')[0] in {'SM8000', 'SD8000'}:
+        if gx3_device_unavailable(self.model, base):
             self.finding('GX3_DEVICE_UNAVAILABLE', f'{base} is unavailable on {self.model}', offset=offset, device=base)
             return None
         if r04 and prefix in {'LST', 'LSTS'}:
@@ -2227,8 +2311,12 @@ class GX3Inspector(Inspector):
                 return None
             if write and 'CONSTANT' in declaration.class_name:
                 self.finding('ST_WRITE_TARGET', 'Constant declaration cannot be assigned', offset=node[-1])
-            if declaration.address and DEVICE_ADDRESS_RE.fullmatch(declaration.address):
-                self.device(declaration.address.upper(), node[-1], write=write)
+            if declaration.address:
+                if DEVICE_ADDRESS_RE.fullmatch(declaration.address.upper()):
+                    self.device(declaration.address.upper(), node[-1], write=write)
+                else:
+                    self.finding('ST_DEVICE_BINDING_COVERAGE', 'Label address mapping requires verification',
+                                 offset=node[-1], severity='unverified')
             base, bounds = self.symbols.parts(declaration.data_type)
             return base.upper() if not bounds else None
         except _GX3ArrayBoundsError as error:
@@ -2288,7 +2376,8 @@ class GX3Inspector(Inspector):
 
     def raw_d(self, node):
         return (node[0] == 'atom' and re.fullmatch(r'D\d+', node[1]) is not None
-                and not self.symbols.lookup(node[1]) and device_address_status(node[1], self.model) == 'valid')
+                and not self.symbols.binding(node[1]).error and not self.symbols.lookup(node[1])
+                and device_address_status(node[1], self.model) == 'valid')
 
     def assignment(self, target, value, *, initializing=False):
         if target[0] not in {'atom', 'index', 'member'} or target[0] == 'atom' and literal_value(target[1]) is not None:
@@ -2347,7 +2436,8 @@ class GX3Inspector(Inspector):
                 types.append(self.expression_type(value))
         self.calls.append(dict(name=name, kind='unbound' if instance or definition else 'instruction',
                                operands=[_literal(v) for v in values], offset=offset))
-        if instance is None and self.model == 'R04CPU' and name == 'OUTHS':
+        form = gx3_call_form(self.model, name, len(args), all(arg[0] != 'named' for arg in args))
+        if instance is None and form == 'unavailable':
             self.finding('GX3_OUTHS_UNAVAILABLE', 'OUTHS is unavailable on R04CPU', offset=offset,
                          suggested_fix='Use OUT_T or OUTH with the appropriate timer time base.')
         elif (instance is None and self.model in {'FX5U', 'R04CPU'} and name in _GX3_TYPED_CONVERSIONS
@@ -2358,8 +2448,7 @@ class GX3Inspector(Inspector):
                 return destination
             self.finding('GX3_CALL_COVERAGE', f'{name} requires a verified {expected} input', offset=offset,
                          severity='unverified')
-        elif (instance is None and len(args) in _GX3_ST_CALLS.get(name, ())
-              and all(arg[0] != 'named' for arg in args) and (name != 'OUTHS' or self.fx5)):
+        elif instance is None and form == 'bound':
             return _GX3_CONVERSIONS.get(name) or (types[0] if name == 'ABS' else None)
         elif (instance.data_type.upper() if instance else name) in _GX3_COUNTER_FBS:
             self.finding('GX3_COUNTER_FB_COVERAGE', 'IEC counter FB compilation and runtime behavior need native verification',

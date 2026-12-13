@@ -9,7 +9,6 @@ registry, validation, artifact bindings and native execution coordinator.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import os
 import threading
@@ -21,10 +20,12 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import (SAFE_TOOL_NAMES, READ_ONLY_TOOL_NAMES, DISCOVERY_TOOL_NAMES,
                                      ToolDefinition, ToolRegistry, build_tool_context)
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS
-from agent_runtime.tool_policy import CANCELLABLE_MOTION_TOOLS, LIVE_EDITOR_TOOL_NAMES, LOCAL_TOOL_NAMES
+from agent_runtime.tool_policy import (CANCELLABLE_MOTION_TOOLS, GX2_REQUEST_TOOLS, GX3_COMPILE_STATUS_TOOL,
+                                       LIVE_EDITOR_TOOL_NAMES, LOCAL_TOOL_NAMES)
 from agent_runtime.runtime import public_tool_result_data
 from application.workbench import WorkbenchService
 from application.design_session import DesignSession
+from application.engineering_requests import mcp_call_path
 from application.instruction_research import new_candidate
 from application.workspace import (
     ConflictError, WorkspaceBusyError, atomic_json, canonical_hash,
@@ -36,6 +37,7 @@ from gxw.protection import GXWProtectionError
 
 SESSION_TOOL_NAMES = (
     "list_projects", "create_project", "select_project", "import_gxw_project",
+    "export_project_review",
     "get_project_artifacts", "get_operation_status", "get_design_context", "propose_design_plan", "confirm_design_plan",
 )
 
@@ -86,6 +88,8 @@ class EngineeringSession:
         self.registry = self._session_registry()
         self._manual_reads = {}
         self.inspection = self.service.projects.inspection
+        from application.gx3_compile_requests import GX3CompileRequests
+        self.inspection.gx3_authoring.compile_requests = GX3CompileRequests(self.workspace, state_dir)
 
     @classmethod
     def attach(cls, service, *, project_id, version_id=None, change_scope=None, program=None, before_write=None,
@@ -146,6 +150,12 @@ class EngineeringSession:
              ("project_id",), self._select_project),
             ("get_project_artifacts", "Return verified managed artifact paths for the selected saved version, without exporting or overwriting files.",
              {}, (), self._artifacts),
+            ("export_project_review", "导出稳定的 Git 审阅目录。指定 .gxw 或 .gx3 的绝对 path，或使用当前 GX2 项目的保存版本。"
+             "可用 base_path 或 base_version_id 比较读写变化并更新与原工程一致的目录。不会改原工程或操作 Git。",
+             {**{key: {"type": "string", "minLength": 1, "maxLength": 32767}
+                 for key in ("path", "output_dir", "base_path")},
+              **{key: {"type": "string", "minLength": 1, "maxLength": 128}
+                 for key in ("version_id", "base_version_id")}}, ("output_dir",), self._export_review),
             ('import_gxw_project', 'Import a supplied local GXW path or data_base64 as a new source version, without GX Works2. CPU and source language come from the file. program is required for a multi-program file. Specify project_id/version_id only to import against that explicit existing baseline.',
              {'data_base64': {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
               'path': {'type': 'string', 'minLength': 1, 'maxLength': 32767},
@@ -156,6 +166,8 @@ class EngineeringSession:
               'request_id': {'type': 'string', 'maxLength': 128}}, (), self._import_gxw),
         )
         for name, description, properties, required, handler in definitions:
+            if name == "export_project_review" and getattr(self, "_host_owned", False):
+                continue
             registry.register(ToolDefinition(name, description,
                 {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}, handler))
         shared = self.service.projects.runtime.registry._tools['get_operation_status']
@@ -163,7 +175,8 @@ class EngineeringSession:
         return registry
 
     def list_tools(self, context=None):
-        return self.registry.schemas() + [tool for tool in self.service.projects.runtime.list_tools()
+        tools = self.service.projects.runtime.list_tools() if getattr(self, '_host_owned', False) else self.service.agent_tools()
+        return self.registry.schemas() + [tool for tool in tools
             if tool['function']['name'] not in self.registry.names
             and not (getattr(self, '_host_owned', False) and tool['function']['name'] in LOCAL_TOOL_NAMES)]
 
@@ -285,6 +298,43 @@ class EngineeringSession:
         self.project_id, self.version_id = result['project_id'], result['version_id']
         return {**result, 'selected_project_id': self.project_id, 'pinned_version_id': self.version_id}
 
+    def _export_review(self, _context, arguments):
+        from application.project_review import review_path, review_version
+        from application.review_export import export_review
+
+        for field in ('path', 'base_path', 'output_dir'):
+            if field in arguments and not Path(arguments[field]).is_absolute():
+                raise ValueError(f'{field} 必须使用绝对路径。')
+        output = Path(arguments['output_dir']).resolve()
+        if output.is_relative_to(Path(self.workspace).resolve()):
+            raise ValueError('请将审阅目录放在受管工程工作区外。')
+        before = None
+        selected = {}
+        try:
+            if 'path' in arguments:
+                if 'version_id' in arguments or 'base_version_id' in arguments:
+                    raise ValueError('文件比较请使用 path 和 base_path，不能混用保存版本。')
+                review = review_path(arguments['path'])
+                if 'base_path' in arguments:
+                    before = review_path(arguments['base_path'])
+            else:
+                if 'base_path' in arguments:
+                    raise ValueError('指定 base_path 时需要 path。')
+                project_id = self._require_project()
+                projects = self.service.projects
+                version_id = arguments.get('version_id') or projects.tool_context(
+                    project_id, self.version_id, requirement='model').version_id
+                if not version_id:
+                    raise ValueError('当前工程没有保存版本。')
+                selected = dict(project_id=project_id, version_id=version_id)
+                review = review_version(projects, project_id, version_id)
+                if 'base_version_id' in arguments:
+                    before = review_version(projects, project_id, arguments['base_version_id'])
+                    selected['base_version_id'] = arguments['base_version_id']
+            return {**selected, **export_review(review, arguments['output_dir'], before=before)}
+        except OSError as error:
+            raise ToolPreconditionError('REVIEW_IO_ERROR', str(error)) from error
+
     def _artifacts(self, _context, _arguments):
         project_id = self._require_project()
         context = self.service.projects.tool_context(project_id, self.version_id, requirement='model')
@@ -293,12 +343,14 @@ class EngineeringSession:
         return self._version_artifacts(project_id, context.version_id)
 
     def _version_artifacts(self, project_id, version_id):
+        from application.engineering_delivery import evaluate_gx2_version
         version = self.service.projects.raw_version(project_id, version_id)
         artifacts = self.service.projects.artifacts(project_id, version_id)
         for artifact in artifacts:
             if artifact["available"]:
                 artifact["path"] = str(self.service.projects.artifact(project_id, version_id, artifact["id"]))
         return {"project_id": project_id, "version_id": version_id, "artifacts": artifacts,
+                "engineering_delivery": evaluate_gx2_version(self.service.projects, project_id, version),
                 "delivery": version.get('delivery'), "validation": version.get('validation')}
 
     def _operation_status(self, _context, arguments):
@@ -317,6 +369,8 @@ class EngineeringSession:
             return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
         if call.name not in (*SESSION_TOOL_NAMES, *SAFE_TOOL_NAMES):
             return self._error(call, "UNKNOWN_TOOL", "Tool is not in the engineering tool registry")
+        if call.name == 'export_project_review' and getattr(self, '_host_owned', False):
+            return self._error(call, 'PERMISSION_DENIED', 'Review directory export requires local MCP.')
         try:
             arguments = ToolRegistry._decode_arguments(call.arguments)
             if call.name == 'create_program_candidate':
@@ -350,9 +404,22 @@ class EngineeringSession:
                     native_session_pause=lambda _project, session_id:
                         self.service.native_session_pause(project_id, session_id))
                 return self.service.projects.runtime.invoke(call, context)
-            with self._call_lock:
+            # A status read never touches the native adapter or mutable project selection.
+            with nullcontext() if call.name == GX3_COMPILE_STATUS_TOOL else self._call_lock:
                 if self._closed:
                     return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
+                if (call.name in GX2_REQUEST_TOOLS and "request_key" in arguments
+                        and not getattr(self, "_host_owned", False)):
+                    key = arguments.pop("request_key")
+                    def dispatch(task_id):
+                        return self.invoke(replace(call, id=task_id, arguments=arguments)).data
+                    envelope = self.service.gx2_requests.submit(key, project_id=self._require_project(),
+                        version_id=self.version_id, operation=call.name, arguments=arguments,
+                        change_scope=getattr(self, "change_scope", None), program=getattr(self, "program", None),
+                        direct_input=getattr(self, "direct_input", None),
+                        access="local", invoke=dispatch)
+                    return ToolResult(call.id, call.name, json.dumps(envelope, ensure_ascii=False),
+                                      envelope, is_error=not envelope["ok"])
                 if call.name in {'configure_native_environment', 'save_gxworks2_ui_profile'}:
                     context = replace(build_tool_context({}), inspection=self.inspection)
                     return self.service.projects.runtime.invoke(call, context)
@@ -398,7 +465,7 @@ class EngineeringSession:
                             expected_revision=self.service.approval.read()["revision"],
                             confirm_full_access=self.confirm_full_access)
                     self._consent_initialized = True
-                path = self.service.state_dir / "mcp_calls" / (hashlib.sha256(call.id.encode()).hexdigest() + ".json")
+                path = mcp_call_path(self.service.state_dir, call.id)
                 is_cursor_read = bool(arguments.get('cursor'))
                 if not is_cursor_read and path.is_file():
                     saved = read_json(path)
@@ -524,7 +591,8 @@ class EngineeringSession:
                 if key in saved:
                     data[key] = copy.deepcopy(saved[key])
             data['activation_blocked'] = bool(saved.get('activation_blocked'))
-            data['artifacts'] = self._version_artifacts(self.project_id, result['version_id'])['artifacts']
+            manifest = self._version_artifacts(self.project_id, result['version_id'])
+            data.update(artifacts=manifest["artifacts"], engineering_delivery=manifest["engineering_delivery"])
             data["message"] = {
                 'saved_native_diagnostic': "Candidate saved with native compilation diagnostics. Activation is blocked.",
                 'saved_behavior_draft': "Candidate saved with validation findings. Activation is blocked.",

@@ -131,29 +131,6 @@ def _sfc_inventory(container):
     return count, unreadable
 
 
-def _st_context(project):
-    """Bind only declarations with a witnessed group and an exact POU name."""
-    from gx3.labels import label_group_names
-
-    context = dict(globals=[], structures=[], pous=[])
-    groups = project["labels"].get("groups", {})
-    group_names = label_group_names(groups)
-    for group in groups.values():
-        scope = group["scope"]
-        owner = group_names.get(group["LabelID"])
-        declarations = [dict(name=row["name"], data_type=row["type"], device=row["device"], class_name=row["class"])
-                        for row in group["rows"] if row["RowID"] != -1 and row["name"] and row["type"]]
-        if scope == "global":
-            context["globals"].append(dict(declarations=declarations))
-        elif scope == "struct" and owner:
-            context["structures"].append(dict(name=owner, members=declarations, status="available"))
-        elif scope in {"local", "function", "function_block"} and owner:
-            matches = [row for row in project["sources"] if row["name"].casefold() == owner.casefold()]
-            if len(matches) == 1:
-                source = matches[0]
-                context["pous"].append(dict(program=source["member"], name=source["name"], language=source["language"].lower(),
-                                            kind="program" if scope == "local" else scope, declarations=declarations))
-    return context
 
 
 def _declaration_rows(project):
@@ -202,13 +179,14 @@ def _source_summary(source, index):
 
 def _reference(ref):
     fields = ("member", "pou", "language", "block", "pos", "operator", "device", "symbol",
-              "access", "address_uncertain", "line", "column", "comment")
+              "access", "address_uncertain", "line", "column", "comment", "offset", "end_offset", "binding")
     return {key: _short(ref[key]) for key in fields if key in ref}
 
 
 def _diagnostic(row):
     return dict(code=row["code"], severity=row["severity"], message=_short(row["message"], 145),
-                line=row.get("line"), column=row.get("column"))
+                line=row.get("line"), column=row.get("column"),
+                **{key: row[key] for key in ("offset", "end_offset", "access", "binding", "repair_scope") if key in row})
 
 
 class _Snapshot:
@@ -232,7 +210,7 @@ class _Snapshot:
     @cached_property
     def xref(self):
         from gx3.analysis import build_gx3_xref
-        return build_gx3_xref(self.project)
+        return build_gx3_xref(self.project, st_context=self.st_context)
 
     @cached_property
     def lint(self):
@@ -253,16 +231,22 @@ class _Snapshot:
 
     @cached_property
     def st_context(self):
-        return _st_context(self.project)
+        from gx3.st_context import GX3STContext
+        return GX3STContext(self.project)
 
     @cached_property
     def observed_devices(self):
-        return frozenset(ref["device"] for ref in self.xref["references"]
-                         if ref["device"] and not ref.get("address_uncertain")) | frozenset(
-                             device for device in self.comments if device and not device.startswith("unknown_devcode:"))
+        seen = {device for device in self.comments if device and not device.startswith("unknown_devcode:")}
+        for ref in self.xref["references"]:
+            if ref["device"] and not ref.get("address_uncertain"):
+                seen.add(ref["device"])
+            elif ref.get("binding", {}).get("scope") == "device":
+                # An unavailable direct address is still present in the source text.
+                seen.add(ref["symbol"])
+        return frozenset(seen)
 
     def static_check(self, source, block, kind):
-        from plc.st_validation import inspect_st_program
+        from plc.st_validation import inspect_analysis
         from plc.target_identity import PLATFORM_GXWORKS3, target_platform
 
         key = source["member"], kind, block["id"]
@@ -272,8 +256,7 @@ class _Snapshot:
                 result = dict(status="unverified", syntax="unverified", dialect=None, findings=[
                     dict(code="GX3_CPU_UNKNOWN", severity="unverified", message="CPU 无可用的 GX3 ST 方言配置。")])
             else:
-                result = inspect_st_program(block["source"], plc_model=cpu, language=kind, project_context={
-                    **self.st_context, "selected_source": dict(program=source["member"], name=source["name"])})
+                result = inspect_analysis(self.st_context.block(source, block, kind))
             findings = result["findings"]
             self.static_checks[key] = dict(status=result["status"], syntax=result["syntax"], dialect=result["dialect"],
                                            diagnostic_count=len(findings), diagnostics=[
@@ -467,8 +450,6 @@ class GX3Inspection:
             "unreadable", "unsupported"} else ()
         reply = dict(entry.base(state, *boundaries), source_id=summary["source_id"], pou=summary["pou"],
                      kind=kind, compile_state=_compile_state(pou), items=[])
-        if detail_offset and kind not in {"ld", "fbd"}:
-            raise ToolPreconditionError("INVALID_ARGUMENTS", "detail_offset 仅用于续读单个 LD 或 FBD 条目。")
         if kind == "ld":
             rows = [row for row in pou.get("blocks", ()) if row["kind"] != "end"]
             summary_ids = list(pou.get("inline_st", {}))
@@ -484,7 +465,7 @@ class GX3Inspection:
                 entry.text_chunks[cache_key] = [(block, chunk) for block in _st_blocks(pou, kind)
                                                 for chunk in _chunks(block["source"])]
             rows = entry.text_chunks[cache_key]
-            compact = lambda row: _st_item(entry, pou, kind, *row)
+            compact = lambda row: _st_item(entry, pou, kind, *row, detail_offset=detail_offset)
             reply["total_blocks"] = len(_st_blocks(pou, kind))
             reply["offset_unit"] = "text_chunk"
         reply["total_items"] = len(rows)
@@ -759,15 +740,17 @@ def _chunks(text):
         yield "", 1, 1, 1
 
 
-def _st_item(entry, pou, kind, block, chunk):
+def _st_item(entry, pou, kind, block, chunk, *, detail_offset=0):
     text, line, column, end_line = chunk
     refs = entry.st_references.get((pou["member"], "Inline ST" if kind == "inline_st" else "ST", block["id"]), ())
     end_column = len(text.rsplit("\n", 1)[-1]) + 1 if end_line != line else column + len(text)
     matches = [row for row in refs if (line, column) <= (row["line"], row["column"]) < (end_line, end_column)]
-    projected = _part(matches, 6, _reference, budget=1050)
+    projected = _part(matches[detail_offset:], 6, _reference, budget=1050)
+    end = detail_offset + len(projected)
     result = dict(id=_short(block["id"]), pos=block["pos"], source=text, line_start=line, column_start=column,
                   line_end=end_line - int(text.endswith("\n")), references=projected, total_references=len(matches),
-                  total_block_references=len(refs), truncated=len(projected) < len(matches),
+                  total_block_references=len(refs), truncated=end < len(matches), detail_offset=detail_offset,
+                  next_detail_offset=end if projected and end < len(matches) else None,
                   static_check=entry.static_check(pou, block, kind), analysis_state=_state(block["analysis_state"], 2))
     if kind == "inline_st":
         result["rung_ids"] = block["rung_ids"][:6]
@@ -857,8 +840,9 @@ def _writer(row, budget=1550):
     paths = row["enable_paths"]
     raw_inputs = row.get("inputs", ())
     inputs = [ref for ref in raw_inputs if isinstance(ref, dict)]
-    if len(inputs) != len(raw_inputs):
-        item["unbound_input_symbols"] = [_short(ref, 65) for ref in raw_inputs if isinstance(ref, str)][:5]
+    unbound = row.get("unresolved_inputs") or [ref for ref in raw_inputs if isinstance(ref, str)]
+    if unbound:
+        item["unbound_input_symbols"] = [_short(ref, 65) for ref in unbound[:5]]
     item["enable_paths"] = _part(paths, 6, path, budget=max(0, budget - 130))
     item["inputs"] = _part(inputs, 6, lambda ref: _trace_link(ref, min(640, budget - 150)), budget=min(640, budget - 150))
     item["total_enable_paths"] = len(paths)

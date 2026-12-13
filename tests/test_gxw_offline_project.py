@@ -194,6 +194,13 @@ def test_inspection_keeps_all_source_instructions_networks_comments_and_order(wa
     networks = [(record["op"], record["args"]) for network in report["networks"]
                 for record in network["raw_instructions"]]
     assert networks == native and len(networks) == 155
+    import json
+    from application.project_review import review_bytes
+    review = review_bytes(raw)
+    instructions = json.loads(review.content['programs/MAIN/ladder.json'])
+    assert [(r['op'], r['args']) for r in instructions if 'op' in r] == native
+    comments = json.loads(review.content['comments/COMMENT.qcd.json'])
+    assert {row['device']: row['text'] for row in comments if row['device'] and row['text']} == project.comments()[0]
     assert [op for op, _ in networks if op in {"MPS", "MRD", "MPP"}] == [
         record.mnemonic for record in ordered["listing"].instructions if record.mnemonic in {"MPS", "MRD", "MPP"}]
     assert ordered["program_ir"] is not None

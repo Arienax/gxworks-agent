@@ -488,6 +488,8 @@ class ToolBridge:
         """Suppress identical rejected writes until the job or saved version changes."""
         repeated = key in self.failed_submissions
         code = error.get('code')
+        if not repeated:
+            self.ctx.emit('candidate_attempt', {'operation': key[0], 'status': 'rejected', 'code': code})
         if (code in {'INVALID_ARGUMENTS', 'INVALID_COMPACT_LADDER', 'INSTRUCTION_BINDING_FAILED',
                      'CANDIDATE_REPAIR_CONFLICT', 'CANDIDATE_REPAIR_SCOPE'}
                 or code == 'TOOL_FAILED' and (error.get('input_validation') or error.get('binding_diagnostic'))):
@@ -608,6 +610,9 @@ class ToolBridge:
             self.proposed = True
         version_id = envelope.get('version_id') or data.get('version_id')
         if version_id and envelope.get('ok') and name in {'create_program_candidate', 'patch_program'}:
+            self.ctx.emit('candidate_attempt', {'operation': name, 'version_id': version_id,
+                'status': 'diagnostic' if data.get('activation_blocked') else 'saved',
+                'gx_compile_status': (data.get('validation') or {}).get('gx_compile')})
             self.failed_submissions.clear()
             self.unresolved_calls.clear()
             self.saved = envelope

@@ -53,12 +53,76 @@ def test_handoff_keeps_memory_backend_and_execution_binding_without_any_read_mig
     assert run["status"] == "passed"
     assert run["backend_kinds"] == ["test_memory_not_plc_simulator"]
     assert run["binding"]["run_id"] == execution["record"]["run_id"]
+    goal = result["engineering_delivery"]
+    assert goal["goal_status"] == "passed" and goal["required_checks"] == ["save", "scenarios"]
+    assert goal["scenarios"][0]["environment"] == ["test_memory_not_plc_simulator"]
+    live = wb.operation_status(pid, version_id=vid, required_checks=["simulator2"])["engineering_delivery"]
+    assert live["checks"]["simulator2"] == live["goal_status"] == "blocked"
     assert run["binding"]["result_sha256"] in result["markdown"]
     assert "test\\_memory\\_not\\_plc\\_simulator" in result["markdown"]
     assert "内存后端的观测范围为软件流程" in result["markdown"]
     assert "需求覆盖按关联测试的实际执行结果逐条核对" in result["markdown"]
     for artifact in result["artifacts"]:
         assert artifact["sha256"] == hashlib.sha256((folder / artifact["filename"]).read_bytes()).hexdigest()
+
+
+def test_delivery_selects_two_runs_of_one_version_and_locates_a_failed_step(version, tmp_path):
+    from simulator import InMemoryTestBackend, SimulatorRegressionService
+    from simulator.models import normalize_test_suite
+    from tests.test_simulator_verification import _logic
+    from tests.test_web_api import _app, ORIGIN
+    from fastapi.testclient import TestClient
+
+    store, pid, vid, program, folder = version
+    wb = WorkbenchService(store.base_dir, tmp_path / "read-state", read_only=True)
+    offline = wb.operation_status(pid, version_id=vid)["engineering_delivery"]
+    assert offline["goal_status"] == "passed" and offline["required_checks"] == ["save"]
+    assert wb.operation_status(pid, version_id=vid, required_checks=["compile", "cold_reopen", "scenarios"])[
+        "engineering_delivery"]["goal_status"] == "unverified"
+    first = _execute(version)["record"]["run_id"]
+    suite = normalize_test_suite({"name": "second", "tests": [{"name": "restart", "initial": {"X0": 0},
+        "steps": [{"id": "reset", "at_ms": 0, "set": {"X0": 0}, "expect": {"Y0": 0}},
+                  {"id": "restart", "at_ms": 10, "set": {"X0": 1}, "expect": {"Y0": 0}}]}]})
+    second = SimulatorRegressionService(store, backend=InMemoryTestBackend(on_write=_logic)).run_version_suite(
+        pid, vid, suite)["record"]["run_id"]
+    args = {"run_ids": [first, second], "required_checks": ["scenarios"]}
+    summary = delivery_summary(wb, pid, vid, **args)
+    goal = summary["engineering_delivery"]
+    assert goal == wb.operation_status(pid, version_id=vid, **args)["engineering_delivery"]
+    from application.engineering_session import EngineeringSession
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+    session = EngineeringSession(store.base_dir, project_id=pid, state_dir=tmp_path / "mcp-state")
+    try:
+        response = LocalMCPToolAdapter(session).call_tool(
+            "get_operation_status", {"version_id": vid, **args}, "two-runs")
+        assert response.structured_content["data"]["engineering_delivery"] == goal
+    finally:
+        session.close()
+    assert goal["checks"]["save"] == "passed" and goal["goal_status"] == "failed"
+    a, b = goal["scenarios"]
+    assert a["status"] == "passed" and b["status"] == "failed" and a["revision"] != b["revision"]
+    assert b["repair_allowed"] is False
+    failure = b["failure"]
+    assert failure["step_id"] == "restart" and failure["step_number"] == 2 and failure["address"] == "Y0"
+    assert failure["expected"] == 0 and failure["actual"] == 1
+    assert failure["writers"] == [{"network": program["networks"][0]["id"], "address": "Y0"}]
+    assert "步骤 restart" in summary["markdown"] and "写入网络" in summary["markdown"]
+    assert wb.operation_status(pid, version_id=vid, run_ids=[first])["engineering_delivery"]["goal_status"] == "passed"
+    with TestClient(_app(store.base_dir, tmp_path / "web-state", read_only=True), base_url=ORIGIN) as client:
+        response = client.get(f"/api/projects/{pid}/versions/{vid}/delivery", params=args)
+        assert response.status_code == 200 and response.json()["engineering_delivery"] == goal
+    child, target = store.prepare_version(pid)
+    for name in ("ladder.json", "program.ir.json"):
+        (target / name).write_bytes((folder / name).read_bytes())
+    from plc.ir import canonical_sha256
+    store.complete_version(pid, child, {"target_mode": "ladder", "plc_model": "FX3U", "parent_version_id": vid,
+        "revision": program["revision"], "ir_sha256": canonical_sha256(program),
+        "artifacts": {"json": "ladder.json", "ir": "program.ir.json"}})
+    fresh = wb.operation_status(pid, version_id=child, required_checks=["scenarios"])["engineering_delivery"]
+    assert fresh["artifact"]["parent_version_id"] == vid and fresh["goal_status"] == "unverified"
+    assert not fresh["scenarios"]
+    with pytest.raises(ValueError, match="belonging to this version"):
+        wb.operation_status(pid, version_id=child, run_ids=[first])
 
 
 def test_corrupted_trace_is_exported_as_unavailable_not_a_pass(version, tmp_path):
@@ -71,6 +135,7 @@ def test_corrupted_trace_is_exported_as_unavailable_not_a_pass(version, tmp_path
     wb = WorkbenchService(store.base_dir, tmp_path / "read-state", read_only=True)
     result = delivery_summary(wb, pid, vid)
     assert result["simulation_runs"] == [{"run_id": execution["record"]["run_id"], "status": "evidence_unavailable"}]
+    assert result["engineering_delivery"]["goal_status"] == "blocked"
     assert "evidence\\_unavailable" in result["markdown"]
 
 

@@ -9,7 +9,7 @@ from application.projects import (
     public,
     record_id,
 )
-from application.workspace import read_json
+from application.workspace import bind_workspace_state, read_json
 
 class OperationStatus:
     """Read durable operation receipts for an explicitly selected project."""
@@ -21,6 +21,21 @@ class OperationStatus:
         self.projects = projects
         self.state_dir = state_dir
         self.store = projects.store
+
+    def find_proposal_id(self, project_id, request_id):
+        """Recover a proposal committed before its agent call receipt was written."""
+        try:
+            state = bind_workspace_state(self.state_dir, self.store.base_dir, read_only=True)
+        except KeyError:
+            return None
+        directory = contained(state / "proposals", state)
+        for path in directory.glob("proposal_*.json"):
+            record = read_json(contained(path, directory))
+            if record.get("project_id") == project_id and record.get("request_id") == request_id:
+                if record.get("id") != path.stem:
+                    raise ValueError("Invalid proposal record")
+                return path.stem
+        return None
 
     def get(self, project_id, *, proposal_id=None, execution_job_id=None):
         """Read durable public receipts for one selected project, without execution.
@@ -35,7 +50,6 @@ class OperationStatus:
             raise ValueError('Provide exactly one proposal_id or execution_job_id')
         from application.jobs import JobManager
         from application.proposals import ProposalService
-        from application.workspace import bind_workspace_state
         state_dir = bind_workspace_state(self.state_dir, self.store.base_dir, read_only=True)
 
         def read_record(group, identifier):

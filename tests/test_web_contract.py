@@ -475,3 +475,25 @@ def test_openapi_success_resources_do_not_fall_back_to_untyped_objects():
                          "NativeEvidence": {"records", "source_gxw_sha256"},
                          "HardwareSession": {"target", "audit", "status"}}.items():
         assert fields <= set(models[name]["properties"])
+
+
+def test_git_review_zip_is_the_selected_version_and_has_no_server_path_input(tmp_path):
+    from application.project_review import review_bytes
+    from gxw.project_templates import blank_ladder_baseline
+    raw = blank_ladder_baseline('FX3U')
+    stored = tmp_path / 'saved.gxw'
+    stored.write_bytes(raw)
+    service = WorkbenchService(tmp_path / 'workspace', tmp_path / 'state', read_only=True)
+    def version(pid, vid):
+        if (pid, vid) != ('p', 'v1'):
+            raise KeyError('version')
+        return {'artifacts': {'gxw': 'saved.gxw'}}
+    service.projects.raw_version = version
+    service.projects.artifact = lambda pid, vid, key: stored
+    app = create_app(tmp_path / 'workspace', state_dir=tmp_path / 'state', service=service, origin=ORIGIN)
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = client.get('/api/projects/p/versions/v1/exports/review.zip')
+        assert response.status_code == 200 and response.headers['content-type'] == 'application/zip'
+        assert response.content == review_bytes(raw).archive()
+        assert client.get('/api/projects/p/versions/other/exports/review.zip').status_code == 404
+    assert stored.read_bytes() == raw

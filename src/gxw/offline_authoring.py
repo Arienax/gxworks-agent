@@ -456,30 +456,32 @@ def _finding_key(finding):
     return tuple((key, finding.get(key)) for key in ('code', 'message', 'node_offset', 'net', 'source_name'))
 
 
-def _check_st_reference_bindings(text, before_sources, after_sources):
-    """A deleted bound label must not become an unverified free identifier."""
-    from plc.st_frontend import Node, Parser
-    try:
-        pending = list(Parser(text).body())
-    except (ValueError, RecursionError):
-        # The shared inspection below reports exact syntax/coverage failures.
-        return []
-    references = set()
-    while pending:
-        value = pending.pop()
-        if isinstance(value, Node) and value[0] in ('atom', 'call'):
-            match = re.match(r'[^\W\d]\w*', str(value[1]), re.UNICODE)
-            if match:
-                references.add(match[0])
-        if isinstance(value, (tuple, list)):
-            pending.extend(child for child in value if isinstance(child, (tuple, list)))
-    findings = []
-    for name in references:
-        before, after = before_sources.label(name), after_sources.label(name)
-        if before is not None and (after is None or before[0] != after[0]):
-            raise GXWFormatError('declaration edit leaves an ST reference without its original binding: ' + name)
-        if after is not None and after[1].class_code not in CLASS_CODES.values():
-            findings.append(dict(code='ST_DECLARATION_CLASS_COVERAGE', severity='unverified',
+def _check_st_reference_bindings(analysis, before_sources):
+    """Check the original owner of each use against the draft's lexical binding."""
+    from plc.st_references import reference_location
+
+    findings, seen = [], set()
+    for ref in analysis.references:
+        name = ref['symbol'].split('.')[0]
+        key = (ref['unit_index'], name, ref['access'])
+        if key in seen:
+            continue
+        seen.add(key)
+        scope = analysis.scope(analysis.parsed.units[ref['unit_index']])
+        after = scope.binding(name)
+        location = dict(reference_location(ref), binding=analysis.resolve(ref), repair_scope='declaration')
+        try:
+            before = before_sources.label(name)
+            if after.error is not None:
+                raise ValueError(str(after.error))
+        except ValueError as error:
+            findings.append(dict(location, code='ST_DECLARATION_BINDING', severity='error', message=str(error)))
+            continue
+        if before is not None and before[0] != after.origin.get('table'):
+            findings.append(dict(location, code='ST_DECLARATION_BINDING', severity='error', previous_table=before[0],
+                message='declaration edit leaves an ST reference without its original binding: ' + name))
+        elif after.native_class is not None and after.native_class not in CLASS_CODES.values():
+            findings.append(dict(location, code='ST_DECLARATION_CLASS_COVERAGE', severity='unverified',
                 message='current declaration retains an unresolved native class: ' + name))
     return findings
 
@@ -542,33 +544,28 @@ def _check_graphs(baseline, streams, groups, sources, documents, programs, *,
     return checks
 
 
-def _st_dependencies(context, sources):
+def _st_dependencies(context, sources, syntax=None):
     """Bind AST call nodes to current source owners, never display text."""
-    from plc.st_frontend import Node, Parser
+    from plc.st_references import STAnalysis
+    if syntax is None:
+        syntax = {}
     owners = {group['labels']: name for name, group in sources.source_groups.items()}
-    result, parsed = {}, {}
+    result = {}
     for pou in context['pous']:
         logical = pou['program']
         result[logical] = set()
         if pou['language'] != 'st' or not isinstance(pou.get('st_text'), str):
             continue
         text = pou['st_text']
-        if text not in parsed:
-            calls = set()
+        if text not in syntax:
+            analysis = STAnalysis(text, context['cpu'])
             try:
-                pending = list(Parser(text).body())
+                syntax[text] = analysis.parsed, analysis.references
             except (ValueError, RecursionError):
-                pending = []  # The selected inspector retains exact errors.
-            while pending:
-                value = pending.pop()
-                if isinstance(value, Node) and value[0] == 'call':
-                    calls.add(str(value[1]))
-                if isinstance(value, (tuple, list)):
-                    pending.extend(child for child in value if isinstance(child, (tuple, list)))
-            parsed[text] = calls
+                syntax[text] = None, []  # The selected inspector retains exact errors.
         current = copy(sources)
         current.program_name = logical
-        for name in parsed[text]:
+        for name in {ref['symbol'] for ref in syntax[text][1] if ref['access'] == 'call'}:
             try:
                 binding = current.label(name)
                 target = binding[1].data_type if binding is not None else name
@@ -610,7 +607,8 @@ def _st_source_context(context, logical, dependencies):
 def _check_st(baseline, streams, sources, documents, selected, text, *, declaration_changed,
               source_replacements=None, save_policy='checked', affected_sources=None):
     from .st_program import _context_declaration_rows, project_context_snapshot
-    from plc.st_validation import inspect_st_program
+    from plc.st_references import STAnalysis, reference_impact
+    from plc.st_validation import inspect_analysis
     context = project_context_snapshot(baseline, include_graphs=False)
     draft = deepcopy(context)
     for table in draft['globals']:
@@ -628,8 +626,9 @@ def _check_st(baseline, streams, sources, documents, selected, text, *, declarat
         elif pou['language'] == 'st' and pou['program'] in (source_replacements or {}):
             pou['st_text'] = parse_st_pou(source_replacements[pou['program']]).text
     after_sources = sources.with_declarations(documents)
-    dependencies = _st_dependencies(draft, after_sources)
-    old_dependencies = _st_dependencies(context, sources)
+    syntax = {}
+    dependencies = _st_dependencies(draft, after_sources, syntax)
+    old_dependencies = _st_dependencies(context, sources, syntax)
     changed_tables = {name for name, document in documents.items() if name in sources.declarations and (
         document.rows != sources.declarations[name].rows or document.header != sources.declarations[name].header)}
     targets = {pou['program'] for pou in draft['pous'] if pou['language'] == 'st' and (
@@ -657,26 +656,19 @@ def _check_st(baseline, streams, sources, documents, selected, text, *, declarat
             continue
         logical = pou['program']
         current = _st_source_context(draft, logical, dependencies)
-        before_sources = copy(sources) if declaration_changed else None
-        if before_sources is not None:
-            before_sources.program_name = logical
+        before_sources = copy(sources)
+        before_sources.program_name = logical
         callable_sources = copy(after_sources)
         callable_sources.program_name = logical
         binding_findings = []
-        if before_sources is not None:
-            try:
-                binding_findings.extend(_check_st_reference_bindings(pou['st_text'], before_sources, callable_sources))
-            except GXWFormatError as error:
-                binding_findings.append(dict(code='ST_DECLARATION_BINDING', severity='error', message=str(error)))
-        report = inspect_st_program(pou['st_text'], plc_model=draft['cpu'], project_context=current,
-                                    callable_sources=callable_sources)
-        try:
-            from plc.st_frontend import Parser
-            parsed = Parser(pou['st_text'])
-            parsed.body()
-        except (ValueError, RecursionError):
-            pass  # The shared inspector already reports syntax/coverage.
-        else:
+        tree, refs = syntax.get(pou['st_text'], (None, []))
+        analysis = STAnalysis(pou['st_text'], draft['cpu'], project_context=current,
+                              callable_sources=callable_sources, parsed=tree, references=refs)
+        report = inspect_analysis(analysis)
+        if report['syntax'] == 'passed':
+            parsed = analysis.parser
+            if declaration_changed:
+                binding_findings.extend(_check_st_reference_bindings(analysis, before_sources))
             if len(parsed.parsed.units) != 1 or parsed.unit.name != '__BODY__' or parsed.unit.kind != 'program':
                 binding_findings.append(dict(code='ST_BODY_REQUIRED', severity='error',
                     message='an existing ST source contains an implementation body, not embedded POU/type definitions'))
@@ -688,11 +680,15 @@ def _check_st(baseline, streams, sources, documents, selected, text, *, declarat
                                 for key in ('error', 'warning', 'unverified')}
         errors = [finding for finding in report['findings'] if finding['severity'] == 'error']
         text_changed = pou['st_text'] != parse_st_pou(streams[logical]).text
-        if errors and not text_changed:
+        if text_changed or declaration_changed or errors:
             original = next(value for value in context['pous'] if value['program'] == logical)
-            before = inspect_st_program(original['st_text'], plc_model=context['cpu'],
+            old_tree, old_refs = syntax.get(original['st_text'], (None, []))
+            previous = STAnalysis(original['st_text'], context['cpu'],
                 project_context=_st_source_context(context, logical, old_dependencies),
-                callable_sources=before_sources or ProjectCallableSources.from_project(baseline, logical))
+                callable_sources=before_sources, parsed=old_tree, references=old_refs)
+            report['reference_impact'] = reference_impact(previous, analysis)
+        if errors and not text_changed:
+            before = inspect_analysis(previous)
             previous_errors = {_finding_key(finding) for finding in before['findings'] if finding['severity'] == 'error'}
             errors = [finding for finding in errors if _finding_key(finding) not in previous_errors]
         if errors and save_policy == 'checked':

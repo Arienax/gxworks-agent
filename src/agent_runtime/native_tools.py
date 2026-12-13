@@ -411,21 +411,53 @@ def _create_sfc_candidate(context: ToolContext, arguments: Mapping[str, Any]) ->
                 '_confirmed_spec': copy.deepcopy(_generation_spec(context)), '_sfc_candidate': snapshot}}
 
 
+def _st_reference_page(programs, cpu, offset, raw=None, project=None):
+    from itertools import islice
+    from plc.st_references import STAnalysis
+
+    if len(programs) != 1:
+        raise ValueError('请用 program 选择唯一的 ST 来源后查看引用。')
+    program = programs[0]
+    sources = None
+    if raw is not None:
+        from gxw.callable_sources import ProjectCallableSources
+        from gxw.st_program import project_context_snapshot
+        project = project or project_context_snapshot(raw, program['program'], include_graphs=False)
+        sources = ProjectCallableSources.from_project(raw, project['selected_source'])
+        cpu = project['cpu']
+    analysis = STAnalysis(program['st_text'], cpu, project_context=project, callable_sources=sources)
+    page = dict(program=program['program'], cpu=analysis.cpu, offset=offset)
+    try:
+        total = len(analysis.references)
+        rows = list(islice(analysis.reference_rows(), offset, offset + 32))
+    except (ValueError, RecursionError) as error:
+        return dict(page, available=False, reason=str(error), items=[])
+    return dict(page, available=True, items=rows, total=total, truncated=offset + len(rows) < total)
+
+
 def _read_st_project(context: ToolContext, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     from application.fbd import decode_upload
     from gxw.fb_authoring import st_program_snapshot
+    include = arguments.get('include_references', False)
+    offset = arguments.get('reference_offset', 0)
+    if offset and not include:
+        raise ValueError('reference_offset 需要 include_references=true。')
     raw = decode_upload(arguments['data_base64']) if 'data_base64' in arguments else context.native_snapshot
     if raw is None:
         if 'data_base64' not in arguments and isinstance(context.st_text, str):
             selected = (context.version or {}).get('program_name') or 'MAIN'
             if arguments.get('program') not in (None, selected):
                 raise ValueError('所选 ST 源码版本不包含请求的 Program。')
-            return {'available': True, 'version_id': context.version_id, 'source_kind': 'generated_st_source',
+            snapshot = {'available': True, 'version_id': context.version_id, 'source_kind': 'generated_st_source',
                 'programs': [{'program': selected, 'name': selected, 'kind': 'program',
                     'language': 'st', 'st_text': context.st_text}],
                 'limitations': ['ST source only; no GXW declarations or task bindings are available.']}
+            if include:
+                snapshot['references'] = _st_reference_page(snapshot['programs'], context.plc_model, offset)
+            return snapshot
         raise ValueError('请选择带 GXW 快照的版本或提供已有 ST 工程。')
     snapshot = st_program_snapshot(raw)
+    project = None
     selected = arguments.get('program') or (context.analysis_source or {}).get('program_name')
     if selected is not None:
         snapshot['programs'] = [row for row in snapshot['programs'] if row['program'] == selected]
@@ -436,6 +468,8 @@ def _read_st_project(context: ToolContext, arguments: Mapping[str, Any]) -> Dict
                                     and row['kind'] in {'function_block', 'function'} and row['language'] == 'st']
         if len(snapshot['programs']) != 1:
             raise ValueError('没有唯一匹配的既有 ST Program、FB 或 FUNCTION。')
+    if include:
+        snapshot['references'] = _st_reference_page(snapshot['programs'], snapshot['cpu'], offset, raw, project)
     return {'available': True, 'version_id': context.version_id or None, **snapshot}
 
 

@@ -10,8 +10,7 @@ import json
 from typing import Any, List, Mapping, Protocol
 
 from agent_runtime.messages import ToolCall, ToolResult
-from agent_runtime.tool_policy import (BUS_MOTION_TOOLS, GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES,
-                                       GX3_SCENARIO_TOOL, LIVE_EDITOR_TOOL_NAMES)
+from agent_runtime.tool_policy import BUS_MOTION_TOOLS, GX3_TOOL_NAMES, LIVE_EDITOR_TOOL_NAMES
 from shared.i18n import tr
 from shared.public_results import public_result_field
 
@@ -53,8 +52,7 @@ def _model_tool_value(name, value):
     if name == "read_official_manual_pages":
         # This tool returns an explicit public publication and its page data.
         return _public_value(value)
-    if name in (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL,
-                *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS):
+    if name in (*GX3_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS):
         # These application views already project and size only source evidence.
         # Here sources and source_id refer to the supplied program, not citations.
         return _public_value(value)
@@ -70,7 +68,14 @@ def _model_tool_value(name, value):
         # An unverified operation capability is part of the runtime contract.
         if is_live_engineering_receipt(projected.get("data")):
             return projected
-    return model_review_view(projected)
+    reviewed = model_review_view(projected)
+    if name == "get_operation_status":
+        # An unmet delivery requirement is a real operation result. The generic
+        # review filter drops *_status=unverified from knowledge descriptions.
+        delivery = (projected.get("data") or {}).get("engineering_delivery")
+        if delivery:
+            reviewed["data"]["engineering_delivery"] = delivery
+    return reviewed
 
 
 def _model_tool_document(name, value):

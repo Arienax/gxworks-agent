@@ -726,6 +726,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/versions/{version_id}/exports/review.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project Review */
+        get: operations["project_review_api_projects__project_id__versions__version_id__exports_review_zip_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/versions/{version_id}/hardware": {
         parameters: {
             query?: never;
@@ -1836,6 +1853,7 @@ export interface components {
             device_io: {
                 [key: string]: components["schemas"]["DeviceRecord"];
             };
+            engineering_delivery: components["schemas"]["EngineeringDelivery"];
             /** Fbd Declarations */
             fbd_declarations: {
                 [key: string]: components["schemas"]["FBDLabel"][];
@@ -1960,6 +1978,30 @@ export interface components {
             offset?: number | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
+        };
+        /** EngineeringDelivery */
+        EngineeringDelivery: {
+            /** Activation Blocked */
+            activation_blocked: boolean;
+            /** Artifact */
+            artifact: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Checks */
+            checks: {
+                [key: string]: string;
+            };
+            /**
+             * Goal Status
+             * @enum {string}
+             */
+            goal_status: "passed" | "failed" | "unverified" | "blocked" | "pending" | "running";
+            /** Required Checks */
+            required_checks: string[];
+            /** Scenarios */
+            scenarios: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
         };
         /** EngineeringPropertyChange */
         EngineeringPropertyChange: {
@@ -10220,7 +10262,10 @@ export interface operations {
     };
     delivery_api_projects__project_id__versions__version_id__delivery_get: {
         parameters: {
-            query?: never;
+            query?: {
+                run_ids?: string[] | null;
+                required_checks?: ("save" | "compile" | "native_save" | "cold_reopen" | "scenarios" | "simulator2")[] | null;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -10370,6 +10415,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_review_api_projects__project_id__versions__version_id__exports_review_zip_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             /** @description Validation Error */

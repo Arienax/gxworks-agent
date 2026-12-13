@@ -34,17 +34,29 @@ def _global_aliases(project):
     return aliases
 
 
-def _st_entries(project, aliases, scope, block, local_names=()):
-    for ref in block["references"]:
-        symbol = ref["symbol"]
-        device = (canonical_device(project["cpu"], symbol) or aliases.get(symbol)) if symbol not in local_names else None
-        inputs = [address for name in ref.get("inputs", ()) if name not in local_names
-                  if (address := canonical_device(project["cpu"], name) or aliases.get(name))]
-        yield dict(ref, **scope, block=block["id"], device=device, input_devices=inputs)
+def _st_entries(context, source, scope, block):
+    kind = "st" if scope["language"] == "ST" else "inline_st"
+    analysis = context.block(source, block, kind)
+    refs = analysis.references if analysis and block.get("parsed") is not None else block["references"]
+    for ref in refs:
+        binding = analysis.resolve(ref) if analysis else dict(status="unverified")
+        device = canonical_device(context.cpu, binding["device"]) if binding.get("device") else None
+        inputs, unresolved = [], []
+        for name in ref.get("inputs", ()):
+            address = analysis.resolve(ref, name).get("device") if analysis else None
+            address = canonical_device(context.cpu, address) if address else None
+            if address:
+                inputs.append(address)
+            else:
+                unresolved.append(name)
+        yield dict(ref, **scope, block=block["id"], device=device, binding=binding, input_devices=inputs,
+                   unresolved_inputs=unresolved)
 
 
-def build_gx3_xref(project):
+def build_gx3_xref(project, *, st_context=None):
     """Return references with their source, direction, storage origin and comment."""
+    from .st_context import GX3STContext
+    st_context = st_context or GX3STContext(project)
     comments, aliases = _comments(project), _global_aliases(project)
     aliases_by_label = {group["LabelID"]: {row["RowID"]: row["name"] for row in group["rows"]}
                         for group in project["labels"].get("groups", {}).values()}
@@ -72,13 +84,10 @@ def build_gx3_xref(project):
             scope["language"] = "Inline ST"
             for block in pou.get("inline_st", {}).values():
                 if block["rung_ids"]:
-                    references.extend(_st_entries(project, aliases, dict(scope, rungs=block["rung_ids"]), block))
+                    references.extend(_st_entries(st_context, pou, dict(scope, rungs=block["rung_ids"]), block))
         elif pou["language"] == "ST":
             references.extend(entry for block in pou.get("blocks", ())
-                              for entry in _st_entries(project, aliases, scope, block, {
-                                  declaration.name.upper() for unit in block["units"]
-                                  for declaration in unit.declarations
-                              }))
+                              for entry in _st_entries(st_context, pou, scope, block))
         elif pou["language"] == "FBD":
             for sheet in pou.get("worksheets", ()):
                 for node in sheet["nodes"]:
@@ -108,7 +117,11 @@ def build_gx3_xref(project):
             ref["comments"] = values
         if ref["device"]:
             devices[ref["device"]].append(ref)
-    return dict(analysis_state=project["analysis_state"], references=references, devices=dict(devices))
+    coverage = project["analysis_state"]
+    if any(ref["access"] != "call" and "binding" in ref and ref["binding"]["status"] != "bound"
+           for ref in references):
+        coverage = project_coverage([coverage, AnalysisState("partial", ("ST references have unresolved bindings",))])
+    return dict(analysis_state=coverage, references=references, devices=dict(devices))
 
 
 def _ld_conditions(rung, position, comments, cpu):

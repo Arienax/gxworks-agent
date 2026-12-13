@@ -474,8 +474,9 @@ class Parser:
         self.source, self.statements, self.unit = source, 0, None
         self.gx3 = gx3
 
-    def body(self):
-        parsed = parse_source(self.source, gx3=self.gx3)
+    def body(self, *, parsed=None):
+        if parsed is None:
+            parsed = parse_source(self.source, gx3=self.gx3)
         self.parsed = parsed
         programs = [unit for unit in parsed.units if unit.kind == 'program']
         if len(parsed.units) == 1:

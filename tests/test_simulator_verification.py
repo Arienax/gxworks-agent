@@ -233,10 +233,16 @@ def test_st_if_samples_guard_once_and_unknown_branch_taints_writes():
 
 
 def test_st_unsupported_body_remains_unverified_even_for_trivial_assertion():
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     from simulator.bounded import check_confirmed_behavior
     spec=_bounded_spec([_bounded_row('check','assertion',when=_bounded_expr('constant',value=True),predicate=_bounded_expr('constant',value=True))])
     result=check_confirmed_behavior({'st_code':'FOR i := 0 TO 2 DO M20 := TRUE; END_FOR;'},spec)
-    assert result['status']=='unverified' and result['coverage']['traces_tested']==0
+    if DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store:
+        assert result['status'] == result['execution_status'] == 'unverified'
+    else:
+        assert result['status'] == 'insufficient_trace_evidence'
+        assert result['execution_status'] == 'source_cannot_be_executed'
+    assert result['coverage']['traces_tested'] == 0
 
 
 @pytest.mark.parametrize('language', ['ladder','st'])

@@ -411,7 +411,7 @@ def invoke(session, name, arguments, call_id):
     result = session.invoke(ToolCall(call_id, name, arguments))
     assert not result.is_error, result.data
     assert result.data['ok'], result.data
-    if result.data.get('data', {}).get('context_schema_version') == 3:
+    if result.data.get('data', {}).get('context_schema_version') in (3, 4):
         from application.read_delivery import assemble_read_pages
         pages = [result.data]
         while pages[-1]['data']['delivery'].get('next'):
@@ -988,8 +988,11 @@ def test_existing_function_mcp_context_edit_preview_save_and_reimport(tmp_path, 
             'user_requirement': '修改当前FUNCTION正文，保持返回类型与调用接口'}, 'context')['data']
         assert generation['output_contract']['tool'] == 'create_st_candidate'
         assert generation['output_contract']['operation'] == 'edit_st_function'
-        read = invoke(session, 'read_st_project', {'program': logical}, 'read')['data']
+        read = invoke(session, 'read_st_project', {'program': logical, 'include_references': True}, 'read')['data']
         assert read['programs'][0]['return_type'] == return_type
+        assert read['references']['program'] == logical and read['references']['available']
+        assert any(row['access'] == 'write' and row['symbol'] == logical.split('.')[0].upper()
+                   for row in read['references']['items'])
         candidate = invoke(session, 'create_st_candidate', {'operation': 'edit_st_function',
             'source_name': logical, 'st_text': body}, 'edit')
         assert candidate['status'] == 'saved'
