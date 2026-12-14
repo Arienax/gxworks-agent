@@ -1123,14 +1123,15 @@ def _supported_paths(catalog, source):
                       "ST 接口/正文与 FBD 调用者的联合事务需要已保存版本",
         },
         "create_pou": {
-            "supported": False,
-            "reason": "离线写作只改既有 POU 源码；新建 POU 需要原生会话",
+            "supported": True, "tool": "create_fbd_candidate", "write_backend": "offline",
+            "operations": ["create_st_fb"] + (["create_fb"] if has_saved_source else []),
+            "reason": "新建 ST 功能块可同时提交接口和正文，已有结构化 FBD 工程还可新建空 FBD 功能块",
         },
         "library_import": {
-            "supported": has_saved_source, "tool": "create_fbd_candidate", "operation": "import_library",
+            "supported": False, "tool": "create_fbd_candidate", "operation": "import_library",
             "requires_native": True, "source_transfer_languages": ["st"],
             "fbd_source_transfer": "unavailable",
-            "reason": "原生库导入只转移已覆盖的 ST 定义、接口、结构和库全局表；FBD 接口可读不代表可转移正文",
+            "reason": "公开版已停用后台库导入，可在 GX Works2 中导入后读取保存的工程",
         },
         "ladder_fbd_conversion": {
             "supported": False,
@@ -1223,7 +1224,7 @@ def _scope_paragraph(selection, rules, paths=None):
                      "用同一类型和不同的实例名，在主图保留要求的保护、定时和输出。")
     joint = (paths.get("joint_multi_source_transaction") or {})
     if joint.get("supported"):
-        lines.append("- 可以返回 `edit_gxw_project`：在一次提交中同时修改 ST 接口/正文与全部受影响 "
+        lines.append("- 可用 create_fbd_candidate 的 create_st_fb 新建 ST 功能块或 create_fb 注册空 FBD 功能块。可以返回 `edit_gxw_project`：在一次提交中同时修改 ST 接口/正文与全部受影响 "
                      "FBD 调用者（" + ", ".join(joint.get("editable_sources") or ()) + "）。")
     else:
         lines.append("- 本次没有可编辑的已保存源码：Web 生成响应只返回 {\"summary\",\"model\"}；"

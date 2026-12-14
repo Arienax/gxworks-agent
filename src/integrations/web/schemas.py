@@ -390,6 +390,19 @@ class GXWLadderEdit(Command):
     instruction_edits: list[SourceInstructionEdit] = Field(max_length=8192)
 
 
+class GXWLadderCall(Command):
+    instance: str = Field(min_length=1, max_length=255)
+    arguments: dict[str, str]
+
+
+class GXWLadderFBCreate(Command):
+    operation: Literal['create_ladder_fb']
+    name: str = Field(min_length=1, max_length=255)
+    declarations: list[dict[str, Any]] = Field(max_length=8192)
+    instructions: list[SourceInstruction] = Field(default_factory=list, max_length=8192)
+    calls: list[GXWLadderCall] = Field(default_factory=list, max_length=256)
+
+
 class GXWSTEdit(Command):
     operation: Literal['edit', 'edit_st_source', 'edit_st_program', 'edit_st_fb', 'edit_st_function'] = 'edit'
     st_text: str | None = Field(default=None, max_length=4 * 1024 * 1024)
@@ -410,7 +423,7 @@ class GXWSFCEdit(Command):
 
 class GXWSourceEdit(Command):
     source_name: str = Field(min_length=1, max_length=512)
-    command: GXWLadderEdit | GXWSTEdit | GXWFBDEdit | GXWSFCEdit
+    command: GXWLadderEdit | GXWLadderFBCreate | GXWSTEdit | GXWFBDEdit | GXWSFCEdit
 
 
 class GXWEditCommand(Command):

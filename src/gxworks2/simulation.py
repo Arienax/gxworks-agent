@@ -82,6 +82,8 @@ class NativeGXWorks2SimulationAutomation(GXWorks2SimulationAutomation):
         r"错误|失败|无法|不能|异常|不正确|error|failed|cannot",
         re.I,
     )
+    MONITOR_BLOCKED = re.compile(
+        r"存在未编译的程序.{0,24}监视|未选择\s*FB\s*实例.{0,24}监视", re.I | re.S)
 
     def __init__(self, ui_automation=None):
         self.ui_automation = ui_automation or PywinautoGXWorks2UIAutomation()
@@ -425,6 +427,11 @@ class NativeGXWorks2SimulationAutomation(GXWorks2SimulationAutomation):
             text = self.ui_automation._native_dialog_text(handle)
             if not text:
                 continue
+            if self.MONITOR_BLOCKED.search(text):
+                # A successful transfer and a running CPU can coexist with a
+                # blocked label monitor. Never accept the warning on their behalf.
+                return {"handled": handled, "pending": False, "failure": text,
+                        "transfer_complete": transfer_complete}
             if self.PLC_WRITE_DIALOG.search(text):
                 write_pending = True
                 if self.FAILURE_TEXT.search(text):

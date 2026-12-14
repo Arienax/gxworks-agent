@@ -17,13 +17,50 @@
 
 ### GX Works2 batch compile
 
-`application.gxw2_batch_compile.batch_edit_and_compile` accepts saved GXW bytes and batches supported existing Ladder, ST, FBD and SFC edits with declaration patches. A failed offline syntax or semantic check returns before the desktop is used. Unverified offline checks remain visible in the receipt. Each accepted batch publishes a new `rev-NNNN.gxw` under a temporary working directory and rebuilds it once using an owned visible GX Works2 1.635.0.1 window. Consecutive batches can switch projects in the same process. The receipt includes offline findings, the native summary, accessible diagnostic rows when available, and separate offline, window switching and compile timings. Request `save_compiled=True` to receive saved bytes when the compiler reports zero errors.
+`application.gxw2_batch_compile.batch_edit_and_compile` accepts saved GXW bytes and batches supported Ladder, ST, FBD and SFC edits with declaration patches. A separate `create_ladder_fb` edit can register a definition and wire its instances before the same compile step. A failed offline syntax or semantic check returns before the desktop is used. Unverified offline checks remain visible in the receipt. Each accepted batch publishes a new `rev-NNNN.gxw` under a temporary working directory and rebuilds it once using an owned visible GX Works2 1.635.0.1 window. Consecutive batches can switch projects in the same process. The receipt includes offline findings, the native summary, accessible diagnostic rows when available, and separate offline, window switching and compile timings. Request `save_compiled=True` to receive saved bytes when the compiler reports zero errors.
 
 `WarmCompileSession` accepts an idle timeout in seconds and supports explicit `close()`. The default shared session uses 300 seconds. The working directory is temporary and is removed after verified cleanup. A modal dialog, lost focus or uncertain process identity can stop automation and leave the working copy available until the original process exits. The workflow requires an interactive Windows desktop and uses the existing Simplified Chinese, English and Japanese vocabulary for dialog matching. It remains an explicit GUI workflow.
 
 The live test covers the English GX Works2 interface with a CP936 FX3U project. When closing an already compiled managed revision, the workflow can discard unsaved compiler state after it verifies the observed English save prompt and its standard Yes and No buttons. Other save prompts require operator action. Keep the owned window reserved for the batch workflow while the session is open.
 
 Batch receipts include `phase_timings_ms` for staging, launch and validation, project close and open, codepage verification, rebuild and optional snapshot. Phases skipped by a batch report 0.0 ms. The existing top-level timings retain their scope.
+
+### GX Works2 function blocks
+
+`inspect_gxw_project` and `read_gxw_source` distinguish the saved declaration, the Ladder body and the caller. Select each logical source with `program`. A `partial` body has at least one opaque record. The counts `parsed_network_count`, `partial_network_count` and `unparsed_network_count` partition the displayed networks. Inspect `unknown_record_indices` in each network and `coverage.unknown_instructions` for the original offsets and reasons.
+
+`fb_calls` links each marked block to its caller's instance declaration, FB source, directions, formal types, actual operands and transfer records. A binding can be `bound`, `partial` or `unresolved` independently of instruction decoding. Ordinary CALL and CALLP instructions do not establish an FB instance. The reader recognizes bit transfers and unconditional typed moves. For generated inline ST blocks with a matching instance, STB header and local scalar declaration, an IN_OUT output can share its input's label. `binding_kind=shared_in_out` points to the input via `input_record_indices` and leaves the output `record_indices` empty. An unwired `__IST_EN_OUT` has `binding_kind=unconnected` and a null actual. Ambiguous transfers and other missing paths remain visible as binding issues.
+
+In a labelled simple project, submit one edit to `edit_gxw_project` with the current `version_id` and the caller's logical name. This example creates a Ladder FB and appends two calls before the caller's terminal END. The body uses a leading apostrophe for label operands and omits END. The FX3U writer accepts BOOL labels on LD, LDI, AND, ANI, OR, ORI, OUT, SET and RST. Automatic wiring requires scalar BOOL inputs and outputs, an actual for each pin and a caller without FEND. Omit `calls` to create the definition alone.
+
+```json
+{
+  "version_id": "v0001",
+  "save_policy": "checked",
+  "edits": [{
+    "source_name": "MAIN.Program.pou",
+    "command": {
+      "operation": "create_ladder_fb",
+      "name": "RunCtrl",
+      "declarations": [
+        {"name": "RequestBit", "class_name": "VAR_INPUT", "data_type": "BOOL"},
+        {"name": "RunBit", "class_name": "VAR_OUTPUT", "data_type": "BOOL"}
+      ],
+      "instructions": [{"op": "LD", "args": ["'RequestBit"]}, {"op": "OUT", "args": ["'RunBit"]}],
+      "calls": [
+        {"instance": "InstA", "arguments": {"RequestBit": "X0", "RunBit": "Y0"}},
+        {"instance": "InstB", "arguments": {"RequestBit": "X1", "RunBit": "Y1"}}
+      ]
+    }
+  }]
+}
+```
+
+For a structured FBD project, `create_fbd_candidate` accepts `create_st_fb` with `source_name`, `declarations` and `st_text`, including as a first operation. Use `create_fb` with `source_name` in a saved FBD project, then select the new empty graph for editing. Each offline route writes a candidate copy and reads back the registered source. Registration updates the existing `CallTree.dat` POU pool and caller references. The source remains pending until GX Works2 compiles it. In an approved visible FX3U batch, `create_ladder_fb` with `source_name` creates an empty Ladder FB in a saved labelled simple project. Structured batches retain `create_st_fb`. GX Works3 uses its separate `new_pous` and LD `fb_call` contracts.
+
+GX Works2 1.635.0.1 on Windows created an empty FX3U Ladder FB through its visible editor, compiled with zero errors and warnings, saved and reopened it. A separate offline Ladder project with the two instances above compiled with zero errors and warnings, was saved and reopened in a new process with both bindings intact. A 15-instruction variant using all nine BOOL operations also compiled without errors or warnings and retained both bindings after saving. Separate ST FB and empty FBD FB projects each compiled with zero errors and one warning (C2008 in the blank FBD_MATRIX main graph) and were saved.
+
+A 15-instruction RunCtrl example with active-high reset (`OR ResetReq`) compiled with zero errors and warnings. After saving and reopening in a new process, GX Works2 listed both instances for monitoring. In GX Simulator2, MAIN and the selected FB instance ran under all-window monitoring. All 20 steps passed for independent start, hold, reset, loss of permission and reset priority. After saving the selection of MAIN.InstB and reopening, five more steps passed. These runs used a simulated FX3U and exercised the Ladder example. The inline ST bindings above were checked against saved source.
 
 ### Structured Ladder and FBD
 

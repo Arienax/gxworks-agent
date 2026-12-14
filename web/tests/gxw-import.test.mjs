@@ -323,6 +323,29 @@ test("the empty-project picker resets identical filenames and drop events use GX
   assert.equal(prevented, true); assert.equal(opened.length, 3);
 });
 
+test("the import dialog separates Ladder coverage from FB wiring and hides stale call details", () => {
+  const { GXWImportDialog } = sandbox().load("src/workbench/GXWImportDialog.tsx");
+  const inspection = { ...info([main, second]), selected_source: main,
+    coverage: { decoded_instruction_count: 15, parsed_network_count: 2, partial_network_count: 1,
+      unparsed_network_count: 0, bound_fb_call_count: 0, unknown_instructions: [{ record_index: 9, reason: "gap" }] },
+    fb_calls: [{ instance: "InstB", definition: "RunCtrl", binding_status: "partial",
+      bindings: [{ formal: "RequestBit", direction: "input", actual: "X1" },
+        { formal: "RunBit", direction: "output", actual: null }] },
+      { instance: "Inline", definition: "STB", binding_status: "bound", bindings: [
+        { formal: "__IST_EN_OUT", direction: "output", binding_kind: "unconnected", actual: null },
+        { formal: "Value", direction: "output", binding_kind: "shared_in_out", actual: "'Value" }] }] };
+  const render = program => renderToStaticMarkup(React.createElement(GXWImportDialog, {
+    open: true, enabled: true, t: text => text, model: { inspection, program, phase: "" },
+  }));
+  const markup = render(main.source_name);
+  assert.match(markup, /完整网络 2 · 部分解析网络 1/);
+  assert.match(markup, /#9 · gap/);
+  assert.match(markup, /InstB.*RunCtrl.*部分绑定/);
+  assert.match(markup, /RequestBit ← X1 · RunBit → \?/);
+  assert.match(markup, /__IST_EN_OUT → 未接线 · Value → &#x27;Value \(共用实参\)/);
+  assert.doesNotMatch(render(second.source_name), /InstB|部分解析网络/);
+});
+
 test("the import dialog preserves program, FB and FUNCTION identities in separate groups", () => {
   const s = sandbox(), { GXWImportDialog } = s.load("src/workbench/GXWImportDialog.tsx");
   const markup = renderToStaticMarkup(React.createElement(GXWImportDialog, {

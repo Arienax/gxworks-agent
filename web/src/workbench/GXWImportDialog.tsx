@@ -13,6 +13,10 @@ export function GXWImportDialog({ open, model, enabled, t }: {
 }) {
   const { inspection, program, phase } = model;
   const selected = inspection?.programs.find((source) => source.source_name === program);
+  const current = selected?.language === "ladder" && inspection?.selected_source?.source_name === program
+    ? inspection : null;
+  const coverage = current?.coverage;
+  const calls = current?.fb_calls ?? [];
   const label = (source: GXWSourceSummary) =>
     `${source.name} · ${source.language === "ladder" ? t("梯形图") : source.language?.toUpperCase() || t("未知语言")}${!source.readable && source.reason ? ` · ${source.reason}` : ""}`;
   const programs = inspection?.programs.filter((source) => source.unit_kind === "program") || [];
@@ -57,6 +61,28 @@ export function GXWImportDialog({ open, model, enabled, t }: {
           </select>
         </label>
         {selected && <p className="muted">{t(selected.offline_editable ? "所选对象支持离线修改。" : "所选对象的修改能力受当前文件内容限制。")}</p>}
+        {coverage && typeof coverage.partial_network_count === "number" && <div className="gxw-coverage">
+          <p>{t("已解码指令")} {Number(coverage.decoded_instruction_count)} · {t("完整网络")} {Number(coverage.parsed_network_count)}
+            {" · "}{t("部分解析网络")} {coverage.partial_network_count} · {t("未解析网络")} {Number(coverage.unparsed_network_count)}</p>
+          {Array.isArray(coverage.unknown_instructions) && coverage.unknown_instructions.length > 0 &&
+            <details><summary>{t("未解码记录")} · {coverage.unknown_instructions.length}</summary>
+              <ul>{coverage.unknown_instructions.map(row =>
+                <li key={row.record_index}>#{row.record_index} · {row.reason}</li>)}</ul>
+            </details>}
+          {calls.length > 0 && <details>
+            <summary>{t("已绑定调用")} {Number(coverage.bound_fb_call_count)} / {calls.length}</summary>
+            <ul>{calls.map((call, index) => <li key={index}>
+              <strong>{String(call.instance ?? "—")}</strong> · {String(call.definition ?? "—")} · {t(
+                call.binding_status === "bound" ? "绑定完整" : call.binding_status === "partial" ? "部分绑定" : "未解析")}
+              {Array.isArray(call.bindings) && <div>{call.bindings.map(pin =>
+                `${pin.formal} ${pin.direction === "input" ? "←" : "→"} ` +
+                (pin.binding_kind === "unconnected" ? t("未接线") :
+                  pin.binding_kind === "shared_in_out" ? `${pin.actual} (${t("共用实参")})` : pin.actual ?? "?")
+              ).join(" · ")}</div>}
+              {Array.isArray(call.issues) && call.issues.map(issue => <div className="muted" key={issue}>{issue}</div>)}
+            </li>)}</ul>
+          </details>}
+        </div>}
         {selected?.reason && <details><summary>{t("读取与修改限制")}</summary><p>{selected.reason}</p></details>}
       </>}
       {model.error && <p role="alert" className="gxw-import-error">{model.error}</p>}

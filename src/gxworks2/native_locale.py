@@ -226,7 +226,7 @@ _CAPTIONS = {
     '工程另存为': 'dialog_save_as', '写入至CSV文件': 'dialog_csv_write',
     '从CSV文件读取': 'dialog_csv_read', '标签登录/选择': 'dialog_label',
     '自动分配软元件设置': 'dialog_allocation', 'FB实例选择': 'dialog_instance',
-    '结构化工程': 'project_structured', '结构化梯形图/FBD': 'language_fbd',
+    '结构化工程': 'project_structured', '结构化梯形图/FBD': 'language_fbd', '梯形图': 'language_ladder',
     '<全部>': 'chooser_all', '程序': 'nav_programs', '全局标签': 'nav_globals',
     '结构体': 'nav_structures', 'MELSOFT系列 GX Works2': 'application',
     '删除光标行。确定吗？': 'delete_cursor_row', '是否执行全部编译？': 'compile_confirm',

@@ -131,6 +131,8 @@ class LadderToken:
                         "notation": "decimal" if code == 0xEC else "scientific", "width_bits": 32}
         if code == 0xEE and 1 <= len(value) <= 32:
             return {"kind": "operand", "constant_type": "string", "payload_hex": value.hex()}
+        if code == 0xDF and value:
+            return {"kind": "operand", "role": "label"}
         if len(value) == 1:
             role = {0xF0: "index_z", 0xF1: "digit_group", 0xF2: "bit_select", 0xF4: "index_v",
                     0xF8: "module_prefix"}.get(code)

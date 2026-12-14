@@ -23,6 +23,259 @@ from tools.offline_inputs import private_path
 from plc.target_identity import Q_CPUS, PARAMETER_ONLY
 
 
+def _simple_labelled_copy():
+    """Select the saved label flag for format tests. No native allocation is implied."""
+    from gxw.project_templates import blank_ladder_baseline
+    raw = blank_ladder_baseline('FX3U')
+    project = read_offline_project(raw)
+    name, = [n for n in project.streams if n.endswith('.pji')]
+    old = project.streams[name]
+    offset = 0
+    for _ in range(2):
+        offset += 4 + struct.unpack_from('<I', old, offset)[0] * 2
+    new = bytearray(old)
+    struct.pack_into('<I', new, offset + 4, 1)
+    return write_project_replacements(raw, {name: (project.mapping[name], old, bytes(new))}, invalidate=False).data
+
+
+def _new_ladder_fb():
+    cmd = dict(operation='create_ladder_fb', name='RunCtrl',
+        declarations=[dict(name='RequestBit', class_name='VAR_INPUT', data_type='BOOL'),
+                      dict(name='RunBit', class_name='VAR_OUTPUT', data_type='BOOL')],
+        instructions=[dict(op='LD', args=["'RequestBit"]), dict(op='OUT', args=["'RunBit"])],
+        calls=[dict(instance='InstA', arguments=dict(RequestBit='X0', RunBit='Y0')),
+               dict(instance='InstB', arguments=dict(RequestBit='X1', RunBit='Y1'))])
+    return dict(source_name='MAIN.Program.pou', command=cmd)
+
+
+def test_ladder_fb_fx_labels_use_project_encoding_and_remain_distinct_from_devices():
+    from gxw.token_listing import fx_operand_text
+    from gxw.token_pou import LadderToken
+    for name in ('运行许可', 'D0'):
+        raw = encode_instruction('LD', ["'" + name], profile='fx3u', plc_model='FX3U', text_encoding='cp936')
+        token = LadderToken(3, raw[3:])
+        assert token.raw[1] == 0xdf
+        assert fx_operand_text(token, text_encoding='cp936') == "'" + name
+        with pytest.raises(GXWFormatError, match='encoding'):
+            fx_operand_text(token)
+    with pytest.raises(GXWFormatError, match='undecodable'):
+        fx_operand_text(LadderToken(0, bytes.fromhex('04df8104')), text_encoding='cp936')
+    with pytest.raises(GXWFormatError, match='label instruction form'):
+        encode_instruction('CALL', ["'InstA"], profile='fx3u', plc_model='FX3U', text_encoding='cp936')
+
+
+def test_ladder_fb_fx_labels_round_trip_contacts_coils_and_latches():
+    from gxw.offline_edit import edit_offline_project
+    edit = _new_ladder_fb()
+    command = edit['command']
+    command['declarations'].extend(
+        dict(name=name, class_name='VAR', data_type='BOOL') for name in ('StoredBit', 'LatchedBit'))
+    sequence = [
+        ('LD', 'RequestBit'), ('OR', 'StoredBit'), ('AND', 'RequestBit'),
+        ('ANI', 'LatchedBit'), ('OUT', 'StoredBit'),
+        ('LDI', 'RequestBit'), ('ORI', 'StoredBit'), ('RST', 'LatchedBit'),
+        ('LD', 'StoredBit'), ('SET', 'LatchedBit'),
+        ('LD', 'LatchedBit'), ('OUT', 'RunBit'),
+    ]
+    command['instructions'] = [dict(op=op, args=["'" + name]) for op, name in sequence]
+    result = edit_offline_project(_simple_labelled_copy(), [edit], save_policy='checked', target_model='FX3U')
+    body = read_ordered_program(read_offline_project(result.data), 'RunCtrl.Program.pou')
+    assert body['coverage']['parse_status'] == 'complete'
+    assert [(r['op'], r['args']) for r in body['source_records']] == [
+        (op, ["'" + name]) for op, name in sequence]
+
+
+def test_ladder_fb_inline_st_requires_matched_local_and_generated_interface(monkeypatch):
+    from types import SimpleNamespace
+    from gxw import ladder_fb
+
+    tag = '1234567890abcd01'
+    owner, instance = 'I+ST_' + tag, '__IST_' + tag
+    source = owner + '.Program.pou'
+    value = SimpleNamespace(data_type='REAL', array_marker=0, class_code=1)
+    kinds = {instance: ('Caller.lh', SimpleNamespace(data_type=owner)), 'Value': ('Caller.lh', value)}
+    entries = [SimpleNamespace(name=name, class_code=cls, data_type=typ, record_id=i,
+                               initial_value='', offset=i) for i, (name, cls, typ) in enumerate([
+        ('__IST_EN_IN', 3, 'BOOL'), ('__IST_EN_OUT', 4, 'BOOL'), ('Value', 5, 'REAL')])]
+    definition = dict(source_kind='project_labels', return_type_raw=None,
+                      declarations=SimpleNamespace(rows=entries, owner_pou_status=0))
+    sources = SimpleNamespace(label=kinds.get, local_table='Caller.lh',
+        definition=lambda *_: ('ST.lh', definition), declaration_kind=lambda _: 'function_block',
+        source_groups={source: dict(labels='ST.lh')}, source_streams={source: b'body'})
+    monkeypatch.setattr(ladder_fb.ProjectCallableSources, 'from_project', lambda *_: sources)
+    body = SimpleNamespace(text='\r\n'.join(ladder_fb._STB_HEADER) + '\r\nValue := Value + 1.0;')
+    monkeypatch.setattr(ladder_fb, 'parse_st_pou', lambda _: body)
+    rows = [f';FB BLK START {owner}({instance})', ('LD', ['M8000']), ('OUT', ["'___IST_EN_IN"]),
+            ('LD', ["'_TRUE"]), ('DEMOV', ["'Value", "'_Value"]), ';FB START', ';FB_NAME ' + owner,
+            ';INSTANCE_NAME ' + instance, ';FB IN_B:__IST_EN_IN', ';FB OUT___IST_EN_OUT:B',
+            ';FB IN_E:Value', ';FB OUT_Value:E', ';FB END', ';FB BLK END']
+
+    def read():
+        records = [dict(record_index=i, kind='statement', text=r) if isinstance(r, str)
+                   else dict(record_index=i, op=r[0], args=r[1]) for i, r in enumerate(rows)]
+        call, = ladder_fb.ladder_fb_calls(SimpleNamespace(raw=b''), 'Caller', records,
+                                         [dict(id='N1', raw_instructions=records)])
+        return call
+
+    call = read()
+    assert call['binding_status'] == 'bound' and call['inline_st']
+    _, eno, incoming, outgoing = call['bindings']
+    assert eno['actual'] is None and eno['binding_kind'] == 'unconnected'
+    assert outgoing['binding_kind'] == 'shared_in_out' and outgoing['actual'] == incoming['actual']
+    assert outgoing['input_record_indices'] == [3, 4] and outgoing['record_indices'] == []
+    value.data_type = 'DINT'
+    assert read()['binding_status'] == 'partial'
+    value.data_type = 'REAL'
+    kinds['Value'] = ('Globals.gh', value)
+    assert read()['binding_status'] == 'partial'
+    kinds['Value'] = ('Caller.lh', value)
+    rows.insert(-1, ('LD', ["'_TRUE"]))
+    assert read()['binding_status'] == 'partial'
+    rows.pop(-2)
+    body.text = 'Value := 1.0;'
+    assert read()['binding_status'] == 'partial'
+
+
+def test_ladder_fb_registration_rebinds_two_calls_and_keeps_gaps_separate():
+    from gxw.compiler_call_tree import parse_compiler_call_tree
+    from gxw.ladder_fb import ladder_fb_calls
+    from gxw.offline_edit import edit_offline_project
+    from gxw.project_writer import sha256
+    raw, edit = _simple_labelled_copy(), _new_ladder_fb()
+    result = edit_offline_project(raw, [edit], save_policy='checked', target_model='FX3U')
+    assert result.report['baseline_sha256'] == sha256(raw)
+    assert result.report['output_sha256'] == sha256(result.data)
+    project = read_offline_project(result.data)
+    tree = parse_compiler_call_tree(project.streams['CallTree.dat'])
+    def targets(index, source):
+        node, = [n for n in tree.maps[index] if n.ascii_key == source]
+        return {ref.ascii_key for ref in node.references}
+    assert {'23, , , MAIN', '23, , , RUNCTRL'} <= targets(0, '5, , , [POU_POOL]')
+    refs = {'27, , , RUNCTRL', '28, , RUNCTRL, INSTA', '28, , RUNCTRL, INSTB',
+            '33, , , _REQUESTBIT', '33, , , _RUNBIT'}
+    assert refs <= targets(1, '23, , , MAIN')
+    for target in refs | {'23, , , RUNCTRL'}:
+        assert '23, , , MAIN' in targets(2, target)
+    for key in ('RunCtrl.Labels.lh', 'RunCtrl.Program.pou'):
+        data = project.streams[key]
+        assert struct.unpack_from('<I', data, source_payload_offset(data)-4)[0] == 1
+    body = read_ordered_program(project, 'RunCtrl.Program.pou')
+    assert body['selected']['unit_kind'] == 'function_block'
+    assert body['coverage']['parse_status'] == 'complete'
+    assert [row['args'] for row in body['source_records']] == [["'RequestBit"], ["'RunBit"]]
+    main = inspect_offline_project(result.data, 'MAIN.Program.pou')
+    assert main['coverage']['bound_fb_call_count'] == 2
+    assert not main['coverage']['runtime_verified']
+    assert main['fb_calls'] == result.report['created_fb_calls']
+    assert [(c['instance'], [p['actual'] for p in c['bindings']]) for c in main['fb_calls']] == [
+        ('InstA', ['X0', 'Y0']), ('InstB', ['X1', 'Y1'])]
+    assert not set(main['fb_calls'][0]['network_ids']) & set(main['fb_calls'][1]['network_ids'])
+    rows = main['source_records']
+    rows[1] = dict(record_index=1, kind='opaque')
+    first, second = ladder_fb_calls(project, 'MAIN.Program.pou', rows, main['networks'])
+    assert first['binding_status'] == 'partial' and first['bindings'][0]['actual'] is None
+    assert second['binding_status'] == 'bound'
+    rows[0]['text'] = ';FB BLK START RunCtrl(Other)'
+    first, second = ladder_fb_calls(project, 'MAIN.Program.pou', rows, main['networks'])
+    assert first['binding_status'] == 'unresolved' and first['issues']
+    assert ladder_fb_calls(project, 'MAIN.Program.pou', [dict(op='CALL', args=['P0'])], []) == []
+    with pytest.raises(GXWFormatError, match='already exists'):
+        edit_offline_project(result.data, [edit])
+    with pytest.raises(GXWFormatError, match='binding'):
+        edit_offline_project(result.data, [], save_policy='checked',
+                             declaration_edits={'MAIN.Labels.lh': {'remove': ['InstB']}})
+
+
+def test_ladder_fb_call_tree_preserves_other_callers_and_resource_section():
+    from gxw.compiler_call_tree import parse_compiler_call_tree, register_call_tree_fb
+    from gxw.project_templates import blank_fbd_baseline
+    old = read_offline_project(blank_fbd_baseline('FX3U')).streams['CallTree.dat']
+    tree = parse_compiler_call_tree(old)
+    tail = struct.pack('<I', 3) + b'abc' + b'opaque'
+    current = old[:tree.resource_offset] + tail
+    for caller, name in [('FBD_MATRIX', 'ControlA'), ('Other', '控制')]:
+        args = dict(name=name, encoding='cp936', caller=caller, instances=['InstA'], pins=['Value'])
+        current = register_call_tree_fb(current, **args)
+        assert register_call_tree_fb(current, **args) == current
+    updated = parse_compiler_call_tree(current)
+    assert current[updated.resource_offset:] == tail
+    alias, = [n for n in updated.maps[2] if n.ascii_key == '33, , , _VALUE']
+    assert [r.text() for r in alias.references] == ['23, , , FBD_MATRIX', '23, , , Other']
+    assert any(n.kind_code == 28 and n.names[1].text() == '控制' for n in updated.maps[2])
+    assert any(n.raw == old_node.raw for n in updated.maps[1] for old_node in tree.maps[1] if n.kind_code == 22)
+    with pytest.raises(GXWFormatError):
+        register_call_tree_fb(b'broken', **args)
+
+
+def test_ladder_fb_rejects_wrong_target_unbound_arguments_and_ambiguous_instances():
+    from gxw.offline_edit import edit_offline_project
+    from gxw.project_templates import blank_ladder_baseline
+    unlabelled = blank_ladder_baseline('FX3U')
+    edit = _new_ladder_fb()
+    assert not read_offline_project(unlabelled).select()['capabilities']['fb_creation']['operations']
+    with pytest.raises(GXWFormatError, match='labels enabled'):
+        edit_offline_project(unlabelled, [edit])
+    raw = _simple_labelled_copy()
+    with pytest.raises(GXWFormatError, match='target CPU'):
+        edit_offline_project(raw, [edit], target_model='Q03UDV')
+    with pytest.raises(GXWFormatError, match='stale'):
+        edit_offline_project(raw, [edit], expected_sources={'MAIN.Program.pou': b'changed'})
+    edit['command']['calls'][1]['instance'] = 'insta'
+    with pytest.raises(GXWFormatError, match='already in use'):
+        edit_offline_project(raw, [edit])
+    edit['command']['calls'][0]['arguments'].pop('RunBit')
+    with pytest.raises(GXWFormatError, match='one argument'):
+        edit_offline_project(raw, [edit])
+    edit['command']['calls'] = []
+    edit['command']['instructions'][0]['args'] = ["'Missing"]
+    with pytest.raises(GXWFormatError, match='binding'):
+        edit_offline_project(raw, [edit], save_policy='checked')
+
+
+def test_ladder_fb_visible_registration_readback_and_plan_scope():
+    from gxw.fb_registration import register_fb
+    from gxw.visible_engineering import verify_authoring_readback
+    from application.native_engineering import normalize_native_plan, native_plan_modes
+    raw = _simple_labelled_copy()
+    cmd = dict(operation='create_ladder_fb', source_name='VisibleBlock')
+    plan = dict(schema_version=1, commands=[cmd, dict(operation='save')])
+    assert native_plan_modes(normalize_native_plan(plan, plc_model='FX3U')) == {'ladder'}
+    assert normalize_native_plan(plan, plc_model='FX3U/FX3UC') == plan
+    with pytest.raises(ValueError, match='mixed'):
+        normalize_native_plan(dict(schema_version=1, commands=[cmd, dict(operation='create_st_fb')]))
+    registered = register_fb(raw, 'VisibleBlock', 'ladder')
+    assert verify_authoring_readback(raw, cmd, registered.data)['status'] == 'matched'
+    with pytest.raises(GXWFormatError):
+        verify_authoring_readback(raw, cmd, raw)
+
+
+@pytest.mark.parametrize('prefix,counts', [
+    ('030003049c0004032003049d000403fe03030003049c0104032003049d0104', (1, 1, 0)),
+    ('03fe03', (0, 0, 1)),
+])
+def test_ladder_fb_network_counts_preserve_known_circuits_and_unknown_indices(prefix, counts):
+    from gxw.project_templates import blank_ladder_baseline
+    raw = blank_ladder_baseline('FX3U')
+    project = read_offline_project(raw)
+    name = 'MAIN.Program.pou'
+    old = project.streams[name]
+    start = frame_token_pou(old).body_offset
+    added = bytes.fromhex(prefix)
+    new = bytearray(old[:start] + added + old[start:])
+    for offset in (start - 24, start - 20):
+        struct.pack_into('<I', new, offset, struct.unpack_from('<I', old, offset)[0] + len(added))
+    saved = write_project_replacements(raw, {name: (project.mapping[name], old, bytes(new))}).data
+    current = inspect_offline_project(saved, name)
+    coverage = current['coverage']
+    assert coverage['parse_status'] == 'partial'
+    assert tuple(coverage[key + '_network_count'] for key in ('parsed', 'partial', 'unparsed')) == counts
+    assert sum(counts) == coverage['network_count']
+    gap, = coverage['unknown_instructions']
+    assert gap['raw_hex'] == '03fe03'
+    assert [i for n in current['networks'] for i in n['unknown_record_indices']] == [gap['record_index']]
+    assert [row for n in current['networks'] for row in n['raw_instructions']] == current['source_records']
+
+
 def q_source_with_opaque_record(cpu):
     from tests.test_gxw_offline_application import q_native_origin_projects
     raw = q_native_origin_projects()[cpu]

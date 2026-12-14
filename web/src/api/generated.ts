@@ -3023,6 +3023,10 @@ export interface components {
             device_comments: {
                 [key: string]: string;
             };
+            /** Fb Calls */
+            fb_calls?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[] | null;
             /** Integrity */
             integrity: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -3074,6 +3078,15 @@ export interface components {
             /** Workspace Id */
             workspace_id?: string | null;
         };
+        /** GXWLadderCall */
+        GXWLadderCall: {
+            /** Arguments */
+            arguments: {
+                [key: string]: string;
+            };
+            /** Instance */
+            instance: string;
+        };
         /** GXWLadderEdit */
         GXWLadderEdit: {
             /** Instruction Edits */
@@ -3084,6 +3097,24 @@ export interface components {
              * @constant
              */
             operation: "edit";
+        };
+        /** GXWLadderFBCreate */
+        GXWLadderFBCreate: {
+            /** Calls */
+            calls?: components["schemas"]["GXWLadderCall"][];
+            /** Declarations */
+            declarations: {
+                [key: string]: unknown;
+            }[];
+            /** Instructions */
+            instructions?: components["schemas"]["SourceInstruction"][];
+            /** Name */
+            name: string;
+            /**
+             * Operation
+             * @constant
+             */
+            operation: "create_ladder_fb";
         };
         /** GXWProjectDiff */
         GXWProjectDiff: {
@@ -3157,7 +3188,7 @@ export interface components {
         /** GXWSourceEdit */
         GXWSourceEdit: {
             /** Command */
-            command: components["schemas"]["GXWLadderEdit"] | components["schemas"]["GXWSTEdit"] | components["schemas"]["GXWFBDEdit"] | components["schemas"]["GXWSFCEdit"];
+            command: components["schemas"]["GXWLadderEdit"] | components["schemas"]["GXWLadderFBCreate"] | components["schemas"]["GXWSTEdit"] | components["schemas"]["GXWFBDEdit"] | components["schemas"]["GXWSFCEdit"];
             /** Source Name */
             source_name: string;
         };
@@ -3167,6 +3198,8 @@ export interface components {
             capabilities?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
+            /** Decoded Instruction Count */
+            decoded_instruction_count?: number | null;
             /** Language */
             language: ("ladder" | "st" | "fbd" | "sfc") | null;
             /** Name */
@@ -3191,6 +3224,8 @@ export interface components {
             source_name: string;
             /** Unit Kind */
             unit_kind: string;
+            /** Unknown Record Count */
+            unknown_record_count?: number | null;
         };
         /** GXWSourceView */
         GXWSourceView: {
@@ -3198,10 +3233,18 @@ export interface components {
             capabilities: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+            /** Coverage */
+            coverage?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
             /** Declaration Tables */
             declaration_tables: {
                 [key: string]: components["schemas"]["JsonValue"];
             }[];
+            /** Fb Calls */
+            fb_calls?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[] | null;
             /**
              * Language
              * @enum {string}

@@ -1364,23 +1364,13 @@ def test_fbd_mcp_source_rejection_preserves_literal_findings(policy):
 
 def test_mcp_creates_empty_fb_in_an_isolated_candidate_and_keeps_approval(tmp_path, monkeypatch):
     from application.fbd import prepare_candidate, unpack_candidate
-    from gxw.native_write import verify_native_source_creation
+    from gxw.project_templates import blank_fbd_baseline
+    from gxw.offline_project import read_offline_project
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
-    from tests.test_gxw_object_model import source_creation_witness
-    import application.execution as execution
-    raw, saved, case = source_creation_witness()
-    native_lock = execution.DesktopResourceLock
-    monkeypatch.setattr(execution, 'DesktopResourceLock', lambda: native_lock(tmp_path / 'native.lock'))
-    calls = []
-
-    def create(_self, baseline, name):
-        assert baseline == raw and name == case['created_name']
-        calls.append(True)
-        return verify_native_source_creation(baseline, name, saved, case['native_creation'])
-
-    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', create)
+    raw = blank_fbd_baseline('FX3U')
+    monkeypatch.setattr(NativeWorkspaceSourceSave, 'create', lambda *_a, **_k: pytest.fail('background creation'))
     store = SessionStore(base_dir=tmp_path / 'workspace', legacy_dir=tmp_path)
-    project = store.create_project('New native FB', target_mode='fbd')
+    project = store.create_project('New offline FB', target_mode='fbd')
     version, directory = store.prepare_version(project['id'])
     prepared = prepare_candidate(directory, imported=raw)
     store.complete_version(project['id'], version, {**prepared['metadata'],
@@ -1401,12 +1391,12 @@ def test_mcp_creates_empty_fb_in_an_isolated_candidate_and_keeps_approval(tmp_pa
     schema = next(tool.input_schema for tool in adapter.list_tools() if tool.name == 'create_fbd_candidate')
     assert 'create_fb' in schema['properties']['operation']['enum']
     bad = adapter.call_tool('create_fbd_candidate', {'operation': 'create_fb'}, 'missing-name')
-    assert bad.is_error and not calls
-    result = adapter.call_tool('create_fbd_candidate', {'operation': 'create_fb', 'source_name': case['created_name']}, 'create')
+    assert bad.is_error
+    result = adapter.call_tool('create_fbd_candidate', {'operation': 'create_fb', 'source_name': 'RunCtrl'}, 'create')
     assert not result.is_error
     assert _mcp_body(result)['status'] == 'confirmation_required'
     data = _mcp_body(result)['data']
-    assert data['model']['program'] == case['created_program'] and not data['model']['nodes']
+    assert data['model']['program'] == 'RunCtrl.Program.pou' and not data['model']['nodes']
     assert data['model']['schema_version'] == 2
     assert 'verification' not in data
     assert data['pending_action']['base_version_id'] == version
@@ -1414,15 +1404,16 @@ def test_mcp_creates_empty_fb_in_an_isolated_candidate_and_keeps_approval(tmp_pa
     pending = private_results[0]['data']['pending_action']['_fbd_candidate']
     validation = pending['metadata']['validation']
     assert validation['native_source_save_required'] is False
-    assert validation['native_save'] == 'passed'
+    assert validation['native_save'] == 'not_run' and validation['write_backend'] == 'offline'
     assert validation['native_save_requested'] is False
     assert validation['gx_compile'] == 'not_run'
     assert data['requires_confirmation'] is True
     assert data['pending_action']['type'] == 'accept_fbd_candidate'
     unpack_candidate(pending, tmp_path / 'reviewed')
-    assert (tmp_path / 'reviewed' / 'program.gxw').read_bytes() == saved
+    saved = read_offline_project((tmp_path / 'reviewed' / 'program.gxw').read_bytes())
+    assert saved.select('RunCtrl.Program.pou')['unit_kind'] == 'function_block'
+    assert all(saved.streams[n] == v for n, v in read_offline_project(raw).streams.items())
     assert _files(store.base_dir) == before
-    assert calls == [True]
 
 
 @pytest.mark.parametrize('operation,native_save,changed', [
@@ -1571,24 +1562,19 @@ def test_mcp_reads_and_imports_user_library_definitions_without_copying_callers(
 
 
 def test_mcp_authors_project_fb_source_with_reviewable_definition_and_no_library(tmp_path,monkeypatch):
-    import application.execution as execution
-    from gxw.fb_authoring import verify_authoring
+    from application.fbd import unpack_candidate
+    from gxw.project_templates import blank_fbd_baseline
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
-    from tests.test_gxw_object_model import authored_fb_witness
-    before,after,command,report=authored_fb_witness()
-    lock=execution.DesktopResourceLock
-    monkeypatch.setattr(execution,'DesktopResourceLock',lambda:lock(tmp_path/'native.lock'))
-    calls=[]
-    def author(_self,raw,arguments):
-        assert raw==before and arguments==command
-        calls.append(arguments['operation'])
-        return verify_authoring(raw,arguments,after,report['native_workspace'])
-    monkeypatch.setattr(NativeWorkspaceSourceSave,'author',author)
+    before = blank_fbd_baseline('FX3U')
+    command = dict(operation='create_st_fb', source_name='WordOffset', st_text='RunBit := RequestBit;',
+        declarations=[dict(name='RequestBit', class_name='VAR_INPUT', data_type='BOOL'),
+                      dict(name='RunBit', class_name='VAR_OUTPUT', data_type='BOOL')])
+    monkeypatch.setattr(NativeWorkspaceSourceSave, 'author', lambda *_a, **_k: pytest.fail('background creation'))
     runtime=build_default_tool_runtime()
     context=build_tool_context({'id':'project','plc_model':'FX3U','target_mode':'fbd'},
         version={'id':'v0004','target_mode':'fbd','program_name':'FBD_MATRIX.Program.pou'},fbd_baseline=before)
     result=runtime.invoke(ToolCall('author','create_fbd_candidate',command),context)
-    assert not result.is_error and calls==['create_st_fb']
+    assert not result.is_error, result.data
     assert result.data['status']=='confirmation_required'
     data=result.data['data']
     assert data['definition']['st_text']==command['st_text']
@@ -1597,6 +1583,8 @@ def test_mcp_authors_project_fb_source_with_reviewable_definition_and_no_library
     assert pending['base_version_id']=='v0004'
     assert 'definition' in pending['_fbd_candidate']['artifacts']
     assert pending['_fbd_candidate']['metadata']['validation']['definition_readback']=='matched'
+    unpack_candidate(pending['_fbd_candidate'], tmp_path / 'saved')
+    after = (tmp_path / 'saved' / 'program.gxw').read_bytes()
     saved=build_tool_context(context.project,version={'id':'v0005','target_mode':'fbd'},fbd_baseline=after)
     adapter=MCPToolAdapter(runtime,StaticToolContextProvider(saved))
     tool=next(tool for tool in adapter.list_tools() if tool.name=='read_fbd_definition')
@@ -1604,7 +1592,7 @@ def test_mcp_authors_project_fb_source_with_reviewable_definition_and_no_library
     read=adapter.call_tool('read_fbd_definition',{'source_name':'WordOffset'},'read')
     assert not read.is_error and _mcp_body(read)['data']['version_id']=='v0005'
     assert _mcp_body(read)['data']['definitions'][0]['st_text']==command['st_text']
-    assert calls==['create_st_fb']
+    assert pending['_fbd_candidate']['metadata']['validation']['write_backend'] == 'offline'
 
 
 @pytest.mark.parametrize('native_save', [None, False, True])

@@ -274,6 +274,7 @@ def _engineering_generation_context(context, arguments):
         from application.gxw_delivery import gxw_delivery_capability
         graph_contract = {
             'tool': 'create_fbd_candidate', 'schema_version': 2,
+            'fb_creation': generation['generation_input']['supported_paths']['create_pou'],
             'input_shape': 'parameters', 'model_schema_ref': '#/generation_input/parameter_schema',
             'operation': 'generate' if is_new_fbd else 'edit',
             'required_fields': ['operation', 'model'],
@@ -368,7 +369,8 @@ def _engineering_generation_context(context, arguments):
             'input_conditions': CompactBindings(context.plc_model, _ladder_user_facts(context)).conditions,
             'generation_handoff': handoff, **knowledge,
             'current_model': {'program': context.program_ir['program_name'],
-                'networks': raw_networks, 'device_comments': comments, 'coverage': current['coverage'], **scope,
+                'networks': raw_networks, 'device_comments': comments, 'coverage': current['coverage'],
+                'fb_calls': current['fb_calls'], **scope,
                 **({} if scope else {'comment_tables': current['comment_tables'],
                                       'declaration_tables': project.declaration_tables()})},
             'generation_request': public_generation_value(str(arguments.get('user_requirement') or '')),
@@ -387,9 +389,12 @@ def _engineering_generation_context(context, arguments):
                 'declaration_edits maps existing logical table names to upserts, renames and remove; '
                 'source and declaration changes are checked and saved together. Do not create a declaration table. '
                 'Use read_network for additional indexed networks, and read_gxw_source for full tables when needed. '
+                'For a new Ladder FB use fb_creation with a labelled simple project. If labels are disabled, '
+                'enable labels in GX Works2 and import the saved copy. Keep the selected CPU. '
                 'Use only the requested edits. Compilation and execution remain separate checks.'
                 + '\n\n' + LADDER_CONTACT_PROMPT + '\n\n' + BEHAVIOR_STATE_PROMPT + acceptance_cases_prompt(cases),
             'output_contract': {'tool': 'patch_program', 'input_shape': 'arguments',
+                'fb_creation': current['selected']['capabilities'].get('fb_creation'),
                 'base_revision': context.program_ir['revision'],
                 'base_ir_sha256': canonical_sha256(context.program_ir),
                 'editable_fields': ['instruction_edits', 'device_comments', 'comment_table', 'declaration_edits'],
@@ -417,6 +422,14 @@ def _engineering_generation_context(context, arguments):
     if target_mode == 'ladder' and not is_edit_mode:
         from application.gxw_delivery import gxw_delivery_capability
         gxw_delivery = gxw_delivery_capability(context.plc_model)
+        import re
+        if re.search(r'功能块|功能塊|ファンクションブロック|function\s*block|(?<![A-Za-z])FBs?(?![A-Za-z])',
+                     user_requirement, re.IGNORECASE):
+            gxw_delivery = {**gxw_delivery, 'fb_creation': {
+                'tool': 'edit_gxw_project', 'operation': 'create_ladder_fb',
+                'requires': 'saved labelled simple GXW with an editable Ladder Program',
+                'instructions': 'Import a labelled simple project for this CPU, then submit the new FB and optional '
+                    'BOOL calls in one edit. A normal rung submission does not create a function block.'}}
     if target_mode == 'ladder' and not is_edit_mode and (direct or design):
         from application.confirmed_generation_context import build_direct_generation_context, build_confirmed_generation_context
         from application.generation_agent import _compact_wire_renderer

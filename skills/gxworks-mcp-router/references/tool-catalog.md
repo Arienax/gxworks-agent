@@ -29,10 +29,10 @@
 | `get_current_program_info`, `read_network` | 读取当前程序结构及网络，支持范围由实际 schema 决定。 |
 | `get_fbd_catalog` | FBD 参数合同、块/端口/任务等定义；按文档分页读取。 |
 | `read_fbd_project`, `read_fbd_libraries`, `read_fbd_definition` | FBD 源码、库和完整定义。 |
-| `create_fbd_candidate` | FBD 图形与定义操作；新建 generate、ST FB、库导入等操作以 parameter_schema 为准。 |
+| `create_fbd_candidate` | FBD 图形与定义操作。`create_st_fb` 离线新建 ST 功能块，`create_fb` 在已保存的 FBD 工程中新建空图形功能块。 |
 | `read_st_project`, `create_st_candidate` | 新建 ST 用 generate/st_text。读取已有正文和声明时，指定 `program` 和 `include_references=true` 可查询读写位置，用 `reference_offset` 翻页。 |
 | `read_sfc_project`, `create_sfc_candidate` | SFC 结构读取、新建或既有源码操作；不沿用旧版一律要求基底的结论。 |
-| `read_gxw_source`, `edit_gxw_project` | 读取保存版本的实际源码身份，联合修改 ST/FBD 调用者及声明等；编辑绑定 version_id。 |
+| `read_gxw_source`, `edit_gxw_project` | 读取保存版本的源码和 `fb_calls`，按 version_id 联合编辑源码和声明，或单独提交 `create_ladder_fb`。 |
 
 ## 检查、原生工程和发现
 
@@ -44,7 +44,7 @@
 | `inspect_native_environment` | 只读检查 GX Works2/3 安装、文件签名、COM 注册与当前 Provider 能力。 |
 | `configure_native_environment` | 保存当前用户的兼容性报告。旧 verify_project 参数返回不支持的校验状态。 |
 | `import_current_program_to_gxworks2` | 按已有执行策略导入当前程序；pending 不是导入成功。 |
-| `execute_native_engineering` | 可见工程批次。公开版对旧 background 和依赖进程内存的 live 请求返回 CAPABILITY_UNSUPPORTED。 |
+| `execute_native_engineering` | 可见工程批次可创建 ST 功能块和简单梯形图空 FB。公开版对旧 background 和依赖进程内存的 live 请求返回 CAPABILITY_UNSUPPORTED。 |
 | `get_native_engineering_session`, `pause_native_engineering_session` | 为历史持续会话保留的兼容工具。公开版的可见编译走 CompileInspector。 |
 | `inspect_gxw_project`, `inspect_gxworks2_csv_files` | 外部 GXW/CSV 只读检查并获得来源引用。 |
 | `inspect_gx3_project` | 盘点外部 .gx3。传 `path` 或 `data_base64`，可读时获得会话 `gx3_ref`。`include_declarations` 可分页读标签和结构字段。 |

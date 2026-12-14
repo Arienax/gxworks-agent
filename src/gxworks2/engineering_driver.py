@@ -123,11 +123,13 @@ class NativeEngineeringDriver:
 
     @classmethod
     def start_new(cls, path, cpu, *, timeout=30, progress=None, evidence_directory=None, language='fbd', block=None,
-                  initialize_allocation=True):
+                  initialize_allocation=True, ladder_labels=False):
         if os.name != 'nt':
             raise NativeEngineeringDriverError('可见工程会话需要 Windows 交互桌面。')
         if language not in ('fbd', 'st', 'ladder', 'sfc'):
             raise NativeEngineeringDriverError('新建可见工程的语言必须是 Ladder、ST、FBD 或 SFC。')
+        if type(ladder_labels) is not bool or (ladder_labels and language != 'ladder'):
+            raise NativeEngineeringDriverError('ladder_labels 适用于简单梯形图工程。')
         path = Path(path).expanduser().resolve()
         if (path.exists() or path.suffix.lower() != '.gxw' or not path.parent.is_dir()
                 or not 1 <= len(path.stem) <= 30):
@@ -152,6 +154,7 @@ class NativeEngineeringDriver:
         try:
             driver._creation_block = block or {'data_name': 'Block', 'title': '', 'number': 0}
             driver._initialize_creation_allocation = initialize_allocation
+            driver._ladder_labels = ladder_labels
             win32gui.ShowWindow(session.window_handle, 3)
             driver._create_project(language=language)
         except Exception as error:
@@ -670,6 +673,14 @@ class NativeEngineeringDriver:
     def verify_saved_source(self, raw):
         return ProjectArchive(self).verify_saved_source(raw)
 
+    def verify_saved_ladder_copy(self, raw):
+        process = self.finder.started_process
+        if (not self.owned or process is None or process.pid != self.session.process_id
+                or process.poll() is not None or self._last_saved != raw or self.path.read_bytes() != raw):
+            raise NativeEngineeringDriverError('梯形图批次需要当前受控窗口中已核对的工程副本。')
+        if self.reopen() != raw:
+            raise NativeEngineeringDriverError('梯形图工程副本与重开前保存的内容不一致。')
+
     def _export_label_csv(self, name, scope):
         return LabelEditor(self)._export_label_csv(name, scope)
 
@@ -829,6 +840,9 @@ class NativeEngineeringDriver:
             definitions = definition_snapshot(self._last_saved, require_fbd=False)['definitions']
             scope = 'fb' if any(r['kind'] == 'function_block' and r['name'] == plan['source_name'] for r in definitions) else 'program'
             visible = self._csv_labels(plan['source_name'], scope, plan['rows'])
+        elif operation == 'create_ladder_fb':
+            self._new_object(plan['source_name'], 'FB', self._text('language_ladder'))
+            visible = self._visible('工程导航树', object=plan['source_name'])
         elif operation in ('create_st_fb', 'edit_st_fb'):
             if operation == 'create_st_fb':
                 self._new_object(plan['source_name'], 'FB', 'ST')

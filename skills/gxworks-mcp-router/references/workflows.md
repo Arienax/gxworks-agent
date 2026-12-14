@@ -59,7 +59,7 @@ FBD 新逻辑优先用当前 CPU 支持的传送、算术、比较、定时计�
 主图上下文包含已保存的项目自定义 FB 类型和端口。明确要求复用时，在单图候选传 `reuse_constraints`，指定 `fb_type`、`minimum_instances`，以及工艺要求的 `protection_contacts`、`standard_timers` 和 `outputs`。提供输出时，检查会沿连线和在先网络唯一写入的 BOOL 信号，找出各输出需要的 FB、触点和官方定时块。这个静态检查确认图形可见和连接关系，工艺时序仍由独立验证覆盖。FB 保持和中间状态放在私有 `VAR`，外部映射输出集中赋值，避免 C9300。
 - 从候选回执的 `validation.fbd_lint` 与 `error.findings` 读取网络号、节点和修改建议。优先修复本次编辑引入的错误，再复核告警和保存图形。
 
-自建 ST FB 仅用于当前工程中至少两个独立实例共用实现，或封装复杂纯算法。公开版离线候选需要已有定义：先在可见 GX Works2 注册空 ST FB，保存并导入，再用 `edit_st_fb` 提交真实接口和正文。若当前连接的服务支持 `create_st_fb` 原生注册，则使用它提供的合同。按目标 ST 规则书写表达式，例如 FX3U 的前缀 `NOT(expr)`。用带职责的接口名，如 `StopRequest`，GX Works2 会拒绝将 `Stop` 用作标签名（C5054）。保存后回读实际接口和源码身份，每个独立状态用独立实例。
+自建 ST FB 仅用于当前工程中至少两个独立实例共用实现，或封装复杂纯算法。结构化 FBD 工程用 `create_fbd_candidate` 的 `create_st_fb` 离线提交名称、接口和 ST 正文，可作为首个操作。已有 FBD 工程还可用 `create_fb` 创建空 FBD 功能块，再选中新源码编辑图形。已有 ST 功能块用 `edit_st_fb`。按目标 ST 规则书写表达式，例如 FX3U 的前缀 `NOT(expr)`。用带职责的接口名，如 `StopRequest`，GX Works2 会拒绝将 `Stop` 用作标签名（C5054）。保存后回读实际接口和源码身份，每个独立状态用独立实例。
 
 从定义阶段切到主图阶段时，需求有时只称呼设备类型。若任务目录未列出新注册的 FB，用实际名称 `function_block:<类型名>` 和所需的原生模板重新读取 `get_generation_context(templates=[...])`。按保存的接口和原需求核对每个实例的绑定。
 
@@ -138,6 +138,16 @@ GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verifie
 在 VMware 隔离离线工程中，1.576.0.1 和 1.615.0.1 的简中界面、FX3U/FX3UC 均返回 `adapted`。两版实测了从软元件注释切到 MAIN、带行声明的 LD 梯级 CSV 编辑与重导回读，以及 ST Program 正文局部替换和全文回读。简中原生 LD 标题为 `[PRG]读取 MAIN (只读) 3步` 时，读取和编辑均返回 `read_only_mode`。1.640.0.1 目前只有离线结构模拟。
 
 物理局部通道在两个 VMware 版本上分别通过 FX3U/FX3UC、Q03UDV、L02/L02-P 的列表替换和两阶段整块替换，均为 `adapted`，独立回读匹配且零 CSV 传输。宿主机 1.635.0.1 的九个型号菜单项在英文和简中均通过。日文界面通过七个，Q03UDV 和 Q06UDV 的本机日文安装在打开工程时返回 `ES:03ff0004`。
+
+## GX Works2 梯形图功能块
+
+先用 `inspect_gxw_project` 选取 Program 或 FB 的逻辑 `program`，已保存的版本用 `read_gxw_source`。核对接口声明、正文覆盖和调用绑定三项。正文的 `coverage.parse_status=partial` 表示存在未解码记录，按 `coverage` 的三类网络计数和 `unknown_record_indices` 定位。调用者的 `fb_calls` 给出各实例的形参、实参、转送记录和绑定缺项。普通 CALL 不作为 FB 调用。
+
+带标签的简单工程可用 `edit_gxw_project` 提交一个 `create_ladder_fb` 编辑。用当前版本和调用 Program 的 `source_name`，命令填 `name`、`declarations`、`instructions`（标签操作数前缀为单引号，不写 END）。可选 `calls` 中每项用独立的 `instance`，`arguments` 将所有 BOOL 输入口和输出口按名绑定到位设备或标签。保存后选中返回的新版本再读。未启用标签时，在 GX Works2 启用标签并保存副本后导入，保留原 CPU。
+
+对于识别出的内联 ST，`shared_in_out` 表示与输入共用实参，转送记录见 `input_record_indices`。`unconnected` 表示未接线。原生全窗口监视前完成转换和全部编译，打开 FB 窗口时选定调用实例。若仍提示存在未编译的程序，核对 FB 的待编译状态和实例列表。
+
+若要求可见创建，在已保存的 FX3U 工程上用 `execute_native_engineering` 的默认批次。带标签的简单工程用 `create_ladder_fb` 和 `source_name` 创建空 FB，结构化工程用 `create_st_fb`。沿用当前审批流程。
 
 ## GXW 离线交付与可见编译
 

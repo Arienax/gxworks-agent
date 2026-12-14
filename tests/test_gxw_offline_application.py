@@ -873,6 +873,61 @@ def test_mcp_existing_token_source_local_labels_keep_target_body_and_reviewable_
     assert not no_native
 
 
+def test_saved_fbd_model_can_create_offline_st_fb(workbench, no_native, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from application import model_api
+    from application.gxw_files import generate_candidate
+    from gxw.project_templates import blank_fbd_baseline
+    raw = blank_fbd_baseline('FX3U')
+    imported = workbench.gxw_files.import_project(data_base64=encoded(raw), filename='graph.gxw')
+    context = workbench.projects.tool_context(imported['project_id'], imported['version_id'])
+    response = json.dumps(dict(summary='Add an ST FB', tool='create_fbd_candidate',
+        arguments=dict(operation='create_st_fb', source_name='NewCtrl', st_text='RunBit := RequestBit;',
+            declarations=[dict(name='RequestBit', class_name='VAR_INPUT', data_type='BOOL'),
+                          dict(name='RunBit', class_name='VAR_OUTPUT', data_type='BOOL')])))
+    monkeypatch.setattr(model_api, '_request_model',
+        lambda *args, **kwargs: SimpleNamespace(message=SimpleNamespace(content=response)))
+    output = tmp_path / 'candidate'
+    generated = generate_candidate(output, {'text': 'Create ST FB NewCtrl'}, context, [],
+                                   SimpleNamespace(checkpoint=lambda: None))
+    assert generated['metadata']['validation']['write_backend'] == 'offline'
+    after = read_offline_project((output / 'program.gxw').read_bytes())
+    assert after.select('NewCtrl')['unit_kind'] == 'function_block'
+    assert parse_st_pou(after.streams['NewCtrl.Program.pou']).text == 'RunBit := RequestBit;'
+    assert not no_native
+
+
+def test_mcp_ladder_fb_create_inspect_then_select_body_and_call_network(tmp_path, no_native):
+    from tests.test_gxw_offline_project import _simple_labelled_copy, _new_ladder_fb
+    raw = _simple_labelled_copy()
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(raw)}, 'import-fb')['data']
+        pid, base = imported['project_id'], imported['version_id']
+        context = invoke(session, 'get_generation_context', {}, 'fb-context')['data']
+        assert context['output_contract']['fb_creation']['operations'] == ['create_ladder_fb']
+        request = dict(version_id=base, save_policy='checked', edits=[_new_ladder_fb()])
+        created = invoke(session, 'edit_gxw_project', request, 'add-fb')
+        assert created['status'] == 'saved'
+        saved = version_bytes(session.service, pid, created['data']['version_id'])
+        assert version_bytes(session.service, pid, base) == raw
+        invoke(session, 'select_project', dict(project_id=pid, version_id=created['data']['version_id']), 'fb-select')
+        info = invoke(session, 'get_current_program_info', {}, 'fb-saved-info')['data']
+        assert info['coverage']['bound_fb_call_count'] == 2
+        assert [c['instance'] for c in info['fb_calls']] == ['InstA', 'InstB']
+        body = invoke(session, 'read_gxw_source', {'program': 'RunCtrl.Program.pou'}, 'fb-body')['data']
+        assert body['unit_kind'] == 'function_block' and body['coverage']['decoded_instruction_count'] == 2
+        main = invoke(session, 'inspect_gxw_project', {'data_base64': encoded(saved),
+            'program': 'MAIN.Program.pou'}, 'fb-main')['data']
+        assert main['coverage']['bound_fb_call_count'] == 2
+        second = main['fb_calls'][1]
+        net = invoke(session, 'read_network', dict(source_ref=main['source_ref'],
+            network_id=second['network_ids'][0]), 'fb-network')['data']
+        assert net['network_parse_status'] == 'complete'
+        assert [call['instance'] for call in net['fb_calls']] == ['InstB']
+    assert not no_native
+
+
 def test_mcp_ladder_body_declaration_and_comment_are_saved_as_one_offline_candidate(tmp_path, no_native):
     raw, logical = native_source('ladder')
     before = read_offline_project(raw)

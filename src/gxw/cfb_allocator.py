@@ -107,6 +107,9 @@ class _Allocator:
 
     def replace(self, name, payload):
         entry = self.cfb.get_stream_entry(name)
+        self.write_entry(entry, payload)
+
+    def write_entry(self, entry, payload):
         old_mini, new_mini = entry.stream_size < 4096, len(payload) < 4096
         old_table = self.minifat if old_mini else self.fat
         chain = self.cfb._walk_chain(entry.start_sector, old_table)
@@ -122,6 +125,49 @@ class _Allocator:
             chain = self.regular_size(chain, _ceil(len(payload), self.size))
             self.write(chain, payload)
         self.directory_stream(entry, chain, len(payload))
+
+    def add_numbered_streams(self, additions):
+        """Extend a flat GXW history storage. Retain every existing directory ID."""
+        from .container import CFBDirectoryEntry
+        entries = list(self.cfb.iter_streams())
+        if (self.cfb.root_entry.index != 0 or
+                any(e.object_type not in (0, 2, 5) for e in self.cfb.directory_entries) or
+                any(not e.name.isascii() or not e.name.isdecimal() for e in entries)):
+            raise GXWFormatError('expected flat numbered GXW storage')
+        index = max([e.index for e in entries] + [0]) + 1
+        size = _ceil((index + len(additions)) * 128, self.size)
+        self.directory = self.regular_size(self.directory, max(size, len(self.directory)))
+        if self.cfb.major_version == 4:
+            struct.pack_into('<I', self.data, 0x28, len(self.directory))
+        for name, payload in additions.items():
+            if not name.isascii() or not name.isdecimal() or len(name) > 31:
+                raise GXWFormatError('invalid numbered GXW storage name')
+            encoded = name.encode('utf-16le')
+            record = bytearray(128)
+            record[:len(encoded)] = encoded
+            struct.pack_into('<HB', record, 64, len(encoded) + 2, 2)
+            struct.pack_into('<I', record, 76, FREESECT)
+            self.write(self.directory, record, index * 128)
+            entry = CFBDirectoryEntry(index, name, 2, FREESECT, FREESECT, FREESECT, ENDOFCHAIN, 0)
+            self.write_entry(entry, payload)
+            entries.append(entry)
+            index += 1
+
+        # CFB orders siblings by UTF-16 length then uppercase code units.
+        # A median tree has at most two leaf depths. Colour the extra level
+        # red so that every path from the black root has equal black height.
+        entries.sort(key=lambda e: (len(e.name), e.name))
+        deepest = len(entries).bit_length() - 1
+        def link(lo, hi, depth):
+            if lo >= hi:
+                return FREESECT
+            mid = (lo + hi) // 2
+            left, right = link(lo, mid, depth + 1), link(mid + 1, hi, depth + 1)
+            slot = entries[mid].index
+            black = int(depth == 0 or depth < deepest)
+            self.write(self.directory, struct.pack('<BII', black, left, right), slot * 128 + 67)
+            return slot
+        self.write(self.directory, struct.pack('<I', link(0, len(entries), 0)), 76)
 
     def finish(self):
         self.directory_stream(self.cfb.root_entry, self.root, self.root_size)
@@ -162,6 +208,19 @@ class _Allocator:
         struct.pack_into("<I", self.data, 0x2C, nf)
         struct.pack_into("<II", self.data, 0x44, self.difat_ids[0] if nd else ENDOFCHAIN, nd)
         return bytes(self.data)
+
+
+def append_history_streams(data, additions):
+    from .container_writer import validate_cfb_streams
+    expected = validate_cfb_streams(data)
+    if not additions or expected.keys() & additions.keys():
+        raise GXWFormatError('expected new history storage identities')
+    allocator = _Allocator(data + bytes((-len(data)) % CompoundFile(data).sector_size))
+    allocator.add_numbered_streams(additions)
+    result = allocator.finish()
+    if validate_cfb_streams(result) != {**expected, **additions}:
+        raise GXWFormatError('GXW history allocation changed an unrelated stream')
+    return result
 
 
 def resize_cfb_stream(data: bytes, name: str, payload: bytes) -> bytes:

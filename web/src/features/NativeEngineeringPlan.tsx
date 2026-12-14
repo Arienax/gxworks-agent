@@ -5,6 +5,7 @@ const names: Record<string, string> = {
   create_global_labels: "建立全局标签表", edit_global_labels: "写入全局声明",
   edit_pou_labels: "写入局部声明和接口", create_structure: "建立结构类型",
   create_st_fb: "建立 ST 功能块", edit_st_fb: "修改 ST 功能块",
+  create_ladder_fb: "建立梯形图功能块",
   create_st_program: "建立 ST 程序", edit_st_program: "修改 ST 程序",
   edit_fbd_graph: "修改图形连接",
   create_fbd_call: "建立 FBD 调用和连接", configure_project: "设置自动分配范围",

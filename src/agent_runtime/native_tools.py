@@ -31,9 +31,10 @@ def _request_native_engineering(context: ToolContext, arguments: Mapping[str, An
     from application.native_engineering import background_engineering_unavailable, normalize_native_plan, validate_native_baseline
     from application.native_providers import LIVE_DOCUMENT, build_default_registry
     background = arguments.get('plan', {}).get('mode') == 'background'
-    modes = {'ladder', 'st', 'fbd', 'sfc'} if background else {'fbd', 'st'}
+    from application.native_engineering import native_plan_modes
+    modes = native_plan_modes(arguments.get('plan'))
     if not isinstance(context.version, Mapping) or context.version.get('target_mode') not in modes:
-        raise ValueError('后台原生工程需要已保存的 Ladder/ST/FBD/SFC 版本；可见编辑仅支持 FBD/ST。')
+        raise ValueError('请绑定与命令匹配的已保存版本。可见批次的 create_ladder_fb 需要带标签的简单梯形图工程。')
     baseline = context.native_snapshot or context.fbd_baseline
     if not baseline:
         raise ValueError('原生工程执行需要当前版本保存的 GXW 工程。')
@@ -58,6 +59,11 @@ def _request_native_engineering(context: ToolContext, arguments: Mapping[str, An
                                     details={key: unavailable[key] for key in
                                              ('status', 'capability', 'availability', 'alternatives')})
     validate_native_baseline(baseline, plc_model=selected_cpu, live=plan.get('mode') == 'live')
+    if modes == {'ladder'}:
+        from gxw.visible_engineering import prepare_authoring
+        for command in plan['commands']:
+            if command['operation'] == 'create_ladder_fb':
+                prepare_authoring(baseline, command)
     if context.version['target_mode'] == 'st':
         from gxw.fb_authoring import st_program_snapshot
         from gxw.visible_engineering import normalized_st

@@ -355,7 +355,7 @@ def native_definitions(generation):
     )
     yield ToolDefinition('execute_native_engineering',
     (
-        '在已保存的 FX3U FBD/ST 工程上请求可见批次，按当前桌面和命令支持范围执行。'
+        '在已保存的 FX3U 工程上请求可见批次。FBD/ST 可用 create_st_fb 创建 ST 功能块。带标签的简单梯形图可用 create_ladder_fb 和 source_name 新建空 FB，再离线编辑正文。'
         '原 background 和依赖进程内存的 live 请求返回 CAPABILITY_UNSUPPORTED。'
         '计划绑定当前版本，原生操作仍需要用户确认。'
     ),
@@ -392,13 +392,13 @@ def native_definitions(generation):
         '新工程可使用兼容的离线 FBD 模板。已有定义和主图的修改以当前保存的 GXW 为准。'
         '先读取 get_generation_context，按其中 FBD 语言、地址和接口规则编写工程副本。ST 接口/正文与受影响 FBD 调用者联合修改用 edit_gxw_project。generate/edit 的 model 可只填 networks：calls 用 id/type/instance/argum'
         'ents，组合逻辑用 nodes 和 from/to 端口连接。Core 从当前定义生成接口、IN_OUT、分块和布线，不需要坐标；参数 schema 见 ge'
-        't_fbd_catalog.parameter_schema。原有 v2 对象编辑仍支持。新 ST FB 请先在 GX Works2 注册空 ST FB 后导入工程，'
-        '再用 edit_st_fb 提交完整接口和正文。edit_st_fb 省'
+        't_fbd_catalog.parameter_schema。原有 v2 对象编辑仍支持。create_st_fb 离线新建 ST FB（source_name、declarations、st_text），可作为首个操作。'
+        '已有 FBD 工程用 create_fb 和 source_name 离线新建空图形 FB，再选中该源码编辑。edit_st_fb 省'
         '略 declarations 时保留接口；edit_st_function/edit_st_source 编辑既有 FUNCTION 或明确选中的 ST 正文。已有图形、ST 和声明编辑使用离线事务；'
         '确认保存优先交付离线 GXW，无法生成时返回结构化候选及已有预览。edit_global_labels 用表名和 declarations 更新已有全局表，结构设备映射用 member_devices。'
         'edit_pou_labels 用 POU 名和 declarations 更新局部表。两者可用 remove_declarations 删除本表已有行。'
-        '公开版已停用依赖后台 COM 的 compile、native_save=true、import_library、create_fb、create_program、create_structure、create_global_labels 和 configure_project。'
-        '请在 GX Works2 中完成库导入、对象注册或工程配置后重新导入。厂商编译使用已绑定工程的可见 GX Works2 窗口。'
+        '公开版已停用依赖后台 COM 的 compile、native_save=true、import_library、create_program、create_structure、create_global_labels 和 configure_project。'
+        '请在 GX Works2 中完成库导入、普通 Program 注册或工程配置后重新导入。厂商编译使用已绑定工程的可见 GX Works2 窗口。'
     ),
     _engineering_fbd_schema(),
     generation.fbd, confirmation_required=True)
@@ -477,12 +477,13 @@ def native_definitions(generation):
     from application.gxw_files import transaction_candidate, read_source_tool
     yield ToolDefinition('read_gxw_source',
         '读取当前保存 GXW 中指定既有程序、FB或FUNCTION的离线编辑模型和声明；program使用逻辑源码身份。'
-        '返回同一工程全部源码清单，不切换或保存版本，不调用原生组件。',
+        '梯形图分别返回正文覆盖 coverage 和实例引脚 fb_calls。返回同一工程全部源码清单，不切换或保存版本，不调用原生组件。',
         _engineering_object({'program': {'type': 'string', 'minLength': 1, 'maxLength': 512}}),
         read_source_tool)
     yield ToolDefinition('edit_gxw_project',
         '在明确 version_id 的 GXW 上联合编辑多个既有 Ladder/ST/FBD/SFC 源码、接口、声明和注释。'
         'edits 的 source_name 使用检查返回的逻辑身份，command 复用该语言的已有编辑契约；'
+        '带标签的简单梯形图可单独提交一项，source_name 选调用 Program，command 填 operation=create_ladder_fb、name、declarations、instructions（op/args，标签加单引号前缀，不含 END），可选 calls 逐实例填 instance 和 arguments（BOOL 形参名到位设备或标签）。'
         '同时修改 ST 接口/正文和 FBD 调用者时在一次事务提交；从 get_generation_context.output_contract 取得版本和可编辑源码。'
         'save_policy 默认 draft，保留诊断；checked 拒绝新增已知源码错误，两种策略均拒绝新增非法 FBD 字面量。旧错误保留不表示编译通过。'
         '返回联合离线写回的差异和候选，确认后保存新版本。请分别核对保存和原生编译结果。',

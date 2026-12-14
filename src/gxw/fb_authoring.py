@@ -469,7 +469,7 @@ def definition_snapshot(raw, name=None, *, require_fbd=False):
         document = sources.declarations.get(group['labels'])
         if document is None or document.owner_pou_type != 0x1000002:
             continue
-        language = {193: 'st', 208: 'fbd'}.get(streams[logical][source_payload_offset(streams[logical])])
+        language = {1: 'ladder', 193: 'st', 208: 'fbd'}.get(streams[logical][source_payload_offset(streams[logical])])
         interface = (sources.fixed_interface(document.owner_name) if any(row.class_code in (3, 4, 5) for row in document.rows)
                      else {'source_stream': group['labels'], 'inputs': [], 'outputs': []})
         entry = dict(name=document.owner_name, kind='function_block', language=language,

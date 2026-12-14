@@ -90,9 +90,9 @@ Web 工作台统一 GXW 导入入口，支持混合语言 POU 切换和跨语言
 
 | 语言 | 典型 GXW 编辑能力 |
 | --- | --- |
-| Ladder | 修改已有指令与网络、操作数、标签及注释 |
+| Ladder | 修改指令、网络、操作数、标签及注释。按网络查看解码缺项，按实例查看 FB 引脚绑定。带标签的简单工程可用 `edit_gxw_project` 新建梯形图 FB 和多个 BOOL 接线实例 |
 | ST | 编辑 Program、FB、FUNCTION 正文与声明，并在接口变更时检查受影响的调用方 |
-| FBD | 编辑网络、对象、连线及已有 FB 实例；通过 `create_fbd_candidate` 的 `operation="create_st_fb"` 新建 ST FB，或用 `operation="import_library"` 迁移受支持的 ST 库实现（不含 FBD 库正文） |
+| FBD | 编辑网络、对象、连线及 FB 实例。通过 `create_fbd_candidate` 离线新建带接口和正文的 ST FB（`create_st_fb`），或在已有工程注册空 FBD FB（`create_fb`） |
 | SFC | 编辑受支持的流程图、步、转换、动作、子源码及工程注册信息 |
 
 ![GX Works2 的 GXW 四语言编辑示例，展示梯形图、ST 源码、FBD 网络和 SFC 流程图](resources/assets/feature-languages.png)

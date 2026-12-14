@@ -101,6 +101,8 @@ class OfflineProject:
                     listing = decode_token_listing(payload, profile=source_token_profile(self.context['cpu']),
                                                    text_encoding=self.context['text_encoding'])
                     row['parse_status'] = 'partial' if listing.gaps else 'complete'
+                    row['decoded_instruction_count'] = len(listing.instructions)
+                    row['unknown_record_count'] = len(listing.gaps)
                     row['preserved_records'] = sum(record.__class__.__name__ in {'TokenGap', 'TokenLabel'}
                                                    for record in listing.records)
                     row['native_requirements'] = _instruction_requirements(listing)
@@ -224,6 +226,18 @@ def _source_capabilities(project, selected):
             result['token_codec']['project_allocation'] = storage_context.as_dict()
     if selected.get('native_requirements'):
         result['native_requirements'] = selected['native_requirements']
+    if selected['unit_kind'] == 'program' and language in ('ladder', 'fbd'):
+        from .fb_registration import project_settings
+        try:
+            settings = project_settings(project)
+        except GXWFormatError as error:
+            result['fb_creation'] = {'operations': [], 'reason': str(error)}
+        else:
+            enabled = (selected['offline_editable'] and settings['use_labels'] and
+                       settings['native_project_type'] == ('simple' if language == 'ladder' else 'structured'))
+            operations = ['create_ladder_fb'] if language == 'ladder' else ['create_st_fb', 'create_fb']
+            result['fb_creation'] = {**settings, 'operations': operations if enabled else [],
+                'tool': 'edit_gxw_project' if language == 'ladder' else 'create_fbd_candidate'}
     return result
 
 
@@ -264,6 +278,7 @@ def read_ordered_program(project, program=None, *, revision=1):
         item = {'record_index': index, 'source_offset': offset,
                 'raw_hex': b''.join(token.raw for token in record.tokens).hex(), 'step': getattr(record, 'step', None)}
         if isinstance(record, TokenInstruction):
+            has_labels |= any(token.raw[1] == 0xdf for token in record.tokens[1:])
             item.update(op=record.mnemonic, args=list(record.args))
             item['operand_forms'] = [operand.storage_form() for operand in record.operands]
             item['operand_details'] = [operand.components(profile=listing.profile)
@@ -301,8 +316,19 @@ def read_ordered_program(project, program=None, *, revision=1):
         ends = [*starts[1:], len(source_records)]
         for network, start, end in zip(networks, starts, ends):
             network['raw_instructions'] = copy.deepcopy(source_records[start:end])
-            network['parse_status'] = ('partial' if any(row.get('kind') == 'opaque'
-                                                       for row in source_records[start:end]) else 'ordered')
+            rows = network['raw_instructions']
+            gaps = [row['record_index'] for row in rows if row.get('kind') == 'opaque']
+            decoded = sum('op' in row for row in rows)
+            status = 'complete' if not gaps else (
+                'partial' if any(row.get('op') not in (None, 'END') for row in rows) else 'unparsed')
+            network.update(parse_status=status, decoded_instruction_count=decoded,
+                           unknown_record_indices=gaps)
+    from .ladder_fb import ladder_fb_calls
+    calls = ladder_fb_calls(project, selected['source_name'], source_records, networks)
+    by_id = {net['id']: net for net in networks}
+    for index, call in enumerate(calls):
+        for network_id in call['network_ids']:
+            by_id[network_id].setdefault('fb_call_indices', []).append(index)
     comments, tables, issues = project.comments()
     issues.extend({'code': 'source_instruction_context_unverified', 'source_name': selected['source_name'], **row}
                   for row in _instruction_requirements(listing))
@@ -318,11 +344,15 @@ def read_ordered_program(project, program=None, *, revision=1):
                     'unknown_width_locations': [{'record_index': row['record_index'], 'reason': row['reason']}
                                                 for row in unknown[:16]]}
     return {'selected': selected, 'listing': listing, 'source_records': source_records,
-        'raw_networks': networks, 'device_comments': comments, 'comment_tables': tables,
+        'raw_networks': networks, 'fb_calls': calls, 'device_comments': comments, 'comment_tables': tables,
         'issues': issues, 'program_ir': ir, 'plc_model': model, 'program_size': program_size,
         'coverage': {'parse_status': 'partial' if unknown else 'complete', 'network_count': len(networks),
-            'parsed_network_count': len(networks) if not unknown else 0, 'unknown_instructions': unknown,
-            'semantic_status': 'unverified' if unknown or has_labels else 'static_only', 'runtime_verified': False}}
+            'parsed_network_count': sum(n['parse_status'] == 'complete' for n in networks),
+            'partial_network_count': sum(n['parse_status'] == 'partial' for n in networks),
+            'unparsed_network_count': sum(n['parse_status'] == 'unparsed' for n in networks),
+            'decoded_instruction_count': len(instructions), 'unknown_instructions': unknown,
+            'fb_call_count': len(calls), 'bound_fb_call_count': sum(c['binding_status'] == 'bound' for c in calls),
+            'semantic_status': 'unverified' if unknown or has_labels or calls else 'static_only', 'runtime_verified': False}}
 
 
 def inspect_offline_project(raw, program=None):
@@ -343,7 +373,7 @@ def inspect_offline_project(raw, program=None):
             if selected['language'] == 'ladder':
                 ordered = read_ordered_program(project, selected['source_name'])
                 result.update(coverage=ordered['coverage'], networks=ordered['raw_networks'],
-                              source_records=ordered['source_records'])
+                              source_records=ordered['source_records'], fb_calls=ordered['fb_calls'])
                 result['issues'].extend(row for row in ordered['issues']
                                         if row.get('code') == 'source_instruction_context_unverified')
             elif selected['language'] == 'st':
@@ -364,7 +394,8 @@ def inspect_offline_project(raw, program=None):
             result['issues'].append({'code': 'uncovered_source_format',
                 'source_name': selected['source_name'], 'message': str(error)})
             result['coverage'] = {'parse_status': 'unavailable', 'network_count': 0,
-                'parsed_network_count': 0, 'unknown_instructions': [],
+                'parsed_network_count': 0, 'partial_network_count': 0, 'unparsed_network_count': 0,
+                'decoded_instruction_count': 0, 'unknown_instructions': [],
                 'semantic_status': 'unverified', 'runtime_verified': False}
         selected['capabilities'] = _source_capabilities(project, selected)
         result['programs'] = [selected if row['source_name'] == selected['source_name'] else row

@@ -26,7 +26,7 @@ from .text_pou import parse_st_pou
 
 AUTHORING_OPERATIONS = frozenset({
     'create_global_labels', 'edit_global_labels', 'edit_pou_labels',
-    'create_structure', 'create_st_fb', 'edit_st_fb', 'configure_project',
+    'create_structure', 'create_st_fb', 'edit_st_fb', 'create_ladder_fb', 'configure_project',
     'create_st_program', 'edit_st_program',
 })
 
@@ -53,8 +53,11 @@ def source_projection(raw):
             body = normalized_st(text)
         elif kind == 208:
             body = workspace_body(source)
+        elif kind == 1:
+            from .token_pou import frame_token_pou
+            body = frame_token_pou(source).body
         else:
-            raise GXWFormatError('visible engineering covers current ST and FBD sources')
+            raise GXWFormatError('visible engineering covers current Ladder, ST and FBD sources')
         document = sources.declarations.get(group['labels'])
         owner = document.owner_name if document is not None else logical
         if owner in bodies:
@@ -106,6 +109,15 @@ def validate_visible_initial_values(rows):
 
 
 def prepare_authoring(raw, command, *, device_profile=None):
+    if command.get('operation') == 'create_ladder_fb':
+        from .fb_registration import require_fb_target
+        from .offline_project import read_offline_project
+        if set(command) != {'operation', 'source_name'}:
+            raise GXWFormatError('visible Ladder FB registration accepts a new name')
+        project = read_offline_project(raw)
+        caller = require_fb_target(project, 'ladder', command['source_name'])
+        return dict(kind='authoring', plan=dict(command, cpu=project.context['cpu']),
+                    before=None, expected=[], caller=caller)
     supplied = command
     if command.get('operation') in ('create_global_labels', 'edit_global_labels') and device_profile is not None:
         if 'device_profile' in command and command['device_profile'] != device_profile:
@@ -191,7 +203,17 @@ def verify_authoring_readback(raw, command, saved, prepared=None):
     else:
         snapshot = definition_snapshot(saved, plan['source_name'], require_fbd=False)
         definition, = snapshot['definitions']
-        if operation == 'create_structure':
+        if operation == 'create_ladder_fb':
+            from .fb_registration import project_settings
+            from .offline_project import read_offline_project
+            from .token_pou import frame_token_pou
+            if (definition.get('language') != 'ladder' or definition['declarations'] or
+                    frame_token_pou(streams[definition['program']]).body or
+                    project_settings(read_offline_project(saved)) != project_settings(read_offline_project(raw))):
+                raise GXWFormatError('visible Ladder FB must be empty in the same labelled project')
+            allowed_sources = (definition['name'],)
+            allowed_labels = ('local:' + definition['name'],)
+        elif operation == 'create_structure':
             rows = [{key: row[key] for key in ('name', 'data_type', 'initial_value', 'comment')}
                     for row in expected]
             if definition['kind'] != 'structure' or definition['members'] != rows:

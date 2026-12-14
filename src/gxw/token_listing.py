@@ -36,6 +36,17 @@ def fx_operand_text(token: LadderToken, *, text_encoding: str | None = None) -> 
     item = token.annotation()
     if item["kind"] != "operand":
         raise GXWFormatError("operand is opaque")
+    if item.get("role") == "label":
+        if not text_encoding:
+            raise GXWFormatError("FX label requires the project text encoding")
+        try:
+            text = token.raw[2:-1].decode(text_encoding)
+        except (UnicodeError, LookupError) as exc:
+            raise GXWFormatError("undecodable FX label") from exc
+        if not text.isprintable() or not text.strip():
+            raise GXWFormatError("invalid FX label text")
+        # Same lexical distinction as Q/L: a label named D0 is not device D0.
+        return "'" + text
     if item.get("constant_type") == "string":
         if text_encoding is None:
             raise GXWFormatError("string operand requires an explicit text encoding")

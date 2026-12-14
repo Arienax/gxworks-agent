@@ -10,6 +10,7 @@ These are cached references, not a claim about linked or executable code.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import struct
 
 from .models import GXWFormatError
 
@@ -155,3 +156,88 @@ def parse_compiler_call_tree(raw: bytes) -> CompilerCallTree:
     if reader.offset < len(raw):
         resource = reader.take(reader.integer())
     return CompilerCallTree(raw, tuple(maps), offset, resource, raw[reader.offset:])
+
+
+def register_call_tree_fb(raw, *, encoding, name, caller=None, instances=(), pins=()):
+    """Extend the POU pool and both reference maps for a new project FB.
+
+    Rebuild All consumes this index even when MAIN already contains executable
+    transfers. Leave the resource section to GX Works2, including allocation
+    and instance paths. Never clear a source's pending status here.
+    """
+    tree = parse_compiler_call_tree(raw)
+
+    def string(text):
+        data = text.encode(encoding)
+        if len(data) >= 0xfffe:
+            raise GXWFormatError('FB call-tree name is too long')
+        size = bytes([len(data)]) if len(data) < 255 else struct.pack('<BH', 255, len(data))
+        return size + data
+
+    def selector(key):
+        kind, owner, symbol = key
+        return f'{kind}, , {owner}, {symbol}'
+
+    def identity(key):
+        kind, owner, symbol = key
+        return kind, owner.casefold(), symbol.casefold()
+
+    # Entries with an existing identity are extended in place. The references
+    # for a reused pin alias may already include this caller or other programs.
+    additions = [{}, {}, {}]
+
+    def extend(index, key, refs=()):
+        additions[index].setdefault(key, []).extend(map(selector, refs))
+
+    fb = (23, '', name)
+    pool = (5, '', '[POU_Pool]')
+    extend(0, pool, [fb])
+    for index in range(3):
+        extend(index, fb)
+    if instances:
+        program = (23, '', caller)
+        extend(0, pool, [program])
+        extend(0, program)
+        targets = [(27, '', name), *((28, name, n) for n in instances), *((33, '', '_' + n) for n in pins)]
+        extend(1, program, targets)
+        extend(2, program)
+        for target in [fb, *targets]:
+            extend(2, target, [program])
+
+    parts = []
+    for index, nodes in enumerate(tree.maps):
+        requested = {identity(k): (k, refs) for k, refs in additions[index].items()}
+        seen = set()
+        rows = []
+        for node in nodes:
+            if node.kind_code not in (5, 23, 27, 28, 33) or node.names[0].value_bytes:
+                rows.append(node.raw)
+                continue
+            key = identity((node.kind_code, node.names[1].text(encoding), node.names[2].text(encoding)))
+            if key in seen:
+                raise GXWFormatError('ambiguous FB call-tree entry')
+            if key not in requested:
+                rows.append(node.raw)
+                continue
+            seen.add(key)
+            _, refs = requested.pop(key)
+            existing = {ref.text(encoding).casefold() for ref in node.references}
+            extra = [string(ref) for ref in refs if ref.casefold() not in existing]
+            if not extra:
+                rows.append(node.raw)
+                continue
+            last = node.names[-1]
+            offset = last.offset + len(last.raw) - node.offset
+            rows.append(node.raw[:offset] + struct.pack('<I', len(node.references) + len(extra))
+                        + node.raw[offset+4:] + b''.join(extra))
+        if index == 0 and identity(pool) not in seen:
+            raise GXWFormatError('missing GXW call-tree POU pool')
+        for (kind, owner, symbol), refs in requested.values():
+            rows.append(struct.pack('<II', 3, kind) + string('') + string(owner) + string(symbol)
+                        + string('') + struct.pack('<I', len(refs)) + b''.join(map(string, refs)))
+        parts.extend((struct.pack('<I', len(rows)), *rows))
+    updated = b''.join(parts) + raw[tree.resource_offset:]
+    parsed = parse_compiler_call_tree(updated)
+    if updated[parsed.resource_offset:] != raw[tree.resource_offset:]:
+        raise GXWFormatError('unexpected GXW resource call-tree change')
+    return updated
