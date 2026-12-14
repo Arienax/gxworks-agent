@@ -1,5 +1,42 @@
 # Release changes
 
+## 0.6.0
+
+[Changes since `v0.5.2`](https://github.com/Arienax/gxworks-agent/compare/v0.5.2...v0.6.0)
+
+### Ladder, FBD and active editors
+
+- **GX Works2 Ladder function blocks** now report network coverage separately from instance bindings. Offline creation supports multiple instances with BOOL wiring in labeled simple projects. Structured projects can register ST and empty FBD function blocks. Updating the existing call tree fixes cases where a successful rebuild still left an FB marked as uncompiled and blocked monitoring. A two-instance FX3U project compiled and reopened in GX Works2 `1.635.0.1`, and Simulator2 passed 20 checks plus five after reopening. ([#61](https://github.com/Arienax/gxworks-agent/pull/61))
+- **GX Works3 free-canvas FBD/LD** now supports offline inspection, creation and incremental edits. `author_gx3_fbd` lays out networks, checks pin types and connections, reuses custom ST function blocks and preserves untouched worksheet XML. It publishes after native compilation and an independent cold reopen. Scalar labels can be appended offline to existing registered groups. ([#48](https://github.com/Arienax/gxworks-agent/pull/48), [#49](https://github.com/Arienax/gxworks-agent/pull/49))
+- On GX Works3 `1.128.0.1` and `1.130.0.1`, FBD authoring offers 45 standard-library block names each for FX5U and R04CPU, and six each for FX5UJ and R04ENCPU. On `1.130.0.1`, eight new projects covering 278 block uses compiled and reopened successfully in independent processes. On `1.128.0.1`, all 54 steps in eight Simulator3 scenarios matched expectations. ([#49](https://github.com/Arienax/gxworks-agent/pull/49), [#52](https://github.com/Arienax/gxworks-agent/pull/52))
+- **GX Works2 structured Ladder and FBD** gain native left rails, left-to-right routing and incremental edits that preserve existing geometry. Block selection uses the target CPU and project interfaces. Lint flags wiring and layout errors, and FB reuse checks trace each output through the required instances, contacts and timers in scan order. ([#47](https://github.com/Arienax/gxworks-agent/pull/47), [#49](https://github.com/Arienax/gxworks-agent/pull/49))
+- **Local MCP** can edit ST selections in either IDE and individual instructions or whole blocks in the GX Works2 simple Ladder editor. It reads changes back and leaves them open for the operator to save. GX Works2 recognizes English, Simplified Chinese and Japanese editor layouts. ([#47](https://github.com/Arienax/gxworks-agent/pull/47))
+
+### Offline communication and Simple Motion
+
+- **Cam sampling** adds `sampling.objective="min_velocity_jump"` to minimize the largest adjacent speed change across the full cycle, including the wraparound, within the point budget. Ties favor fewer points. The default `min_points` objective and existing motion constraints remain in effect. ([#59](https://github.com/Arienax/gxworks-agent/pull/59))
+- **Communication audits** detect IP conflicts across saved `.gxw` and `.gx3` projects, duplicate CC-Link station numbers, overlapping refresh ranges and writes to receive areas. Save IPv4 changes in FX5U or R04CPU project copies. On Q03UDV, an existing MC TCP slot allows IPv4 and port changes. R08CPU supports read-only IPv4 audits. ([#50](https://github.com/Arienax/gxworks-agent/pull/50), [#51](https://github.com/Arienax/gxworks-agent/pull/51))
+- **Electronic cam tools** diagnose and adjust coordinate tables in type 101 CSVs, QD77MS2/4/16 `.pcw` files and RD77GF4 modules in `.gx3` files. Choose an exact point count or use constrained sampling to minimize it on a selected grid while preserving anchors, synchronization windows and motion limits. ([#50](https://github.com/Arienax/gxworks-agent/pull/50), [#51](https://github.com/Arienax/gxworks-agent/pull/51), [#53](https://github.com/Arienax/gxworks-agent/pull/53), [#55](https://github.com/Arienax/gxworks-agent/pull/55))
+- Create or append multiple cams from initialized **Simple Motion** templates. Preview and save changes to axis parameters, drive assignments, mark detection, positioning, multi-axis interpolation, block starts and synchronous control in a new project copy. Automated tests cover all four module models. Native checks covered QD77MS2 and RD77GF4 project files. ([#55](https://github.com/Arienax/gxworks-agent/pull/55))
+
+### Agent workflows and project review
+
+- **Recover interrupted requests** with a stable `request_key`. After reconnecting, use `get_operation_status` for GX Works2 or `get_gx3_compile_status` for GX Works3 to retrieve the original result without repeating a write. `engineering_delivery` reports saving, compilation, cold reopen and behavior separately. Simulator2 results follow the saved GX Works2 version, and Simulator3 scenarios can be rerun after a GX Works3 edit. ([#57](https://github.com/Arienax/gxworks-agent/pull/57))
+- **Review projects in Git** with `export_project_review`, which exports and compares text representations of saved GXW and GX3 files. The Web workbench downloads a review ZIP for a selected GX Works2 version without activating it. ST analysis traces reads and writes to declarations and reports how edits affect references, including GX Works3 Inline ST. ([#57](https://github.com/Arienax/gxworks-agent/pull/57))
+- **Web and DSH** load tools and manual pages on demand, reuse prior results and accept targeted corrections to rejected Ladder candidates. Improved checks cover self-hold circuits, double-word operands, module addresses and shift counts. In one comparison across three Q03UDV and FX3U generation tasks, model tool calls fell from 36 to 9 and total token use fell by 73.7%. ([#54](https://github.com/Arienax/gxworks-agent/pull/54))
+
+### MCP and native compatibility
+
+- Optional `--tool-mode compact` exposes three tools for discovery, reading and actions, with Chinese, English and Japanese search. Direct tool names remain the default. New benchmarks measure tool discovery costs and compare DSH and Python generation workflows. ([#55](https://github.com/Arienax/gxworks-agent/pull/55), [#57](https://github.com/Arienax/gxworks-agent/pull/57))
+- **Local MCP hot reload** keeps the stdio connection, selected project and pinned version across edits. When running from source with `--local --dev`, the server waits for active calls and sampling to finish before switching workers. If the new tools fail to load, the previous worker continues serving requests. ([#58](https://github.com/Arienax/gxworks-agent/pull/58))
+- GX Works2 source validation now recognizes Ladder contacts such as `AND` in CSVs and accepts stored string literals in `$MOV` and `$MOVP`. The updated Q03UDV template opens without the operation-history prompt. ([#49](https://github.com/Arienax/gxworks-agent/pull/49))
+- GX Works3 writes basic 16-bit and 32-bit integer comparisons offline. Extended Ladder and declaration imports can run on additional versions with native compilation and cold-reopen checks. Simulator3 runs independently of optional POU download-file checks, which now distinguish definition-only FBs from instantiated FBs. ([#52](https://github.com/Arienax/gxworks-agent/pull/52))
+- Native environment reports distinguish the registered GX Works3 COM type library from the documented MX Component SDK. Release packages include the updated interoperability documentation. GX Works2 MCP guidance and tests now distinguish offline delivery from visible desktop compilation and reflect the retirement of headless COM in 0.5.2. ([#46](https://github.com/Arienax/gxworks-agent/pull/46), [#56](https://github.com/Arienax/gxworks-agent/pull/56))
+
+## 0.5.2
+
+- GX Works2 added warm compilation batches and read-only UI diagnostics, and retired the process-memory and headless internal COM adapters. GX Works3 now binds GXW3Call through the registered type library. The release also added interoperability documentation and automated compliance checks. ([#45](https://github.com/Arienax/gxworks-agent/pull/45))
+
 ## 0.5.1
 
 - GX Works3 ladder calls now drive EN with SM400 when an EN/ENO-enabled FB is called without conditions. ST and Inline ST callers can enable these FBs with `EN := TRUE`.
