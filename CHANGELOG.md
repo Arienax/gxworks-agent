@@ -1,5 +1,21 @@
 # Release changes
 
+## 0.6.1
+
+[Changes since `v0.6.0`](https://github.com/Arienax/gxworks-agent/compare/v0.6.0...v0.6.1)
+
+### Structured Text and project generation
+
+- **GX Works2** can import complete ST projects through ASC, including user-defined types, functions, function blocks and the entry program. Generation checks the scan execution setting and records compilation, saving and cold reopening separately. The reader handles additional ST endings. ([#63](https://github.com/Arienax/gxworks-agent/pull/63))
+- **GX Works3** adds `get_gx3_st_context` and aligns declaration handling across preflight and project creation. Active ST editing, FBD/LD authoring and declaration import use runtime capability checks in place of a fixed software version list. CPU, editor ownership and readback checks remain in place. ([#63](https://github.com/Arienax/gxworks-agent/pull/63))
+- **Process examples** guide the use of structure arrays, reusable function blocks and independent instances. Generation can combine two relevant examples and explain how to share declarations and order updates within a scan. ([#63](https://github.com/Arienax/gxworks-agent/pull/63))
+
+### Diagnostics and native verification
+
+- GX Works2 handles line comments during ASC preparation and flags bit-string arithmetic and incompatible assignments. GX Works3 keeps local label names and their references in sync. Both paths reduce redundant writes when the order of reads and writes is clear and report source adjustments in `source_corrections`. ([#64](https://github.com/Arienax/gxworks-agent/pull/64))
+- `native_summary` separates errors, compile warnings and program check warnings. Missing check counts leave the warning total unknown. Static multiple-write findings appear separately in `bit_write_review`. ([#64](https://github.com/Arienax/gxworks-agent/pull/64))
+- In a six-project comparison covering L02 in GX Works2 and FX5U and R04CPU in GX Works3, successful native compilation and cold reopening rose from 2/6 to 6/6. Five projects had no native warnings. One L02 project retained two C9300 warnings. Process logic was checked by offline replay. ([#64](https://github.com/Arienax/gxworks-agent/pull/64))
+
 ## 0.6.0
 
 [Changes since `v0.5.2`](https://github.com/Arienax/gxworks-agent/compare/v0.5.2...v0.6.0)
