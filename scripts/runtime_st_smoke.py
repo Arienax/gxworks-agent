@@ -9,14 +9,14 @@ def check_st_runtime():
     from plc.st_validation import inspect_st_program, bounded_st_instructions
     from simulator.bounded import ScanMachine
     source = '''FUNCTION_BLOCK Accumulate
-VAR_INPUT Amount:INT; END_VAR VAR_OUTPUT Sum:INT:=0; END_VAR
-Sum:=Sum+Amount;
+VAR_INPUT Amount:INT; END_VAR VAR_OUTPUT RunningTotal:INT:=0; END_VAR
+RunningTotal:=RunningTotal+Amount;
 END_FUNCTION_BLOCK
 PROGRAM MAIN
 VAR i:INT; values:ARRAY[0..2] OF INT:=[3(0)]; instance:Accumulate; END_VAR
 FOR i:=0 TO 2 DO values[i]:=i+1; END_FOR;
 instance(Amount:=values[2]);
-CASE instance.Sum OF 3: D0:=3; ELSE D0:=instance.Sum; END_CASE;
+CASE instance.RunningTotal OF 3: D0:=3; ELSE D0:=instance.RunningTotal; END_CASE;
 WHILE FALSE DO EXIT; END_WHILE;
 REPEAT M0:=2.0**6.0=64.0; UNTIL TRUE END_REPEAT;
 RETURN;
