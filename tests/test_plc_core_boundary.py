@@ -1734,6 +1734,40 @@ def test_st_frontend_rejects_actual_syntax_and_semantic_errors(source,code):
     assert code in {r['code'] for r in report['findings']}
 
 
+def test_st_call_lookup_materializes_only_matching_definitions(monkeypatch):
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    original = registry._with_definition_facts
+    loaded = []
+
+    def track(spec, opcode, cpu, vendor):
+        loaded.append(opcode)
+        return original(spec, opcode, cpu, vendor)
+
+    monkeypatch.setattr(registry, '_with_definition_facts', track)
+    assert registry.resolve_st_call('F_UNKNOWN', cpu='Q03UDV') is None
+    assert not loaded
+    assert registry.resolve_st_call('S_SOCRCVS', cpu='Q03UDV').opcode == 'S.SOCRCVS'
+    assert loaded == ['S.SOCRCVS']
+
+
+def test_st_expression_feedback_for_every_program_cpu():
+    from plc.st_validation import inspect_st_program
+    from plc.target_identity import CPU_GROUPS, GX3_CPU_GROUPS, PARAMETER_ONLY
+    for _, models in (*CPU_GROUPS, *GX3_CPU_GROUPS):
+        for cpu in models:
+            if cpu in PARAMETER_ONLY:
+                continue
+            source = 'VAR iCount : INT; END_VAR\niCount := TRUE MOD 3;'
+            result = inspect_st_program(source, plc_model=cpu)
+            problem = next((f for f in result['findings'] if f['code'] in {'ST_TYPE', 'GX3_EXPRESSION_TYPE'}
+                            and 'MOD' in f.get('suggested_fix', '')), None)
+            assert problem and problem['line'] == 2 and result['plc_model'] in problem['suggested_fix'], (cpu, result)
+            other = inspect_st_program('VAR iCount : INT; END_VAR iCount := F_Unknown(iCount);', plc_model=cpu)
+            unknown = next(f for f in other['findings'] if f['code'] in {'GX3_CALL_COVERAGE', 'ST_CALL_COVERAGE'})
+            assert unknown['severity'] == 'unverified' and 'F_UNKNOWN' in unknown['suggested_fix'], cpu
+            assert other['plc_model'] in unknown['suggested_fix'] and 'not a supported' not in unknown['message']
+
+
 def test_st_named_fb_parameters_bind_current_interface_and_verify_body():
     from plc.st_validation import inspect_st_program
     prefix='FUNCTION_BLOCK Adder VAR_INPUT A:INT; END_VAR VAR_OUTPUT Q:INT; END_VAR Q:=A; END_FUNCTION_BLOCK '

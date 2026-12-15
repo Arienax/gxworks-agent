@@ -32,8 +32,6 @@ def test_native_gxworks3_catalog_create_compile_reopen_and_simulate(tmp_path):
     installation = find_gxworks3()
     if installation is None:
         pytest.skip("GX Works3 is unavailable")
-    if installation.executable_version != "1.128.0.1":
-        pytest.skip("these expected native receipts are scoped to GX Works3 1.128.0.1")
     inputs = {
         "R04CPU": private_path("research/fixtures/gx3/r04cpu_uncompiled_dirty.gx3"),
         "FX5U": private_path("research/fixtures/gx3/fx5u_st_uncompiled_dirty.gx3"),
@@ -44,8 +42,9 @@ def test_native_gxworks3_catalog_create_compile_reopen_and_simulate(tmp_path):
     adapter = GxWorks3Adapter(installation=installation, cache_directory=tmp_path / "catalog")
     try:
         catalog = adapter.fetch_native_catalog()
-        assert (len(catalog.series), len(catalog.cpus), catalog.cache_hit) == (5, 51, False)
-        assert all(gx3_target_identity(row.name) is not None for row in catalog.cpus)
+        assert catalog.series and not catalog.cache_hit
+        available = {identity[1] for row in catalog.cpus if (identity := gx3_target_identity(row.name))}
+        assert inputs.keys() <= available
         assert adapter.fetch_native_catalog().cache_hit
         for cpu, language in (("FX5U", "st"), ("R04CPU", "ladder")):
             created = adapter.create_gx3_project(cpu, language, tmp_path / f"{cpu}-new.gx3")

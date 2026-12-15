@@ -390,7 +390,11 @@ class WorkbenchService:
         for schema in tools:
             tool = schema["function"]
             if tool["name"] in GX2_REQUEST_TOOLS:
-                tool["parameters"]["properties"]["request_key"] = dict(REQUEST_KEY_SCHEMA)
+                parameters = tool["parameters"]
+                parameters["properties"]["request_key"] = dict(REQUEST_KEY_SCHEMA)
+                for variant in parameters.get("oneOf", ()):
+                    if variant.get("additionalProperties") is False:
+                        variant["properties"]["request_key"] = dict(REQUEST_KEY_SCHEMA)
                 tool["description"] += " 可用 request_key 重试并通过 get_operation_status 查询原请求。"
         return tools
 
@@ -523,6 +527,12 @@ class WorkbenchService:
             result = self.operation_receipts.get(project_id, proposal_id=proposal_id, execution_job_id=execution_job_id)
         if result.get("version_id"):
             version = self.projects.raw_version(project_id, result["version_id"])
+            result["activation_blocked"] = bool(version.get("activation_blocked"))
+            if version.get("target_mode") == "st":
+                validation = version.get("validation") or {}
+                result["validation"] = {key: validation[key] for key in (
+                    "asc_export", "asc_import", "gx_compile", "native_save", "cold_reopen",
+                    "native_phase", "native_compile_message") if key in validation}
             result["engineering_delivery"] = evaluate_gx2_version(
                 self.projects, project_id, version, run_ids=run_ids, required_checks=required_checks)
         elif run_ids or required_checks:

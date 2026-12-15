@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
 from application.engineering_delivery import gx3_delivery, gx3_file_id
-from gx3.fbd_catalog import FBD_VERSION as _FBD_VERSION, fbd_capability
+from gx3.fbd_catalog import fbd_capability
 from application.gx3_inspection import _fbd_node, _part, _select_source, _short, _size
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
@@ -25,7 +25,7 @@ _LD_STATIC = "静态检查覆盖梯形图 JSON 和 LDDB 回读。原生结果需
 _MLD_STATIC = "扩展梯级按 bodyMLD 指令流预检。助记符、标签绑定和操作数适用性由 GX Works3 原生编译确认。"
 _STALE = "离线修改后编译态为 stale。请调用 compile_gx3_project 编译并冷重开。"
 _NATIVE = "原生编译与冷重开依据回执中的阶段状态。PLC 现场运行尚未验证。"
-_FBD_STATIC = "FBD/LD 静态编写上下文使用 GX Works3 {version} 的块目录。"
+_FBD_STATIC = "FBD/LD 静态编写上下文使用目标 CPU 的块目录。交付前须通过 GX Works3 原生编译和冷重开。"
 _COMMENT_SAMPLE_SIZE = 16
 
 
@@ -135,13 +135,27 @@ def _cpu(model):
     raise ToolPreconditionError("GX3_CPU_REQUIRED", "请指定受支持的 GX Works3 CPU，例如 FX5U 或 R04CPU。")
 
 
+def _new_destination(path, suffix):
+    candidate = path.with_name(path.stem + "." + suffix + ".gx3")
+    if len(candidate.name) > 240 or candidate.exists() or candidate.is_symlink():
+        candidate = path.with_name(suffix + "-" + uuid4().hex + ".gx3")
+    return candidate
+
+
+def _output_exists(path):
+    return ToolPreconditionError("GX3_OUTPUT_EXISTS",
+        "输出已存在，未覆盖。请将 output_path 或编译的 save_output_path 改为新路径。"
+        "已发布的请求先按原 request_key 查询，重新发布用新 request_key。",
+        details={"suggested_output_path": str(_new_destination(path, "new"))})
+
+
 def _output_path(value):
     path = Path(value).expanduser()
     if not path.is_absolute() or path.suffix.casefold() != ".gx3":
         raise ToolPreconditionError("GX3_OUTPUT_PATH_INVALID", "请指定一个新的 .gx3 绝对路径。")
     path = path.parent.resolve() / path.name
     if path.exists() or path.is_symlink():
-        raise ToolPreconditionError("GX3_OUTPUT_EXISTS", "输出已存在，请换一个新的 .gx3 路径。")
+        raise _output_exists(path)
     return path
 
 
@@ -151,7 +165,7 @@ def _publish_artifact(raw, output):
     try:
         publish_new_gx3(raw, output)
     except FileExistsError as error:
-        raise ToolPreconditionError("GX3_OUTPUT_EXISTS", "输出已存在，请换一个新的 .gx3 路径。") from error
+        raise _output_exists(output) from error
 
 
 def _action(tool, arguments=None, *, required=()):
@@ -165,10 +179,7 @@ def _compile_action(entry, path=None):
     path = path or entry.path
     arguments = dict(gx3_ref=entry.ref)
     if path is not None:
-        destination = path.with_name(path.stem + ".compiled.gx3")
-        if destination.exists() or destination.is_symlink() or len(destination.name) > 240:
-            destination = path.with_name("compiled-" + uuid4().hex + ".gx3")
-        arguments["save_output_path"] = str(destination)
+        arguments["save_output_path"] = str(_new_destination(path, "compiled"))
     return _action("compile_gx3_project", arguments, required=() if path else ("save_output_path",))
 
 
@@ -182,10 +193,61 @@ def _context(entry=None, source=None, device_points=None):
     return context
 
 
-def _inspect(text, cpu, language, context):
+def _declarations(structs, global_labels, local_labels, new_pous):
+    return {key: value for key, value in (
+        ("structs", structs), ("global_labels", global_labels), ("local_labels", local_labels), ("new_pous", new_pous)
+    ) if value}
+
+
+def _draft(cpu, context, declarations):
+    if not declarations:
+        return context
+    from gx3.st_context import draft_context
+    from gxworks3.project_xml import preflight_st_declarations
+
+    try:
+        preflight_st_declarations(cpu, context, **declarations)
+        return draft_context(context, **declarations)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ToolPreconditionError("invalid_declarations", _short(str(error), 220)) from error
+
+
+def _inspect_new_pou(spec, cpu, context):
+    from plc.st_references import STAnalysis
+    from plc.st_validation import inspect_analysis
+
+    scope = dict(context, selected_source=spec["name"], unresolved_locals=())
+    analysis = STAnalysis(spec["st_text"], cpu, project_context=scope)
+    report = inspect_analysis(analysis, require_pou_body=True)
+    for row in report["findings"]:
+        row["pou"] = spec["name"]
+    return report
+
+
+def _inspect(text, cpu, language, context, new_pous=()):
     from plc.st_validation import inspect_st_program
 
-    return inspect_st_program(text, plc_model=cpu, language=language, project_context=context)
+    report = inspect_st_program(text, plc_model=cpu, language=language, project_context=context)
+    for spec in new_pous:
+        other = _inspect_new_pou(spec, cpu, context)
+        report["findings"].extend(other["findings"])
+        for key, count in other["counts"].items():
+            report["counts"][key] += count
+        for key in ("status", "syntax"):
+            if other[key] == "failed" or report[key] == "passed":
+                report[key] = other[key]
+    return report
+
+
+def _import_declarations(raw, cpu, declarations, evidence):
+    with TemporaryDirectory(prefix="gx3-declarations-") as work:
+        source, saved = Path(work) / "source.gx3", Path(work) / "declarations.gx3"
+        source.write_bytes(raw)
+        with _native_adapter() as adapter:
+            receipt = adapter.import_project_declarations(source, saved, plc_model=cpu, **declarations)
+        if receipt.import_version is not None:
+            evidence["declaration_import_version"] = asdict(receipt.import_version)
+        return saved.read_bytes()
 
 
 def _diagnostic(row, cpu, context):
@@ -210,14 +272,14 @@ def _diagnostic(row, cpu, context):
         fix = fix or "按目标 CPU 的软元件表选择同功能地址，并检查工程分配。"
     elif code == "GX3_OUTHS_UNAVAILABLE":
         citation = "SH-081266ENG-AF PDF pp. 174–175"
-    elif code == "ST_SYNTAX":
+    elif code == "ST_SYNTAX" and not fix:
         fix = "从该位置检查 ST 语句、分号和成对的括号或结束关键字。"
     elif code in {"ST_LABEL_COVERAGE", "ST_BINDING", "ST_DEVICE_BINDING_COVERAGE"}:
-        fix = "核对 LabelData.db 中的声明、作用域和类型，再做原生编译。"
+        fix = "将 local_labels、global_labels、structs、new_pous 随正文预检，核对所属 POU、下标和类型。"
     diagnostic = dict(code=code, severity=row["severity"], line=row.get("line"), column=row.get("column"),
                       message=_short(row["message"], 170), manual_ref=citation,
                       suggestion=_short(fix or "核对该位置的类型、操作数或指令形式，再做原生编译。", 155))
-    diagnostic.update({key: row[key] for key in ("offset", "end_offset", "access", "binding", "repair_scope")
+    diagnostic.update({key: row[key] for key in ("offset", "end_offset", "access", "binding", "repair_scope", "pou")
                        if key in row})
     if row.get("device") in context.get("observed_devices", ()):
         diagnostic["observed_in_project"] = True
@@ -308,17 +370,16 @@ def _compile_result(receipt):
     return result
 
 
-def _fbd_cpu(model):
+def _resolve_fbd_capability(model):
     from gxworks3.finder import find_gxworks3
 
     cpu = _cpu(model)
     installation = find_gxworks3()
-    version = installation.executable_version if installation else _FBD_VERSION
+    version = installation.executable_version if installation else None
     capability = fbd_capability(cpu, version)
     if not capability["available"]:
-        code = "GX3_FBD_VERSION_UNSUPPORTED" if capability["strategy"] == "version_unverified" else "GX3_FBD_CPU_UNSUPPORTED"
-        raise ToolPreconditionError(code, capability["message"], details={"capability": capability})
-    return cpu, version
+        raise ToolPreconditionError("GX3_FBD_CPU_UNSUPPORTED", capability["message"], details={"capability": capability})
+    return capability
 
 
 def _fbd_target(entry, source, worksheet_id, canvas_index):
@@ -484,7 +545,8 @@ class GX3Authoring:
                             worksheet_id=None, canvas_index=0, new_pous=(), block_offset=0, block_names=()):
         from application.gx3_fbd_context import build_gx3_fbd_context
 
-        cpu, version = _fbd_cpu(plc_model)
+        capability = _resolve_fbd_capability(plc_model)
+        cpu, version = capability["cpu"], capability["version"]
         entry = self._fbd_entry(cpu, gx3_ref, path)
         if entry is not None:
             body, source_id, sheet, program = _fbd_target(entry, source, worksheet_id, canvas_index)
@@ -510,9 +572,9 @@ class GX3Authoring:
             if len(context[key]) < len(rows):
                 context[f"total_{key}"] = len(rows)
         context.update(blocks=[], total_blocks=len(blocks), block_offset=block_offset, next_block_offset=None,
-                       cpu_capability=fbd_capability(cpu, version))
+                       cpu_capability=capability)
         reply = dict(status="ready", cpu=cpu, version=version, gx3_ref=entry.ref if entry else None,
-                     target=target, context=context, evidence_boundary=[_FBD_STATIC.format(version=version)], next_actions=[])
+                     target=target, context=context, evidence_boundary=[_FBD_STATIC], next_actions=[])
         if entry is not None and sheet is not None:
             reply["next_actions"].append(_action("read_gx3_source", dict(gx3_ref=entry.ref, source=source_id, kind="fbd")))
         # Leave room for the MCP envelope and the next offset itself.
@@ -533,12 +595,13 @@ class GX3Authoring:
         from gx3.writer import apply_fbddb_edits, validate_fbddb_edits
         from gxworks3.project_xml import preflight_declarations
 
-        cpu, version = _fbd_cpu(plc_model)
+        capability = _resolve_fbd_capability(plc_model)
+        cpu, version = capability["cpu"], capability["version"]
         output = _output_path(output_path)
         entry = self._fbd_entry(cpu, gx3_ref, path)
         reply = dict(status="failed", code=None, cpu=cpu, version=version, output_path=None, gx3_ref=None,
                      compile_state=None, diagnostics=[], diagnostic_count=0,
-                     evidence_boundary=[_FBD_STATIC.format(version=version)], next_actions=[])
+                     previously_verified=capability["previously_verified"], evidence_boundary=[_FBD_STATIC], next_actions=[])
         new_pous = candidate.get("new_pous", ())
         local_labels = candidate.get("local_labels", ())
         global_labels = candidate.get("global_labels", ())
@@ -620,7 +683,7 @@ class GX3Authoring:
             saved = work / "verified.gx3"
             with _native_adapter() as adapter:
                 if adapter._installation().executable_version != version:
-                    raise ToolPreconditionError("GX3_FBD_VERSION_UNSUPPORTED", "GX Works3 版本已变化，请重新获取编写上下文。")
+                    raise ToolPreconditionError("GX3_FBD_VERSION_CHANGED", "GX Works3 版本已变化，请重新获取编写上下文。")
                 if entry is None:
                     stage = work / "source.gx3"
                     creation = adapter.create_gx3_project(cpu, "fbd", stage)
@@ -711,8 +774,31 @@ class GX3Authoring:
                                               return_code=failed.return_code if failed else None)
         return reply
 
+    def get_gx3_st_context(self, *, plc_model, requirement):
+        from application.st_examples import example_guidance, process_examples
+        from gx3.native_support import DECLARATION_CPUS, PROTECTED_DEFAULT_CPUS
+        from plc.target_identity import is_parameter_only
+
+        cpu = _cpu(plc_model)
+        imports = cpu in DECLARATION_CPUS
+        examples = process_examples(requirement, gx3=True) if imports else []
+        guidance = example_guidance(examples, gx3=True) if examples else "没有匹配范例，按原工艺需求编写。"
+        actions = [_action("validate_gx3_st", dict(plc_model=cpu), required=("st_text",))]
+        if is_parameter_only(cpu):
+            guidance = "该型号为参数专用头站，没有 ST 程序入口。"
+            actions = []
+        elif cpu in PROTECTED_DEFAULT_CPUS:
+            guidance = "该型号新建工程使用受保护容器，源码、声明和编译需在 GX Works3 中操作。"
+            actions = []
+        elif not imports:
+            guidance = "当前接口无法为该型号导入范例声明，按实际工程的标签和软元件编写。"
+        return dict(status="ready", cpu=cpu, declaration_import=imports,
+                    example_guidance=guidance, st_examples=examples,
+                    evidence_boundary=["范例供编写参考，实际候选须单独预检和验证。"],
+                    next_actions=actions)
+
     def validate_gx3_st(self, *, plc_model, st_text, language="st", source_plc_model=None, gx3_ref=None, path=None,
-                        device_points=None, source=None):
+                        device_points=None, source=None, structs=None, global_labels=None, local_labels=None, new_pous=None):
         from bisect import bisect_right
         import re
         from plc.gx3_migration import check_gx3_migration
@@ -727,8 +813,9 @@ class GX3Authoring:
         if entry is not None and (source is not None or any(
                 item["language"] == ("ST" if language == "st" else "LD") for item in entry.project["sources"])):
             selected, summary = _select_edit_source(entry, language, source)
-        context = _context(entry, selected, device_points)
-        result = _summary(_inspect(st_text, cpu, language, context), context)
+        declarations = _declarations(structs, global_labels, local_labels, new_pous)
+        context = _draft(cpu, _context(entry, selected, device_points), declarations)
+        result = _summary(_inspect(st_text, cpu, language, context, new_pous or ()), context)
         if summary:
             result["source_id"] = summary["source_id"]
         if source_plc_model:
@@ -750,12 +837,13 @@ class GX3Authoring:
                 arguments["device_points"] = device_points
             if source_plc_model is not None:
                 arguments["source_plc_model"] = source_plc_model
-            actions = [_action("validate_gx3_st", arguments, required=("st_text",))]
+            actions = [_action("validate_gx3_st", arguments, required=("st_text", *declarations))]
         elif entry is None:
-            actions = [_action("create_gx3_project", dict(plc_model=cpu, language="st"), required=("output_path",))] if language == "st" else []
+            actions = [_action("create_gx3_project", dict(plc_model=cpu, language="st"),
+                               required=("output_path", "st_text", *declarations))] if language == "st" else []
         else:
             actions = [_action("edit_gx3_project", dict(gx3_ref=entry.ref),
-                               required=("output_path", "st_edits" if language == "st" else "inline_st_edits"))]
+                               required=("output_path", "st_edits" if language == "st" else "inline_st_edits", *declarations))]
         return dict(result, evidence_boundary=[_STATIC], next_actions=actions)
 
     def validate_gx3_ladder(self, *, plc_model, rungs):
@@ -770,14 +858,19 @@ class GX3Authoring:
         return dict(result, evidence_boundary=[_MLD_STATIC if result["write_path"] == "bodyMLD" else _LD_STATIC],
                     next_actions=[action])
 
-    def create_gx3_project(self, *, plc_model, output_path, language="st", initial_st_text=None, initial_rungs=None,
-                           device_comments=None, compile_after_create=False, verify_output=False):
+    def create_gx3_project(self, *, plc_model, output_path, language="st", st_text=None, initial_st_text=None, initial_rungs=None,
+                           device_comments=None, compile_after_create=False, verify_output=False,
+                           structs=None, global_labels=None, local_labels=None, new_pous=None):
         from gx3.ld_mld import plan_ladder_rungs
         from gx3.models import GX3FormatError
         from gx3.native_support import PROTECTED_DEFAULT_CPUS
         from gx3.writer import edit_st_source, normalize_comment_changes, seed_empty_st_block, write_ld_rungs
         from plc.target_identity import is_parameter_only
 
+        if st_text is not None:
+            if initial_st_text is not None:
+                raise ToolPreconditionError("INVALID_ARGUMENTS", "st_text 和 initial_st_text 表示同一份正文，请只传一个。")
+            initial_st_text = st_text
         cpu = _cpu(plc_model)
         output = _output_path(output_path)
         if is_parameter_only(cpu):
@@ -790,7 +883,10 @@ class GX3Authoring:
             return dict(status="failed", code="unsupported_headless_sfc", cpu=cpu, language=language,
                         output_path=None, gx3_ref=None, compile_state="unavailable", evidence_boundary=[_NATIVE], next_actions=[])
         if initial_st_text is not None and language != "st":
-            raise ToolPreconditionError("INVALID_ARGUMENTS", "initial_st_text 仅用于 language=st。")
+            raise ToolPreconditionError("INVALID_ARGUMENTS", "st_text 或 initial_st_text 仅用于 language=st。")
+        declarations = _declarations(structs, global_labels, local_labels, new_pous)
+        if declarations and language != "st":
+            raise ToolPreconditionError("INVALID_ARGUMENTS", "新建工程时声明与 new_pous 用于 language=st。")
         try:
             comments = {device: text for device, text in normalize_comment_changes(cpu, device_comments or {}).items()
                         if text is not None}
@@ -800,10 +896,18 @@ class GX3Authoring:
                      compile_state="unavailable", evidence_boundary=[_NATIVE], next_actions=[])
         protected = cpu in PROTECTED_DEFAULT_CPUS
         protected_boundary = "该 CPU 新建工程使用受保护容器。请在 GX Works3 中打开、编辑和编译。"
-        if protected and (initial_rungs is not None or initial_st_text is not None or comments or compile_after_create):
+        if protected and (initial_rungs is not None or initial_st_text is not None or declarations or comments or compile_after_create):
             return dict(reply, status="failed", code="GX3_PROTECTED", evidence_boundary=[protected_boundary],
                         next_actions=[_action("create_gx3_project", dict(plc_model=cpu, language=language,
                                                                          output_path=str(output)))])
+        if language == "st" and (initial_st_text is not None or declarations):
+            context = _draft(cpu, _context(), declarations)
+            check = _summary(_inspect(initial_st_text or "", cpu, "st", context, new_pous or ()), context, budget=2300)
+            reply["static_check"] = check
+            if check["error_count"]:
+                return dict(reply, status="failed", code="GX3_STATIC_ERRORS", evidence_boundary=[_STATIC],
+                            next_actions=[_action("validate_gx3_st", dict(plc_model=cpu),
+                                                  required=("st_text", *declarations))])
         ladder = None
         if initial_rungs is not None:
             check, ladder = plan_ladder_rungs(initial_rungs, plc_model=cpu)
@@ -832,16 +936,10 @@ class GX3Authoring:
                 seeded, block_id = seed_empty_st_block(raw)
                 raw = seeded.raw
                 if initial_st_text is not None:
-                    entry = self._readable(self.inspection.preview(raw))
-                    source, _ = _select_edit_source(entry, "st", seeded.changed_member)
-                    context = _context(entry, source)
-                    check = _summary(_inspect(initial_st_text, cpu, "st", context), context, budget=2300)
-                    reply["static_check"] = check
-                    if check["error_count"]:
-                        return dict(reply, status="failed", code="GX3_STATIC_ERRORS", evidence_boundary=[_STATIC],
-                                    next_actions=[_action("validate_gx3_st", dict(plc_model=cpu), required=("st_text",))])
                     raw = edit_st_source(raw, block_id, initial_st_text, member=seeded.changed_member,
                                          allow_invalid_syntax=True).raw
+                if declarations:
+                    raw = _import_declarations(raw, cpu, declarations, reply)
                 reply.update(st_member=seeded.changed_member, st_block_id=block_id)
             if initial_rungs is not None and ladder is None:
                 edited = write_ld_rungs(raw, initial_rungs)
@@ -868,15 +966,15 @@ class GX3Authoring:
                     raw, state = compiled_raw, "compiled"
             published, entry = self._publish(raw, output, state, verify_output=verify_output, expected_comments=comments,
                                              compilation=reply.get("compile"))
-        reply.update(_comment_receipt(entry.project, writes_source=bool(initial_rungs or initial_st_text)))
+        reply.update(_comment_receipt(entry.project, writes_source=bool(initial_rungs or initial_st_text or new_pous)))
         if comments:
             reply["comment_registration"] = "native_registered"
         actions = [_action("inspect_gx3_project", dict(path=str(output)))]
-        if state != "compiled":
-            actions.insert(0, _compile_action(entry))
         if language == "st":
-            actions.insert(0, _action("edit_gx3_project", dict(gx3_ref=entry.ref, st_edits=[
-                dict(block_id=reply["st_block_id"])]), required=("output_path", "st_edits[0].st_text")))
+            actions.append(_action("edit_gx3_project", dict(gx3_ref=entry.ref, st_edits=[
+                dict(source=reply["st_member"], block_id=reply["st_block_id"])]), required=("output_path", "st_edits[0].st_text")))
+        if state != "compiled" and "compile" not in reply:
+            actions.insert(0, _compile_action(entry))
         boundary = [_NATIVE if state == "compiled" else _STALE if state == "stale" else _STATIC]
         if "compile" in reply:
             boundary.extend(_check_warning_evidence(reply["compile"]))
@@ -896,14 +994,12 @@ class GX3Authoring:
         entry = self._load(gx3_ref, path)
         operations, checks = [], []
         cpu = _cpu(entry.project["cpu"])
-        if any((structs, global_labels, local_labels, new_pous)):
-            from gxworks3.project_xml import preflight_declarations
-
-            try:
-                preflight_declarations(cpu, structs=structs or (), global_labels=global_labels or (),
-                                       local_labels=local_labels or (), new_pous=new_pous or ())
-            except (KeyError, TypeError, ValueError) as error:
-                raise ToolPreconditionError("invalid_declarations", _short(str(error), 220)) from error
+        pending = _declarations(structs, global_labels, local_labels, new_pous)
+        if pending:
+            draft_labels = _draft(cpu, _context(entry), pending)
+            for spec in new_pous or ():
+                check = _summary(_inspect_new_pou(spec, cpu, draft_labels), draft_labels, budget=850)
+                checks.append(dict(check, source_id=spec["name"], block_id="new_pous"))
         st_count = len(st_edits or ()) + len(inline_st_edits or ())
         for kind, edits, writer in (("st", st_edits, edit_st_source), ("inline_st", inline_st_edits, edit_inline_st_source),
                                     ("ld", ld_operand_edits, edit_ld_operand)):
@@ -916,6 +1012,8 @@ class GX3Authoring:
                 else:
                     args = (edit["st_text"],)
                     context = _context(entry, source)
+                    if pending:
+                        context.update({key: draft_labels[key] for key in ("pous", "globals", "structures")})
                     from plc.st_references import STAnalysis, reference_impact
                     from plc.st_validation import inspect_analysis
                     original = (source["inline_st"][block] if kind == "inline_st" else
@@ -923,7 +1021,7 @@ class GX3Authoring:
                     draft = STAnalysis(args[0], cpu, language=kind, project_context=context,
                                        interfaces=entry.st_context.interfaces)
                     check = _summary(inspect_analysis(draft), context, budget=2950 if st_count == 1 else 850)
-                    if any((structs, global_labels, local_labels, new_pous)):
+                    if pending:
                         check["reference_impact"] = dict(status="unverified", reason="pending_declaration_import")
                     else:
                         check["reference_impact"] = reference_impact(
@@ -951,9 +1049,7 @@ class GX3Authoring:
                 ld_locals.extend(label_group["declarations"])
             else:
                 other_locals.append(label_group)
-        declarations = {key: value for key, value in (
-            ("structs", structs), ("global_labels", global_labels), ("local_labels", other_locals), ("new_pous", new_pous)
-        ) if value}
+        declarations = _declarations(structs, global_labels, other_locals, new_pous)
         if ld_rungs is None and not operations and not device_comments and not declarations:
             raise ToolPreconditionError("INVALID_ARGUMENTS", "请至少提供一项编辑。")
         rejected = any(check["error_count"] for check in checks) and not allow_static_errors
@@ -1011,14 +1107,7 @@ class GX3Authoring:
             if declarations:
                 from gx3.container import read_container
 
-                with TemporaryDirectory(prefix="gx3-declarations-") as work:
-                    source, saved = Path(work) / "source.gx3", Path(work) / "declarations.gx3"
-                    source.write_bytes(raw)
-                    with _native_adapter() as adapter:
-                        declaration_save = adapter.import_project_declarations(source, saved, plc_model=cpu, **declarations)
-                    if declaration_save.import_version is not None:
-                        evidence["declaration_import_version"] = asdict(declaration_save.import_version)
-                    imported = saved.read_bytes()
+                imported = _import_declarations(raw, cpu, declarations, evidence)
                 before, after = read_container(raw).members, read_container(imported).members
                 changed.extend(name for name in sorted(before.keys() | after.keys())
                                if name not in changed and before.get(name) != after.get(name))

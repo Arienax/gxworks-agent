@@ -9,7 +9,7 @@
 | 工具 | 用途 |
 | --- | --- |
 | `list_projects`, `create_project`, `select_project` | 独立 local 会话的工程发现、创建和明确选择；create 指定 CPU/语言及 Direct/Design。 |
-| `get_current_project`, `get_project_artifacts` | 当前工程/版本状态、已保存受管理产物。后者属于 local 扩展。 |
+| `get_current_project`, `get_project_artifacts` | 查看当前工程与版本状态。local 可用 `get_project_artifacts(version_id=保存回执中的版本)` 取未激活的诊断产物，读取不会改变选中版本。 |
 | `import_gxw_project` | local 将实际 GXW 导入为源码版本，多程序文件明确 program。 |
 | `get_design_context`, `propose_design_plan`, `confirm_design_plan` | local Design 分析、修复草稿、确认方案和用户参数答案。 |
 | `get_project_spec`, `update_project_spec`, `confirm_project_spec` | 读取规格、修改草稿、确认指定修订；后两者经过共享提案/保存流程。 |
@@ -30,7 +30,7 @@
 | `get_fbd_catalog` | FBD 参数合同、块/端口/任务等定义；按文档分页读取。 |
 | `read_fbd_project`, `read_fbd_libraries`, `read_fbd_definition` | FBD 源码、库和完整定义。 |
 | `create_fbd_candidate` | FBD 图形与定义操作。`create_st_fb` 离线新建 ST 功能块，`create_fb` 在已保存的 FBD 工程中新建空图形功能块。 |
-| `read_st_project`, `create_st_candidate` | 新建 ST 用 generate/st_text。读取已有正文和声明时，指定 `program` 和 `include_references=true` 可查询读写位置，用 `reference_offset` 翻页。 |
+| `read_st_project`, `create_st_candidate` | 新建 ST 用 generate/st_text，完整 PROGRAM 及其类型、Function 和 FB 经 ASC 导入、编译、保存及冷重开后交付 GXW。通过 `delivery`、`validation` 和 `st_check` 区分源码交付与原生结果。local 可按 `version_id` 读取诊断版源码。指定 `program` 和 `include_references=true` 可查询读写位置，用 `reference_offset` 翻页。 |
 | `read_sfc_project`, `create_sfc_candidate` | SFC 结构读取、新建或既有源码操作；不沿用旧版一律要求基底的结论。 |
 | `read_gxw_source`, `edit_gxw_project` | 读取保存版本的源码和 `fb_calls`，按 version_id 联合编辑源码和声明，或单独提交 `create_ladder_fb`。 |
 
@@ -48,18 +48,19 @@
 | `get_native_engineering_session`, `pause_native_engineering_session` | 为历史持续会话保留的兼容工具。公开版的可见编译走 CompileInspector。 |
 | `inspect_gxw_project`, `inspect_gxworks2_csv_files` | 外部 GXW/CSV 只读检查并获得来源引用。 |
 | `inspect_gx3_project` | 盘点外部 .gx3。传 `path` 或 `data_base64`，可读时获得会话 `gx3_ref`。`include_declarations` 可分页读标签和结构字段。 |
-| `read_gx3_source` | 用 `source` 指定 `source_id`，分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。ST 块内引用与诊断用 `detail_offset` 续读。 |
+| `read_gx3_source` | 用 `source` 指定 `source_id`，分页阅读 LD 梯级及行声明、ST、Inline ST 或 FBD 局部连接。`project_compile_state` 对应工程快照，`compile_state` 对应所选来源的离线状态。ST 块内引用与诊断用 `detail_offset` 续读。 |
 | `trace_gx3_device` | 查看指定软元件的写入、已验证 LD 条件和软元件注释。 |
 | `read_gx3_simulator_devices` | 读取隔离 Simulator3 的上电快照，采样 D 字和 M/Y/SM 位。CPU 故障或停机时，查看 `simulation` 中的诊断。 |
 | `run_gx3_simulator_scenario` | 仅 local 模式。用编译后的可编程非安全 iQ-F/iQ-R 工程 `gx3_ref` 或 `path`，在同一个隔离 Simulator3 中顺序执行 1–32 步。`timeout` 默认 180 秒，范围 15–300 秒。每步可包含 `label`、`writes`、`wait_ms`、`reads`、`expect`。`coverage` 回报程序 X 输入激励与 Y 输出观测。只写仿真 CPU 的 X/M/Y/B/L 位和 D/W/R 字。SM/SD 只读，R 取决于工程的文件寄存器配置。 |
 | `lint_gx3_project` | 只读检查 LD 联锁、模式、复位、状态级联、字对重叠、未用 I/O、写入冲突和扫描顺序，以及 GX3 ST 静态检查摘要。 |
-| `validate_gx3_st` | 按目标 CPU 预检 ST/Inline ST。有 `source_plc_model` 时提供迁移建议。 |
+| `get_gx3_st_context` | 传 `plc_model` 和原工艺 `requirement`，只读获取局部 ST 范例、配套声明及适用条件。 |
+| `validate_gx3_st` | 按目标 CPU 预检 ST/Inline ST，可附带计划写入的声明和新 POU。有 `source_plc_model` 时提供迁移建议。 |
 | `validate_gx3_ladder` | 按 iQ-F/iQ-R 型号预检梯形图 JSON。查看 `write_path`、离线 `supported_ops` 或原生 `body_mld_capabilities`。FX5U、R04CPU 的浮点比较及 `EMOV` 实数源接受 JSON `60`、`75.5` 或 `E60`、`E75.5` 字符串。 |
-| `create_gx3_project` | local 模式按本机 CPU 和语言菜单新建 GX3。交付 LD/ST 时传 `device_comments`，LD 的 `initial_rungs` 还应填写梯级 `comment`。SFCPU/PSFCPU 返回受保护空工程路径。 |
+| `create_gx3_project` | local 模式按本机 CPU 和语言菜单新建 GX3。ST 正文 `st_text`（兼容 `initial_st_text`）可随 `structs`、`global_labels`、`local_labels` 和 `new_pous` 提交。交付 LD/ST 时传 `device_comments`，LD 的 `initial_rungs` 还应填写梯级 `comment`。SFCPU/PSFCPU 返回受保护空工程路径。 |
 | `get_gx3_fbd_context` | 按精确 CPU、版本和需求提供自由画布可调用块和端口。来源可为已有工程。 |
 | `author_gx3_fbd` | local 模式布局和写入候选 FBD/LD。预检、原生编译和冷重开通过后发布文件。 |
-| `edit_gx3_project` | local 模式编辑源码、声明和注释。ST 或 LD Program 的局部 `VAR` 可独立用 `local_labels` 修改。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。FB 定义可先编译，实例化后核对下载文件。 |
-| `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 保存通过的工程。带 `request_key` 时可传 `scenarios` 验证成品，或以 `recheck_of` 复测原场景。需要下载列表核验时单独查看 `pou_download`。默认模式下该核验返回 `unsupported`。 |
+| `edit_gx3_project` | local 模式编辑源码、声明和注释。`local_labels` 可修改 ST/LD Program 局部变量、ST FB 和 Function 接口。`new_pous` 新建的 FB 默认启用 EN/ENO。无条件 LD `fb_call` 自动用 `SM400`，ST / Inline ST 显式传 `EN := TRUE`。扩展梯级经原生 `bodyMLD` 替换或追加。FB 定义可先编译，实例化后核对下载文件。 |
+| `compile_gx3_project` | local 模式隔离重编译并冷重开，默认 `check_program=true`。传 `save_output_path` 保存通过的工程。新请求用新路径和新 `request_key`，`scenarios` 指定场景，`recheck_of` 复测原场景，两者互斥。需要下载列表核验时单独查看 `pou_download`。默认模式下该核验返回 `unsupported`。 |
 | `get_gx3_compile_status` | local 模式下按 `request_key` 找回编译回执，查看 `result.engineering_delivery.goal_status`。传 `scenario_id` 查看原始步骤和观测，查询无需选择工程。 |
 | `list_gxworks2_sessions`, `read_gxworks2_snapshot` | 窗口发现及绑定快照；不等同于持续编辑会话。 |
 | `inspect_gxworks2_ui` | 只读检查窗口或安装对应的 UI 画像。`auto` 优先匹配画像，`cache` 只查缓存与本机安装信息，`live` 采集可见窗口。 |

@@ -83,7 +83,7 @@ const NATIVE_CATEGORIES: Record<string, string> = {
 
 type NativeFinding = {
   code?: Json; category?: Json; severity?: Json; device?: Json;
-  occurrences?: Json; steps?: Json; rung_ids?: Json; message?: Json;
+  occurrences?: Json; steps?: Json; rung_ids?: Json; message?: Json; source_name?: Json; suggested_fix?: Json;
 };
 
 function nativeFindings(value: Json | undefined): NativeFinding[] {
@@ -139,12 +139,30 @@ export function NativeCompileReport({ validation, busy, onRepair, t }: {
   const status = validation.gx_compile;
   const findings = nativeFindings(validation.native_compile_findings);
   const message = typeof validation.native_compile_message === 'string' ? validation.native_compile_message : '';
-  const passed = status === 'passed';
+  const corrections = Array.isArray(validation.source_corrections) ? validation.source_corrections : [];
+  const counts = resultObject(validation.native_counts);
+  const stage = (value: Json | undefined) => t(value === 'passed' ? '通过' : value === 'failed' ? '失败'
+    : value === 'unverified' ? '未验证' : '未执行');
   return <>
     <p role={status === 'failed' ? 'alert' : 'status'}>
-      {t('原生编译')}：{t(passed ? '通过' : status === 'failed' ? '失败' : '未执行')}
+      {t('原生编译')}：{stage(status)}
+      {typeof counts.Error === 'number' && ` · Error ${counts.Error} · Warning ${counts.Warning} · CheckWarning ${counts.CheckWarning}`}
       {message ? ` · ${message}` : ''}
     </p>
+    {typeof validation.asc_import === 'string' && <p>
+      {t('ASC 导入')} {stage(validation.asc_import)} · {t('原生保存')} {stage(validation.native_save)}
+      {' · '}{t('冷重开')} {stage(validation.cold_reopen)}
+    </p>}
+    {Array.isArray(validation.task_path) && <p>
+      {t('任务路径')} {validation.task_path.join(' / ')}
+    </p>}
+    {corrections.length > 0 && <details>
+      <summary>{t('ST 方言转换')}</summary>
+      <ul>{corrections.map((value, index) => {
+        const row = resultObject(value);
+        return <li key={index}>{String(row.line)}:{String(row.column)} {String(row.message || row.code)}</li>;
+      })}</ul>
+    </details>}
     {findings.length > 0 && <ul aria-label={t('原生检查结果')}>
       {findings.map((row, index) => {
         const category = typeof row.category === 'string' ? row.category : '';
@@ -153,6 +171,10 @@ export function NativeCompileReport({ validation, busy, onRepair, t }: {
         const rungs = Array.isArray(row.rung_ids) ? row.rung_ids.filter((v): v is number => typeof v === 'number') : [];
         const steps = Array.isArray(row.steps) ? row.steps.filter((v): v is number => typeof v === 'number') : [];
         const code = typeof row.code === 'string' ? row.code : '';
+        if (validation.asc_import && typeof row.message === 'string') return <li key={index}>
+          <strong>{String(row.source_name || '')} {code}</strong> {row.message}
+          {typeof row.suggested_fix === 'string' && <div>{row.suggested_fix}</div>}
+        </li>;
         return <li key={`${code}-${device}-${index}`}>
           {device ? <strong>{device}</strong> : null}
           {device ? ' — ' : ''}{t(NATIVE_CATEGORIES[category] || '未收录的原生报告')}
@@ -163,7 +185,7 @@ export function NativeCompileReport({ validation, busy, onRepair, t }: {
         </li>;
       })}
     </ul>}
-    {status === 'failed' && (
+    {status === 'failed' && !validation.asc_import && (
       <>
         <p>{t('可以按上面的元件与梯级做局部修复，GXW 候选和原始诊断已保留。')}</p>
         <Button disabled={busy} onClick={onRepair}>{t('局部修复')}</Button>
@@ -231,7 +253,7 @@ export function GenerationResult({ result, busy, onOpen, onRetry, onRepair, onSp
       <Button disabled={busy} onClick={onOpen}>{t("查看问题")}</Button>{" "}
       {primaryDownload}
       {freshCsv}{" "}
-      <Button disabled={busy} onClick={onRepair}>{t("局部修复")}</Button>
+      {delivery?.route !== 'gx2_asc' && <Button disabled={busy} onClick={onRepair}>{t("局部修复")}</Button>}
     </> : result.versionId ? <>
       <p role="status">{t(result.metadata?.activation_blocked ? "候选已保存，未激活。" : "程序已保存")}</p>
       <Button disabled={busy} onClick={onOpen}>{t("查看程序")}</Button>{" "}
@@ -245,7 +267,15 @@ export function GenerationResult({ result, busy, onOpen, onRetry, onRepair, onSp
     </> : result.loading ? <p role="status">{t("正在读取生成结果")}</p> : <>
       <p className="error-text" role="alert">{t("暂时无法读取结果，请重试。")}</p>
     </>}
-    {result.versionId && primary === 'st' && delivery?.actual_format === 'txt' && (
+    {result.versionId && delivery?.route === 'gx2_asc' && validation?.asc_export === 'passed' && <>
+      <DownloadButton disabled={busy} href={artifactUrl(result.projectId, result.versionId, 'asc', true)}>
+        {t('下载 ASC')}
+      </DownloadButton>
+      {primary === 'gxw' && <DownloadButton disabled={busy} href={artifactUrl(result.projectId, result.versionId, 'st_source', true)}>
+        {t('下载完整 ST')}
+      </DownloadButton>}
+    </>}
+    {result.versionId && ((primary === 'st' && delivery?.actual_format === 'txt') || delivery?.route === 'gx2_asc') && (
       <DownloadButton disabled={busy} href={artifactUrl(result.projectId, result.versionId, 'global_labels_csv', true)}>
         {t('下载全局标签 CSV')}
       </DownloadButton>

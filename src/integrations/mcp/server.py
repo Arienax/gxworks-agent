@@ -43,7 +43,8 @@ WORKFLOW_INSTRUCTIONS = (
 ) + CLIENT_MANAGED_READ_INSTRUCTIONS + (
     "Report task, save, compile, cold reopen and behavior results separately. Use engineering_delivery.goal_status "
     "and keep pending or unknown outcomes explicit. On error do not start an automatic repeated-submission loop. "
-    "GX2 public builds use offline GXW files. Check Ladder body coverage separately from fb_calls. "
+    "GX2 ST projects default to structured with labels. Full PROGRAM ... END_PROGRAM uses visible GX Works2 "
+    "for ASC import, compile, save and cold reopen. Check Ladder body coverage separately from fb_calls. "
     "For labelled simple projects use edit_gxw_project with create_ladder_fb. For structured FBD projects use "
     "create_fbd_candidate with create_st_fb or create_fb. For vendor compilation use CompileInspector in a bound visible "
     "GX Works2 window. Background COM and live plans return CAPABILITY_UNSUPPORTED. "
@@ -61,7 +62,9 @@ LOCAL_SERVER_INSTRUCTIONS = (
     "GXWorks Agent runs independently and no Web workbench is required. When the user says a GX2 project is "
     "already selected, skip project discovery and start the requested operation. For version checks and simulator "
     "results call get_operation_status first. On NO_PROJECT_SELECTED use list_projects and select_project. "
-    "Use create_project for new work. Use Design for open-ended requirements and wait for human confirmation. "
+    "Use create_project for GX2. For new GX3 ST, call get_gx3_st_context with the process requirement before "
+    "drafting, then validate_gx3_st and create_gx3_project. "
+    "Use Design for open-ended requirements and wait for human confirmation. "
     "Local edits can save a version. Bind live edits to the actual window and check readback before reporting success. "
     "Respect startup consent. For keyed requests recover GX2 with get_operation_status and GX3 with get_gx3_compile_status. "
 ) + WORKFLOW_INSTRUCTIONS

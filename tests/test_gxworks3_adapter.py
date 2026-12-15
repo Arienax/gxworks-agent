@@ -265,9 +265,11 @@ def test_compile_publishes_fb_and_fun_when_download_layout_is_unconfirmed(fake_a
     ("1", "1.28.5.1", ("FBFILE",), True),
     ("1", "1.29.0.1", ("FBFILE",), True),
     (None, "1.29.0.1", ("FBFILE",), False),
-    ("1", "1.29.0.0", ("FBFILE",), False),
+    ("1", "1.29.0.0", ("FBFILE",), True),
+    ("1", "9.90.0.1", ("FBFILE",), True),
+    (None, "9.90.0.1", ("FBFILE",), False),
 ])
-def test_warm_download_request_requires_opt_in_and_matching_dll(
+def test_warm_download_request_requires_opt_in_independent_of_dll_version(
         fake_adapter, tmp_path, monkeypatch, opt_in, dll_version, required, enabled):
     controller, requests = fake_adapter
     installation = replace(controller._installation(), call_dll_version=dll_version)
@@ -407,20 +409,20 @@ def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, 
 
 
 @pytest.mark.parametrize("version", ["1.123.0.1", "1.135.0.1"])
-def test_unverified_fbd_library_import_stops_before_native_write(fake_adapter, tmp_path, version):
+def test_fbd_library_import_still_rejects_unavailable_cpu_before_native_write(fake_adapter, tmp_path, version):
     controller, requests = fake_adapter
     controller.installation = replace(controller._installation(), executable_version=version,
                                       call_dll_version="1.29.0.1")
     source = tmp_path / "source.gx3"
     source.write_bytes(b"compiled")
     with pytest.raises(adapter.GxWorks3Error) as exc:
-        controller.import_project_declarations(source, tmp_path / "out.gx3", plc_model="FX5U",
+        controller.import_project_declarations(source, tmp_path / "out.gx3", plc_model="R08CPU",
                                                global_labels=[dict(name="Tmr", data_type="TON")],
                                                fbd_library_types=("TON",))
-    assert exc.value.code == "unsupported_declaration_version" and not requests()
+    assert exc.value.code == "unsupported_declaration_cpu" and not requests()
 
 
-@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+@pytest.mark.parametrize("version", ["1.123.0.1", "1.128.0.1", "1.130.0.1", "1.135.0.1"])
 def test_fbd_library_declarations_follow_installed_catalog(fake_adapter, tmp_path, monkeypatch, version):
     controller, requests = fake_adapter
     controller.installation = replace(controller._installation(), executable_version=version)
@@ -432,6 +434,7 @@ def test_fbd_library_declarations_follow_installed_catalog(fake_adapter, tmp_pat
         source, output, plc_model="FX5U", fbd_library_types=("TON",),
         local_labels=[dict(pou="ProgPou", declarations=[dict(name="MyTimer", data_type="TON")])])
     assert saved.status == "passed" and saved.import_version.version == version
+    assert saved.import_version.previously_verified is (version in {"1.128.0.1", "1.130.0.1"})
     assert [r["operation"] for r in requests()] == ["inspect_cold", "import_project_declarations"]
     with pytest.raises(adapter.GxWorks3Error) as invalid:
         controller.import_project_declarations(
@@ -699,6 +702,15 @@ def test_gxworks3_identity_covers_51_exact_native_names():
     assert target_members("FX5UC") == ("FX5UC",)
 
 
+def test_device_comment_xml_reports_the_installed_version(tmp_path):
+    from xml.etree import ElementTree
+
+    xml = tmp_path / "comments.xml"
+    adapter._write_device_comment_xml(xml, "FX5U", {"X0": "Start"}, version="1.135.0.1")
+    header = ElementTree.parse(xml).find("{*}fileHeader")
+    assert header.get("productVersion") == "1.135.0.1"
+
+
 def test_evidence_does_not_cross_cpu_version_or_operation():
     def operations(cpu, version=GXWORKS3_NATIVE_VERSION, **kwargs):
         return DEFAULT_TARGET_SUPPORT.target(cpu, software_version=version, **kwargs)["operations"]
@@ -714,7 +726,8 @@ def test_evidence_does_not_cross_cpu_version_or_operation():
     fbd = {"create_fbd", "compile", "save", "cold_reopen", "xml_export", "import_declarations"}
     for cpu in ("FX5U", "R04CPU", "FX5UJ", "R04ENCPU"):
         verified = {op for op, row in operations(cpu, "1.130.0.1").items() if row["status"] == "verified"}
-        assert verified == (fbd | {"create_ladder", "simulation"} if cpu in {"FX5U", "R04CPU"} else fbd)
+        expected = fbd | {"create_ladder", "simulation"} if cpu in {"FX5U", "R04CPU"} else fbd
+        assert verified == (expected | {"create_st"} if cpu == "FX5U" else expected)
     assert operations("R08CPU", "1.130.0.1")["create_fbd"]["status"] == "unverified"
     assert operations("R08CPU", "1.130.0.1")["simulation"]["status"] == "unverified"
     assert operations("FX5U", scope="other")["compile"]["status"] == "unverified"
@@ -750,6 +763,8 @@ def test_native_support_reports_protected_cpu_creation_and_program_boundary(cpu)
     for operation in ("compile", "cold_reopen", "import_declarations", "simulation"):
         assert operations[operation]["status"] == "unsupported"
         assert operations[operation]["reason"] == "GX3_PROTECTED"
+    unknown = DEFAULT_TARGET_SUPPORT.target(cpu, software_version="1.135.0.1")["operations"]
+    assert unknown["compile"]["status"] == "unverified"
     with pytest.raises(adapter.GxWorks3Error) as failure:
         adapter.simulator_device_plan(cpu, ["D0"])
     assert failure.value.code == "GX3_PROTECTED"

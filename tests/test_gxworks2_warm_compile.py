@@ -395,6 +395,23 @@ def test_localized_blank_open_and_compile_dialogs(mock_desktop, baseline, langua
     assert desktop.closed.is_set()
 
 
+def test_empty_filename_after_picker_initialization_retries_field_only(mock_desktop, baseline, monkeypatch):
+    desktop = mock_desktop()
+    writes = []
+
+    def set_text(hwnd, message, wparam, text, *args):
+        if hwnd != desktop.summary.handle:
+            writes.append(text)
+            if len(writes) == 1:
+                return
+        desktop.set_control_text(hwnd, message, wparam, text, *args)
+
+    monkeypatch.setattr(sys.modules['win32gui'], 'SendMessageTimeout', set_text)
+    with warm.WarmCompileSession() as session:
+        assert session.compile_prechecked(baseline, cpu=CPU)['status'] == 'compiled'
+    assert len(writes) == 2 and writes[0] == writes[1]
+
+
 def test_idle_close_and_pre_dispatch_exit_recover_without_replay(mock_desktop, baseline):
     desktop = mock_desktop()
     with warm.WarmCompileSession(idle_timeout=.1, timeout=1) as session:

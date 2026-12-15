@@ -50,7 +50,55 @@ Design：`get_design_context` 返回当前分析合同；`propose_design_plan` �
 | FBD 修改 | 读取图形、接口和定义，使用单图候选或联合源码事务。沿用已有绑定，新逻辑按当前 CPU 目录选标准块和原生继电图元。 |
 | SFC 新建/修改 | 当前版本支持时用 `create_sfc_candidate(operation="generate", ...)` 新建；已有工程先 `read_sfc_project`，按合同编辑。旧服务若仅支持已有源码，不能发送新版生成参数。 |
 
-当前 public 的 ST 新建字段为 `st_text`，不同连接可能暴露旧字段；以实际 schema 为准，不同时塞入猜测的别名。创建 ST Program 需要已有资源和任务；新建 ST 工程使用 generate 合同。
+### ST 数据组织与声明
+
+新建时把工艺原文传给 GX2 的 `get_generation_context(user_requirement=...)` 或 GX3 的 `get_gx3_st_context(plc_model, requirement)`。GX2 在 `generation_input` 中、GX3 在结果顶层返回匹配的 `st_examples`。每个 `example` 给出对应入口的声明和源码写法，先读 `usage`，再按实际工艺改写。已有工程以实际声明和任务为准。
+
+结合 `example_guidance` 确认两例之间的处理顺序、共用声明和事件来源。多个同型设备各自保留历史时，复用同一 FB 类型并分别声明实例。按设备号或段号关联多个字段时，可让各阶段共用一个结构体数组。提交前核对数组边界、循环下标、实例和类型定义。
+
+先沿用已有命名、地址和状态更新顺序。区分请求、允许、命令、反馈和复位，便于在线观察。同类通道比较数组加有界 `FOR`、批量指令和逐项实现。检查每扫描工作量、下标上下界和真实地址映射。少量独立联锁留在 Program 即可。设备或配方的相关字段可用结构体，同型同形数据可整体赋值。无状态计算考虑 Function，单台有复杂状态的设备也适合 FB，多台设备各用独立实例。
+
+互斥条件可用 `ELSIF`，同一选择量的多值或范围可用 `CASE`。按类型选择掩码、`XOR`、`MOD`、类型化常量与显式转换。循环内可用 `EXIT`，`WHILE` 或 `REPEAT` 要能在本扫描结束，跨扫描等待用状态和定时器。`unverified` 提示核对具体形式、声明或型号依据，先看诊断位置和建议。
+
+**GX2 FX3U** 已有四个采样值时，可将以下参数交给 `create_st_candidate`，逐个更新超限位。标签的现场来源按工程确定。
+
+```json
+{
+  "operation": "generate",
+  "declarations": [
+    {"name":"iChannel","data_type":"INT"},
+    {"name":"samples","data_type":"ARRAY [0..3] OF INT"},
+    {"name":"alarms","data_type":"ARRAY [0..3] OF BOOL"}
+  ],
+  "st_text": "FOR iChannel := 0 TO 3 DO alarms[iChannel] := samples[iChannel] > 100; END_FOR;"
+}
+```
+
+GX2 新建 ST 用 `create_project(target_mode="st", …)`，默认选择结构化工程并启用标签。完整工程在 `st_text` 内一起提交一个 `PROGRAM 名称 … END_PROGRAM` 和需要的 `TYPE T_Data : STRUCT iValue : INT; END_STRUCT; END_TYPE`、`FUNCTION`、`FUNCTION_BLOCK`，声明各自的参数、局部变量和实例。自定义函数按声明顺序传位置实参，FB 可以使用命名输入，调用后读取输出成员。独立全局标签及接线放入 `declarations`。仅提交正文时交付源码。
+
+确认保存后，新建工程由可见 GX Works2 读取 ASC。核对 `validation.asc_import`、`gx_compile`、`native_save`、`cold_reopen` 和 `native_counts`。新建 Q/L 工程默认登记为扫描程序，FX 保留执行程序。通过 `execution_type` 和 `task_path` 确认冷重开后的分组和任务。检查 `st_check.source_corrections` 中的修正，`findings` 和 `native_findings` 分别给出源码和原生诊断。用 `delivery.primary_artifact` 判断交付内容。成功时用 `gxw` 取工程、`st_source` 取完整 ST、`st` 取主程序正文。环境不可用时按 `delivery.reason` 查看原因，用 `st` 取源码，可另取 `asc` 和全局标签 CSV。
+
+若 `activation_blocked=true`，用保存回执中的 `version_id` 查诊断产物和 `validation.native_phase`。断线后先用原 `request_key` 查询状态。新工程尚无可编辑 GXW 时，解决环境问题或修正源码后，用新 `request_key` 和 `operation="generate"` 提交完整源码。修改已有 GXW 用实际来源和任务，补充实现需要的局部变量，提交完整声明列表时保留其他行。已有 Function 和 FB 分别用 `edit_st_function` 和 `edit_st_fb`。
+
+**GX3 FX5U** 将一行采样值限幅后存入另一行，以下为 `validate_gx3_st` 的参数。新建时加上新的绝对 `output_path`，将示例中的字段原样传给 `create_gx3_project`。
+
+```json
+{
+  "plc_model": "FX5U",
+  "local_labels": [{"pou":"ProgPou","declarations":[
+    {"name":"iChannel","data_type":"INT"},
+    {"name":"aSamples","data_type":"ARRAY[0..1,0..3] OF INT"}
+  ]}],
+  "new_pous": [{
+    "name":"F_Adjust","pou_type":"function","return_type":"INT",
+    "local_labels":[{"name":"iRaw","class":"VAR_INPUT","data_type":"INT"}],
+    "st_text":"F_Adjust := LIMIT(INT#0, iRaw, INT#100);"
+  }],
+  "st_text": "FOR iChannel := 0 TO 3 DO aSamples[1,iChannel] := F_Adjust(aSamples[0,iChannel]); END_FOR;"
+}
+```
+
+### FBD 组织与复用
 
 FBD 新逻辑优先用当前 CPU 支持的传送、算术、比较、定时计数、选择、限幅、沿检测标准块和原生触点、线圈。用网络划分、步序和命名中间量表达顺控、报警及互锁，避免布尔门堆叠和封装一次性普通业务。传送块以目录给出的 `MOV`、`MOVE_E` 等实际拼写和端口为准。继电网络需要常供电时，在 `nodes` 中声明 `{"id":"rail","kind":"left_rail"}`，从 `rail.OUT` 连接各起始触点；每网络使用一个显式左母线。
 
@@ -59,7 +107,7 @@ FBD 新逻辑优先用当前 CPU 支持的传送、算术、比较、定时计�
 主图上下文包含已保存的项目自定义 FB 类型和端口。明确要求复用时，在单图候选传 `reuse_constraints`，指定 `fb_type`、`minimum_instances`，以及工艺要求的 `protection_contacts`、`standard_timers` 和 `outputs`。提供输出时，检查会沿连线和在先网络唯一写入的 BOOL 信号，找出各输出需要的 FB、触点和官方定时块。这个静态检查确认图形可见和连接关系，工艺时序仍由独立验证覆盖。FB 保持和中间状态放在私有 `VAR`，外部映射输出集中赋值，避免 C9300。
 - 从候选回执的 `validation.fbd_lint` 与 `error.findings` 读取网络号、节点和修改建议。优先修复本次编辑引入的错误，再复核告警和保存图形。
 
-自建 ST FB 仅用于当前工程中至少两个独立实例共用实现，或封装复杂纯算法。结构化 FBD 工程用 `create_fbd_candidate` 的 `create_st_fb` 离线提交名称、接口和 ST 正文，可作为首个操作。已有 FBD 工程还可用 `create_fb` 创建空 FBD 功能块，再选中新源码编辑图形。已有 ST 功能块用 `edit_st_fb`。按目标 ST 规则书写表达式，例如 FX3U 的前缀 `NOT(expr)`。用带职责的接口名，如 `StopRequest`，GX Works2 会拒绝将 `Stop` 用作标签名（C5054）。保存后回读实际接口和源码身份，每个独立状态用独立实例。
+FBD 主图优先使用已有标准块，多实例复用时共用一个 FB 定义。结构化 FBD 工程用 `create_fbd_candidate` 的 `create_st_fb` 离线提交名称、接口和 ST 正文，可作为首个操作。已有 FBD 工程还可用 `create_fb` 创建空 FBD 功能块，再选中新源码编辑图形。已有 ST 功能块用 `edit_st_fb`。按目标 ST 规则书写表达式，例如 FX3U 的前缀 `NOT(expr)`。用带职责的接口名，如 `StopRequest`，GX Works2 会拒绝将 `Stop` 用作标签名（C5054）。保存后回读实际接口和源码身份，每个独立状态用独立实例。
 
 从定义阶段切到主图阶段时，需求有时只称呼设备类型。若任务目录未列出新注册的 FB，用实际名称 `function_block:<类型名>` 和所需的原生模板重新读取 `get_generation_context(templates=[...])`。按保存的接口和原需求核对每个实例的绑定。
 
@@ -73,15 +121,17 @@ ST 正文、接口、FBD 调用者和声明有联动时，优先使用 `edit_gxw
 
 ### GX Works3 编写与交付
 
+新工程主程序为 `ProgPou`。预检、创建均用顶层 `st_text`，创建也接受原字段 `initial_st_text`，两者不能并传。额外 POU 用 `new_pous`。物理 X/Y 地址可直接在正文使用。一次创建并编译可用 `compile_after_create=true`。分步发布时将最终路径留给 `save_output_path`，创建和编辑使用各自的新路径。已占用时检查 `suggested_output_path`。改变断言或时序需另传 `scenarios` 并省略 `recheck_of`，新场景结果与原场景分别报告。
+
 用户要求在编译成品上验证指定行为时，给 `compile_gx3_project` 传入新的 `request_key`、`save_output_path` 和 `scenarios`。按 `engineering_delivery.goal_status` 判断交付，在 `get_gx3_compile_status` 中用原标识和 `scenario_id` 查看观测。环境中断时先核实执行状态。断言不符时核对失败步骤和写入位置，按授权范围修改后另存，用新请求和 `recheck_of` 指向原请求重跑各组。
 
-FBD/LD 自由画布以 `get_gx3_fbd_context` 获取精确 CPU、GX Works3 版本、官方块真实引脚与已保存 ST FB。宿主依据需求生成 `networks` 中的逻辑节点和有向端口连接。带触点的网络从 `leftPowerRail` 接入，块名与端口名采用查询结果。自动布局生成坐标、执行号和正交折线。
+FBD/LD 自由画布以 `get_gx3_fbd_context` 获取精确 CPU、GX Works3 版本、官方块真实引脚与已保存 ST FB。离线未检测到安装时 `version` 为 `null`。按 `context.cpu_capability.available` 和返回的块目录编写，`previously_verified` 只表示版本实测历史。宿主依据需求生成 `networks` 中的逻辑节点和有向端口连接。带触点的网络从 `leftPowerRail` 接入，块名与端口名采用查询结果。自动布局生成坐标、执行号和正交折线。
 
 显式多实例复用用 `reuse_requirements` 提交 FB 类型、最低独立实例数、主图可见的块和保护、输出信号。内部状态优先在各 FB 的私有 `VAR` 声明。增量更新通过 `symbol_edits` 指定已有图元 `local_id`，也可以追加独立网络。
 
 在 local 模式调用 `author_gx3_fbd`，沿用同一需求、CPU 与来源，只在新输出路径发布。检查 `diagnostics`、`comparison`、`topology` 和 `layout_metrics`。离线验收使用编译、独立冷重开及源码对比。
 
-1. 用 `validate_gx3_st(plc_model, st_text)` 做静态预检。迁移时传 `source_plc_model`，改造已有工程可传 `gx3_ref` 或 `path` 绑定标签和设备上下文。按 `diagnostics` 的行列、规则和建议修正。
+1. 用 `validate_gx3_st(plc_model, st_text)` 做静态预检，带上同批 `structs`、`global_labels`、`local_labels` 和 `new_pous`，创建或编辑时沿用。迁移时传 `source_plc_model`，改造已有工程可传 `gx3_ref` 或 `path` 绑定标签和设备上下文。按 `diagnostics` 的 POU、行列、规则和建议修正。
 2. 在 local 模式中，新建用 `create_gx3_project` 同时提交 `initial_st_text` 和 `device_comments`。改造用 `edit_gx3_project` 回写到新文件，并以 `device_comments` 补齐所用软元件的中文短注释。ST 源和块都唯一时，`st_edits` 每项只填 `st_text`。有多个候选时使用返回的来源和块 ID。软元件注释的 `null` 表示删除。
 3. 用新的 `gx3_ref` 调用 `lint_gx3_project`，逐条处理或说明联锁、复位、状态推进、写入与扫描顺序方面的安全告警。调用 `compile_gx3_project` 时默认开启 `check_program=true`。要交付文件时填新的 `save_output_path`。结合 `compile.errors`、`compile.warnings`、`compile.check_warnings` 和 `static_diagnostics` 查看诊断，再核对 `cold_reopen.status`。`cold_reopen.comment_visibility` 报告最多 16 个设备注释的原生抽查结果。随后按 `next_actions` 盘点并回读源码。
 
@@ -102,7 +152,11 @@ R04CPU 默认的 `ST` 与文件寄存器 `R` 分配为零。默认工程上的 `
 
 三个文件产出工具都要求新的 `.gx3` 绝对路径。
 
-支持声明导入的 CPU 可用 `edit_gx3_project` 同时提交 `structs`、`global_labels`、`local_labels`、`new_pous`、ST/LD 编辑和设备注释。结构体、标签和 ST POU 经原生导入后，用独立副本编译并核对编译与冷重开导出。单独保存声明仍为 `stale`，`declaration_import_version` 记录版本实测状态。全局标签更新合并现有 `Global` 表。现有 ST 或 LD Program 的局部 `VAR` 可单独用 `local_labels=[{pou, declarations}]` 写入，原程序主体保留。新增 ST Function 需要 `return_type` 和至少一个 `VAR_INPUT`。R04CPU 工程中，零输入且关闭 EN/ENO 的 Function 可以导入。ST 以 `F()` 调用时原生编译报错。新增 ST Program 追加到 `MAIN` 扫描资源。用 `cold_reopen.pous` 核对原生 POU 名称，再用 `inspect_gx3_project(include_declarations=true)` 和 `next_offset` 回读声明。`new_pous` 接受 ST POU。Program 的 `VAR_INPUT`／`VAR_OUTPUT` 和无头 SFC 暂不支持。已存在的 Inline ST 正文可通过 `inline_st_edits` 修改。
+支持声明导入的 CPU 用 `local_labels=[{pou, declarations}]` 按名合并。ST/LD Program 用局部 `VAR`，ST Function 可另加 `VAR_INPUT`，ST FB 还可加 `VAR_OUTPUT` 和 `VAR_IN_OUT`。已有变量保留类别。改变接口时同步更新调用者。全局标签合并到 `Global` 表。XML 声明可用一至三维数组和显式长度的 `STRING[n]`。数组不直接绑定设备或设置标量初值。
+
+GX3 的标准 `TON` 实例写作 `{"name":"tonWait","data_type":"TON"}`。主程序放入 `local_labels` 对应组的 `declarations`，新增 FB 放入该项的 `new_pous[].local_labels`。每个独立计时任务声明自己的实例，按扫描调用 `tonWait(IN := bRun, PT := T#500ms);`，从 `tonWait.Q` 和 `tonWait.ET` 读取结果。IN、Q 用 BOOL，PT、ET 用 TIME。实例不填 `device` 或 `initial`。
+
+`new_pous` 中的 ST Function 需要 `return_type` 和至少一个 `VAR_INPUT`，新增 ST Program 追加到 `MAIN` 扫描资源。已存在的 Inline ST 正文用 `inline_st_edits` 修改。原生导入后用独立副本编译并核对冷重开导出。单独保存声明仍为 `stale`，`declaration_import_version` 记录版本信息。用 `cold_reopen.pous` 核对 POU 名称，再用 `inspect_gx3_project(include_declarations=true)` 和 `next_offset` 回读声明。
 
 SFCPU 和 PSFCPU 无头新建返回受保护空工程的 `output_path`，`gx3_ref` 为 `null`。编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`。在 GX Works3 中打开后继续操作。`RJ72GF15-T2`、`RJ72GF15-T2(SR)` 和 `RJ72GF15-T2(LR)` 的程序新建返回 `parameter_only_target`。
 
@@ -130,7 +184,7 @@ LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 
   - 工具先检查整个程序的未转换状态。出现丢弃提示时选 No，返回 `unconverted_program`。写入拒绝读出、监视、模拟、RUN 中写入、受保护指针/控制边界，以及无法确认的原生梯块。整块替换先粘贴并回读，再剪切移位后的旧块。用 `completed_phases`、`pending_phase` 和 `current_state` 判读失败现场。`atomic_undo=false`，`clipboard_status` 报告纯文本剪贴板恢复结果。供体为工具启动的单独隔离工程，验证新块后关闭。
   - 物理局部通道标记为 FX、Q、L 全型号适配，实际写入按原生布局和工程条件核对。命令来自已加载的英文、简中或日文菜单。Q/L 使用工程保存的软元件分配核对步宽。原生列表提交和剪贴板粘贴可改变注解占用的步数，工具会核对注解正文、步号和相邻梯块。单程序工程的受管供体只含目标新块和 END。多程序工程要求能取得匹配的空白供体和软元件分配。
   - 英文 GX Works2 1.635.0.1 的 FX3U 混合工程中，单指令替换、插入、删除分别约 5.21、5.27、4.11 秒，整块插入、剪切、两阶段替换约 15.03、6.68、19.17 秒。计时含独立回读，整块插入及替换还含供体启动和退出。
-- **GX Works3 ST**。指定 `GXW3.exe` PID、`.gx3` 工程绝对路径和活动 `program`，调用 `read_active_st` 以 UIA 读取 LF 归一化正文。GX Works3 1.128.0.1 上实测至 154 行、6,983 个归一化字符，截断上限未测得。用 `replace_active_st` 替换唯一匹配的 `old`，可将读到的完整 `source` 作为 `expected_source`。写入要求目标位于前台，经原生行跳转局部替换并回读；发现无法完整恢复的非纯文本剪贴板时会拒绝。
+- **GX Works3 ST**。指定 `GXW3.exe` PID、`.gx3` 工程绝对路径和活动 `program`，调用 `read_active_st` 以 UIA 读取 LF 归一化正文。即使 `previously_verified` 为 `false`，也按活动编辑器和正文回读结果判断。用 `replace_active_st` 替换唯一匹配的 `old`，可将读到的完整 `source` 作为 `expected_source`。写入要求目标位于前台，经原生行跳转局部替换并回读。发现无法完整恢复的非纯文本剪贴板时会拒绝。
 - **GX Works3 其他活编辑路径**。普通 LD 仅保留实验 CLI，导入后须显式执行原生转换，再重新导出核对，未接入 MCP。GX3 FBD/LD 的自绘网络列表未通过真机定位核验，未接入 MCP。GX3 `AttachProject` 加 XML 导入会销毁原编辑页 HWND，未接入原页写入。
 
 GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verified` 表示真机版本 1.635.0.1，英文、简中和日文应用界面均已执行 LD 或 ST 活编辑。`adapted` 表示其他 1.x 运行时的控件、标题和所需菜单或对话框符合结构检查。日文 LD 真机验证使用简中 Windows 文件选择框。内部 ABI 与受管工程操作沿用原版本限制。

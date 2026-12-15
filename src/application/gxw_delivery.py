@@ -73,8 +73,8 @@ def validate_source_artifacts(files, mode):
         if ir_to_ladder(program) != json.loads(files['json']):
             raise ValueError('Candidate JSON differs from the prepared IR')
     elif mode == 'st':
-        from plc.st_frontend import parse_body
-        parse_body(files['st'].decode('utf-8'))
+        from plc.st_frontend import parse_source
+        parse_source(files['st'].decode('utf-8'), gx3=False)
     else:
         value = json.loads(files[mode])
         if not isinstance(value, dict):
@@ -128,10 +128,12 @@ def fallback(output, mode, cpu, candidate, reason):
     import hashlib
     if mode == 'st':
         from gxworks2.csv_source_export import st_global_labels_csv
-        labels, export_issues = st_global_labels_csv(candidate.get('declarations') or [])
+        inline_locals = {name.casefold() for name in candidate.get('inline_locals', ())}
+        labels, export_issues = st_global_labels_csv(
+            row for row in candidate.get('declarations') or [] if row['name'].casefold() not in inline_locals)
         notes = ''.join('(* ' + row['name'] + ': ' + row['message'] +
                         (' ' + row['initial_value'] if 'initial_value' in row else '') + ' *)\n' for row in export_issues)
-        files = {'st': ('program.txt', (notes + candidate['st_text']).encode('utf-8')),
+        files = {'st': ('program.txt', (notes + candidate.get('source_text', candidate['st_text'])).encode('utf-8')),
                  'global_labels_csv': ('global_labels.csv', labels),
                  'source_candidate': ('source_candidate.json', json_bytes(candidate))}
     elif mode == 'fbd' and 'model' in candidate:
@@ -153,15 +155,18 @@ def fallback(output, mode, cpu, candidate, reason):
     if mode == 'st' and export_issues:
         payload['metadata']['label_export_diagnostics'] = export_issues
     if mode == 'st':
-        payload['metadata']['program_name'] = 'MAIN'
+        payload['metadata']['program_name'] = candidate.get('program_name', 'MAIN')
         payload['metadata']['validation']['source_binding'] = {
-            'kind': 'generated_st_source', 'language': 'st', 'program': 'MAIN'}
+            'kind': 'generated_st_source', 'language': 'st', 'program': payload['metadata']['program_name']}
     return payload
 
 
 def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None):
     """Prepare all four languages through their existing source-bound writers."""
     output = Path(output)
+    if mode == 'st' and baseline is None and candidate.get('source_text'):
+        from application.st_delivery import prepare_asc
+        return prepare_asc(output, cpu, candidate)
     try:
         raw = baseline if baseline is not None else create_blank(output, mode, cpu,
             block=(block or candidate.get('block')) if mode == 'sfc' else None)
@@ -216,6 +221,8 @@ def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None
     elif mode == 'st':
         from gxw.offline_authoring import write_existing_definition
         from application.native_st import prepare_candidate
+        if candidate.get('source_text'):
+            raise DeliveryUnavailable('A single GXW Program write cannot include additional ST definitions.')
         command = {'operation': 'edit_st_program', 'source_name': name, 'st_text': candidate['st_text']}
         if candidate.get('declarations') is not None:
             global_rows = [row for row in candidate['declarations'] if row.get('class_name', '').startswith('VAR_GLOBAL')]
@@ -277,9 +284,25 @@ def source_candidate_action(context, arguments, mode):
     from application.fbd import pack_candidate
     if mode == 'st':
         from plc.st_candidate import prepare_source_candidate
+        from plc.st_frontend import STParseError, STUncovered
         from agent_runtime.tool_context import _generation_spec
-        candidate, checked = prepare_source_candidate(arguments['st_text'], arguments.get('declarations'),
-            plc_model=context.plc_model, confirmed_spec=_generation_spec(context))
+        from agent_runtime.tool_errors import ToolPreconditionError
+        text = arguments['st_text']
+        try:
+            candidate, checked = prepare_source_candidate(text, arguments.get('declarations'),
+                plc_model=context.plc_model, confirmed_spec=_generation_spec(context))
+        except STUncovered:
+            raise
+        except STParseError as error:
+            offset = error.offset
+            line = text.count('\n', 0, offset) + 1
+            column = offset - text.rfind('\n', 0, offset)
+            fix = getattr(error, 'suggested_fix', '请核对报错位置及前一条语句的结束符。')
+            raise ToolPreconditionError('ST_SYNTAX_ERROR',
+                f'st_text 第 {line} 行第 {column} 列：{error}。{fix}修正后重新提交完整源码。',
+                details=dict(field='st_text', line=line, column=column, suggested_fix=fix),
+                next_actions=({'tool': 'create_st_candidate', 'arguments': {'operation': 'generate'},
+                               'required_arguments': ['st_text']},)) from error
     elif mode == 'fbd':
         if not isinstance(arguments.get('model'), dict):
             raise ValueError("FBD generate requires a JSON object in 'model' (matching parameter_schema)")
@@ -313,10 +336,12 @@ def source_candidate_action(context, arguments, mode):
         payload['metadata']['summary'] = arguments.get('summary') or f'Generated {mode.upper()} candidate'
         if mode == 'st':
             from plc.maintainability import review_maintainability
+            from plc.st_feedback import format_st_messages
             payload['metadata']['semantic_validation'] = checked
             payload['metadata']['validation'].update(static=checked['status'], syntax=checked['syntax'],
-                semantic=checked['semantic'], native='unverified', messages=[f['message'] for f in checked['findings']])
-            payload['metadata']['maintainability_review'] = review_maintainability({'st_code': candidate['st_text']}, target_mode='st')
+                semantic=checked['semantic'], native='unverified', messages=format_st_messages(checked))
+            payload['metadata']['maintainability_review'] = review_maintainability(
+                {'st_code': candidate.get('source_text', candidate['st_text'])}, target_mode='st')
         elif mode == 'fbd':
             payload['metadata']['validation']['fbd_lint'] = quality
             if 'reuse' in quality:
@@ -331,6 +356,8 @@ def source_candidate_action(context, arguments, mode):
 
 
 def new_generation_context(context, arguments):
+    from application.st_guidance import ST_GUIDANCE, GX2_SOURCE_GUIDANCE
+    from plc.st_feedback import gx2_array_hint
     from agent_runtime.plc_tools import build_default_tool_registry
     from agent_runtime.tool_context import _generation_spec
     mode = (context.version or {}).get('target_mode') or context.project['target_mode']
@@ -341,30 +368,49 @@ def new_generation_context(context, arguments):
         schema = next(rule for rule in schema['oneOf'] if rule['properties']['operation'].get('enum') == ['generate'])
     from agent_runtime.generation_tools import _source_knowledge
     confirmed = _generation_spec(context)
-    knowledge = _source_knowledge(context, arguments, '', mode, confirmed, task_type='generate')
+    current = {}
+    if mode == 'st' and context.st_text:
+        from application.generation_support import public_generation_value
+        fields = schema['properties']['declarations']['items']['properties']
+        current = public_generation_value({'st_text': context.st_text, 'declarations': [
+            {key: value for key, value in row.items() if key in fields} for row in context.st_declarations or ()]})
+    knowledge = _source_knowledge(context, arguments, current.get('st_text', ''), mode, confirmed, task_type='generate')
     knowledge['generation_handoff']['decision_receipt_id'] = context.project.get('confirmed_decision_receipt_id')
     from application.generation_support import _build_model_context
     profile = _build_model_context(context.plc_model, confirmed, compact=bool(knowledge.get('knowledge')))
+    examples = {}
+    if mode == 'st' and not current:
+        from application.st_examples import gx2_process_context
+        examples = gx2_process_context(arguments.get('user_requirement'), confirmed, plc_model=context.plc_model)
+    instructions = {
+        'st': ST_GUIDANCE + GX2_SOURCE_GUIDANCE + gx2_array_hint(context.plc_model),
+        'sfc': 'Provide a complete graph_edits rebuild and all required action/transition child_edits. '
+               'Create zoom bodies with instructions and action registrations with qualifier/zoom; actions do not contain instructions. '
+               'The initial action and transition use logical names action_0/transition_0 and number=0; their actual native identities are resolved on save.',
+        'fbd': 'For a complex FBD machine, assemble cohesive ST function blocks with named ports and signals; '
+               'create missing ST FB definitions through the project-definition workflow before assembly. '
+               'Keep sequence/state, timing/counting, alarms and output interlocks in suitable modules, '
+               'rather than expanding the process into many Boolean gates or one opaque whole-machine FB.',
+    }
+    goal = ('根据本次要求更新 generation_input.current_source 中的 ST 源码，保留未改的定义、声明和地址，提交完整源码及独立声明。 '
+            if current else 'Create a complete new ' + mode.upper() + ' program for the exact CPU. ')
     return {**knowledge, 'project_id': context.project_id, 'plc_model': context.plc_model, 'target_mode': mode,
             'has_confirmed_spec': isinstance(confirmed, dict),
             'current_version_id': context.version_id or None, 'generation_request': arguments.get('user_requirement', ''),
-            'generation_instructions': 'Create a complete new ' + mode.upper() + ' program for the exact CPU. '
-                'Submit the returned generate contract. Delivery uses a supported offline GXW template where available. '
-                'For a new ST or SFC without a saved GXW, deliver source artifacts. '
+            'generation_instructions': goal +
+                'Submit the returned generate contract. '
+                + ('' if mode == 'st' else 'Delivery uses a supported offline GXW template where available. ') +
                 'Respect the selected CPU, project type and language. Report the actual artifacts and verification status. '
-                'For SFC provide a complete graph_edits rebuild and all required action/transition child_edits. '
-                'For ST provide the implementation body and its complete declarations. '
-                'For a complex FBD machine, assemble cohesive ST function blocks with named ports and signals; '
-                'create missing ST FB definitions through the project-definition workflow before assembly. '
-                'Keep sequence/state, timing/counting, alarms and output interlocks in suitable modules, '
-                'rather than expanding the process into many Boolean gates or one opaque whole-machine FB. '
-                'For new SFC, create zoom bodies with instructions and action registrations with qualifier/zoom; actions do not contain instructions. '
-                'The initial action and transition use logical names action_0/transition_0 and number=0; their actual native identities are resolved on save.',
+                + instructions[mode],
             'generation_input': {'plc_model': context.plc_model, 'confirmed_spec': confirmed,
+                                 **examples,
+                                 **({'current_source': current} if current else {}),
                                  'target_profile': profile, 'output_schema': schema},
             'output_contract': {
                 'tool': name, 'operation': 'generate', 'parameter_schema': schema,
-                'gxw_delivery': gxw_delivery_capability(context.plc_model),
+                'gxw_delivery': {**gxw_delivery_capability(context.plc_model),
+                    **({'full_program': {'route': 'gx2_asc', 'requires_gxworks2': True,
+                            'fallback': ['asc', 'st', 'global_labels_csv']}} if mode == 'st' else {})},
                 'review_contract': {
                     'argument': 'implementation_review',
                     'required_fields': ['context_document', 'manual_documents'],
@@ -416,7 +462,8 @@ def finalize_saved(output, metadata):
     if mode not in {'ladder', 'st', 'fbd', 'sfc'} or not artifacts:
         return
     finalized = (metadata.get('generation_metadata') or {}).get('delivery_finalized')
-    if mode == 'ladder' and finalized and isinstance(metadata.get('delivery'), dict):
+    if finalized and isinstance(metadata.get('delivery'), dict) and (
+            mode == 'ladder' or metadata['delivery'].get('route') == 'gx2_asc'):
         return
     # A read/import is not a generation request. Retain its original evidence.
     if (metadata.get('validation') or {}).get('offline_write') == 'source_preserved' and not metadata.get('delivery_requested'):
@@ -426,6 +473,11 @@ def finalize_saved(output, metadata):
         if report.get('operation') in {'import', 'saved_st_program_projection'} and (metadata.get('validation') or {}).get('offline_write') != 'passed':
             return
     reason = (metadata.get('delivery') or {}).get('reason')
+    if mode == 'st' and 'source_candidate' in artifacts and any((metadata.get('validation') or {}).get(k) == 'failed'
+                            for k in ('status', 'static', 'syntax', 'semantic')):
+        metadata.update(activation_blocked=True, lifecycle_status='diagnostic')
+        metadata['delivery'] = delivery_result(mode, artifacts, reason or 'ST 检查未通过，保留诊断。')
+        return
     if 'gxw' not in artifacts and not (metadata.get('delivery') or {}).get('degraded'):
         from gxw.fbd_lint import FBDReuseError
         from gxw.models import GXWFormatError
@@ -449,6 +501,10 @@ def finalize_saved(output, metadata):
         if payload is not None:
             artifacts.update({k: v['path'] for k, v in payload['artifacts'].items()})
             prepared = payload['metadata']
+            if (prepared.get('delivery') or {}).get('route') == 'gx2_asc':
+                from application.st_delivery import merge_asc
+                merge_asc(metadata, prepared, artifacts)
+                return
             for key, value in prepared.items():
                 if key not in {'summary', 'validation', 'semantic_validation', 'maintainability_review', 'generation_handoff', 'generation_metadata'}:
                     metadata[key] = value

@@ -43,6 +43,29 @@ test('ST text fallback exposes both source and global labels while GXW remains p
   }
 });
 
+test('ASC delivery exposes the full source, task verification and ST diagnostics', () => {
+  const { GenerationResult } = resultComponent();
+  for (const ok of [true, false]) {
+    const markup = renderToStaticMarkup(createElement(GenerationResult, {
+      result: { id: 'job', projectId: 'p', versionId: 'v1', metadata: {
+        target_mode: 'st', delivery: { route: 'gx2_asc', primary_artifact: ok ? 'gxw' : 'st' },
+        validation: { asc_export: 'passed', asc_import: 'passed', gx_compile: ok ? 'passed' : 'failed',
+          native_save: 'passed', cold_reopen: 'passed',
+          task_path: ['扫描程序', 'MAIN', 'TaskScan', 'SortSamples'],
+          source_corrections: [{ line: 8, column: 4, message: 'FB output' }],
+          native_compile_findings: ok ? [] : [{ code: 'C5054', source_name: 'Scale', message: 'SUM', suggested_fix: 'rename' }] },
+      } }, busy: false, onOpen() {}, onRepair() {}, onSpec() {}, t: key => key,
+    }));
+    assert.match(markup, /artifacts\/asc/);
+    assert.match(markup, /8:4 FB output/);
+    assert.match(markup, /冷重开.*通过/);
+    assert.match(markup, /扫描程序 \/ MAIN \/ TaskScan \/ SortSamples/);
+    assert.equal(markup.includes('artifacts/st_source'), ok);
+    if (!ok) assert.match(markup, /Scale C5054.*SUM.*rename/);
+    assert.doesNotMatch(markup, /梯级|局部修复/);
+  }
+});
+
 test("exports hide derived ST from older Ladder versions while keeping native ST", () => {
   const path = new URL("../src/features/ProjectToolbar.tsx", import.meta.url);
   const code = ts.transpileModule(readFileSync(path, "utf8"), {

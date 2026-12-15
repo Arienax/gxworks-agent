@@ -88,11 +88,18 @@ def verify_native_compilation_save(before, saved, validation, cold, observation)
 
 def workspace_body(raw: bytes) -> bytes:
     """The observed self-sized ST/FBD body, excluding the source envelope."""
-    start = source_payload_offset(raw) + 5
+    payload = source_payload_offset(raw)
+    start = payload + 5
     if start + 4 > len(raw):
         raise GXWFormatError('truncated native structured source body')
-    size = struct.unpack_from('<I', raw, start)[0]
-    if not 4 <= size <= 8 * 1024 * 1024 or start + size + 24 != len(raw):
+    if raw[payload] == 0xc1:
+        from .text_pou import st_body_layout
+        size, _ = st_body_layout(raw, payload)
+    else:
+        size = struct.unpack_from('<I', raw, start)[0]
+        if start + size + 24 != len(raw):
+            raise GXWFormatError('structured source is outside the observed native body envelope')
+    if not 4 <= size <= 8 * 1024 * 1024:
         raise GXWFormatError('structured source is outside the observed native body envelope')
     return raw[start:start + size]
 

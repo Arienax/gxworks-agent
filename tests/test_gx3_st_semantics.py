@@ -9,6 +9,16 @@ from plc.st_semantics import literal_value
 from plc.st_validation import inspect_st_program
 
 
+def test_gx3_body_with_trailing_program_end_points_to_the_supplied_token():
+    text = "(* 温度 *)\nD10 := D0;\nend_program; // done"
+    report = inspect_st_program(text, plc_model="FX5U")
+    finding, = report["findings"]
+    assert finding["code"] == "ST_SYNTAX" and finding["offset"] == text.index("end_program")
+    assert "删除" in finding["suggested_fix"] and "END_PROGRAM" in finding["suggested_fix"]
+    for valid in ("D10 := D0; // END_PROGRAM", "PROGRAM Main\nD10 := D0;\nEND_PROGRAM"):
+        assert inspect_st_program(valid, plc_model="FX5U")["status"] == "passed"
+
+
 @pytest.mark.parametrize(('literal', 'value'), [
     ('E1.5', 1.5), ('REAL#1.5', 1.5), ('WORD#16#00FF', 255), ('16#00FF', 255),
     ('H00FF', 255), ('K10', 10), ('10', 10), ('T#5s', 5000), ('TIME#500ms', 500),
@@ -109,10 +119,93 @@ def test_implicit_int_to_real_is_only_a_warning(rhs):
     assert 'INT_TO_REAL' in report['findings'][0]['suggested_fix']
 
 
+@pytest.mark.parametrize('cpu', ['FX5U', 'R04CPU'])
+def test_selection_and_shift_signatures_check_results_and_reference_directions(cpu):
+    from plc.st_references import STAnalysis
+    from plc.st_validation import inspect_analysis
+
+    source = ('VAR iRaw: INT; iResult: INT; wBits: WORD; END_VAR '
+              'iResult := MIN(iRaw, INT#10); iResult := MAX(10, D1); '
+              'iResult := LIMIT(0, D0, 10); iResult := SEL(M0, INT#2, iRaw); '
+              'wBits := SHL(D0:U, 1); wBits := SHR(D0:U, 1);')
+    analysis = STAnalysis(source, cpu)
+    assert inspect_analysis(analysis)['findings'] == []
+    assert {r['access'] for r in analysis.references if r['symbol'] == 'IRAW'} == {'read'}
+    calls = [analysis.resolve(r) for r in analysis.references if r['access'] == 'call']
+    assert len(calls) == 6 and all(r['cpu_form'] == 'bound' for r in calls)
+    library = STAnalysis(source, cpu, interfaces={'MIN': {'Value': 'VAR_INPUT', 'Result': 'VAR_OUTPUT'}})
+    assert next(r['access'] for r in library.references if r['symbol'] == 'IRAW') == 'unknown'
+    invalid = inspect_st_program('VAR wBits: WORD; END_VAR wBits := MIN(INT#1, INT#2);', plc_model=cpu)
+    assert invalid['findings'][0]['code'] == 'GX3_ASSIGNMENT_TYPE'
+    for text in ('MIN(INT#1)', 'SEL(INT#1, INT#2, INT#3)', 'SHL(WORD#1, INT#1)', 'MAX(UnknownLabel, 1)'):
+        result = inspect_st_program('D0 := ' + text + ';', plc_model=cpu)
+        assert result['status'] == 'unverified'
+        assert 'positional' in result['findings'][-1]['suggested_fix']
+
+
+def test_unverified_overloads_do_not_replace_user_functions_or_expand_cpu_scope():
+    report = inspect_st_program('D0 := MIN(INT#1, INT#2);', plc_model='FX5UJ')
+    assert report['findings'][0]['code'] == 'GX3_CALL_COVERAGE'
+    text = ('FUNCTION F_Select : INT VAR_INPUT iRaw : INT; END_VAR F_Select := iRaw; END_FUNCTION '
+            'PROGRAM Main D0 := F_Select(iRaw := 1); END_PROGRAM')
+    assert inspect_st_program(text, plc_model='FX5U')['calls'][0]['kind'] == 'function'
+
+
+def test_gx3_aggregate_assignment_checks_shape_and_structure_identity():
+    source = '''TYPE ST_Input : STRUCT reading : INT; END_STRUCT;
+                     ST_Output : STRUCT reading : WORD; END_STRUCT; END_TYPE
+    PROGRAM Main VAR
+      signals : ARRAY[0..2,1..3] OF INT; copySignals : ARRAY [1..3, 1..3] OF INT;
+      shortSignals : ARRAY[0..1,1..3] OF INT; sensor : ST_Input; display : ST_Output;
+    END_VAR
+    signals := copySignals; signals := shortSignals; display := sensor;
+    END_PROGRAM'''
+    report = inspect_st_program(source, plc_model='FX5U')
+    assert [f['code'] for f in report['findings']] == ['GX3_AGGREGATE_TYPE'] * 2
+
+
+def test_gx3_saved_array_dimensions_function_result_and_fb_enable():
+    from gx3.st_context import GX3STContext
+    def row(i, name, dtype, category='', **extra):
+        return dict(RowID=i, name=name, type=dtype, type_code=0, device='', related_labels=[]) | {
+            'class': category, **extra}
+    groups = {
+        1: dict(LabelID=1, scope='local', rows=[
+            row(1, 'samples', 'INT', 'VAR', dimensions=[dict(start=1, count=2), dict(start=-1, count=3)]),
+            row(2, 'unitMonitor', 'FB_Monitor', 'VAR', type_code=99, related_labels=[2])]),
+        2: dict(LabelID=2, scope='function_block', rows=[
+            row(-2, 'EN', 'BOOL'), row(-3, 'ENO', 'BOOL'), row(1, 'reading', 'INT', 'VAR_INPUT')]),
+        3: dict(LabelID=3, scope='function', rows=[
+            row(-1, 'F_Adjust', 'INT'), row(1, 'iRaw', 'INT', 'VAR_INPUT')]),
+    }
+    sources = [dict(member=name + '.db', name=name, kind=kind, language='ST') for name, kind in
+               [('ProgPou', 'PROGRAM'), ('FB_Monitor', 'FUNCTION_BLOCK'), ('F_Adjust', 'FUNCTION')]]
+    context = GX3STContext(dict(cpu='FX5U', sources=sources, labels=dict(groups=groups))).for_source(sources[0])
+    text = 'unitMonitor(EN := TRUE, reading := F_Adjust(samples[1,0]));'
+    assert not inspect_st_program(text, plc_model='FX5U', project_context=context)['findings']
+    result = inspect_st_program(text.replace('[1,0]', '[1,2]'), plc_model='FX5U', project_context=context)
+    assert result['findings'][0]['code'] == 'GX3_ARRAY_BOUNDS'
+    result = inspect_st_program('VAR mask:WORD; END_VAR mask := F_Adjust(1);', plc_model='FX5U', project_context=context)
+    assert result['findings'][0]['code'] == 'GX3_ASSIGNMENT_TYPE'
+
+
 def test_r04_untyped_destination_accepts_word_and_rejects_dint():
     assert inspect_st_program('D100 := D0:U;', plc_model='R04CPU')['status'] == 'passed'
     report = inspect_st_program('D100 := D0:D;', plc_model='R04CPU')
     assert report['counts']['error'] == 1 and report['findings'][0]['code'] == 'GX3_ASSIGNMENT_TYPE'
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'R04CPU', 'FX5UC', 'R08ENCPU'])
+def test_ton_argument_feedback_and_struct_terminator_location(cpu):
+    from application.gx3_authoring import GX3Authoring
+    body = 'VAR tHold: TON; END_VAR\ntHold(IN := TRUE, PT := INT#10);'
+    result = GX3Authoring(None).validate_gx3_st(plc_model=cpu, st_text=body)
+    problem, = result['diagnostics']
+    assert problem['code'] == 'GX3_TON_ARGUMENT_TYPE' and problem['line'] == 2
+    assert cpu in problem['suggestion'] and 'T#500ms' in problem['suggestion']
+    invalid = 'TYPE Status : STRUCT bOK: BOOL; END_STRUCT END_TYPE PROGRAM Main M0 := TRUE; END_PROGRAM'
+    result = GX3Authoring(None).validate_gx3_st(plc_model=cpu, st_text=invalid)
+    assert 'END_STRUCT;' in result['diagnostics'][0]['suggestion']
 
 
 @pytest.mark.parametrize('direction, warnings', [('=>', 0), (':=', 1)])

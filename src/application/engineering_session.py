@@ -123,14 +123,16 @@ class EngineeringSession:
             registry._read_delivery = ReadDeliveryStore(receipt_store=self.service.receipt_store)
         definitions = (
             ("list_projects", "List saved PLC projects and this MCP session's explicit selection.", {}, (), self._list_projects),
-            ("create_project", "Create and select a PLC project using the shared project service; specify the actual CPU. target_mode defaults to ladder unless the user requests another language.",
+            ("create_project", "创建并选择 GX Works2 工程。target_mode 默认 ladder。新建 ST 传 target_mode=st，默认结构化工程并启用标签，通常省略 native_project_type 和 use_labels。GX3 用 create_gx3_project。",
              {"name": {"type": "string", "minLength": 1, "maxLength": 200},
-              "plc_model": {"type": "string", "minLength": 1, "maxLength": 100},
+              "plc_model": {"type": "string", "minLength": 1, "maxLength": 100,
+                            "description": "GX Works2 新建菜单中的 CPU 型号，如 FX1N、L02、Q03UDV。不要追加 CPU 或点数后缀。"},
               "target_mode": {"type": "string", "enum": ["ladder", "st", "fbd", "sfc"]},
               "generation_mode": {"type": "string", "enum": ["design", "direct"],
                                   "description": "Select by specification completeness: use direct for cross-vendor/cross-language program porting or translation, complete logic/step/timing/algorithm specifications, deterministic FB/FUNCTION authoring, or explicit direct requests; use design for open-ended process/machine requirements that benefit from comparing 1-3 approaches before human approval."},
-              "native_project_type": {"type": "string", "minLength": 1, "maxLength": 32},
-              "use_labels": {"type": "boolean"}},
+              "native_project_type": {"type": "string", "enum": ["simple", "structured", "parameter"],
+                                      "description": "工程类型，非软件名称。ST、FBD 默认 structured，参数专用 CPU 使用 parameter。"},
+              "use_labels": {"type": "boolean", "description": "ST 或 structured 必须启用标签，留空自动启用。"}},
              ("name", "plc_model"), self._create_project),
             ("get_design_context", "Start Design with the complete human requirement. To recover a pending task, omit user_requirement; the host selects a unique task or accepts analysis_id or repair_id. Use the context to compare 1-3 approaches before generation. Use Direct for porting or an already complete specification.",
              {"user_requirement": {"type": "string", "minLength": 1}, "instruction_details": {"type": "boolean"},
@@ -148,8 +150,8 @@ class EngineeringSession:
              {"project_id": {"type": "string", "minLength": 1, "maxLength": 128},
               "version_id": {"type": "string", "minLength": 1, "maxLength": 128}},
              ("project_id",), self._select_project),
-            ("get_project_artifacts", "Return verified managed artifact paths for the selected saved version, without exporting or overwriting files.",
-             {}, (), self._artifacts),
+            ("get_project_artifacts", "按保存回执的 version_id 查看当前工程产物，包括未激活的诊断版本。省略时使用已选版本、活动版本或唯一保存版本。不会切换或激活版本。",
+             {"version_id": {"type": "string", "minLength": 1, "maxLength": 128}}, (), self._artifacts),
             ("export_project_review", "导出稳定的 Git 审阅目录。指定 .gxw 或 .gx3 的绝对 path，或使用当前 GX2 项目的保存版本。"
              "可用 base_path 或 base_version_id 比较读写变化并更新与原工程一致的目录。不会改原工程或操作 Git。",
              {**{key: {"type": "string", "minLength": 1, "maxLength": 32767}
@@ -176,6 +178,11 @@ class EngineeringSession:
 
     def list_tools(self, context=None):
         tools = self.service.projects.runtime.list_tools() if getattr(self, '_host_owned', False) else self.service.agent_tools()
+        for tool in tools:
+            if tool['function']['name'] == 'read_st_project':
+                tool['function']['parameters']['properties']['version_id'] = {
+                    'type': 'string', 'minLength': 1, 'maxLength': 128,
+                    'description': '当前工程保存回执中的版本，可只读查看未激活的 ST 源码。不能与上传或 source_ref 混用。'}
         return self.registry.schemas() + [tool for tool in tools
             if tool['function']['name'] not in self.registry.names
             and not (getattr(self, '_host_owned', False) and tool['function']['name'] in LOCAL_TOOL_NAMES)]
@@ -199,7 +206,19 @@ class EngineeringSession:
     def _create_project(self, _context, arguments):
         options = dict(arguments)
         mode = options.pop('generation_mode', os.environ.get('GXWORKS_MCP_NEW_PROJECT_MODE', 'direct'))
-        project = self.service.create_project(**{"target_mode": "ladder", **options})
+        try:
+            project = self.service.create_project(**{"target_mode": "ladder", **options})
+        except ValueError as error:
+            from plc.project_capabilities import normalize_project_selection
+            actions = []
+            try:
+                defaults = normalize_project_selection(options["plc_model"], options.get("target_mode", "ladder"))
+            except ValueError:
+                pass
+            else:
+                if any(key in options and options[key] != defaults[key] for key in ("native_project_type", "use_labels")):
+                    actions.append({"tool": "create_project", "arguments": {**arguments, **defaults}})
+            raise ToolPreconditionError("INVALID_ARGUMENTS", str(error), next_actions=actions) from error
         self.project_id, self.version_id = project["id"], None
         result = {"status": "created", "project": project, "selected_project_id": self.project_id}
         if mode == 'design':
@@ -335,23 +354,41 @@ class EngineeringSession:
         except OSError as error:
             raise ToolPreconditionError('REVIEW_IO_ERROR', str(error)) from error
 
-    def _artifacts(self, _context, _arguments):
+    def _read_version_id(self, arguments, tool):
         project_id = self._require_project()
-        context = self.service.projects.tool_context(project_id, self.version_id, requirement='model')
-        if not context.version_id:
-            raise ValueError("The selected project has no saved version")
-        return self._version_artifacts(project_id, context.version_id)
+        project = self.service.projects.raw_project(project_id)
+        version_id = arguments.get("version_id") or self.version_id or project.get("active_version_id")
+        versions = [row["id"] for row in project["versions"]]
+        if not version_id and len(versions) == 1:
+            version_id = versions[0]
+        if not versions:
+            raise ToolPreconditionError("NO_SAVED_VERSION", "当前工程尚未保存版本。")
+        if version_id not in versions:
+            raise ToolPreconditionError(
+                "VERSION_NOT_FOUND" if version_id else "VERSION_REQUIRED",
+                "请指定当前工程保存回执中的 version_id。以下为最近保存的版本。",
+                next_actions=[{"tool": tool, "arguments": {"version_id": item}}
+                              for item in reversed(versions[-5:])])
+        return version_id
+
+    def _artifacts(self, _context, arguments):
+        return self._version_artifacts(self._require_project(), self._read_version_id(arguments, "get_project_artifacts"))
 
     def _version_artifacts(self, project_id, version_id):
         from application.engineering_delivery import evaluate_gx2_version
         version = self.service.projects.raw_version(project_id, version_id)
+        checks = {}
+        if version.get('target_mode') == 'st' and version.get('semantic_validation'):
+            from plc.st_feedback import st_check_summary
+            checks['st_check'] = st_check_summary(version['semantic_validation'])
         artifacts = self.service.projects.artifacts(project_id, version_id)
         for artifact in artifacts:
             if artifact["available"]:
                 artifact["path"] = str(self.service.projects.artifact(project_id, version_id, artifact["id"]))
         return {"project_id": project_id, "version_id": version_id, "artifacts": artifacts,
+                "activation_blocked": bool(version.get("activation_blocked")),
                 "engineering_delivery": evaluate_gx2_version(self.service.projects, project_id, version),
-                "delivery": version.get('delivery'), "validation": version.get('validation')}
+                "delivery": version.get('delivery'), "validation": version.get('validation'), **checks}
 
     def _operation_status(self, _context, arguments):
         context = build_tool_context(self.service.projects.raw_project(self._require_project()),
@@ -437,10 +474,24 @@ class EngineeringSession:
                 # Inspection never initializes a writer, migrates projects, or
                 # inherits an execution approval merely to read a source.
                 if call.name in READ_ONLY_TOOL_NAMES and not arguments.get("native"):
+                    version_id = self.version_id
+                    if call.name == "read_st_project":
+                        if "data_base64" in arguments or "source_ref" in arguments:
+                            if "version_id" in arguments:
+                                return self._error(call, "INVALID_ARGUMENTS", "version_id 不能与 data_base64 或 source_ref 混用。")
+                        elif self.project_id:
+                            if "version_id" in arguments:
+                                try:
+                                    record_id(arguments["version_id"], "version")
+                                except ValueError as error:
+                                    return self._error(call, "INVALID_ARGUMENTS", str(error))
+                            version_id = self._read_version_id(arguments, call.name)
+                            arguments.pop("version_id", None)
+                            call = replace(call, arguments=arguments)
                     independent = (call.name in DISCOVERY_TOOL_NAMES - {"get_current_project"}
                                    or bool(arguments.get("source_ref")))
                     context = (build_tool_context({}) if independent or not self.project_id else
-                               self.service.projects.invocation_context(self.project_id, self.version_id, call.name))
+                               self.service.projects.invocation_context(self.project_id, version_id, call.name))
                     if not independent and getattr(self, 'program', None) and context.native_snapshot is not None:
                         from application.gxw_files import source_context
                         context = source_context(context, self.program)
@@ -593,10 +644,22 @@ class EngineeringSession:
             data['activation_blocked'] = bool(saved.get('activation_blocked'))
             manifest = self._version_artifacts(self.project_id, result['version_id'])
             data.update(artifacts=manifest["artifacts"], engineering_delivery=manifest["engineering_delivery"])
+            if 'st_check' in manifest:
+                data['st_check'] = manifest['st_check']
             data["message"] = {
-                'saved_native_diagnostic': "Candidate saved with native compilation diagnostics. Activation is blocked.",
+                'saved_native_diagnostic': "原生操作未通过，已保存诊断版本，未激活。请核对 validation 的失败阶段和原因。",
                 'saved_behavior_draft': "Candidate saved with validation findings. Activation is blocked.",
             }.get(status, "Local version saved. See validation and behavior results for the checks performed.")
+            if saved.get('target_mode') == 'st':
+                data["next_actions"] = [{"tool": "get_project_artifacts", "arguments": {"version_id": result["version_id"]}}]
+                if 'gxw' in saved.get('artifacts', {}):
+                    data['continuation'] = {
+                        'version_id': result['version_id'], 'tool': 'get_generation_context', 'arguments': {},
+                        'instructions': '修改已有 GXW 时核对选中版本，读取编辑合同，按实际来源用 edit_st_program 等操作。'
+                                        '不要重复 generate 或复用生成回执。'}
+                elif data['activation_blocked']:
+                    data["message"] += (" 本版本没有可编辑的 GXW。环境问题先恢复原生环境，编译错误先修正源码。"
+                                        "确认需要重试后，用新 request_key 和 operation=generate 提交完整源码。")
             if saved.get('target_mode') == 'ladder':
                 data['continuation'] = {
                     'version_id': result['version_id'],

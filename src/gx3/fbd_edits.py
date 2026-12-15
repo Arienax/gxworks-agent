@@ -10,7 +10,7 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 from .fbddb import _canvas_graph, _node, _unknown_records
-from .fbd_catalog import FBD_VERSION, fbd_forms
+from .fbd_catalog import fbd_forms
 from .models import GX3FormatError
 
 
@@ -151,7 +151,7 @@ def block_spec_for_node(node, specs):
     return spec._replace(inputs=variants[str(count)])
 
 
-def _block_specs(new_pous, *, cpu="FX5U", version=FBD_VERSION, saved_pous=()):
+def _block_specs(new_pous, *, cpu="FX5U", version=None, saved_pous=()):
     specs = {name: _BlockSpec(tuple(pin for pin, _ in row["inputs"]), tuple(pin for pin, _ in row["outputs"]),
                               set(row["negatable"]), row["requires_instance"], row["width"],
                               {count: tuple(pin for pin, _ in pins) for count, pins in row["input_variants"].items()},

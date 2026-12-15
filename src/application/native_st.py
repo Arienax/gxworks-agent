@@ -14,6 +14,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+from plc.st_feedback import format_st_finding, format_st_messages
 
 from gxw.fb_authoring import st_program_snapshot
 from gxw.models import GXWFormatError
@@ -65,7 +66,8 @@ def candidate_native_plan(candidate, *, baseline, plc_model, program_name=None, 
     report = inspect_st_program(program['body'], plc_model=plc_model, project_context=draft,
         hardware_context=(confirmed_spec or {}).get('hardware_profile'), confirmed_spec=confirmed_spec)
     if report['status'] == 'failed':
-        raise ValueError('ST candidate failed local syntax/semantic checks: ' + '; '.join(f['message'] for f in report['findings'] if f['severity'] == 'error'))
+        raise ValueError('ST candidate failed local syntax/semantic checks: ' + '; '.join(
+            format_st_finding(f) for f in report['findings'] if f['severity'] == 'error'))
     commands = []
     existing_types = {row['name'].upper(): row for row in context['structures']}
     for name, fields in parsed.types.items():
@@ -318,12 +320,21 @@ def prepare_generated_candidate(output, *, st_code, plc_model, program_name='MAI
         raise ValueError('ST source cannot be empty')
     from plc.st_validation import inspect_st_program
     from plc.maintainability import review_maintainability
-    text = st_code.strip()
+    text, corrections = st_code.strip(), []
+    if 'END_STRUCT' in text.upper():
+        from plc.st_candidate import parse_generated_source
+        from plc.st_frontend import STUncovered
+        try:
+            text, _, corrections = parse_generated_source(text)
+        except STUncovered:
+            pass  # Let inspection report uncovered syntax as unverified.
     inspection = inspect_st_program(text, plc_model=plc_model,
         hardware_context=(confirmed_spec or {}).get('hardware_profile'), confirmed_spec=confirmed_spec)
     if inspection['status'] == 'failed':
         raise ValueError('ST candidate failed local checks: ' + '; '.join(
-            row['message'] for row in inspection['findings'] if row['severity'] == 'error'))
+            format_st_finding(row) for row in inspection['findings'] if row['severity'] == 'error'))
+    if corrections:
+        inspection['source_corrections'] = corrections
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     data = text.encode('utf-8')
@@ -337,7 +348,8 @@ def prepare_generated_candidate(output, *, st_code, plc_model, program_name='MAI
             'static': inspection['status'],
             **{key: inspection[key] for key in ('syntax', 'semantic', 'native_compile', 'behavior', 'requirements')},
             'native': 'unverified', 'gx_compile': 'not_run',
-            'messages': ['ST 源码已完成本地检查，未覆盖项保留为未验证；未形成 GXW，原生编译和运行尚未验证。']}}
+            'messages': ['ST 源码已完成本地检查，未覆盖项保留为未验证；未形成 GXW，原生编译和运行尚未验证。',
+                         *format_st_messages(inspection)]}}
     payload = {'target_mode': 'st', 'plc_model': plc_model, 'staging_dir': str(output),
         'metadata': metadata, 'artifacts': {'st': {'path': 'program.st', 'sha256': hashlib.sha256(data).hexdigest()}}}
     validate_generated_candidate({'st': data}, plc_model=plc_model, program_name=program_name, metadata=metadata)

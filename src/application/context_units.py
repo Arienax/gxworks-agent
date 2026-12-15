@@ -18,14 +18,14 @@ RESTORE_TOOL = 'gxworks_read_context_unit'
 
 def restore_tool_schema():
     return {'type': 'function', 'function': {'name': RESTORE_TOOL,
-        'description': '批量恢复本会话 $conversation_ref 指向的正文。已能使用前文时无需恢复。',
+        'description': '恢复本会话 $conversation_ref 指向的正文。必填 id 或 ids，二者选一。已能使用前文时无需恢复。',
         'parameters': {'type': 'object', 'additionalProperties': False,
             'properties': {'read_budget_tokens': {'type': 'integer', 'minimum': 1000, 'maximum': 128000,
                 'description': '单次恢复交付预算；宿主输出预算至少取此值的2倍。不会减少恢复内容。'},
                 'id': {'type': 'string', 'minLength': 1},
                 'ids': {'type': 'array', 'minItems': 1, 'maxItems': 32, 'uniqueItems': True,
                         'items': {'type': 'string', 'minLength': 1}}},
-            'required': []}}}
+            'oneOf': [{'required': ['id']}, {'required': ['ids']}]}}}
 
 
 def _knowledge_owners(document):

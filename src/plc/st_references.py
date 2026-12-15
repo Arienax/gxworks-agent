@@ -6,7 +6,8 @@ from functools import cached_property
 import re
 
 from plc.st_frontend import GX3_TYPED_DEVICE, Node, Parser, STUncovered, parse_source
-from plc.st_semantics import Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable, literal_value
+from plc.st_semantics import (Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable,
+                              gx3_input_signature, literal_value)
 from plc.target_identity import PLATFORM_GXWORKS3, target_platform
 from plc.validation import DEVICE_ADDRESS_RE, device_address_status
 
@@ -14,8 +15,9 @@ _SYMBOL = re.compile(r"(?:%[A-Z]+)?[^\W\d]\w*(?:\.\w+)*")
 
 
 class STReferences:
-    def __init__(self, interfaces=None, *, gx3=False, scope_for=None):
+    def __init__(self, interfaces=None, *, gx3=False, scope_for=None, cpu=None):
         self.gx3 = gx3
+        self.cpu = cpu
         self.scope_for = scope_for
         self.unit_index = 0
         self.interfaces = interfaces or {}
@@ -107,6 +109,9 @@ class STReferences:
 
     def call(self, node, name, args):
         parameters = self.interfaces.get(name)
+        signature = gx3_input_signature(self.cpu, name) if self.gx3 and parameters is None else None
+        if signature and len(args) == len(signature[0]) and all(arg.kind != "named" for arg in args):
+            parameters = dict.fromkeys(range(len(args)), "VAR_INPUT")
         self.add(node, name, "call")
         self.references[-1].update(arity=len(args), positional=all(arg.kind != "named" for arg in args))
         outputs = {"VAR_OUTPUT": "write", "VAR_IN_OUT": "read_write", "VAR_INPUT": "read",
@@ -190,7 +195,7 @@ class STAnalysis:
 
     @cached_property
     def references(self):
-        return STReferences(self.interfaces, gx3=self.gx3, scope_for=self.scope).collect(self.parsed)
+        return STReferences(self.interfaces, gx3=self.gx3, scope_for=self.scope, cpu=self.cpu).collect(self.parsed)
 
     def resolve(self, ref, symbol=None):
         unit = self.parsed.units[ref['unit_index']]

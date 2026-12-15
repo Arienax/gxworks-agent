@@ -98,13 +98,17 @@ GX Works2 issued C9215 when the comparison read D20 directly. The count example 
 
 ### GX Works3 ladder and declaration imports
 
-Basic LD grids, including `int16` and `int32` comparisons, use offline LDDB synthesis. Extended LD uses `bodyMLD`. The executable version records previous validation for `1.128.0.1` and `1.130.0.1`. Other versions can attempt both imports. The adapter rebuilds an isolated copy and checks the requested content against the compilation export and the independently reopened export. Standalone declaration edits retain their staged state. FBD library forms retain their own version checks. On `1.130.0.1`, FX5U and R04CPU passed native rebuild, independent cold reopen and Simulator3 checks for branches, floating-point and string comparisons, FB and function calls, and Inline ST appended to an integer grid with structure, global and local declarations.
+Basic LD grids, including `int16` and `int32` comparisons, use offline LDDB synthesis. Extended LD uses `bodyMLD`. The adapter can attempt LD and declaration imports across GX Works3 versions, including declarations for FBD library instances. It rebuilds an isolated copy and checks the requested content against the compilation export and the independently reopened export. Standalone declaration edits retain their staged state.
+
+The import receipt records previous version-level validation for `1.128.0.1` and `1.130.0.1`. On `1.130.0.1`, FX5U and R04CPU passed native rebuild, independent cold reopen and Simulator3 checks for branches, floating-point and string comparisons, FB and function calls, and Inline ST appended to an integer grid with structure, global and local declarations.
 
 ### GX Works3 free-canvas FBD/LD
 
 The offline `.gx3` workflow reads topology and geometry and preserves untouched worksheet XML during incremental edits. In local MCP, `get_gx3_fbd_context` provides typed interfaces and `author_gx3_fbd` checks symbolic candidates, lays out networks, applies edits and verifies the result through native compilation and independent cold reopen. `read_gx3_source` returns the saved topology and geometry.
 
-The catalog, planner, declaration import and MCP authoring entry share the CPU and version checks below for GX Works3 1.128.0.1 and 1.130.0.1. The MCP context reports the installed version. Without a local installation, offline planning defaults to 1.128.0.1. Native validation requires the installed version to match the plan. The FBD authoring entry rejects writes on other GX Works3 versions.
+The catalog, planner, declaration import and MCP authoring entry select forms by CPU. An unfamiliar GX Works3 version can use the same forms. The MCP context reports the detected `version`, or `null` when no installation is available. An offline plan without a version binds to the installation at its first native step. Changing the installation version after binding requires a new plan.
+
+`get_gx3_fbd_context` reports version history in `context.cpu_capability.previously_verified`. `author_gx3_fbd` returns `previously_verified` alongside the current result. The authoring tool checks compilation, independent cold reopen, declarations and canvas contents before publishing the output.
 
 | CPUs | Official free-canvas block admission | Authoring result |
 | --- | --- | --- |
@@ -164,7 +168,9 @@ The six tools below are available in MCP `--mode local` on an interactive Window
 | --- | --- | --- |
 | GX Works2 ST | `read_gxworks2_active_st`, `edit_st_selection` | Read Program, FB and supported Function bodies with optional line pagination. All pages include the digest of the full native text. The edit uses unique context and optionally the same digest before replacing the anchored selection in `RichEdit20W`. Optional `syntax_check` checks the candidate body at syntax-only scope. The project stays open with unsaved edits. |
 | GX Works2 simple LD | `read_live_ladder`, `apply_live_ladder_diff` | The tool binds the offline Write page through the exact project and program. Physical edits use GX Works2's ladder block list for a single instruction or the native step gutter for a whole block. Both reopen the block list for independent Unicode readback of steps, instructions, statements and notes. The existing CSV path compares a fresh export after full active-program import. It supports known width profiles for FX3U/FX3UC, FX3G/FX3GC, FX3S and Q03UDV. Q03UDV width-dependent operands require saved project allocation. |
-| GX Works3 ST | `read_active_st`, `replace_active_st` | UI Automation reads the text. Foreground writes use the native Go To Line command, replace only the matched span and read back the full source. The write is refused if the clipboard contains non-text data that cannot be fully restored. GX Works3 1.128.0.1 was exercised up to 154 lines and 6,983 normalized characters. The truncation threshold has yet to be measured. |
+| GX Works3 ST | `read_active_st`, `replace_active_st` | UI Automation reads the active editor. Foreground writes use the native Go To Line command, replace the matched span and read back the full source. The write is refused if the clipboard contains non-text data that cannot be fully restored. The target reports `software_version` and `previously_verified` for diagnostics. |
+
+GX Works3 1.128.0.1 was exercised up to 154 lines and 6,983 normalized ST characters. The truncation threshold has yet to be measured. On 1.130.0.1 an FX5U live edit rejected a stale source, replaced a second-line expression and confirmed the full text. A separate save, rebuild and independent cold reopen preserved the change.
 
 GX Works2 `apply_live_ladder_diff` defaults to `write_mode="auto"`. A supported single instruction or block uses physical local editing. A compatible wider diff uses `active_program_csv`. Select `local_block` to require a physical write or `csv` to use the existing whole-active-program CSV path. Local receipts identify `ladder_block_list` or `ladder_block_native` and `independent_ladder_block_list` readback. A call without a write reports `write_scope="none"`. The separate `read_live_ladder` tool still exports CSV to get the full program.
 

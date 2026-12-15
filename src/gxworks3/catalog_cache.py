@@ -20,13 +20,13 @@ from gx3.fbd_catalog import fbd_capability, fbd_forms
 
 from .finder import GxWorks3Installation
 
-def fbd_catalog_capability(cpu: str, version: str) -> dict:
+def fbd_catalog_capability(cpu: str, version: str | None = None) -> dict:
     """Explain whether the exact target has a writer-compatible FBD catalog."""
     return fbd_capability(cpu, version)
 
 
-def fbd_block_catalog(cpu: str, version: str) -> dict:
-    """Project the writer’s verified CPU/version FBD pins and numeric overloads."""
+def fbd_block_catalog(cpu: str, version: str | None = None) -> dict:
+    """Project the worksheet writer's CPU-specific FBD pins and numeric overloads."""
     result = fbd_forms(cpu, version)
     for form in result.values():
         for key in ("inputs", "outputs"):

@@ -403,20 +403,24 @@ def native_definitions(generation):
     _engineering_fbd_schema(),
     generation.fbd, confirmation_required=True)
     yield ToolDefinition('read_st_project',
-    '读取 GXW 的 ST Program、FB 或 FUNCTION 正文、返回类型、局部声明、资源及任务成员。program 使用逻辑 POU 名称。'
+    '读取 GXW 的 ST Program、FB 或 FUNCTION 正文、返回类型、局部声明、资源及任务成员。program 可用完整逻辑来源名或唯一的程序名。'
     '选择单个来源后 include_references=true 可查询读写位置、声明和地址，使用 reference_offset 翻页。只读。',
     {'type': 'object', 'properties': {'program': {'type': 'string'}, 'data_base64': {'type': 'string'},
         'include_references': {'type': 'boolean'}, 'reference_offset': {'type': 'integer', 'minimum': 0}},
      'additionalProperties': False}, _read_st_project)
     yield ToolDefinition('create_st_candidate',
     (
-        '新工程用 generate 提交 st_text 与 declarations。公开版已停用本工具的 create_st_program。'
+        '新工程用 generate，必填 operation="generate" 和 st_text。声明可放在源码内，独立声明用 declarations。'
+        '完整工程源码包含一个 PROGRAM 名称 … END_PROGRAM，可附 TYPE/STRUCT、FUNCTION、FUNCTION_BLOCK。'
+        '公开版已停用本工具的 create_st_program。'
         '明确要求可见操作时，可在支持的 execute_native_engineering 批次中使用 create_st_program 和已有工程的实际 resource/task。'
-        'edit_st_program/edit_st_fb/edit_st_function/edit_st_source 联合离线写入正文与声明，保留源码身份及 FUNCTION 返回类型；declarations 给出完整列表则替换，省略则保留。'
+        'edit_st_program/edit_st_fb/edit_st_function/edit_st_source 离线写入时 st_text 只传正文，不含 PROGRAM/END_PROGRAM 或 VAR 块，不传 implementation_review。'
+        '编辑保留源码身份及 FUNCTION 返回类型，declarations 给出完整列表则替换，省略则保留。'
         '先用 read_st_project 读取准确的逻辑 source_name。operation=import 导入 GXW，传 program 与 data_base64。'
         'from_candidate 接受 v2 的 program、declaration_edits.upserts 和 task_binding。'
         '已有 GXW 的正文和声明绑定实际 Program 与任务。'
-        '新建时未提供 GXW 则交付 ST 源码和全局标签 CSV，交付格式与检查状态见 delivery 和 validation。'
+        '新建时完整 PROGRAM 经确认后由可见 GX Works2 导入 ASC、全部编译、保存和冷重开。'
+        '仅正文或无可用环境时保留 ST 源码和全局标签 CSV。交付和检查见 delivery、validation、st_check。'
     ),
     _engineering_st_schema(),
     _create_st_candidate, confirmation_required=True)

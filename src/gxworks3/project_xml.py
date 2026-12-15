@@ -6,10 +6,12 @@ from copy import deepcopy
 import re
 from xml.etree import ElementTree as ET
 
-from gx3.labels import DECLARATION_PRIMITIVES as _PRIMITIVES, validate_declaration_name as _identifier
-from gx3.fbd_catalog import FBD_VERSION, instance_types
+from gx3.labels import (DECLARATION_PRIMITIVES as _PRIMITIVES, ST_LIBRARY_FB_TYPES,
+                        validate_declaration_name as _identifier)
+from gx3.fbd_catalog import instance_types
 from gx3.ld_mld import LadderFbCall, LadderFunCall
 from gx3.native_support import DECLARATION_CPUS
+from gxw.declarations import _type_parts
 from plc.st_frontend import STParseError, parse_body, parse_initializer
 from plc.target_identity import gx3_native_menu_alias
 from plc.validation import parse_device_reference
@@ -18,9 +20,10 @@ _PLCOPEN = "http://www.plcopen.org/xml/tc6_0201"
 _MITSUBISHI = "http://www.mitsubishielectric.com/xml/"
 _XHTML = "http://www.w3.org/1999/xhtml"
 _SPACE = "{http://www.w3.org/XML/1998/namespace}space"
-_ARRAY = re.compile(r"ARRAY\s*\[\s*(-?\d{1,6})\s*\.\.\s*(-?\d{1,6})\s*\]\s+OF\s+([A-Za-z_][A-Za-z0-9_]*)", re.I | re.ASCII)
 _CLASSES = {"VAR": "localVars", "VAR_INPUT": "inputVars", "VAR_OUTPUT": "outputVars", "VAR_IN_OUT": "inOutVars"}
 _POU_TYPES = {"program": "program", "function_block": "functionBlock", "function": "function"}
+_LOCAL_CLASSES = {"program": {"VAR"}, "function": {"VAR", "VAR_INPUT"},
+                  "function_block": {"VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"}}
 _PIN_MOVE = {"INT": "MOV", "WORD": "MOV", "DINT": "DMOV", "DWORD": "DMOV", "REAL": "EMOV"}
 _XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
@@ -84,6 +87,56 @@ def preflight_declarations(cpu, *, structs=(), global_labels=(), local_labels=()
             _require_function_input(spec)
 
 
+def preflight_st_declarations(cpu, context, *, structs=(), global_labels=(), local_labels=(), new_pous=()):
+    """Use the import writer's type, initializer, class and address rules for draft labels."""
+    preflight_declarations(cpu, structs=structs, global_labels=global_labels, local_labels=local_labels, new_pous=new_pous)
+    if cpu not in DECLARATION_CPUS:
+        raise ValueError(f"ST declaration import is unavailable for {cpu}.")
+    owners = {p["name"].casefold(): p["kind"] for p in context.get("pous", ())}
+    known = {**ST_LIBRARY_FB_TYPES, **{p["name"].casefold(): p["name"] for p in context.get("structures", ())}}
+    known.update({key: key for key, kind in owners.items() if kind == "function_block"})
+    fresh = "pous" not in context
+    if fresh:
+        owners["progpou"] = "program"
+    for spec in (*structs, *new_pous):
+        key = spec["name"].casefold()
+        if key in known or key in owners:
+            raise ValueError(f"Structure or POU already exists: {spec['name']}.")
+        if "fields" in spec:
+            _rows(ET.Element(_tag("struct")), spec["fields"], cpu=cpu, type_names=known)
+            known[key] = spec["name"]
+        else:
+            owners[key] = spec["pou_type"]
+            if spec["pou_type"] == "function_block":
+                known[key] = spec["name"]
+    _rows(ET.Element(_tag("globalVars")), global_labels, cpu=cpu, type_names=known, allow_device=True)
+    targets = set()
+    for index, group in enumerate(local_labels):
+        name = group["pou"]
+        key = name.casefold()
+        field = f"local_labels[{index}].pou"
+        if key in targets:
+            raise ValueError(f"{field} 重复。请将同一 POU 的声明合并至一组 declarations。")
+        if any(p["name"].casefold() == key for p in new_pous):
+            raise ValueError(f"{field} 指向新增 POU。请将该组声明放入对应的 new_pous[].local_labels。")
+        if fresh and key != "progpou":
+            raise ValueError(f"{field} 应填 ProgPou。新工程主程序名固定，额外 POU 在 new_pous 内声明。")
+        targets.add(key)
+        kind = owners.get(key)
+        if kind:
+            _check_st_fb_input_names(cpu, dict(pou_type=kind, local_labels=group["declarations"]))
+        _local_rows(ET.Element(_tag("pou"), name=name), group["declarations"], cpu, known,
+                    _LOCAL_CLASSES[kind] if kind else set(_CLASSES))
+    for spec in new_pous:
+        kind = spec["pou_type"]
+        if kind == "function" and str(spec.get("return_type")).upper() not in _PRIMITIVES:
+            raise ValueError(f"{spec['name']} needs a primitive return_type.")
+        if kind != "function" and "return_type" in spec:
+            raise ValueError("Only a function has a return_type.")
+        _local_rows(ET.Element(_tag("pou"), name=spec["name"]), spec.get("local_labels", ()),
+                    cpu, known, _LOCAL_CLASSES[kind])
+
+
 def _text(value, label, limit):
     if not isinstance(value, str) or len(value) > limit or _XML_INVALID.search(value):
         raise ValueError(f"Invalid {label} text.")
@@ -91,24 +144,29 @@ def _text(value, label, limit):
 
 
 def _data_type(text, type_names):
-    text = _text(text, "data type", 180).strip()
-    array = _ARRAY.fullmatch(text)
+    raw = _text(text, "data type", 180).strip()
+    text, bounds = _type_parts(raw)
     node = ET.Element(_tag("type"))
     parent = node
-    if array:
-        lower, upper = map(int, array.group(1, 2))
-        if not -32768 <= lower <= upper <= 32767:
-            raise ValueError("Array bounds must be ordered signed 16-bit integers.")
+    if bounds:
+        if len(bounds) > 3 or any(not -32768 <= low <= high <= 32767 for low, high in bounds):
+            raise ValueError("Use one to three dimensions with ordered signed 16-bit array bounds.")
         group = _add(node, "array")
-        _add(group, "dimension", lower=str(lower), upper=str(upper))
+        for lower, upper in bounds:
+            _add(group, "dimension", lower=str(lower), upper=str(upper))
         parent = _add(group, "baseType")
-        text = array[3]
-    if text.upper() in _PRIMITIVES:
+    if text.upper() == "STRING":
+        size = re.search(r"STRING\s*\[\s*(\d+)\s*\]$", raw)
+        if not size:
+            raise ValueError("Declare the string length explicitly, e.g. STRING[16].")
+        _add(parent, "string", length=str(int(size[1])))
+    elif text.upper() in _PRIMITIVES:
         _add(parent, text.upper())
     elif text.casefold() in type_names:
         _add(parent, "derived", name=type_names[text.casefold()])
     else:
-        raise ValueError(f"Unknown or unsupported GX Works3 data type: {text!r}.")
+        raise ValueError(f"Unknown or unsupported GX Works3 XML declaration type {text!r}. "
+                         f"Use {', '.join(sorted(_PRIMITIVES))}, STRING[n], TON, a declared structure or FB type.")
     return node
 
 
@@ -123,7 +181,7 @@ def _set_initial(row, value, data_type):
     elif type(value) in (int, float):
         value = str(value)
     value = _text(value, "initial value", 128).strip()
-    if not value or ";" in value or _ARRAY.fullmatch(data_type) or data_type.upper() not in _PRIMITIVES:
+    if not value or ";" in value or data_type.upper() not in _PRIMITIVES:
         raise ValueError("Provide a scalar initial value for a supported primitive type.")
     try:
         parse_initializer(value, data_type.upper(), gx3=True)
@@ -160,7 +218,9 @@ def _set_device(row, value, cpu, data_type):
     prefixes = {"M"} if data_type.upper() == "BOOL" else {"D"}
     if (parsed is None or parsed["bit"] is not None or parsed["prefix"] not in prefixes
             or data_type.upper() not in {"BOOL", "INT", "WORD", "DINT", "DWORD", "REAL"}):
-        raise ValueError(f"Unsupported device assignment for {data_type}: {value!r}.")
+        raise ValueError(f"Unsupported device assignment for {data_type}: {value!r}. "
+                         "global_labels[].device 的 BOOL 绑定 M，数值标量 INT/WORD/DINT/DWORD/REAL 绑定 D。"
+                         "X/Y 地址请直接在 ST 正文引用。")
     row.set("address", parsed["text"])
 
 
@@ -259,7 +319,6 @@ def _new_pou(target, spec, *, cpu, type_names, folders):
     if not parsed.body:
         raise ValueError("A new ST POU requires an executable body.")
     pou = _add(target, "pou", name=name, pouType=_POU_TYPES[kind])
-    allowed = {"VAR"}
     if kind == "function":
         _require_function_input(spec)
         dtype = spec.get("return_type")
@@ -267,14 +326,11 @@ def _new_pou(target, spec, *, cpu, type_names, folders):
             raise ValueError(f"{name} needs a primitive return_type.")
         interface = _add(pou, "interface")
         _add(_add(interface, "returnType"), dtype.upper())
-        allowed.add("VAR_INPUT")
     elif "return_type" in spec:
         raise ValueError("Only a function has a return_type.")
-    if kind == "function_block":
-        allowed.update(("VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"))
     if spec.get("local_labels"):
         _check_st_fb_input_names(cpu, spec)
-        _local_rows(pou, spec["local_labels"], cpu, type_names, allowed)
+        _local_rows(pou, spec["local_labels"], cpu, type_names, _LOCAL_CLASSES[kind])
     body = _add(pou, "body")
     ET.SubElement(_add(body, "ST"), f"{{{_XHTML}}}html", {_SPACE: "preserve"}).text = text
     if kind != "program":
@@ -671,7 +727,7 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
 
 
 def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=(),
-                           fbd_library_types=(), fbd_version=FBD_VERSION):
+                           fbd_library_types=(), fbd_version=None):
     """Use native exported objects for overwrite imports so untouched declarations survive."""
     if cpu not in DECLARATION_CPUS or original.tag != _tag("project"):
         raise ValueError(f"Declarations require a supported GX Works3 PLCopen export for {cpu}.")
@@ -689,10 +745,10 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
     _data(result, "projectPlcType", name=alias.name if alias else cpu)
     names = {node.get("name").casefold(): node.get("name") for node in original.findall("./{*}types/{*}dataTypes/{*}dataType")}
     old_pous = {node.get("name").casefold(): node for node in original.findall("./{*}types/{*}pous/{*}pou")}
-    available_types = {**names, **{key: value.get("name") for key, value in old_pous.items()
+    available_types = {**ST_LIBRARY_FB_TYPES, **names, **{key: value.get("name") for key, value in old_pous.items()
                                   if value.get("pouType") == "functionBlock"}}
     if fbd_library_types and set(fbd_library_types) - instance_types(cpu, fbd_version):
-        raise ValueError("FBD library types require a verified GX Works3 import form")
+        raise ValueError("FBD library types must be instance types in this CPU's FBD catalog")
     available_types.update({name.casefold(): name for name in fbd_library_types})
     for spec in structs:
         name = _identifier(spec["name"], cpu)
@@ -723,13 +779,16 @@ def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local
         owner_name = record["pou"]
         name = owner_name.casefold() if isinstance(owner_name, str) else ""
         owner = old_pous.get(name)
-        if (owner is None or owner.get("pouType") != "program" or
-                name in local_owners or (owner.find("./{*}body/{*}ST/{*}html") is None
-                                         and owner.find("./{*}body/{*}LD") is None)):
-            raise ValueError(f"local_labels requires a unique existing ST or LD Program: {record['pou']}.")
+        kind = next((key for key, value in _POU_TYPES.items()
+                     if owner is not None and owner.get("pouType") == value), None)
+        if (kind is None or name in local_owners or
+                (owner.find("./{*}body/{*}ST/{*}html") is None and
+                 (kind != "program" or owner.find("./{*}body/{*}LD") is None))):
+            raise ValueError(f"local_labels requires a unique existing ST POU or LD Program: {record['pou']}.")
         local_owners.add(name)
         candidate = deepcopy(owner)
-        _local_rows(candidate, record["declarations"], cpu, available_types, {"VAR"})
+        _check_st_fb_input_names(cpu, dict(pou_type=kind, local_labels=record["declarations"]))
+        _local_rows(candidate, record["declarations"], cpu, available_types, _LOCAL_CLASSES[kind])
         local_edits.append(candidate)
     folders = {item.get("type"): item.get("name") for item in original.findall(".//{*}projectFolders/{*}folder")}
     used_folders, programs = {}, []

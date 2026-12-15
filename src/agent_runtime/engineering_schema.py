@@ -220,7 +220,12 @@ def _engineering_st_schema():
     commands = _engineering_authoring_commands(visible=False)
     commands = {key: commands[key] for key in ('create_st_program', 'edit_st_program', 'edit_st_fb',
                                               'edit_st_function', 'edit_st_source')}
-    commands = {'generate': _engineering_object({'st_text': _engineering_text(), 'declarations': _engineering_declarations('any')}, ['st_text']),
+    commands = {'generate': _engineering_object({
+        'st_text': {**_engineering_text(), 'description': '正文或带类型、函数、FB 定义及一个 PROGRAM 的完整 ST 源码。'
+                    '新建 GXW 请提供完整 PROGRAM 名称 … END_PROGRAM，确认后通过 GX Works2 导入 ASC。'
+                    '结构体写法为 TYPE T_Data : STRUCT iValue : INT; END_STRUCT; END_TYPE。'},
+        'declarations': {**_engineering_declarations('any'),
+                         'description': '独立声明，源码内已有的声明无需重复。例如 [{"name":"iChannel","data_type":"INT"},{"name":"samples","data_type":"ARRAY [0..15] OF INT"}]。'}}, ['st_text']),
         'from_candidate': _engineering_object({'candidate': {'type': 'object'}}, ['candidate']),
         'import': _engineering_object({'data_base64': _engineering_text(),
         'program': _engineering_text(maximum=512)}, ['data_base64', 'program']), **commands}
@@ -228,7 +233,10 @@ def _engineering_st_schema():
         **rule['properties'], 'summary': _engineering_text(empty=True)}, ['operation', *rule['required']])
         for name, rule in commands.items()]
     common = {key: value for rule in variants for key, value in rule['properties'].items()}
-    common['operation'] = {'type': 'string', 'enum': list(commands)}
+    common['operation'] = {'type': 'string', 'enum': list(commands),
+                           'description': '必填。新建或修正尚无 GXW 的源码用 generate。编辑已有 GXW 时按来源选择 edit_*。'}
+    common['st_text'] = {**common['st_text'], 'description':
+        'generate 新建 GXW 使用完整 PROGRAM 名称 … END_PROGRAM。edit_* 只传可执行正文，声明另传 declarations。'}
     common['declarations'] = _engineering_declarations('any')
     return _engineering_object(common, ['operation'], oneOf=variants)
 
@@ -395,8 +403,10 @@ def _validate_engineering_input(name, schema, arguments):
                     raise ValueError('Duplicate engineering declaration name')
                 seen.add(row['name'].casefold())
                 _, bounds = _type_parts(row['data_type'])
-                if len(bounds) > 1 or any(not -2**31 <= low <= high < 2**31 for low, high in bounds):
-                    raise ValueError('Engineering declarations require scalar or rank-one types')
+                if any(not -2**31 <= low <= high < 2**31 for low, high in bounds):
+                    raise ValueError('Declaration bounds require signed 32-bit integers')
+                if len(bounds) > 1 and not (name == 'create_st_candidate' and command.get('operation') == 'generate'):
+                    raise ValueError('Native engineering declarations require scalar or rank-one types')
         if command.get('operation') in ('create_st_fb', 'edit_st_fb', 'create_st_program', 'edit_st_program',
                                          'edit_st_function', 'edit_st_source'):
             from gxw.fb_authoring import _st_implementation

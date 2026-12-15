@@ -17,6 +17,8 @@ _DATA_TYPES = {1: "BOOL", 2: "WORD", 3: "DWORD", 4: "INT", 5: "DINT", 6: "REAL",
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 DECLARATION_PRIMITIVES = frozenset({"BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"})
+# PLCopen represents standard FB instances as derived types, never as scalars.
+ST_LIBRARY_FB_TYPES = {"ton": "TON"}
 _RESERVED = DECLARATION_PRIMITIVES | frozenset(
     ("ARRAY OF STRUCT END_STRUCT TYPE END_TYPE TRUE FALSE VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT VAR_GLOBAL END_VAR "
      "PROGRAM END_PROGRAM FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK "
@@ -188,7 +190,9 @@ def read_labels(data, member):
             cells = values[key]
             fields = {field: cells.get(column, ("", None))[0] for column, field in _COLUMNS.items()}
             type_code = cells.get(3, ("", None))[1]
-            if not fields["type"] and type_code is not None:
+            if type_code == 9 and fields["type"].isdecimal():
+                fields["type"] = f'STRING[{fields["type"]}]'
+            elif not fields["type"] and type_code is not None:
                 fields["type"] = _DATA_TYPES.get(type_code, f"unknown_type:{type_code}")
             groups[row["LabelID"]]["rows"].append(
                 dict(row, **fields, type_code=type_code, dimensions=dimensions[key],

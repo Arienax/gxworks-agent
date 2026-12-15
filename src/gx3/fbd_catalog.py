@@ -1,12 +1,11 @@
 # Copyright 2026 Arienax
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-"""CPU/version-bound FBD call forms supported by the worksheet writer."""
+"""CPU-specific FBD call forms supported by the worksheet writer."""
+
+from plc.gx3_support import gx3_previously_verified
 
 from .native_support import DECLARATION_CPUS
-
-FBD_VERSION = "1.128.0.1"
-FBD_VERSIONS = (FBD_VERSION, "1.130.0.1")
 
 
 def _form(name, inputs, outputs, *, negatable=(), instance=False, hidden=(), extensible=False, image=False,
@@ -94,34 +93,36 @@ _MAPPING_TYPES = {
 }
 
 
-def fbd_capability(cpu, version):
+def fbd_capability(cpu, version=None):
     """Return one policy decision for the catalog, planner and authoring entry."""
-    result = dict(cpu=cpu, version=version, available=False)
+    result = dict(cpu=cpu, version=version, available=False, previously_verified=False)
     if cpu not in DECLARATION_CPUS:
         return dict(result, strategy="cpu_out_of_scope",
                     message=f"{cpu} 不属于当前自由画布 FBD/LD 的 21 款非安全 CPU。可用离线检查入口读取工程。")
-    if version not in FBD_VERSIONS:
-        return dict(result, strategy="version_unverified",
-                    message=f"{cpu} 的自由画布 FBD/LD 写入已验证 GX Works3 {'、'.join(FBD_VERSIONS)}，请求版本为 {version}。")
-    if cpu in _BASELINE_CPUS:
-        return dict(result, available=True, strategy="native_verified", message=f"{cpu} 已通过原生写入和冷读验证。")
+    if cpu not in _BASELINE_CPUS and cpu not in _VERIFIED_MAPPING:
+        return dict(result, strategy="target_validation_pending",
+                    message=f"{cpu} 尚无本型号自由画布 FBD/LD 写入、原生编译和冷读的实证。"
+                            "此入口拒绝编辑。可用离线检查入口读取已有工程。")
+    verified = gx3_previously_verified(version, "fbd")
+    result.update(available=True, previously_verified=verified)
     if cpu in _VERIFIED_MAPPING:
-        reference = _VERIFIED_MAPPING[cpu]
-        return dict(result, available=True, strategy="verified_family_mapping", reference_cpu=reference,
-                    message=f"{cpu} 已在本型号原生编译并冷读，目录返回这一批实证的形态。")
-    return dict(result, strategy="target_validation_pending",
-                message=f"{cpu} 尚无本型号自由画布 FBD/LD 写入、原生编译和冷读的实证。"
-                        "此入口拒绝编辑。可用离线检查入口读取已有工程。")
+        result.update(reference_cpu=_VERIFIED_MAPPING[cpu],
+                      strategy="verified_family_mapping" if verified else "family_mapping")
+    else:
+        result.update(strategy="native_verified" if verified else "native_catalog")
+    result["message"] = (f"{cpu} 已在 GX Works3 {version} 上通过原生编译和冷读。"
+                         if verified else f"{cpu} 可按型号目录编写，交付前须通过本机原生编译和冷读。")
+    return result
 
 
-def fbd_forms(cpu, version):
+def fbd_forms(cpu, version=None):
     policy = fbd_capability(cpu, version)
     if not policy["available"]:
         return {}
+    mapped = cpu in _VERIFIED_MAPPING
     forms = {}
     for row in _FORMS:
         name = row["name"]
-        mapped = policy["strategy"] == "verified_family_mapping"
         if mapped and name not in _MAPPING_TYPES:
             continue
         form = {**row, "input_variants": dict(row["input_variants"])}
@@ -131,5 +132,5 @@ def fbd_forms(cpu, version):
     return forms
 
 
-def instance_types(cpu, version):
+def instance_types(cpu, version=None):
     return {name for name, row in fbd_forms(cpu, version).items() if row["requires_instance"]}

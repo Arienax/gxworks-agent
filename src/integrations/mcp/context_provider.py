@@ -40,6 +40,7 @@ class StaticToolContextProvider:
             fbd_baseline=context.fbd_baseline,
             native_snapshot=context.native_snapshot,
             st_text=context.st_text,
+            st_declarations=context.st_declarations,
             sfc_graph=context.sfc_graph,
             read_revision=context.read_revision,
         )

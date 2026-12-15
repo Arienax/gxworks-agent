@@ -1,7 +1,7 @@
 # Copyright 2026 Arienax
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-"""Version-bound FBD interfaces and candidate design checks."""
+"""CPU-specific FBD interfaces and candidate design checks."""
 from collections import Counter, defaultdict
 import re
 
@@ -494,7 +494,7 @@ def lint_gx3_fbd_candidate(candidate, context, *, reuse_requirements=()):
             block = interfaces.get(name.casefold())
             if block is None:
                 issues.append(_issue("FBD_UNKNOWN_BLOCK", f"{path}.type_name", f"{name!r} 的 FBD 接口未证实。",
-                                     "从当前 CPU 和 GX Works3 版本的上下文选择块，或提供带类型的 ST FB 声明。"))
+                                     "从当前 CPU 的上下文选择块，或提供带类型的 ST FB 声明。"))
                 continue
             entered_type = (selected.get(node["key"]) or {}).get("selected_value_type")
             if entered_type in {"DINT", "REAL"} and node["key"] not in typed_inputs:

@@ -425,7 +425,7 @@ def _definition_rows(config, sources, document, declarations, *, structure=False
             item['class_name'] = 'VAR'
         else:
             item.setdefault('class_name', 'VAR')
-            if item['class_name'] not in ('VAR', 'VAR_CONSTANT', 'VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'):
+            if item['class_name'] not in ('VAR', 'VAR_CONSTANT', 'VAR_RETAIN', 'VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'):
                 raise GXWFormatError('project POU declaration requires a local variable class')
         supplied.append(item)
     return _rows(edit_declarations(replace(document, rows=()), upserts=supplied,

@@ -14,7 +14,7 @@ The current release does not provide features that depend on unpublished interna
 
 Simulator3 resolves the registered project, session, view and communication methods used by each operation. It checks their signatures and vtable offsets without a DLL file-version allowlist. It does not inspect the product catalog, POU name records or download list. Scenario writes require an owned, active simulation and a matching simulator CPU before each write batch.
 
-Download-list checks are off by default. Set `GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1` to enable them for GXW3Call.dll `1.28.5.1` and `1.29.0.1`. The registered `_ST_PLC_FILE_DATA` declares 568 bytes and a size field at offset 560. The returned array uses a 561-byte stride and offset 553 on both versions. Other versions leave this check unverified. Reading the list transfers nothing to a PLC.
+The adapter resolves the registered x86 TypeLib for the selected GXW3Call.dll and checks its identity, declared version and required signatures. Download-list checks are off by default. Set `GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1` to request them. The adapter checks the registered `_ST_PLC_FILE_DATA` layout (568 bytes, size field at offset 560) and requires the COM allocation to match the record count times the packed stride before reading the array. An ambiguous size stops the check. GXW3Call.dll `1.28.5.1` and `1.29.0.1` returned 561-byte records with the size field at offset 553. Reading the list transfers nothing to a PLC.
 
 ### Third-party integration authorization
 

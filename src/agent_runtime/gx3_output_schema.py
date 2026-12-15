@@ -26,7 +26,7 @@ _INSPECT = {**_PROJECT, **_PAGE, "archive_format": {"enum": ["zip", "7z", None]}
             "counts": {"type": ["object", "null"], "additionalProperties": _COUNT},
             "xref_summary_by_language": _LANG_COUNTS, "next_actions": _OBJECTS}
 _READ = {**_PAGE, "source_id": _TEXT, "pou": _TEXT, "kind": {"enum": ["ld", "st", "inline_st", "fbd"]},
-         "compile_state": _TEXT, "items": _OBJECTS, "total_items": _COUNT}
+         "compile_state": _TEXT, "project_compile_state": _TEXT, "items": _OBJECTS, "total_items": _COUNT}
 _TRACE = {**_PAGE, "device": _TEXT, "comment": _NULLABLE_TEXT, "xref_counts_by_language": _OBJECT,
           "target_references": _OBJECT, "writer_count": _COUNT, "writers": _OBJECTS,
           "unresolved_path_count": _COUNT, "truncated": _FLAG}
@@ -55,7 +55,7 @@ _DIAGNOSTIC = {"type": "object", "required": ["code", "severity", "line", "colum
                               "manual_ref": _NULLABLE_TEXT, "suggestion": _TEXT, "source_id": _TEXT,
                               "block_id": _TEXT, "language": _TEXT, "observed_in_project": _FLAG,
                               "offset": _COUNT, "end_offset": _COUNT, "access": _TEXT, "binding": _OBJECT,
-                              "repair_scope": _TEXT}}
+                              "repair_scope": _TEXT, "pou": _TEXT}}
 _STATIC_COUNTS = {key: _COUNT for key in ("error_count", "warning_count", "unverified_count")}
 _DIAGNOSTICS = {"dialect": {"const": "gx3_strict"}, **_STATIC_COUNTS, "truncated": _FLAG,
                 "diagnostics": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 30}}
@@ -124,26 +124,34 @@ _REQUEST = {"type": "object", "required": ["request_key", "task_id", "state", "r
                            "replayed": _FLAG, "state": {"enum": ["accepted", "dispatched", "returned", "verifying", "completed",
                                                                   "failed", "interrupted", "outcome_unknown"]}}}
 _AUTHORING = {
+    "get_gx3_st_context": (
+        {"status": {"const": "ready"}, "cpu": _TEXT, "declaration_import": _FLAG,
+         "example_guidance": _TEXT, "st_examples": {"type": "array", "maxItems": 2, "items": {
+             "type": "object", "required": ["id", "title", "usage", "example"],
+             "properties": {"id": _TEXT, "title": _TEXT, "usage": _TEXT, "example": _OBJECT}}}},
+        ["status", "cpu", "declaration_import", "example_guidance", "st_examples"]),
     "get_gx3_fbd_context": (
-        {"status": {"const": "ready"}, "cpu": _TEXT, "version": _TEXT, "gx3_ref": _NULLABLE_TEXT,
+        {"status": {"const": "ready"}, "cpu": _TEXT, "version": _NULLABLE_TEXT, "gx3_ref": _NULLABLE_TEXT,
          "target": _OBJECT, "context": _OBJECT},
         ["status", "cpu", "version", "gx3_ref", "target", "context"]),
     "author_gx3_fbd": (
         {"status": {"enum": ["passed", "failed", "needs_repair"]}, "code": _NULLABLE_TEXT,
-         "cpu": _TEXT, "version": _TEXT, **_ARTIFACT, "diagnostic_count": _COUNT, "diagnostics": _OBJECTS,
+         "cpu": _TEXT, "version": _NULLABLE_TEXT, "previously_verified": _FLAG, **_ARTIFACT,
+         "diagnostic_count": _COUNT, "diagnostics": _OBJECTS,
          "local_repair_count": _COUNT, "local_repairs": _OBJECTS,
          "truncated": _FLAG, "layout_metrics": _OBJECT, "topology": _OBJECT, "comparison": _OBJECT,
          "worksheet_id": _TEXT, "canvas_index": _COUNT, "source_id": _TEXT, "program": _NULLABLE_TEXT,
          "worker_process_ids": {"type": "object", "required": ["compile", "cold_reopen"],
                                 "properties": dict.fromkeys(("compile", "cold_reopen"), _NULLABLE_COUNT)},
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE}},
-        ["status", "code", "cpu", "version", *list(_ARTIFACT), "diagnostic_count", "diagnostics"]),
+        ["status", "code", "cpu", "version", "previously_verified", *list(_ARTIFACT), "diagnostic_count", "diagnostics"]),
     "validate_gx3_st": ({**_STATIC_CHECK, "migration_findings": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 12},
                          "migration_finding_count": _COUNT, "source_id": _TEXT}, list(_STATIC_CHECK)),
     "validate_gx3_ladder": (_LD_CHECK_PROPERTIES, list(_LD_CHECK)),
     "create_gx3_project": (
         {"status": _STAGE_STATUS, "code": _NULLABLE_TEXT, **_ARTIFACT, "cpu": _TEXT, "language": _TEXT,
          "comment_registration": _COMMENT_REGISTRATION, **_COMMENT_COUNTS,
+         "declaration_import_version": _IMPORT_VERSION,
          "st_member": _TEXT, "st_block_id": _TEXT, "ld_member": _TEXT, "ladder_static_check": _LD_CHECK_OBJECT,
          "static_check": {"type": "object", "required": list(_STATIC_CHECK), "properties": _STATIC_CHECK},
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE}},

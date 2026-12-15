@@ -22,7 +22,7 @@ def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_sp
     return inspect_analysis(analysis, hardware_context=hardware_context, confirmed_spec=confirmed_spec)
 
 
-def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None):
+def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None, require_pou_body=False):
     """Inspect the same source and lexical scopes used by reference consumers."""
     source, model, language = analysis.source, analysis.cpu, analysis.language
     project_context, gx3 = analysis.context, analysis.gx3
@@ -55,7 +55,10 @@ def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None):
                 elif statement[0] in {'for', 'while', 'repeat'}:
                     coverage(statement[-1])
         coverage(body)
-        if not body and gx3 and (parser.unit.declarations or parser.parsed.declarations or parser.parsed.types):
+        if require_pou_body and (not parser.parsed.body_only or parser.unit.declarations or parser.unit.types or not body):
+            inspector.finding('GX3_POU_BODY', 'A new POU requires executable ST without a POU header or declarations.',
+                              suggested_fix='在 new_pous 的 st_text 中填写可执行语句，接口和局部变量放入该项的 local_labels，类型放入 structs。')
+        elif not body and gx3 and (parser.unit.declarations or parser.parsed.declarations or parser.parsed.types):
             inspector.finding('GX3_DECLARATION_COVERAGE', 'Declaration-only source requires native declaration verification',
                               severity='unverified')
         elif not body and not (gx3 and model in {'FX5U', 'R04CPU'} and language == 'st' and parser.parsed.body_only):
@@ -63,11 +66,16 @@ def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None):
         syntax = 'passed'
         inspector.declarations()
         inspector.body(body)
+        if not gx3 and len(parser.parsed.units) > 1:
+            for unit in parser.parsed.units:
+                if unit.kind in {'function', 'function_block'}:
+                    inspector.check_callable_body(unit)
     except STUncovered as error:
         inspector.finding('ST_SYNTAX_COVERAGE', str(error), offset=getattr(error, 'offset', 0), severity='unverified')
     except (STParseError, RecursionError) as error:
         syntax = 'failed'
-        inspector.finding('ST_SYNTAX', str(error), offset=getattr(error, 'offset', 0))
+        inspector.finding('ST_SYNTAX', str(error), offset=getattr(error, 'offset', 0),
+                          suggested_fix=getattr(error, 'suggested_fix', None))
     except ValueError as error:
         inspector.finding('ST_SEMANTIC', str(error), offset=getattr(error, 'offset', 0))
     counts = {key: sum(item['severity'] == key for item in inspector.findings)

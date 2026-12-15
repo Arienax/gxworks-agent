@@ -11,16 +11,6 @@ def validate_schema(rule, value, path='arguments'):
     """Validate the shared tool JSON Schema subset, including nested operations."""
     if not rule:
         return
-    if 'oneOf' in rule:
-        matches = 0
-        for option in rule['oneOf']:
-            try:
-                validate_schema(option, value, path)
-            except ValueError:
-                continue
-            matches += 1
-        if matches != 1:
-            raise ValueError(path + ' must match one operation or value structure')
     types = {'object': lambda x: isinstance(x, Mapping), 'array': lambda x: isinstance(x, list),
              'string': lambda x: isinstance(x, str), 'integer': lambda x: type(x) is int,
              'boolean': lambda x: type(x) is bool, 'null': lambda x: x is None,
@@ -32,11 +22,13 @@ def validate_schema(rule, value, path='arguments'):
     elif expected in types and not types[expected](value):
         raise ValueError(path + ' must be ' + expected)
     if 'enum' in rule and not any(value == item and isinstance(value, bool) == isinstance(item, bool) for item in rule['enum']):
-        raise ValueError(path + ' is not an allowed value')
+        choices = ', '.join(str(item) for item in rule['enum'][:20])
+        raise ValueError(f'{path} is not an allowed value. Choose from {choices}' + (' …' if len(rule['enum']) > 20 else ''))
     if isinstance(value, Mapping):
         fields = rule.get('properties', {})
-        if not set(rule.get('required', ())) <= value.keys():
-            raise ValueError(path + ' is missing required fields')
+        missing = [key for key in rule.get('required', ()) if key not in value]
+        if missing:
+            raise ValueError(path + ' is missing required fields: ' + ', '.join(missing))
         if not rule.get('minProperties', 0) <= len(value) <= rule.get('maxProperties', float('inf')):
             raise ValueError(path + ' has an invalid field count')
         for key, item in value.items():
@@ -59,4 +51,24 @@ def validate_schema(rule, value, path='arguments'):
         if 'pattern' in rule and not re.fullmatch(rule['pattern'], value):
             raise ValueError(path + ' has invalid text syntax')
     elif type(value) in (int, float) and not rule.get('minimum', -float('inf')) <= value <= rule.get('maximum', float('inf')):
-        raise ValueError(path + ' has an out-of-range number')
+        limits = ', '.join(f'{key}={rule[key]}' for key in ('minimum', 'maximum') if key in rule)
+        raise ValueError(f'{path} has an out-of-range number ({limits})')
+    if 'oneOf' in rule:
+        matches = 0
+        operation_errors = []
+        for option in rule['oneOf']:
+            try:
+                validate_schema(option, value, path)
+            except ValueError as error:
+                operations = option.get('properties', {}).get('operation', {}).get('enum', ())
+                if isinstance(value, Mapping) and value.get('operation') in operations:
+                    operation_errors.append(str(error))
+            else:
+                matches += 1
+        if matches == 0 and len(operation_errors) == 1:
+            raise ValueError(f"{operation_errors[0]} (operation={value['operation']})")
+        if matches != 1:
+            if all(set(option) == {'required'} for option in rule['oneOf']):
+                choices = [' + '.join(option['required']) for option in rule['oneOf']]
+                raise ValueError(path + ' requires exactly one of: ' + ', '.join(choices))
+            raise ValueError(path + ' must match one operation or value structure')

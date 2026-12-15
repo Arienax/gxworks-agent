@@ -229,7 +229,7 @@ internal sealed class GxWorks3Adapter
                 if (Environment.GetEnvironmentVariable("GX_REQUIRE_VENDOR_SIGNATURE") == "1" &&
                     (!guiSignature.valid || !callSignature.valid))
                     throw new GxWorks3Failure("invalid_vendor_signature", "GXW3.exe and GXW3Call.dll must both pass Authenticode verification.");
-                var bridge = new GxWorks3ComBridge(this, dll, request.operation);
+                var bridge = new GxWorks3ComBridge(this, dll, request.operation, request.include_download_files);
                 if (request.operation == "catalog")
                     bridge.Catalog(request.include_cpus, request.language_cpus.Distinct().ToArray());
                 else

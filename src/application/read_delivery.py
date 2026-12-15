@@ -54,6 +54,8 @@ READ_RESULT_SCHEMAS = {
             'generation_handoff', 'verification', 'validation')},
         'generation_input': {'type': 'object', 'properties': {
             'previous': {'type': ['object', 'null']},
+            'example_guidance': {'type': 'string'},
+            'st_examples': {'type': 'array', 'maxItems': 2, 'items': {'type': 'object'}},
             'catalog': {'type': 'array', 'items': {'type': 'object'}},
             **{key: {'type': ['object', 'null']} for key in
                ('source_context', 'parameter_schema', 'existing_declarations', 'call_interface', 'structures')},

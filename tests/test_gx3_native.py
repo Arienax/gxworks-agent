@@ -20,6 +20,40 @@ from tools.offline_inputs import private_path
 
 @pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
                     reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+def test_native_fbd_library_instance_on_installed_version(tmp_path):
+    from application.gx3_authoring import GX3Authoring
+    from application.gx3_inspection import GX3Inspection
+
+    installation = find_gxworks3()
+    if installation is None:
+        pytest.skip("GX Works3 is unavailable")
+    assert not _gxworks3_processes(installation)
+    authoring = GX3Authoring(GX3Inspection(monotonic, 60))
+    network = dict(nodes=[
+        dict(key="trigger", kind="inVariable", symbol="X0"),
+        dict(key="period", kind="inVariable", symbol="T#1s"),
+        dict(key="timer", kind="block", type_name="TON", instance_name="DelayUnit"),
+        dict(key="out", kind="outVariable", symbol="Y0"),
+    ], connections=[
+        dict(source=dict(node="trigger"), target=dict(node="timer", port="IN")),
+        dict(source=dict(node="period"), target=dict(node="timer", port="PT")),
+        dict(source=dict(node="timer", port="Q"), target=dict(node="out")),
+    ])
+    candidate = dict(local_labels=[dict(name="DelayUnit", data_type="TON")], networks=[network])
+    try:
+        result = authoring.author_gx3_fbd(plc_model="FX5U", requirement="Delay X0 by 1 second using TON and drive Y0",
+                                         candidate=candidate, output_path=str(tmp_path / "timer.gx3"))
+        assert result["status"] == "passed", result
+        assert result["version"] == installation.executable_version
+        assert result["comparison"]["declarations_match"] and result["comparison"]["independent_cold_process"]
+        assert result["comparison"]["rebuilt"] and result["comparison"]["worksheet_matches"]
+        assert result["topology"]["total_nodes"] == 4 and result["topology"]["total_wires"] == 3
+    finally:
+        assert not _gxworks3_processes(installation)
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
 @pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
 def test_native_append_preserves_declarations_and_integer_grid(tmp_path, cpu):
     from gx3.ld_mld import plan_ladder_rungs
@@ -149,8 +183,6 @@ def test_native_bodymld_calls_fb_and_fun(tmp_path, monkeypatch, cpu, scope, pack
     if installation is None:
         pytest.skip("GX Works3 is unavailable")
     if packed_download:
-        if installation.call_dll_version not in {"1.28.5.1", "1.29.0.1"}:
-            pytest.skip("packed download checks require a verified GXW3Call.dll layout")
         monkeypatch.setenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", "1")
     else:
         monkeypatch.delenv("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES", raising=False)
@@ -427,7 +459,6 @@ def test_native_line_statements_and_device_comments(tmp_path, cpu):
     installation = find_gxworks3()
     if installation is None:
         pytest.skip("local GX Works3 is unavailable")
-    assert installation.executable_version == "1.128.0.1"
     assert not _gxworks3_processes(installation)
     authoring = GX3Authoring(GX3Inspection(monotonic, 60))
     devices = {"X0": "启动按钮", "Y0": "运行指示", "X1": "就绪信号", "Y1": "就绪指示"}

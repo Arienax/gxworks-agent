@@ -174,7 +174,7 @@ def _register_gx3_tools(registry):
          {"path": path, "data_base64": {"type": "string", "minLength": 4, "maxLength": MAX_BASE64_LENGTH},
           "offset": offset, "limit": integer(12, 50),
           "include_declarations": {"type": "boolean", "default": False}}, (), ("path", "data_base64")),
-        ("read_gx3_source", "用 gx3_ref 或 path 和来源清单中的 source_id 读取 LD 梯级及行声明、ST/Inline ST 源码或 FBD 连线。用 next_offset 续读。条目有 next_detail_offset 时，传 offset=item_offset 和 detail_offset=next_detail_offset 续读该条目。FBD 执行顺序未验证。",
+        ("read_gx3_source", "用 gx3_ref 或 path 和来源清单中的 source_id 读取 LD 梯级及行声明、ST/Inline ST 源码或 FBD 连线。project_compile_state 是工程快照的编译状态，compile_state 是所选来源的离线状态。用 next_offset 续读。条目有 next_detail_offset 时，传 offset=item_offset 和 detail_offset=next_detail_offset 续读该条目。FBD 执行顺序未验证。",
          {**handle, "source": text, "kind": {"enum": ["auto", "ld", "st", "inline_st", "fbd"], "default": "auto"},
           "offset": offset, "limit": integer(20, 50), "detail_offset": offset}, ("source",), ("gx3_ref", "path")),
         ("trace_gx3_device", "用 gx3_ref 或 path 追踪设备写入及已验证的 LD 条件、注释。读取 unresolved_path_count 和 evidence_boundary 判断覆盖范围。",
@@ -204,13 +204,15 @@ def _register_gx3_tools(registry):
 
 
 def _register_gx3_authoring_tools(registry):
+    from application.st_guidance import ST_GUIDANCE
+    from gx3.labels import DECLARATION_PRIMITIVES
     from agent_runtime.plc_tools import ToolDefinition
     from agent_runtime.tool_policy import GX3_COMPILE_STATUS_TOOL, GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL, REQUEST_KEY_SCHEMA
     from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 
     text = {"type": "string", "minLength": 1, "maxLength": 512}
     path = {"type": "string", "minLength": 1, "maxLength": 4096}
-    output = {**path, "description": "本机尚不存在的 .gx3 绝对路径。"}
+    output = {**path, "description": "本机尚不存在的 .gx3 绝对路径。创建、编辑和编译发布须各用不同路径，不能覆盖已有文件。"}
     handle = {"gx3_ref": text, "path": path}
     st = {"type": "string", "maxLength": 512000}
     model = {"type": "string", "minLength": 1, "maxLength": 100}
@@ -255,8 +257,13 @@ def _register_gx3_authoring_tools(registry):
         return {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object",
             "properties": properties, "required": required, "additionalProperties": False}}
 
-    label = {"name": {**text, "maxLength": 128}, "data_type": {**text, "maxLength": 180},
-             "initial": {"type": ["string", "number", "boolean", "null"], "maxLength": 128},
+    label = {"name": {**text, "maxLength": 128}, "data_type": {**text, "maxLength": 180,
+             "description": "、".join(sorted(DECLARATION_PRIMITIVES)) +
+                 "、STRING[n] (1..255)，结构体名、FB 类型名或一至三维数组，如 ARRAY[0..3,1..8] OF INT。"
+                 "标准定时器实例用 TON，如 {name:'tonWait',data_type:'TON'}，调用 tonWait(IN := bRun, PT := T#500ms)，"
+                 "读取 tonWait.Q 和 tonWait.ET。实例不设标量初值或设备地址。"},
+             "initial": {"type": ["string", "number", "boolean", "null"], "maxLength": 128,
+                         "description": "基础类型标量初值，null 清除。"},
              "comment": {"type": ["string", "null"], "maxLength": 1024}}
     local = edits({**label, "class": {"enum": ["VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]}},
                   ["name", "data_type"])
@@ -264,15 +271,19 @@ def _register_gx3_authoring_tools(registry):
     declarations = {
         "structs": edits({"name": label["name"], "fields": fields}, ["name", "fields"]),
         "global_labels": edits({**label, "class": {"const": "VAR_GLOBAL"},
-                               "device": {"type": ["string", "null"], "maxLength": 32}}, ["name", "data_type"]),
-        "local_labels": edits({"pou": label["name"], "declarations": {
-            **local, "items": {**local["items"], "properties": {**label, "class": {"const": "VAR"}}}},
-            }, ["pou", "declarations"]) | {"description": "为现有 ST 或 LD Program 写入局部 VAR，可独立提交或与梯级编辑同用。"},
+                               "device": {"type": ["string", "null"], "maxLength": 32,
+                                          "description": "标签绑定 BOOL 用 M，INT/WORD/DINT/DWORD/REAL 标量用 D。物理 X/Y 直接在 ST 正文引用，不填入 device。"}},
+                              ["name", "data_type"]),
+        "local_labels": edits({"pou": {**label["name"], "description": "新建工程主程序固定为 ProgPou。编辑已有工程用实际 POU 名。"},
+                               "declarations": local}, ["pou", "declarations"]) | {
+            "description": "新工程用 [{pou:'ProgPou',declarations:[{name:'iChannel',data_type:'INT'}]}]。"
+                           "现有 ST/LD Program 用 VAR，ST Function 还可用 VAR_INPUT，ST FB 另可用 VAR_OUTPUT、VAR_IN_OUT。按名合并，保留原类别。"},
         "new_pous": edits({"name": label["name"], "pou_type": {"enum": ["program", "function_block", "function"]},
                            "language": {"const": "st", "default": "st"}, "st_text": st,
-                           "local_labels": local, "return_type": {"enum": ["BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"]}},
+                           "local_labels": local, "return_type": {"enum": sorted(DECLARATION_PRIMITIVES)}},
                           ["name", "pou_type", "st_text"]) | {"description":
-                              "添加 ST POU。新建 FB 启用 EN/ENO，LD 省略条件时以 SM400 接 EN，"
+                              "供额外 ST POU 使用，不能代替主程序正文。st_text 填正文，接口放在该项的 local_labels。Function 需 return_type 和至少一个 VAR_INPUT。"
+                              "新建 FB 启用 EN/ENO，LD 省略条件时以 SM400 接 EN，"
                               "ST / Inline ST 调用时显式传 EN := TRUE。"},
     }
 
@@ -336,8 +347,15 @@ def _register_gx3_authoring_tools(registry):
                      }}
     verify_output = {**flag(), "description": "发布时读取成品，汇总源码数、lint 和注释核对结果，无需再次打开工程。"}
     definitions = (
-        ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。绑定工程时可用 source 选择 POU 或 source_id，同语言有多个来源时必选。传 source_plc_model 检查迁移。读取 diagnostics 的位置、声明和修改建议。",
-         {**handle, "plc_model": model, "st_text": st, "source_plc_model": model, "source": text,
+        ("get_gx3_st_context", "新建 GX3 ST 时，编写前传入目标 CPU 和原工艺需求。返回按需求选取的局部范例及声明写法。"
+         "没有匹配项时直接按需求编写。此操作不创建工程。",
+         {"plc_model": model, "requirement": {**text, "maxLength": 12000, "pattern": r"\s*\S[\s\S]*"}},
+         ["plc_model", "requirement"], {}),
+        ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。新建时可先用 get_gx3_st_context 查工艺范例。新声明与正文一起提交，创建或编辑时沿用同一组字段。"
+         "新工程主程序固定为 ProgPou，必填顶层 st_text，创建时沿用此字段。X/Y 在正文直接引用。"
+         "绑定工程时可用 source 选择 POU 或 source_id，同语言有多个来源时必选。传 source_plc_model 检查迁移。读取 diagnostics 的位置、声明和修改建议。" + ST_GUIDANCE,
+         {**handle, **declarations, "plc_model": model, "st_text": {**st, "description": "预检的可执行正文。新工程对应 ProgPou，声明用 local_labels 或 global_labels。"},
+          "source_plc_model": model, "source": text,
           "language": {"enum": ["st", "inline_st"], "default": "st"}, "device_points": {"type": "object",
               "maxProperties": 64, "additionalProperties": {"type": "integer", "minimum": 0}}},
          ["plc_model", "st_text"], {"not": {"required": ["gx3_ref", "path"]}}),
@@ -353,21 +371,24 @@ def _register_gx3_authoring_tools(registry):
           "block_offset": {"type": "integer", "minimum": 0, "default": 0}},
          ["plc_model", "requirement"], fbd_selectors),
         ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
+         "ST 主程序 ProgPou 的正文放顶层 st_text。直接交付编译版可用 compile_after_create=true。分步编译时本步用中间路径，最终路径留给编译发布。"
          "梯形图用 language=ladder、initial_rungs=[{conditions:{kind:'no',device:'X0'},outputs:[{op:'OUT',device:'Y0'}]}]。"
-         "基础梯级用离线网格合成，扩展梯级自动用 GX Works3 1.128.0.1 原生 bodyMLD 导入并编译、冷重开。"
+         "基础梯级用离线网格合成，扩展梯级自动用 GX Works3 原生 bodyMLD 导入并编译、冷重开。"
          "交付 LD/ST 时请传 device_comments，为用到的 X/Y/M/D/T/C 等软元件填写中文短注释。"
          "LD 还应填写 initial_rungs[i].comment 行声明。核对回执的注释计数和 comment_warnings。"
          "LD、ST 和 FBD/LD 按本机型号菜单开放。无头 SFC 返回 unsupported_headless_sfc，参数专用远程头站返回 parameter_only_target。"
          "SFCPU/PSFCPU 可新建受保护空工程并返回路径。写入源码、声明、注释或编译须在 GX Works3 中操作。",
          {"plc_model": model, "output_path": output, "language": {"enum": ["st", "ladder", "fbd", "sfc"], "default": "st"},
-          "initial_st_text": st, "initial_rungs": rungs, "device_comments": comments,
+          **declarations, "initial_st_text": {**st, "description": "兼容字段，与 st_text 二选一。"},
+          "st_text": {**st, "description": "沿用预检的 ST 正文，支持声明导入的 CPU 同时提交 structs、"
+              "global_labels、local_labels、new_pous。" + ST_GUIDANCE}, "initial_rungs": rungs, "device_comments": comments,
           "compile_after_create": flag(), "verify_output": verify_output},
-         ["plc_model", "output_path"], {}),
+         ["plc_model", "output_path"], {"not": {"required": ["st_text", "initial_st_text"]}}),
         ("edit_gx3_project", "仅 local 模式。写入 ST、Inline ST、LD 梯级（ld_rungs.mode=replace/append）、LD 操作数和软元件注释到新 .gx3。"
          "交付 LD/ST 时请用 device_comments 补齐所用软元件的中文短注释，并为 LD 梯级填写 ld_rungs.rungs[i].comment 行声明。"
          "核对回执的注释计数和 comment_warnings。"
          "扩展梯级自动用原生 bodyMLD，append 保留旧梯级、行声明及 Inline ST，成功后已编译。"
-         "支持声明导入的 CPU 可写入 structs、global_labels 和现有 ST 或 LD Program 的 VAR local_labels，"
+         "支持声明导入的 CPU 可写入 structs、global_labels 和现有 ST POU 或 LD Program 的 local_labels，"
          "并通过 new_pous 添加 ST Program、FB、Function。Function 必须给 return_type。"
          "LD 可用独占梯级 fb_call 调用已声明的 FB 实例并绑定引脚及 EN/ENO，也可用 fun_call 调用 Function。"
          "LD 局部 VAR 可独立编辑，也可随 bodyMLD 一起编辑。单 LD 源可省略 ld_rungs.source。注释 null 表示删除。",
@@ -387,11 +408,11 @@ def _register_gx3_authoring_tools(registry):
         ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。"
          "指定输出路径时可传 request_key，保存输入副本和回执，断线后用 get_gx3_compile_status 查询。"
          "明确要求行为验证时可随 request_key 传 scenarios。每组 id 唯一且至少有一项断言，在冷重开通过的成品上分别启动 Simulator3。"
-         "修复后用新请求和新路径，传 recheck_of=原 request_key 重新执行原场景。"
+         "原场景复测传 recheck_of=原 request_key，改变场景传 scenarios，二者互斥。两者均用新 request_key 和新 save_output_path。"
          "按 engineering_delivery.goal_status 判断交付目标，status 只反映编译。"
-         "查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数。",
+         "查看 compile、cold_reopen 和 static_diagnostics。timeout 为每个无头阶段的秒数，15 到 180 秒，默认 90。",
          {**handle, "save_output_path": output, "request_key": REQUEST_KEY_SCHEMA, "scenarios": scenarios,
-          "recheck_of": REQUEST_KEY_SCHEMA,
+          "recheck_of": {**REQUEST_KEY_SCHEMA, "description": "原封不动复用已发布请求的场景。与 scenarios 互斥，当前 request_key 必须是新值。"},
           "export_xml": flag(), "check_program": flag(True), "verify_output": verify_output,
           "timeout": {"type": "integer", "minimum": 15, "maximum": 180, "default": 90}}, [],
          {**source_choice, "not": {"required": ["scenarios", "recheck_of"]},

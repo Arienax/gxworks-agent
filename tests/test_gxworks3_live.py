@@ -4,11 +4,14 @@
 from contextlib import nullcontext
 import csv
 from pathlib import PureWindowsPath
+import sys
 from types import SimpleNamespace
 
 import pytest
 
-from gxworks3.live import GX3LiveError, _program, _project_caption, _replace_st, _replacement_span
+from gxworks3.live import (
+    GX3LiveError, _program, _project_caption, _replace_st, _replacement_span, read_active_st, replace_active_st,
+)
 from gxworks3.live_ladder import _ordinary, _read_csv
 from gxworks3.live_windows import GxWorks3Window, _Clipboard
 
@@ -113,6 +116,52 @@ class _Editor:
         if self.receipt_error:
             raise GX3LiveError("GX3_LIVE_WINDOW_CHANGED", "窗口已改变")
         return dict(program="ProgPou", project_saved=False, plc_downloaded=False)
+
+
+@pytest.mark.parametrize("version,verified", [
+    ("1.128.0.1", True), ("1.130.0.1", True), ("1.123.0.1", False), ("2.0.0.0", False), ("", False),
+])
+def test_st_window_uses_bound_editor_across_versions(tmp_path, monkeypatch, version, verified):
+    from gxworks2.finder import GXWorks2Finder
+    from gxworks3 import live_windows
+
+    project = tmp_path / "active.gx3"
+    project.touch()
+    target = dict(process_id=42, project_path=project, program="ProgPou")
+    monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(error=OSError))
+    monkeypatch.setattr(live_windows.ctypes, "windll", SimpleNamespace(kernel32=object()), raising=False)
+    monkeypatch.setattr(GXWorks2Finder, "_process_image", lambda kernel, pid: "GXW3.exe")
+    monkeypatch.setattr(GXWorks2Finder, "_process_started", lambda kernel, pid: 123)
+    monkeypatch.setattr(GXWorks2Finder, "_file_version", lambda image: version)
+    event = SimpleNamespace(CreateMutex=lambda *_: SimpleNamespace(Close=lambda: None),
+                            WaitForSingleObject=lambda *_: 0, WAIT_OBJECT_0=0, WAIT_ABANDONED=128,
+                            ReleaseMutex=lambda lock: None)
+    captions = {10: f"MELSOFT GX Works3 {project}", 30: "ProgPou [PRG] [ST]"}
+    gui = SimpleNamespace(EnumWindows=lambda callback, data: callback(10, data),
+                          GetClassName={10: "GXW3FrameWnd", 20: "MDIClient"}.get,
+                          IsWindowVisible=bool, IsWindow=bool, IsWindowEnabled=bool,
+                          GetParent={20: 10, 30: 20}.get, GetWindowText=captions.get,
+                          SendMessageTimeout=lambda *_: (1, 30))
+    process = SimpleNamespace(GetWindowThreadProcessId=lambda hwnd: (1, 42))
+    monkeypatch.setattr(live_windows, "_windows", lambda: (gui, process, SimpleNamespace(SMTO_ABORTIFHUNG=2), event, None))
+    monkeypatch.setattr(GxWorks3Window, "_children", lambda window, parent: [20])
+    monkeypatch.setattr(live_windows, "_project_caption", lambda title, path, owns: ("full_caption", False))
+    editor = _Editor("y := 7;", ["y := ", "7"], "y := 8;")
+    monkeypatch.setattr(GxWorks3Window, "st_editor", lambda window: editor)
+
+    read = read_active_st(**target)
+    assert read["source"] == "y := 7;"
+    written = replace_active_st(**target, old="7", new="8", expected_source=read["source"])
+    assert written["status"] == "verified" and written["edit_dispatched"]
+    for receipt in (read, written):
+        assert receipt["software_version"] == (version or None)
+        assert receipt["previously_verified"] is verified
+        assert not receipt["project_saved"]
+    captions[30] = "Other [PRG] [ST]"
+    with pytest.raises(GX3LiveError) as failure:
+        replace_active_st(**target, old="7", new="8")
+    assert failure.value.code == "GX3_LIVE_ACTIVE_PAGE_MISMATCH" and not failure.value.edit_dispatched
+    assert editor.calls.count(("replace", "8")) == 1
 
 
 def test_only_the_verified_st_selection_is_replaced_and_full_source_is_read_back():

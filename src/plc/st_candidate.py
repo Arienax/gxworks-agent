@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from plc.st_frontend import parse_source, STUncovered
+from plc.st_frontend import MissingStructureTerminator, parse_source, STUncovered
 
 DECLARATION_FIELDS = frozenset({'name', 'data_type', 'class_name', 'kind', 'initial_value', 'comment', 'device', 'iec_address', 'member_devices'})
 UPSERT_FIELDS = DECLARATION_FIELDS | {'scope'}
@@ -107,8 +107,23 @@ def normalize_candidate(data, *, project_context=None):
     return candidate, parsed
 
 
+def parse_generated_source(text):
+    """Correct only missing structure terminators in a newly generated GX2 bundle."""
+    try:
+        return text, parse_source(text, gx3=False), []
+    except MissingStructureTerminator as error:
+        parts, changes, start = [], [], 0
+        for pos in error.positions:
+            parts.extend((text[start:pos.start], ';'))
+            changes.append(dict(code='ST_END_STRUCT_SEMICOLON', line=pos.line, column=pos.column))
+            start = pos.start
+        text = ''.join([*parts, text[start:]])
+    return text, parse_source(text, gx3=False), changes
+
+
 def prepare_source_candidate(text, declarations=None, *, plc_model, confirmed_spec=None):
-    """Bind a new Program's exact declaration set before any engineering work."""
+    """Bind a source bundle to one entry Program, keeping its type and callable definitions."""
+    from plc.st_feedback import format_st_finding
     from plc.st_validation import inspect_st_program
     from gxw.fb_authoring import _name
     from gxw.declarations import _type_parts
@@ -120,13 +135,22 @@ def prepare_source_candidate(text, declarations=None, *, plc_model, confirmed_sp
             raise ValueError('Duplicate declaration: ' + row['name'])
         seen.add(row['name'].casefold())
         _base, bounds = _type_parts(row['data_type'])
-        if len(bounds) > 1 or any(not -2**31 <= low <= high < 2**31 for low, high in bounds):
-            raise ValueError('Declarations require scalar or rank-one types')
-    parsed = parse_source(text)
+        if any(not -2**31 <= low <= high < 2**31 for low, high in bounds):
+            raise ValueError('Declaration bounds require signed 32-bit integers')
+    text, parsed, changes = parse_generated_source(text)
     programs = [unit for unit in parsed.units if unit.kind == 'program']
-    if len(programs) != 1 or len(parsed.units) != 1:
+    if len(programs) != 1:
         raise ValueError('New ST source requires one ordinary Program')
-    program, = programs
+    bundle = not parsed.body_only
+    if bundle:
+        from .gx2_st_dialect import lower_generated
+        text, parsed = lower_generated(text, parsed, supplied, changes, plc_model=plc_model)
+    program, = [unit for unit in parsed.units if unit.kind == 'program']
+    names = set(parsed.types)
+    for unit in parsed.units:
+        if unit.name.upper() in names:
+            raise ValueError('Duplicate ST type or POU: ' + unit.name)
+        names.add(unit.name.upper())
     rows = {row['name'].casefold(): row for row in supplied}
     source_names = set()
     for declaration in [*parsed.declarations, *program.declarations]:
@@ -138,17 +162,28 @@ def prepare_source_candidate(text, declarations=None, *, plc_model, confirmed_sp
         if key in rows:
             old = rows[key]
             if any(old.get(field, row[field]) != row[field] for field in
-                   ('data_type', 'class_name', 'initial_value', 'device') if row[field]):
+                   ('data_type', 'class_name', 'initial_value', 'device') if row[field] or bundle):
                 raise ValueError('Source declaration conflicts with declarations: ' + row['name'])
         rows[key] = {**row, **rows.get(key, {})}
+    labels = [row for key, row in rows.items() if not bundle or key not in source_names]
+    globals_ = [row for row in labels if row.get('class_name', '').startswith('VAR_GLOBAL')]
     context = {'selected_source': '__candidate__', 'pous': [{'name': program.name,
         'program': '__candidate__', 'kind': 'program', 'language': 'st',
-        'declarations': list(rows.values()), 'st_text': program.body_text}], 'globals': [],
+        'declarations': [row for row in labels if not row.get('class_name', '').startswith('VAR_GLOBAL')],
+        'st_text': program.body_text}],
+        'globals': [{'source': 'Global1', 'declarations': globals_}] if globals_ else [],
         'structures': [], 'tasks': []}
-    checked = inspect_st_program(program.body_text, plc_model=plc_model,
+    checked = inspect_st_program(text if bundle else program.body_text, plc_model=plc_model,
         project_context=context, confirmed_spec=confirmed_spec,
         hardware_context=(confirmed_spec or {}).get('hardware_profile'))
     if checked['status'] == 'failed':
         raise ValueError('ST candidate failed local checks: ' + '; '.join(
-            finding['message'] for finding in checked['findings'] if finding['severity'] == 'error'))
-    return {'st_text': program.body_text, 'declarations': list(rows.values())}, checked
+            format_st_finding(f, source=program.name)
+            for f in checked['findings'] if f['severity'] == 'error'))
+    if changes:
+        checked['source_corrections'] = changes
+    candidate = {'st_text': program.body_text, 'declarations': list(rows.values())}
+    if bundle:
+        candidate.update(source_text=text, program_name=program.name, inline_locals=[
+            d.name for d in program.declarations if not d.class_name.startswith('VAR_GLOBAL')])
+    return candidate, checked

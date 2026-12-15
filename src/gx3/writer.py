@@ -3,7 +3,7 @@
 
 """Conservative GX3 ZIP edits on isolated SQLite copies."""
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 import json
 from math import floor, isfinite
@@ -153,6 +153,16 @@ def _check_fbd_declarations(container, declarations, *, cpu, scope="local"):
     return sum(matches(group) for group in labels["groups"].values() if group["scope"] == scope) == 1
 
 
+def _bind_fbd_version(plan, adapter):
+    """Bind an offline plan at its first native step and detect installation changes."""
+    version = adapter._installation().executable_version
+    if plan.version is None:
+        return replace(plan, version=version)
+    if plan.version != version:
+        raise GX3FormatError(f"GX Works3 changed from {plan.version} to {version} since FBD planning")
+    return plan
+
+
 def _fbd_declaration_base(raw, container, plan, declarations, adapter):
     if plan.declaration_mode == "offline_canvas_write":
         return raw, None
@@ -162,8 +172,6 @@ def _fbd_declaration_base(raw, container, plan, declarations, adapter):
         return edited.raw, None
     if adapter is None:
         raise GX3FormatError("This FBD declaration plan requires native GX Works3 project registration")
-    if adapter._installation().executable_version != plan.version:
-        raise GX3FormatError(f"FBD declaration imports require GX Works3 {plan.version}")
     rows = declarations["local_labels"]
     globals_ = declarations.get("global_labels", ())
     local = [dict(pou=plan.program, declarations=rows)] if rows else []
@@ -192,11 +200,13 @@ def _fbd_declaration_base(raw, container, plan, declarations, adapter):
 
 
 def apply_fbddb_edits(project, plan: FBDEditPlan, *, adapter=None) -> FBDWriteResult:
-    """Apply a version-bound FBD plan to an isolated project image."""
+    """Apply a revision-bound FBD plan to an isolated project image."""
     raw = project if isinstance(project, bytes) else Path(project).read_bytes()
     source = read_container(raw)
     if not isinstance(plan, FBDEditPlan) or source.fingerprint != plan.source_fingerprint:
         raise GX3FormatError("FBD plan targets a different project revision")
+    if adapter is not None and plan.declaration_mode == "native_registration_required":
+        plan = _bind_fbd_version(plan, adapter)
     declarations = json.loads(plan.declarations_json)
     base, declaration_receipt = _fbd_declaration_base(raw, source, plan, declarations, adapter)
 
@@ -242,9 +252,7 @@ def validate_fbddb_edits(source, result: FBDWriteResult, *, output_path=None, ad
     if not isinstance(result, FBDWriteResult) or result.plan is None or (
             read_container(source).fingerprint != result.plan.source_fingerprint):
         raise GX3FormatError("FBD validation requires the original project and a matching write result")
-    plan = result.plan
-    if adapter._installation().executable_version != plan.version:
-        raise GX3FormatError(f"FBD validation requires GX Works3 {plan.version}")
+    plan = _bind_fbd_version(result.plan, adapter)
     candidate = read_container(result.raw)
     sheets = deserialize_fbddb(candidate.members[plan.member], plan.member).worksheets
     if [s["xml"] for s in sheets if s["id"] == plan.worksheet_id] != [plan.xml]:

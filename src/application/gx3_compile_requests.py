@@ -67,7 +67,10 @@ class GX3CompileRequests(EngineeringRequests):
             command["scenarios"] = scenarios
         if recheck_of is not None:
             if scenarios is not None or recheck_of == request_key:
-                raise ToolPreconditionError("INVALID_ARGUMENTS", "复测请使用新 request_key，场景由原请求提供。")
+                raise ToolPreconditionError("INVALID_ARGUMENTS",
+                    "recheck_of 和 scenarios 不能同时提交。原场景复测保留 recheck_of 并删除 scenarios，"
+                    "更改场景则保留 scenarios 并删除 recheck_of。均须使用新 request_key 和新 save_output_path。",
+                    next_actions=({"tool": "get_gx3_compile_status", "arguments": {"request_key": recheck_of}},))
             command["recheck_of"] = recheck_of
         with self.claim(request_key, command) as (directory, record):
             if record is not None:
@@ -125,6 +128,16 @@ class GX3CompileRequests(EngineeringRequests):
 
             if plans:
                 record["scenario_results"] = verify_published(authoring, result, plans, checkpoint)
+                if result["output_path"] and result["engineering_delivery"]["goal_status"] != "passed":
+                    failed = [row for row in result["engineering_delivery"]["scenarios"]
+                              if row["status"] in ("failed", "blocked")]
+                    result["next_actions"][:0] = [
+                        {"tool": "get_gx3_compile_status", "arguments": {
+                            "request_key": request_key, "scenario_id": row["scenario_id"]}} for row in failed]
+                    result["evidence_boundary"].append(
+                        "编译与场景验证分别判定。请核对原场景的激励、时序、断言与程序。"
+                        "修正程序后用 recheck_of 复测原场景。改变场景时只传 scenarios，不计作原场景通过。"
+                        "两者均用新 request_key 和新的 save_output_path，保留已发布文件。")
             state = ("outcome_unknown" if result.get("code") in _UNCERTAIN else
                      "completed" if result["status"] == "passed" and result["output_path"] else "failed")
             persist(state, result=snapshot())
@@ -142,7 +155,9 @@ class GX3CompileRequests(EngineeringRequests):
     def _replay(self, record):
         if "error" in record:
             error = record["error"]
-            raise ToolPreconditionError(error["code"], error["message"], details={"request": _summary(record, replayed=True)})
+            details = {k: v for k, v in error.items() if k not in {"code", "message", "next_actions"}}
+            raise ToolPreconditionError(error["code"], error["message"], next_actions=error.get("next_actions", ()),
+                                        details={**details, "request": _summary(record, replayed=True)})
         if "result" not in record or record["state"] == "verifying" or (
                 record["state"] == "outcome_unknown" and self._plans(record)):
             raise _pending(record)

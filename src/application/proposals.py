@@ -444,8 +444,9 @@ class ProposalService:
             if record['action'] == 'native_engineering':
                 metadata.setdefault('generation_metadata', {})['delivery_finalized'] = True
             version = self.store.complete_version(project_id, version_id, metadata, activate=True)
+            validation = version.get('validation', {})
             status = ('saved_native_diagnostic' if version.get('activation_blocked') and
-                      version.get('validation', {}).get('gx_compile') == 'failed' else
+                      (validation.get('gx_compile') == 'failed' or validation.get('native_phase') not in (None, 'completed')) else
                       'saved_behavior_draft' if version.get('activation_blocked') else 'accepted')
             return {"version_id": version["id"], "status": status, "target_mode": version["target_mode"]}
         except Exception as error:

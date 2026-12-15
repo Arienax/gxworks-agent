@@ -8,12 +8,13 @@ from dataclasses import dataclass, replace
 from copy import copy
 import re
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
-from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members
+from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members, target_series
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
     SUPPORTED_PLC_MODELS, parse_device_address, device_address_status, _validate_device_address,
     _is_read_only_special_device, _validate_instruction_boundaries, _validate_source_operand_types,
     _validate_writable_device)
 from plc.st_frontend import GX3_TYPED_DEVICE, STUncovered, Declaration, Unit, parse_body, parse_initializer
+from plc.st_feedback import call_hint, operator_hint
 from plc.instruction_definition import ValueType, DefinitionError
 from gxw.declarations import _type_parts, CLASS_CODES, BASIC_TYPES
 from gxw.models import GXWFormatError
@@ -507,8 +508,9 @@ class _DeviceInspector:
             if finding:
                 self.findings.append({**finding,'offset':0})
 
-    def finding(self, code, message, *, offset=0, severity='error'):
-        self.findings.append({'code': code, 'severity': severity, 'message': message, 'offset': offset})
+    def finding(self, code, message, *, offset=0, severity='error', suggested_fix=None):
+        self.findings.append({'code': code, 'severity': severity, 'message': message, 'offset': offset,
+                              **({'suggested_fix': suggested_fix} if suggested_fix else {})})
 
     def guard(self, function, *args, **kwargs):
         try:
@@ -571,10 +573,11 @@ class _DeviceInspector:
         if form is None:
             native = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(name, cpu=self.model)
             self.finding('ST_CALL_FORM' if native else 'ST_CALL_COVERAGE',
-                f'{name} is not a supported ST call for {self.model}', offset=offset,
-                severity='error' if native else 'unverified')
+                (f'{name} has no direct ST call form for {self.model}' if native else
+                 f'ST call form for {name} is unverified for {self.model}'), offset=offset,
+                severity='error' if native else 'unverified', suggested_fix=call_hint(self.model, name))
             for arg in args:
-                self.value_type(arg)
+                self.value_type(arg[3] if arg[0] == 'named' else arg)
             return 'unknown'
         spec = form.spec
         profile_available = self.model in SUPPORTED_PLC_MODELS
@@ -588,14 +591,16 @@ class _DeviceInspector:
             self.finding('ST_CALL_ARITY', f'{name} has an incorrect argument count', offset=offset)
             return 'unknown'
         if not spec.st_call:
-            self.finding('ST_CALL_COVERAGE', f'{name} ST signature has not been source-verified for {self.model}', offset=offset, severity='unverified')
+            self.finding('ST_CALL_COVERAGE', f'{name} ST signature has not been source-verified for {self.model}',
+                         offset=offset, severity='unverified', suggested_fix=call_hint(self.model, name))
             self.findings[-1]['opcode'] = form.opcode
         values = []
         for index, arg in enumerate(operands):
             self.value_type(arg)
             literal = _literal(arg)
             if literal is None:
-                self.finding('ST_EXPRESSION_COVERAGE', f'{name} operand {index} is an unbound expression', severity='unverified')
+                self.finding('ST_EXPRESSION_COVERAGE', f'{name} operand {index + 1} is an unbound expression',
+                             offset=arg[-1], severity='unverified', suggested_fix=call_hint(self.model, name))
                 literal = '__UNVERIFIED_EXPRESSION__'
             values.append(literal)
             if index in spec.write_indexes:
@@ -632,6 +637,23 @@ class _DeviceInspector:
                     self.guard(_validate_writable_device, target[1], '$.st_code', self.model)
                 if 'unknown' not in {left, right} and left != right:
                     self.finding('ST_TYPE', f'Assignment types differ: {left}/{right}', offset=target[-1])
+
+
+def fx_negated_int_quotient(node, model, label_type):
+    """Match a negated signed 16-bit division without guessing device or expression widths."""
+    if (node[0] != 'unary' or node[1] != '-' or node[2][:2] != ('binary', '/')
+            or target_series(model) != target_series('FX3U')):
+        return False
+
+    def is_int(expr):
+        if expr[0] == 'atom':
+            if re.fullmatch(r'[0-9]{1,5}', expr[1]):
+                return int(expr[1]) <= 32767
+            return label_type(expr[1]) == 'INT'
+        return (expr[0] == 'binary' and expr[1] in {'+', '-', '*', '/', 'MOD'}
+                and is_int(expr[2]) and is_int(expr[3]))
+
+    return is_int(node[2])
 
 
 def bind_arguments(definition, args):
@@ -676,6 +698,12 @@ class Inspector(_DeviceInspector):
 
     def finding(self, code, message, *, offset=0, severity='error', suggested_fix=None, device=None):
         row = {'code': code, 'severity': severity, 'message': message, 'offset': offset}
+        if not suggested_fix:
+            if code == 'ST_FB_OUTPUT_OPTION':
+                suggested_fix = (f'{self.model}：核对工程编译选项是否允许 FB 输出参数关联（=>）。'
+                                 '若禁用，请先调用实例，再读取实例的输出成员。')
+            elif code == 'ST_TYPE':
+                suggested_fix = f'{self.model}：核对表达式、声明和目标类型，转换前确认符号、精度和范围。'
         if suggested_fix is not None:
             row['suggested_fix'] = suggested_fix
         if device is not None:
@@ -800,6 +828,11 @@ class Inspector(_DeviceInspector):
 
     def _structured_expression_contract(self, node):
         operator, offset = node[1], node[-1]
+
+        def report(code, message, severity='error'):
+            self.finding(code, message, offset=offset, severity=severity,
+                         suggested_fix=operator_hint(self.model, operator, unverified=severity == 'unverified'))
+
         expression_entry = getattr(DEFAULT_INSTRUCTION_REGISTRY, 'expression_entry', None)
         entry = (expression_entry(operator, cpu=self.model)
                  if callable(expression_entry) else None)
@@ -809,32 +842,28 @@ class Inspector(_DeviceInspector):
             # resolves admitted operator tokens through the source marker.
             entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(operator, cpu=self.model)
         if not entry:
-            if not getattr(DEFAULT_INSTRUCTION_REGISTRY, 'has_selected_owner_store', False):
-                feature = DEFAULT_INSTRUCTION_REGISTRY.language_feature('ST.OPERATORS', language='st', cpu=self.model) or {}
-                models = set(target_members(self.model))
-                if models and any(fact.get('dimension') == 'parameters.operator_binding'
-                        and fact.get('status') == 'source_verified'
-                        and models.issubset(fact.get('scope', {}).get('models', ()))
-                        and operator in fact.get('value', {}).get('precedence', {})
-                        for fact in feature.get('facts', ())):
-                    return None
-            self.finding('ST_EXPRESSION_COVERAGE',
-                f'{operator} has no exact source-bound ST expression owner for {self.model}',
-                offset=offset, severity='unverified')
+            # Both knowledge modes can supply scoped ST grammar and operand rules.
+            # Never use this fallback in place of a present but unadmitted entry.
+            feature = DEFAULT_INSTRUCTION_REGISTRY.language_feature('ST.OPERATORS', language='st', cpu=self.model) or {}
+            models = set(target_members(self.model))
+            if models and any(fact.get('dimension') == 'parameters.operator_binding'
+                    and fact.get('status') == 'source_verified'
+                    and models.issubset(fact.get('scope', {}).get('models', ()))
+                    and operator in fact.get('value', {}).get('precedence', {})
+                    and any(operator in rule['operators'] for rule in fact['value'].get('types', {}).values())
+                    for fact in feature.get('facts', ())):
+                return None
+            report('ST_EXPRESSION_COVERAGE', f'{operator} has no CPU-specific ST operand rule for {self.model}',
+                   'unverified')
             return None
         has_source_expression = any(fact.get('dimension') in {
                                         'parameters.language_expression',
                                         'parameters.operator_expression'}
                                     for fact in entry.get('facts', []))
         if not self._reviewed_structured_expression_admitted(entry):
-            if has_source_expression:
-                self.finding('ST_EXPRESSION_COVERAGE',
-                    f'{operator} ST expression is not admitted from its reviewed source contract',
-                    offset=offset, severity='unverified')
-            else:
-                self.finding('ST_EXPRESSION_COVERAGE',
-                    f'{operator} has no reviewed ST expression contract for {self.model}',
-                    offset=offset, severity='unverified')
+            report('ST_EXPRESSION_COVERAGE',
+                   (f'{operator} ST operand rules need verification for {self.model}' if has_source_expression else
+                    f'{operator} has no reviewed ST expression contract for {self.model}'), 'unverified')
             return None
 
         from plc.structured_expression_contract import resolve_structured_expression_contract
@@ -847,16 +876,12 @@ class Inspector(_DeviceInspector):
             language_feature=feature if feature is not None else {'target': 'ST.OPERATORS', 'facts': []})
         if not result.accepted:
             reason = ', '.join(result.refusal_reasons)
-            self.finding('ST_EXPRESSION_CONTRACT',
-                f'{operator} reviewed ST expression contract is no longer valid: {reason}',
-                offset=offset, severity='error')
+            report('ST_EXPRESSION_CONTRACT', f'{operator} ST expression rule for {self.model} could not be resolved: {reason}')
             return None
         contract = result.contract
         is_prefix = node[0] == 'unary'
         if (contract.operator_form == 'prefix') != is_prefix:
-            self.finding('ST_EXPRESSION_FORM',
-                f'{operator} source contract requires {contract.operator_form} expression form',
-                offset=offset, severity='error')
+            report('ST_EXPRESSION_FORM', f'{operator} requires {contract.operator_form} expression form for {self.model}')
             return None
         if is_prefix and self._is_fx_k_expression_contract(contract):
             source = getattr(self.symbols.unit, 'source', None)
@@ -865,19 +890,20 @@ class Inspector(_DeviceInspector):
                 while cursor < len(source) and source[cursor].isspace():
                     cursor += 1
                 if cursor >= len(source) or source[cursor] != '(':
-                    self.finding('ST_EXPRESSION_FORM',
-                        f'{operator} source contract requires a parenthesized prefix operand',
-                        offset=offset, severity='error')
+                    span = node[2].span
+                    operand = source[span.start:span.end]
+                    if not operand or len(operand) > 80 or '\n' in operand:
+                        operand = 'expr'
+                    self.finding('ST_EXPRESSION_FORM', f'{operator} requires a parenthesized prefix operand',
+                                 offset=offset, suggested_fix=f'{self.model}：写成 {operator}({operand})，保持原运算范围。')
                     return None
         owner_opcode = contract.owner_opcode or entry.get('opcode') or operator
         self._check_structured_call_applicability(
             contract, owner_opcode, offset, contract_kind='expression')
         arity = self._operator_expression_arity(node, operator)
         if not contract.minimum_operands <= arity <= contract.maximum_operands:
-            self.finding('ST_EXPRESSION_ARITY',
-                f'{operator} expression has {arity} operands; source allows '
-                f'{contract.minimum_operands}..{contract.maximum_operands}',
-                offset=offset, severity='error')
+            report('ST_EXPRESSION_ARITY', f'{operator} expression has {arity} operands; source allows '
+                   f'{contract.minimum_operands}..{contract.maximum_operands}')
         return contract
 
     @staticmethod
@@ -1728,11 +1754,22 @@ class Inspector(_DeviceInspector):
                         self.finding('ST_TYPE', 'Array index requires an integer', offset=index[-1])
             declaration = self.reference(node)
             if declaration:
+                if kind == 'index' and declaration.data_type.upper() == 'BOOL' and not self.symbols.gx3:
+                    from plc.st_feedback import gx2_array_hint
+                    hint = gx2_array_hint(self.model)
+                    if hint and any(constant_expression(index, self.symbols) is None for index in node[2]):
+                        self.finding('ST_BOOL_ARRAY_INDEX', f'{declaration.name} 使用变量下标访问 BOOL 数组。',
+                                     offset=node[-1], severity='warning', suggested_fix=hint)
                 return self.declaration_type(declaration)
             self.finding('ST_LABEL_COVERAGE', 'Label or member has no bound declaration/type', offset=node[-1], severity='unverified')
             return 'unknown'
         if kind == 'unary':
             family = self.value_type(node[2])
+            if not self.symbols.gx3 and fx_negated_int_quotient(
+                    node, self.model, lambda key: getattr(self.symbols.binding(key).declaration, 'data_type', '').upper()):
+                self.finding('ST_NEGATED_INT_QUOTIENT', 'FX3U 上直接对整数商取负可能使目标保留旧值。',
+                             offset=node[-1], severity='warning',
+                             suggested_fix='将 -(整数除法表达式) 写成 (0 - (整数除法表达式))，并用负值验证。')
             expression_contract = None
             if node[1] == 'NOT':
                 expression_entry = getattr(DEFAULT_INSTRUCTION_REGISTRY, 'expression_entry', None)
@@ -1741,12 +1778,14 @@ class Inspector(_DeviceInspector):
             if expression_contract:
                 expected = expression_contract.operand_types[0]
                 if not self._expression_type_matches(family, expected):
-                    self.finding('ST_TYPE', f'NOT operand 1 requires {expected}', offset=node[-1])
+                    self.finding('ST_TYPE', f'NOT operand 1 requires {expected}', offset=node[-1],
+                                 suggested_fix=operator_hint(self.model, 'NOT'))
                 return self._expression_result_family(expression_contract, [family])
             if node[1] in {'+', '-'} and family not in {'word', 'dword', 'real', 'time', 'unknown'}:
                 self.finding('ST_TYPE', 'Unary numeric operator requires numeric data', offset=node[-1])
             if node[1] == 'NOT' and family not in {'bit', 'word', 'dword', 'unknown'}:
-                self.finding('ST_TYPE', 'NOT requires Boolean or bit-string data', offset=node[-1])
+                self.finding('ST_TYPE', 'NOT requires Boolean or bit-string data', offset=node[-1],
+                             suggested_fix=operator_hint(self.model, 'NOT'))
             return family
         expression_contract = (self._structured_expression_contract(node)
             if node[1] in _STRUCTURED_EXPRESSION_OPERATORS else None)
@@ -1761,7 +1800,8 @@ class Inspector(_DeviceInspector):
         fx_k_expression = bool(expression_contract and self._is_fx_k_expression_contract(expression_contract))
         if (not fx_k_expression and left != right and 'unknown' not in {left, right}
                 and not {left, right} <= numeric):
-            self.finding('ST_TYPE', f'{node[1]} combines incompatible operand types {left}/{right}', offset=node[-1])
+            self.finding('ST_TYPE', f'{node[1]} combines incompatible operand types {left}/{right}', offset=node[-1],
+                         suggested_fix=operator_hint(self.model, node[1]))
         from plc.st_frontend import operator_binding
         rule = next((rule for rule in operator_binding()['types'].values() if node[1] in rule['operators']), None)
         families = {'ANY_REAL': {'real'}, 'ANY_INT': {'word', 'dword'}, 'ANY_NUM': {'word', 'dword', 'real'},
@@ -1776,7 +1816,8 @@ class Inspector(_DeviceInspector):
             for index, actual in enumerate((left, right)):
                 expected = expected_types[min(index, len(expected_types) - 1)]
                 if actual != 'unknown' and actual not in families[expected]:
-                    self.finding('ST_TYPE', f'{node[1]} operand {index + 1} requires {expected}', offset=node[-1])
+                    self.finding('ST_TYPE', f'{node[1]} operand {index + 1} requires {expected}, got {actual}',
+                                 offset=node[index + 2][-1], suggested_fix=operator_hint(self.model, node[1]))
         if (node[1] == '**'
                 and DEFAULT_INSTRUCTION_REGISTRY.language_feature('ST.OPERATOR.POWER', language='st', cpu=self.model) is not None):
             from plc.instruction_constraints import check_language_constraints
@@ -1926,6 +1967,61 @@ class Inspector(_DeviceInspector):
         if declaration:
             self.initializer(declaration.data_type, value)
 
+    def check_callable_body(self, definition):
+        """Visit each submitted or referenced GX2 implementation in its own scope once."""
+        key = definition.name.upper()
+        owner = getattr(definition, 'project_source', {})
+        if key in self._checked or owner.get('language', 'st') != 'st':
+            return
+        self._checking.add(key)
+        source = owner.get('program')
+        callable_sources = self.symbols.callable_sources
+        if callable_sources is not None and source:
+            callable_sources = copy(callable_sources)
+            callable_sources.program_name = source
+        symbols = Symbols(definition, callable_sources=callable_sources)
+        symbols.context = dict(self.symbols.context, selected_source=source) if source else self.symbols.context
+        symbols.globals, symbols.types = self.symbols.globals, self.symbols.types
+        symbols.pous, symbols.options = self.symbols.pous, self.symbols.options
+        child = Inspector(self.model, self.context, symbols=symbols)
+        child._checking, child._checked = self._checking, self._checked
+        child.declarations()
+        child.body(definition.body)
+        for finding in child.findings:
+            if 'source_name' not in finding:
+                prefix = definition.source[:finding['offset']]
+                finding.update(source_name=definition.name, line=prefix.count('\n') + 1,
+                               column=len(prefix.rsplit('\n', 1)[-1]) + 1)
+            self.findings.append(finding)
+        self._checking.remove(key)
+        self._checked.add(key)
+
+    def _integer_conversion(self, node, statement_context):
+        """Check signed ST conversions as expressions, without assigning a device opcode."""
+        _, name, args, offset = node
+        source, result = name.split('_TO_')
+        hint = call_hint(self.model, name)
+        families = [self.value_type(arg) for arg in args]
+        if statement_context:
+            self.finding('ST_CALL_FORM', f'{name} 返回 {result}，需要使用返回值。',
+                         offset=offset, suggested_fix=hint)
+        if len(args) != 1 or args[0][0] == 'named':
+            self.finding('ST_CALL_ARGUMENT', f'{name} 需要一个 {source} 位置实参。',
+                         offset=offset, suggested_fix=hint)
+        else:
+            arg = args[0]
+            exact = self._exact_iec_type(arg)
+            expected = type_family(scalar_type(source))
+            # A bare integer literal can take the formal's width when it fits.
+            implicit = (arg[0] == 'atom' and re.fullmatch(r'[0-9][0-9_]*', arg[1])
+                        and int(arg[1].replace('_', '')) < (1 << (15 if source == 'INT' else 31)))
+            if not implicit and ((exact and exact != source) or families[0] not in {expected, 'unknown'}):
+                self.finding('ST_TYPE', f'{name} 输入应为 {source}，实际为 {exact or families[0]}。',
+                             offset=arg[-1], suggested_fix=hint)
+        self.calls.append(dict(name=name, kind='function', source='st_integer_conversion', returns=result))
+        self.structured_call_result_types[offset] = result
+        return type_family(scalar_type(result))
+
     def call(self, node, *, statement_context=False):
         _, name, args, offset = node
         try:
@@ -1945,7 +2041,7 @@ class Inspector(_DeviceInspector):
                        for fact in entry.get('facts', ())):
                     if not self._reviewed_structured_call_admitted(entry):
                         self.finding('ST_CALL_COVERAGE', 'This source-backed FB instance has no qualified call admission',
-                                     offset=offset, severity='unverified')
+                                     offset=offset, severity='unverified', suggested_fix=call_hint(self.model, definition.name))
                         return 'unknown'
                     return self._structured_call(node, entry, statement_context=statement_context, instance=instance)
             if getattr(definition, 'parse_diagnostic', None):
@@ -1956,6 +2052,11 @@ class Inspector(_DeviceInspector):
             except ValueError as error:
                 self.finding('ST_CALL_ARGUMENT', str(error), offset=offset)
                 return 'unknown'
+            if (not self.symbols.gx3 and definition.kind == 'function'
+                    and any(arg[0] == 'named' for arg in args)):
+                self.finding('ST_FUNCTION_POSITIONAL', f'{name} 使用命名实参，GX Works2 编译可能报 C1028。',
+                             severity='unverified', offset=offset,
+                             suggested_fix='按 FUNCTION 接口声明顺序传入位置实参，省略形参名和 :=。')
             for formal, actual, direction in bindings.values():
                 actual_type, formal_type = self.value_type(actual), self.declaration_type(formal)
                 if actual_type != formal_type and 'unknown' not in {actual_type, formal_type} and not {actual_type, formal_type} <= {'word', 'dword', 'real'}:
@@ -1977,29 +2078,12 @@ class Inspector(_DeviceInspector):
             key = definition.name.upper()
             if key in self._checking:
                 self.finding('ST_CALL_GRAPH_COVERAGE', 'Recursive callable requires native and bounded execution checks', offset=offset, severity='unverified')
-            elif key not in self._checked and getattr(definition, 'project_source', {}).get('language', 'st') == 'st':
-                self._checking.add(key)
-                source = getattr(definition, 'project_source', {}).get('program')
-                callable_sources = self.symbols.callable_sources
-                if callable_sources is not None and source:
-                    callable_sources = copy(callable_sources)
-                    callable_sources.program_name = source
-                symbols = Symbols(definition, callable_sources=callable_sources)
-                symbols.context = (dict(self.symbols.context, selected_source=source)
-                                   if source else self.symbols.context)
-                symbols.globals, symbols.types, symbols.pous, symbols.options = self.symbols.globals, self.symbols.types, self.symbols.pous, self.symbols.options
-                child = Inspector(self.model, self.context, symbols=symbols)
-                child._checking, child._checked = self._checking, self._checked
-                child.declarations()
-                child.body(definition.body)
-                self.findings.extend({**finding, 'source_name': definition.name,
-                    'line': definition.source[:finding['offset']].count('\n') + 1,
-                    'column': len(definition.source[:finding['offset']].rsplit('\n', 1)[-1]) + 1} for finding in child.findings)
-                self._checking.remove(key)
-                self._checked.add(key)
+            else:
+                self.check_callable_body(definition)
             return self.declaration_type(Declaration('', definition.return_type)) if definition.kind == 'function' and definition.return_type else 'void'
         if instance:
-            self.finding('ST_CALL_COVERAGE', 'Declared callable type has no bound interface: ' + instance.data_type, offset=offset, severity='unverified')
+            self.finding('ST_CALL_COVERAGE', 'Declared callable type has no bound interface: ' + instance.data_type,
+                         offset=offset, severity='unverified', suggested_fix=call_hint(self.model, instance.data_type))
             return 'unknown'
         entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(name, cpu=self.model) or {}
         if self._reviewed_structured_call_admitted(entry):
@@ -2019,10 +2103,15 @@ class Inspector(_DeviceInspector):
             return 'unknown'
         identified = form or DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form(name, cpu=self.model)
         signature = self.native_constraints(node, identified) if identified else None
+        # GX Works2 1.635 compiled both forms in an FX3U ST project. Keep
+        # project declarations and registry contracts ahead of this fallback.
+        if (not identified and not entry and not self.symbols.gx3 and self.model == 'FX3U'
+                and name in {'INT_TO_DINT', 'DINT_TO_INT'}):
+            return self._integer_conversion(node, statement_context)
         if signature and not form:
             self.calls.append({'name': name, 'opcode': identified.opcode, 'source': 'source_signature', 'call_available': False})
             self.finding('ST_CALL_COVERAGE', name + ' is catalogued but has not been admitted as an executable call',
-                         offset=offset, severity='unverified')
+                         offset=offset, severity='unverified', suggested_fix=call_hint(self.model, name))
             if signature.get('call_kind') == 'statement':
                 return 'void'
             returns = signature.get('returns')
@@ -2129,6 +2218,10 @@ class Inspector(_DeviceInspector):
     def declarations(self):
         for declaration in [*self.symbols.globals.values(), *self.symbols.locals.values()]:
             try:
+                if not self.symbols.gx3 and declaration.name.upper() == 'SUM':
+                    self.finding('ST_RESERVED_NAME', 'GX Works2 将 SUM 识别为保留字，可能报 C5054。',
+                                 offset=declaration.span.start if declaration.span else 0, severity='unverified',
+                                 suggested_fix='在当前作用域改用非保留名称，并同步更新引用及命名实参。')
                 if declaration.address:
                     self.guard(_validate_device_address, declaration.address, '$.declarations', self.model)
                 base, _ = self.symbols.parts(declaration.data_type)
@@ -2215,6 +2308,12 @@ _GX3_TON = Unit('TON', 'function_block', declarations=[
 ])
 _GX3_SUFFIX_TYPES = {'E': 'REAL', 'D': 'DINT', 'U': 'WORD'}
 _GX3_CONVERSIONS = {'WORD_TO_INT': 'INT', 'INT_TO_DINT': 'DINT', 'INT_TO_REAL': 'REAL'}
+# GX Works3 1.128.0.1, FX5U and R04CPU. Keep other overloads open for verification.
+_GX3_INPUT_FUNCTIONS = {
+    'MIN': (('INT', 'INT'), 'INT'), 'MAX': (('INT', 'INT'), 'INT'),
+    'LIMIT': (('INT', 'INT', 'INT'), 'INT'), 'SEL': (('BOOL', 'INT', 'INT'), 'INT'),
+    'SHL': (('WORD', 'count'), 'WORD'), 'SHR': (('WORD', 'count'), 'WORD'),
+}
 # Native GX Works3 1.128.0.1 witnesses for one typed positional input.
 _GX3_TYPED_CONVERSIONS = {
     'REAL_TO_INT': ('REAL', 'INT'), 'DINT_TO_INT': ('DINT', 'INT'),
@@ -2232,10 +2331,18 @@ _GX3_ST_CALLS = {
 }
 
 
+def gx3_input_signature(cpu, name):
+    """Typed, positional, input-only functions checked for this target."""
+    return _GX3_INPUT_FUNCTIONS.get(name) if cpu in {'FX5U', 'R04CPU'} else None
+
+
 def gx3_call_form(cpu, name, arity, positional):
     """Classify the instruction form, separately from operand validation."""
     if cpu == 'R04CPU' and name == 'OUTHS':
         return 'unavailable'
+    signature = gx3_input_signature(cpu, name)
+    if positional and signature and arity == len(signature[0]):
+        return 'bound'
     if (positional and arity in _GX3_ST_CALLS.get(name, ())
             and (name != 'OUTHS' or gx3_target_identity(cpu)[0] == SERIES_IQF)):
         return 'bound'
@@ -2281,8 +2388,11 @@ class GX3Inspector(Inspector):
             if not write:
                 return 'BOOL'
         if device_address_status(base, self.model) != 'valid':
+            octal = self.fx5 and re.fullmatch(r'[XY][0-9]*[89][0-9]*', base)
             self.finding('GX3_DEVICE_COVERAGE', f'{base} has no bound GX3 device coverage for {self.model}',
-                         offset=offset, severity='unverified')
+                         offset=offset, severity='unverified', device=base,
+                         suggested_fix=(f'{self.model} 的 X/Y 使用八进制编号，核对 {base} 的接线和地址，数字应为 0 至 7。'
+                                        if octal else f'按 {self.model} 的设备范围和工程分配核对 {base}。'))
             return None
         if write and (prefix == 'X' or _is_read_only_special_device(base, self.model)):
             self.finding('ST_WRITE_TARGET', f'{base} is a read-only device', offset=offset)
@@ -2318,7 +2428,10 @@ class GX3Inspector(Inspector):
                     self.finding('ST_DEVICE_BINDING_COVERAGE', 'Label address mapping requires verification',
                                  offset=node[-1], severity='unverified')
             base, bounds = self.symbols.parts(declaration.data_type)
-            return base.upper() if not bounds else None
+            if bounds:
+                dimensions = ','.join(f'{low}..{high}' for low, high in bounds)
+                return f'ARRAY[{dimensions}] OF {base.upper()}'
+            return base.upper()
         except _GX3ArrayBoundsError as error:
             self.finding('GX3_ARRAY_BOUNDS', str(error), offset=error.offset)
         except (ValueError, GXWFormatError) as error:
@@ -2348,7 +2461,12 @@ class GX3Inspector(Inspector):
         if kind in {'atom', 'index', 'member'}:
             return self.reference_type(node, write=write)
         if kind == 'unary':
-            return self.expression_type(node[2])
+            operand = self.expression_type(node[2])
+            if node[1] == 'NOT' and operand in {'REAL', 'LREAL', 'TIME', 'STRING', 'WSTRING'}:
+                self.finding('GX3_EXPRESSION_TYPE', f'NOT requires Boolean or bit-string data, got {operand}',
+                             offset=node[2][-1], suggested_fix=operator_hint(self.model, 'NOT'))
+                return None
+            return operand
         if kind == 'binary':
             operator = node[1]
             left, right = [self.expression_type(operand) for operand in node[2:4]]
@@ -2356,6 +2474,12 @@ class GX3Inspector(Inspector):
                 self.finding('GX3_MIXED_WORD_INT', f'{operator} combines WORD and INT operands', offset=node[-1],
                              suggested_fix='Use WORD_TO_INT(...) for an INT operation or INT_TO_WORD(...) for a WORD operation.')
                 return None
+            if operator in {'MOD', 'AND', '&', 'OR', 'XOR'}:
+                for operand, dtype in zip(node[2:4], (left, right)):
+                    if dtype in {'REAL', 'LREAL', 'TIME', 'STRING', 'WSTRING'} or (operator == 'MOD' and dtype == 'BOOL'):
+                        self.finding('GX3_EXPRESSION_TYPE', f'{operator} operand has incompatible type {dtype}',
+                                     offset=operand[-1], suggested_fix=operator_hint(self.model, operator))
+                        return None
             if operator in _GX3_COMPARISONS:
                 return 'BOOL'
             if operator in {'+', '-', '*', '/', 'MOD'} and (left is None) != (right is None):
@@ -2379,12 +2503,24 @@ class GX3Inspector(Inspector):
                 and not self.symbols.binding(node[1]).error and not self.symbols.lookup(node[1])
                 and device_address_status(node[1], self.model) == 'valid')
 
+    def aggregate_shape(self, data_type):
+        if data_type.startswith('ARRAY['):
+            base, bounds = self.symbols.parts(data_type)
+            return base, tuple(high - low + 1 for low, high in bounds)
+        if data_type in self.symbols.types:
+            return data_type, ()
+        return None
+
     def assignment(self, target, value, *, initializing=False):
         if target[0] not in {'atom', 'index', 'member'} or target[0] == 'atom' and literal_value(target[1]) is not None:
             self.finding('ST_WRITE_TARGET', 'Assignment requires a writable reference', offset=target[-1])
             return
         left = self.expression_type(target, write=not initializing)
         right = self.expression_type(value)
+        if left and right and left != right and self.aggregate_shape(left) != self.aggregate_shape(right):
+            self.finding('GX3_AGGREGATE_TYPE', f'Aggregate assignment differs: {left} := {right}',
+                         offset=value[-1], suggested_fix='Match the structure type, array dimension lengths and element type.')
+            return
         if left == 'REAL' and right is None and self.raw_d(value):
             right = 'INT'
         if (self.model == 'R04CPU' and right == 'DINT' and value[0] == 'atom'
@@ -2417,7 +2553,12 @@ class GX3Inspector(Inspector):
                     self.finding('ST_WRITE_TARGET', f'{formal.class_name} parameter {formal.name} requires a writable reference',
                                  offset=actual[-1])
                 else:
-                    self.expression_type(actual, write=writable)
+                    actual_type = self.expression_type(actual, write=writable)
+                    if definition is _GX3_TON and actual_type and actual_type != formal.data_type:
+                        self.finding('GX3_TON_ARGUMENT_TYPE',
+                                     f'TON.{formal.name} expects {formal.data_type}, got {actual_type}', offset=actual[-1],
+                                     suggested_fix=f'{self.model}：TON 的 IN 和 Q 使用 BOOL，PT 和 ET 使用 TIME，'
+                                                   '例如 PT := T#500ms。输出用 => 关联可写变量。')
                 if definition.kind == 'function_block' and formal.class_name == 'VAR_OUTPUT' and direction == ':=':
                     self.finding('GX3_FB_OUTPUT_ASSOCIATION', f'GX Works3 warning 0x11042FD0: use => for {formal.name}',
                                  offset=actual[-1], severity='warning', suggested_fix=f'Connect {formal.name} using =>.')
@@ -2447,7 +2588,21 @@ class GX3Inspector(Inspector):
             if actual == expected:
                 return destination
             self.finding('GX3_CALL_COVERAGE', f'{name} requires a verified {expected} input', offset=offset,
-                         severity='unverified')
+                         severity='unverified', suggested_fix=call_hint(self.model, name))
+        elif instance is None and (signature := gx3_input_signature(self.model, name)):
+            inputs, result = signature
+            def matches(expected, actual, value):
+                decimal = value[0] == 'atom' and value[1].isdecimal() and len(value[1]) <= 5
+                if expected == 'count':
+                    return decimal and int(value[1]) < 16
+                return (actual == expected or (expected == 'INT' and actual is None and
+                        (self.raw_d(value) or decimal and int(value[1]) <= 32767)))
+            if form == 'bound' and all(matches(*arg) for arg in zip(inputs, types, values)):
+                return result
+            example = f'{name}(D0:U, 1)' if result == 'WORD' else f'{name}({", ".join(inputs)})'
+            self.finding('GX3_CALL_COVERAGE', f'{name} call form or operand types need native verification',
+                         offset=offset, severity='unverified', suggested_fix=f'Checked positional form: {example} '
+                         f'returns {result}. Check other overloads against the target CPU.')
         elif instance is None and form == 'bound':
             return _GX3_CONVERSIONS.get(name) or (types[0] if name == 'ABS' else None)
         elif (instance.data_type.upper() if instance else name) in _GX3_COUNTER_FBS:
@@ -2455,7 +2610,8 @@ class GX3Inspector(Inspector):
                          offset=offset, severity='unverified')
         else:
             self.finding('GX3_CALL_COVERAGE', f'{name} call form or interface needs native verification',
-                         offset=offset, severity='unverified')
+                         offset=offset, severity='unverified',
+                         suggested_fix=call_hint(self.model, name))
         return None
 
     def declarations(self):

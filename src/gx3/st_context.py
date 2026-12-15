@@ -3,11 +3,88 @@
 
 """ST scopes belong to one decoded GX3 snapshot, including LD inline blocks."""
 from collections import defaultdict
+from copy import deepcopy
 
 from plc.st_references import STAnalysis
 from plc.target_identity import gx3_target_identity
 from .labels import label_group_names
 from .stdb import st_interfaces
+
+
+def _label_type(row):
+    dimensions = row.get("dimensions")
+    if not dimensions or row["type"].upper().startswith("ARRAY"):
+        return row["type"]
+    shape = ",".join(f'{d["start"]}..{d["start"] + d["count"] - 1}' for d in dimensions)
+    return f'ARRAY[{shape}] OF {row["type"]}'
+
+
+def _enable_pins():
+    return [dict(name="EN", data_type="BOOL", class_name="VAR_INPUT"),
+            dict(name="ENO", data_type="BOOL", class_name="VAR_OUTPUT")]
+
+
+def draft_context(context, *, structs=(), global_labels=(), local_labels=(), new_pous=()):
+    """Project the same upserts as the XML import, leaving the saved snapshot intact."""
+    draft = dict(context)
+    for key in ("globals", "structures", "pous"):
+        draft[key] = deepcopy(context.get(key, []))
+    draft.setdefault("configuration", {"compile_options": {"global_variable_hiding": True}})
+
+    def merge(rows, specs, default_class="VAR"):
+        by_name = {row["name"].casefold(): row for row in rows}
+        seen = set()
+        for spec in specs:
+            key = spec["name"].casefold()
+            if key in seen:
+                raise ValueError(f"Duplicate label: {spec['name']}.")
+            seen.add(key)
+            row = by_name.get(key)
+            category = spec.get("class", default_class)
+            if row is None:
+                row = dict(name=spec["name"], class_name=category)
+                rows.append(row)
+            elif row["class_name"] != category:
+                raise ValueError(f"Cannot change the declaration class of {spec['name']}.")
+            row["data_type"] = spec["data_type"]
+            if "device" in spec:
+                row["device"] = spec["device"]
+            if "initial" in spec:
+                value = spec["initial"]
+                row["initial_value"] = "" if value is None else str(value)
+
+    for spec in structs:
+        members = []
+        merge(members, spec["fields"])
+        draft["structures"].append(dict(name=spec["name"], status="available", members=members))
+    if global_labels:
+        tables = draft["globals"]
+        if len(tables) == 1:
+            merge(tables[0]["declarations"], global_labels, "VAR_GLOBAL")
+        else:
+            # Unidentified global groups must not silently inherit another table's addresses.
+            rows = []
+            merge(rows, global_labels, "VAR_GLOBAL")
+            tables.append(dict(source="Global", declarations=rows))
+    if "pous" not in context:
+        draft["selected_source"] = dict(program="ProgPou", name="ProgPou")
+    selected = draft.get("selected_source")
+    owners = {p["name"].casefold(): p for p in draft["pous"]}
+    for group in local_labels:
+        name = group["pou"]
+        owner = owners.get(name.casefold())
+        if owner is None:
+            if not selected or selected["name"].casefold() != name.casefold():
+                continue
+            owner = dict(program=selected["program"], name=name, language="st", kind="program", declarations=[])
+            draft["pous"].append(owner)
+        merge(owner["declarations"], group["declarations"])
+    for spec in new_pous:
+        rows = _enable_pins() if spec["pou_type"] == "function_block" else []
+        merge(rows, spec.get("local_labels", ()))
+        draft["pous"].append(dict(program=spec["name"], name=spec["name"], language="st",
+                                  kind=spec["pou_type"], declarations=rows, return_type=spec.get("return_type")))
+    return draft
 
 
 class GX3STContext:
@@ -20,12 +97,19 @@ class GX3STContext:
                                  configuration={"compile_options": {"global_variable_hiding": True}})
         groups = project["labels"].get("groups", {})
         names = label_group_names(groups)
+        # Native Program local tables can lack the -1 owner row. Do not guess
+        # the correspondence when more than one Program or table is possible.
+        programs = [s for s in project["sources"] if s.get("kind") == "PROGRAM"]
+        locals_ = [g["LabelID"] for g in groups.values() if g["scope"] == "local"]
+        if (len(locals_) == len(programs) == 1 and
+                all(s.get("kind") in {"PROGRAM", "FUNCTION", "FUNCTION_BLOCK"} for s in project["sources"])):
+            names.setdefault(locals_[0], programs[0]["name"])
         for group in groups.values():
             scope, table = group["scope"], group["LabelID"]
             owner = names.get(table)
-            rows = [dict(name=row["name"], data_type=row["type"], device=row["device"],
+            rows = [dict(name=row["name"], data_type=_label_type(row), device=row["device"],
                          class_name=row["class"], row_id=row["RowID"])
-                    for row in group["rows"] if row["RowID"] != -1 and row["name"]]
+                    for row in group["rows"] if row["RowID"] >= 0 and row["name"]]
             if scope == "global":
                 self.declarations["globals"].append(dict(source=table, declarations=rows))
             elif scope == "struct" and owner:
@@ -37,9 +121,21 @@ class GX3STContext:
                         self._unresolved[owner.casefold() if owner else None].update(r["name"].upper() for r in rows)
                     continue
                 source = matches[0]
+                if scope == "function_block" and {"EN", "ENO"} <= {
+                        r["name"] for r in group["rows"] if r["RowID"] < 0}:
+                    rows.extend(_enable_pins())
+                return_type = next((r["type"] for r in group["rows"] if r["RowID"] == -1), "")
                 self.declarations["pous"].append(dict(program=source["member"], name=source["name"],
                     language=source["language"].lower(), labels=table,
-                    kind="program" if scope == "local" else scope, declarations=rows))
+                    kind="program" if scope == "local" else scope, declarations=rows,
+                    **({"return_type": return_type} if scope == "function" else {})))
+        # A program without a label table still owns the first local labels
+        # submitted with its body. Retain the source identity for draft binding.
+        mapped = {p["program"] for p in self.declarations["pous"]}
+        for source in programs:
+            if source["member"] not in mapped:
+                self.declarations["pous"].append(dict(program=source["member"], name=source["name"],
+                    language=source["language"].lower(), kind="program", declarations=[]))
 
     def for_source(self, source):
         if source is None:
