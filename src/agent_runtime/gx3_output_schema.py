@@ -62,6 +62,9 @@ _DIAGNOSTICS = {"dialect": {"const": "gx3_strict"}, **_STATIC_COUNTS, "truncated
 _ST_STATUS = {"enum": ["passed", "failed", "unverified"]}
 _STATIC_CHECK = {**_DIAGNOSTICS, "plc_model": _TEXT, "status": _ST_STATUS, "syntax": _ST_STATUS,
                  "language": {"enum": ["st", "inline_st"]}, "diagnostic_count": _COUNT}
+_WRITE_REVIEW = {"type": "object", "required": ["target_count", "targets", "truncated", "message"],
+                 "properties": {"target_count": _COUNT, "targets": _OBJECTS, "truncated": _FLAG, "message": _TEXT}}
+_STATIC_PROPERTIES = {**_STATIC_CHECK, "bit_write_review": _WRITE_REVIEW, "source_corrections": _OBJECTS}
 _LD_DIAGNOSTIC = {"type": "object", "required": ["rung_index", "path", "code", "message", "suggestion"],
                   "properties": {"rung_index": _NULLABLE_COUNT, "path": _TEXT, "code": _TEXT,
                                  "message": _TEXT, "suggestion": _TEXT}}
@@ -145,7 +148,7 @@ _AUTHORING = {
                                 "properties": dict.fromkeys(("compile", "cold_reopen"), _NULLABLE_COUNT)},
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE}},
         ["status", "code", "cpu", "version", "previously_verified", *list(_ARTIFACT), "diagnostic_count", "diagnostics"]),
-    "validate_gx3_st": ({**_STATIC_CHECK, "migration_findings": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 12},
+    "validate_gx3_st": ({**_STATIC_PROPERTIES, "migration_findings": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 12},
                          "migration_finding_count": _COUNT, "source_id": _TEXT}, list(_STATIC_CHECK)),
     "validate_gx3_ladder": (_LD_CHECK_PROPERTIES, list(_LD_CHECK)),
     "create_gx3_project": (
@@ -153,7 +156,7 @@ _AUTHORING = {
          "comment_registration": _COMMENT_REGISTRATION, **_COMMENT_COUNTS,
          "declaration_import_version": _IMPORT_VERSION,
          "st_member": _TEXT, "st_block_id": _TEXT, "ld_member": _TEXT, "ladder_static_check": _LD_CHECK_OBJECT,
-         "static_check": {"type": "object", "required": list(_STATIC_CHECK), "properties": _STATIC_CHECK},
+         "static_check": {"type": "object", "required": list(_STATIC_CHECK), "properties": _STATIC_PROPERTIES},
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE}},
         ["status", "code", *list(_ARTIFACT), "cpu", "language"]),
     "edit_gx3_project": (
@@ -165,13 +168,13 @@ _AUTHORING = {
          "changed_member_count": _COUNT, "applied_edits": _COUNT, "static_check_count": _COUNT,
          "static_checks_truncated": _FLAG, "static_checks": {"type": "array", "items": {"type": "object",
              "required": [*list(_STATIC_CHECK), "source_id", "block_id"],
-             "properties": {**_STATIC_CHECK, "source_id": _TEXT, "block_id": _TEXT, "reference_impact": _OBJECT}}}},
+             "properties": {**_STATIC_PROPERTIES, "source_id": _TEXT, "block_id": _TEXT, "reference_impact": _OBJECT}}}},
         ["status", "code", *list(_ARTIFACT), "changed_members", "applied_edits", "static_checks",
          "static_check_count", "static_checks_truncated"]),
     "compile_gx3_project": (
         {**_COMPILE, **_ARTIFACT, "request": _REQUEST, "static_diagnostics": {"type": "object",
              "required": [*list(_DIAGNOSTICS), "checked_blocks"],
-             "properties": {**_DIAGNOSTICS, "checked_blocks": _COUNT,
+             "properties": {**_DIAGNOSTICS, "checked_blocks": _COUNT, "bit_write_review": _WRITE_REVIEW,
                             "diagnostics": {**_DIAGNOSTICS["diagnostics"], "maxItems": 15}}}},
         ["status", "code", "compile", "cold_reopen", "output_path", "gx3_ref", "static_diagnostics"]),
 }
@@ -227,6 +230,10 @@ def gx3_output_schema(name):
                                "properties": {**detail, "native_diagnostic": _SIMULATOR_NATIVE_DIAGNOSTIC}})
     if name in _AUTHORING:
         detail, required = _AUTHORING[name]
+        if "compile" in detail:
+            summary = {"errors": _NULLABLE_COUNT, "warnings": _NULLABLE_COUNT, "check_warnings": _NULLABLE_COUNT,
+                       "check_program_enabled": _NULLABLE_FLAG, "warning_total": _NULLABLE_COUNT, "message": _TEXT}
+            detail = {**detail, "native_summary": {"type": "object", "properties": summary, "required": list(summary)}}
         if "output_path" in detail:
             detail = {**detail, "output_check": _OBJECT, "engineering_delivery": {
                 "type": "object", "required": ["artifact", "checks", "required_checks", "goal_status", "scenarios"],

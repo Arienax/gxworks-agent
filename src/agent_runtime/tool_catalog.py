@@ -421,6 +421,7 @@ def native_definitions(generation):
         '已有 GXW 的正文和声明绑定实际 Program 与任务。'
         '新建时完整 PROGRAM 经确认后由可见 GX Works2 导入 ASC、全部编译、保存和冷重开。'
         '仅正文或无可用环境时保留 ST 源码和全局标签 CSV。交付和检查见 delivery、validation、st_check。'
+        '按 validation.native_summary 分别报告错误、编译警告、程序检查警告与合计，未知计数不可报零。'
     ),
     _engineering_st_schema(),
     _create_st_candidate, confirmation_required=True)

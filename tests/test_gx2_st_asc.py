@@ -35,6 +35,75 @@ def build(text=BUNDLE, cpu='FX3U'):
     return prepare_source_candidate(text, [LAMP], plc_model=cpu)
 
 
+def test_asc_line_comments_follow_syntax_ranges_and_preserve_crlf():
+    text = ("PROGRAM Main\r\nVAR sText : STRING; END_VAR\r\n(* 保留 // 原文 *)\r\n"
+            "sText := 'http://abc'; // 注释 (* 内容 *)\r\nEND_PROGRAM // 结束")
+    candidate, report = prepare_source_candidate(text, plc_model='L02')
+    expected = text.replace('// 注释 (* 内容 *)', '(* 注释 ( * 内容 * ) *)').replace('// 结束', '(* 结束 *)')
+    assert candidate['source_text'] == expected
+    change, = report['source_corrections']
+    assert change['code'] == 'ST_GX2_LINE_COMMENT' and change['line'] == 4
+    same, checked = prepare_source_candidate(expected, plc_model='L02')
+    assert same == candidate and 'source_corrections' not in checked
+
+
+@pytest.mark.parametrize('cpu', ['FX3U', 'L02', 'Q03UDV'])
+def test_signed_device_comparison_and_complementary_coil_are_lowered_in_place(cpu):
+    text = """PROGRAM ScanMain
+VAR iCompareD21 : INT; END_VAR
+IF X0 THEN
+    D21 := D21 + 1;
+    IF D21 < 30000 THEN D20 := 1; END_IF;
+END_IF;
+IF X2 THEN Y3 := FALSE; ELSE Y3 := TRUE; END_IF;
+END_PROGRAM"""
+    result, checked = prepare_source_candidate(text, plc_model=cpu)
+    source = result['source_text']
+    assert 'iCompareD212 : INT;' in source
+    assert 'D21 := D21 + 1;\n    iCompareD212 := D21;\n    IF iCompareD212 < 30000' in source
+    assert 'Y3 := NOT(X2);' in source and source.count('Y3 :=') == 1
+    assert [row['code'] for row in checked['source_corrections']] == [
+        'ST_GX2_INT_COMPARISON', 'ST_SINGLE_OUTPUT_WRITE']
+    assert prepare_source_candidate(source, plc_model=cpu)[0] == result
+
+
+def test_early_output_reset_is_removed_only_when_overwritten_without_observers():
+    source = """PROGRAM ScanMain
+IF X0 THEN D0 := 0; Y3 := FALSE; END_IF;
+Y3 := X1;
+END_PROGRAM"""
+    def lower(text):
+        return prepare_source_candidate(text, plc_model='L02')[0]['source_text']
+    assert 'Y3 := FALSE;' not in lower(source)
+    for middle in ('Y4 := Y3;', 'Y4 := Y03;', 'IF X2 THEN RETURN; END_IF;'):
+        text = source.replace('Y3 := X1;', middle + '\nY3 := X1;')
+        assert lower(text) == text
+    for text in (source.replace('D0 := 0; ', ''), source.replace('Y3 := X1;', 'IF X1 THEN Y3 := TRUE; END_IF;')):
+        assert lower(text) == text
+
+
+@pytest.mark.parametrize('cpu', ['FX1N', 'L02', 'Q03UDV'])
+def test_bit_string_counters_are_rejected_before_native_import(cpu):
+    source = ('PROGRAM Main\nVAR bits : WORD; n : INT; END_VAR\n'
+              'bits := bits - 1;\nbits := 1 + bits;\nCASE bits OF 1: n := 0; END_CASE;\nbits := n;\nEND_PROGRAM')
+    report = inspect_st_program(source, plc_model=cpu)
+    errors = [row for row in report['findings'] if row['code'] == 'ST_TYPE']
+    assert [row['line'] for row in errors] == [3, 4, 5, 6]
+    assert all(row['severity'] == 'error' and 'INT' in row['suggested_fix'] for row in errors)
+    with pytest.raises(ValueError, match='WORD := INT'):
+        prepare_source_candidate(source, plc_model=cpu)
+    valid = ('PROGRAM Main\nVAR bits : WORD; mask : WORD; n : INT; END_VAR\n'
+             'bits := bits AND mask; n := n + 1; D0 := D0 - 1;\nEND_PROGRAM')
+    assert prepare_source_candidate(valid, plc_model=cpu)[1]['status'] == 'passed'
+
+
+@pytest.mark.parametrize('op', ['+', '-', '*', '/', 'MOD'])
+def test_gx2_bit_string_pair_is_not_numeric_even_when_types_match(op):
+    text = f'VAR bits : WORD; mask : WORD; END_VAR\nbits := bits {op} mask;'
+    report = inspect_st_program(text, plc_model='L02')
+    assert any(row['code'] == 'ST_TYPE' and op in row['message'] for row in report['findings'])
+
+
 def test_lower_by_interface_recheck_corrected_text_and_preserve_original_scope():
     candidate, report = build()
     src = candidate['source_text']
@@ -252,7 +321,19 @@ def test_asc_feedback_distinguishes_allocation_conflict_from_duplicate_coil():
     assert conflict['severity'] == 'error' and conflict['source_name'] == 'Process'
     assert '自动分配范围' in conflict['suggested_fix']
     assert duplicate['severity'] == 'warning' and duplicate['message'] == 'M609'
+    assert duplicate['native_severity'] == 'CheckWarning'
     assert '软元件' in duplicate['suggested_fix']
+
+
+def test_missing_native_warning_counts_are_not_reported_as_zero():
+    from application.engineering_delivery import native_compile_summary
+
+    for missing in ('warnings', 'check_warnings'):
+        counts = dict(errors=0, warnings=0, check_warnings=0, check_program_enabled=True)
+        del counts[missing]
+        summary = native_compile_summary(**counts)
+        assert summary[missing] is None and summary['warning_total'] is None
+        assert '警告合计 未知' in summary['message']
 
 
 def test_web_full_st_asc_is_prepared_on_accept_and_available_for_download(tmp_path, monkeypatch):
@@ -318,7 +399,7 @@ def test_confirmed_asc_reports_each_phase_and_does_not_repeat(tmp_path, monkeypa
             gx_compile='failed' if failed else 'passed',
             native_save='passed',
             phase='cold_reopen',
-            counts={'Error': int(failed), 'Warning': 0, 'CheckWarning': 0},
+            counts={'Error': int(failed), 'Warning': 2, 'CheckWarning': 3},
         )
         if failed:
             report['diagnostics'] = {
@@ -356,6 +437,13 @@ def test_confirmed_asc_reports_each_phase_and_does_not_repeat(tmp_path, monkeypa
     validation = meta['validation']
     assert validation['source_corrections']
     assert validation['asc_import'] == ('failed' if stage == 'asc_import' else 'passed')
+    if stage == 'asc_import':
+        assert 'native_summary' not in validation
+    else:
+        summary = validation['native_summary']
+        assert summary['errors'] == int(stage == 'compile')
+        assert (summary['warnings'], summary['check_warnings'], summary['warning_total']) == (2, 3, 5)
+        assert summary['message'] in validation['messages']
     if stage == 'completed':
         assert meta['artifacts']['st_source'] == 'program.txt' and meta['artifacts']['gxw'] == 'program.gxw'
         assert validation['cold_reopen'] == 'passed' and meta['delivery']['primary_artifact'] == 'gxw'

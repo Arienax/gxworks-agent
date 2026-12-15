@@ -263,7 +263,7 @@ def _register_gx3_authoring_tools(registry):
                  "标准定时器实例用 TON，如 {name:'tonWait',data_type:'TON'}，调用 tonWait(IN := bRun, PT := T#500ms)，"
                  "读取 tonWait.Q 和 tonWait.ET。实例不设标量初值或设备地址。"},
              "initial": {"type": ["string", "number", "boolean", "null"], "maxLength": 128,
-                         "description": "基础类型标量初值，null 清除。"},
+                         "description": "基础类型标量初值，BOOL 用 TRUE/FALSE，整数核对符号及位宽。null 清除。"},
              "comment": {"type": ["string", "null"], "maxLength": 1024}}
     local = edits({**label, "class": {"enum": ["VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]}},
                   ["name", "data_type"])
@@ -276,7 +276,7 @@ def _register_gx3_authoring_tools(registry):
                               ["name", "data_type"]),
         "local_labels": edits({"pou": {**label["name"], "description": "新建工程主程序固定为 ProgPou。编辑已有工程用实际 POU 名。"},
                                "declarations": local}, ["pou", "declarations"]) | {
-            "description": "新工程用 [{pou:'ProgPou',declarations:[{name:'iChannel',data_type:'INT'}]}]。"
+            "description": "新工程用 [{pou:'ProgPou',declarations:[{name:'iChannel',data_type:'INT'}]}]。避免单字母 i、k。"
                            "现有 ST/LD Program 用 VAR，ST Function 还可用 VAR_INPUT，ST FB 另可用 VAR_OUTPUT、VAR_IN_OUT。按名合并，保留原类别。"},
         "new_pous": edits({"name": label["name"], "pou_type": {"enum": ["program", "function_block", "function"]},
                            "language": {"const": "st", "default": "st"}, "st_text": st,
@@ -353,7 +353,9 @@ def _register_gx3_authoring_tools(registry):
          ["plc_model", "requirement"], {}),
         ("validate_gx3_st", "按 GX3 CPU 预检 ST 或 Inline ST。新建时可先用 get_gx3_st_context 查工艺范例。新声明与正文一起提交，创建或编辑时沿用同一组字段。"
          "新工程主程序固定为 ProgPou，必填顶层 st_text，创建时沿用此字段。X/Y 在正文直接引用。"
-         "绑定工程时可用 source 选择 POU 或 source_id，同语言有多个来源时必选。传 source_plc_model 检查迁移。读取 diagnostics 的位置、声明和修改建议。" + ST_GUIDANCE,
+         "绑定工程时可用 source 选择 POU 或 source_id，同语言有多个来源时必选。传 source_plc_model 检查迁移。读取 diagnostics 的位置、声明和修改建议。"
+         "局部下标使用 iIndex、iOffset 等名称，避免单字母 i、k。source_corrections 说明生成时的改写，"
+         "bit_write_review 列出仍需复核的 BOOL 多处赋值行号。" + ST_GUIDANCE,
          {**handle, **declarations, "plc_model": model, "st_text": {**st, "description": "预检的可执行正文。新工程对应 ProgPou，声明用 local_labels 或 global_labels。"},
           "source_plc_model": model, "source": text,
           "language": {"enum": ["st", "inline_st"], "default": "st"}, "device_points": {"type": "object",
@@ -437,6 +439,9 @@ def _register_gx3_authoring_tools(registry):
          {"request_key": REQUEST_KEY_SCHEMA, "scenario_id": scenario_id}, ["request_key"], {}),
     )
     for name, description, properties, required, constraints in definitions:
+        if name in (*GX3_FILE_TOOL_NAMES, GX3_COMPILE_STATUS_TOOL):
+            description += (" 编译后按 native_summary 分别报告错误、编译警告、程序检查警告及警告合计。"
+                            "未启用检查或计数未知时不得报告零警告。")
         def handler(context, arguments, name=name):
             if (name == GX3_SCENARIO_TOOL or "scenarios" in arguments or "recheck_of" in arguments) and not context.allow_gx3_scenario:
                 raise ToolPreconditionError("PERMISSION_DENIED", "Simulator3 场景需要 MCP --mode local。")

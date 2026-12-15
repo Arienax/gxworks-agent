@@ -532,7 +532,7 @@ class WorkbenchService:
                 validation = version.get("validation") or {}
                 result["validation"] = {key: validation[key] for key in (
                     "asc_export", "asc_import", "gx_compile", "native_save", "cold_reopen",
-                    "native_phase", "native_compile_message") if key in validation}
+                    "native_phase", "native_compile_message", "native_counts", "native_summary") if key in validation}
             result["engineering_delivery"] = evaluate_gx2_version(
                 self.projects, project_id, version, run_ids=run_ids, required_checks=required_checks)
         elif run_ids or required_checks:

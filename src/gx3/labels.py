@@ -5,7 +5,7 @@
 from collections import defaultdict
 import re
 
-from plc.st_frontend import STParseError, parse_initializer
+from plc.st_frontend import parse_initializer
 from plc.validation import parse_device_reference
 
 from .container import read_database
@@ -19,6 +19,8 @@ _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 DECLARATION_PRIMITIVES = frozenset({"BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"})
 # PLCopen represents standard FB instances as derived types, never as scalars.
 ST_LIBRARY_FB_TYPES = {"ton": "TON"}
+# Bare index names rejected on native ST declaration import (case insensitive).
+ST_LOCAL_NAME_CONFLICTS = {"I": "iIndex", "K": "iOffset"}
 _RESERVED = DECLARATION_PRIMITIVES | frozenset(
     ("ARRAY OF STRUCT END_STRUCT TYPE END_TYPE TRUE FALSE VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT VAR_GLOBAL END_VAR "
      "PROGRAM END_PROGRAM FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK "
@@ -49,6 +51,27 @@ def validate_declaration_name(value, cpu):
     suggestion = f"i{value[0].upper()}{value[1:]}"
     raise ValueError(f"GX Works3 identifier {value!r} conflicts with {conflict} {token}. "
                      f"Use a name with a type prefix, such as {suggestion!r}.")
+
+
+def validate_initial_value(name, data_type, value):
+    """The IEC initializer grammar accepts literals that native label import rejects."""
+    dtype = data_type.upper()
+    try:
+        parse_initializer(value, dtype, gx3=True)
+    except (ValueError, IndexError) as error:
+        raise ValueError(f"Invalid {dtype} initial value for {name!r}: {value!r}.") from error
+    token = value.upper().replace("_", "")
+    message = f"{name} 的 {dtype} 初值 {value!r} 不匹配。"
+    if dtype != "BOOL" and re.fullmatch(r"(?:BOOL#)?(?:TRUE|FALSE)", token):
+        raise ValueError(message + "请使用与声明类型一致的数值。")
+    if re.fullmatch(r"[+-]?\d+", token):
+        number = int(token)
+        if dtype == "BOOL" and number not in (0, 1):
+            raise ValueError(message + "布尔量建议使用 TRUE 或 FALSE。")
+        if dtype in {"INT", "DINT"}:
+            limit = 32768 if dtype == "INT" else 2147483648
+            if not -limit <= number < limit:
+                raise ValueError(message + f"可用范围为 {-limit} 到 {limit - 1}。")
 
 
 def scalar_label_rows(specs, group, cpu):
@@ -86,8 +109,8 @@ def scalar_label_rows(specs, group, cpu):
             if not 0 < len(initial) <= 128 or ";" in initial:
                 return None
             try:
-                parse_initializer(initial, dtype, gx3=True)
-            except (STParseError, ValueError, IndexError):
+                validate_initial_value(name, dtype, initial)
+            except ValueError:
                 return None
         comment = spec.get("comment")
         if comment is not None and (not isinstance(comment, str) or len(comment) > 1024 or "\0" in comment):

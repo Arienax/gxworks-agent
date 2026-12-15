@@ -22,7 +22,8 @@ def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_sp
     return inspect_analysis(analysis, hardware_context=hardware_context, confirmed_spec=confirmed_spec)
 
 
-def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None, require_pou_body=False):
+def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None, require_pou_body=False,
+                     native_block=False):
     """Inspect the same source and lexical scopes used by reference consumers."""
     source, model, language = analysis.source, analysis.cpu, analysis.language
     project_context, gx3 = analysis.context, analysis.gx3
@@ -58,6 +59,9 @@ def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None, re
         if require_pou_body and (not parser.parsed.body_only or parser.unit.declarations or parser.unit.types or not body):
             inspector.finding('GX3_POU_BODY', 'A new POU requires executable ST without a POU header or declarations.',
                               suggested_fix='在 new_pous 的 st_text 中填写可执行语句，接口和局部变量放入该项的 local_labels，类型放入 structs。')
+        elif native_block and (not parser.parsed.body_only or parser.unit.declaration_ranges):
+            inspector.finding('GX3_POU_BODY', 'GX Works3 ST blocks require executable statements without declarations.',
+                              suggested_fix='正文只写执行语句，移除 PROGRAM 外壳。变量放入 local_labels 或 global_labels，类型放入 structs。')
         elif not body and gx3 and (parser.unit.declarations or parser.parsed.declarations or parser.parsed.types):
             inspector.finding('GX3_DECLARATION_COVERAGE', 'Declaration-only source requires native declaration verification',
                               severity='unverified')
@@ -113,6 +117,12 @@ def inspect_analysis(analysis, *, hardware_context=None, confirmed_spec=None, re
         'constraint_checks': inspector.constraint_checks,
         'devices': sorted(inspector.devices),
         'native': 'unverified', 'requirements': 'unverified', 'runtime': 'unverified'}
+    if gx3:
+        # Branches may be mutually exclusive. Keep review locations separate from warnings.
+        result['repeated_bit_writes'] = [
+            dict(target=name, count=len(lines), lines=lines[:16])
+            for name, lines in inspector.bit_writes.items() if len(lines) > 1
+        ]
     if not gx3 and language == 'st' and confirmed_spec and confirmed_spec.get('behavior_constraints'):
         from simulator.bounded import check_confirmed_behavior
         behavior = check_confirmed_behavior({'st_code':source, **({'project_context':project_context} if project_context else {})},

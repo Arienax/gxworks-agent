@@ -13,7 +13,7 @@ from threading import Lock
 from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
-from application.engineering_delivery import gx3_delivery, gx3_file_id
+from application.engineering_delivery import gx3_delivery, gx3_file_id, native_compile_summary
 from gx3.fbd_catalog import fbd_capability
 from application.gx3_inspection import _fbd_node, _part, _select_source, _short, _size
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
@@ -66,11 +66,18 @@ def _scenario_coverage(project, xref, receipt):
                 unexercised_outputs=ordered(outputs - observed), coverage_warnings=warnings)
 
 
+def _native_summary(compiled):
+    row = compiled["compile"]
+    return native_compile_summary(**{key: row.get(key) for key in
+                                    ("errors", "warnings", "check_warnings", "check_program_enabled")})
+
+
 def _check_warning_evidence(compiled):
-    count = compiled["compile"]["check_warnings"]
+    row = compiled["compile"]
+    count = row["check_warnings"] if row["check_program_enabled"] else None
     if count:
         return [f"GX Works3 原生程序检查报告了 {count} 条 check_warnings；当前原生接口只返回计数不返回逐行文本，"
-                "请结合 static_diagnostics 或在 GX Works3 中复核。"]
+                "可结合 static_diagnostics 或各 ST 预检中的 bit_write_review 排查多处赋值，在 GX Works3 中复核原文。"]
     return []
 
 
@@ -221,22 +228,58 @@ def _inspect_new_pou(spec, cpu, context):
     report = inspect_analysis(analysis, require_pou_body=True)
     for row in report["findings"]:
         row["pou"] = spec["name"]
+    for row in report["repeated_bit_writes"]:
+        row["pou"] = spec["name"]
     return report
 
 
 def _inspect(text, cpu, language, context, new_pous=()):
-    from plc.st_validation import inspect_st_program
+    from plc.st_references import STAnalysis
+    from plc.st_validation import inspect_analysis
 
-    report = inspect_st_program(text, plc_model=cpu, language=language, project_context=context)
+    analysis = STAnalysis(text, cpu, language=language, project_context=context)
+    report = inspect_analysis(analysis, native_block=True)
     for spec in new_pous:
         other = _inspect_new_pou(spec, cpu, context)
         report["findings"].extend(other["findings"])
+        report["repeated_bit_writes"].extend(other["repeated_bit_writes"])
         for key, count in other["counts"].items():
             report["counts"][key] += count
         for key in ("status", "syntax"):
             if other[key] == "failed" or report[key] == "passed":
                 report[key] = other[key]
     return report
+
+
+def _prepare_st(text, cpu, language, context, declarations, *, fresh, budget=4300):
+    """Validate the same executable block and native label tables used by create."""
+    from gx3.st_generation import lower_local_writes, split_local_declarations
+
+    changes = []
+    if fresh:
+        text, declarations = split_local_declarations(text, cpu, declarations, changes)
+    draft = _draft(cpu, context, declarations)
+    report = _inspect(text, cpu, language, draft, declarations.get("new_pous", ()))
+    if fresh and report["status"] == "passed" and report["repeated_bit_writes"]:
+        rewrites = []
+        lowered, updated = lower_local_writes(text, cpu, declarations, rewrites)
+        if lowered != text:
+            # A warning reduction is optional. Do not replace a checked program
+            # if the CPU cannot bind the generated labels or conversions.
+            try:
+                revised = _draft(cpu, context, updated)
+            except ToolPreconditionError as error:
+                if error.code != "invalid_declarations":
+                    raise
+            else:
+                checked = _inspect(lowered, cpu, language, revised, updated.get("new_pous", ()))
+                if checked["status"] == "passed" and checked["counts"]["warning"] <= report["counts"]["warning"]:
+                    text, declarations, draft, report = lowered, updated, revised, checked
+                    changes.extend(rewrites)
+    result = _summary(report, draft, budget=budget)
+    if changes:
+        result["source_corrections"] = changes
+    return text, declarations, draft, result
 
 
 def _import_declarations(raw, cpu, declarations, evidence):
@@ -290,12 +333,24 @@ def _severity(row):
     return {"error": 0, "warning": 1, "unverified": 2}.get(row["severity"], 3)
 
 
+def _write_review(writes, budget):
+    if not writes:
+        return {}
+    targets = _part(writes, 32, lambda row: row, budget=budget)
+    return dict(bit_write_review=dict(
+        target_count=len(writes), targets=targets,
+        truncated=len(targets) < len(writes) or any(row["count"] > len(row["lines"]) for row in targets),
+        message="同一 ST 块内的 BOOL 多处赋值，按目标列出行号。[*] 汇总动态下标，请核对是否同一元素及写入顺序。"
+                "这是静态线索，与原生警告分开统计。"))
+
+
 def _summary(report, context, *, limit=30, budget=4300):
     rows = sorted(report["findings"], key=_severity)
     diagnostics = _part(rows, limit, lambda row: _diagnostic(row, report["plc_model"], context), budget=budget)
     return dict(plc_model=report["plc_model"], dialect=report["dialect"], language=report["evidence"]["language"],
                 status=report["status"], syntax=report["syntax"], diagnostic_count=len(rows),
                 diagnostics=diagnostics, truncated=len(diagnostics) < len(rows),
+                **_write_review(report.get("repeated_bit_writes"), min(budget, 2600)),
                 **{f"{key}_count": count for key, count in report["counts"].items()})
 
 
@@ -462,17 +517,25 @@ class GX3Authoring:
             raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", _short(str(error), 240)) from error
         # Preserve handles, counts and stage outcomes while reducing optional detail.
         detail = (result.get("result") or {}) if name == "get_gx3_compile_status" else result
-        arrays = [(detail, "next_actions"), (result, "migration_findings"), (result, "diagnostics"),
+        if (name in {"compile_gx3_project", "get_gx3_compile_status"} and "compile" in detail
+                and "native_summary" not in detail):
+            # Previously recorded requests have the original native counters.
+            detail["native_summary"] = _native_summary(detail)
+        reviews = [result, result.get("static_check", {}), detail.get("static_diagnostics", {}),
+                   *reversed(result.get("static_checks", ()))]
+        arrays = [(check["bit_write_review"], "targets") for check in reviews if "bit_write_review" in check]
+        arrays.extend((check, "source_corrections") for check in reviews if "source_corrections" in check)
+        arrays.extend([(detail, "next_actions"), (result, "migration_findings"), (result, "diagnostics"),
                   (result, "rung_summaries"), (result.get("ladder_static_check", {}), "rung_summaries"),
                   (result.get("ladder_static_check", {}), "diagnostics"),
                   (result, "changed_members"), (detail.get("static_diagnostics", {}), "diagnostics"),
-                  (result.get("static_check", {}), "diagnostics")]
+                  (result.get("static_check", {}), "diagnostics")])
         arrays.extend((item, "diagnostics") for item in reversed(result.get("static_checks", ())))
         for owner, key in arrays:
             values = owner.get(key)
             while values and len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 7400:
                 values.pop()
-                if key in {"diagnostics", "rung_summaries"}:
+                if key in {"diagnostics", "rung_summaries", "targets", "source_corrections"}:
                     owner["truncated"] = True
         goal = detail.get("engineering_delivery")
         if goal and name != "get_gx3_compile_status":
@@ -702,7 +765,8 @@ class GX3Authoring:
                 checked = validate_fbddb_edits(raw, result, output_path=saved, adapter=adapter, timeout=timeout)
             compiled = _compile_result(checked.native)
             native_workers = dict(compile=checked.native.worker, cold_reopen=checked.native.cold_reopen.worker)
-            reply.update(compile=compiled, comparison=checked.comparison, evidence_boundary=[_NATIVE],
+            reply.update(compile=compiled, native_summary=_native_summary(compiled),
+                         comparison=checked.comparison, evidence_boundary=[_NATIVE],
                          layout_metrics=layout["metrics"], worksheet_id=edit_plan.worksheet_id, program=edit_plan.program,
                          canvas_index=canvas_index,
                          worker_process_ids={key: worker.pid if worker else None for key, worker in native_workers.items()})
@@ -814,8 +878,8 @@ class GX3Authoring:
                 item["language"] == ("ST" if language == "st" else "LD") for item in entry.project["sources"])):
             selected, summary = _select_edit_source(entry, language, source)
         declarations = _declarations(structs, global_labels, local_labels, new_pous)
-        context = _draft(cpu, _context(entry, selected, device_points), declarations)
-        result = _summary(_inspect(st_text, cpu, language, context, new_pous or ()), context)
+        _, _, context, result = _prepare_st(st_text, cpu, language, _context(entry, selected, device_points),
+                                             declarations, fresh=entry is None and language == "st")
         if summary:
             result["source_id"] = summary["source_id"]
         if source_plc_model:
@@ -901,13 +965,16 @@ class GX3Authoring:
                         next_actions=[_action("create_gx3_project", dict(plc_model=cpu, language=language,
                                                                          output_path=str(output)))])
         if language == "st" and (initial_st_text is not None or declarations):
-            context = _draft(cpu, _context(), declarations)
-            check = _summary(_inspect(initial_st_text or "", cpu, "st", context, new_pous or ()), context, budget=2300)
+            submitted = tuple(declarations)
+            body, declarations, _, check = _prepare_st(initial_st_text or "", cpu, "st", _context(),
+                                                        declarations, fresh=True, budget=2300)
+            if initial_st_text is not None:
+                initial_st_text = body
             reply["static_check"] = check
             if check["error_count"]:
                 return dict(reply, status="failed", code="GX3_STATIC_ERRORS", evidence_boundary=[_STATIC],
                             next_actions=[_action("validate_gx3_st", dict(plc_model=cpu),
-                                                  required=("st_text", *declarations))])
+                                                  required=("st_text", *submitted))])
         ladder = None
         if initial_rungs is not None:
             check, ladder = plan_ladder_rungs(initial_rungs, plc_model=cpu)
@@ -950,7 +1017,8 @@ class GX3Authoring:
                 compiled, compiled_raw = self._import_ladder(
                     stage, Path(work) / "compiled.gx3", ladder, plc_model=cpu,
                     expected_comments=dict(islice(comments.items(), _COMMENT_SAMPLE_SIZE)))
-                reply.update(status=compiled["status"], code=compiled["code"], compile=compiled)
+                reply.update(status=compiled["status"], code=compiled["code"], compile=compiled,
+                             native_summary=_native_summary(compiled))
                 if compiled_raw is None:
                     reply["engineering_delivery"] = gx3_delivery(cpu, compilation=compiled)
                     return reply
@@ -961,7 +1029,8 @@ class GX3Authoring:
                 stage.write_bytes(raw)
                 compiled, compiled_raw = self._compile(stage, Path(work) / "compiled.gx3", check_program=True,
                                                        expected_comments=dict(islice(comments.items(), _COMMENT_SAMPLE_SIZE)))
-                reply.update(status=compiled["status"], code=compiled["code"], compile=compiled)
+                reply.update(status=compiled["status"], code=compiled["code"], compile=compiled,
+                             native_summary=_native_summary(compiled))
                 if compiled_raw is not None:
                     raw, state = compiled_raw, "compiled"
             published, entry = self._publish(raw, output, state, verify_output=verify_output, expected_comments=comments,
@@ -1020,7 +1089,8 @@ class GX3Authoring:
                                 next(item for item in source["blocks"] if item["id"] == block))
                     draft = STAnalysis(args[0], cpu, language=kind, project_context=context,
                                        interfaces=entry.st_context.interfaces)
-                    check = _summary(inspect_analysis(draft), context, budget=2950 if st_count == 1 else 850)
+                    check = _summary(inspect_analysis(draft, native_block=True), context,
+                                     budget=2950 if st_count == 1 else 850)
                     if pending:
                         check["reference_impact"] = dict(status="unverified", reason="pending_declaration_import")
                     else:
@@ -1131,7 +1201,7 @@ class GX3Authoring:
                     expected_comments=dict(islice(((k, v) for k, v in comments.items() if v), _COMMENT_SAMPLE_SIZE)))
         if ladder is not None or compile_after_edit:
             from gx3.container import read_container
-            evidence["compile"] = compiled
+            evidence.update(compile=compiled, native_summary=_native_summary(compiled))
             if imported is None:
                 return dict(status="failed", code=compiled["code"], output_path=None, gx3_ref=None, compile_state=None,
                             engineering_delivery=gx3_delivery(cpu, source_id=source_id, compilation=compiled),
@@ -1217,6 +1287,7 @@ class GX3Authoring:
 
         cpu = entry.project["cpu"]
         counts, diagnostics, count = Counter(error=0, warning=0, unverified=0), [], 0
+        writes = []
         for source, summary in zip(entry.project["sources"], entry.sources):
             if source["language"] == "ST":
                 language, blocks = "st", source.get("blocks", ())
@@ -1231,12 +1302,15 @@ class GX3Authoring:
                 count += 1
                 report = inspect_analysis(entry.st_context.block(source, block, language))
                 counts.update(report["counts"])
+                writes.extend(dict(row, source_id=summary["source_id"], block_id=block["id"])
+                              for row in report["repeated_bit_writes"])
                 for row in report["findings"]:
                     if row["severity"] in {"error", "warning"}:
                         diagnostics.append(dict(_diagnostic(row, cpu, context), source_id=summary["source_id"],
                                                 block_id=block["id"], language=language))
         rows = _part(sorted(diagnostics, key=_severity), 15, lambda row: row, budget=5400)
         return dict(dialect="gx3_strict", checked_blocks=count, diagnostics=rows, truncated=len(rows) < len(diagnostics),
+                    **_write_review(writes, 4600),
                     **{f"{key}_count": value for key, value in counts.items()})
 
     def get_gx3_compile_status(self, *, request_key, scenario_id=None):
@@ -1277,7 +1351,8 @@ class GX3Authoring:
             if on_return is not None:
                 on_return(compiled)
         diagnostics = self._project_diagnostics(entry)
-        receipt = dict(compiled, output_path=None, gx3_ref=None, static_diagnostics=diagnostics,
+        receipt = dict(compiled, native_summary=_native_summary(compiled),
+                       output_path=None, gx3_ref=None, static_diagnostics=diagnostics,
                        evidence_boundary=[_NATIVE, _STATIC, *_check_warning_evidence(compiled)], next_actions=[])
         source_id = gx3_file_id(entry.path, source)
         if raw is not None:

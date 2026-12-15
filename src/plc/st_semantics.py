@@ -13,7 +13,7 @@ from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_de
     SUPPORTED_PLC_MODELS, parse_device_address, device_address_status, _validate_device_address,
     _is_read_only_special_device, _validate_instruction_boundaries, _validate_source_operand_types,
     _validate_writable_device)
-from plc.st_frontend import GX3_TYPED_DEVICE, STUncovered, Declaration, Unit, parse_body, parse_initializer
+from plc.st_frontend import GX3_TYPED_DEVICE, STUncovered, Declaration, Unit, indexed_target, parse_body, parse_initializer
 from plc.st_feedback import call_hint, operator_hint
 from plc.instruction_definition import ValueType, DefinitionError
 from gxw.declarations import _type_parts, CLASS_CODES, BASIC_TYPES
@@ -1796,6 +1796,19 @@ class Inspector(_DeviceInspector):
             if callable(expression_entry) and expression_entry(node[1], cpu=self.model):
                 expression_contract = self._structured_expression_contract(node)
         left, right = self.value_type(node[2]), self.value_type(node[3])
+        if not self.symbols.gx3 and node[1] in {'+', '-', '*', '/', 'MOD'}:
+            # Family 'word' covers both INT and WORD. GX2 does not accept
+            # bit-string labels as numeric counters, even for "+ 1".
+            for operand in node[2:4]:
+                if operand[0] not in {'atom', 'index', 'member'}:
+                    continue
+                exact = self._exact_iec_type(operand)
+                if exact in {'WORD', 'DWORD'}:
+                    name = operand[1] if operand[0] == 'atom' else ''
+                    self.finding('ST_TYPE', f"GX Works2 算术运算 {node[1]} 的操作数 {name} 为位串 {exact}。",
+                                 offset=operand[-1], suggested_fix=(
+                                     '计数、索引和算术量按范围声明为 INT 或 DINT，并同步核对关联赋值。'
+                                     '需要保留位串时，先确认范围再显式转换为整数。'))
         numeric = {'word', 'dword', 'real', 'time'}
         fx_k_expression = bool(expression_contract and self._is_fx_k_expression_contract(expression_contract))
         if (not fx_k_expression and left != right and 'unknown' not in {left, right}
@@ -1955,6 +1968,13 @@ class Inspector(_DeviceInspector):
             if self.model in SUPPORTED_PLC_MODELS:
                 self.guard(_validate_writable_device, target[1], '$.st_code', self.model)
         numeric = {'word', 'dword', 'real'}
+        if (not self.symbols.gx3 and declaration and left == right and left in {'word', 'dword'}
+                and value[0] in {'atom', 'index', 'member'} and self.reference(value) is not None):
+            dest, src = self._exact_iec_type(target), self._exact_iec_type(value)
+            if {dest, src} in ({'WORD', 'INT'}, {'DWORD', 'DINT'}):
+                self.finding('ST_TYPE', f'GX Works2 目标 {declaration.name} 赋值类型不一致，{dest} := {src}。',
+                             offset=target[-1], suggested_fix=(
+                                 '两端计数量统一使用 INT 或 DINT。需保留位串时，确认范围后显式转换。'))
         if left != right and 'unknown' not in {left, right} and not {left, right} <= numeric:
             if not (left.startswith('array:') and right == 'array' or left.startswith('structure:') and right == 'structure'):
                 self.finding('ST_TYPE', f'Assignment types differ: {left}/{right}', offset=target[-1])
@@ -2255,7 +2275,11 @@ class Inspector(_DeviceInspector):
                 self.body(statement[2], loop_depth)
             elif kind == 'case':
                 selector_type = self.value_type(statement[1])
-                if selector_type not in {'word', 'dword', 'unknown'}:
+                if not self.symbols.gx3 and self._exact_iec_type(statement[1]) in {'WORD', 'DWORD'}:
+                    name = statement[1][1] if statement[1][0] == 'atom' else ''
+                    self.finding('ST_TYPE', f'GX Works2 CASE 选择量 {name} 不能直接使用 WORD 或 DWORD 位串。',
+                                 offset=statement[1][-1], suggested_fix='按取值范围使用 INT 或 DINT 整数选择量。')
+                elif selector_type not in {'word', 'dword', 'unknown'}:
                     self.finding('ST_TYPE', 'CASE selector requires an integer')
                 ranges = []
                 for selections, body in statement[2]:
@@ -2359,6 +2383,10 @@ def gx3_device_unavailable(cpu, base):
 
 class GX3Inspector(Inspector):
     """Inspect GX3 source without applying GX2 call or device contracts."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.bit_writes = {}
 
     @property
     def fx5(self):
@@ -2517,6 +2545,15 @@ class GX3Inspector(Inspector):
             return
         left = self.expression_type(target, write=not initializing)
         right = self.expression_type(value)
+        if not initializing and left == 'BOOL':
+            if target[0] == 'atom':
+                self.bit_writes.setdefault(target[1], []).append(target.span.line)
+            elif element := indexed_target(target):
+                table, member = element
+                index = (target[1] if member else target)[2][0]
+                slot = index[1] if index.kind == 'atom' and index[1].isdigit() else '*'
+                key = f'{table}[{slot}]' + ('.' + member if member else '')
+                self.bit_writes.setdefault(key, []).append(target.span.line)
         if left and right and left != right and self.aggregate_shape(left) != self.aggregate_shape(right):
             self.finding('GX3_AGGREGATE_TYPE', f'Aggregate assignment differs: {left} := {right}',
                          offset=value[-1], suggested_fix='Match the structure type, array dimension lengths and element type.')

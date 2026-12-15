@@ -41,7 +41,9 @@ WORKFLOW_INSTRUCTIONS = (
     "Follow the tool's schema, output_contract and next_actions. Use search_plc_manual for PLC knowledge gaps. "
     "Reuse $conversation_ref or restore it with gxworks_read_context_unit. "
 ) + CLIENT_MANAGED_READ_INSTRUCTIONS + (
-    "Report task, save, compile, cold reopen and behavior results separately. Use engineering_delivery.goal_status "
+    "Report task, save, compile, cold reopen and behavior results separately. Report native_summary errors, "
+    "compiler warnings, program-check warnings and warning_total separately. Null counts are unknown. "
+    "Use engineering_delivery.goal_status "
     "and keep pending or unknown outcomes explicit. On error do not start an automatic repeated-submission loop. "
     "GX2 ST projects default to structured with labels. Full PROGRAM ... END_PROGRAM uses visible GX Works2 "
     "for ASC import, compile, save and cold reopen. Check Ladder body coverage separately from fb_calls. "

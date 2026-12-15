@@ -10,6 +10,25 @@ import os
 from application.workspace import canonical_hash
 
 
+def native_compile_summary(*, errors=None, warnings=None, check_warnings=None, check_program_enabled=None):
+    """Keep native counters independent of delivery status and truncated diagnostic rows."""
+    def count(value):
+        return value if type(value) is int and value >= 0 else None
+
+    errors, warnings = count(errors), count(warnings)
+    checked = count(check_warnings) if check_program_enabled is True else None
+    total = warnings + checked if warnings is not None and checked is not None else None
+
+    def display(value):
+        return str(value) if value is not None else "未知"
+
+    check_text = "未启用" if check_program_enabled is False else display(checked)
+    return dict(errors=errors, warnings=warnings, check_warnings=checked,
+                check_program_enabled=check_program_enabled, warning_total=total,
+                message=f"原生编译错误 {display(errors)}，编译警告 {display(warnings)}，"
+                        f"程序检查警告 {check_text}，警告合计 {display(total)}。")
+
+
 def _verdict(states):
     states = set(states)
     for status in ("failed", "blocked", "running", "pending"):

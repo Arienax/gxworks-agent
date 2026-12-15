@@ -7,27 +7,9 @@ from __future__ import annotations
 
 import re
 
-from .st_frontend import Node, parse_source
+from .st_frontend import parse_source
 from .st_semantics import bind_arguments, fx_negated_int_quotient
-
-
-def nodes(value):
-    if isinstance(value, (list, tuple)):
-        for item in value:
-            yield from nodes(item)
-    if isinstance(value, Node):
-        yield value
-
-
-def _apply(text, edits):
-    chunks = []
-    previous = 0
-    for start, end, replacement in sorted(edits):
-        if start < previous:
-            raise ValueError('Overlapping GX2 ST edits. Separate the affected calls into statements.')
-        chunks.extend((text[previous:start], replacement))
-        previous = end
-    return ''.join([*chunks, text[previous:]])
+from .st_source_edits import apply_edits as _apply, fresh_name as _fresh, nodes
 
 
 def _note(node, code, message):
@@ -144,16 +126,6 @@ def _calls(text, parsed, supplied, changes, plc_model):
     return _apply(text, edits)
 
 
-def _fresh(base, used):
-    name = base
-    index = 1
-    while name.upper() in used:
-        index += 1
-        name = base + str(index)
-    used.add(name.upper())
-    return name
-
-
 def _locals(text, parsed, supplied, changes):
     used = {n.upper() for n in re.findall(r'\w+', text)} | {r['name'].upper() for r in supplied}
     edits = []
@@ -257,10 +229,113 @@ def _single_write(text, parsed, supplied, changes):
     return _apply(text, edits)
 
 
+def _program_outputs(text, parsed, supplied, changes):
+    """Fold complementary branches and discard unobservable literal output resets."""
+    program = next(u for u in parsed.units if u.kind == 'program')
+    rows = [*supplied, *(d.native_row() for d in parsed.declarations + program.declarations)]
+    body = list(nodes(program.body))
+    edits = []
+
+    def coil(s):
+        if s.kind == 'assign' and s[1].kind == 'atom' and re.fullmatch(r'Y[0-9A-F]+', s[1][1]):
+            return s[1][1]
+
+    def literal(s):
+        return s[2][1] if s[2].kind == 'atom' and s[2][1] in ('TRUE', 'FALSE') else None
+
+    # This rewrite preserves the write at the branch, even for an output read later.
+    for branch in body:
+        if branch.kind != 'if' or len(branch[1]) != 1 or len(branch[2]) != 1:
+            continue
+        condition, yes = branch[1][0]
+        no = branch[2][0]
+        if len(yes) != 1 or not coil(no) or coil(yes[0]) != coil(no):
+            continue
+        if {literal(yes[0]), literal(no)} != {'TRUE', 'FALSE'}:
+            continue
+        start, end = branch.span.start, branch.span.end
+        if '(*' in text[start:end] or end >= len(text) or text[end] != ';':
+            continue
+        value = text[condition.span.start:condition.span.end]
+        negate = 'NOT' if literal(no) == 'TRUE' else ''
+        edits.append((start, end, f'{coil(no)} := {negate}({value})'))
+        changes.append(_note(branch, 'ST_SINGLE_OUTPUT_WRITE', f'{coil(no)} 的互补分支合并为一次输出。'))
+
+    # Skip anything that could observe an intermediate coil value through an alias.
+    if (len(parsed.units) == 1 and not any(n.kind in ('call', 'return', 'jump') for n in body)
+            and not any(r.get('member_devices') or re.match(r'^(?:%Q|(?:K\d+)?Y)', r.get('device') or '', re.I)
+                        for r in rows)
+            and not any(n.kind == 'atom' and re.match(r'^(?:%Q|K\d+Y|Y[0-9A-F]+[.Z])', n[1]) for n in body)):
+        for last in program.body:
+            name = coil(last)
+            if not name:
+                continue
+            aliases = re.compile('Y0*' + (name[1:].lstrip('0') or '0'))
+            uses = [n for n in body if n.kind == 'atom' and aliases.fullmatch(n[1])]
+            if len(uses) != 2 or uses[-1] is not last[1]:
+                continue
+            # Do not leave empty branches behind.
+            for branch in body:
+                if branch.kind != 'if':
+                    continue
+                for arm in [*(a for _, a in branch[1]), branch[2]]:
+                    for s in arm:
+                        if len(arm) > 1 and coil(s) == name and s[1] is uses[0] and literal(s):
+                            if '(*' in text[s.span.start:s.span.end]:
+                                continue
+                            edits.append((s.span.start, s.span.end, ''))
+                            changes.append(_note(s, 'ST_SINGLE_OUTPUT_WRITE',
+                                                 f'{name} 在读取前必定再次赋值，去掉较早的常量写入。'))
+    return _apply(text, edits)
+
+
+def _int_comparisons(text, parsed, supplied, changes):
+    """Use GX2's native signed comparison explicitly, at the original evaluation point."""
+    program = next(u for u in parsed.units if u.kind == 'program')
+    used = {s.upper() for s in re.findall(r'\w+', text)} | {r['name'].upper() for r in supplied}
+    temps, edits = {}, []
+    for branch in nodes(program.body):
+        if branch.kind != 'if':
+            continue
+        cond = branch[1][0][0]
+        if cond.kind != 'binary' or cond[1] not in ('<', '<=', '>', '>=', '=', '<>'):
+            continue
+        for word, limit in (cond[2:4], cond[2:4][::-1]):
+            if (word.kind != 'atom' or not re.fullmatch(r'D\d+', word[1])
+                    or limit.kind != 'atom' or not re.fullmatch(r'\d{1,5}', limit[1])
+                    or int(limit[1]) > 32767 or text[word.span.start:word.span.end].upper() != word[1]):
+                continue
+            if word[1] not in temps:
+                temps[word[1]] = _fresh('iCompare' + word[1], used)
+            temp = temps[word[1]]
+            start = branch.span.start
+            indent = re.match(r'[ \t]*', text[text.rfind('\n', 0, start) + 1:]).group()
+            edits.extend([(start, start, f'{temp} := {word[1]};\n{indent}'),
+                          (word.span.start, word.span.end, temp)])
+            changes.append(_note(word, 'ST_GX2_INT_COMPARISON',
+                                 f'{word[1]} 在判断前读入 {temp}，显式保留 GX2 默认的 INT 比较。'))
+    if temps:
+        block = '\n'.join(f'    {name} : INT;' for name in temps.values())
+        edits.append((program.header_end, program.header_end, f'\nVAR\n{block}\nEND_VAR'))
+    return _apply(text, edits)
+
+
 def lower_generated(text, parsed, supplied, changes, *, plc_model):
     from functools import partial
 
-    for lower in (partial(_calls, plc_model=plc_model), _locals, _single_write):
+    if parsed.line_comments:
+        edits = []
+        for span in parsed.line_comments:
+            content = text[span.start + 2 : span.end].rstrip('\r\n')
+            # Never let embedded delimiters open or end a native comment.
+            safe = re.sub(r'\((?=\*)|\*(?=\))', r'\g<0> ', content)
+            edits.append((span.start, span.start + 2 + len(content), f'(*{safe} *)'))
+        first = parsed.line_comments[0]
+        changes.append(dict(code='ST_GX2_LINE_COMMENT', line=first.line, column=first.column,
+                            message=f'GX Works2 ASC 将 {len(edits)} 处 // 行注释改为 (* … *)。'))
+        text = _apply(text, edits)
+        parsed = parse_source(text, gx3=False)
+    for lower in (partial(_calls, plc_model=plc_model), _locals, _int_comparisons, _program_outputs, _single_write):
         updated = lower(text, parsed, supplied, changes)
         if updated != text:
             text = updated
