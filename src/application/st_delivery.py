@@ -10,6 +10,7 @@ import hashlib
 from gxw.models import GXWFormatError
 from gxworks2.st_asc import ASCError, plan_asc
 
+from .engineering_delivery import native_compile_summary
 from .execution import DesktopResourceLock, ExecutionUnavailableError
 from .fbd import json_bytes
 
@@ -20,6 +21,12 @@ def _diagnostics(report):
         'F1028': '显式软元件地址与工程的自动分配范围冲突。核对程序和全局标签的地址，改用范围外的空闲地址，或让内部标签自动分配。',
         'C1028': '核对声明和形参。自定义函数按位置传参，FB 输出用实例成员读取。',
         'C1010': '检查运算符及 FB 输出关联选项，必要时先调用实例再读取成员。',
+        'C1200': '检查报错附近的语法、分号及注释。GX Works2 ASC 使用 (* … *) 注释。',
+        'C8029': '按报错位置核对实参类型。MOD 使用整数操作数，避免直接传入 WORD 或 DWORD 位串。',
+        'C8030': '检查运算符两端的类型。计数加减使用 INT 或 DINT，同步核对赋值目标及关联变量，避免混用 WORD 位串。',
+        'C8032': '检查 CASE 选择量及各分支的整数类型，避免直接使用 WORD 位串。',
+        'C9026': '检查返回值使用 WORD 或 DWORD 是否导致生成的指令变化，按用途选择数值类型或保留位串。',
+        'C9215': '直接比较字软元件时 GX2 默认按 INT 解释。按有符号值比较可先读入 INT 局部量，按位串比较请显式使用 WORD。',
         'C5054': '使用非保留名称，并同步更新该作用域内的引用。',
         'C9300': '检查同一软元件的各写入位置，必要时用局部量暂存后集中写入。',
         'C4008': '检查任务周期、触发条件和优先级。',
@@ -34,6 +41,8 @@ def _diagnostics(report):
             'source_name': row.get('data_name', ''),
             'message': row.get('message', ''),
             'severity': 'error' if row.get('severity') == 'Error' else 'warning',
+            'native_severity': row.get('severity'),
+            'native_row': row.get('native_row'),
             'suggested_fix': hints.get(code, '核对对应 POU、声明及 GX Works2 编译输出。'),
         }
 
@@ -134,7 +143,11 @@ def prepare_asc(output, cpu, candidate):
         asc_export=report.get('asc_export', 'not_run'),
     )
     if 'counts' in report:
-        validation['native_counts'] = report['counts']
+        counts = validation['native_counts'] = report['counts']
+        validation['native_summary'] = native_compile_summary(
+            errors=counts.get('Error'), warnings=counts.get('Warning'),
+            check_warnings=counts.get('CheckWarning'), check_program_enabled=True,
+        )
     if report['cold_reopen'] == 'passed' and report.get('task_path'):
         validation['task_path'] = list(report['task_path'])
         if report.get('execution_type'):
@@ -168,6 +181,8 @@ def merge_asc(metadata, prepared, artifacts):
     old_messages = validation.get('messages', [])
     validation.update(prepared['validation'])
     messages = old_messages + validation.get('messages', [])
+    if validation.get('native_summary'):
+        messages.insert(0, validation['native_summary']['message'])
     if prepared['delivery'].get('reason'):
         messages.append(prepared['delivery']['reason'])
     messages.extend(format_st_finding(row, severity=True) for row in validation['native_compile_findings'])

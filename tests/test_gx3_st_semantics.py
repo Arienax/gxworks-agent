@@ -9,6 +9,66 @@ from plc.st_semantics import literal_value
 from plc.st_validation import inspect_st_program
 
 
+def test_generated_boolean_state_retains_read_order_and_leaves_external_reads_alone():
+    from gx3.st_generation import lower_local_writes
+
+    declarations = dict(local_labels=[dict(pou='ProgPou', declarations=[
+        dict(name='bRun', data_type='BOOL'), dict(name='iRunNext', data_type='INT')])])
+    text = ("IF X0 THEN bRun := TRUE; END_IF;\nIF bRun THEN bRun := X1 AND bRun; END_IF;\n"
+            "Y1 := bRun; (* bRun := TRUE; *)")
+    result, labels = lower_local_writes(text, 'R04CPU', declarations, [])
+    assert result.startswith('iRunNext2 := BOOL_TO_INT(bRun);')
+    assert 'IF (iRunNext2 <> 0) THEN iRunNext2 := BOOL_TO_INT(X1 AND (iRunNext2 <> 0));' in result
+    assert result.endswith('bRun := (iRunNext2 <> 0);\nY1 := bRun; (* bRun := TRUE; *)')
+    assert len(declarations['local_labels'][0]['declarations']) == 2
+    assert lower_local_writes(result, 'R04CPU', labels, []) == (result, labels)
+    for untouched in (text + ' RETURN;', text + ' fbMode(bRun);',
+                      'Y1 := FALSE; Y2 := Y01; Y1 := TRUE;', 'M0 := FALSE; M0 := X2;',
+                      'IF X0 THEN Y1 := TRUE; ELSIF X2 THEN Y1 := FALSE; END_IF;'):
+        assert lower_local_writes(untouched, 'R04CPU', declarations, []) == (untouched, declarations)
+
+
+@pytest.mark.parametrize('struct', [False, True])
+def test_boolean_table_publication_requires_complete_traversals_and_preserves_observers(struct):
+    from application.gx3_authoring import _context, _prepare_st
+
+    dtype, field = ('T_Device', '.bGranted') if struct else ('BOOL', '')
+    declarations = dict(local_labels=[dict(pou='ProgPou', declarations=[
+        dict(name='iPos', data_type='INT'), dict(name='iSel', data_type='INT'),
+        dict(name='aTable', data_type=f'ARRAY[1..4] OF {dtype}')])])
+    if struct:
+        declarations['structs'] = [dict(name=dtype, fields=[dict(name='bGranted', data_type='BOOL')])]
+    text = (f'FOR iPos := 1 TO 4 DO IF X1 THEN aTable[iPos]{field} := FALSE; END_IF; END_FOR;\n'
+            f'IF X0 THEN aTable[iSel]{field} := TRUE; END_IF;\n'
+            f'FOR iPos := 1 TO 4 DO Y0 := aTable[iPos]{field}; END_FOR;')
+
+    def prepare(code):
+        return _prepare_st(code, 'FX5U', 'st', _context(), declarations, fresh=True)
+    result, labels, _, check = prepare(text)
+    assert check['status'] == 'passed' and 'bit_write_review' not in check, check
+    assert check['source_corrections'][0]['code'] == 'GX3_SINGLE_TABLE_WRITE'
+    assert result.count('FOR iPos') == 2 and result.count(f'aTable[iPos]{field} :=') == 1
+    assert f'BOOL_TO_INT(aTable[iPos]{field})' in result
+    assert labels['local_labels'][0]['declarations'][-1]['data_type'] == 'ARRAY[1..4] OF INT'
+    for unsafe in (text.replace('TO 4', 'TO 3'), text.replace('Y0 :=', 'EXIT; Y0 :='),
+                   text.replace('Y0 := aTable[iPos]', 'Y0 := aTable[iSel]')):
+        original, _, _, review = prepare(unsafe)
+        assert original == unsafe
+        assert review['bit_write_review']['targets'][0]['target'] == 'ATABLE[*]' + field.upper()
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'R04CPU'])
+def test_repeated_bit_assignments_are_static_hints_grouped_by_target(cpu):
+    text = ('PROGRAM Main\nVAR bOk : BOOL; idx : INT; END_VAR\n'
+            'bOk := FALSE;\nIF X0 THEN bOk := TRUE; END_IF;\n'
+            'idx := 1; idx := 2; Y0 := X0; Y0 := X1; Y0 := bOk;\nEND_PROGRAM')
+    report = inspect_st_program(text, plc_model=cpu)
+    assert report['status'] == 'passed' and report['native_compile'] == 'unverified'
+    assert report['counts']['warning'] == 0
+    assert report['repeated_bit_writes'] == [
+        dict(target='BOK', count=2, lines=[3, 4]), dict(target='Y0', count=3, lines=[5, 5, 5])]
+
+
 def test_gx3_body_with_trailing_program_end_points_to_the_supplied_token():
     text = "(* 温度 *)\nD10 := D0;\nend_program; // done"
     report = inspect_st_program(text, plc_model="FX5U")
@@ -329,9 +389,10 @@ def test_unverified_declaration_spellings(name, cpu):
 
 
 @pytest.mark.parametrize('cpu', ['FX3U', 'Q03UDV', 'L02'])
-def test_gx2_does_not_apply_gx3_strong_types(cpu):
+def test_gx2_rejects_bit_string_arithmetic_with_its_own_diagnostics(cpu):
     report = inspect_st_program(_LABELS + 'bits := bits + speed;', plc_model=cpu)
-    assert report['dialect'] == 'gx2_legacy' and report['counts']['error'] == 0
+    assert report['dialect'] == 'gx2_legacy' and report['counts']['error'] == 1
+    assert report['findings'][0]['code'] == 'ST_TYPE' and 'GX Works2' in report['findings'][0]['message']
     assert inspect_st_program('D0 := E1.5;', plc_model=cpu)['syntax'] == 'failed'
 
 

@@ -153,6 +153,12 @@ def test_authoring_schemas_modes_and_diagnostics(tmp_path):
         assert "timeout" in invalid_timeout["message"] and "180" in invalid_timeout["message"]
         escaped = await call("validate_gx3_st", plc_model="R04CPU", st_text="IF (D0 &gt;= D1) THEN Y0 := TRUE; END_IF;")
         assert "&gt;" in escaped["diagnostics"][0]["suggestion"]
+        review = await call("validate_gx3_st", plc_model="FX5U", st_text="Y0 := FALSE;\nIF X0 THEN Y0 := TRUE; END_IF;")
+        assert review["bit_write_review"]["targets"] == [dict(target="Y0", count=2, lines=[1, 2])]
+        assert review["warning_count"] == 0 and not review["bit_write_review"]["truncated"]
+        repeated = "\n".join(f"M{i} := FALSE; M{i} := X0;" for i in range(60))
+        large = await call("validate_gx3_st", plc_model="FX5U", st_text=repeated)
+        assert large["bit_write_review"]["target_count"] == 60 and large["bit_write_review"]["truncated"]
         labels = [{"pou": "Other", "declarations": [{"name": "timerWait", "data_type": "TON"}]}]
         incorrect = await call("validate_gx3_st", plc_model="R04CPU", st_text="Y0 := X0;", local_labels=labels)
         assert "local_labels[0].pou" in incorrect["message"] and "ProgPou" in incorrect["message"]
@@ -185,9 +191,10 @@ wordValue := wordValue + intValue;
 realValue := INT_TO_REAL(intValue);
 timer(IN := TRUE, PT := T#1s, Q := done);
 END_PROGRAM""")
-        assert converted["error_count"] == converted["warning_count"] == 1, converted
-        assert [row["code"] for row in converted["diagnostics"]] == ["GX3_MIXED_WORD_INT", "GX3_FB_OUTPUT_ASSOCIATION"]
-        assert "=>" in converted["diagnostics"][1]["suggestion"]
+        assert converted["error_count"] == 2 and converted["warning_count"] == 1, converted
+        assert [row["code"] for row in converted["diagnostics"]] == [
+            "GX3_POU_BODY", "GX3_MIXED_WORD_INT", "GX3_FB_OUTPUT_ASSOCIATION"]
+        assert "=>" in converted["diagnostics"][-1]["suggestion"]
         assert (await call("validate_gx3_st", plc_model="FX3U", st_text="M0 := X0;"))["code"] == "GX3_CPU_REQUIRED"
         assert (await call("validate_gx3_st", plc_model="R04CPU", st_text="M0 := LST0;",
                            device_points={"LST": 100}))["unverified_count"] == 1
@@ -406,6 +413,7 @@ def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch,
         assert created["comment_registration"] == "native_registered"
         assert (created["rung_comment_count"], created["device_comment_count"]) == (0, 1)
         assert created["compile"]["compile"]["check_program_enabled"] is True
+        assert created["native_summary"]["warning_total"] == created["native_summary"]["check_warnings"] == 1
         assert any("1 条 check_warnings" in item for item in created["evidence_boundary"])
         assert created["compile"]["cold_reopen"]["comment_visibility"] == dict(status="verified", requested=1, read=1, matched=1)
         assert created["compile"]["cold_reopen"]["status"] == "passed" and created["static_check"]["status"] == "passed"
@@ -528,6 +536,63 @@ def test_st_draft_declarations_bind_before_creation_and_import_before_publish(tm
     _run(tmp_path, exercise)
 
 
+def test_gx3_main_var_and_native_names_match_create_and_validate(tmp_path, monkeypatch):
+    _mock_create(monkeypatch, _raw(tmp_path, empty=True, fx5=True))
+    body = """(* k and i *)
+VAR
+    i, k, iIndex : INT;
+    bActive : BOOL := FALSE; (* retain this comment *)
+END_VAR
+FOR I := 1 TO 3 DO
+    k := (i) + iIndex;
+END_FOR;
+bActive := FALSE;
+IF K > 2 THEN bActive := TRUE; END_IF;
+Y1 := bActive;"""
+    imports = []
+
+    def capture(self, source, saved, *, plc_model, local_labels):
+        code = read_gx3_project(source)["sources"][0]["blocks"][0]["source"]
+        assert "END_VAR" not in code and "(* k and i *)" in code and "(* retain this comment *)" in code
+        assert "FOR iIndex2 := 1 TO 3" in code and "iOffset := (iIndex2) + iIndex" in code
+        assert "IF iOffset > 2" in code and code.count("bActive :=") == 1
+        assert code.index("bActive := (iActiveNext <> 0);") < code.index("Y1 := bActive;")
+        assert local_labels[0]["pou"] == "ProgPou"
+        labels = {r["name"]: r for r in local_labels[0]["declarations"]}
+        assert set(labels) == {"iIndex2", "iOffset", "iIndex", "bActive", "iActiveNext"}
+        assert labels["bActive"]["initial"] == "FALSE"
+        imports.append(plc_model)
+        saved.write_bytes(source.read_bytes())
+        return SimpleNamespace(import_version=None)
+    monkeypatch.setattr(GxWorks3Adapter, "import_project_declarations", capture)
+
+    async def exercise(client, call, tools):
+        args = dict(plc_model="FX5U", st_text=body)
+        checked = await call("validate_gx3_st", **args)
+        assert checked["status"] == "passed", checked
+        assert "local_labels" not in checked["next_actions"][0]["required_arguments"]
+        assert checked["source_corrections"][0]["renamed"] == {"I": "iIndex2", "K": "iOffset"}
+        created = await call("create_gx3_project", output_path=str(tmp_path / "ok.gx3"), **args)
+        assert created["static_check"]["source_corrections"] == checked["source_corrections"]
+        for dtype, initial in (("BOOL", "42"), ("INT", "TRUE"), ("INT", "-32769"), ("DINT", "2147483648")):
+            bad = await call("validate_gx3_st", plc_model="FX5U",
+                             st_text=f"VAR vState : {dtype} := {initial}; END_VAR Y1 := X1;")
+            assert bad["code"] == "invalid_declarations" and "vState" in bad["message"] and initial in bad["message"]
+        ok = await call("validate_gx3_st", plc_model="FX5U", st_text="VAR bReady : BOOL := 0; END_VAR Y1 := bReady;")
+        assert ok["status"] == "passed"
+        for token in ("i", "K"):
+            labels = [dict(pou="ProgPou", declarations=[dict(name=token, data_type="INT")])]
+            result = await call("validate_gx3_st", plc_model="R04CPU", st_text=f"{token} := 0;", local_labels=labels)
+            assert result["code"] == "invalid_declarations" and token in result["message"]
+        for source in ("VAR_INPUT bOk : BOOL; END_VAR Y1 := bOk;", "PROGRAM Main Y1 := X0; END_PROGRAM"):
+            result = await call("create_gx3_project", plc_model="FX5U", st_text=source,
+                                output_path=str(tmp_path / "bad.gx3"))
+            assert result["code"] == "GX3_STATIC_ERRORS"
+            assert result["static_check"]["diagnostics"][0]["code"] == "GX3_POU_BODY"
+        assert imports == ["FX5U"] and not (tmp_path / "bad.gx3").exists()
+    _run(tmp_path, exercise)
+
+
 def test_st_edit_checks_new_label_type_without_mutating_saved_snapshot(tmp_path):
     path, output = tmp_path / "old.gx3", tmp_path / "new.gx3"
     path.write_bytes(_raw(tmp_path))
@@ -590,6 +655,7 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
                              ld_rungs=dict(mode="append", rungs=[extra]), device_comments={"D0": "初始值"},
                              compile_after_edit=True, verify_output=True)
         assert checked.get("compile_state") == "compiled" and checked["compile"]["cold_reopen"]["status"] == "passed", checked
+        assert checked["native_summary"]["warning_total"] == 0
         assert checked["output_check"]["comments_checked"] == 1 and not checked["output_check"]["comment_differences"]
         assert checked["output_check"]["source_count"] > 0
         lint = await call("lint_gx3_project", gx3_ref=checked["gx3_ref"])
@@ -770,6 +836,7 @@ def test_compile_only_publishes_verified_output_and_always_reports_static_findin
         _mock_compile(monkeypatch, errors=1)
         failed = await call("compile_gx3_project", gx3_ref=bad["gx3_ref"], save_output_path=str(output))
         assert failed["compile"]["errors"] == 1 and failed["status"] == "failed" and failed["output_path"] is None
+        assert failed["native_summary"]["errors"] == 1
         finding = failed["static_diagnostics"]["diagnostics"][0]
         assert finding["block_id"] == ST and finding["source_id"] == ST_MEMBER and finding["observed_in_project"]
         assert not output.exists()
@@ -784,10 +851,15 @@ def test_compile_only_publishes_verified_output_and_always_reports_static_findin
         assert isolated["goal_status"] == "passed" and isolated["required_checks"] == ["compile", "cold_reopen"]
         assert isolated["checks"]["save"] == "not_requested" and isolated["artifact"]["artifact_id"] is None
         assert check_only["compile"]["check_program_enabled"] is True and check_only["compile"]["check_warnings"] == 4
+        summary = check_only["native_summary"]
+        assert (summary["warnings"], summary["check_warnings"], summary["warning_total"]) == (1, 4, 5)
+        assert "程序检查警告 4" in summary["message"]
         assert any("4 条 check_warnings" in item and "static_diagnostics" in item for item in check_only["evidence_boundary"])
         disabled = await call("compile_gx3_project", path=str(source), check_program=False)
         assert disabled["status"] == "passed" and disabled["compile"]["check_program_enabled"] is False
         assert disabled["compile"]["check_warnings"] == 0
+        assert disabled["native_summary"]["check_warnings"] is disabled["native_summary"]["warning_total"] is None
+        assert "未启用" in disabled["native_summary"]["message"]
         assert all("check_warnings" not in item for item in disabled["evidence_boundary"])
         result = await call("compile_gx3_project", path=str(source), save_output_path=str(output))
         assert result["status"] == "passed" and result["compile"]["warnings"] == 1 and output.exists()
@@ -801,6 +873,7 @@ def test_compile_only_publishes_verified_output_and_always_reports_static_findin
         unavailable = await call("compile_gx3_project", gx3_ref=bad["gx3_ref"])
         assert unavailable["code"] == "GXWORKS3_UNAVAILABLE" and unavailable["static_diagnostics"]["error_count"] == 1
         assert unavailable["compile"]["check_program_enabled"] is None
+        assert unavailable["native_summary"]["warning_total"] is None
         assert unavailable["engineering_delivery"]["goal_status"] == "blocked"
     _run(tmp_path, exercise)
 
@@ -1037,6 +1110,7 @@ def test_keyed_compile_reconnects_without_project_or_live_ref(tmp_path, monkeypa
         assert status["result"]["output_path"] == str(output)
         assert status["result"]["gx3_ref"] is None
         assert status["result"]["compile"] == original["compile"]
+        assert status["result"]["native_summary"] == original["native_summary"]
         assert status["result"]["cold_reopen"] == original["cold_reopen"]
         retry = await call("compile_gx3_project", **command, check_program=True, timeout=90)
         assert retry["request"] == status["request"] and retry["request"]["replayed"]

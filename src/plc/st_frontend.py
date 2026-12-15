@@ -56,6 +56,13 @@ class Node(tuple):
         return self[0]
 
 
+def indexed_target(node):
+    """Return the table and optional member of a one-dimensional element."""
+    array = node[1] if node.kind == 'member' else node
+    if array.kind == 'index' and array[1].kind == 'atom' and len(array[2]) == 1:
+        return array[1][1], node[2] if node.kind == 'member' else ''
+
+
 @dataclass
 class Declaration:
     name: str
@@ -83,6 +90,7 @@ class Unit:
     body_text: str = ''
     header_end: int = 0
     body_end: int = 0
+    declaration_ranges: list[SourceRange] = field(default_factory=list)
 
 
 @dataclass
@@ -92,6 +100,7 @@ class SourceUnit:
     types: dict
     body_only: bool = False
     type_names: dict = field(default_factory=dict)
+    line_comments: list[SourceRange] = field(default_factory=list)
 
 
 # SH080782ENG-O, ST operator table: equality differs from ordering; operators
@@ -482,6 +491,7 @@ class _Adapter:
                     self.statements(body_nodes), declarations, self.text(return_type), source=self.source)
                 end_header = headers[-1].end_byte if headers else (return_type or node.child_by_field_name('name')).end_byte
                 unit.header_end = self.span(headers[-1] if headers else (return_type or node.child_by_field_name('name'))).end
+                unit.declaration_ranges = [self.span(header) for header in headers]
                 closing = [child for child in node.children if child.type.upper() in {'END_PROGRAM', 'END_FUNCTION', 'END_FUNCTION_BLOCK'}]
                 unit.body_end = self.span(closing[-1]).start if closing else self.span(node).end
                 unit.body_text = self.raw[end_header:(closing[-1].start_byte if closing else node.end_byte)].decode('utf-8').strip()
@@ -494,7 +504,19 @@ class _Adapter:
 
 
 def parse_unit(source, *, gx3=True):
-    return _Adapter(source, gx3=gx3).convert()
+    adapter = _Adapter(source, gx3=gx3)
+    parsed = adapter.convert()
+    if not gx3 and '//' in source:
+        # Reuse the syntax tree: slashes in literals and block comments are data.
+        stack = [adapter.root]
+        while stack:
+            node = stack.pop()
+            if node.type == 'comment':
+                if adapter.raw.startswith(b'//', node.start_byte):
+                    parsed.line_comments.append(adapter.span(node))
+            else:
+                stack.extend(reversed(node.named_children))
+    return parsed
 
 
 def parse_body(source, *, gx3=True):

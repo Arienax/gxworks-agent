@@ -9,6 +9,20 @@
 
 对已有 GX3 工程调用 `validate_gx3_st` 时一并传入 `path` 或 `gx3_ref`。同语言有多个候选时选择 `source`。续读同一段源码的引用时，将 `item_offset` 和 `next_detail_offset` 分别传给 `read_gx3_source` 的 `offset` 和 `detail_offset`。只拿到一段 GX2 源码时，仍可查询源码内声明和直接地址，结果不借用另一个版本的标签。
 
+## 编译与程序检查
+
+GX2 完整 ST 生成会把源码中的 `//` 行注释转换为 ASC 使用的 `(* … *)`，保留字符串和已有块注释。预检会指出把 WORD、DWORD 位串直接用作计数量、CASE 选择量或与同宽有符号整数混合赋值的位置。计数量按范围选择整数类型，关联赋值两端一起核对。
+
+GX2 ASC 的 `validation.native_summary` 和 GX3 编译回执的 `native_summary` 分别列出错误数、编译警告数、程序检查警告数和两类警告合计。查询 GX3 持久回执时读取 `result.native_summary`。未启用程序检查或缺少警告计数时，合计为 `null`。编译通过可以同时有警告。
+
+GX2 的 `native_compile_findings` 保留原生诊断列表行号及警告类别。GX3 原生编译接口返回计数。静态检查的 `bit_write_review` 另列 BOOL 标签、位软元件和数组成员的多处赋值位置。`[*]` 汇总动态下标，需核对是否同一元素。静态提示与原生检查警告分开统计。
+
+新建 GX2 完整 ST 源码时，简单的 D 寄存器与 INT 范围常量比较可在判断前显式读入 INT。互补输出分支可合并，后续无条件覆盖且没有中途读取或别名的常量复位可省去。候选的 `source_corrections` 列出处理结果。
+
+GX3 预检和新建使用相同的正文及标签表。新工程的普通局部 `VAR` 可转入 ProgPou 标签表，单字母 `i`、`k` 连同引用改为不冲突的名称。显式标签、编辑工程和新增 POU 应直接提交合法的 `local_labels` 与可执行正文。不要在正文中再放 `PROGRAM` 外壳或混用两套声明。
+
+新建可导入声明的 GX3 工程时，可用局部 INT 暂存同一扫描中的多次布尔赋值。数组采用已有的两次完整遍历，保留元素间的处理顺序。有提前返回、引用传递或无法确定读写关系时保留原写法。改写后重新检查，目标 CPU 对新增转换的检查不通过时保留原文及多写提示。`source_corrections` 列出变化。静态通过后仍需检查实际编译与程序检查计数。
+
 ## 新建 ST 时按需求取例
 
 GX2 新建时，`get_generation_context` 在 `generation_input.st_examples` 中提供与工艺相关的局部范例。Web 生成使用同一套选取规则。GX3 在编写前调用 `get_gx3_st_context(plc_model, requirement)`，把自然语言工艺需求传入 `requirement`。每次最多两例。GX2 无匹配时省略该字段，GX3 无匹配或当前 CPU 没有声明导入接口时返回空列表。直接预检已有代码不依赖取例。

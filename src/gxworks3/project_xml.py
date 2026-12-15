@@ -6,13 +6,13 @@ from copy import deepcopy
 import re
 from xml.etree import ElementTree as ET
 
-from gx3.labels import (DECLARATION_PRIMITIVES as _PRIMITIVES, ST_LIBRARY_FB_TYPES,
-                        validate_declaration_name as _identifier)
+from gx3.labels import (DECLARATION_PRIMITIVES as _PRIMITIVES, ST_LIBRARY_FB_TYPES, ST_LOCAL_NAME_CONFLICTS,
+                        validate_declaration_name as _identifier, validate_initial_value)
 from gx3.fbd_catalog import instance_types
 from gx3.ld_mld import LadderFbCall, LadderFunCall
 from gx3.native_support import DECLARATION_CPUS
 from gxw.declarations import _type_parts
-from plc.st_frontend import STParseError, parse_body, parse_initializer
+from plc.st_frontend import STParseError, parse_body
 from plc.target_identity import gx3_native_menu_alias
 from plc.validation import parse_device_reference
 
@@ -183,10 +183,7 @@ def _set_initial(row, value, data_type):
     value = _text(value, "initial value", 128).strip()
     if not value or ";" in value or data_type.upper() not in _PRIMITIVES:
         raise ValueError("Provide a scalar initial value for a supported primitive type.")
-    try:
-        parse_initializer(value, data_type.upper(), gx3=True)
-    except (STParseError, ValueError, IndexError) as error:
-        raise ValueError(f"Invalid {data_type} initial value.") from error
+    validate_initial_value(row.get("name"), data_type, value)
     index = list(row).index(row.find(_tag("type"))) + 1
     initial = ET.Element(_tag("initialValue"))
     _add(initial, "simpleValue", value=value)
@@ -284,6 +281,10 @@ def _local_rows(pou, specs, cpu, type_names, allowed):
         if class_name not in allowed:
             raise ValueError(f"{pou.get('name')} does not support importing {class_name} in this operation.")
         name = _identifier(spec.get("name"), cpu).casefold()
+        if name.upper() in ST_LOCAL_NAME_CONFLICTS:
+            suggestion = ST_LOCAL_NAME_CONFLICTS[name.upper()]
+            raise ValueError(f"{pou.get('name')} 的局部标签 {spec['name']!r} 与 GX Works3 名称冲突。"
+                             f"请改为 {suggestion} 等带前缀的名称，并同步修改正文中的引用。")
         if name in seen:
             raise ValueError(f"Duplicate local label: {spec['name']}.")
         seen.add(name)

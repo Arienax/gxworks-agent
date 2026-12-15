@@ -143,14 +143,14 @@ def _model_tool_document(name, value):
                 # knowledge-review labels. Keep the bounded compilation result.
                 restored['validation'] = {key: original['validation'][key] for key in (
                     'asc_export', 'asc_import', 'gx_compile', 'native_save', 'cold_reopen', 'public_check',
-                    'native_counts', 'task_path', 'execution_type',
+                    'native_counts', 'native_summary', 'task_path', 'execution_type',
                     'native_compile_message', 'native_compile_reason', 'native_phase') if key in original['validation']}
                 reuse = original['validation'].get('fbd_reuse')
                 if name == 'create_fbd_candidate' and isinstance(reuse, Mapping):
                     restored['validation']['fbd_reuse'] = copy.deepcopy(reuse)
                 findings = original['validation'].get('native_compile_findings')
                 if isinstance(findings, list):
-                    fields = ('code', 'category', 'severity', 'device', 'occurrences', 'steps',
+                    fields = ('code', 'category', 'severity', 'native_severity', 'native_row', 'device', 'occurrences', 'steps',
                               'rung_ids', 'message', 'fixable', 'source_name', 'suggested_fix')
                     restored['validation']['native_compile_findings'] = [
                         {key: row[key] for key in fields if key in row}
