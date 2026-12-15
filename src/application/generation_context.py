@@ -30,6 +30,7 @@ from application.generation_support import public_generation_specification
 from application.generation_support import _KNOWLEDGE_TASK_TOP_K
 from plc.generation_contract import CYCLIC_ASSIGNMENT_PROMPT
 from application.prompts import LADDER_CONTACT_PROMPT
+from application.st_guidance import GX2_STRUCTURE_GUIDANCE, ST_GUIDANCE
 
 ST_SYSTEM_PROMPT = """# Role
 按当前规格生成所选 PLC 型号的 ST，只返回协议 JSON。
@@ -38,7 +39,7 @@ ST_SYSTEM_PROMPT = """# Role
 输出协议 > 本轮明确修改 > 当前确认规格/canonical I/O/selected_approach.generation_contract > 当前型号资料与检索证据 > 本轮匹配的专用控制提示 > 历史上下文。
 
 # ST semantic kernel
-""" + CYCLIC_ASSIGNMENT_PROMPT + """
+""" + ST_GUIDANCE + "\n" + CYCLIC_ASSIGNMENT_PROMPT + """
 - 保持已给地址、电平和参数，不新增 I/O、停止/急停、硬件、模块寄存器或未确认别名；遵守 selected_approach.generation_contract。
 - 有 selected_approach.output_logic 时，落实其中的输出状态、触发、更新顺序、释放和恢复决定，与 generation_guide 和 instruction_choices 一起实施；本轮未修改的部分不重新选型。
 - 非保持输出每扫描赋值或用完整 IF/ELSE；缺 ELSE 保留旧值。最高优先条件不得被后写覆盖。
@@ -51,6 +52,7 @@ ST_SYSTEM_PROMPT = """# Role
 - 编译警告必须按同一事实中的类型、输入域、精度和副作用规则处理；编译无错误不等于这些检查已经通过。幂运算采用当前 CPU 的实际计算规则，不能假设与宿主语言的幂运算相同。
 
 # Output
+无工程上下文时，新建 GXW 请在完整 ST 源码中显式提供一个 PROGRAM 名称 … END_PROGRAM，可同时定义 TYPE/STRUCT、FUNCTION、FUNCTION_BLOCK，随各 POU 声明接口和实例。""" + GX2_STRUCTURE_GUIDANCE + """
 Web 无 GXW 上下文时只返回 `{\"st_code\":\"完整 ST 代码\"}`；MCP 调用 `create_st_candidate` 时传 `st_text` 与 `declarations`。提供 GXW 上下文时正文和声明分开，任务取自实际工程。不得输出 Markdown、分析过程或额外正文。"""
 
 LADDER_SYSTEM_PROMPT = """# Role
@@ -98,7 +100,8 @@ FORMAT_REPAIR_SYSTEM_PROMPT = """# JSON format repair
 
 def _st_system_prompt_for_model(plc_model):
     model = str(plc_model or "FX3U").strip().upper() or "FX3U"
-    return ST_SYSTEM_PROMPT + f"\n\n# Selected PLC\n{model}。特殊软元件、指令和硬件能力以本轮注入的型号资料/手册证据为准。"
+    from plc.st_feedback import gx2_array_hint
+    return ST_SYSTEM_PROMPT + f"\n\n# Selected PLC\n{model}。特殊软元件、指令和硬件能力以本轮注入的型号资料/手册证据为准。" + gx2_array_hint(model)
 
 
 def _is_format_repair(task_type, user_requirement):
@@ -632,6 +635,9 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
         'knowledge_coverage': technical_knowledge_coverage(knowledge_ctx),
         'current_program': retrieval_evidence,
     }
+    if target_mode == "st" and normalized_task == "generate" and not is_edit_mode and not current_version_json:
+        from application.st_examples import gx2_process_context
+        payload.update(gx2_process_context(user_requirement, confirmed_context, web=True, plc_model=plc_model))
     if 'manual_references' in getattr(knowledge_ctx, 'manifest', {}):
         from knowledge.manual_locator import GUIDANCE
         payload['manual_references'] = knowledge_ctx.manual_references

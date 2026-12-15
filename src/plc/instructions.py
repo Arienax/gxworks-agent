@@ -1181,9 +1181,14 @@ class InstructionRegistry:
         token = str(name or "").strip().upper()
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", token):
             return None
+        # ST aliases are catalogue metadata. Loading every opcode's definition
+        # facts to check a single unknown name retains an entire CPU's facts.
         for opcode in self.known_mnemonics():
+            candidate = self.resolve_catalog_form(opcode, cpu=cpu)
+            if not candidate or not candidate.spec.st_call or candidate.spec.st_call["name"] != token:
+                continue
             form = self.resolve_form(opcode, cpu=cpu)
-            if form and form.spec.supports_cpu(cpu) and form.spec.st_call and form.spec.st_call["name"] == token:
+            if form and form.spec.supports_cpu(cpu):
                 return form
         form = self.resolve_form(token, cpu=cpu)
         if form is None or not form.spec.supports_cpu(cpu) or form.spec.st_call and form.spec.st_call["name"] != token:

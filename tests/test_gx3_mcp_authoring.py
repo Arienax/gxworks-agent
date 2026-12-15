@@ -4,6 +4,7 @@
 """GX3 authoring through the MCP SDK with clean-room projects and native receipts."""
 import base64
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -144,8 +145,20 @@ def test_authoring_schemas_modes_and_diagnostics(tmp_path):
     async def exercise(client, call, tools):
         names = set(GX3_AUTHORING_TOOL_NAMES)
         assert names <= set(SAFE_TOOL_NAMES) & DISCOVERY_TOOL_NAMES
-        read_tools = {"validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context"}
+        read_tools = {"get_gx3_st_context", "validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context"}
         assert names & READ_ONLY_TOOL_NAMES == read_tools
+        missing = await call("validate_gx3_st", plc_model="FX5U", new_pous=[])
+        assert missing["code"] == "INVALID_ARGUMENTS" and "st_text" in missing["message"]
+        invalid_timeout = await call("compile_gx3_project", path=str(tmp_path / "missing.gx3"), timeout=240)
+        assert "timeout" in invalid_timeout["message"] and "180" in invalid_timeout["message"]
+        escaped = await call("validate_gx3_st", plc_model="R04CPU", st_text="IF (D0 &gt;= D1) THEN Y0 := TRUE; END_IF;")
+        assert "&gt;" in escaped["diagnostics"][0]["suggestion"]
+        labels = [{"pou": "Other", "declarations": [{"name": "timerWait", "data_type": "TON"}]}]
+        incorrect = await call("validate_gx3_st", plc_model="R04CPU", st_text="Y0 := X0;", local_labels=labels)
+        assert "local_labels[0].pou" in incorrect["message"] and "ProgPou" in incorrect["message"]
+        address = await call("validate_gx3_st", plc_model="FX5U", st_text="Y0 := X0;",
+                             global_labels=[{"name": "inputSignal", "data_type": "BOOL", "device": "X0"}])
+        assert "device" in address["message"] and "X/Y" in address["message"]
         for name in names:
             tool = tools[name]
             Draft202012Validator.check_schema(tool.input_schema)
@@ -206,7 +219,7 @@ END_PROGRAM""")
     assert service.call_tool("create_gx3_project", {}, "service").is_error
 
 
-@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1", "1.135.0.1"])
 def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkeypatch, version):
     blank = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "native-fbd", FBD_SCHEMA)})
     destination = tmp_path / "compiled.gx3"
@@ -248,6 +261,7 @@ def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkey
         context = await call("get_gx3_fbd_context", plc_model="FX5U", requirement=requirement)
         assert context["status"] == "ready" and context["target"]["program"] == "ProgPou"
         assert context["version"] == context["context"]["cpu_capability"]["version"] == version
+        assert context["context"]["cpu_capability"]["previously_verified"] is (version != "1.135.0.1")
         assert context["context"]["blocks"]
         chosen = await call("get_gx3_fbd_context", plc_model="FX5U", requirement=requirement,
                             block_names=["ton", "unknown_fb"])
@@ -266,6 +280,7 @@ def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkey
                             candidate=candidate, output_path=str(destination))
         assert result["status"] == "passed" and destination.is_file(), result
         assert result["version"] == version
+        assert result["previously_verified"] == context["context"]["cpu_capability"]["previously_verified"]
         assert result["comparison"]["independent_cold_process"] and result["topology"]["wire_routes_match"]
         assert result["layout_metrics"]["wire_node_collisions"] == 0
         observed = await call("read_gx3_source", gx3_ref=result["gx3_ref"], source=result["source_id"], kind="fbd")
@@ -371,7 +386,8 @@ def test_seed_inserts_only_the_empty_layout(tmp_path):
         seed_empty_st_block(archive(members))
 
 
-def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch):
+@pytest.mark.parametrize("field", ["initial_st_text", "st_text"])
+def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch, field):
     _mock_create(monkeypatch, _raw(tmp_path, empty=True, fx5=True))
     _mock_compile(monkeypatch, check_warnings=1)
     output = tmp_path / "created.gx3"
@@ -382,7 +398,9 @@ def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch)
         assert sfc["code"] == "unsupported_headless_sfc" and not output.exists()
         rejected = await call("create_gx3_project", plc_model="FX5U", output_path=str(output), initial_st_text="M0 := M8000;")
         assert rejected["code"] == "GX3_STATIC_ERRORS" and rejected["static_check"]["error_count"] == 1 and not output.exists()
-        created = await call("create_gx3_project", plc_model="FX5U", output_path=str(output), initial_st_text=source,
+        both = await call("create_gx3_project", plc_model="FX5U", output_path=str(output), st_text=source, initial_st_text="")
+        assert both["code"] == "INVALID_ARGUMENTS" and "initial_st_text" in both["message"] and not output.exists()
+        created = await call("create_gx3_project", plc_model="FX5U", output_path=str(output), **{field: source},
                              device_comments={"M0": "启动"}, compile_after_create=True)
         assert created["status"] == "passed" and created["compile_state"] == "compiled"
         assert created["comment_registration"] == "native_registered"
@@ -393,11 +411,140 @@ def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch)
         assert created["compile"]["cold_reopen"]["status"] == "passed" and created["static_check"]["status"] == "passed"
         assert UUID(created["st_block_id"]).version == 4 and created["st_member"] == ST_MEMBER
         read = await call("read_gx3_source", gx3_ref=created["gx3_ref"], source=ST_MEMBER)
+        assert read["project_compile_state"] == "compiled"
+        assert read["compile_state"] == "unconfirmed_offline"
         assert read["items"][0]["source"] == source
         assert (await call("trace_gx3_device", gx3_ref=created["gx3_ref"], device="M0"))["comment"] == "启动"
         original = output.read_bytes()
         assert (await call("create_gx3_project", plc_model="FX5U", output_path=str(output)))["code"] == "GX3_OUTPUT_EXISTS"
         assert output.read_bytes() == original
+    _run(tmp_path, exercise)
+
+
+def test_gx3_st_context_returns_local_examples_without_creating_an_engineering_project(tmp_path):
+    async def exercise(client, call, tools):
+        request = dict(plc_model="R04CPU", requirement="多台设备独立控制，按规定限幅")
+        result = await call("get_gx3_st_context", **request)
+        assert result["declaration_import"] and result["cpu"] == "R04CPU"
+        assert result["next_actions"][0]["tool"] == "validate_gx3_st"
+        assert [x["id"] for x in result["st_examples"]] == ["independent_fb", "pure_function"]
+        for row in result["st_examples"]:
+            check = await call("validate_gx3_st", plc_model="R04CPU", **row["example"])
+            assert check["status"] == "passed" and not check["diagnostics"]
+        combined = await call("get_gx3_st_context", plc_model="FX5U", requirement="配方含多段保温曲线，跳过禁用段")
+        assert [item["id"] for item in combined["st_examples"]] == ["profile", "recipe"]
+        assert combined["next_actions"][0]["tool"] == "validate_gx3_st"
+        for item in combined["st_examples"]:
+            check = await call("validate_gx3_st", plc_model="FX5U", **item["example"])
+            assert check["status"] == "passed" and not check["diagnostics"]
+        modules = await call("get_gx3_st_context", plc_model="R04CPU", requirement="嵌套结构体传参，多层 FB 调用")
+        assert [item["id"] for item in modules["st_examples"]] == ["device_struct", "shared_fb"]
+        assert modules["next_actions"][0]["tool"] == "validate_gx3_st"
+        for item in modules["st_examples"]:
+            check = await call("validate_gx3_st", plc_model="R04CPU", **item["example"])
+            assert check["status"] == "passed", check
+        ports = await call("get_gx3_st_context", plc_model="FX5U",
+                           requirement="多个工位轮流申请同一辆搬运车，未获准则保持请求，可随时撤销")
+        assert [item["id"] for item in ports["st_examples"]] == ["port_requests", "port_grant"]
+        guide = ports["example_guidance"]
+        first = ports["st_examples"][0]["example"]
+        instance = first["local_labels"][0]["declarations"][1]
+        block = first["new_pous"][0]
+        assert instance["data_type"] == block["name"]
+        assert json.dumps([{"pou": "ProgPou", "declarations": [instance]}], separators=(",", ":")) in guide
+        assert json.dumps([block["local_labels"][0]], separators=(",", ":")) in guide
+        for item in ports["st_examples"]:
+            check = await call("validate_gx3_st", plc_model="FX5U", **item["example"])
+            assert check["status"] == "passed", check
+        plan = await call("get_gx3_st_context", plc_model="R04CPU",
+                          requirement="多套配方各有多段目标温度和时长，跳过停用段，运行中隔离参数修改")
+        assert [item["id"] for item in plan["st_examples"]] == ["phase_snapshot", "phase_run"]
+        assert "原段号" in plan["example_guidance"] and "structs" in plan["example_guidance"]
+        simple = await call("get_gx3_st_context", plc_model="FX5U", requirement="按钮按住时亮灯")
+        assert simple["st_examples"] == []
+        for cpu, reason in [("RJ72GF15-T2", "参数专用"), ("R08SFCPU", "受保护")]:
+            restricted = await call("get_gx3_st_context", plc_model=cpu, requirement="多路计数")
+            assert not restricted["declaration_import"] and reason in restricted["example_guidance"]
+            assert not restricted["st_examples"] and not restricted["next_actions"]
+        wrong = await call("get_gx3_st_context", plc_model="FX1N", requirement="多路计数")
+        assert wrong["code"] == "GX3_CPU_REQUIRED"
+        empty = await call("get_gx3_st_context", plc_model="FX5U", requirement="  ")
+        assert empty["code"] == "INVALID_ARGUMENTS"
+    _run(tmp_path, exercise)
+
+
+def test_st_draft_declarations_bind_before_creation_and_import_before_publish(tmp_path, monkeypatch):
+    from application.st_guidance import ST_GUIDANCE
+    _mock_create(monkeypatch, _raw(tmp_path, empty=True, fx5=True))
+    output = tmp_path / "channels.gx3"
+    body = ("FOR iChannel := 0 TO 3 DO aSamples[1,iChannel] := F_Adjust(aSamples[0,iChannel]); END_FOR; "
+            "fbMonitor(EN := TRUE, iSignal := aSamples[1,3], bActive => gStatus.bReady);")
+    declarations = dict(
+        structs=[dict(name="ST_Status", fields=[dict(name="bReady", data_type="BOOL")])],
+        global_labels=[dict(name="gStatus", data_type="ST_Status")],
+        local_labels=[dict(pou="ProgPou", declarations=[
+            dict(name="aSamples", data_type="ARRAY[0..1, 0..3] OF INT"), dict(name="iChannel", data_type="INT"),
+            dict(name="fbMonitor", data_type="FB_Monitor")])],
+        new_pous=[dict(name="F_Adjust", pou_type="function", return_type="INT",
+                       local_labels=[{"name": "iRaw", "data_type": "INT", "class": "VAR_INPUT"}],
+                       st_text="F_Adjust := LIMIT(INT#0, iRaw, INT#100);"),
+                  dict(name="FB_Monitor", pou_type="function_block",
+                       local_labels=[{"name": "iSignal", "data_type": "INT", "class": "VAR_INPUT"},
+                                     {"name": "bActive", "data_type": "BOOL", "class": "VAR_OUTPUT"}],
+                       st_text="bActive := iSignal > 50;")])
+    imports = []
+
+    def capture(self, source, saved, *, plc_model, **arguments):
+        assert not output.exists() and arguments == declarations
+        assert read_gx3_project(source)["sources"][0]["blocks"][0]["source"] == body
+        imports.append(plc_model)
+        saved.write_bytes(source.read_bytes())
+        return SimpleNamespace(import_version=None)
+    monkeypatch.setattr(GxWorks3Adapter, "import_project_declarations", capture)
+
+    async def exercise(client, call, tools):
+        assert ST_GUIDANCE in tools["validate_gx3_st"].description
+        result = await call("validate_gx3_st", plc_model="FX5U", st_text=body, **declarations)
+        assert result["status"] == "passed" and not result["diagnostics"], result
+        assert set(declarations) <= set(result["next_actions"][0]["required_arguments"])
+        rejected = await call("create_gx3_project", plc_model="FX5U", output_path=str(output),
+                              initial_st_text=body.replace("[1,3]", "[1,4]"), **declarations)
+        assert rejected["static_check"]["diagnostics"][0]["code"] == "GX3_ARRAY_BOUNDS"
+        invalid = dict(declarations, new_pous=[dict(declarations["new_pous"][0], st_text="F_Adjust := WORD#1;"),
+                                              declarations["new_pous"][1]])
+        rejected = await call("validate_gx3_st", plc_model="FX5U", st_text=body, **invalid)
+        assert rejected["error_count"] == 1 and rejected["diagnostics"][0]["pou"] == "F_Adjust"
+        for text in ("(* to implement *)", "VAR iVar : INT; END_VAR F_Adjust := iRaw;"):
+            invalid["new_pous"][0]["st_text"] = text
+            rejected = await call("validate_gx3_st", plc_model="FX5U", st_text=body, **invalid)
+            problem = rejected["diagnostics"][0]
+            assert rejected["status"] == "failed" and problem["code"] == "GX3_POU_BODY"
+            assert problem["pou"] == "F_Adjust" and "local_labels" in problem["suggestion"]
+        assert not imports and not output.exists()
+        created = await call("create_gx3_project", plc_model="FX5U", output_path=str(output),
+                             initial_st_text=body, **declarations)
+        assert created["static_check"]["status"] == "passed" and created["compile_state"] == "stale"
+        assert imports == ["FX5U"] and output.exists()
+    _run(tmp_path, exercise)
+
+
+def test_st_edit_checks_new_label_type_without_mutating_saved_snapshot(tmp_path):
+    path, output = tmp_path / "old.gx3", tmp_path / "new.gx3"
+    path.write_bytes(_raw(tmp_path))
+
+    async def exercise(client, call, tools):
+        text = "outputWord := WORD#1;"
+        before = await call("validate_gx3_st", path=str(path), plc_model="R04CPU", st_text=text)
+        assert before["status"] == "passed"
+        new = [dict(name="outputWord", data_type="INT")]
+        result = await call("edit_gx3_project", path=str(path), output_path=str(output),
+                            st_edits=[dict(st_text=text)], inline_st_edits=[dict(block_id=INLINE, st_text=text)],
+                            global_labels=new)
+        assert result["code"] == "GX3_STATIC_ERRORS" and not output.exists()
+        assert result["static_check_count"] == 2
+        assert all(check["diagnostics"][0]["code"] == "GX3_ASSIGNMENT_TYPE" for check in result["static_checks"])
+        after = await call("validate_gx3_st", path=str(path), plc_model="R04CPU", st_text=text)
+        assert after["status"] == "passed"
     _run(tmp_path, exercise)
 
 
@@ -714,6 +861,9 @@ def test_delivery_compares_two_scenarios_against_compiled_bytes_and_keeps_prior_
         previous.update(goal)
         assert goal["artifact"]["task_id"] == reply["request"]["task_id"]
         assert goal["goal_status"] == "failed"
+        assert reply["next_actions"][0] == {"tool": "get_gx3_compile_status",
+                                            "arguments": {"request_key": "sequence1", "scenario_id": "restart"}}
+        assert "recheck_of" in reply["evidence_boundary"][-1]
         assert goal["checks"] == dict(save="passed", compile="passed", cold_reopen="passed", scenarios="failed")
         first, second = goal["scenarios"]
         assert first["status"] == "passed" and second["repair_allowed"]
@@ -731,6 +881,11 @@ def test_delivery_compares_two_scenarios_against_compiled_bytes_and_keeps_prior_
         assert query["scenario"]["observation"]["steps"][0]["values"] == {"Y3": 1}
         changed = await call("compile_gx3_project", **dict(command, scenarios=plans[:1]))
         assert changed["code"] == "GX3_REQUEST_CONFLICT"
+        assert changed["next_actions"][0]["arguments"] == {"request_key": "sequence1"}
+        invalid = await call("compile_gx3_project", **dict(command, request_key="mixed", recheck_of="sequence1"))
+        assert invalid["code"] == "INVALID_ARGUMENTS" and "scenarios" in invalid["message"]
+        conflict = await call("compile_gx3_project", **dict(command, request_key="collision"))
+        assert conflict["code"] == "GX3_OUTPUT_EXISTS" and not Path(conflict["suggested_output_path"]).exists()
         assert len(observed) == 2 and len(compiled) == 1
         edit = await call("edit_gx3_project", path=command["save_output_path"], output_path=str(tmp_path / "edited.gx3"),
                           st_edits=[{"st_text": "Y3 := X0;"}])
@@ -1100,6 +1255,63 @@ def _project_xml():
     </project>""")
 
 
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_st_ton_in_program_and_fb_is_a_derived_instance(cpu):
+    from xml.etree import ElementTree as ET
+    from application.gx3_authoring import GX3Authoring
+    from gxworks3.project_xml import declaration_import_xml, preflight_st_declarations
+
+    args = dict(
+        local_labels=[dict(pou="ProgPou", declarations=[dict(name="tonWait", data_type="ton"),
+                                                        dict(name="fbDelay", data_type="FB_Delay")])],
+        new_pous=[dict(name="FB_Delay", pou_type="function_block",
+                       local_labels=[dict(name="tonInside", data_type="TON"),
+                                     {"name": "bEnabled", "class": "VAR_INPUT", "data_type": "BOOL"},
+                                     {"name": "bReady", "class": "VAR_OUTPUT", "data_type": "BOOL"}],
+                       st_text="tonInside(IN := bEnabled, PT := T#500ms); bReady := tonInside.Q;")])
+    body = ("tonWait(IN := M0, PT := T#1s); "
+            "fbDelay(EN := TRUE, bEnabled := tonWait.Q, bReady => M1);")
+    report = GX3Authoring(None).validate_gx3_st(plc_model=cpu, st_text=body, **args)
+    assert report["status"] == "passed" and not report["diagnostics"], report
+    tree = ET.fromstring(declaration_import_xml(_project_xml(), cpu, **args))
+    assert {node.get('name') for node in tree.findall('.//{*}variable')
+            if node.find("./{*}type/{*}derived[@name='TON']") is not None} == {"tonWait", "tonInside"}
+    assert not tree.findall(".//{*}pou[@name='TON']")
+    for bad in [dict(initial=1), dict(device="D0")]:
+        labels = [dict(name="gTimer", data_type="TON", **bad)]
+        with pytest.raises(ValueError, match="scalar|device assignment"):
+            preflight_st_declarations(cpu, {}, global_labels=labels)
+        with pytest.raises(ValueError, match="scalar|device assignment"):
+            declaration_import_xml(_project_xml(), cpu, global_labels=labels)
+
+
+def test_xml_arrays_strings_and_existing_callable_interfaces():
+    from xml.etree import ElementTree as ET
+    from gxworks3.project_xml import declaration_import_xml
+
+    root = _project_xml()
+    pins = [{"name": "iRaw", "data_type": "INT", "class": "VAR_INPUT"}]
+    original = ET.fromstring(declaration_import_xml(root, "FX5U", new_pous=[
+        dict(name="F_Adjust", pou_type="function", return_type="INT", local_labels=pins, st_text="F_Adjust := iRaw;"),
+        dict(name="FB_Monitor", pou_type="function_block", local_labels=pins, st_text="D10 := iRaw;")]))
+    changes = [dict(pou="F_Adjust", declarations=[{"name": "iOffset", "data_type": "INT", "class": "VAR_INPUT"}]),
+               dict(pou="FB_Monitor", declarations=[{"name": "bReady", "data_type": "BOOL", "class": "VAR_OUTPUT"},
+                                                     {"name": "sMessage", "data_type": "STRING[16]"}])]
+    xml = ET.fromstring(declaration_import_xml(original, "FX5U", local_labels=changes,
+        global_labels=[dict(name="aTable", data_type="ARRAY [-1..2, 3..5, 1..4] OF INT")]))
+    assert [(d.get("lower"), d.get("upper")) for d in xml.findall(".//{*}dimension")] == [
+        ("-1", "2"), ("3", "5"), ("1", "4")]
+    assert xml.find(".//{*}string").get("length") == "16"
+    assert xml.find(".//{*}returnType/{*}INT") is not None
+    assert xml.find(".//{*}outputVars/{*}variable").get("name") == "bReady"
+    assert len(xml.findall(".//{*}variable[@name='iRaw']")) == 2
+    assert xml.find(".//{*}pou[@name='F_Adjust']/{*}body/{*}ST/{*}html").text == "F_Adjust := iRaw;"
+    for owner, name, error in [("F_Adjust", "other", "VAR_OUTPUT"), ("FB_Monitor", "iRaw", "change")]:
+        with pytest.raises(ValueError, match=error):
+            declaration_import_xml(original, "FX5U", local_labels=[dict(pou=owner, declarations=[
+                {"name": name, "data_type": "INT", "class": "VAR_OUTPUT"}])])
+
+
 @pytest.mark.parametrize("cpu", ["FX5U", "FX5UC"])
 def test_declaration_xml_preserves_existing_labels_and_body(cpu):
     from xml.etree import ElementTree as ET
@@ -1142,6 +1354,10 @@ def test_declaration_xml_preserves_existing_labels_and_body(cpu):
 @pytest.mark.parametrize(("arguments", "message"), [
     ({"global_labels": [{"name": "D20", "data_type": "INT"}]}, "identifier"),
     ({"global_labels": [{"name": "gBad", "data_type": "ARRAY[2..1] OF INT"}]}, "bounds"),
+    ({"global_labels": [{"name": "gBad", "data_type": "ARRAY[0..1,1..32768] OF INT"}]}, "bounds"),
+    ({"global_labels": [{"name": "gBad", "data_type": "ARRAY[1..2,1..2,1..2,1..2] OF INT"}]}, "dimensions"),
+    ({"global_labels": [{"name": "gBad", "data_type": "STRING[256]"}]}, "255"),
+    ({"global_labels": [{"name": "gBad", "data_type": "ARRAY[1..2,1..2] OF INT", "initial": 1}]}, "scalar"),
     ({"global_labels": [{"name": "gBad", "data_type": "InventedType"}]}, "unsupported"),
     ({"global_labels": [{"name": "gBad", "data_type": "BOOL", "device": "D100"}]}, "device assignment"),
     ({"structs": [{"name": "ST_Bad", "fields": [{"name": "IF", "data_type": "BOOL"}]}]}, "identifier"),

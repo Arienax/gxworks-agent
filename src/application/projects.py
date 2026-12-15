@@ -142,7 +142,7 @@ class ProjectService:
             raise ProjectError("Invalid artifact manifest: resource escapes its storage directory or uses an unsupported path") from None
         root = self.store.version_dir(project_id, version_id)
         path = contained(root / relative, root)
-        if path.suffix.lower() not in (".svg", ".st", ".txt", ".json", ".csv", ".html", ".md", ".png", ".pdf", ".gxw"):
+        if path.suffix.lower() not in (".svg", ".st", ".txt", ".json", ".csv", ".html", ".md", ".png", ".pdf", ".gxw", ".asc"):
             raise ProjectError("Unsupported artifact type")
         if not path.is_file():
             raise KeyError("Artifact file not found")
@@ -257,6 +257,11 @@ class ProjectService:
         if version and version.get('target_mode') == 'fbd' and native_snapshot is None and not (version.get('delivery') or {}).get('degraded'):
             raise ProjectError('Selected FBD version has no GXW artifact.')
         st_text = self.artifact(project_id, selected, 'st').read_text(encoding='utf-8') if version and version.get('target_mode') == 'st' and 'st' in (version.get('artifacts') or {}) else None
+        st_declarations = None
+        if st_text is not None and native_snapshot is None and 'source_candidate' in version['artifacts']:
+            candidate = json.loads(self.artifact(project_id, selected, 'source_candidate').read_bytes())
+            local_names = {name.casefold() for name in candidate.get('inline_locals', ())}
+            st_declarations = [row for row in candidate.get('declarations', ()) if row['name'].casefold() not in local_names]
         sfc_graph = self.sfc_graph(project_id, selected) if version and version.get('target_mode') == 'sfc' and native_snapshot is not None else None
         if self.raw_project(project_id) != project:
             raise ProjectError("Project changed during read; retry")
@@ -266,7 +271,7 @@ class ProjectService:
                                   read_revision=self.read_revision,
                                   ladder=ir_to_ladder(program) if program else None, fbd_baseline=fbd_baseline,
                                   native_snapshot=native_snapshot,
-                                  st_text=st_text, sfc_graph=sfc_graph, inspection=self.inspection)
+                                  st_text=st_text, st_declarations=st_declarations, sfc_graph=sfc_graph, inspection=self.inspection)
 
     def verified_program(self, project_id: str, version_id: str) -> dict | None:
         """Bind navigation and evidence to the saved IR without semantic revalidation."""

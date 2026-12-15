@@ -29,6 +29,7 @@ get_fbd_catalog
 get_generation_context
 get_gx3_compile_status
 get_gx3_fbd_context
+get_gx3_st_context
 get_native_engineering_session
 get_operation_status
 get_project_artifacts

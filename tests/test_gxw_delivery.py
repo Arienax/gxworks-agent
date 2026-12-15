@@ -24,6 +24,134 @@ def test_new_st_candidate_rejects_definite_errors_before_native_work(code, decla
         prepare_source_candidate(code, declarations, plc_model='FX3U')
 
 
+def test_gx2_st_bundle_preserves_callable_bodies_checks_bindings_and_keeps_the_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(delivery, 'installation', lambda: None)
+    from application.engineering_session import EngineeringSession
+    from agent_runtime.messages import ToolCall
+    from gxw.active_context import parse_active_label_csv
+    from plc.st_candidate import prepare_source_candidate
+
+    source = """TYPE ST_Reading : STRUCT rawValue : INT; END_STRUCT; END_TYPE
+FUNCTION F_Adjust : INT
+VAR_INPUT iRaw : INT; END_VAR
+F_Adjust := iRaw + 1;
+END_FUNCTION
+FUNCTION_BLOCK FB_Monitor
+VAR_INPUT iSignal : INT; END_VAR
+VAR_OUTPUT bActive : BOOL; END_VAR
+bActive := iSignal > 10;
+END_FUNCTION_BLOCK
+PROGRAM ScanChannels
+VAR
+    aSamples : ARRAY[0..3] OF ST_Reading;
+    iChannel : INT;
+    fbMonitor : FB_Monitor;
+END_VAR
+FOR iChannel := 0 TO 3 DO
+    aSamples[iChannel].rawValue := F_Adjust(aSamples[iChannel].rawValue);
+END_FOR;
+fbMonitor(iSignal := aSamples[3].rawValue);
+Y0 := fbMonitor.bActive;
+END_PROGRAM"""
+    candidate, report = prepare_source_candidate(source, plc_model='FX3U')
+    assert report['status'] == 'passed' and candidate['program_name'] == 'ScanChannels'
+    assert [call['definition'] for call in report['calls']] == ['F_Adjust', 'FB_Monitor']
+    with pytest.raises(ValueError, match='ST_CALL_ARGUMENT'):
+        prepare_source_candidate(source.replace('iSignal :=', 'missingPin :='), plc_model='FX3U')
+    with pytest.raises(ValueError, match='FB_Monitor .*ST_TYPE'):
+        unused = source.replace('fbMonitor(iSignal := aSamples[3].rawValue);', '').replace('iSignal > 10', 'INT#3')
+        prepare_source_candidate(unused, plc_model='FX3U')
+    with pytest.raises(ValueError, match='one ordinary Program'):
+        prepare_source_candidate(source + '\nPROGRAM Second Y1 := X1; END_PROGRAM', plc_model='FX3U')
+    with pytest.raises(ValueError, match='conflicts with declarations: iChannel'):
+        prepare_source_candidate(source, [dict(name='iChannel', data_type='INT', initial_value='5')], plc_model='FX3U')
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        session.invoke(ToolCall('create', 'create_project', {'name': 'Channels', 'plc_model': 'FX3U', 'target_mode': 'st'}))
+        result = session.invoke(ToolCall('bundle', 'create_st_candidate', {'operation': 'generate',
+            'st_text': source.replace('END_STRUCT;', 'END_STRUCT'),
+            'declarations': [{'name': 'historyTable', 'data_type': 'ARRAY[1..2,0..3] OF INT'}]}))
+        assert not result.is_error, result.content
+        data = result.data['data']
+        assert data['st_check']['source_corrections'] == [
+            dict(code='ST_END_STRUCT_SEMICOLON', line=1, column=source.index('; END_TYPE') + 1)]
+        artifacts = session.invoke(ToolCall('artifacts', 'get_project_artifacts', {}))
+        assert artifacts.data['data']['st_check'] == data['st_check']
+        body = session.service.projects.artifact(session.project_id, data['version_id'], 'st')
+        assert data['delivery']['actual_format'] == 'txt' and body.read_text(encoding='utf-8') == source
+        asc = session.service.projects.artifact(session.project_id, data['version_id'], 'asc')
+        assert 'PROGRAM ScanChannels WITH TaskScan' in asc.read_text(encoding='gbk')
+        assert data['validation']['asc_import'] == 'not_run'
+        csv = session.service.projects.artifact(session.project_id, data['version_id'], 'global_labels_csv')
+        _, columns, rows = parse_active_label_csv(csv.read_bytes())
+        assert [row[columns.index('标签名')] for row in rows] == ['historyTable']
+        saved = session.service.projects.tool_context(session.project_id, data['version_id'])
+        followup = delivery.new_generation_context(saved, {'user_requirement': 'Adjust the threshold'})
+        assert followup['generation_input']['current_source'] == {'st_text': source, 'declarations': [
+            {'name': 'historyTable', 'data_type': 'ARRAY[1..2,0..3] OF INT'}]}
+        assert 'generation_input.current_source' in followup['generation_instructions']
+
+
+def test_new_st_unverified_expression_reaches_the_saved_tool_result(tmp_path):
+    from application.engineering_session import EngineeringSession
+    from agent_runtime.messages import ToolCall
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        session.invoke(ToolCall('create', 'create_project', {'name': 'Calc', 'plc_model': 'FX3U', 'target_mode': 'st'}))
+        result = session.invoke(ToolCall('calc', 'create_st_candidate', {'operation': 'generate',
+            'st_text': 'iCount := F_Unknown(iCount);', 'declarations': [{'name': 'iCount', 'data_type': 'INT'}]}))
+        assert not result.is_error, result.content
+        check = result.data['data']['st_check']
+        assert check['syntax'] == 'passed' and check['semantic'] == 'unverified'
+        problem, = check['findings']
+        assert problem['severity'] == 'unverified' and problem['code'] == 'ST_CALL_COVERAGE'
+        assert 'FX3U' in problem['suggested_fix'] and problem['column'] == 11
+
+
+def test_gx2_st_bundle_repairs_only_missing_struct_terminators(tmp_path):
+    from plc.st_candidate import prepare_source_candidate
+    from plc.st_validation import inspect_st_program
+    from plc.st_frontend import STParseError
+    source = """(* 中文注释 END_STRUCT END_TYPE *)
+TYPE TypeOne : STRUCT valueOne : INT; END_STRUCT (* 位于类型之间 *)
+     TypeTwo : STRUCT valueTwo : INT; END_STRUCT
+END_TYPE
+PROGRAM Main VAR messageText : STRING[40]; END_VAR
+messageText := 'END_STRUCT END_TYPE';
+END_PROGRAM"""
+    rejected = inspect_st_program(source, plc_model='Q03UDV')
+    error = rejected['findings'][0]
+    assert rejected['syntax'] == 'failed' and error['line'] == 2 and 'END_STRUCT;' in error['suggested_fix']
+    candidate, checked = prepare_source_candidate(source, plc_model='Q03UDV')
+    assert [item['line'] for item in checked['source_corrections']] == [2, 3]
+    expected = source.replace('INT; END_STRUCT', 'INT; END_STRUCT;')
+    assert candidate['source_text'] == expected
+    delivery.fallback(tmp_path, 'st', 'Q03UDV', candidate, None)
+    assert (tmp_path / 'program.txt').read_text(encoding='utf-8') == expected
+    clean, report = prepare_source_candidate(expected, plc_model='Q03UDV')
+    assert clean == candidate and 'source_corrections' not in report
+    for broken in (source.replace('valueOne : INT;', 'valueOne : INT'),
+                   source.replace('messageText :=', 'messageText := + ;')):
+        with pytest.raises(STParseError):
+            prepare_source_candidate(broken, plc_model='Q03UDV')
+
+
+def test_gx2_new_fb_retain_class_survives_planning_and_offline_registration():
+    from gxw.fb_authoring import authoring_plan, definition_snapshot
+    from gxw.fb_registration import create_st_fb
+    from gxw.project_templates import blank_fbd_baseline
+
+    raw = blank_fbd_baseline('FX3U')
+    command = dict(operation='create_st_fb', source_name='FB_Total', st_text='counter := counter + 1;',
+                   declarations=[dict(name='counter', data_type='INT', class_name='VAR_RETAIN')])
+    plan, _, rows, _ = authoring_plan(raw, command)
+    assert plan['rows'][0]['class_code'] == 10 and rows[0]['class_name'] == 'VAR_RETAIN'
+    result = create_st_fb(raw, command, save_policy='checked')
+    block = next(d for d in definition_snapshot(result.data)['definitions'] if d['name'] == 'FB_Total')
+    assert block['declarations'][0]['class_name'] == 'VAR_RETAIN'
+    command['declarations'][0]['class_name'] = 'VAR_GLOBAL'
+    with pytest.raises(ValueError, match='local variable class'):
+        authoring_plan(raw, command)
+
+
 def test_global_st_labels_and_addresses_are_delivered_by_mcp(tmp_path):
     from application.engineering_session import EngineeringSession
     from agent_runtime.messages import ToolCall
@@ -248,7 +376,8 @@ def test_mcp_failed_native_delivery_keeps_its_diagnostic_status_and_artifacts():
             'delivery': {'preferred_format': 'gxw', 'primary_artifact': 'gxw'}, 'activation_blocked': True,
             'validation': {'gx_compile': 'failed', 'native_compile_detail': 'adapter detail',
                            'native_compile_findings': [{**finding, 'internal_notes': 'adapter detail'}]}}))
-    session._version_artifacts = lambda *args: {'artifacts': [{'id': 'gxw', 'path': 'candidate.gxw'}]}
+    session._version_artifacts = lambda *args: {'artifacts': [{'id': 'gxw', 'path': 'candidate.gxw'}],
+                                                'engineering_delivery': {'status': 'saved_native_diagnostic'}}
     name = 'create_program_candidate'
     result = session._completed_response({'proposal_id': 'proposal', 'data': {'ok': True, 'tool': name, 'data': {}}})
     public = public_tool_result_data(ToolResult('candidate', name, '', result))
@@ -283,6 +412,10 @@ def test_new_generation_discovery_never_starts_native_processes(monkeypatch, mod
     result = delivery.new_generation_context(context, {'user_requirement': 'Make a program'})
     assert result['output_contract']['operation'] == 'generate'
     assert result['output_contract']['tool'] == 'create_' + mode + '_candidate'
+    if mode == 'st':
+        from application.st_guidance import ST_GUIDANCE
+        assert ST_GUIDANCE in result['generation_instructions']
+        assert 'FUNCTION_BLOCK' in result['generation_instructions']
 
 
 @pytest.mark.parametrize('mode', ['ladder', 'st', 'fbd', 'sfc'])

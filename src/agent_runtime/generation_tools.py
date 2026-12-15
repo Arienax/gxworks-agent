@@ -157,6 +157,7 @@ def _engineering_generation_context(context, arguments):
                 'limitations': ['Existing SFC POU only; internal step/action/condition records may change jointly; no new engineering POU or task.',
                                 'Native compilation, checking and PLC execution are separate results.']}
     if target_mode == 'st' and context.native_snapshot is not None:
+        from application.st_guidance import ST_GUIDANCE
         from gxw.declarations import CLASS_CODES
         from gxw.st_program import project_context_snapshot
         from gxw.visible_engineering import normalized_st
@@ -183,9 +184,10 @@ def _engineering_generation_context(context, arguments):
                 'generation_instructions': 'Edit the selected existing ST callable with operation ' + operation + '. '
                     'Provide its complete st_text body. Omitted declarations retain the current table; '
                     'if changed, declarations is the complete ordered list. Keep callers and task registration. '
-                    'Unsafe interface changes are rejected by the shared source checks.',
+                    'Unsafe interface changes are rejected by the shared source checks.\n' + ST_GUIDANCE,
                 'output_contract': {
                     'tool': 'create_st_candidate', 'operation': operation,
+                    'required_fields': ['operation', 'source_name', 'st_text'],
                     'source_name': selected_name, 'editable_fields': ['st_text', 'declarations'],
                     **({'alternatives': [{'tool': 'create_fbd_candidate', 'operation': operation,
                                           'source_name': selected_name}]}
@@ -232,16 +234,17 @@ def _engineering_generation_context(context, arguments):
             **_source_knowledge(context, arguments, program.get('st_text'), 'st', confirmed_spec),
             'generation_request': public_generation_value(str(arguments.get('user_requirement') or '')),
             'generation_instructions': 'Edit the selected ordinary ST Program in the current saved project. '
-                'Keep its existing declarations, task binding and other project sources unless explicitly requested. '
+                'Preserve external interfaces, device mappings, task binding and unrelated sources. '
+                'Include local declarations needed for the requested implementation. '
                 'Return create_st_candidate arguments using operation edit_st_program and the selected logical source_name. '
-                'st_text replaces the complete body; omitted declarations retain the current declarations. '
+                'st_text replaces the executable body. Omit PROGRAM, END_PROGRAM, VAR blocks and implementation_review. '
+                'Omitted declarations retain the current declarations. '
                 'When changing declarations, provide the complete current list with the requested changes; '
-                'do not replace this project with a template.',
+                'do not replace this project with a template.\n' + ST_GUIDANCE,
             'output_contract': {'tool': 'create_st_candidate', 'operation': 'edit_st_program',
                 'source_name': selected_name, 'input_shape': 'arguments',
-                'required_fields': ['operation', 'source_name'],
+                'required_fields': ['operation', 'source_name', 'st_text'],
                 'editable_fields': ['st_text', 'declarations'],
-                'requires_any': ['st_text', 'declarations'],
                 'declarations': 'complete list; omission preserves current rows'},
             'limitations': ['This context is read from the selected saved GXW version, not the unsaved active IDE.',
                 'The candidate uses the shared proposal flow and offline source writer.',

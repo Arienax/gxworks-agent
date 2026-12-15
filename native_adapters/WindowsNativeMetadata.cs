@@ -23,25 +23,32 @@ internal static class WindowsNativeMetadata
     [DllImport("oleaut32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int LoadTypeLibEx(string path, int kind, out ITypeLib library);
 
-    internal static ITypeLib LoadLibrary(string path)
+    internal static ITypeLib OpenGxWorks3Library(RegistryKey root, string path, out string registered, out string version)
     {
+        version = null;
+        registered = RegisteredGxWorks3Library(root, path);
+        if (!IsSamePath(registered, path) || !File.Exists(path)) return null;
         ITypeLib library;
         Marshal.ThrowExceptionForHR(LoadTypeLibEx(path, 2, out library)); // REGKIND_NONE
-        return library;
+        bool matched = false;
+        try
+        {
+            var attributes = LibraryAttributes(library);
+            version = ((ushort)attributes.wMajorVerNum).ToString("x") + "." + ((ushort)attributes.wMinorVerNum).ToString("x");
+            registered = RegisteredGxWorks3Library(root, path, version);
+            matched = attributes.guid == GxWorks3Library && attributes.syskind == SYSKIND.SYS_WIN32 &&
+                IsSamePath(registered, path);
+            return matched ? library : null;
+        }
+        finally { if (!matched) Marshal.ReleaseComObject(library); }
     }
 
-    internal static TYPELIBATTR LibraryAttributes(ITypeLib library)
+    private static TYPELIBATTR LibraryAttributes(ITypeLib library)
     {
         IntPtr pointer;
         library.GetLibAttr(out pointer);
         try { return (TYPELIBATTR)Marshal.PtrToStructure(pointer, typeof(TYPELIBATTR)); }
         finally { library.ReleaseTLibAttr(pointer); }
-    }
-
-    internal static bool IsGxWorks3Library(TYPELIBATTR attributes)
-    {
-        return attributes.guid == GxWorks3Library && attributes.wMajorVerNum == 1 &&
-            attributes.wMinorVerNum == 0 && attributes.syskind == SYSKIND.SYS_WIN32;
     }
 
     internal static string RegisteredPath(RegistryKey root, string subkey)
@@ -66,9 +73,29 @@ internal static class WindowsNativeMetadata
         return RegisteredPath(root, @"CLSID\" + clsid.ToString("B") + @"\InprocServer32");
     }
 
-    internal static string RegisteredGxWorks3Library(RegistryKey root)
+    private static string RegisteredGxWorks3Library(RegistryKey root, string selected, string version = null)
     {
-        return RegisteredPath(root, @"TypeLib\" + GxWorks3Library.ToString("B") + @"\1.0\0\win32");
+        // Before loading metadata, require an x86 registration for the selected DLL.
+        // Once loaded, match the version declared by that same library.
+        using (var versions = root.OpenSubKey(@"TypeLib\" + GxWorks3Library.ToString("B")))
+        {
+            if (versions == null) return null;
+            string first = null;
+            foreach (string key in version == null ? versions.GetSubKeyNames() : new[] { version })
+            using (var locales = versions.OpenSubKey(key))
+            {
+                if (locales == null) continue;
+                foreach (string locale in locales.GetSubKeyNames())
+                {
+                    int lcid;
+                    if (!Int32.TryParse(locale, System.Globalization.NumberStyles.HexNumber, null, out lcid)) continue;
+                    string path = RegisteredPath(locales, locale + @"\win32");
+                    if (IsSamePath(path, selected)) return path;
+                    if (first == null) first = path;
+                }
+            }
+            return first;
+        }
     }
 
     internal static bool IsSamePath(string registered, string selected)

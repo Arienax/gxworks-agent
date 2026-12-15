@@ -124,7 +124,7 @@ GX Works3 COM はローカルに登録された TypeLib を使用します。第
 
 **CPU の対応範囲。** GX Works3 用ツールは、**プログラム可能な非安全系 CPU 21 機種**で LD・ST の作成、コンパイル、保存、コールド再オープン、Simulator3 によるシミュレーションに対応します。iQ-F は FX5S、FX5U、FX5UC、FX5UJ の 4 機種です。FX5UC は作成メニュー、保存後、オンラインのいずれも FX5U として扱われます。iQ-R は標準型 8 機種、Ethernet 内蔵型 5 機種、プロセス型 4 機種の計 17 機種です。[対応機種一覧と手順](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
-**バージョン別の検証結果。** `GXW3.exe` のファイルバージョン `1.128.0.1` で、上記 21 機種すべての動作を GX Works3 上で確認しました。`1.130.0.1` でも FX5U と R04CPU で LD のコンパイル、コールド再オープン、Simulator3 によるシミュレーションを確認しました。他のバージョンでも LD と宣言のインポートを試せます。[インポートと検証の詳細](docs/NATIVE-CAPABILITIES.md#gx-works3-ladder-and-declaration-imports)
+**バージョン別の検証結果。** 未検証の GX Works3 バージョンでも、LD と宣言のインポート、FBD/LD の作成、ST のライブ編集を試せます。`GXW3.exe` のファイルバージョン `1.128.0.1` で、上記 21 機種すべての動作を GX Works3 上で確認しました。`1.130.0.1` でも FX5U と R04CPU で LD のコンパイル、コールド再オープン、Simulator3 によるシミュレーションを確認しました。[インポートと検証の詳細](docs/NATIVE-CAPABILITIES.md#gx-works3-ladder-and-declaration-imports)
 
 1. **確認と静的検査。** `inspect_gx3_project(include_declarations=true)` と `read_gx3_source` でプログラム、ラベル、構造体フィールドを読み、`trace_gx3_device` でデバイスの使用箇所を確認します。`lint_gx3_project` の産業制御向け 6 ルールは、分岐間のインターロックの非対称、起動時にしか働かないモードインターロック、ガードのないリセット、同一スキャン内の連鎖的な状態遷移、ワードペアの重複、未使用 I/O を検査します。書き込み競合とスキャン順序の問題も報告します。
 2. **LD の検証と作成。** `validate_gx3_ladder` は CPU ごとに事前検証し、`write_path` を返します。基本ラングはオフラインで生成します。全命令向けの作成経路では GX Works3 の PLCopen XML `bodyMLD` を使い、浮動小数点・文字列比較、割込みポインタ、分岐ごとの条件、Inline ST の新規作成、宣言済み FB インスタンスやユーザー定義 Function の呼び出し（`fb_call`、`fun_call`）などを扱います。利用可能な命令とオペランドは CPU とプロジェクト設定に従います。
@@ -133,7 +133,7 @@ GX Works3 COM はローカルに登録された TypeLib を使用します。第
 
    保存時に `request_key` を指定すると、入力のコピーと結果がローカルに保存されます。再接続後は同じキーで `get_gx3_compile_status` を呼び出してください。[コンパイル結果の確認方法](docs/gx3-compile-requests.md)（中国語）
 
-5. **FBD/LD フリーキャンバスの作成。** `author_gx3_fbd` は GX Works3 `1.128.0.1` と `1.130.0.1` で 4 機種への書き込みに対応します。検証済みの標準ライブラリのブロック名は FX5U と R04CPU が各 45 種類、FX5UJ と R04ENCPU が各 6 種類です。残りの 17 機種や他のバージョンでは、このツールは書き込みを拒否します。保存済みのプロジェクトは引き続きオフラインで読み取れます。
+5. **FBD/LD フリーキャンバスの作成。** `author_gx3_fbd` は CPU 機種に応じてブロックカタログを選択します。検証済みの標準ライブラリのブロック名は FX5U と R04CPU が各 45 種類、FX5UJ と R04ENCPU が各 6 種類です。残りの 17 機種では、このツールは書き込みを拒否します。保存済みのプロジェクトは引き続きオフラインで読み取れます。
 
 **対応範囲の制限。** SFCPU と PSFCPU の 8 機種は保護された空のプロジェクトを作成できます。以降の編集、コンパイル、検証は GX Works3 の GUI で行います。リモートヘッド RJ72GF15-T2 の標準、SR、LR の 3 機種はパラメータ専用です。CPU・ユニットパラメータは読み取り専用です。ヘッドレスでの SFC 生成は未対応です。FBD/LD フリーキャンバスで利用できる公式ブロックとデータ型は [CPU 別の検証結果](docs/gx3-fbd-canvas.md#21-款非安全-cpu-的自由画布准入)を参照してください。空の FBD/LD プロジェクトはローカルの CPU メニューに従って作成します。
 

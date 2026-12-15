@@ -10,7 +10,7 @@ metadata:
     需要已连接 GXWorks Agent MCP；原生工程能力依赖服务端 Windows 与 Mitsubishi 安装。
     以实际连接服务的工具 schema、instructions 和 output_contract 为准。
   source-repository: Arienax/gxworks-agent
-  version: '2.2.5'
+  version: '2.3.0'
 ---
 
 # GXWorks MCP 任务路由
@@ -51,7 +51,13 @@ metadata:
 
 交付 GX Works3 梯形图或 ST 时，在新建和编辑调用中传入 `device_comments`，为实际用到的 X/Y/M/D/T/C 等软元件填写中文短注释。梯形图还应填写各梯级的 `comment` 行声明。检查回执中的 `rung_comment_count`、`device_comment_count` 和 `comment_warnings`，用 `read_gx3_source` 回读行声明，用 `trace_gx3_device` 核对软元件注释。
 
-支持声明导入的 CPU 可用 `edit_gx3_project` 添加结构体、全局标签和 ST Program、FB 或 Function。现有 ST 或 LD Program 的局部 `VAR` 可通过 `local_labels` 单独编辑，也可随梯级一起编辑。由 `new_pous` 创建的 FB 默认启用 EN/ENO，LD 的 `fb_call` 省略条件时自动用 `SM400` 接 EN，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
+编写 ST 时先确定数据和状态的归属。同构通道可用数组与有界 `FOR`，相关字段可用结构体，无状态换算考虑 Function，有独立状态的设备可用单个 FB 实例。按在线排障、扫描开销和既有接线取舍。正文与声明一起准备，参见[两端 ST 示例](references/workflows.md#st-数据组织与声明)。
+
+新建 ST 时，GX2 查看 `get_generation_context` 的 `generation_input.st_examples`，GX3 编写前用 `get_gx3_st_context(plc_model, requirement)` 传入原工艺需求。按 `usage` 判断适用性，地址、数量、时序和复位以实际需求为准。没有匹配范例时直接编写。
+
+GX2 新建完整 ST 工程时，用 `create_st_candidate(operation="generate")` 提交包含一个显式 `PROGRAM` 的完整源码。确认后由 GX Works2 读取 ASC、全部编译、保存并冷重开。检查 `delivery.primary_artifact`、`validation` 和 `st_check`。仅提交正文时交付源码。
+
+支持声明导入的 CPU 在 `validate_gx3_st`、ST 新建 `create_gx3_project` 和 `edit_gx3_project` 中共用 `structs`、`global_labels`、`local_labels`、`new_pous`。现有 ST Function 和 FB 的局部变量与接口按名合并。由 `new_pous` 创建的 FB 默认启用 EN/ENO，LD 的 `fb_call` 省略条件时自动用 `SM400` 接 EN，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
 
 GX3 编写后用 `lint_gx3_project` 检查并联联锁、模式切换、复位、同扫描状态推进、字对重叠、未用 I/O、写入冲突和扫描顺序滞后。交付前逐条处理或解释安全相关发现。`compile_gx3_project` 默认开启 `check_program=true`。随后用两场独立的 Simulator3 场景验证正常流程与联锁响应，按[结果处理](references/result-handling.md)判读覆盖。
 

@@ -42,7 +42,7 @@ internal static class NativeCompatibilityInventory
     {
         using (var classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry32))
         {
-            string registered = WindowsNativeMetadata.RegisteredGxWorks3Library(classes);
+            string registered = null, version = null;
             var com = new Dictionary<string, object>();
             bool matching = true;
             foreach (var clsid in new[] { WindowsNativeMetadata.ProductClass, WindowsNativeMetadata.ProjectClass,
@@ -53,21 +53,16 @@ internal static class NativeCompatibilityInventory
                 matching &= same;
                 com.Add(clsid, new { registered_path = server, path_matches = same });
             }
-            bool typelibPathMatches = WindowsNativeMetadata.IsSamePath(registered, callDll);
-            bool readable = false;
             ITypeLib library = null;
             try
             {
-                if (typelibPathMatches && File.Exists(callDll))
-                {
-                    library = WindowsNativeMetadata.LoadLibrary(callDll);
-                    readable = WindowsNativeMetadata.IsGxWorks3Library(WindowsNativeMetadata.LibraryAttributes(library));
-                }
+                library = WindowsNativeMetadata.OpenGxWorks3Library(classes, callDll, out registered, out version);
             }
             catch (COMException) { }
             finally { if (library != null) Marshal.ReleaseComObject(library); }
-            return new { libid = WindowsNativeMetadata.GxWorks3Library, version = "1.0", registered_path = registered,
-                path_matches = typelibPathMatches, readable = readable, com_classes = com,
+            bool readable = library != null;
+            return new { libid = WindowsNativeMetadata.GxWorks3Library, version, registered_path = registered,
+                path_matches = WindowsNativeMetadata.IsSamePath(registered, callDll), readable = readable, com_classes = com,
                 available = matching && readable && WindowsNativeMetadata.Architecture(callDll) == "x86" };
         }
     }

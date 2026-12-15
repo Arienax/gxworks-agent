@@ -112,6 +112,9 @@ class ToolRegistry:
                 ' 兼容分页格式（版本3）须合并 objects 后解析 document。')
         if name in CANDIDATE_TOOLS:
             schema.setdefault('properties', {})['implementation_review'] = copy.deepcopy(REVIEW_SCHEMA)
+            if name == 'create_st_candidate':
+                schema['properties']['implementation_review']['description'] = (
+                    '仅用于 operation=generate，编辑已有 ST 时省略。' + REVIEW_SCHEMA.get('description', ''))
             for option in schema.get('oneOf', ()):
                 if option.get('properties', {}).get('operation', {}).get('enum') == ['generate']:
                     option['properties']['implementation_review'] = copy.deepcopy(REVIEW_SCHEMA)

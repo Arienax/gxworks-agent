@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import time
 
+from plc.gx3_support import gx3_previously_verified
+
 from .live import GX3LiveError, _EDITOR_CLASS_PREFIX, _normalize, _program, _project_caption
 
 
@@ -59,8 +61,7 @@ class GxWorks3Window:
             self.started = GXWorks2Finder._process_started(kernel, self.pid)
             if not self.started or Path(image).name.casefold() != "gxw3.exe":
                 raise GX3LiveError("GX3_LIVE_PROCESS_MISMATCH", "指定 PID 无法绑定到 GXW3.exe。")
-            if self.language == "ST" and GXWorks2Finder._file_version(image) != "1.128.0.1":
-                raise GX3LiveError("GX3_ST_VERSION_UNVERIFIED", "当前 ST 活编辑仅支持已验证的 GX Works3 1.128.0.1。")
+            self.software_version = GXWorks2Finder._file_version(image) or None
             frames = []
 
             def collect(hwnd, _):
@@ -143,7 +144,10 @@ class GxWorks3Window:
 
     def receipt(self):
         page = self.assert_target()
-        return dict(process_id=self.pid, process_started=self.started, window_handle=self.frame,
+        version_info = {"software_version": self.software_version}
+        if page.language == "ST":
+            version_info["previously_verified"] = gx3_previously_verified(self.software_version, "live_st")
+        return dict(process_id=self.pid, process_started=self.started, window_handle=self.frame, **version_info,
                     project_path=str(self.path), program=page.name, program_kind=page.kind,
                     language=page.language, program_handle=page.handle, path_binding=self.path_binding,
                     dirty_caption=self.dirty_caption, project_saved=False, plc_downloaded=False)

@@ -188,7 +188,7 @@ def live_editor_definitions():
         '选择原生 session_id 和 .gxw 工程，按原始 step 及相邻指令或梯级准备修改。',
         obj(ladder, *ladder), _read_ladder)
     yield ToolDefinition('read_active_st',
-        '读取本地 GX Works3 1.128.0.1 活动 ST 正文，包含尚未保存的内容，换行统一为 LF。'
+        '读取本地 GX Works3 活动 ST 正文，包含尚未保存的内容，换行统一为 LF。'
         '指定 GXW3.exe PID、.gx3 路径和活动程序名。',
         obj(gx3, *gx3), _gx3_st)
     yield ToolDefinition('read_gxworks2_active_st',

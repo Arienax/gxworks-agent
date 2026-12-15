@@ -336,6 +336,7 @@ Owns prompt assembly, token/context budgeting, RAG query construction, retrieval
 | `tests/test_conversation_model.py` | model turn wire history, structured context expansion and response contract projection |
 | `tests/test_cpu_version_projection.py` | opt-in CPU version filtering on delivered model knowledge while retaining source facts |
 | `tests/test_example_context.py` | model-facing example retention of code and behavior without preview reports |
+| `tests/test_st_examples.py` | GX2 and GX3 process example selection, shared declarations, composed ST preflight and Web/MCP context parity |
 | `tests/test_functional_fact_delivery.py` | natural requirements and confirmed plans reaching generation with source-scoped instruction semantics |
 | `tests/test_hybrid_resource_delivery.py` | hybrid dense/sparse resource loader binding and text-id preservation |
 | `tests/test_rag_integration_compatibility.py` | compatibility between public runtime resolution and compiled RAG owner facts |
@@ -451,6 +452,7 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 | `tests/test_gxw_token_encoder.py` | CPU-bound offline instruction encoding against independent frozen native records |
 | `tests/test_gxw_device_comments.py` | lossless QCD address identity, row edits, Unicode and independent native table controls |
 | `tests/test_gxw_offline_authoring.py` | existing ST bodies and declaration tables in one offline transaction and cross-source binding checks |
+| `tests/test_gxw_text_pou.py` | ST text POU trailer round trips, record bounds and rejection of malformed or unrelated workspace formats |
 | `tests/test_gxw_sfc_offline.py` | existing SFC graph encoding, source-bound edits and unknown-region preservation |
 | `tests/test_communication_parameters.py` | Native GXW/GX3 layouts, rewrite refusal and preservation, and shared conflict audit |
 | `tests/test_motion_projects.py` | QD77MS PCW and RD77GF4 GX3 coordinate growth, axis updates, record preservation and layout refusals |
@@ -480,6 +482,7 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 | `tests/test_gxworks2_comment_export.py` | focused coverage for gxworks2 comment export |
 | `tests/test_gxworks2_csv_native_regressions.py` | focused coverage for gxworks2 csv native regressions |
 | `tests/test_gxworks2_import.py` | GX Works2 import semantics and compatibility edge cases |
+| `tests/test_gx2_st_asc.py` | GX2 ST dialect conversion, ASC import and scan task verification, delivery recovery and phase-specific feedback |
 | `tests/test_gxworks2_active_document.py` | retired active-document transport and explicit GUI label CSV operations |
 | `tests/test_gxworks2_live_boundaries.py` | focused coverage for gxworks2 live boundaries |
 | `tests/test_gxworks2_live_ladder.py` | active Ladder CSV readback, anchored edits, rung boundaries and FX step renumbering |

@@ -71,10 +71,15 @@ internal sealed class GxWorks3TypeLibContract
         return !IsSimulator(operation) || name != "Product";
     }
 
-    private static Dictionary<string, string> RequiredMethods(string operation, string name)
+    private static Dictionary<string, string> RequiredMethods(string operation, string name, bool includeDownloadFiles)
     {
         var methods = Methods[name];
-        if (!IsSimulator(operation)) return methods;
+        if (!IsSimulator(operation))
+        {
+            if (name != "Project" || includeDownloadFiles) return methods;
+            return methods.Where(row => row.Key != "GetFileListForDownload")
+                .ToDictionary(row => row.Key, row => row.Value, StringComparer.Ordinal);
+        }
         if (name == "Project")
             return new[] { "InitializeEX", "OpenProject", "IsProjectCompiled", "GetPlcTypeString", "CloseProject" }
                 .ToDictionary(key => key, key => methods[key], StringComparer.Ordinal);
@@ -84,14 +89,16 @@ internal sealed class GxWorks3TypeLibContract
         return methods;
     }
 
-    private GxWorks3TypeLibContract(CT.ITypeLib library, string operation, IDictionary<string, Guid> interfaces)
+    private GxWorks3TypeLibContract(CT.ITypeLib library, string operation, IDictionary<string, Guid> interfaces,
+                                  bool includeDownloadFiles)
     {
-        if (!WindowsNativeMetadata.IsGxWorks3Library(WindowsNativeMetadata.LibraryAttributes(library)))
-            throw Mismatch("Unexpected GXW3CallLib identifier, version or architecture.");
         if (!IsSimulator(operation))
         {
             ValidateRecord(library, "ST_PRODUCT_INFO", 48, 4, "dwID:0:UI4", "wcNameStr:4:A22(UI2)");
             ValidateRecord(library, "_ST_OBJNAME", 514, 2, "wcNameStr:0:A257(UI2)");
+        }
+        if (includeDownloadFiles)
+        {
             var download = ValidateRecord(library, "_ST_PLC_FILE_DATA", 568, 8,
                 "wFileType:0:UI2", "wcFileName:2:A257(UI2)", "lDriveNo:516:I4",
                 "cFilePassword:520:A33(I1)", "ullFileSize:560:UI8");
@@ -102,20 +109,22 @@ internal sealed class GxWorks3TypeLibContract
         {
             Guid iid;
             if (!interfaces.TryGetValue(name, out iid)) throw Mismatch("Missing interface " + name + ".");
-            offsets.Add(name, ReadMethods(library, name, iid, RequiredMethods(operation, name)));
+            offsets.Add(name, ReadMethods(library, name, iid, RequiredMethods(operation, name, includeDownloadFiles)));
         }
     }
 
-    internal static GxWorks3TypeLibContract Load(string callDll, string operation, IDictionary<string, Guid> interfaces)
+    internal static GxWorks3TypeLibContract Load(string callDll, string operation, IDictionary<string, Guid> interfaces,
+                                                bool includeDownloadFiles)
     {
-        using (var classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry32))
-            if (!WindowsNativeMetadata.IsSamePath(WindowsNativeMetadata.RegisteredGxWorks3Library(classes), callDll))
-                throw Mismatch("The registered x86 GXW3CallLib does not select the requested GXW3Call.dll.");
         CT.ITypeLib library = null;
         try
         {
-            library = WindowsNativeMetadata.LoadLibrary(callDll);
-            return new GxWorks3TypeLibContract(library, operation, interfaces);
+            string registered, version;
+            using (var classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry32))
+                library = WindowsNativeMetadata.OpenGxWorks3Library(classes, callDll, out registered, out version);
+            if (library == null)
+                throw Mismatch("The selected GXW3Call.dll does not match the registered x86 GXW3CallLib identity and version.");
+            return new GxWorks3TypeLibContract(library, operation, interfaces, includeDownloadFiles);
         }
         catch (COMException error) { throw Mismatch(error.Message); }
         finally { if (library != null) Marshal.ReleaseComObject(library); }

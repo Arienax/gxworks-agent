@@ -28,6 +28,8 @@ def _uncertain(row, *, replayed):
 def _with_request(response, row, *, replayed):
     field = "data" if response.get("ok") else "error"
     body = {**(response.get(field) or {}), "request": _summary(row, replayed=replayed)}
+    if field == "error" and row["state"] == "failed":
+        body["retry_guidance"] = "此 request_key 已记录失败结果。修正参数后须换新 request_key，原样重试只返回原回执。"
     return {**response, field: body}
 
 
@@ -152,5 +154,6 @@ class GX2OperationRequests(EngineeringRequests):
                 result["activation_blocked"] = bool(version.get("activation_blocked"))
         elif response.get("error"):
             result["error_code"] = response["error"].get("code")
+            result["error"] = response["error"]
         result["request"] = _summary(row, replayed=True)
         return result

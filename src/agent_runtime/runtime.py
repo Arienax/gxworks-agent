@@ -69,6 +69,13 @@ def _model_tool_value(name, value):
         if is_live_engineering_receipt(projected.get("data")):
             return projected
     reviewed = model_review_view(projected)
+    if name == "read_st_project" and isinstance(value, Mapping) and isinstance(reviewed, dict):
+        # This snapshot has a scalar outcome, not the debug compilation report.
+        source = value.get("data", value)
+        target = reviewed.get("data", reviewed)
+        if (isinstance(source, Mapping) and isinstance(target, dict)
+                and source.get("compilation") in ("passed", "not_run")):
+            target["compilation"] = source["compilation"]
     if name == "get_operation_status":
         # An unmet delivery requirement is a real operation result. The generic
         # review filter drops *_status=unverified from knowledge descriptions.
@@ -135,7 +142,8 @@ def _model_tool_document(name, value):
                 # File delivery outcomes are operational results, not attached
                 # knowledge-review labels. Keep the bounded compilation result.
                 restored['validation'] = {key: original['validation'][key] for key in (
-                    'gx_compile', 'native_save', 'cold_reopen', 'public_check',
+                    'asc_export', 'asc_import', 'gx_compile', 'native_save', 'cold_reopen', 'public_check',
+                    'native_counts', 'task_path', 'execution_type',
                     'native_compile_message', 'native_compile_reason', 'native_phase') if key in original['validation']}
                 reuse = original['validation'].get('fbd_reuse')
                 if name == 'create_fbd_candidate' and isinstance(reuse, Mapping):
@@ -143,7 +151,7 @@ def _model_tool_document(name, value):
                 findings = original['validation'].get('native_compile_findings')
                 if isinstance(findings, list):
                     fields = ('code', 'category', 'severity', 'device', 'occurrences', 'steps',
-                              'rung_ids', 'message', 'fixable')
+                              'rung_ids', 'message', 'fixable', 'source_name', 'suggested_fix')
                     restored['validation']['native_compile_findings'] = [
                         {key: row[key] for key in fields if key in row}
                         for row in findings[:32] if isinstance(row, Mapping)]

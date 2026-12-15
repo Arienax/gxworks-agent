@@ -90,10 +90,14 @@ class EngineeringRequests:
                                  if k not in prior or k not in command or prior[k] != command[k])
                 if changed:
                     details = {"changed_fields": changed}
+                    actions = []
                     if "project_id" not in changed:
                         details["task_id"] = record["task_id"]
+                        tool = "get_gx3_compile_status" if self.platform == "GX3" else "get_operation_status"
+                        actions.append({"tool": tool, "arguments": {"request_key": key}})
                     raise ToolPreconditionError(self.platform + "_REQUEST_CONFLICT",
-                        "同一 request_key 已用于不同的操作或参数。", details=details)
+                        "同一 request_key 已用于不同的操作或参数，本次未执行。先查询原请求，"
+                        "确认结果后，修改参数或提交新操作须换新 request_key。", details=details, next_actions=actions)
                 if lock.is_locked:
                     self._interrupted(record)
             elif not lock.is_locked:

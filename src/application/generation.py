@@ -818,21 +818,22 @@ class GenerationWorkflow:
             output_path = self.output_dir / ("program.st" if native_prepared else "program.txt")
             output_path.write_text(st_text.strip(), encoding="utf-8")
             from plc.maintainability import review_maintainability
-            from plc.st_validation import inspect_st_program
-            st_validation = inspect_st_program(st_text, plc_model=self.plc_model,
-                hardware_context=(self.confirmed_context or {}).get('hardware_profile'),
-                confirmed_spec=self.confirmed_context, project_context=self.st_project_context)
+            from plc.st_feedback import format_st_messages
             if native_prepared:
                 st_validation = native_prepared['inspection']
-            if st_validation['status'] == 'failed':
-                raise PLCJsonValidationError('ST candidate failed local checks: ' + '; '.join(
-                    f['message'] for f in st_validation['findings'] if f['severity'] == 'error'))
+                if st_validation['status'] == 'failed':
+                    raise PLCJsonValidationError('ST candidate failed local checks: ' + '; '.join(
+                        format_st_messages(st_validation)))
             st_artifacts = {'st': output_path.name}
             if not native_prepared:
                 from plc.st_candidate import prepare_source_candidate
                 from application.gxw_delivery import fallback
-                source_candidate, st_validation = prepare_source_candidate(st_text, parsed_json.get('declarations'),
-                    plc_model=self.plc_model, confirmed_spec=self.confirmed_context)
+                try:
+                    source_candidate, st_validation = prepare_source_candidate(st_text, parsed_json.get('declarations'),
+                        plc_model=self.plc_model, confirmed_spec=self.confirmed_context)
+                except ValueError as error:
+                    raise PLCJsonValidationError(str(error)) from error
+                st_text = source_candidate.get('source_text', source_candidate['st_text'])
                 source_payload = fallback(self.output_dir, 'st', self.plc_model, source_candidate, None)
                 st_artifacts = {key: value['path'] for key, value in source_payload['artifacts'].items()}
             if native_prepared:
@@ -850,14 +851,15 @@ class GenerationWorkflow:
                 'native_plan': native_prepared['plan'] if native_prepared else None,
                 'candidate_program_name': native_prepared['candidate']['program']['name'] if native_prepared else None,
                 "semantic_validation": st_validation,
-                **({'label_export_diagnostics': source_payload['metadata'].get('label_export_diagnostics', [])}
+                **({'label_export_diagnostics': source_payload['metadata'].get('label_export_diagnostics', []),
+                    'delivery_requested': True, 'program_name': source_payload['metadata']['program_name']}
                    if not native_prepared else {}),
                 "behavior_check": st_validation.get('behavior_check'),
                 "validation": {
                     "status": "candidate_ready",
                     "profile": "generation_structural",
                     "messages": [tr('ST 输出结构可解析'),
-                        tr('ST 本地检查：') + st_validation["status"]],
+                        tr('ST 本地检查：') + st_validation["status"], *format_st_messages(st_validation)],
                     "static": st_validation["status"],
                     'syntax': st_validation['syntax'], 'semantic': st_validation['semantic'],
                     'native_compile': st_validation['native_compile'], 'behavior': st_validation['behavior'],

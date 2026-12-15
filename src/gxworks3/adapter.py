@@ -27,7 +27,7 @@ from xml.etree import ElementTree
 
 from gx3.devices import canonical_device
 from gx3.native_support import DECLARATION_CPUS, PROTECTED_DEFAULT_CPUS, SIMULATOR_CPUS
-from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT
+from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, gx3_previously_verified
 from plc.target_identity import (
     PLATFORM_GXWORKS3, SERIES_IQR, gx3_native_menu_alias, gx3_target_identity, is_parameter_only, target_platform,
 )
@@ -48,9 +48,6 @@ _MLD_INTEGER = re.compile(r"(?:K([+-]?[0-9]+)|H([0-9A-F]+))")
 _CANCEL_GRACE = 3
 _PARTIAL_XML = 0x1901
 _ALREADY_SIMULATING = 0x1026
-# Historical evidence for receipts. Admission depends on the current round trip.
-_VERIFIED_IMPORT_VERSIONS = frozenset({"1.128.0.1", "1.130.0.1"})
-_PACKED_DOWNLOAD_LIST_DLLS = frozenset({"1.28.5.1", "1.29.0.1"})
 _SIMULATOR_DIAGNOSTIC_DEVICES = ("SD0", "SD203", "K4SM0", "K4SM400")
 _SCENARIO_DIAGNOSTIC_ADDRESSES = {"SD0": ("SD0", None), "SD203": ("SD203", None), "SM403": ("K4SM400", 3)}
 _SCENARIO_CPUS = SIMULATOR_CPUS
@@ -116,9 +113,9 @@ class ImportVersion:
     previously_verified: bool
 
     @classmethod
-    def from_installation(cls, installation):
+    def from_installation(cls, installation, *, operation="import"):
         version = installation.executable_version
-        return cls(version, version in _VERIFIED_IMPORT_VERSIONS)
+        return cls(version, gx3_previously_verified(version, operation))
 
 
 @dataclass(frozen=True)
@@ -532,11 +529,11 @@ def _comment_addresses(devices):
     return addresses
 
 
-def _write_device_comment_xml(path, cpu, comments):
+def _write_device_comment_xml(path, cpu, comments, *, version):
     addresses = _comment_addresses(comments)
     project = ElementTree.Element("project", xmlns="http://www.plcopen.org/xml/tc6_0201")
     ElementTree.SubElement(project, "fileHeader", companyName="MITSUBISHI ELECTRIC CORPORATION",
-                           productName="GX Works3", productVersion="1.128J",
+                           productName="GX Works3", productVersion=version,
                            creationDateTime=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     header = ElementTree.SubElement(project, "contentHeader", name="Comments")
     coordinates = ElementTree.SubElement(header, "coordinateInfo")
@@ -1033,7 +1030,7 @@ class GxWorks3Adapter:
             arguments = {}
             if device_comments:
                 xml = project.with_name("comments.xml")
-                _write_device_comment_xml(xml, cpu, device_comments)
+                _write_device_comment_xml(xml, cpu, device_comments, version=installation.executable_version)
                 arguments["comment_import_path"] = _windows_path(xml)
             worker = self._run(
                 installation, project.parent, "create", timeout, project_path=_windows_path(project),
@@ -1062,7 +1059,7 @@ class GxWorks3Adapter:
         with _workspace(False) as directory:
             project = directory / "import" / "project.gx3"
             xml = project.with_name("comments.xml")
-            _write_device_comment_xml(xml, identity[1], device_comments)
+            _write_device_comment_xml(xml, identity[1], device_comments, version=installation.executable_version)
             shutil.copyfile(source, project)
             worker = self._run(installation, project.parent, "import_device_comments", timeout,
                                project_path=_windows_path(project), comment_import_path=_windows_path(xml))
@@ -1100,7 +1097,7 @@ class GxWorks3Adapter:
         if fbd_library_types:
             capability = fbd_capability(identity[1], installation.executable_version)
             if not capability["available"]:
-                raise GxWorks3Error("unsupported_declaration_version", capability["message"])
+                raise GxWorks3Error("unsupported_declaration_cpu", capability["message"])
         with _workspace(False) as directory:
             exported, imported = directory / "export", directory / "import"
             exported.mkdir()
@@ -1152,8 +1149,8 @@ class GxWorks3Adapter:
             if not fbd_library_types:
                 self._verify_declarations(installation, directory, project, timeout, identity, payload)
             publish_new_gx3(project, output)
-            return replace(save, artifact=replace(save.artifact, path=output),
-                           import_version=ImportVersion.from_installation(installation))
+            version = ImportVersion.from_installation(installation, operation="fbd" if fbd_library_types else "import")
+            return replace(save, artifact=replace(save.artifact, path=output), import_version=version)
 
     def _verify_declarations(self, installation, directory, project, timeout, identity, payload):
         from .project_xml import check_declaration_readback
@@ -1387,7 +1384,6 @@ class GxWorks3Adapter:
             xml.write_bytes(payload)
             arguments["declaration_import_path"] = _windows_path(xml)
         packed_download_enabled = (include_pou_download_metadata
-                                   and installation.call_dll_version in _PACKED_DOWNLOAD_LIST_DLLS
                                    and os.environ.get("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") == "1")
         if verify_warm_download and packed_download_enabled:
             arguments["include_download_files"] = True

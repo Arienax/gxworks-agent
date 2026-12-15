@@ -37,6 +37,7 @@ class ToolContext:
     allow_gx3_scenario: bool = False
     allow_live_editor: bool = False
     cancelled: Optional[Callable[[], bool]] = None
+    st_declarations: Optional[Sequence[Mapping[str, Any]]] = None
 
     @property
     def project_id(self) -> str:
@@ -70,6 +71,7 @@ def build_tool_context(
     fbd_baseline: Optional[bytes] = None,
     native_snapshot: Optional[bytes] = None,
     st_text: Optional[str] = None,
+    st_declarations: Optional[Sequence[Mapping[str, Any]]] = None,
     sfc_graph: Optional[Mapping[str, Any]] = None,
     read_revision=None,
     inspection=None,
@@ -94,6 +96,7 @@ def build_tool_context(
         fbd_baseline=bytes(fbd_baseline) if fbd_baseline is not None else None,
         native_snapshot=bytes(native_snapshot) if native_snapshot is not None else None,
         st_text=st_text,
+        st_declarations=copy.deepcopy(st_declarations),
         sfc_graph=copy.deepcopy(dict(sfc_graph)) if isinstance(sfc_graph, Mapping) else None,
         read_revision=read_revision if read_revision is not None else uuid.uuid4().hex,
         inspection=inspection,
@@ -126,8 +129,16 @@ def resolve_tool_context(definition, context, arguments):
             definition.name in {"create_fbd_candidate", "create_sfc_candidate"}
             and arguments.get("operation") in {"edit", "compile", "create_fb", "create_program", "import_library", "create_structure", "create_st_fb", "edit_st_fb", "edit_global_labels", "create_global_labels", "edit_pou_labels", "configure_project"}):
         requirement = "version"
-    if definition.name == 'create_st_candidate' and arguments.get('operation') in {'create_st_program', 'edit_st_program'}:
-        requirement = 'version'
+    if definition.name == 'create_st_candidate':
+        operation = arguments.get('operation')
+        if operation == 'generate' and context.version_id and 'gxw' in (context.version or {}).get('artifacts', {}):
+            raise ToolPreconditionError("ST_EDIT_REQUIRED",
+                "当前版本已有 GXW。请读取现有程序和编辑合同，用 edit_st_program 提交正文，"
+                "不要重复 generate 或复用保存前的生成回执。",
+                next_actions=({"tool": "read_st_project", "arguments": {}},
+                              {"tool": "get_generation_context", "arguments": {}}))
+        if operation in {'create_st_program', 'edit_st_program', 'edit_st_fb', 'edit_st_function', 'edit_st_source'}:
+            requirement = 'version'
     if (definition.name == 'create_fbd_candidate' and arguments.get('operation') == 'create_st_fb'
             and not context.version_id and context.project.get('target_mode') == 'fbd'):
         requirement = 'project'

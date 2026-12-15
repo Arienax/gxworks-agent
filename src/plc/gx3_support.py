@@ -1,7 +1,22 @@
 # Copyright 2026 Arienax
 # Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
 
-"""CPU coverage of the GX Works3 1.128.0.1 native workflows."""
+"""CPU coverage and historical validation of GX Works3 workflows."""
+
+# These file versions describe past runs. Runtime admission uses the active
+# editor, CPU catalog and native round trip, independently of this evidence.
+GXWORKS3_NATIVE_VERSION = "1.128.0.1"
+GXWORKS3_130_VERSION = "1.130.0.1"
+_VERSION_EVIDENCE = {
+    GXWORKS3_NATIVE_VERSION: frozenset({"import", "fbd", "live_st", "protected_defaults"}),
+    GXWORKS3_130_VERSION: frozenset({"import", "fbd", "live_st"}),
+}
+
+
+def gx3_previously_verified(version: str | None, operation: str) -> bool:
+    """Report version-level history separately from the current operation's result."""
+    return operation in _VERSION_EVIDENCE.get(version, ())
+
 
 # iQ-F X/Y store the displayed octal digits in the nibbles of LDDB operands.
 # The device comment database stores the octal ordinal instead.

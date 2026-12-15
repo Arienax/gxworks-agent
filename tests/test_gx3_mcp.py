@@ -382,7 +382,9 @@ def test_gx3_fbd_context_prioritizes_admitted_call_forms():
         assert [block["name"] for block in context["blocks"][:5]] == ["SEL", "LIMIT", "MOV", "TOF", "CTU"]
         assert catalog["SEL"]["inputs"] == [dict(name="G", type="BOOL"), dict(name="IN0", type="INT"),
                                              dict(name="IN1", type="INT")]
-    unavailable = build_gx3_fbd_context("FX5U", "unsupported", requirement)
+    unverified = build_gx3_fbd_context("FX5U", "1.135.0.1", requirement)
+    assert len(unverified["blocks"]) == 45
+    unavailable = build_gx3_fbd_context("R08CPU", "1.135.0.1", requirement)
     assert unavailable["blocks"] == []
     assert {item["status"] for item in unavailable["intents"]} == {"interface_unavailable"}
 

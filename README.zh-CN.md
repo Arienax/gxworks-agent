@@ -124,7 +124,7 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 
 **型号范围。** GX Works3 工程工具支持 **21 款可编程非安全 CPU** 的 LD、ST 编写、编译、保存、冷重开和 Simulator3 仿真。iQ-F 共 4 款（FX5S、FX5U、FX5UC、FX5UJ），其中 FX5UC 使用 FX5U 新建菜单，保存及在线识别均为 FX5U。iQ-R 共 17 款（8 款标准型、5 款内置以太网型、4 款过程控制型）。[完整型号与工作流](skills/gxworks-mcp-router/references/workflows.md#gx-works3-编写与交付)
 
-**版本与实测。** `GXW3.exe` 文件版本为 `1.128.0.1` 时，原生验证覆盖上述 21 款 CPU。在 `1.130.0.1` 上，FX5U 和 R04CPU 也通过了 LD 编译、冷重开和 Simulator3 仿真验证。其他版本也可尝试导入 LD 和声明。[导入与验证详情](docs/NATIVE-CAPABILITIES.md#gx-works3-ladder-and-declaration-imports)
+**版本与实测。** LD 和声明导入、FBD/LD 编写、ST 活编辑均可在未实测的 GX Works3 版本上尝试。`GXW3.exe` 文件版本为 `1.128.0.1` 时，原生验证覆盖上述 21 款 CPU。在 `1.130.0.1` 上，FX5U 和 R04CPU 也通过了 LD 编译、冷重开和 Simulator3 仿真验证。[导入与验证详情](docs/NATIVE-CAPABILITIES.md#gx-works3-ladder-and-declaration-imports)
 
 1. **盘点与静态检查。** 用 `inspect_gx3_project(include_declarations=true)` 和 `read_gx3_source` 查看程序、标签和结构体字段。用 `trace_gx3_device` 追踪软元件。`lint_gx3_project` 包含 6 条工控安全 lint，检查分支联锁不对称、模式联锁仅约束启动、无保护复位、同一扫描内状态级联、字对重叠及未使用的 I/O，同时报告写入冲突和扫描顺序问题。
 2. **校验与编写 LD。** `validate_gx3_ladder` 按 CPU 预检并返回 `write_path`。基础梯级使用离线网格合成，全指令编写路径通过原生 PLCopen XML `bodyMLD` 支持扩展形式，包括浮点及字符串比较、中断指针、多分支子条件、新建 Inline ST，以及 LD 调用已声明的 FB 实例与自定义函数（`fb_call`、`fun_call`）。具体指令和操作数取决于 CPU 及工程配置。
@@ -135,7 +135,7 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 
 5. **编写自由画布 FBD/LD。** 本机 MCP 流程预检符号候选、自动布局新网络，增量编辑时保留未改区域的 XML。工程经原生编译和独立冷重开后交付。
 
-   `author_gx3_fbd` 支持在 GX Works3 `1.128.0.1` 和 `1.130.0.1` 上为 4 款 CPU 写入自由画布 FBD/LD。FX5U 和 R04CPU 各有 45 个已验证的标准库块名，覆盖 EN/ENO 形态、DINT/REAL 重载和类型转换。FX5UJ 和 R04ENCPU 各有 6 个已验证的块名。该工具会拒绝其余 17 款 CPU 或其他版本的写入请求。已有工程仍可离线读取。
+   `author_gx3_fbd` 按 CPU 型号选择自由画布 FBD/LD 块目录。FX5U 和 R04CPU 各有 45 个已验证的标准库块名，覆盖 EN/ENO 形态、DINT/REAL 重载和类型转换。FX5UJ 和 R04ENCPU 各有 6 个已验证的块名。该工具会拒绝其余 17 款 CPU 的写入请求。已有工程仍可离线读取。
 
    1.130.0.1 的原生验证覆盖 8 个新建工程、278 个块用法，均通过编译和独立冷重开。本次直接调用编写接口，未在虚拟机中单独验证 MCP stdio 调用或增量编辑。
 

@@ -455,25 +455,42 @@ def _read_st_project(context: ToolContext, arguments: Mapping[str, Any]) -> Dict
             if arguments.get('program') not in (None, selected):
                 raise ValueError('所选 ST 源码版本不包含请求的 Program。')
             snapshot = {'available': True, 'version_id': context.version_id, 'source_kind': 'generated_st_source',
+                'activation_blocked': bool((context.version or {}).get('activation_blocked')),
+                'declarations': list(context.st_declarations or ()),
                 'programs': [{'program': selected, 'name': selected, 'kind': 'program',
                     'language': 'st', 'st_text': context.st_text}],
-                'limitations': ['ST source only; no GXW declarations or task bindings are available.']}
+                'limitations': ['源码及独立声明，未确认 GXW 的任务绑定。修正源码使用 operation=generate。']}
             if include:
                 snapshot['references'] = _st_reference_page(snapshot['programs'], context.plc_model, offset)
             return snapshot
         raise ValueError('请选择带 GXW 快照的版本或提供已有 ST 工程。')
     snapshot = st_program_snapshot(raw)
+    version = context.version or {}
+    saved = version.get('validation') or {}
+    if ('data_base64' not in arguments and (version.get('delivery') or {}).get('route') == 'gx2_asc'
+            and saved.get('compile_state') == 'current' and saved.get('source_readback') == 'matched'
+            and saved.get('gx_compile') == 'passed' and saved.get('cold_reopen') == 'passed'):
+        snapshot.update(compilation='passed', compilation_source='saved_version', cold_reopen='passed')
+        if saved.get('task_path'):
+            snapshot['task_path'] = list(saved['task_path'])
+        if saved.get('execution_type'):
+            snapshot['execution_type'] = saved['execution_type']
     project = None
     selected = arguments.get('program') or (context.analysis_source or {}).get('program_name')
     if selected is not None:
-        snapshot['programs'] = [row for row in snapshot['programs'] if row['program'] == selected]
+        programs = snapshot['programs']
+        snapshot['programs'] = [row for row in programs if row['program'] == selected]
+        if not snapshot['programs']:
+            snapshot['programs'] = [row for row in programs if row['name'].casefold() == selected.casefold()]
         if not snapshot['programs']:
             from gxw.st_program import project_context_snapshot
             project = project_context_snapshot(raw, selected)
             snapshot['programs'] = [row for row in project['pous'] if row['program'] == project['selected_source']
                                     and row['kind'] in {'function_block', 'function'} and row['language'] == 'st']
         if len(snapshot['programs']) != 1:
-            raise ValueError('没有唯一匹配的既有 ST Program、FB 或 FUNCTION。')
+            raise ToolPreconditionError('ST_SOURCE_NOT_FOUND',
+                '没有唯一匹配的 ST 来源。请先省略 program 读取清单，再用返回的完整 program 字段。',
+                details={'available_programs': [row['program'] for row in programs[:16]]})
     if include:
         snapshot['references'] = _st_reference_page(snapshot['programs'], snapshot['cpu'], offset, raw, project)
     return {'available': True, 'version_id': context.version_id or None, **snapshot}

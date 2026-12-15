@@ -67,15 +67,23 @@ def normalize_project_selection(plc_model, target_mode="ladder", native_project_
     if profile is None:
         if target_platform(plc_model) == PLATFORM_GXWORKS3:
             raise ValueError("This CPU requires GX Works3; project creation currently requires GX Works2")
-        raise ValueError("CPU is not a GX Works2 native New-dialog target")
+        model = str(plc_model).strip().upper()
+        hint = (f" Use plc_model={model[:-3]} for this GX Works2 target."
+                if model.endswith("CPU") and native_project_profile(model[:-3]) else "")
+        raise ValueError("CPU is not a GX Works2 native New-dialog target." + hint)
     target = next(row for row in project_creation_options()["native_targets"] if row["menu_cpu"] == profile.cpu)
     project_type = native_project_type or ("parameter" if not profile.program_supported else
                                           "simple" if target_mode in ("ladder", "sfc") else "structured")
     option = next((row for row in target["project_types"] if row["value"] == project_type), None)
     if option is None:
-        raise ValueError("Project type is unavailable for the selected CPU")
+        raise ValueError("Project type is unavailable for the selected CPU. Choose native_project_type from "
+                         + ", ".join(row["value"] for row in target["project_types"]))
     if profile.program_supported and target_mode not in {row["value"] for row in option["target_modes"]}:
-        raise ValueError("Language is unavailable for the selected CPU and project type")
+        choices = [row["value"] for row in target["project_types"]
+                   if any(item["value"] == target_mode for item in row["target_modes"])]
+        raise ValueError("Language is unavailable for the selected CPU and project type. "
+                         + ("Use native_project_type=" + " or ".join(choices) if choices else
+                            f"No {target_mode} option for {profile.cpu} in the GX Works2 New dialog."))
     if not profile.program_supported and (target_mode != "ladder" or use_labels is True):
         raise ValueError("Parameter-only targets have no program language or labels")
     labels_required = option["labels_required"] or target_mode == "st"
@@ -83,7 +91,7 @@ def normalize_project_selection(plc_model, target_mode="ladder", native_project_
     if use_labels is True and (not option["labels_supported"] or not mode_option.get('labels_supported', True)):
         raise ValueError("Labels are unavailable for the selected CPU and project type")
     if use_labels is False and labels_required:
-        raise ValueError("This project type/language requires labels")
+        raise ValueError("This project type/language requires labels. Set use_labels=true or omit use_labels.")
     selected_cpu = profile.cpu if str(plc_model).strip().upper() == profile.cpu.upper() else str(plc_model).strip().upper()
     return {"plc_model": selected_cpu, "target_mode": target_mode,
             "native_project_type": project_type,

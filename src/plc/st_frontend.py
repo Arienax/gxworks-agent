@@ -25,6 +25,16 @@ class STUncovered(STParseError):
     pass
 
 
+class MissingStructureTerminator(STParseError):
+    """The grammar found a complete structure definition without its terminator."""
+    suggested_fix = '在类型定义的 END_STRUCT 后加分号，写成 END_STRUCT; 再接下一类型或 END_TYPE。'
+
+    def __init__(self, positions):
+        self.positions = positions
+        first = positions[0]
+        super().__init__(f'{first.line}:{first.column} {self.suggested_fix}', first.start)
+
+
 @dataclass(frozen=True)
 class SourceRange:
     start: int
@@ -71,6 +81,8 @@ class Unit:
     types: dict = field(default_factory=dict)
     source: str = ''
     body_text: str = ''
+    header_end: int = 0
+    body_end: int = 0
 
 
 @dataclass
@@ -79,6 +91,7 @@ class SourceUnit:
     declarations: list[Declaration]
     types: dict
     body_only: bool = False
+    type_names: dict = field(default_factory=dict)
 
 
 # SH080782ENG-O, ST operator table: equality differs from ordering; operators
@@ -173,12 +186,41 @@ class _Adapter:
         self.root = parser.parse(projected).root_node
         if self.root.has_error:
             stack = [self.root]
+            missing_ends = []
             while stack:
                 node = stack.pop()
                 if node.type == 'ERROR' or node.is_missing:
+                    if node.is_missing and node.type == ';' and node.parent.type == 'type_definition':
+                        definition = node.parent.child_by_field_name('definition')
+                        if (definition is not None and definition.type == 'structure_type_inline'
+                                and not definition.has_error):
+                            end = self.span(definition).end
+                            missing_ends.append(self.range(end, end))
+                            continue
+                    # A body is parsed inside a synthetic PROGRAM. When the user's
+                    # terminator closes it early, the error falls on our suffix.
+                    if body and node.type == 'ERROR' and node.start_byte == len(self.raw) - len(b'END_PROGRAM'):
+                        program = self.root.children[0]
+                        if program.type == 'program_declaration' and not program.has_error:
+                            closing = program.children[-1]
+                            if closing.type.upper() == 'END_PROGRAM' and not closing.is_missing:
+                                offset = self.span(closing).start
+                                error = STParseError('END_PROGRAM without a matching PROGRAM', offset)
+                                error.suggested_fix = (
+                                    'GX3 的 st_text 只传正文，请删除末尾的 END_PROGRAM。' if gx3 else
+                                    'END_PROGRAM 缺少对应的 PROGRAM。新建完整 GXW 请在正文前补上 PROGRAM 和程序名，'
+                                    '保留末尾的 END_PROGRAM。只交正文时请删除 END_PROGRAM。')
+                                raise error
                     offset = self.span(node).start
-                    raise STParseError(f'Invalid or missing ST syntax at offset {offset}: {node.type}', offset)
-                stack.extend(reversed(node.children))
+                    error = STParseError(f'Invalid or missing ST syntax at offset {offset}: {node.type}', offset)
+                    if node.is_missing and node.type == 'END_PROGRAM':
+                        error.suggested_fix = '请在 PROGRAM 正文末尾补齐 END_PROGRAM。'
+                    elif re.search(r'&(?:lt|gt);', source[max(0, offset - 4):offset + 5]):
+                        error.suggested_fix = 'ST 正文直接写比较符 <、>、<=、>= 或 <>，请把 &lt; 和 &gt; 还原为 < 和 >。'
+                    raise error
+                stack.extend(child for child in reversed(node.children) if child.has_error)
+            if missing_ends:
+                raise MissingStructureTerminator(missing_ends)
             raise STParseError('Invalid ST syntax')
 
     def legacy_projection(self):
@@ -399,7 +441,7 @@ class _Adapter:
         return result
 
     def convert(self):
-        units, globals_, types = [], [], {}
+        units, globals_, types, type_names = [], [], {}, {}
         for node in self.root.named_children:
             kind = node.type
             if kind == 'comment':
@@ -408,7 +450,11 @@ class _Adapter:
                 for definition in node.named_children:
                     if definition.type != 'type_definition':
                         continue
-                    name = self.text(definition.child_by_field_name('name')).upper()
+                    spelling = self.text(definition.child_by_field_name('name'))
+                    name = spelling.upper()
+                    type_names[name] = spelling
+                    if name in types:
+                        raise STParseError('Duplicate type definition: ' + name, self.span(definition).start)
                     value = definition.child_by_field_name('definition')
                     if value.type == 'structure_type_inline':
                         types[name] = [Declaration(self.text(n.child_by_field_name('name')),
@@ -435,14 +481,16 @@ class _Adapter:
                 unit = Unit(self.text(node.child_by_field_name('name')), kind.removesuffix('_declaration'),
                     self.statements(body_nodes), declarations, self.text(return_type), source=self.source)
                 end_header = headers[-1].end_byte if headers else (return_type or node.child_by_field_name('name')).end_byte
+                unit.header_end = self.span(headers[-1] if headers else (return_type or node.child_by_field_name('name'))).end
                 closing = [child for child in node.children if child.type.upper() in {'END_PROGRAM', 'END_FUNCTION', 'END_FUNCTION_BLOCK'}]
+                unit.body_end = self.span(closing[-1]).start if closing else self.span(node).end
                 unit.body_text = self.raw[end_header:(closing[-1].start_byte if closing else node.end_byte)].decode('utf-8').strip()
                 units.append(unit)
             else:
                 raise STUncovered('Recognized ST unit is not mapped: ' + kind, self.span(node).start)
         for unit in units:
             unit.types = types
-        return SourceUnit(units, globals_, types)
+        return SourceUnit(units, globals_, types, type_names=type_names)
 
 
 def parse_unit(source, *, gx3=True):

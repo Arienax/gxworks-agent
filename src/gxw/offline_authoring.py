@@ -685,7 +685,8 @@ def _check_st(baseline, streams, sources, documents, selected, text, *, declarat
                 binding_findings.extend(_check_st_reference_bindings(analysis, before_sources))
             if len(parsed.parsed.units) != 1 or parsed.unit.name != '__BODY__' or parsed.unit.kind != 'program':
                 binding_findings.append(dict(code='ST_BODY_REQUIRED', severity='error',
-                    message='an existing ST source contains an implementation body, not embedded POU/type definitions'))
+                    message='an existing ST source contains an implementation body, not embedded POU/type definitions',
+                    suggested_fix='编辑时 st_text 仅填可执行语句，移除 PROGRAM/END_PROGRAM 等外层定义，声明另传 declarations。'))
         if binding_findings:
             report['findings'].extend(binding_findings)
             status = 'failed' if any(row['severity'] == 'error' for row in report['findings']) else 'unverified'
@@ -706,8 +707,9 @@ def _check_st(baseline, streams, sources, documents, selected, text, *, declarat
             previous_errors = {_finding_key(finding) for finding in before['findings'] if finding['severity'] == 'error'}
             errors = [finding for finding in errors if _finding_key(finding) not in previous_errors]
         if errors and save_policy == 'checked':
+            from plc.st_feedback import format_st_finding
             raise GXWFormatError('offline ST source failed syntax/semantic checks for ' + logical + ': '
-                                 + '; '.join(finding['message'] for finding in errors))
+                                 + '; '.join(format_st_finding(finding) for finding in errors))
         checks.append(dict(source=logical, language='st', **report, introduced_errors=errors, execution='not_run'))
     return checks
 

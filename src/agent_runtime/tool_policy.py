@@ -7,7 +7,7 @@ import re
 
 
 REQUEST_KEY_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 128,
-                      "description": "调用方生成的稳定请求标识。断线重试沿用原值，新的操作使用新值。"}
+                      "description": "同一请求原样恢复时沿用。修改任何参数或修正被拒绝的请求都用新值。结果未知先查询原请求。"}
 GX2_REQUEST_TOOLS = frozenset({
     "create_program_candidate", "patch_program", "edit_gxw_project",
     "create_st_candidate", "create_fbd_candidate", "create_sfc_candidate",
@@ -32,7 +32,7 @@ BUS_MOTION_FILE_TOOLS = ("rewrite_plc_ethernet", *CAM_OUTPUT_TOOLS, "rewrite_pcw
                          "rewrite_gx3_axis_parameters", "configure_motion_project")
 BUS_MOTION_TOOLS = (*BUS_MOTION_READ_TOOLS, *BUS_MOTION_FILE_TOOLS)
 LOCAL_TOOL_NAMES = (*GX3_LOCAL_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS)
-GX3_VALIDATION_TOOL_NAMES = ("validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context")
+GX3_VALIDATION_TOOL_NAMES = ("get_gx3_st_context", "validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context")
 GX3_AUTHORING_TOOL_NAMES = (*GX3_VALIDATION_TOOL_NAMES, *GX3_FILE_TOOL_NAMES)
 GX3_TOOL_NAMES = (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL, GX3_COMPILE_STATUS_TOOL)
 

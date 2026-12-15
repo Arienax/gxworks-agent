@@ -182,7 +182,7 @@ def inspect_program(raw: bytes, *, logical_name: str = "<Program.pou>",
                                  "decoded" if source.text is not None else "opaque-preserved"),
                        RawRegion(source.text_end, raw[source.text_end:source.text_end + 2],
                                  "text-terminator", "partially-decoded"),
-                       RawRegion(source.text_end + 2, raw[source.text_end + 2:], "trailer"))
+                       RawRegion(source.text_end + 2, source.trailer, "trailer"))
             return ProgramImage(raw, "structured-text", regions, source,
                                 diagnostics=(source.diagnostic,) if source.diagnostic else ())
         except GXWFormatError as exc:

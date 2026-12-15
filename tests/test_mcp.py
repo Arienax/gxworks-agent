@@ -622,6 +622,8 @@ def test_gx2_keyed_save_recovers_original_version_and_rejects_changes(empty_proj
         client = LocalMCPToolAdapter(session)
         schemas = {tool.name: tool.input_schema for tool in client.list_tools()}
         assert all("request_key" in schemas[name]["properties"] for name in GX2_REQUEST_TOOLS)
+        Draft202012Validator(schemas["create_st_candidate"]).validate(
+            {"request_key": "new-st", "operation": "generate", "st_text": "PROGRAM Example Y0 := X0; END_PROGRAM"})
         first = _mcp_body(client.call_tool("create_program_candidate", args, "first"))
         assert first["status"] == "saved" and first["data"]["request"]["state"] == "completed", first
         assert not first["data"]["request"]["replayed"]
@@ -3911,13 +3913,16 @@ def test_saved_st_generation_context_uses_exact_version_program_and_core_project
     original = project_context_snapshot(raw, logical)
     monkeypatch.setattr(plc_tools, '_get_fbd_catalog', lambda *_: pytest.fail('The saved ST version must not enter FBD generation'))
     context = build_tool_context({'id': 'current-st', 'plc_model': 'FX3U', 'target_mode': project_mode},
-        version={'id': 'v0003', 'target_mode': 'st', 'program_name': logical}, native_snapshot=raw, st_text=text)
+        version={'id': 'v0003', 'target_mode': 'st', 'program_name': logical, 'artifacts': {'gxw': 'program.gxw'}},
+        native_snapshot=raw, st_text=text)
     adapter = MCPToolAdapter(build_default_tool_runtime(), StaticToolContextProvider(context))
     result = adapter.call_tool(
         'get_generation_context', {'execution_mode': 'background', 'user_requirement': 'Update the existing ST body'}, 'saved-st-context')
     assert not result.is_error, _mcp_body(result)
     data, pages = _finish_mcp_read(adapter, result)
     assert data['target_mode'] == 'st' and data['execution_mode'] == 'background'
+    from application.st_guidance import ST_GUIDANCE
+    assert ST_GUIDANCE in data['generation_instructions']
     assert data['current_version_id'] == 'v0003'
     current = data['current_context']
     selected = current['pous'][int(data['selected_program_ref'].rsplit('/', 1)[1])]
@@ -3940,6 +3945,11 @@ def test_saved_st_generation_context_uses_exact_version_program_and_core_project
     contract = data['output_contract']
     assert contract['tool'] == 'create_st_candidate' and contract['operation'] == 'edit_st_program'
     assert contract['source_name'] == logical and contract['editable_fields'] == ['st_text', 'declarations']
+    assert contract['required_fields'] == ['operation', 'source_name', 'st_text']
+    repeated = adapter.call_tool('create_st_candidate', {'operation': 'generate', 'st_text': 'Y0 := X0;'},
+                                 'regenerate-after-save')
+    assert _mcp_body(repeated)['error']['code'] == 'ST_EDIT_REQUIRED'
+    assert _mcp_body(repeated)['error']['next_actions'][0]['tool'] == 'read_st_project'
     Draft202012Validator(build_default_tool_runtime().registry._tools['create_st_candidate'].parameters).validate(
         {'operation': contract['operation'], 'source_name': contract['source_name'], 'st_text': ';'})
     wire = json.dumps(data)
@@ -4016,6 +4026,7 @@ def test_text_only_saved_st_generation_context_uses_its_version_mode_without_req
     assert data['output_contract']['operation'] == 'generate'
     assert data['output_contract']['parameter_schema']['properties']['operation']['enum'] == ['generate']
     assert 'current_context' not in data and 'selected_program' not in data
+    assert data['generation_input']['current_source'] == {'st_text': 'Y0 := X0;', 'declarations': []}
 
 
 @pytest.mark.parametrize('status,pending,action', [

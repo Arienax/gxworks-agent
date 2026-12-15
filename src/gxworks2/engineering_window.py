@@ -199,11 +199,19 @@ class EngineeringWindow:
             import win32gui
             import win32process
 
-            self.desktop._assert_warm_target(dialog)
-            if (not win32gui.IsChild(dialog.handle, editor.handle)
-                    or win32process.GetWindowThreadProcessId(editor.handle)[1] != self.desktop.session.process_id):
-                raise NativeEngineeringDriverError('文件名控件已脱离 GX Works2 的打开对话框。')
-            win32gui.SendMessageTimeout(editor.handle, 0x000C, 0, path, 2, 1500)  # WM_SETTEXT
+            for attempt in range(2):
+                self.desktop._assert_warm_target(dialog)
+                if (not win32gui.IsChild(dialog.handle, editor.handle)
+                        or win32process.GetWindowThreadProcessId(editor.handle)[1] != self.desktop.session.process_id):
+                    raise NativeEngineeringDriverError('文件名控件已脱离 GX Works2 的打开对话框。')
+                # A freshly opened picker may clear its Edit while initializing.
+                # Retry an empty field once, never the Open command.
+                if attempt and editor.window_text():
+                    break
+                win32gui.SendMessageTimeout(editor.handle, 0x000C, 0, path, 2, 1500)  # WM_SETTEXT
+                time.sleep(.08)
+                if editor.window_text():
+                    break
         else:
             editor.set_focus()
             editor.set_edit_text(path)

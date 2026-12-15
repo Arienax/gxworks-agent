@@ -198,7 +198,7 @@ FBD_SCHEMA = "CREATE TABLE worksheet (id text primary key, data TEXT)"
 
 
 @pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
-@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+@pytest.mark.parametrize("version", [None, "1.127.0.1", "1.128.0.1", "1.130.0.1", "2.0.0.0"])
 def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu, version):
     from gx3.fbd_edits import _block_specs
     from gxworks3.catalog_cache import fbd_block_catalog
@@ -222,7 +222,6 @@ def test_fbd_native_catalog_and_planner_share_exact_cpu_version_forms(cpu, versi
     assert catalog["DIV_E"]["value_types"] == ("INT", "DINT", "REAL")
     assert [(p["name"], p["type"]) for p in catalog["INT_TO_REAL"]["outputs"]] == [("INT_TO_REAL", "REAL")]
     assert [pin["name"] for pin in catalog["CTUD"]["inputs"]] == ["CU", "CD", "R", "LD", "PV"]
-    assert not fbd_block_catalog(cpu, "1.127.0.1")
     assert not _block_specs((), cpu="R08CPU", version=version)
 
 
@@ -235,7 +234,7 @@ _BATCH2_ADMISSION = {
 
 
 @pytest.mark.parametrize("cpu,count", _BATCH2_ADMISSION.items())
-@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1"])
+@pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1", "1.135.0.1"])
 def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, version, tmp_path, monkeypatch):
     from time import monotonic
 
@@ -252,7 +251,9 @@ def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, version, tmp_p
     catalog = fbd_block_catalog(cpu, version)
     assert catalog.keys() == _block_specs((), cpu=cpu, version=version).keys()
     assert len(catalog) == count
-    assert not fbd_catalog_capability(cpu, "1.127.0.1")["available"]
+    assert policy["previously_verified"] is (bool(count) and version in {"1.128.0.1", "1.130.0.1"})
+    if not policy["previously_verified"]:
+        assert "verified" not in policy["strategy"]
     source = archive({"Config.xml": config(cpu=cpu), FBD_MEMBER: db(tmp_path, "empty", FBD_SCHEMA)})
     edit = dict(op="add_node", kind="leftPowerRail", key="rail", position=(5, 8), execution_order=1)
     service = GX3Authoring(GX3Inspection(monotonic, 60))
@@ -286,19 +287,20 @@ def test_fbd_cpu_matrix_catalog_planner_and_authoring(cpu, count, version, tmp_p
         assert not (tmp_path / "must-not-publish.gx3").exists()
 
 
-def test_fbd_context_defaults_only_without_an_installation(monkeypatch):
-    from agent_runtime.tool_errors import ToolPreconditionError
+def test_fbd_context_distinguishes_offline_from_unverified_installation(monkeypatch):
     from application.gx3_authoring import GX3Authoring
 
     service = GX3Authoring(None)
     monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: None)
-    assert service.get_gx3_fbd_context(plc_model="FX5U", requirement="TON")["version"] == "1.128.0.1"
+    offline = service.get_gx3_fbd_context(plc_model="FX5U", requirement="TON")
+    assert offline["version"] is None and offline["context"]["version"] is None
+    assert offline["context"]["cpu_capability"]["previously_verified"] is False
     installation = SimpleNamespace(executable_version="1.135.0.1")
     monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: installation)
-    with pytest.raises(ToolPreconditionError) as error:
-        service.get_gx3_fbd_context(plc_model="FX5U", requirement="TON")
-    assert error.value.code == "GX3_FBD_VERSION_UNSUPPORTED"
-    assert error.value.details["capability"]["version"] == installation.executable_version
+    installed = service.get_gx3_fbd_context(plc_model="FX5U", requirement="TON")
+    assert installed["version"] == installation.executable_version
+    assert installed["context"]["cpu_capability"]["previously_verified"] is False
+    assert installed["context"]["total_blocks"] == offline["context"]["total_blocks"] == 45
 
 
 def _flow_link(source, target, source_port=None, target_port=None):
@@ -626,7 +628,7 @@ def test_fbd_declarations_and_cold_readback_control_publication(tmp_path, monkey
         INSERT INTO RowTbl VALUES ('101', 1, 1);
         INSERT INTO ColumnDataTbl VALUES ('101', 1, 2, 'LocalInput', 0), ('101', 1, 3, '', 4);
     """)
-    adapter = GxWorks3Adapter(installation=SimpleNamespace(executable_version="1.128.0.1", call_dll_version="test"))
+    adapter = GxWorks3Adapter(installation=SimpleNamespace(executable_version="1.135.0.1", call_dll_version="test"))
     declaration = dict(name="LocalInput", data_type="INT", **{"class": "VAR"})
 
     def fake_import(path, output, *, plc_model, local_labels, new_pous, global_labels, fbd_library_types):
@@ -642,6 +644,7 @@ def test_fbd_declarations_and_cold_readback_control_publication(tmp_path, monkey
         dict(op="add_node", kind="inVariable", key="value", position=(5, 8), execution_order=1, symbol="LocalInput"),
     ], create=True, program="ProgPou", local_labels=[declaration])
     result = apply_fbddb_edits(source, plan, adapter=adapter)
+    assert plan.version is None and result.plan.version == "1.135.0.1"
     assert result.declaration_receipt.status == "passed"
     assert read_container(result.raw).members["LabelData.db"] == labels
 
@@ -665,6 +668,11 @@ def test_fbd_declarations_and_cold_readback_control_publication(tmp_path, monkey
 
     monkeypatch.setattr(adapter, "_compile_copy", fake_compile)
     output = tmp_path / "published.gx3"
+    adapter.installation.executable_version = "1.136.0.1"
+    with pytest.raises(GX3FormatError, match="changed from"):
+        validate_fbddb_edits(source, result, output_path=output, adapter=adapter)
+    assert not output.exists()
+    adapter.installation.executable_version = result.plan.version
     verified = validate_fbddb_edits(source, result, output_path=output, adapter=adapter)
     assert verified.cold_export_xml == "<project/>"
     assert verified.comparison["independent_cold_process"]

@@ -77,7 +77,7 @@ ANALYSIS_DESIGN_PROMPT = """# Analysis mode: design / open
 behavior: 并发、精度、停机恢复等相关行为与适用条件
 program_size: 固定逻辑和按对象、通道或容量复制的部分
 scan_work: 每扫描、每节拍或每事件的处理量，区分平均与峰值（如适用）
-maintenance: 增加对象、通道或容量时涉及的程序改动
+maintenance: 增加对象、通道或容量时涉及的程序改动，以及在线定位动作条件、状态来源和复位路径所需查看的位置
 每项给出本方案的可观察差异，pros 和 cons 可互补，无内容的行可省略。若推荐某项，以 recommendation: 单独写明推荐依赖的工艺条件和收益。以已知规模或共同变量说明估算依据，程序尚未生成时不报精确步数。用户可见说明不放内部地址、手册引用或实现记录原文。
 
 """ + "\n结构名：" + "、".join(sorted(SUPPORTED_STRUCTURES)) + "。无依据就留空。"

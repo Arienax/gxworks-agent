@@ -11,7 +11,7 @@ from uuid import NAMESPACE_OID, uuid5
 from xml.etree import ElementTree as ET
 
 from .container import read_container, read_database
-from .fbd_catalog import FBD_VERSION, fbd_capability, fbd_forms
+from .fbd_catalog import fbd_capability, fbd_forms
 from .labels import label_group_names, scalar_label_rows, supports_scalar_label_writes
 from .metadata import normalize_guid, pou_names, read_metadata
 from .models import AnalysisState, GX3FormatError
@@ -87,7 +87,7 @@ class FBDEditPlan:
     untouched_node_ids: tuple[str, ...]
     program: str | None
     declarations_json: str
-    version: str = FBD_VERSION
+    version: str | None = None
 
     @property
     def declaration_mode(self):
@@ -146,7 +146,7 @@ def _offline_scalar_rows(project, member, worksheet_id, cpu, locals_, globals_):
 
 
 def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, create=False,
-                     canvas_index=0, program=None, local_labels=(), global_labels=(), new_pous=(), version=FBD_VERSION):
+                     canvas_index=0, program=None, local_labels=(), global_labels=(), new_pous=(), version=None):
     """Plan explicit FBD/LD edits against a single version of a native ZIP project."""
     from xml.parsers.expat import ExpatError
 

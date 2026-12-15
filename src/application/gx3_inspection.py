@@ -449,7 +449,8 @@ class GX3Inspection:
         boundaries = ("所选来源的内容不可读或未受支持，不能从空回执推断程序为空。",) if state.status in {
             "unreadable", "unsupported"} else ()
         reply = dict(entry.base(state, *boundaries), source_id=summary["source_id"], pou=summary["pou"],
-                     kind=kind, compile_state=_compile_state(pou), items=[])
+                     kind=kind, compile_state=_compile_state(pou),
+                     project_compile_state=entry.project["compile_state"], items=[])
         if kind == "ld":
             rows = [row for row in pou.get("blocks", ()) if row["kind"] != "end"]
             summary_ids = list(pou.get("inline_st", {}))

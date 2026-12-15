@@ -94,8 +94,7 @@ internal sealed unsafe class GxWorks3ComBridge
     private readonly string callDll;
     private readonly GxWorks3TypeLibContract typeLibrary;
 
-    // Observed in GXW3Call.dll 1.28.5.1 and 1.29.0.1.
-    // Runtime stride/size offset are 561/553, unlike the TypeLib's 568/560.
+    // The packed array has a different stride and size offset from the TypeLib.
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct PackedDownloadFile
     {
@@ -106,7 +105,7 @@ internal sealed unsafe class GxWorks3ComBridge
         public ulong Size;
     }
 
-    internal GxWorks3ComBridge(GxWorks3Adapter worker, string callDll, string operation)
+    internal GxWorks3ComBridge(GxWorks3Adapter worker, string callDll, string operation, bool includeDownloadFiles)
     {
         this.worker = worker;
         this.callDll = callDll;
@@ -114,7 +113,7 @@ internal sealed unsafe class GxWorks3ComBridge
             .Where(contract => GxWorks3TypeLibContract.RequiresInterface(operation, contract.Name)).ToArray();
         foreach (var contract in interfaces) RequireRegisteredServer(contract);
         typeLibrary = GxWorks3TypeLibContract.Load(callDll, operation,
-            interfaces.ToDictionary(contract => contract.Name, contract => contract.InterfaceId));
+            interfaces.ToDictionary(contract => contract.Name, contract => contract.InterfaceId), includeDownloadFiles);
     }
 
     private sealed class Interface
@@ -279,14 +278,38 @@ internal sealed unsafe class GxWorks3ComBridge
             throw new GxWorks3Failure("invalid_catalog", method + " returned an invalid table.");
     }
 
-    private void RequireDownloadLayout()
+    [ComImport, Guid("00000002-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMalloc
     {
-        string fileVersion = FileVersionInfo.GetVersionInfo(callDll).FileVersion;
-        if ((fileVersion != "1.28.5.1" && fileVersion != "1.29.0.1") ||
-            Environment.GetEnvironmentVariable("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") != "1" ||
+        [PreserveSig] IntPtr Alloc(UIntPtr bytes);
+        [PreserveSig] IntPtr Realloc(IntPtr block, UIntPtr bytes);
+        [PreserveSig] void Free(IntPtr block);
+        [PreserveSig] UIntPtr GetSize(IntPtr block);
+        [PreserveSig] int DidAlloc(IntPtr block);
+        [PreserveSig] void HeapMinimize();
+    }
+
+    [DllImport("ole32.dll")]
+    private static extern int CoGetMalloc(uint context, out IMalloc allocator);
+
+    private static ulong? DownloadAllocationSize(IntPtr rows)
+    {
+        IMalloc allocator;
+        if (CoGetMalloc(1, out allocator) < 0 || allocator == null) return null;
+        try
+        {
+            if (allocator.DidAlloc(rows) != 1) return null;
+            return allocator.GetSize(rows).ToUInt64();
+        }
+        finally { Marshal.ReleaseComObject(allocator); }
+    }
+
+    private static void RequireDownloadLayout()
+    {
+        if (Environment.GetEnvironmentVariable("GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES") != "1" ||
             sizeof(PackedDownloadFile) != 561 || Marshal.OffsetOf(typeof(PackedDownloadFile), "Size").ToInt32() != 553)
             throw new GxWorks3Failure("download_layout_unconfirmed",
-                "Download records require a verified packed layout and GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1.");
+                "Download records require the packed layout and GX_GXW3_ALLOW_PACKED_DOWNLOAD_FILES=1.");
     }
 
     internal void RunProject(GxWorks3Request request)
@@ -481,10 +504,15 @@ internal sealed unsafe class GxWorks3ComBridge
         int hr = com.Method<GetDownloadFiles>("GetFileListForDownload")(com.Value, id, out count, out rows, out code);
         var files = new List<object>();
         bool valid = count <= 4096 && (count == 0 || rows != IntPtr.Zero);
+        ulong? allocation = rows == IntPtr.Zero ? null : DownloadAllocationSize(rows);
         try
         {
             if (Succeeded(hr, code) && valid)
             {
+                // A larger allocation may contain padding or a different record layout.
+                if (count > 0 && allocation != (ulong)count * (ulong)stride)
+                    throw new GxWorks3Failure("download_layout_unconfirmed",
+                        "The download list allocation does not confirm the packed record size.");
                 for (int index = 0; index < count; index++)
                 {
                     var row = (PackedDownloadFile*)IntPtr.Add(rows, index * stride);
@@ -503,10 +531,10 @@ internal sealed unsafe class GxWorks3ComBridge
         }
         finally
         {
-            if (rows != IntPtr.Zero) Marshal.FreeCoTaskMem(rows);
+            if (allocation.HasValue) Marshal.FreeCoTaskMem(rows);
         }
         worker.Record("GetFileListForDownload", clock, hr, code, new { count, valid, files,
-            layout_source = "version_specific_packed_opt_in", typelib_size = typeLibrary.DownloadRecordSize,
+            layout_source = "allocation_checked_packed_opt_in", typelib_size = typeLibrary.DownloadRecordSize,
             typelib_file_size_offset = typeLibrary.DownloadFileSizeOffset, runtime_stride = stride,
             runtime_file_size_offset = Marshal.OffsetOf(typeof(PackedDownloadFile), "Size").ToInt32() });
         Require(hr, code, "GetFileListForDownload");
