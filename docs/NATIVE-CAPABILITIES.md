@@ -78,6 +78,8 @@ A 15-instruction RunCtrl example with active-high reset (`OR ResetReq`) compiled
 
 ### Structured Ladder and FBD
 
+The GX Works2 FBD type checker accepts single-precision REAL on the FX2N/FX2NC menu. GX Works2 1.635.0.1 compiled a REAL constant assigned to a local label and an FBD Program calling two ST FB instances with REAL pins. The same constant and label on FX1N/FX1NC produced declaration error `0x500c5027`. These observations cover compilation. No PLC execution was tested.
+
 In a parameter network, declare one `{"id":"rail","kind":"left_rail"}` and connect `rail.OUT` to the leading BOOL input on each parallel branch. The writer emits a native vertical wire at grid column 1. A contact can feed a coil or a compatible block input. The ordinary input terminal also accepts constants and explicit variables. The named graph is checked against independent native connectivity after layout, including which nets reach the rail.
 
 The router places connected stages from left to right, aligns their ports and places single-use argument terminals next to their blocks. Repeated argument values get local terminals. An explicitly connected shared port retains one electrical net. Imported source-bound symbol edits reuse saved geometry, and preserve-only networks retain their records. Dense or feedback graphs can still require a return route.

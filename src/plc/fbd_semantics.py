@@ -34,6 +34,24 @@ def _merge_language_rule(values, additions, *, target, member, path=()):
                 severity='unverified', rule=target, plc_model=member, field='.'.join((*path,key)))
 
 
+def _apply_fx2n_real_support(rules, members):
+    """Reconcile the manual's label table with the GX Works2 FX2N/FX2NC compiler."""
+    # SH-080782ENG-O pp. 32 and 45 give different FX lists for REAL labels
+    # and floating-point operations. GX Works2 accepts REAL literals, labels
+    # and FB pins on this menu. Keep the underlying manual facts intact.
+    profiles = rules.get('supported_types_by_model', {})
+    real_models = rules.get('fx_type_conditions', {}).get('REAL')
+    if real_models is None or 'REAL' not in rules.get('scalar_types', ()):
+        return
+    for cpu in members:
+        if cpu not in ('FX2N', 'FX2NC') or cpu not in profiles:
+            continue
+        if 'REAL' not in profiles[cpu]:
+            profiles[cpu].append('REAL')
+        if cpu not in real_models:
+            real_models.append(cpu)
+
+
 def language_rules(target, plc_model, *, registry=None):
     """Read complete rules for every member of the selected native CPU menu."""
     from .instructions import DEFAULT_INSTRUCTION_REGISTRY
@@ -69,6 +87,8 @@ def language_rules(target, plc_model, *, registry=None):
     if not results or any(value != results[0] for value in results[1:]):
         raise FBDSemanticError('fbd_rule_coverage', 'FBD rule differs across selected CPU members: ' + target,
                                severity='unverified', rule=target)
+    if target == 'FBD.TYPES':
+        _apply_fx2n_real_support(results[0], members)
     return results[0]
 
 
