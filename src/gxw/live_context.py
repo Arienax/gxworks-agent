@@ -1370,7 +1370,12 @@ def verify_active_saved_context(saved, context, baseline, *, compilation=None):
     if task_context.get('status') != 'available' or any(task_context[key] != state['tasks'][key] for key in ('resources', 'tasks')):
         raise GXWFormatError('Stage save task membership/configuration differs from the confirmed context')
     header_changes = _verify_saved_preservation(baseline, saved, context, old, new, native_compiled=native_compiled)
+    conversion = {}
+    if native_compiled:
+        from .fb_conversion import verify_fb_conversions
+        conversion = verify_fb_conversions(baseline, saved)
     return dict(status='matched', declarations='observed_csv_fields_matched', st='matched', graphs='matched',
+        **conversion,
         configuration='matched', tasks='matched', libraries_and_structures='byte_exact',
         retained_source_fields='matched', ordinary_initial_values='unavailable_in_csv',
         **({'native_range_initializations': range_initializations} if range_initializations else {}),

@@ -90,7 +90,7 @@ _TERMS = {
     "author_gx3_fbd": "绘制fbd 编写fbd 画布 ブロック配置 author fbd canvas",
     "create_gx3_project": "新建工程 创建工程 新規作成 new project create",
     "edit_gx3_project": "修改 编辑 另存 标签 変更 編集 edit modify replace",
-    "edit_gxw_project": "梯形图FB 梯形图功能块 新建功能块 create_ladder_fb 联合修改 联合编辑 离线修改 編集 修正 edit modify",
+    "edit_gxw_project": "梯形图FB 梯形图功能块 新建功能块 create_ladder_fb wire_ladder_fb rewire_ladder_fb 接线 重接 联合修改 联合编辑 离线修改 編集 修正 edit modify",
     "compile_gx3_project": "编译 冷重开 发布 复测 重新验证 保存成品 再検証 再オープン コンパイル コールド 保存先 compile publish publishing reopen recheck recheck_of save_output_path",
     "compile_project": "离线编译 本地编译 梯形图编译 离线梯形图 オフラインコンパイル offline compile core",
     "execute_native_engineering": "可见新建功能块 create_ladder_fb create_st_fb 原生编译 冷重开 原生保存 可见批次 ネイティブ コンパイル compile native reopen visible batch",

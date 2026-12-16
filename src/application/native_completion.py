@@ -6,6 +6,27 @@ from __future__ import annotations
 import copy
 import tempfile
 
+
+def _attach_ladder_conversion(validation, summary, version, conversion):
+    """Carry saved FB states into the version and associate the selected offline edit."""
+    if not conversion or summary['gx_compile_status'] != 'passed':
+        return
+    changes = (version.get('validation') or {}).get('ladder_fb_changes')
+    if changes is not None:
+        for row in conversion.get('uncalled', ()):
+            if row['change'] in ('unknown', 'unchanged'):
+                row['change'] = changes.get(row['source_name'], 'unchanged')
+    validation['ladder_fb_conversion'] = copy.deepcopy(conversion)
+    summary['ladder_fb_conversion'] = copy.deepcopy(conversion)
+
+
+def _attach_fb_conversions(validation, summary, version, receipt):
+    _attach_ladder_conversion(validation, summary, version, receipt.get('ladder_fb_conversion'))
+    if summary['gx_compile_status'] == 'passed' and receipt.get('fbd_fb_conversion'):
+        for target in (validation, summary):
+            target['fbd_fb_conversion'] = copy.deepcopy(receipt['fbd_fb_conversion'])
+
+
 class NativeCompletion:
     """Bind completed native transactions to durable project versions."""
 
@@ -63,6 +84,7 @@ class NativeCompletion:
                     **(dict(confirmed_spec=self.store.get_project(project_id).get('confirmed_spec'),
                             compile_status=summary['gx_compile_status'], native_receipt=receipt) if version['target_mode'] == 'st' else {}))
             validation = candidate['metadata']['validation']
+            _attach_fb_conversions(validation, summary, version, receipt.get('compile') or {})
             validation.update(native_save='passed', native_source_save_required=True,
                 gx_compile=summary['gx_compile_status'],
                 cold_reopen=next((r['status'] for r in summary['findings'] if r['kind'] == 'cold_reopen'), 'unverified'),
@@ -97,6 +119,7 @@ class NativeCompletion:
         validate_background_source(verified.data, plc_model=cpu, target_mode=version['target_mode'],
                                    program_name=version.get('program_name'))
         summary = background_engineering_summary()
+        _attach_fb_conversions(verified.report['validation'], summary, version, verified.report['validation'])
         from application.native_engineering import background_native_diagnostics
         summary['diagnostics'] = [row
             for phase, key in (('compile', 'native_validation'), ('reopen', 'cold_validation'))

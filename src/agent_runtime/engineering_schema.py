@@ -339,7 +339,14 @@ def _gxw_edit_schema(*, graph_edits):
         'declarations': _engineering_declarations('any', maximum=8192),
         'return_type': _engineering_text(maximum=255)},
         anyOf=[{'required': [key]} for key in ('st_text', 'declarations', 'return_type')])
+    arguments = {'type': 'object', 'additionalProperties': identity}
+    wire = {'name': identity, 'instance': identity, 'arguments': arguments}
+    index = {'type': 'integer', 'minimum': 0}
     source_command = {'oneOf': [
+        _engineering_object({**wire, 'operation': {'enum': ['wire_ladder_fb']}, 'before_record_index': index},
+                            ['operation', *wire, 'before_record_index']),
+        _engineering_object({**wire, 'operation': {'enum': ['rewire_ladder_fb']}, 'start_record_index': index,
+                             'expected_arguments': arguments}, ['operation', *wire, 'start_record_index', 'expected_arguments']),
         _engineering_object({'operation': {'enum': ['create_ladder_fb']}, 'name': identity,
             'declarations': _engineering_declarations('fb', maximum=8192),
             'instructions': {'type': 'array', 'maxItems': 8192, 'items': _source_instruction_schema()},

@@ -515,6 +515,7 @@ Owns GX Works3 installation discovery, native menus, isolated project operations
 | --- | --- |
 | `tests/test_gx3_offline.py` | generated ZIP, 7z and SQLite projects, language parsing, analysis and writes |
 | `tests/test_gx3_ld_builder.py` | structured ladder validation, signed double-word comparisons, LDDB grid readback, bodyMLD branch stacks, operand decoding and immutable rung edits |
+| `tests/test_gx3_ladder_fb.py` | ordinary LD FB source and local table selection, file registration, conversion, body and call readback, and scan task preservation |
 | `tests/test_gx3_samples.py` | ten official samples when the private sample directory is available |
 | `tests/test_gx3_native.py` | native LD, ST, declarations, FB/FUN records, independent cold reopen and Simulator3 scenarios with `GXWORKS3_LIVE_TEST=1` |
 | `tests/test_gx3_st_semantics.py` | GX3 ST and Inline ST syntax, scope-aware cross-references, static severity, CPU device rules and unverified compiler behavior |

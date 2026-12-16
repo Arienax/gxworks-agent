@@ -952,7 +952,7 @@ def check_project_draft(baseline: bytes, *, source_replacements=None, declaratio
 
 
 def prepare_declaration_edits(baseline: bytes, declaration_edits, *, source_replacements=None,
-                              expected_sources=None, save_policy='checked', defer_checks=False):
+                              expected_sources=None, save_policy='checked', defer_checks=False, _new_uncalled_fb=None):
     """Encode existing table patches; optionally defer checks until draft merge."""
     save_policy = _save_policy(save_policy)
     if not isinstance(declaration_edits, (Mapping, type(None))):
@@ -986,8 +986,18 @@ def prepare_declaration_edits(baseline: bytes, declaration_edits, *, source_repl
     changed = {name for name, (_, old, new) in prepared.replacements.items() if old != new}
     if not changed:
         return prepared, checks
-    affected = set(groups) if any(edits[name].scope == 'global' or edits[name].owner_pou_type in (0x1000002, 0x1000003)
-                                      for name in changed) else {owners[name] for name in changed if name in owners}
+    # Defining a new, unreferenced Ladder FB is not a change to a shared interface.
+    # Leave existing headers intact, including any that were already pending. The
+    # project remains stale and the combined draft still checks all callers.
+    def affects_project(name):
+        doc = edits[name]
+        if (_new_uncalled_fb and owners.get(name) == _new_uncalled_fb and doc.owner_pou_type == 0x1000002
+                and not sources.declarations[name].rows and doc.owner_name):
+            return any(row.data_type.casefold() == doc.owner_name.casefold()
+                       for table in sources.declarations.values() for row in table.rows)
+        return doc.scope == 'global' or doc.owner_pou_type in (0x1000002, 0x1000003)
+
+    affected = set(groups) if any(map(affects_project, changed)) else {owners[name] for name in changed if name in owners}
     from .project_metadata import mark_observed_source_compile_pending
     replacements, objects = dict(prepared.replacements), list(prepared.objects)
     for name in sorted(affected | set(drafts)):

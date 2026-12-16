@@ -636,6 +636,9 @@ class NativeEngineeringSession:
                     after_projection = _project_projection(saved)
                     if after_projection != projection:
                         raise GXWFormatError('Declarations, code, graph or configuration changed after cold reopen')
+                    if result['compile']['status'] == 'passed':
+                        from gxw.fb_conversion import verify_fb_conversions
+                        result['compile'].update(verify_fb_conversions(current, saved, edit_base=initial))
                     _require_current_assignments(saved, result)
                     actual, actual_projection = self._observe_saved(verify_current=not ladder_copy)
                     if actual_projection != after_projection:
@@ -698,6 +701,7 @@ class NativeEngineeringSession:
                         # Source agreement is separate from whether compilation
                         # succeeded. A failed build may still save these exact
                         # verified declarations, bodies and configurations.
+                        before_compile = current
                         current, projection = saved, after_projection
                         latest_verified, verified_sequence = saved, self._observed_sequence
                         result['compile'] = compile_observation(observation,
@@ -705,6 +709,14 @@ class NativeEngineeringSession:
                         if result['compile']['status'] != 'passed':
                             step.update(status='failed', verification=copy.deepcopy(result['compile']))
                             raise RuntimeError('The current GUI compilation failed or did not provide complete native evidence')
+                        from gxw.fb_conversion import verify_fb_conversions
+                        try:
+                            conversion = verify_fb_conversions(before_compile, saved, edit_base=initial)
+                        except GXWFormatError:
+                            result['compile']['status'] = 'failed'
+                            step.update(status='failed', verification=copy.deepcopy(result['compile']))
+                            raise
+                        result['compile'].update(conversion)
                         compiled_projection = after_projection
                     elif operation == 'show_assignments':
                         assignments = saved_assignments(saved)

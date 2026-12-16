@@ -198,7 +198,7 @@ def ladder_fb_calls(project, source_name, records, networks):
         block = records[first:last+1]
         match = _START.fullmatch(_statement(block[0]))
         transfers = [row['record_index'] for row in block if row.get('op') or row.get('kind') == 'opaque']
-        call = dict(start_record_index=first, end_record_index=last, binding_status='unresolved',
+        call = dict(caller=source_name, start_record_index=first, end_record_index=last, binding_status='unresolved',
                     network_ids=list(dict.fromkeys(network_ids[i] for i in transfers or [first])),
                     bindings=[], issues=[])
         calls.append(call)
@@ -222,3 +222,161 @@ def ladder_fb_calls(project, source_name, records, networks):
         except GXWFormatError as exc:
             call['issues'].append(str(exc))
     return calls
+
+
+def call_identity(call):
+    return (call['caller'], call['start_record_index'], call['instance'], call['definition'])
+
+
+def binding_signature(call):
+    """GX Works2 interleaves the input/output rows on save. Preserve order within each side."""
+    return tuple((direction, pin['formal'], pin['data_type'], pin['actual'])
+                 for direction in ('input', 'output') for pin in call['bindings'] if pin['direction'] == direction)
+
+
+def check_transfer_order(call):
+    """Check explicit wiring separately from the native interface's interleaved rows."""
+    for direction in ('input', 'output'):
+        previous = call['start_record_index']
+        for pin in call['bindings']:
+            if pin['direction'] != direction:
+                continue
+            pair = pin['record_indices']
+            if (len(pair) != 2 or pair[0] <= previous or pair[1] != pair[0] + 1
+                    or pair[1] >= call['end_record_index']):
+                raise GXWFormatError(f"Unexpected {direction} transfer order for {pin['formal']}")
+            previous = pair[1]
+
+
+def check_affected_callers(original, after, tables, edited):
+    """Draft declaration patches cannot leave an existing Ladder call unresolved."""
+    from .offline_project import read_ordered_program
+    for owner in original.sources():
+        if owner['language'] != 'ladder' or owner['unit_kind'] != 'program':
+            continue
+        logical = owner['source_name']
+        affected = [c for c in read_ordered_program(original, logical)['fb_calls']
+                    if c.get('definition_table') in tables
+                    or c.get('instance_table') in tables and c['binding_status'] == 'bound']
+        if not affected:
+            continue
+        current = read_ordered_program(after, logical)['fb_calls']
+        resolved = {call_identity(c): c for c in current if c['binding_status'] == 'bound'}
+        if (any(c['binding_status'] != 'bound' for c in current) or
+                logical not in edited and any(c['binding_status'] != 'bound' or call_identity(c) not in resolved or
+                    binding_signature(c) != binding_signature(resolved[call_identity(c)]) for c in affected)):
+            raise GXWFormatError('Ladder FB binding changed without updating the affected caller: ' + logical)
+
+
+def ladder_fb_changes(base, edited):
+    """Classify edits by source payload. Compiler flag invalidation is not a body edit."""
+    from .project_metadata import existing_source_groups
+    from .source_header import source_payload_offset
+
+    groups, _ = existing_source_groups(edited.outer['projectdatalist.xml'], edited.streams)
+    changes = {}
+    for owner in edited.sources():
+        if owner['unit_kind'] != 'function_block' or owner['language'] != 'ladder':
+            continue
+        logical = owner['source_name']
+        if logical not in base.streams:
+            changes[logical] = 'created'
+            continue
+        for name in (logical, groups.get(logical, {}).get('labels')):
+            if not name:
+                continue
+            old, new = base.streams.get(name), edited.streams.get(name)
+            if old != new and (not old or not new or old[source_payload_offset(old):] != new[source_payload_offset(new):]):
+                changes[logical] = 'modified'
+                break
+    return changes
+
+
+def verify_ladder_conversion(before, saved, *, edit_base=None):
+    """Check saved headers and call sites independently of the compiler summary."""
+    from .fb_conversion import check_structured_registration, conversion_state as state, declaration_fields
+    from .offline_project import read_offline_project, read_ordered_program
+
+    original = read_offline_project(before)
+    definitions = {s['source_name']: s['name'] for s in original.sources()
+                   if s['unit_kind'] == 'function_block' and s['language'] == 'ladder'}
+    if not definitions:
+        return {}
+    current = read_offline_project(saved)
+    names = {name.casefold() for name in definitions.values()}
+
+    def selected_calls(project, logical):
+        # A missing instance declaration can prevent resolution of source_name.
+        # A marked call to that definition must not turn into a definition-only success.
+        return [c for c in read_ordered_program(project, logical)['fb_calls']
+                if c.get('source_name') in definitions or c.get('definition', '').casefold() in names]
+
+    def instructions(project, logical):
+        rows = read_ordered_program(project, logical)['source_records']
+        return [(r['op'], r['args'], r['step']) for r in rows if r.get('op')]
+
+    def check_labels(name):
+        if (original.streams[name] != current.streams[name]
+                and declaration_fields(original, name) != declaration_fields(current, name)):
+            raise GXWFormatError(f"Native Ladder label declarations changed: {name}")
+
+    checked, count, registered = set(), 0, {}
+    for owner in original.sources():
+        logical = owner['source_name']
+        if owner['language'] != 'ladder' or owner['unit_kind'] != 'program':
+            continue
+        expected = selected_calls(original, logical)
+        observed = selected_calls(current, logical)
+        if any(c['binding_status'] != 'bound' or c.get('source_name') not in definitions
+               for c in expected + observed):
+            raise GXWFormatError('Cannot verify an unresolved Ladder FB binding: ' + logical)
+        if not expected and not observed:
+            continue
+        actual = {call_identity(c): c for c in observed}
+        if len(actual) != len(expected) or len(actual) != len(observed):
+            raise GXWFormatError('Native Ladder FB call count changed: ' + logical)
+        for call in expected:
+            match = actual.get(call_identity(call))
+            if (not match or any(match[key] != call[key] for key in ('source_name', 'definition_table', 'instance_table'))
+                    or binding_signature(match) != binding_signature(call)):
+                raise GXWFormatError(f"Native Ladder FB pin readback differs at {call_identity(call)}")
+            checked.update((logical, call['source_name'], call['definition_table'], call['instance_table']))
+            instances, pins = registered.setdefault((owner['name'], call['definition']), (set(), set()))
+            instances.add(call['instance'])
+            pins.update(pin['formal'] for pin in call['bindings'] if pin['record_indices'])
+            count += 1
+        groups = ProjectCallableSources.from_project(original.raw, logical)
+        checked.add(groups.local_table)
+    for name in sorted(checked):
+        if state(current, name) != 'converted':
+            raise GXWFormatError(f"GX Works2 left a Ladder FB source or declaration pending: {name}")
+        if name.endswith('.pou') and instructions(original, name) != instructions(current, name):
+            raise GXWFormatError(f"Native Ladder instructions or step widths changed: {name}")
+        if name.endswith('.lh'):
+            check_labels(name)
+    check_structured_registration(original, current, registered)
+    result = dict(converted=sorted(checked), matched_calls=count)
+    unused = sorted(definitions.keys() - checked)
+    if unused:
+        from .project_metadata import existing_source_groups
+        source_groups, _ = existing_source_groups(original.outer['projectdatalist.xml'], original.streams)
+        saved_groups, _ = existing_source_groups(current.outer['projectdatalist.xml'], current.streams)
+        changes = ladder_fb_changes(read_offline_project(edit_base), original) if edit_base is not None else {}
+        saved_owners = {s['source_name']: s['name'] for s in current.sources()
+                        if s['unit_kind'] == 'function_block' and s['language'] == 'ladder'}
+        result['uncalled'] = []
+        for logical in unused:
+            labels = source_groups.get(logical, {}).get('labels')
+            if (not labels or saved_groups.get(logical, {}).get('labels') != labels
+                    or saved_owners.get(logical) != definitions[logical]):
+                raise GXWFormatError('Uncalled Ladder FB or label owner changed: ' + logical)
+            body, table = state(current, logical), state(current, labels)
+            check_labels(labels)
+            if (original.streams[logical] != current.streams[logical]
+                    and instructions(original, logical) != instructions(current, logical)):
+                raise GXWFormatError('Uncalled Ladder FB body changed: ' + logical)
+            result['uncalled'].append(dict(source_name=logical, label_table=labels,
+                change=changes.get(logical, 'unchanged' if edit_base is not None else 'unknown'),
+                body=body, labels=table, status='converted' if body == table == 'converted' else 'pending',
+                before_body=state(original, logical), before_labels=state(original, labels)))
+    return result

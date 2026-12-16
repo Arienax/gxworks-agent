@@ -36,6 +36,8 @@ def verify_native_compilation_save(before, saved, validation, cold, observation)
         plan['libraries'] = sorted(plan['libraries'], key=lambda row: (row['library'],row['name']))
     if previous != current:
         raise GXWFormatError('native compile save changed current source bodies or CPU')
+    from .fb_conversion import verify_fb_conversions
+    conversions = verify_fb_conversions(before, saved)
     from .project_metadata import project_gui_configuration
     gui = project_gui_configuration(saved)
     # Earlier saved Workspace exports retained the generic T record without
@@ -81,6 +83,7 @@ def verify_native_compilation_save(before, saved, validation, cold, observation)
     checks = dict(native_save='passed', gx_compile='passed', source_bodies='matched',
                   public_check='completed-passed', saved_code='matched', cold_reopen='passed',
                   gui_configuration=gui['status'], execution='not_run')
+    checks.update(conversions)
     if validation.get('basic_source_check') == 'established':
         checks['diagnostic_scope'] = 'basic'
     return ProjectWriteResult(bytes(saved), dict(operation='native_compilation_save', native_workspace=observation,

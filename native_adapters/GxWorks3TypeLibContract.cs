@@ -37,6 +37,7 @@ internal sealed class GxWorks3TypeLibContract
                 { "ImportProjectXml", Id + " BSTR I4 I4 BSTR P(I4) P(I4)" },
                 { "IsProjectCompiled", Id + " P(I4) P(I4)" },
                 { "RebuildProject", Id + " I4 I4 P(UI4) P(UI4) P(UI4) P(I4)" },
+                { "BuildProject", Id + " P(UI4) P(UI4) P(UI4) P(I4)" },
                 { "GetPOUNames", Id + " I4 P(UI4) P(P(_ST_OBJNAME)) P(I4)" },
                 { "GetFileListForDownload", Id + " P(UI4) P(P(_ST_PLC_FILE_DATA)) P(I4)" },
                 { "GetLabelDeviceComment", Id + " BSTR BSTR I4 I4 P(BSTR) P(I4)" }
@@ -76,8 +77,9 @@ internal sealed class GxWorks3TypeLibContract
         var methods = Methods[name];
         if (!IsSimulator(operation))
         {
-            if (name != "Project" || includeDownloadFiles) return methods;
-            return methods.Where(row => row.Key != "GetFileListForDownload")
+            if (name != "Project") return methods;
+            return methods.Where(row => (includeDownloadFiles || row.Key != "GetFileListForDownload")
+                    && (operation == "build_and_verify" || row.Key != "BuildProject"))
                 .ToDictionary(row => row.Key, row => row.Value, StringComparer.Ordinal);
         }
         if (name == "Project")

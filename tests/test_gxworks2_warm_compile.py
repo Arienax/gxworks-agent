@@ -104,7 +104,7 @@ class Desktop:
         self.focus = 100
         driver = engineering.NativeEngineeringDriver(self.frame(self.pid), path, cpu, timeout=timeout,
             finder=finder, automation=SimpleNamespace(_application=lambda _: SimpleNamespace(window=lambda **_: self.summary),
-                project_status=lambda *_: (engineering.native_project_profile(CPU),
+                project_status=lambda *_: (engineering.native_project_profile(cpu),
                     {'codepage_candidates': [936, 54936] if self.check_options else [936]}),
                 select_project_options=lambda driver, dialog, handle: driver._assert_warm_target(dialog)),
             owned=True)
@@ -422,6 +422,44 @@ def test_idle_close_and_pre_dispatch_exit_recover_without_replay(mock_desktop, b
         third = session.compile_prechecked(baseline, cpu=CPU)
         assert [entry['compile']['pid'] for entry in (first, second, third)] == [701, 702, 703]
         assert all(not entry['reused_warm_window'] for entry in (first, second, third))
+
+
+@pytest.mark.parametrize('return_saved', [False, True])
+def test_ladder_fb_zero_summary_cannot_override_pending_sources(mock_desktop, return_saved):
+    from tests.test_gxw_offline_project import _new_ladder_fb, _simple_labelled_copy
+    from gxw.offline_edit import edit_offline_project
+    mock_desktop()
+    raw = edit_offline_project(_simple_labelled_copy(), [_new_ladder_fb()]).data
+    with warm.WarmCompileSession() as session:
+        receipt = session.compile_prechecked(raw, cpu=CPU, save_compiled=return_saved)
+    assert receipt['summary_counts']['Error'] == receipt['summary_counts']['Warning'] == 0
+    assert receipt['status'] == 'compile_failed' and 'pending' in receipt['error']
+    assert receipt['compiled_snapshot'] is None
+
+
+def test_structured_fbd_zero_summary_cannot_override_pending_sources(mock_desktop):
+    from tests.test_gxw_offline_project import _dual_fbd_project
+    mock_desktop()
+    with warm.WarmCompileSession() as session:
+        receipt = session.compile_prechecked(_dual_fbd_project(), cpu='Q04UDV', save_compiled=False)
+    assert receipt['summary_counts']['Error'] == receipt['summary_counts']['Warning'] == 0
+    assert receipt['status'] == 'compile_failed' and 'pending' in receipt['error']
+    assert receipt['compiled_snapshot'] is None
+
+
+def test_ladder_fb_batch_keeps_uncalled_creation_distinct_from_converted_calls(mock_desktop):
+    from tests.test_gxw_offline_project import _new_ladder_fb, _simple_labelled_copy
+    mock_desktop()
+    edit = _new_ladder_fb()
+    edit['command'].pop('calls')
+    with warm.WarmCompileSession() as session:
+        result = batch.batch_edit_and_compile(_simple_labelled_copy(), edits=[edit], cpu=CPU, session=session)
+    assert result['status'] == 'compiled'
+    assert result['compiled_snapshot'] is None
+    report = result['ladder_fb_conversion']
+    row, = report['uncalled']
+    assert row['change'] == 'created' and row['status'] == 'pending'
+    assert report['converted'] == [] and report['matched_calls'] == 0
 
 
 def test_native_compile_errors_return_real_rows_and_never_request_save(mock_desktop, baseline):

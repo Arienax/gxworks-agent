@@ -62,6 +62,8 @@ internal sealed unsafe class GxWorks3ComBridge
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int Rebuild(IntPtr self, ProjectId* id, int labelAssignmentType, int checkProgram, out uint errors, out uint warnings, out uint checkWarnings, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int Build(IntPtr self, ProjectId* id, out uint errors, out uint warnings, out uint checkWarnings, out int code);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetNames(IntPtr self, ProjectId* id, int filter, out uint count, out IntPtr rows, out int code);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetDownloadFiles(IntPtr self, ProjectId* id, out uint count, out IntPtr rows, out int code);
@@ -356,13 +358,14 @@ internal sealed unsafe class GxWorks3ComBridge
                 switch (request.operation)
                 {
                     case "compile_and_verify":
+                    case "build_and_verify":
                         if (request.declaration_import_path != null)
                         {
                             if (readOnly != 0)
                                 throw new GxWorks3Failure("read_only_project", "GX Works3 opened the project read-only.");
                             ImportProjectXml(com, id, request.declaration_import_path, 0, "function_reimport_failed");
                         }
-                        RebuildAndSave(com, id, request, title);
+                        CompileAndSave(com, id, request, title);
                         break;
                     case "inspect_cold":
                         ReadPous(com, id);
@@ -467,17 +470,22 @@ internal sealed unsafe class GxWorks3ComBridge
             throw new GxWorks3Failure("invalid_pou_list", "GetPOUNames returned an invalid table.");
     }
 
-    private void RebuildAndSave(ComPtr com, ProjectId* id, GxWorks3Request request, TextArgument title)
+    private void CompileAndSave(ComPtr com, ProjectId* id, GxWorks3Request request, TextArgument title)
     {
         const int assignment = 2, saveType = 0;
         int check = (request.check_program ?? true) ? 1 : 0;
         var clock = worker.Begin();
         uint errors, warnings, checkWarnings;
         int code;
-        int hr = com.Method<Rebuild>("RebuildProject")(com.Value, id, assignment, check, out errors, out warnings, out checkWarnings, out code);
-        worker.Record("RebuildProject", clock, hr, code, new { errors, warnings, checkWarnings, label_assignment_type = assignment, check_program = check });
-        bool compiled = IsCompiled(com, id, "after_rebuild");
-        Require(hr, code, "RebuildProject");
+        bool incremental = request.operation == "build_and_verify";
+        string method = incremental ? "BuildProject" : "RebuildProject";
+        int hr = incremental
+            ? com.Method<Build>(method)(com.Value, id, out errors, out warnings, out checkWarnings, out code)
+            : com.Method<Rebuild>(method)(com.Value, id, assignment, check, out errors, out warnings, out checkWarnings, out code);
+        worker.Record(method, clock, hr, code, new { errors, warnings, checkWarnings,
+            label_assignment_type = incremental ? (int?)null : assignment, check_program = incremental ? (int?)null : check });
+        bool compiled = IsCompiled(com, id, incremental ? "after_build" : "after_rebuild");
+        Require(hr, code, method);
         if (errors != 0 || !compiled)
             throw new GxWorks3Failure("compile_failed", "The project did not compile successfully.");
         ReadPous(com, id);

@@ -289,6 +289,14 @@ def _register_gx3_authoring_tools(registry):
                               "ST / Inline ST 调用时显式传 EN := TRUE。"},
     }
 
+    ladder_fb = edits({"name": label["name"], "pou_type": {"const": "function_block"},
+                       "language": {"const": "ladder"}, "local_labels": local, "rungs": rungs},
+                      ["name", "pou_type", "language", "local_labels", "rungs"])["items"]
+    edit_pous = {**declarations["new_pous"], "items": {"oneOf": [declarations["new_pous"]["items"], ladder_fb]},
+                 "description": "ST 用 st_text。普通 LD FB 填 function_block、language=ladder、local_labels 和 rungs，"
+                                "声明 BOOL、INT、DINT 或 REAL 的 VAR_INPUT、VAR_OUTPUT、VAR。定义不进扫描任务，"
+                                "在同一请求用 Program 的局部实例和 fb_call 接线。"}
+
     def flag(default=False):
         return {"type": "boolean", "default": default}
 
@@ -393,17 +401,25 @@ def _register_gx3_authoring_tools(registry):
          "核对回执的注释计数和 comment_warnings。"
          "扩展梯级自动用原生 bodyMLD，append 保留旧梯级、行声明及 Inline ST，成功后已编译。"
          "支持声明导入的 CPU 可写入 structs、global_labels 和现有 ST POU 或 LD Program 的 local_labels，"
-         "并通过 new_pous 添加 ST Program、FB、Function。Function 必须给 return_type。"
+         "并通过 new_pous 添加 ST Program、FB、Function 或普通 LD FB。Function 必须给 return_type。"
          "LD 可用独占梯级 fb_call 调用已声明的 FB 实例并绑定引脚及 EN/ENO，也可用 fun_call 调用 Function。"
          "LD 局部 VAR 可独立编辑，也可随 bodyMLD 一起编辑。单 LD 源可省略 ld_rungs.source。注释 null 表示删除。",
-         {**handle, **declarations, "output_path": output, "st_edits": edits(st_edit, ["st_text"]),
+         {**handle, **declarations, "new_pous": edit_pous, "output_path": output, "st_edits": edits(st_edit, ["st_text"]),
           "inline_st_edits": edits(st_edit, ["block_id", "st_text"]),
           "ld_operand_edits": edits({"source": text, "block_id": text, "position": {"type": "array", "minItems": 2,
               "maxItems": 2, "items": {"type": "integer", "minimum": 0}}, "operand_index": {"type": "integer", "minimum": 0},
               "replacement": {"oneOf": [text, {"type": "integer"}]}},
               ["block_id", "position", "operand_index", "replacement"]),
-          "ld_rungs": {"type": "object", "required": ["rungs"], "additionalProperties": False,
+          "ld_rungs": {"type": "object", "oneOf": [
+                       {"required": ["rungs"], "not": {"required": ["contact"]}},
+                       {"required": ["source", "contact"], "not": {"anyOf": [{"required": ["mode"]}, {"required": ["rungs"]}]}}],
+                       "additionalProperties": False,
                        "properties": {"source": text, "mode": {"enum": ["replace", "append"], "default": "replace"},
+                                      "contact": {"type": "object", "additionalProperties": False,
+                                                  "description": "翻转普通 LD FB 左母线上唯一的局部 BOOL 触点，填原极性，不同时传 mode 或 rungs。",
+                                                  "required": ["block_id", "symbol", "expected"],
+                                                  "properties": {"block_id": text, "symbol": text,
+                                                                 "expected": {"enum": ["no", "nc"]}}},
                                       "rungs": rungs}},
           "device_comments": {**comments, "minProperties": 1}, "allow_static_errors": flag(),
           "verify_output": verify_output, "compile_after_edit": {**flag(), "description": "修改后若尚未编译，编译并冷重开成功后再发布。"}},

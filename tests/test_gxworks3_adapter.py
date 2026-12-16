@@ -162,6 +162,24 @@ def test_create_preserves_fx5uc_identity_and_uses_fx5u_native_menu(fake_adapter,
         controller.create_gx3_project("FX5U", language, destination)
 
 
+def test_ladder_fb_rebuild_with_lost_conversion_never_publishes(fake_adapter, tmp_path, monkeypatch):
+    from gx3 import offline_project
+
+    controller, _ = fake_adapter
+    source, output = tmp_path / "before.gx3", tmp_path / "out.gx3"
+    source.write_bytes(b"uncompiled")
+    original = dict(member="fb_LDDB.db", language="LD", body_kind="ladder", name="Latch",
+                    kind="FUNCTION_BLOCK", label_id="42", blocks=[dict(data="contact", compile_state="translated")])
+    lost = dict(original, name=original["member"], kind="unknown", label_id=None,
+                blocks=[dict(data="contact", compile_state="stale")])
+    monkeypatch.setattr(offline_project, "read_gx3_project",
+                        lambda path: {"sources": [original if path.name == "input.gx3" else lost]})
+    result = controller.compile_and_reopen_gx3(source, save_output_path=output)
+    assert result.compile.status == result.cold_reopen.status == "passed"
+    assert result.status == "failed" and result.code == "ladder_readback_mismatch"
+    assert "Latch" in result.readback_diff["reason"] and not output.exists()
+
+
 @pytest.mark.parametrize("mode", ["", "invalid_xml", "cold_uncompiled", "wrong_pou"])
 def test_compile_save_cold_reopen_and_xml_have_independent_receipts(fake_adapter, tmp_path, monkeypatch, mode):
     controller, requests = fake_adapter

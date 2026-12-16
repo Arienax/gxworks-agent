@@ -5561,6 +5561,100 @@
         "title": "GXWLadderFBCreate",
         "type": "object"
       },
+      "GXWLadderFBRewire": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Arguments",
+            "type": "object"
+          },
+          "expected_arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Expected Arguments",
+            "type": "object"
+          },
+          "instance": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Instance",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "operation": {
+            "const": "rewire_ladder_fb",
+            "title": "Operation",
+            "type": "string"
+          },
+          "start_record_index": {
+            "minimum": 0.0,
+            "title": "Start Record Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance",
+          "arguments",
+          "operation",
+          "name",
+          "start_record_index",
+          "expected_arguments"
+        ],
+        "title": "GXWLadderFBRewire",
+        "type": "object"
+      },
+      "GXWLadderFBWire": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Arguments",
+            "type": "object"
+          },
+          "before_record_index": {
+            "minimum": 0.0,
+            "title": "Before Record Index",
+            "type": "integer"
+          },
+          "instance": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Instance",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "operation": {
+            "const": "wire_ladder_fb",
+            "title": "Operation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance",
+          "arguments",
+          "operation",
+          "name",
+          "before_record_index"
+        ],
+        "title": "GXWLadderFBWire",
+        "type": "object"
+      },
       "GXWProjectDiff": {
         "additionalProperties": false,
         "properties": {
@@ -5823,6 +5917,12 @@
               },
               {
                 "$ref": "#/components/schemas/GXWLadderFBCreate"
+              },
+              {
+                "$ref": "#/components/schemas/GXWLadderFBWire"
+              },
+              {
+                "$ref": "#/components/schemas/GXWLadderFBRewire"
               },
               {
                 "$ref": "#/components/schemas/GXWSTEdit"

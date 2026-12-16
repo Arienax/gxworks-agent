@@ -117,7 +117,8 @@ def encode_text_record(kind: str, text: str, *, text_encoding: str,
 
     New FX text and Q/L notes use the independently accepted external form.
     Existing flags remain bound to their source. Q/L integrated statements
-    instead store their record word extent, which changes with the text size.
+    store their record word extent. New FB markers explicitly use flag 1
+    like native external statements, independent of record length.
 
     On FX the stored flag distinguishes a statement that shares its step from
     one that owns a step of its own; both occur in native projects and GX Works2
@@ -165,7 +166,7 @@ def encode_text_record(kind: str, text: str, *, text_encoding: str,
             if field != (len(raw) + 1) // 2:
                 raise GXWFormatError('Q/L statement has an unresolved original record extent')
             field = (size + 1) // 2
-    elif profile not in _FX_PROFILES and kind == 'statement':
+    elif profile not in _FX_PROFILES and kind == 'statement' and storage_flag is None:
         field = (size + 1) // 2
     return bytes((size, 0x80 if kind == 'statement' else 0x82, field)) + payload + bytes((size,))
 

@@ -430,9 +430,10 @@ def _engineering_generation_context(context, arguments):
                      user_requirement, re.IGNORECASE):
             gxw_delivery = {**gxw_delivery, 'fb_creation': {
                 'tool': 'edit_gxw_project', 'operation': 'create_ladder_fb',
-                'requires': 'saved labelled simple GXW with an editable Ladder Program',
-                'instructions': 'Import a labelled simple project for this CPU, then submit the new FB and optional '
-                    'BOOL calls in one edit. A normal rung submission does not create a function block.'}}
+                'requires': 'saved labelled simple or Q/L structured GXW with an editable Ladder Program',
+                'instructions': 'Import the labelled project for this CPU, then submit the new FB and optional '
+                    'BOOL, INT, DINT or REAL calls in one edit. Use wire_ladder_fb at the scan boundary or '
+                    'rewire_ladder_fb at an existing call with its prior pin arguments.'}}
     if target_mode == 'ladder' and not is_edit_mode and (direct or design):
         from application.confirmed_generation_context import build_direct_generation_context, build_confirmed_generation_context
         from application.generation_agent import _compact_wire_renderer

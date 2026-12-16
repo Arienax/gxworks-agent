@@ -240,4 +240,15 @@ def register_call_tree_fb(raw, *, encoding, name, caller=None, instances=(), pin
     parsed = parse_compiler_call_tree(updated)
     if updated[parsed.resource_offset:] != raw[tree.resource_offset:]:
         raise GXWFormatError('unexpected GXW resource call-tree change')
+    for index, required in enumerate(additions):
+        observed = {}
+        for node in parsed.maps[index]:
+            if node.kind_code in (5, 23, 27, 28, 33) and not node.names[0].value_bytes:
+                key = identity((node.kind_code, node.names[1].text(encoding), node.names[2].text(encoding)))
+                observed.setdefault(key, []).append(node)
+        for target, references in required.items():
+            matches = observed.get(identity(target), ())
+            if len(matches) != 1 or not {ref.casefold() for ref in references} <= {
+                    r.text(encoding).casefold() for r in matches[0].references}:
+                raise GXWFormatError('incomplete Ladder FB call-tree registration: ' + selector(target))
     return updated

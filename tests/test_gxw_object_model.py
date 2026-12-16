@@ -142,7 +142,17 @@ def test_offline_original_existing_fb_new_instance_and_port_edit_preserve_defini
     assert [wire.raw for wire in saved.program.wires] == [wire.raw for wire in context.program.wires]
     old, new = read_offline_project(raw), read_offline_project(result.data)
     changed = {key for key in old.streams if old.streams[key] != new.streams[key]}
-    assert changed == {expected['source'], context.sources.local_table}
+    expected_changes = {expected['source'], context.sources.local_table}
+    if index == 602:  # FDCounter has a project FBD body, unlike the ST and library controls.
+        from src.gxw.compiler_call_tree import parse_compiler_call_tree
+        expected_changes.add('CallTree.dat')
+        tree = parse_compiler_call_tree(new.streams['CallTree.dat'])
+        refs = [{n.ascii_key: {r.ascii_key for r in n.references} for n in nodes} for nodes in tree.maps]
+        caller = '23, , , POU_01'
+        item = '28, , FDCOUNTER, ' + clone['symbol'].upper()
+        assert {'27, , , FDCOUNTER', item} <= refs[1][caller]
+        assert caller in refs[2][item]
+    assert changed == expected_changes
     # Deleting the graphic keeps its now-unused declaration and every definition.
     draft = saved.object_model();draft['nodes'] = [node for node in draft['nodes'] if node['symbol'] != clone['symbol']]
     deleted = read_project_context(generate_object_project(draft, baseline=result.data).data, expected['source'])

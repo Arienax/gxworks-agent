@@ -220,6 +220,8 @@ def _draft(cpu, context, declarations):
 
 
 def _inspect_new_pou(spec, cpu, context):
+    if spec.get("language") == "ladder":
+        raise ToolPreconditionError("INVALID_ARGUMENTS", "请用 edit_gx3_project.new_pous 新建梯形图 FB。")
     from plc.st_references import STAnalysis
     from plc.st_validation import inspect_analysis
 
@@ -356,7 +358,11 @@ def _summary(report, context, *, limit=30, budget=4300):
 
 def _select_edit_source(entry, kind, selector=None):
     if selector is not None:
-        return _select_source(entry, selector, kind)
+        source, summary = _select_source(entry, selector, kind)
+        if kind in {"ld", "inline_st"} and selector.casefold() not in {
+                source["name"].casefold(), source["member"].casefold(), summary["source_id"].casefold()}:
+            raise ToolPreconditionError("GX3_SOURCE_NOT_FOUND", "请用梯形图来源的 source_id 或 POU 名称选定正文。")
+        return source, summary
     language = "ST" if kind == "st" else "LD"
     matches = [(source, summary) for source, summary in zip(entry.project["sources"], entry.sources)
                if source["language"] == language]
@@ -414,9 +420,15 @@ def _compile_result(receipt):
                        pous=pous, total_pous=len(cold.pous), comment_visibility=asdict(cold.comment_visibility))
     passed = receipt.status == compile["status"] == cold.status == "passed" and compile["errors"] == 0 and cold.compiled is True
     result = dict(status="passed" if passed else "failed", code=receipt.code or (None if passed else "cold_verification_failed"),
-                  compile=compile, cold_reopen=cold_reopen)
+                  compile=compile, save=dict(status=receipt.save.status), cold_reopen=cold_reopen)
     if receipt.import_version is not None:
         result["import_version"] = asdict(receipt.import_version)
+    if receipt.fb_conversion is not None:
+        result["fb_conversion"] = receipt.fb_conversion
+    if receipt.ladder_fb_calls is not None:
+        result["ladder_fb_calls"] = receipt.ladder_fb_calls
+    if receipt.readback_diff is not None:
+        result["readback_diff"] = receipt.readback_diff
     download = receipt.pou_download
     if download.status != "skipped":
         result["pou_download"] = _pou_download_summary(download)
@@ -1067,6 +1079,8 @@ class GX3Authoring:
         if pending:
             draft_labels = _draft(cpu, _context(entry), pending)
             for spec in new_pous or ():
+                if spec.get("language") == "ladder":
+                    continue
                 check = _summary(_inspect_new_pou(spec, cpu, draft_labels), draft_labels, budget=850)
                 checks.append(dict(check, source_id=spec["name"], block_id="new_pous"))
         st_count = len(st_edits or ()) + len(inline_st_edits or ())
@@ -1074,6 +1088,10 @@ class GX3Authoring:
                                     ("ld", ld_operand_edits, edit_ld_operand)):
             for edit in edits or ():
                 source, summary = _select_edit_source(entry, kind, edit.get("source"))
+                if kind in ("ld", "inline_st") and (source.get("kind") in {"FUNCTION_BLOCK", "FUNCTION"}
+                        or source.get("kind") != "PROGRAM"
+                        and sum(s["language"] == "LD" for s in entry.project["sources"]) > 1):
+                    raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", "请为普通梯形图 FB 指定明确的 ld_rungs 来源。")
                 block = _block_id(source, kind, edit.get("block_id"))
                 if kind == "ld":
                     args = (edit["position"], edit["operand_index"], edit["replacement"])
@@ -1099,12 +1117,31 @@ class GX3Authoring:
                     checks.append(dict(check, source_id=summary["source_id"], block_id=block))
                     kwargs = {"allow_invalid_syntax": True}
                 operations.append((writer, (block, *args), {"member": source["member"], **kwargs}))
-        ld_check, ladder, pou = None, None, None
+        ld_check, ladder, pou, target = None, None, None, None
         if ld_rungs is not None:
             source, summary = _select_edit_source(entry, "ld", ld_rungs.get("source"))
             member = source["member"]
             mode = ld_rungs.get("mode", "replace")
-            ld_check, ladder = plan_ladder_rungs(ld_rungs["rungs"], plc_model=cpu)
+            from gx3.lddb import bind_ladder_target
+            from gx3.ld_mld import fb_contact_edit
+            try:
+                if "contact" in ld_rungs:
+                    if set(ld_rungs) != {"source", "contact"}:
+                        raise GX3FormatError("Use source and contact together without replacement rungs.")
+                    ladder = fb_contact_edit(source, ld_rungs["contact"])
+                    ld_check = dict(status="passed", error_count=0, write_path="bodyMLD")
+                else:
+                    ld_check, ladder = plan_ladder_rungs(ld_rungs["rungs"], plc_model=cpu,
+                                                       force_mld=source.get("kind") == "FUNCTION_BLOCK")
+                if (ladder is not None or source.get("kind") == "FUNCTION_BLOCK"
+                        or sum(s["language"] == "LD" for s in entry.project["sources"]) > 1):
+                    target = bind_ladder_target(entry.project, source, entry.fingerprint)
+                    if target.pou_type == "functionBlock" and (
+                            not ld_rungs.get("source") or pending or operations or device_comments
+                            or ladder is None and not ld_check["error_count"]):
+                        raise GX3FormatError("Select one LD FB source explicitly and edit its body separately.")
+            except GX3FormatError as error:
+                raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", str(error)) from error
             ld_check["source_id"] = summary["source_id"]
             if mode == "replace" and any(kwargs["member"] == member for _, _, kwargs in operations):
                 raise ToolPreconditionError("INVALID_ARGUMENTS", "替换整个梯形图时，请把同一来源的操作数或 Inline ST 改动写入下一份工程。")
@@ -1120,6 +1157,14 @@ class GX3Authoring:
             else:
                 other_locals.append(label_group)
         declarations = _declarations(structs, global_labels, other_locals, new_pous)
+        new_ld_fbs = tuple(spec for spec in new_pous or () if spec.get("language") == "ladder")
+        if new_ld_fbs and ladder is not None:
+            from gx3.ld_mld import LadderFbCall
+
+            # A definition not yet called can export an empty bodyMLD. Keep that
+            # intermediate save private and require both complete final exports.
+            if any(isinstance(line, LadderFbCall) for line in ladder.instructions):
+                declarations["stage_ladder_calls"] = True
         if ld_rungs is None and not operations and not device_comments and not declarations:
             raise ToolPreconditionError("INVALID_ARGUMENTS", "请至少提供一项编辑。")
         rejected = any(check["error_count"] for check in checks) and not allow_static_errors
@@ -1187,11 +1232,20 @@ class GX3Authoring:
         state = "stale"
         if ladder is not None:
             staged = self._readable(self.inspection.preview(raw))
+            if staged.fingerprint != target.snapshot:
+                candidates = [s for s in staged.project["sources"] if s["member"] == target.member]
+                if len(candidates) != 1 or candidates[0]["name"] != target.name or candidates[0].get("kind") != source.get("kind"):
+                    raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", "声明导入后无法确认原梯形图来源。")
+                try:
+                    target = bind_ladder_target(staged.project, candidates[0], staged.fingerprint)
+                except GX3FormatError as error:
+                    raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", str(error)) from error
             with TemporaryDirectory(prefix="gx3-ladder-import-") as work:
                 candidate, saved = Path(work) / "source.gx3", Path(work) / "compiled.gx3"
                 candidate.write_bytes(raw)
                 compiled, imported = self._import_ladder(
-                    candidate, saved, ladder, plc_model=cpu, pou_name=pou, mode=mode, local_labels=ld_locals,
+                    candidate, saved, ladder, plc_model=cpu, pou_name=pou, mode=mode, local_labels=ld_locals, target=target,
+                    verify_fbs=new_ld_fbs,
                     expected_comments=_comment_sample(staged.project["comments"]))
         elif compile_after_edit:
             with TemporaryDirectory(prefix="gx3-edit-") as work:
@@ -1220,6 +1274,10 @@ class GX3Authoring:
             evidence["comment_registration"] = comment_registration
         boundary = [_NATIVE if state == "compiled" else _STALE]
         if ladder is not None:
+            if target.pou_type == "functionBlock" or new_ld_fbs:
+                evidence["ladder_fb_readback"] = dict(compile="matched", cold_reopen="matched")
+            if verified := compiled.get("ladder_fb_calls"):
+                evidence["ladder_fb_calls"] = dict(verified, offline="partial/opaque")
             evidence["rung_comment_count"] = sum(isinstance(line, str) and line.startswith(";*")
                                                  for line in ladder.instructions)
         if state == "compiled":
@@ -1251,8 +1309,6 @@ class GX3Authoring:
             result["xml_import"] = dict(hresult=call.hresult, return_code=call.return_code, errors=call.data.get("errors"))
         if receipt.ladder_import_diagnostic is not None:
             result["ladder_import_diagnostic"] = receipt.ladder_import_diagnostic
-        if receipt.readback_diff is not None:
-            result["readback_diff"] = receipt.readback_diff
         if receipt.worker is not None and (call := receipt.worker.call("GetFileListForDownload")) is not None:
             files = [dict(name=_short(row["name"], 100), bytes=row["bytes"]) for row in call.data.get("files", ())]
             result["warm_pou_download"] = dict(hresult=call.hresult, return_code=call.return_code,

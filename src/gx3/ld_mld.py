@@ -61,6 +61,29 @@ class LadderFunCall:
 class LadderMld:
     instructions: tuple[str | LadderFbCall | LadderFunCall, ...]
     inline_blocks: tuple[tuple[str, ...], ...]
+    contact: tuple[str, str] | None = None
+
+
+def fb_contact_edit(source, edit):
+    """Bind a simple left-rail contact to its local BOOL and unique native load."""
+    from .models import GX3FormatError
+
+    if (not isinstance(edit, dict) or set(edit) != {"block_id", "expected", "symbol"}
+            or edit["expected"] not in ("no", "nc") or source.get("kind") != "FUNCTION_BLOCK"):
+        raise GX3FormatError("Expected a bound LD FB contact, block_id, symbol and no/nc polarity.")
+    matches = [cell for block in source["blocks"] if block["id"] == edit["block_id"]
+               for cell in block["cells"] if cell["pos"] == (0, 0)]
+    polarity, old, new = (("normally_open", "LD ", "LDI ") if edit["expected"] == "no"
+                          else ("normally_closed", "LDI ", "LD "))
+    if (len(matches) != 1 or matches[0].get("kind") != "contact" or matches[0].get("edge")
+            or matches[0].get("polarity") != polarity or len(matches[0]["operands"]) != 1):
+        raise GX3FormatError("The selected LD FB contact has changed or is not a simple load.")
+    operand, = matches[0]["operands"]
+    if (not source.get("label_id") or operand.get("label_id") != source["label_id"]
+            or not operand.get("symbol") or operand["symbol"] != edit["symbol"]
+            or operand.get("label_type") != "BOOL"):
+        raise GX3FormatError("The FB contact must match the selected local BOOL.")
+    return LadderMld((), (), (old + operand["symbol"], new + operand["symbol"]))
 
 
 def _extended_operand(value):
@@ -342,16 +365,16 @@ def _lower(rung, cpu, path, inline):
     return [*statement, *sequence], sum(len(branch["outputs"]) for branch in branches)
 
 
-def plan_ladder_rungs(rungs, *, plc_model):
+def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
     """Keep the strict offline validation for existing grid inputs."""
     report, _ = build_ld_rungs(rungs, plc_model=plc_model)
     cpu = report["plc_model"]
     report["write_path"] = "lddb"
-    if not report["error_count"] or cpu not in _LD_OUTPUT_FORMS or not isinstance(rungs, list):
+    if (not force_mld and not report["error_count"]) or cpu not in _LD_OUTPUT_FORMS or not isinstance(rungs, list):
         return report, None
     if not all(isinstance(rung, dict) for rung in rungs):
         return report, None
-    if not any(rung.keys() & {"branches", "fb_call", "fun_call"} or _extended_condition(rung.get("conditions")) or
+    if not force_mld and not any(rung.keys() & {"branches", "fb_call", "fun_call"} or _extended_condition(rung.get("conditions")) or
                (isinstance(rung.get("outputs"), list) and
                 any(_extended_output(row, cpu) for row in rung["outputs"])) for rung in rungs):
         return report, None

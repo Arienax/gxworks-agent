@@ -53,7 +53,7 @@ def _artifact_state(checks):
 
 
 def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
-                         save_policy='draft', expected_sources=None, target_model=None):
+                         save_policy='draft', expected_sources=None, target_model=None, _new_uncalled_fb=None):
     """Prepare all commands in memory; validate their combined final context.
 
     Per-language planners keep ownership and record-reference checks active.
@@ -96,8 +96,8 @@ def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
 
     working = bytes(baseline)
     if declarations:
-        prepared, _ = prepare_declaration_edits(working, declarations,
-                                                save_policy=save_policy, defer_checks=True)
+        prepared, _ = prepare_declaration_edits(working, declarations, save_policy=save_policy,
+                                                defer_checks=True, _new_uncalled_fb=_new_uncalled_fb)
         working = write_prepared_project(prepared).data
 
     # ST interface and declaration updates precede graph construction. Their
@@ -176,6 +176,19 @@ def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
     changed_declarations = {name: replace(document, raw=original.streams[name])
                             for name, document in sources.declarations.items()
                             if name in replacements}
+    if changed_declarations and any(s['unit_kind'] == 'function_block' and s['language'] == 'ladder'
+                                    for s in original.sources()):
+        from .ladder_fb import check_affected_callers
+        # Invalidating the compiler state also changes the caller's stream.
+        # Only an explicit edit to its source can account for a changed binding.
+        rewritten = set()
+        for source, _ in bound:
+            if source['language'] == 'ladder':
+                name = source['source_name']
+                old, new = original.streams[name], after.streams[name]
+                if old[source_payload_offset(old):] != new[source_payload_offset(new):]:
+                    rewritten.add(name)
+        check_affected_callers(original, after, set(changed_declarations), rewritten)
     from .structured_pou import parse_structured_pou
     programs = {name: parse_structured_pou(value, logical_name=name, preserve_unsupported_records=True)
                 for name, value in drafts.items() if value[source_payload_offset(value)] == 208}
@@ -190,21 +203,25 @@ def prepare_offline_edit(baseline: bytes, edits, *, declaration_edits=None,
               'artifact_state': _artifact_state(checks), 'source_checks': checks,
               'edited_sources': [{key: source[key] for key in ('source_name', 'language', 'unit_kind')}
                                  for source, _command in bound]}
+    if any(s['unit_kind'] == 'function_block' and s['language'] == 'ladder' for s in original.sources()):
+        from .ladder_fb import ladder_fb_changes
+        report['ladder_fb_changes'] = ladder_fb_changes(original, after)
     return prepared, report
 
 
-def creates_ladder_fb(edits):
+def edits_ladder_fb(edits):
     return isinstance(edits, list) and any(
         isinstance(e, Mapping) and isinstance(e.get('command'), Mapping)
-        and e['command'].get('operation') == 'create_ladder_fb' for e in edits)
+        and e['command'].get('operation') in ('create_ladder_fb', 'wire_ladder_fb', 'rewire_ladder_fb') for e in edits)
 
 
 def edit_offline_project(baseline: bytes, edits, *, declaration_edits=None,
                          device_comments=None, comment_table=None, save_policy='draft',
                          expected_sources=None, target_model=None):
     registration = None
-    if creates_ladder_fb(edits):
-        from .fb_registration import prepare_ladder_fb, registration_report
+    new_uncalled_fb = None
+    if edits_ladder_fb(edits):
+        from .fb_registration import prepare_ladder_fb, prepare_ladder_wiring, registration_report
         if len(edits) != 1 or declaration_edits:
             raise GXWFormatError('submit one Ladder FB definition and its calls in a separate edit')
         original = read_offline_project(baseline)
@@ -216,27 +233,46 @@ def edit_offline_project(baseline: bytes, edits, *, declaration_edits=None,
                 any(k not in original.streams or original.streams[k] != v for k, v in expected_sources.items())):
             raise GXWFormatError('stale or foreign offline transaction source')
         creation = edits[0]
-        registration, edits, declaration_edits = prepare_ladder_fb(baseline, creation)
+        creating = creation['command']['operation'] == 'create_ladder_fb'
+        prepare = prepare_ladder_fb if creating else prepare_ladder_wiring
+        registration, edits, declaration_edits, expected_calls = prepare(baseline, creation)
+        if creating and not expected_calls:
+            new_uncalled_fb = registration.report['created_program']
         baseline = registration.data
     prepared, report = prepare_offline_edit(baseline, edits, declaration_edits=declaration_edits,
-        save_policy=save_policy, expected_sources=expected_sources, target_model=target_model)
+        save_policy=save_policy, expected_sources=expected_sources, target_model=target_model,
+        _new_uncalled_fb=new_uncalled_fb)
     result = write_prepared_project(prepared, device_comments=device_comments, comment_table=comment_table)
     # All projections below read the final bytes, after comment storage and
     # source-pending metadata have joined the same container transaction.
     saved = read_offline_project(result.data)
     if registration:
         from .offline_project import read_ordered_program
-        logical = registration.report['created_program']
-        body = read_ordered_program(saved, logical)
-        if body['listing'].gaps or len(body['listing'].instructions) != len(creation['command'].get('instructions', [])):
-            raise GXWFormatError('Ladder FB instructions failed readback')
-        calls = creation['command'].get('calls', [])
-        if calls:
+        from .ladder_fb import binding_signature, call_identity, check_transfer_order
+        if creating:
+            logical = registration.report['created_program']
+            report.setdefault('ladder_fb_changes', {})[logical] = 'created'
+            body = read_ordered_program(saved, logical)
+            if body['listing'].gaps or len(body['listing'].instructions) != len(creation['command'].get('instructions', [])):
+                raise GXWFormatError('Ladder FB instructions failed readback')
+        if expected_calls:
             current = read_ordered_program(saved, creation['source_name'])
-            actual = [c for c in current['fb_calls'] if c.get('source_name') == logical]
-            if ([c.get('instance') for c in actual] != [c['instance'] for c in calls] or
-                    any(c['binding_status'] != 'bound' for c in actual)):
+            actual = current['fb_calls']
+            if creating:
+                prior = read_ordered_program(original, creation['source_name'])['fb_calls']
+                if any(c['binding_status'] != 'bound' for c in prior):
+                    raise GXWFormatError('caller has unresolved FB bindings')
+                expected_calls.update((call_identity(c), binding_signature(c)) for c in prior)
+            if (len(actual) != len(expected_calls) or any(c['binding_status'] != 'bound'
+                    or expected_calls.get(call_identity(c)) != binding_signature(c) for c in actual)):
                 raise GXWFormatError('Ladder FB instance or pin binding failed readback')
-            report['created_fb_calls'] = actual
+            if creating:
+                actual = [c for c in actual if c.get('source_name') == logical]
+            cmd = creation['command']
+            position = cmd.get('start_record_index', cmd.get('before_record_index'))
+            for call in actual:
+                if creating or call['start_record_index'] == position:
+                    check_transfer_order(call)
+            report['created_fb_calls' if creating else 'verified_fb_calls'] = actual
         report = {**registration_report(registration, result), **report}
     return replace(result, report={**result.report, **report})

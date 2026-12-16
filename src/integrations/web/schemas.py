@@ -403,6 +403,19 @@ class GXWLadderFBCreate(Command):
     calls: list[GXWLadderCall] = Field(default_factory=list, max_length=256)
 
 
+class GXWLadderFBWire(GXWLadderCall):
+    operation: Literal['wire_ladder_fb']
+    name: str = Field(min_length=1, max_length=255)
+    before_record_index: int = Field(ge=0, strict=True)
+
+
+class GXWLadderFBRewire(GXWLadderCall):
+    operation: Literal['rewire_ladder_fb']
+    name: str = Field(min_length=1, max_length=255)
+    start_record_index: int = Field(ge=0, strict=True)
+    expected_arguments: dict[str, str]
+
+
 class GXWSTEdit(Command):
     operation: Literal['edit', 'edit_st_source', 'edit_st_program', 'edit_st_fb', 'edit_st_function'] = 'edit'
     st_text: str | None = Field(default=None, max_length=4 * 1024 * 1024)
@@ -423,7 +436,7 @@ class GXWSFCEdit(Command):
 
 class GXWSourceEdit(Command):
     source_name: str = Field(min_length=1, max_length=512)
-    command: GXWLadderEdit | GXWLadderFBCreate | GXWSTEdit | GXWFBDEdit | GXWSFCEdit
+    command: GXWLadderEdit | GXWLadderFBCreate | GXWLadderFBWire | GXWLadderFBRewire | GXWSTEdit | GXWFBDEdit | GXWSFCEdit
 
 
 class GXWEditCommand(Command):
