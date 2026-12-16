@@ -217,7 +217,12 @@ def _fx_literal_codes(op, index, args, *, profile, plc_model=None):
                 and {'arity', 'operand_order', 'operand_types'} <= set(spec.verified_fields)
                 and index < len(spec.operands)):
             forms = {('K', 16): 0xe8, ('K', 32): 0xe9, ('H', 16): 0xea, ('H', 32): 0xeb}
-            codes.update(forms[form] for form in spec.operands[index].integer_literal_widths)
+            # A parameter's logical width can differ from its stored token.
+            # FX3U DBKCMP stores even K1 in its word count slot as a dword.
+            # Use the contract only for prefixes missing from the native forms.
+            observed = {prefix for (prefix, _), code in forms.items() if code in codes}
+            codes.update(forms[form] for form in spec.operands[index].integer_literal_widths
+                         if form[0] not in observed)
     if op == 'OUT' and index == 1 and len(args) == 2:
         counter = re.fullmatch(r'C([0-9]+)', args[0])
         if counter is None or int(counter[1]) < 200:

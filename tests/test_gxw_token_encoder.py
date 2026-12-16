@@ -100,6 +100,35 @@ def test_encode_matches_original_native_project_and_separate_csv_slice(case):
                               text_encoding="cp936", plc_model=_PROFILE_CPU['fx3u']) == bytes.fromhex(case["raw_hex"])
 
 
+def _fx520_literal_examples():
+    # GX Works2 FX converter 15.31, CPU 520, ladder mode. These independent
+    # instruction bytes omit END and supplement the original conversion corpus.
+    for op, header in (
+        ("DACOS", "055a091e05"), ("DACOSP", "065a091e0206"),
+        ("DASIN", "055a091d05"), ("DASINP", "065a091d0206"),
+        ("DATAN", "055a091f05"), ("DATANP", "065a091f0206"),
+        ("DDEG", "055a092105"), ("DDEGP", "065a09210206"),
+    ):
+        yield f"{op} E0.5 D100", header + "07ec0000003f0704a86404"
+        yield f"{op} E5.0-1 D100", header + "07ed0000003f0704a86404"
+    yield "DDVIT K100 K20 Y0 Y4", "056311220504e9640404e91404049d0004049d0404"
+    yield "DDVIT H64 H14 Y0 Y4", "056311220504eb640404eb1404049d0004049d0404"
+    yield "DEADD H1 H2 D30", "05490d300504eb010404eb020404a81e04"
+    yield "DEADDP H1 H2 D30", "06490d30020604eb010404eb020404a81e04"
+    for comparison, code in (("=", "0c"), ("<>", "0d"), (">", "0e"), (">=", "0f"), ("<", "10"), ("<=", "11")):
+        for suffix, header in (("", f"054811{code}05"), ("P", f"064811{code}0206")):
+            operands = "04e9010404a8140404901e04"
+            yield f"DBKCMP{comparison}{suffix} K1 D20 M30 K1", header + operands + "04e90104"
+            yield f"DBKCMP{comparison}{suffix} K1 D20 M30 H1", header + operands + "04eb0104"
+
+
+@pytest.mark.parametrize("text,raw", tuple(_fx520_literal_examples()))
+def test_fx520_literal_storage_matches_native_conversion(text, raw):
+    op, *args = text.split()
+    assert encode_instruction(op, args, profile="fx3u", text_encoding="cp936",
+                              plc_model="FX3U") == bytes.fromhex(raw)
+
+
 def test_each_literal_fact_is_backed_by_frozen_native_encoder_output():
     # Expected type bytes come from the retained vendor encoder, not this
     # encoder's output or a mnemonic D/P naming heuristic.
@@ -112,6 +141,7 @@ def test_each_literal_fact_is_backed_by_frozen_native_encoder_output():
             if case.get("encode_result") == "0x00000000" and case.get("body_hex"):
                 bodies.append((bytes.fromhex(case["body_hex"]), case["native_records"][0]))
     bodies.extend((bytes.fromhex(row["raw_hex"]), {"op": row["opcode"]}) for row in NATIVE_SLICES)
+    bodies.extend((bytes.fromhex(raw), {"op": text.split()[0]}) for text, raw in _fx520_literal_examples())
     for raw, native in bodies:
         listing = decode_token_program(parse_token_fragment(raw, 0, len(raw)), text_encoding="cp936")
         assert not listing.gaps
@@ -627,20 +657,22 @@ def test_structured_operand_preserves_module_index_identity_from_native_construc
                        .read_text(encoding='utf-8'))
     witnesses = [row for row in cases if row.get('text') in ('MOV U0Z1\\G0 D2', 'MOV U0\\G0Z1 D2')]
     assert len(witnesses) == 2
-    forms = []
+    expected = {r'U0Z1\G0': ['f0', 'f8', 'ab'], r'U0\G0Z1': ['f8', 'f0', 'ab']}
+    assert {row['text'].split()[1] for row in witnesses} == set(expected)
     for row in witnesses:
         import base64
         assert row['result']['return_code'] == '0x00000000'
         raw = base64.b64decode(row['result']['output_base64'])[:-4]
         source = instruction(raw, 'q')
         form = source.operands[0].storage_form()
-        forms.append(form)
+        operand = row['text'].split()[1]
+        assert form == {'text': operand, 'token_codes': expected[operand]}
+        assert encode_instruction('MOV', [operand, 'D2'], profile='q', plc_model='Q03UDV',
+                                  text_encoding=None) == raw
         assert encode_instruction('MOV', [form, 'D2'], profile='q', plc_model='Q03UDV',
                                   text_encoding=None) == raw
         assert encode_instruction('MOV', [form, 'D3'], profile='q', plc_model='Q03UDV',
                                   text_encoding=None, source_instruction=source) == raw[:-2] + b'\x03\x04'
-    assert forms[0]['text'] == forms[1]['text']
-    assert forms[0]['token_codes'] != forms[1]['token_codes']
 
 
 @pytest.mark.parametrize('value', [
