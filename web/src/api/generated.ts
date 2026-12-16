@@ -3116,6 +3116,46 @@ export interface components {
              */
             operation: "create_ladder_fb";
         };
+        /** GXWLadderFBRewire */
+        GXWLadderFBRewire: {
+            /** Arguments */
+            arguments: {
+                [key: string]: string;
+            };
+            /** Expected Arguments */
+            expected_arguments: {
+                [key: string]: string;
+            };
+            /** Instance */
+            instance: string;
+            /** Name */
+            name: string;
+            /**
+             * Operation
+             * @constant
+             */
+            operation: "rewire_ladder_fb";
+            /** Start Record Index */
+            start_record_index: number;
+        };
+        /** GXWLadderFBWire */
+        GXWLadderFBWire: {
+            /** Arguments */
+            arguments: {
+                [key: string]: string;
+            };
+            /** Before Record Index */
+            before_record_index: number;
+            /** Instance */
+            instance: string;
+            /** Name */
+            name: string;
+            /**
+             * Operation
+             * @constant
+             */
+            operation: "wire_ladder_fb";
+        };
         /** GXWProjectDiff */
         GXWProjectDiff: {
             /** After Mode */
@@ -3188,7 +3228,7 @@ export interface components {
         /** GXWSourceEdit */
         GXWSourceEdit: {
             /** Command */
-            command: components["schemas"]["GXWLadderEdit"] | components["schemas"]["GXWLadderFBCreate"] | components["schemas"]["GXWSTEdit"] | components["schemas"]["GXWFBDEdit"] | components["schemas"]["GXWSFCEdit"];
+            command: components["schemas"]["GXWLadderEdit"] | components["schemas"]["GXWLadderFBCreate"] | components["schemas"]["GXWLadderFBWire"] | components["schemas"]["GXWLadderFBRewire"] | components["schemas"]["GXWSTEdit"] | components["schemas"]["GXWFBDEdit"] | components["schemas"]["GXWSFCEdit"];
             /** Source Name */
             source_name: string;
         };

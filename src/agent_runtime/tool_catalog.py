@@ -488,7 +488,8 @@ def native_definitions(generation):
     yield ToolDefinition('edit_gxw_project',
         '在明确 version_id 的 GXW 上联合编辑多个既有 Ladder/ST/FBD/SFC 源码、接口、声明和注释。'
         'edits 的 source_name 使用检查返回的逻辑身份，command 复用该语言的已有编辑契约；'
-        '带标签的简单梯形图可单独提交一项，source_name 选调用 Program，command 填 operation=create_ladder_fb、name、declarations、instructions（op/args，标签加单引号前缀，不含 END），可选 calls 逐实例填 instance 和 arguments（BOOL 形参名到位设备或标签）。'
+        '带标签的简单工程或 Q/L 结构化工程的传统 LD 可单独提交一项，source_name 选调用 Program，command 填 operation=create_ladder_fb、name、declarations、instructions（op/args，标签加单引号前缀，不含 END），可选 calls 逐实例填 instance 和 arguments。'
+        '已有定义用 wire_ladder_fb 指定首个 FEND 或末尾 END 的 before_record_index。rewire_ladder_fb 传调用起点 start_record_index 和原 expected_arguments。两者均填 name、instance、arguments，逐针绑定 BOOL、INT、DINT 或 REAL，INT 输入可用 K-3，DINT 和 REAL 可用连续双字的起始 D 地址。'
         '同时修改 ST 接口/正文和 FBD 调用者时在一次事务提交；从 get_generation_context.output_contract 取得版本和可编辑源码。'
         'save_policy 默认 draft，保留诊断；checked 拒绝新增已知源码错误，两种策略均拒绝新增非法 FBD 字面量。旧错误保留不表示编译通过。'
         '返回联合离线写回的差异和候选，确认后保存新版本。请分别核对保存和原生编译结果。',

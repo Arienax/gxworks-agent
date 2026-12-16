@@ -698,6 +698,9 @@ def test_comment_warning_on_gx3_source_write_without_device_comments(tmp_path, m
 def test_bodymld_native_failure_details_survive_create_and_edit_mcp(tmp_path, monkeypatch):
     from gxworks3.adapter import CallReceipt, WorkerReceipt
 
+    # The synthetic END-only database has no project metadata. Model an identified
+    # Program here so the edit actually reaches the adapter under test.
+    monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
     base = tmp_path / "base.gx3"
     base.write_bytes(blank_ladder(tmp_path))
     _mock_create(monkeypatch, base.read_bytes())
@@ -1475,7 +1478,7 @@ def test_declaration_xml_rejects_instruction_and_standard_function_names(name):
 def test_fx5u_st_fb_input_rejects_the_native_stop_mnemonic():
     from gxworks3.project_xml import preflight_declarations
 
-    fb = dict(name="MotorControl", pou_type="function_block", local_labels=[
+    fb = dict(name="MotorControl", pou_type="function_block", st_text="M0 := TRUE;", local_labels=[
         dict(name="Stop", data_type="BOOL", **{"class": "VAR_INPUT"}),
     ])
     with pytest.raises(ValueError, match="STOP.*bStopRequest"):

@@ -126,6 +126,8 @@ def test_offline_original_existing_fb_new_instance_and_port_edit_preserve_defini
     ports = context.sources.callable(prototype)['ports']
     endpoint = ports[0]['name']
     model = context.object_model()
+    # This exercises lossless storage, including names beyond the editor's
+    # 32-character limit. The isolated call has no native IN_OUT wiring.
     clone = dict(id='offline_fb', template='function_block:' + prototype.type_name,
                  prototype_offset=prototype.offset, symbol='OfflineExistingFB_Instance_Long_Name',
                  x=20, y=context.program.blocks[0].canvas_height + 4,
@@ -142,7 +144,18 @@ def test_offline_original_existing_fb_new_instance_and_port_edit_preserve_defini
     assert [wire.raw for wire in saved.program.wires] == [wire.raw for wire in context.program.wires]
     old, new = read_offline_project(raw), read_offline_project(result.data)
     changed = {key for key in old.streams if old.streams[key] != new.streams[key]}
-    assert changed == {expected['source'], context.sources.local_table}
+    expected_changes = {expected['source'], context.sources.local_table}
+    if index in (0, 600, 602):  # Two project ST definitions and a project FBD definition. CTD is external.
+        from src.gxw.compiler_call_tree import parse_compiler_call_tree
+        expected_changes.add('CallTree.dat')
+        tree = parse_compiler_call_tree(new.streams['CallTree.dat'])
+        refs = [{n.ascii_key: {r.ascii_key for r in n.references} for n in nodes} for nodes in tree.maps]
+        caller = '23, , , ' + old.select(expected['source'])['name'].upper()
+        definition = prototype.type_name.upper()
+        item = f'28, , {definition}, ' + clone['symbol'].upper()
+        assert {'27, , , ' + definition, item} <= refs[1][caller]
+        assert caller in refs[2][item]
+    assert changed == expected_changes
     # Deleting the graphic keeps its now-unused declaration and every definition.
     draft = saved.object_model();draft['nodes'] = [node for node in draft['nodes'] if node['symbol'] != clone['symbol']]
     deleted = read_project_context(generate_object_project(draft, baseline=result.data).data, expected['source'])
@@ -7349,6 +7362,34 @@ def test_fbd_semantics_rejects_malformed_literals_without_rewriting(text):
         parse_literal(text, 'FX3U')
     assert error.value.finding['expression'] == text
     assert error.value.finding['code'].startswith('fbd_literal_')
+
+
+@pytest.mark.parametrize('cpu,accepted', [('FX2N/FX2NC', True), ('FX1N/FX1NC', False)])
+def test_fbd_real_literal_to_local_label_follows_native_cpu_menu(cpu, accepted):
+    from gxw.object_model import generate_object_project, read_project_context
+    from gxw.project_templates import blank_fbd_baseline
+    from plc.fbd_semantics import available_types, language_rules, parse_literal
+
+    raw = blank_fbd_baseline(cpu)
+    table = read_project_context(raw).sources.local_table
+    model = dict(networks=[dict(nodes=[
+        dict(id='src', template='input', symbol='2.5'), dict(id='sink', template='output', symbol='Reading')],
+        wires=[{'from': 'src.OUT', 'to': 'sink.IN'}])],
+        declaration_edits={table: dict(upserts=[dict(name='Reading', data_type='REAL')])})
+    rules = language_rules('FBD.TYPES', cpu)
+    for member in cpu.split('/'):
+        assert (member in rules['fx_type_conditions']['REAL']) is accepted
+        domain = available_types(member, rules)
+        assert ('REAL' in domain) is accepted
+        assert not domain.intersection({'LREAL', 'STRING'})
+    if accepted:
+        assert parse_literal('2.5', cpu)['types'] == ['REAL']
+        saved = generate_object_project(model, baseline=raw).data
+        assert read_project_context(saved).sources.label('Reading')[1].data_type == 'REAL'
+    else:
+        with pytest.raises(ValueError) as error:
+            generate_object_project(model, baseline=raw)
+        assert any(row['code'] == 'fbd_type_not_supported' for row in error.value.findings)
 
 
 def test_fbd_semantics_integer_range_domain_property():

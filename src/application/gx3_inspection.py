@@ -166,7 +166,8 @@ def _source_summary(source, index):
                 language=source["language"], kind=source.get("kind", "unknown"),
                 compile_state=_compile_state(source), analysis_state=_state(source["analysis_state"], 1))
     if source["language"] == "LD":
-        data.update(rung_count=sum(row["kind"] == "rung" for row in blocks), block_count=len(blocks),
+        data.update(label_id=source.get("label_id"), body_kind=source.get("body_kind"),
+                    rung_count=sum(row["kind"] == "rung" for row in blocks), block_count=len(blocks),
                     inline_st_count=len(inline), nonempty_inline_st_count=sum(bool(b["source"].strip()) for b in inline.values()))
     elif source["language"] == "ST":
         data.update(block_count=len(blocks), nonempty_block_count=sum(bool(b["source"].strip()) for b in blocks))
@@ -200,6 +201,7 @@ class _Snapshot:
         for row in project["comments"]:
             self.comments.setdefault(row["device"], row["text"])
         container = project.pop("container")
+        self.fingerprint = container.fingerprint
         self.archive_format, self.visible_member_count = container.kind, len(container.members)
         self.comment_member_count = len(container.with_suffix("_DC.db"))
         self.sfc_tables, self.sfc_unreadable = _sfc_inventory(container)
@@ -604,7 +606,7 @@ def _select_source(entry, selector, kind):
     programs = entry.project["metadata"]["programs"]
     if not candidates and len(programs) == 1 and programs[0].casefold() == key:
         candidates = [(source, summary) for source, summary in pairs
-                      if source.get("kind") == "PROGRAM" or source["language"] in {"LD", "FBD"}]
+                      if source.get("kind") == "PROGRAM" or source["language"] == "FBD"]
     supported = {"LD", "ST", "FBD"} if kind == "auto" else {"LD" if kind == "inline_st" else kind.upper()}
     matches = [(source, summary) for source, summary in candidates if source["language"] in supported]
     if len(matches) == 1:

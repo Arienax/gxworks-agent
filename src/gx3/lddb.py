@@ -11,6 +11,7 @@ from plc.device_profiles import SOURCE_DEVICE_PROFILES
 
 from .container import has_table, read_database
 from .devices import DEVICE_PREFIXES, canonical_device, device_radix, format_ld_device
+from .labels import label_type
 from .metadata import normalize_guid, pou_names
 from .models import AnalysisState, GX3FormatError, project_coverage
 from .native_support import IQF_LD_CPUS, IQR_LD_CPUS, IQR_PLAIN_PULSE_CPUS
@@ -294,6 +295,7 @@ def _operand(raw, offset, take, cpu, access, labels=None, comparison_type=None):
         row = (labels or {}).get((identity[1], int(identity[2])), {})
         device = canonical_device(cpu, row["device"]) if row.get("device") else None
         return dict(kind="label", symbol=row.get("name") or token, device=device, access=access,
+                    label_id=identity[1], row_id=int(identity[2]), label_type=row.get("type"),
                     address_uncertain=device is None, raw=raw)
     raise GX3FormatError(f"Unsupported LD operand {token!r}")
 
@@ -481,7 +483,81 @@ def _read_mil(container, keys):
     return rows
 
 
-def read_lddb(data, member, cpu, metadata, interfaces, container, *, labels=None):
+@dataclass(frozen=True)
+class LadderTarget:
+    member: str
+    name: str
+    pou_type: str
+    label_id: str | None
+    declarations: tuple
+    snapshot: str
+
+
+def bind_ladder_target(project, source, snapshot):
+    """Require an unambiguous owner before translating a selected member to a native name."""
+    name = source.get("name")
+    if (not name or name == source["member"] or source.get("snapshot") != snapshot
+            or source.get("language") != "LD" or source.get("body_kind") != "ladder"
+            or [s for s in project["sources"] if s["name"].casefold() == name.casefold()
+                or s["member"] == source["member"]] != [source]):
+        raise GX3FormatError("Missing, stale or ambiguous ordinary Ladder POU identity.")
+    group_id = source.get("label_id")
+    groups = project["labels"].get("groups", {})
+    group = groups.get(group_id)
+    kind = source.get("kind")
+    if kind == "FUNCTION_BLOCK":
+        if not group or group["scope"] != "function_block":
+            raise GX3FormatError("Missing Ladder FB local label table.")
+    elif kind != "PROGRAM" or group_id and (not group or group["scope"] != "local"):
+        raise GX3FormatError("Ladder POU and label owner disagree.")
+    rows = tuple(sorted((r["class"], r["name"], label_type(r)) for r in group["rows"]
+                        if r["RowID"] >= 0 and r["name"])) if group else ()
+    return LadderTarget(source["member"], name, "functionBlock" if kind == "FUNCTION_BLOCK" else "program",
+                        group_id, rows, snapshot)
+
+
+def _ladder_owner(blocks, names, groups, group_names):
+    # The pins in fbcs/funcs belong to the callee. Only direct grid operands
+    # can establish the local table of the body that contains the call.
+    local_ids = set()
+    for block in blocks:
+        raw = block["data"]
+        if block["kind"] != "rung" or not isinstance(raw, str) or ":cb{" not in raw:
+            continue
+        for token in raw.partition(":cb{")[0].split(":"):
+            match = _LABEL_ID.fullmatch(token)
+            if match and match[1] not in groups:
+                return "unknown", None
+            if match and groups[match[1]].get("scope") in ("function_block", "local", "function"):
+                local_ids.add(match[1])
+    if len(local_ids) > 1 or not names:
+        return "unknown", None
+    if len(names) > 1:
+        # A converted FB file can link every contained POU to every grid.
+        # Narrow that set only with an independently named, directly used table.
+        table = next(iter(local_ids), None)
+        owner = group_names.get(table)
+        if not owner or groups[table]["scope"] != "function_block":
+            return "unknown", None
+        names = [n for n in names if n.casefold() == owner.casefold()]
+        if len(names) != 1:
+            return "unknown", None
+    linked = {key for key, name in group_names.items() if name.casefold() == names[0].casefold()
+              and groups.get(key, {}).get("scope") in ("function_block", "local", "function")}
+    if len(linked | local_ids) > 1:
+        return "unknown", None
+    table = next(iter(local_ids or linked), None)
+    if table and group_names.get(table, names[0]).casefold() != names[0].casefold():
+        return "unknown", None
+    scope = groups[table]["scope"] if table else None
+    if scope == "function_block":
+        return "FUNCTION_BLOCK", table
+    if scope == "function":
+        return "FUNCTION", table
+    return "PROGRAM", table
+
+
+def read_lddb(data, member, cpu, metadata, interfaces, container, *, labels=None, groups=None, group_names=None):
     blocks, inline, reasons = [], {}, []
     with read_database(data, member) as db:
         if has_table(db, "IstBlocks"):
@@ -548,7 +624,14 @@ def read_lddb(data, member, cpu, metadata, interfaces, container, *, labels=None
         mil = {}
         reasons.append(str(error))
     names = pou_names(metadata, [block["id"] for block in blocks])
+    kind, label_id = _ladder_owner(blocks, names, groups or {}, group_names or {})
+    if kind == "FUNCTION_BLOCK" and len(names) > 1:
+        names = [group_names[label_id]]
+    ordinary = bool(blocks) and all(b["kind"] in {"rung", "statement", "end"}
+                                    and isinstance(b["data"], str) and b["data"].startswith("V1:")
+                                    for b in blocks)
     return dict(member=member, language="LD", name=names[0] if len(names) == 1 else member,
+                kind=kind, label_id=label_id, body_kind="ladder" if ordinary else "unknown", snapshot=container.fingerprint,
                 blocks=blocks, inline_st=inline, mil=mil,
                 analysis_state=project_coverage([AnalysisState("partial", tuple(reasons)),
                                                  *(block["analysis_state"] for block in blocks),

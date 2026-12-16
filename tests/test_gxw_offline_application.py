@@ -898,6 +898,45 @@ def test_saved_fbd_model_can_create_offline_st_fb(workbench, no_native, tmp_path
     assert not no_native
 
 
+def test_structured_fb_conversion_receipts_stay_separate():
+    from application.native_completion import _attach_fb_conversions
+
+    receipt = dict(ladder_fb_conversion=dict(matched_calls=1, converted=['Motor.Program.pou']),
+                   fbd_fb_conversion=dict(matched_calls=2, converted=['Latch.Program.pou'], instance_count=2))
+    validation, summary = {}, dict(gx_compile_status='failed')
+    _attach_fb_conversions(validation, summary, {}, receipt)
+    assert validation == {} and summary == dict(gx_compile_status='failed')
+    summary['gx_compile_status'] = 'passed'
+    _attach_fb_conversions(validation, summary, {}, receipt)
+    assert validation == receipt and summary == dict(receipt, gx_compile_status='passed')
+    receipt['fbd_fb_conversion']['converted'].clear()
+    assert validation['fbd_fb_conversion']['converted'] == ['Latch.Program.pou']
+
+
+def test_ladder_fb_uncalled_changes_follow_the_selected_version(tmp_path, no_native):
+    from application.native_completion import _attach_ladder_conversion
+    from gxw.ladder_fb import verify_ladder_conversion
+    from tests.test_gxw_offline_project import _simple_labelled_copy, _new_ladder_fb
+    edit = _new_ladder_fb()
+    edit['command'].pop('calls')
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(_simple_labelled_copy())},
+                          'import-no-calls')['data']
+        pid = imported['project_id']
+        candidate = invoke(session, 'edit_gxw_project', dict(version_id=imported['version_id'],
+                           edits=[edit], save_policy='checked'), 'create-no-calls')['data']
+        version = session.service.projects.raw_version(pid, candidate['version_id'])
+        assert version['validation']['ladder_fb_changes'] == {'RunCtrl.Program.pou': 'created'}
+        data = version_bytes(session.service, pid, candidate['version_id'])
+        report = verify_ladder_conversion(data, data)
+        validation, summary = {}, dict(gx_compile_status='passed')
+        _attach_ladder_conversion(validation, summary, version, report)
+        row, = validation['ladder_fb_conversion']['uncalled']
+        assert row['change'] == 'created' and row['status'] == 'pending'
+        assert summary['ladder_fb_conversion'] == validation['ladder_fb_conversion']
+    assert not no_native
+
+
 def test_mcp_ladder_fb_create_inspect_then_select_body_and_call_network(tmp_path, no_native):
     from tests.test_gxw_offline_project import _simple_labelled_copy, _new_ladder_fb
     raw = _simple_labelled_copy()
@@ -925,6 +964,18 @@ def test_mcp_ladder_fb_create_inspect_then_select_body_and_call_network(tmp_path
             network_id=second['network_ids'][0]), 'fb-network')['data']
         assert net['network_parse_status'] == 'complete'
         assert [call['instance'] for call in net['fb_calls']] == ['InstB']
+        change = dict(operation='rewire_ladder_fb', name='RunCtrl', instance='InstB',
+                      start_record_index=second['start_record_index'],
+                      expected_arguments=dict(RequestBit='X1', RunBit='Y1'),
+                      arguments=dict(RequestBit='X2', RunBit='Y2'))
+        edit = dict(source_name=second['caller'], command=change)
+        rebound = invoke(session, 'edit_gxw_project', dict(version_id=created['data']['version_id'],
+                         edits=[edit], save_policy='checked'), 'rewire-fb')
+        assert rebound['status'] == 'saved'
+        latest = version_bytes(session.service, pid, rebound['data']['version_id'])
+        calls = read_ordered_program(read_offline_project(latest), 'MAIN.Program.pou')['fb_calls']
+        assert [[p['actual'] for p in c['bindings']] for c in calls] == [['X0', 'Y0'], ['X2', 'Y2']]
+        assert version_bytes(session.service, pid, created['data']['version_id']) == saved
     assert not no_native
 
 

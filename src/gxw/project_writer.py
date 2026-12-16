@@ -348,6 +348,9 @@ def write_project_replacements(baseline: bytes, replacements: Mapping[str, tuple
     changed_fbd = invalidate and any(old != new and name.endswith('.pou') and
                       old[source_payload_offset(old)] == 208
                       for name, (_stream, old, new) in replacements.items())
+    if changed_fbd and 'CallTree.dat' in mapping and 'CallTree.dat' not in replacements:
+        from .fb_registration import register_fbd_instances
+        register_fbd_instances(baseline, replacements)
     if changed_fbd and len(metadata) == 1:
         name, stream = metadata[0]
         original = nested_payloads[stream]

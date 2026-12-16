@@ -218,6 +218,8 @@ def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程',
             messages=['GXW 源码、注释与有序指令已回读；原生编译及运行分别验证。'])
         if write_report is not None:
             validation['source_checks'] = copy.deepcopy(write_report.get('source_checks', []))
+            if 'ladder_fb_changes' in write_report:
+                validation['ladder_fb_changes'] = copy.deepcopy(write_report['ladder_fb_changes'])
             validation['save_policy'] = write_report.get('save_policy', 'checked')
             validation['artifact_state'] = write_report.get('artifact_state', 'source_checked')
             if write_report.get('invalidated_results'):
@@ -242,6 +244,8 @@ def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程',
         raise GXWFormatError('selected GXW source has no supported editing representation')
     if write_report is not None:
         (Path(output) / 'offline_write_report.json').write_bytes(json_bytes(write_report))
+        if 'ladder_fb_changes' in write_report:
+            payload['metadata']['validation']['ladder_fb_changes'] = copy.deepcopy(write_report['ladder_fb_changes'])
         payload['artifacts']['offline_write_report'] = {'path': 'offline_write_report.json',
             'sha256': hashlib.sha256(json_bytes(write_report)).hexdigest()}
         payload['metadata']['validation'].update(offline_write='passed', compile_state='stale',
@@ -462,7 +466,8 @@ def generate_candidate(output, snapshot, context, images, job):
         'Modify the selected existing source or its existing declaration tables. Internal instructions, '
         'graph objects and declarations may be added or removed using the supplied contracts. '
         'For a requested new FB follow fb_creation or supported_paths.create_pou. '
-        'Use edit_gxw_project with one create_ladder_fb edit on the calling Program in a labelled simple project, '
+        'Use edit_gxw_project with one create_ladder_fb edit on the calling Ladder Program in a labelled simple or Q/L structured project, '
+        'wire_ladder_fb before the first FEND or terminal END, rewire_ladder_fb with start_record_index and expected_arguments, '
         'or create_fbd_candidate with create_st_fb or create_fb in a structured FBD project. '
         'Do not create other POUs, standalone tables, resources or tasks, change task registration or request native operations. '
         'patch_program arguments must contain the nested patch object.')

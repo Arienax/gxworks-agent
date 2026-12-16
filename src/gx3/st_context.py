@@ -7,16 +7,8 @@ from copy import deepcopy
 
 from plc.st_references import STAnalysis
 from plc.target_identity import gx3_target_identity
-from .labels import label_group_names
+from .labels import label_group_names, label_type
 from .stdb import st_interfaces
-
-
-def _label_type(row):
-    dimensions = row.get("dimensions")
-    if not dimensions or row["type"].upper().startswith("ARRAY"):
-        return row["type"]
-    shape = ",".join(f'{d["start"]}..{d["start"] + d["count"] - 1}' for d in dimensions)
-    return f'ARRAY[{shape}] OF {row["type"]}'
 
 
 def _enable_pins():
@@ -82,7 +74,7 @@ def draft_context(context, *, structs=(), global_labels=(), local_labels=(), new
     for spec in new_pous:
         rows = _enable_pins() if spec["pou_type"] == "function_block" else []
         merge(rows, spec.get("local_labels", ()))
-        draft["pous"].append(dict(program=spec["name"], name=spec["name"], language="st",
+        draft["pous"].append(dict(program=spec["name"], name=spec["name"], language=spec.get("language", "st"),
                                   kind=spec["pou_type"], declarations=rows, return_type=spec.get("return_type")))
     return draft
 
@@ -97,6 +89,9 @@ class GX3STContext:
                                  configuration={"compile_options": {"global_variable_hiding": True}})
         groups = project["labels"].get("groups", {})
         names = label_group_names(groups)
+        for source in project["sources"]:
+            if source.get("label_id") and source.get("kind") in {"FUNCTION_BLOCK", "PROGRAM"}:
+                names.setdefault(source["label_id"], source["name"])
         # Native Program local tables can lack the -1 owner row. Do not guess
         # the correspondence when more than one Program or table is possible.
         programs = [s for s in project["sources"] if s.get("kind") == "PROGRAM"]
@@ -107,7 +102,7 @@ class GX3STContext:
         for group in groups.values():
             scope, table = group["scope"], group["LabelID"]
             owner = names.get(table)
-            rows = [dict(name=row["name"], data_type=_label_type(row), device=row["device"],
+            rows = [dict(name=row["name"], data_type=label_type(row), device=row["device"],
                          class_name=row["class"], row_id=row["RowID"])
                     for row in group["rows"] if row["RowID"] >= 0 and row["name"]]
             if scope == "global":

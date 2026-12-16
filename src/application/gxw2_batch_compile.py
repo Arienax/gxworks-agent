@@ -8,7 +8,7 @@ import threading
 import time
 
 from gxw.models import GXWFormatError
-from gxw.offline_edit import creates_ladder_fb, edit_offline_project, prepare_offline_edit
+from gxw.offline_edit import edits_ladder_fb, edit_offline_project, prepare_offline_edit
 from gxw.offline_project import read_offline_project
 from gxw.project_writer import write_prepared_project
 from gxworks2.engineering_errors import NativeEngineeringDriverError
@@ -47,7 +47,7 @@ def batch_edit_and_compile(baseline, *, edits, declaration_edits=None, cpu, sess
         if expected is None or not expected.program_supported or actual != expected:
             raise GXWFormatError('GXW CPU 与本次可见编译目标不一致。')
         data = None
-        if creates_ladder_fb(edits):
+        if edits_ladder_fb(edits):
             registered = edit_offline_project(baseline, edits, declaration_edits=declaration_edits,
                                               save_policy=save_policy, target_model=cpu)
             data, offline = registered.data, registered.report
@@ -72,7 +72,8 @@ def batch_edit_and_compile(baseline, *, edits, declaration_edits=None, cpu, sess
     offline_ms = (time.perf_counter() - started) * 1000
     compiler = _shared_session() if session is None else session
     try:
-        receipt = compiler.compile_prechecked(data, cpu=expected.cpu, save_compiled=save_compiled)
+        receipt = compiler.compile_prechecked(data, cpu=expected.cpu, save_compiled=save_compiled,
+            **({'edit_base': baseline} if 'ladder_fb_changes' in offline else {}))
     except NativeEngineeringDriverError as error:
         error.observation.update(offline=offline, offline_ms=offline_ms)
         raise

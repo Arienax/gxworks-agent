@@ -23,10 +23,10 @@ from tools.offline_inputs import private_path
 from plc.target_identity import Q_CPUS, PARAMETER_ONLY
 
 
-def _simple_labelled_copy():
+def _simple_labelled_copy(cpu='FX3U'):
     """Select the saved label flag for format tests. No native allocation is implied."""
     from gxw.project_templates import blank_ladder_baseline
-    raw = blank_ladder_baseline('FX3U')
+    raw = blank_ladder_baseline(cpu)
     project = read_offline_project(raw)
     name, = [n for n in project.streams if n.endswith('.pji')]
     old = project.streams[name]
@@ -205,6 +205,394 @@ def test_ladder_fb_call_tree_preserves_other_callers_and_resource_section():
     assert any(n.raw == old_node.raw for n in updated.maps[1] for old_node in tree.maps[1] if n.kind_code == 22)
     with pytest.raises(GXWFormatError):
         register_call_tree_fb(b'broken', **args)
+
+
+def test_ladder_fb_wiring_rebinds_only_the_requested_site_and_checks_pending():
+    from gxw.offline_edit import edit_offline_project
+    from gxw.ladder_fb import verify_ladder_conversion
+    edit = _new_ladder_fb()
+    edit['command']['calls'].pop()
+    raw = edit_offline_project(_simple_labelled_copy(), [edit]).data
+    caller = edit['source_name']
+    records = read_ordered_program(read_offline_project(raw), caller)['source_records']
+    args = dict(RequestBit='X1', RunBit='Y1')
+    add = dict(operation='wire_ladder_fb', name='RunCtrl', instance='InstB',
+               before_record_index=len(records)-1, arguments=args)
+    def apply(data, cmd):
+        return edit_offline_project(data, [dict(source_name=caller, command=cmd)], save_policy='checked')
+    for bad in (dict(add, before_record_index=2), dict(add, instance='InstA'),
+                dict(add, before_record_index=len(records)), dict(add, arguments=dict(args, RunBit='X0'))):
+        with pytest.raises(GXWFormatError):
+            apply(raw, bad)
+    for missing in (None, '', ' '):
+        with pytest.raises(GXWFormatError, match='explicit'):
+            edit_offline_project(raw, [dict(source_name=missing, command=add)])
+    wired = apply(raw, add)
+    first, second = wired.report['verified_fb_calls']
+    assert first['caller'] == second['caller'] == caller
+    assert second['start_record_index'] == len(records)-1
+    change = dict(operation='rewire_ladder_fb', name='RunCtrl', instance='InstB',
+                  start_record_index=second['start_record_index'], expected_arguments=args,
+                  arguments=dict(RequestBit='X2', RunBit='Y2'))
+    after = apply(wired.data, change)
+    a, b = after.report['verified_fb_calls']
+    assert a == first and [p['actual'] for p in b['bindings']] == ['X2', 'Y2']
+    with pytest.raises(GXWFormatError, match='stale'):
+        apply(after.data, change)
+    with pytest.raises(GXWFormatError, match='pending'):
+        verify_ladder_conversion(wired.data, wired.data)
+    with pytest.raises(GXWFormatError, match='pin readback'):
+        verify_ladder_conversion(wired.data, after.data)
+
+
+def test_ladder_fb_uncalled_conversion_reports_origin_and_rejects_changed_body():
+    from gxw.offline_edit import edit_offline_project
+    from gxw.ladder_fb import verify_ladder_conversion
+    original = _simple_labelled_copy()
+    edit = _new_ladder_fb()
+    edit['command'].pop('calls')
+    created = edit_offline_project(original, [edit])
+    name = 'RunCtrl.Program.pou'
+    old, new = map(read_offline_project, (original, created.data))
+    for logical in ['MAIN.Program.pou', 'MAIN.Labels.lh']:
+        assert old.streams[logical] == new.streams[logical]
+    change = dict(source_name=name, command=dict(instruction_edits=[
+        dict(operation='replace', record_index=0, expected=dict(op='LD', args=["'RequestBit"]),
+             instructions=[dict(op='LDI', args=["'RequestBit"])])]))
+    modified = edit_offline_project(created.data, [change])
+    assert created.report['ladder_fb_changes'] == {name: 'created'}
+    assert modified.report['ladder_fb_changes'] == {name: 'modified'}
+    for base, data, origin in [(original, created.data, 'created'), (created.data, modified.data, 'modified'),
+                               (created.data, created.data, 'unchanged'), (None, created.data, 'unknown')]:
+        report = verify_ladder_conversion(data, data, edit_base=base)
+        row, = report['uncalled']
+        assert report['matched_calls'] == 0 and report['converted'] == []
+        assert row['source_name'] == name and row['change'] == origin
+        assert row['before_body'] == row['body'] == row['before_labels'] == row['labels'] == row['status'] == 'pending'
+    with pytest.raises(GXWFormatError, match='body changed'):
+        verify_ladder_conversion(created.data, modified.data, edit_base=original)
+    local = dict(name='NewState', data_type='BOOL', class_name='VAR')
+    changed = edit_offline_project(created.data, [], declaration_edits={'RunCtrl.Labels.lh': {'upserts': [local]}})
+    with pytest.raises(GXWFormatError, match='label declarations changed'):
+        verify_ladder_conversion(created.data, changed.data)
+
+
+def test_ladder_fb_unresolved_instance_cannot_turn_into_an_uncalled_definition(monkeypatch):
+    from gxw import offline_project
+    from gxw.offline_edit import edit_offline_project
+    from gxw.ladder_fb import verify_ladder_conversion
+    data = edit_offline_project(_simple_labelled_copy(), [_new_ladder_fb()]).data
+    read = offline_project.read_ordered_program
+
+    def unresolved(*args, **kwargs):
+        result = read(*args, **kwargs)
+        for call in result['fb_calls']:
+            call.update(source_name=None, binding_status='partial')
+        return result
+
+    monkeypatch.setattr(offline_project, 'read_ordered_program', unresolved)
+    with pytest.raises(GXWFormatError, match='unresolved'):
+        verify_ladder_conversion(data, data)
+
+
+def test_ladder_fb_two_bound_outputs_swapped_are_rejected(monkeypatch):
+    from gxw import offline_edit, offline_project
+    cmd = _new_ladder_fb()
+    original = offline_project.read_ordered_program
+    def swapped(*args, **kwargs):
+        body = original(*args, **kwargs)
+        if len(body['fb_calls']) == 2:
+            a, b = [row['bindings'][-1] for row in body['fb_calls']]
+            a['actual'], b['actual'] = b['actual'], a['actual']
+        return body
+    monkeypatch.setattr(offline_project, 'read_ordered_program', swapped)
+    with pytest.raises(GXWFormatError, match='pin binding failed'):
+        offline_edit.edit_offline_project(_simple_labelled_copy(), [cmd])
+
+
+def test_repeated_instance_uses_source_at_each_call_not_final_allocation():
+    from gxw.ladder_fb import _assign, binding_signature, call_identity
+    sites = {}
+    for start, actual in ((1, 'K123'), (3, 'D200')):
+        pin = dict(direction='input', formal='iUnitNo', data_type='INT', actual=None, record_indices=[])
+        rows = [dict(op='LD', args=["'_TRUE"], record_index=start),
+                dict(op='MOV', args=[actual, "'_iUnitNo"], record_index=start+1)]
+        assert _assign(rows, {('input', 'iunitno'): pin}, 'input') == []
+        site = dict(caller='MAIN.Program.pou', start_record_index=start, instance='Shared',
+                    definition='Sample', bindings=[pin])
+        sites[call_identity(site)] = binding_signature(site)
+    assert [pins[0][-1] for pins in sites.values()] == ['K123', 'D200']
+
+
+@pytest.mark.parametrize('cpu', ['Q03UDV', 'L02'])
+@pytest.mark.parametrize('kind,move,src,marker', [
+    ('INT', 'MOV', 'K-3', 'W'), ('DINT', 'DMOV', 'D100', 'D'), ('REAL', 'EMOV', 'D100', 'E')])
+def test_ladder_fb_numeric_transfers_use_external_markers(cpu, kind, move, src, marker):
+    from gxw.fb_registration import _ladder_call
+    from gxw.callable_sources import ProjectCallableSources
+    from gxw.project_templates import blank_fbd_baseline
+    from gxw.token_encoder import encode_text_record
+    from gxw.token_profiles import source_token_profile
+    raw = blank_fbd_baseline(cpu)
+    source = ProjectCallableSources.from_project(raw, read_offline_project(raw).select()['source_name'])
+    formals = [dict(name=n, class_name=cl, data_type=kind)
+               for n, cl in [('InValue', 'VAR_INPUT'), ('OutValue', 'VAR_OUTPUT')]]
+    rows, pins = _ladder_call('Transfer', 'InstA', formals, dict(InValue=src, OutValue='D200'), source)
+    assert pins == (('input', 'InValue', kind, src), ('output', 'OutValue', kind, 'D200'))
+    assert [(r['op'], r['args']) for r in rows if 'op' in r] == [
+        ('LD', ["'_TRUE"]), (move, [src, "'_InValue"]), ('LD', ["'_TRUE"]), (move, ["'_OutValue", 'D200'])]
+    statements = [r for r in rows if 'text' in r]
+    assert [r['text'] for r in statements[4:6]] == [f';FB IN_{marker}:InValue', f';FB OUT_OutValue:{marker}']
+    for r in statements:
+        encoded = encode_text_record('statement', r['text'], text_encoding='cp936',
+                                     profile=source_token_profile(cpu), storage_flag=r.get('flag'))
+        assert encoded[2] == 1  # Mixed Q/L integrated and external FB markers produce C9506 on rebuild.
+    for wrong in (dict(InValue='K32768', OutValue='D200'), dict(InValue=src, OutValue='Y0')):
+        with pytest.raises(GXWFormatError):
+            _ladder_call('Transfer', 'InstA', formals, wrong, source)
+
+
+def test_ladder_fb_draft_cannot_orphan_an_existing_instance():
+    from gxw.offline_edit import edit_offline_project
+    raw = edit_offline_project(_simple_labelled_copy(), [_new_ladder_fb()]).data
+    with pytest.raises(GXWFormatError, match='binding'):
+        edit_offline_project(raw, [], save_policy='draft',
+                             declaration_edits={'MAIN.Labels.lh': {'remove': ['InstB']}})
+
+
+def test_ladder_fb_same_marker_type_change_requires_affected_caller():
+    from gxw.offline_edit import edit_offline_project
+    port = dict(name='InValue', class_name='VAR_INPUT', data_type='INT')
+    cmd = dict(operation='create_ladder_fb', name='IntBlock',
+               declarations=[port, dict(name='OutValue', class_name='VAR_OUTPUT', data_type='INT')],
+               instructions=[dict(op='LD', args=['SM400']), dict(op='MOV', args=["'InValue", "'OutValue"])],
+               calls=[dict(instance='ValueA', arguments=dict(InValue='D100', OutValue='D101'))])
+    raw = edit_offline_project(_simple_labelled_copy('Q03UDV'), [dict(source_name='MAIN.Program.pou', command=cmd)]).data
+    # INT and WORD both use W in the statement and MOV in the transfer.
+    with pytest.raises(GXWFormatError, match='affected caller'):
+        edit_offline_project(raw, [], save_policy='draft',
+                             declaration_edits={'IntBlock.Labels.lh': {'upserts': [dict(port, data_type='WORD')]}})
+
+
+def test_ladder_fb_partial_site_still_belongs_to_changed_definition(monkeypatch):
+    from types import SimpleNamespace
+    from gxw import offline_project
+    from gxw.ladder_fb import check_affected_callers
+    owner = dict(source_name='Main.Program.pou', unit_kind='program', language='ladder')
+    original = SimpleNamespace(sources=lambda: [owner])
+    call = dict(binding_status='partial', definition_table='OldBlock.Labels.lh')
+    monkeypatch.setattr(offline_project, 'read_ordered_program', lambda *_: dict(fb_calls=[call]))
+    check_affected_callers(original, original, {'Other.Labels.lh'}, set())
+    with pytest.raises(GXWFormatError, match='affected caller'):
+        check_affected_callers(original, original, {'OldBlock.Labels.lh'}, set())
+
+
+def test_ladder_fb_transfer_order_is_checked_apart_from_bound_values():
+    from gxw.ladder_fb import check_transfer_order
+
+    inputs = [dict(direction='input', formal='Request', record_indices=[1, 2]),
+              dict(direction='input', formal='Value', record_indices=[3, 4])]
+    out = dict(direction='output', formal='Done', record_indices=[10, 11])
+    call = dict(start_record_index=0, end_record_index=12, bindings=[inputs[0], out, inputs[1]])
+    check_transfer_order(call)
+    inputs[0]['record_indices'], inputs[1]['record_indices'] = [3, 4], [1, 2]
+    with pytest.raises(GXWFormatError, match='transfer order'):
+        check_transfer_order(call)
+
+
+def test_ladder_fb_interleaves_interface_rows_without_interleaving_int_transfers():
+    from gxw.fb_registration import _ladder_call
+    from gxw.callable_sources import ProjectCallableSources
+    from gxw.project_templates import blank_fbd_baseline
+    raw = blank_fbd_baseline('Q03UDV')
+    source = ProjectCallableSources.from_project(raw, read_offline_project(raw).select()['source_name'])
+    formals = [dict(name=prefix + suffix, class_name=group, data_type='INT')
+               for prefix, group in (('In', 'VAR_INPUT'), ('Out', 'VAR_OUTPUT')) for suffix in ('Left', 'Right')]
+    args = dict(InLeft='-3', InRight='D100', OutLeft='D101', OutRight='D102')
+    rows, pins = _ladder_call('Transfer', 'FirstInst', formals, args, source)
+    assert [r['text'] for r in rows if r.get('text', '').startswith((';FB IN_', ';FB OUT_'))] == [
+        ';FB IN_W:InLeft', ';FB OUT_OutLeft:W', ';FB IN_W:InRight', ';FB OUT_OutRight:W']
+    assert [r['args'] for r in rows if r.get('op') == 'MOV'] == [
+        ['K-3', "'_InLeft"], ['D100', "'_InRight"], ["'_OutLeft", 'D101'], ["'_OutRight", 'D102']]
+    assert [p[1] for p in pins] == list(args)
+    with pytest.raises(GXWFormatError, match='alias'):
+        _ladder_call('Transfer', '_InRight', formals, args, source)
+
+
+def test_ladder_fb_unrelated_registration_cannot_change_an_earlier_call(monkeypatch):
+    from gxw import offline_edit, offline_project
+    raw = offline_edit.edit_offline_project(_simple_labelled_copy(), [_new_ladder_fb()]).data
+    extra = _new_ladder_fb()
+    extra['command'].update(name='ExtraCtrl', calls=[dict(instance='InstC', arguments=dict(RequestBit='X2', RunBit='Y2'))])
+    original = offline_project.read_ordered_program
+    def swapped(*args, **kwargs):
+        body = original(*args, **kwargs)
+        if len(body['fb_calls']) == 3:
+            body['fb_calls'][0]['bindings'][-1]['actual'] = 'Y1'
+        return body
+    monkeypatch.setattr(offline_project, 'read_ordered_program', swapped)
+    with pytest.raises(GXWFormatError, match='pin binding failed'):
+        offline_edit.edit_offline_project(raw, [extra])
+
+
+def test_ladder_fb_wiring_allows_first_fend_and_rejects_later_end():
+    from gxw.offline_edit import edit_offline_project
+    cmd = _new_ladder_fb()
+    caller = cmd['source_name']
+    instance = cmd['command'].pop('calls')[0]
+    raw = edit_offline_project(_simple_labelled_copy(), [cmd]).data
+    split = edit_ladder_project(raw, caller, [dict(operation='insert_before', record_index=0,
+        expected=dict(op='END', args=[]), instructions=[dict(op='FEND', args=[])])]).data
+    def connect(index):
+        change = dict(operation='wire_ladder_fb', name='RunCtrl', before_record_index=index, **instance)
+        return edit_offline_project(split, [dict(source_name=caller, command=change)])
+    with pytest.raises(GXWFormatError, match='FEND'):
+        connect(1)
+    saved = read_ordered_program(read_offline_project(connect(0).data), caller)
+    assert [row['op'] for row in saved['source_records'][-2:]] == ['FEND', 'END']
+    assert saved['fb_calls'][0]['start_record_index'] == 0
+
+
+def _dual_fbd_project():
+    from gxw.fb_registration import register_fb
+    from gxw.object_model import generate_object_project
+    from gxw.project_templates import blank_fbd_baseline
+    raw = register_fb(blank_fbd_baseline('Q04UDV'), 'LatchFB', 'fbd').data
+    body = dict(program='LatchFB.Program.pou', declaration_edits={'LatchFB.Labels.lh': {'upserts': [
+        dict(name='SignalBit', class_name='VAR_INPUT', data_type='BOOL'),
+        dict(name='StateBit', class_name='VAR_OUTPUT', data_type='BOOL')]}}, networks=[dict(nodes=[
+        dict(kind='left_rail', id='rail'), dict(id='start', template='contact', symbol='SignalBit'),
+        dict(id='hold', template='coil', symbol='StateBit')], wires=[
+        {'from': 'rail.OUT', 'to': 'start.IN'}, {'from': 'start.OUT', 'to': 'hold.IN'}])])
+    raw = generate_object_project(body, baseline=raw).data
+    return _wire_fbd_instances(raw)
+
+
+def _dual_st_project(text='StateBit := SignalBit;'):
+    from gxw.fb_registration import create_st_fb
+    from gxw.project_templates import blank_fbd_baseline
+
+    cmd = dict(operation='create_st_fb', source_name='LatchFB', st_text=text, declarations=[
+        dict(name='SignalBit', class_name='VAR_INPUT', data_type='BOOL'),
+        dict(name='StateBit', class_name='VAR_OUTPUT', data_type='BOOL')])
+    return _wire_fbd_instances(create_st_fb(blank_fbd_baseline('Q04UDV'), cmd, save_policy='checked').data)
+
+
+def _wire_fbd_instances(raw):
+    from gxw.object_model import generate_object_project
+
+    nets = [dict(nodes=[dict(id='src'+k, template='input', symbol=f'X{i}'),
+                        dict(id='call'+k, template='function_block:LatchFB', symbol='Inst'+k),
+                        dict(id='sink'+k, template='output', symbol=f'Y{i}')], wires=[
+        {'from': f'src{k}.OUT', 'to': f'call{k}.SignalBit'}, {'from': f'call{k}.StateBit', 'to': f'sink{k}.IN'}])
+        for i, k in enumerate('AB')]
+    caller = read_offline_project(raw).select()
+    result = generate_object_project(dict(program=caller['source_name'], networks=nets), baseline=raw)
+    return result.data
+
+
+@pytest.mark.parametrize('make', [_dual_fbd_project, _dual_st_project])
+def test_fbd_new_instances_join_both_call_tree_maps_without_ld_aliases(make):
+    from gxw.compiler_call_tree import parse_compiler_call_tree
+    project = read_offline_project(make())
+    caller = project.select()
+    tree = parse_compiler_call_tree(project.streams['CallTree.dat'])
+    refs = [{n.ascii_key: {r.ascii_key for r in n.references} for n in nodes} for nodes in tree.maps]
+    key = '23, , , ' + caller['name'].upper()
+    expected = {'27, , , LATCHFB', '28, , LATCHFB, INSTA', '28, , LATCHFB, INSTB'}
+    assert refs[1][key] == expected
+    assert all(key in refs[2][k] for k in expected | {'23, , , LATCHFB'})
+
+
+def _break_reverse_reference(raw, instance):
+    from gxw.compiler_call_tree import parse_compiler_call_tree
+    p = read_offline_project(raw)
+    name = 'CallTree.dat'
+    data = p.streams[name]
+    node, = [n for n in parse_compiler_call_tree(data).maps[2]
+             if n.kind_code == 28 and n.names[2].ascii_key == instance.upper()]
+    ref, = node.references
+    changed = bytearray(data)
+    changed[ref.offset + len(ref.raw) - 1] ^= 1
+    return write_project_replacements(raw, {name: (p.mapping[name], data, bytes(changed))}, invalidate=False).data
+
+
+def test_structured_fbd_conversion_checks_st_body_caller_and_declarations(monkeypatch):
+    from gxw import fb_conversion
+
+    raw = _dual_st_project()
+    assert fb_conversion.has_fb_definitions(raw)
+    caller = read_offline_project(raw).select()['name']
+    names = {owner + suffix for owner in (caller, 'LatchFB') for suffix in ('.Program.pou', '.Labels.lh')}
+    for pending in names:
+        monkeypatch.setattr(fb_conversion, 'conversion_state',
+                            lambda p, name: 'pending' if name == pending else 'converted')
+        with pytest.raises(GXWFormatError, match='pending: ' + pending):
+            fb_conversion.verify_fb_conversions(raw, raw)
+    monkeypatch.setattr(fb_conversion, 'conversion_state', lambda *_: 'converted')
+    result = fb_conversion.verify_fb_conversions(raw, raw)
+    assert result == {'fbd_fb_conversion': dict(converted=sorted(names), matched_calls=2,
+                                                callee_languages=['st'], instance_count=2)}
+    with pytest.raises(GXWFormatError, match='CallTree.dat'):
+        fb_conversion.verify_fb_conversions(raw, _break_reverse_reference(raw, 'InstB'))
+    with pytest.raises(GXWFormatError, match='ST FB body changed'):
+        fb_conversion.verify_fb_conversions(raw, _dual_st_project('StateBit := NOT SignalBit;'))
+
+
+def test_structured_fbd_conversion_compares_graph_and_both_instances(monkeypatch):
+    from gxw import fb_conversion
+    from gxw.object_model import generate_object_project
+
+    raw = _dual_fbd_project()
+    with pytest.raises(GXWFormatError, match='FBD FB.*pending'):
+        fb_conversion.verify_fb_conversions(raw, raw)
+    # Isolate graph and registration checks without manufacturing a native save.
+    monkeypatch.setattr(fb_conversion, 'conversion_state', lambda *_: 'converted')
+    result = fb_conversion.verify_fb_conversions(raw, raw)
+    assert set(result) == {'fbd_fb_conversion'}
+    proof = result['fbd_fb_conversion']
+    assert proof['matched_calls'] == proof['instance_count'] == 2 and len(proof['converted']) == 4
+    with pytest.raises(GXWFormatError, match='CallTree.dat'):
+        fb_conversion.verify_fb_conversions(raw, _break_reverse_reference(raw, 'InstB'))
+    different = dict(program='LatchFB.Program.pou', networks=[dict(nodes=[
+        dict(kind='left_rail', id='rail'), dict(id='start', template='contact_nc', symbol='SignalBit'),
+        dict(id='hold', template='coil', symbol='StateBit')], wires=[
+        {'from': 'rail.OUT', 'to': 'start.IN'}, {'from': 'start.OUT', 'to': 'hold.IN'}])])
+    changed = generate_object_project(different, baseline=raw).data
+    with pytest.raises(GXWFormatError, match='FBD graph changed'):
+        fb_conversion.verify_fb_conversions(raw, changed)
+
+
+@pytest.mark.parametrize('cpu', ['Q04UDV', 'L02'])
+def test_structured_ladder_fb_preserves_body_registration_and_pointer_range(cpu, monkeypatch):
+    from gxw import fb_conversion
+    from gxw.offline_edit import edit_offline_project
+    from gxw.project_templates import blank_fbd_baseline, blank_ladder_baseline
+
+    # Synthetic structured container with an empty instruction body. Keep
+    # its own POU envelope, CPU parameters, local table and task registration.
+    project = read_offline_project(blank_fbd_baseline(cpu))
+    name = project.select()['source_name']
+    old = project.streams[name]
+    empty = read_offline_project(blank_ladder_baseline('Q03UDV')).streams['MAIN.Program.pou']
+    token = old[:source_payload_offset(old)] + empty[source_payload_offset(empty):]
+    base = write_project_replacements(project.raw, {name: (project.mapping[name], old, token)}, invalidate=False).data
+    raw = edit_offline_project(base, [dict(_new_ladder_fb(), source_name=name)]).data
+    target = 'RunCtrl.Program.pou'
+    edit = dict(operation='replace', record_index=0, expected=dict(op='LD', args=["'RequestBit"]),
+                instructions=[dict(op='LDI', args=["'RequestBit"])])
+    changed = edit_ladder_project(raw, target, [edit]).data
+    saved = read_offline_project(changed)
+    for key in ('Param.wpa', next(k for k in project.streams if k.endswith('.prj'))):
+        assert saved.streams[key] == project.streams[key]
+    assert saved.streams[name] == read_offline_project(raw).streams[name]
+    monkeypatch.setattr(fb_conversion, 'conversion_state', lambda *_: 'converted')
+    proof = fb_conversion.verify_fb_conversions(changed, changed)
+    assert set(proof) == {'ladder_fb_conversion'} and proof['ladder_fb_conversion']['matched_calls'] == 2
+    with pytest.raises(GXWFormatError, match='instructions or step widths'):
+        fb_conversion.verify_fb_conversions(changed, raw)
+    with pytest.raises(GXWFormatError, match='CallTree.dat'):
+        fb_conversion.verify_fb_conversions(changed, _break_reverse_reference(changed, 'InstA'))
 
 
 def test_ladder_fb_rejects_wrong_target_unbound_arguments_and_ambiguous_instances():

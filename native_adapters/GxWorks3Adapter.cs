@@ -169,6 +169,7 @@ internal sealed class GxWorks3Adapter
                 ProjectFile(request.comment_import_path, ".xml", true);
                 break;
             case "compile_and_verify":
+            case "build_and_verify":
                 ProjectFile(request.project_path, ".gx3", true);
                 ProjectFile(request.save_path, ".gx3", false);
                 if (request.declaration_import_path != null)
@@ -238,7 +239,7 @@ internal sealed class GxWorks3Adapter
                     if (request.operation == "create" || request.operation == "import_device_comments" ||
                         request.operation == "import_project_declarations")
                         RecordProject(request.project_path);
-                    if (request.operation == "compile_and_verify")
+                    if (request.operation == "compile_and_verify" || request.operation == "build_and_verify")
                         RecordProject(request.save_path);
                 }
             }

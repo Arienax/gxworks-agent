@@ -8,7 +8,7 @@ from pathlib import Path
 from .comments import NON_NATIVE_COMMENT_WARNING, read_comments
 from .container import read_container
 from .fbddb import read_fbddb
-from .labels import read_labels
+from .labels import label_group_names, read_labels
 from .lddb import read_lddb
 from .memory import read_memory
 from .metadata import read_metadata
@@ -55,9 +55,11 @@ def read_gx3_project(source: bytes | str | Path):
         memory.extend(ranges)
 
     sources = []
+    groups = labels.get("groups", {})
+    group_names = label_group_names(groups)
     readers = {
         "LD": ("_LDDB.db", lambda data, name: read_lddb(data, name, cpu, metadata, interfaces, container,
-                                                        labels=label_rows)),
+                                                        labels=label_rows, groups=groups, group_names=group_names)),
         "ST": ("_STDB.db", lambda data, name: read_stdb(data, name, metadata, interfaces)),
         "FBD": ("_FBDDB.db", lambda data, name: read_fbddb(
             data, name, mil_data=container.members.get(name[:-len("_FBDDB.db")] + "_MilDB.db"),

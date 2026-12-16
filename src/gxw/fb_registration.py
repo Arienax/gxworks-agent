@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+from itertools import zip_longest
 import re
 import struct
 from xml.sax.saxutils import escape
@@ -29,11 +30,20 @@ def project_settings(project):
     return read_project_settings(next(v for k, v in project.streams.items() if k.endswith('.prj')), info[0])
 
 
+def ladder_fb_target(settings, cpu):
+    from plc.target_identity import target_family
+    return settings['use_labels'] is True and (
+        settings['native_project_type'] == 'simple' or
+        settings['native_project_type'] == 'structured' and target_family(cpu) in {'Q', 'L'})
+
+
 def require_fb_target(project, language, name):
     from .callable_sources import ProjectCallableSources
     settings = project_settings(project)
-    kind = 'simple' if language == 'ladder' else 'structured'
-    if settings['native_project_type'] != kind or settings['use_labels'] is not True:
+    kind = 'simple or Q/L structured' if language == 'ladder' else 'structured'
+    valid = (ladder_fb_target(settings, project.context['cpu']) if language == 'ladder' else
+             settings['native_project_type'] == 'structured' and settings['use_labels'] is True)
+    if not valid:
         raise GXWFormatError(f'Create {language} FB in a {kind} project with labels enabled. '
                              'Enable labels in GX Works2, save and import the labelled copy.')
     name = _name(name, project.context['codepage'])
@@ -158,10 +168,16 @@ def _with_call_tree(registration, name, **wiring):
     project = read_offline_project(registration.data)
     key = 'CallTree.dat'
     if key not in project.streams:
+        if wiring.get('instances'):
+            raise GXWFormatError('Ladder FB wiring requires the saved CallTree.dat POU pool')
         return registration
     before = project.streams[key]
     updated = register_call_tree_fb(before, name=name, encoding=project.context['text_encoding'], **wiring)
+    if updated == before:
+        return registration
     result = write_project_replacements(project.raw, {key: (project.mapping[key], before, updated)})
+    if read_offline_project(result.data).streams.get(key) != updated:
+        raise GXWFormatError('Saved CallTree.dat differs from the checked POU and reference maps')
     report = registration.report
     return ProjectWriteResult(result.data, {**report, 'modified_objects': [*report['modified_objects'], key],
         'new_length': len(result.data), 'output_sha256': sha256(result.data)})
@@ -169,6 +185,41 @@ def _with_call_tree(registration, name, **wiring):
 
 def register_fb(raw, name, language):
     return _with_call_tree(_blank_fb(raw, name, language), name)
+
+
+def register_fbd_instances(baseline, replacements):
+    """Register project-defined ST and FBD instances added to a graphical Program."""
+    from .compiler_call_tree import register_call_tree_fb
+    from .fb_conversion import graph_fb_definitions
+    from .models import NodeKind
+    from .structured_pou import parse_structured_pou
+
+    project = read_offline_project(baseline)
+    tree = project.streams['CallTree.dat']
+    sources = project.sources()
+    definitions = {s['name'].casefold(): s['name'] for s in graph_fb_definitions(sources)}
+    if not definitions:
+        return
+    for caller in sources:
+        logical = caller['source_name']
+        if (caller['unit_kind'] != 'program' or caller['language'] != 'fbd' or logical not in replacements):
+            continue
+        _, old, new = replacements[logical]
+        if old == new:
+            continue
+
+        def calls(data):
+            body = parse_structured_pou(data, logical_name=logical, preserve_unsupported_records=True)
+            return {(definitions[node.type_name.casefold()], node.symbol) for node in body.nodes
+                    if node.kind == NodeKind.FUNCTION_BLOCK and node.type_name and node.symbol
+                    and node.type_name.casefold() in definitions}
+
+        additions = calls(new) - calls(old)
+        for name in sorted({name for name, _ in additions}):
+            tree = register_call_tree_fb(tree, encoding=project.context['text_encoding'], name=name,
+                caller=caller['name'], instances=sorted(instance for fb, instance in additions if fb == name))
+    if tree != project.streams['CallTree.dat']:
+        replacements['CallTree.dat'] = (project.mapping['CallTree.dat'], project.streams['CallTree.dat'], tree)
 
 
 def registration_report(registration, result):
@@ -195,39 +246,73 @@ def _insert(logical, rows, index, expected):
     return dict(source_name=logical, command=dict(instruction_edits=[edit] if rows else []))
 
 
-def _bit_call(name, instance, formals, arguments, sources):
-    """Encode the explicit bit transfers surrounding a simple Ladder call."""
+def _ladder_call(name, instance, formals, arguments, sources):
+    """Encode bit circuits and typed moves around a single call site."""
     from plc.fbd_semantics import FBDSemanticError
+    from plc.target_identity import target_family
+    from .ladder_fb import _TYPES
+    moves = {'INT': 'MOV', 'DINT': 'DMOV', 'REAL': 'DEMOV' if target_family(sources.cpu) == 'FX' else 'EMOV'}
     if not formals or not isinstance(arguments, dict) or set(arguments) != {r['name'] for r in formals}:
         raise GXWFormatError('supply one argument per FB input and output')
+    aliases = {'_' + row['name'].casefold() for row in formals}
+    if (len(aliases) != len(formals) or '_true' in aliases and any(r['data_type'] in moves for r in formals)
+            or instance.casefold() in aliases | {'_true'}):
+        raise GXWFormatError('ambiguous FB transfer alias or instance: ' + instance)
     def statement(text):
-        return dict(kind='statement', text=';' + text)
+        # Native FB markers are external statements, including on Q/L. Mixing
+        # integrated block markers with external pins fails the next rebuild.
+        return dict(kind='statement', text=';' + text, flag=1)
     before = [statement(f'FB BLK START {name}({instance})')]
     pins = [statement('FB START'), statement('FB_NAME ' + name), statement('INSTANCE_NAME ' + instance)]
-    after = []
+    after, expected = [], []
+    input_pins, output_pins = [], []
     for row in formals:
         port = row['name']
         actual = arguments[port]
         incoming = row['class_name'] == 'VAR_INPUT'
-        if row['data_type'] != 'BOOL' or row['class_name'] not in ('VAR_INPUT', 'VAR_OUTPUT'):
-            raise GXWFormatError('automatic Ladder call wiring requires BOOL inputs and outputs')
+        kind = row['data_type']
+        if (kind != 'BOOL' and kind not in moves) or row['class_name'] not in ('VAR_INPUT', 'VAR_OUTPUT'):
+            raise GXWFormatError('automatic Ladder call wiring requires BOOL, INT, DINT or REAL inputs and outputs')
+        if sources.label('_' + port) or kind in moves and sources.label('_TRUE'):
+            raise GXWFormatError('FB transfer alias conflicts with a caller label: ' + port)
         if not isinstance(actual, str) or not actual or actual != actual.strip():
-            raise GXWFormatError('expected a bit device or BOOL label for ' + port)
-        try:
-            value = sources.actual_value(actual.removeprefix("'"))
-        except FBDSemanticError as exc:
-            raise GXWFormatError('invalid Ladder bit argument for ' + port + ': ' + str(exc)) from exc
-        if (value['kind'] not in ('label', 'device') or actual.startswith("'") and value['kind'] != 'label'
-                or 'BOOL' not in value['types'] or
-                not value['readable' if incoming else 'writable'] or value.get('shape')):
-            raise GXWFormatError('incompatible Ladder bit argument: ' + port)
-        arg = ("'" + value['text'] if value['kind'] == 'label' else value['text'].upper())
+            raise GXWFormatError('expected an explicit Ladder argument for ' + port)
+        if incoming and kind == 'INT' and re.fullmatch(r'[Kk]?-?[0-9]{1,5}', actual):
+            number = int(actual.lstrip('Kk'))
+            if not -32768 <= number <= 32767:
+                raise GXWFormatError('INT literal out of range: ' + port)
+            arg = 'K' + str(number)
+        else:
+            try:
+                value = sources.actual_value(actual.removeprefix("'"))
+                compatible = kind in value['types']
+                if (kind in ('DINT', 'REAL') and value['kind'] == 'device'
+                        and re.fullmatch(r'D[0-9]+', actual, re.I)):
+                    high = sources.actual_value('D' + str(int(actual[1:]) + 1))
+                    compatible = high['kind'] == 'device' and high['readable' if incoming else 'writable']
+            except (FBDSemanticError, ValueError) as exc:
+                raise GXWFormatError('invalid Ladder argument for ' + port + ': ' + str(exc)) from exc
+            if (value['kind'] not in ('label', 'device') or actual.startswith("'") and value['kind'] != 'label'
+                    or not compatible or
+                    not value['readable' if incoming else 'writable'] or value.get('shape')):
+                raise GXWFormatError('incompatible Ladder argument: ' + port)
+            arg = ("'" + value['text'] if value['kind'] == 'label' else value['text'].upper())
         alias = "'_" + port
-        pins.append(statement('FB IN_B:' + port if incoming else 'FB OUT_' + port + ':B'))
-        (before if incoming else after).extend([
-            dict(op='LD', args=[arg if incoming else alias]),
-            dict(op='OUT', args=[alias if incoming else arg])])
-    return [*before, *pins, statement('FB END'), *after, statement('FB BLK END')]
+        code = _TYPES[kind]
+        if incoming:
+            input_pins.append(statement(f'FB IN_{code}:{port}'))
+        else:
+            output_pins.append(statement(f'FB OUT_{port}:{code}'))
+        src, dst = (arg, alias) if incoming else (alias, arg)
+        pair = ([dict(op='LD', args=[src]), dict(op='OUT', args=[dst])] if kind == 'BOOL' else
+                [dict(op='LD', args=["'_TRUE"]), dict(op=moves[kind], args=[src, dst])])
+        (before if incoming else after).extend(pair)
+        expected.append(('input' if incoming else 'output', port, kind, arg))
+    # Native interface rows pair the two sides by ordinal. Grouping all inputs
+    # first can yield C9506 despite identical, fully bound transfer circuits.
+    pins.extend(pin for pair in zip_longest(input_pins, output_pins) for pin in pair if pin is not None)
+    rows = [*before, *pins, statement('FB END'), *after, statement('FB BLK END')]
+    return rows, tuple(sorted(expected, key=lambda item: item[0]))
 
 
 def prepare_ladder_fb(raw, edit):
@@ -260,7 +345,7 @@ def prepare_ladder_fb(raw, edit):
     rows = _definition_rows(project.context, sources, definition['declarations'], command['declarations'])
     patches = {table: {'upserts': command['declarations']}}
     edits = [_insert(registration.report['created_program'], instructions, 0, {'kind': 'end_boundary'})]
-    wiring = {}
+    wiring, expected = {}, {}
     if calls:
         if not instructions:
             raise GXWFormatError('supply the Ladder FB body before wiring instances')
@@ -274,13 +359,108 @@ def prepare_ladder_fb(raw, edit):
             if not isinstance(call, dict) or set(call) != {'instance', 'arguments'}:
                 raise GXWFormatError('each Ladder FB call requires instance and arguments')
             instance = check_label_name(call['instance'], project.context['codepage'], ladder=True, short=True)
-            if sources.label(instance) or instance.casefold() in seen:
+            if (sources.label(instance) or instance.casefold() in seen or instance.casefold() in sources.catalog
+                    or instance.casefold() in sources.project_structures
+                    or any(s['name'].casefold() == instance.casefold() for s in project.sources())):
                 raise GXWFormatError('FB instance name is already in use: ' + instance)
             seen.add(instance.casefold())
             instances.append(dict(name=instance, data_type=name, kind='function_block', class_name='VAR'))
-            transfers.extend(_bit_call(name, instance, formals, call['arguments'], sources))
+            block, signature = _ladder_call(name, instance, formals, call['arguments'], sources)
+            expected[caller, len(records)-1+len(transfers), instance, name] = signature
+            transfers.extend(block)
         patches[sources.local_table] = {'upserts': instances}
         edits.append(_insert(caller, transfers, len(records) - 1, dict(op='END', args=[])))
         wiring = dict(caller=owner['name'], instances=[row['name'] for row in instances],
                       pins=[row['name'] for row in formals])
-    return _with_call_tree(registration, name, **wiring), edits, patches
+    return _with_call_tree(registration, name, **wiring), edits, patches, expected
+
+
+def prepare_ladder_wiring(raw, edit):
+    """Add a local instance at a scan boundary or rewire one existing call in place."""
+    from .callable_sources import ProjectCallableSources
+    from .fb_authoring import _rows
+    from .ladder_fb import binding_signature, call_identity
+    from .offline_project import read_ordered_program
+
+    command = edit['command']
+    replace_call = command['operation'] == 'rewire_ladder_fb'
+    extra = {'start_record_index', 'expected_arguments'} if replace_call else {'before_record_index'}
+    if (set(edit) != {'source_name', 'command'} or not isinstance(edit['source_name'], str)
+            or not edit['source_name'].strip() or
+            set(command) != {'operation', 'name', 'instance', 'arguments'} | extra):
+        raise GXWFormatError('specify one existing FB and an explicit call site or scan boundary')
+    project = read_offline_project(raw)
+    owner = project.select(edit['source_name'])
+    settings = project_settings(project)
+    if (not ladder_fb_target(settings, project.context['cpu']) or
+            owner['language'] != 'ladder' or owner['unit_kind'] != 'program'):
+        raise GXWFormatError('select a labelled simple or Q/L structured Ladder Program as caller')
+    caller = owner['source_name']
+    name = _name(command['name'], project.context['codepage'])
+    logical = name + '.Program.pou'
+    body = project.select(logical)
+    if (body['unit_kind'] != 'function_block' or body['language'] != 'ladder' or
+            not read_ordered_program(project, logical)['listing'].instructions):
+        raise GXWFormatError('select a nonempty project Ladder FB')
+    sources = ProjectCallableSources.from_project(raw, caller)
+    table, definition = sources.definition(name, 'FUNCTION_BLOCK')
+    if (not sources.local_table or sources.source_groups[logical]['labels'] != table or
+            definition['source_kind'] != 'project_labels' or definition.get('library')):
+        raise GXWFormatError('ambiguous project FB or caller label table')
+    formals = [r for r in _rows(definition['declarations'], sources)
+               if r['class_name'] in {'VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'}]
+    current = read_ordered_program(project, caller)
+    records, calls = current['source_records'], current['fb_calls']
+    if (current['listing'].gaps or not records or records[-1].get('op') != 'END'
+            or any(r.get('op') == 'END' for r in records[:-1])
+            or any(c['binding_status'] != 'bound' for c in calls)):
+        raise GXWFormatError('caller has unresolved source records or FB bindings')
+    limit = next(i for i, row in enumerate(records) if row.get('op') in ('FEND', 'END'))
+    index = command['start_record_index' if replace_call else 'before_record_index']
+    if type(index) is not int or index < 0 or index > limit:
+        raise GXWFormatError('call site crosses the scan boundary or FEND')
+    instance = check_label_name(command['instance'], project.context['codepage'], ladder=True, short=True)
+    original = {(call_identity(c)): binding_signature(c) for c in calls}
+    block, pins = _ladder_call(name, instance, formals, command['arguments'], sources)
+    key = (caller, index, instance, name)
+    registration = ProjectWriteResult(raw, dict(operation=command['operation'], modified_objects=[],
+        baseline_sha256=sha256(raw), old_length=len(raw), validation={}))
+    patches = {}
+    if replace_call:
+        existing = next((c for c in calls if call_identity(c) == key), None)
+        if (existing is None or existing['instance_table'] != sources.local_table
+                or existing['end_record_index'] >= limit or existing['source_name'] != logical):
+            raise GXWFormatError('select an existing local FB call inside the scan')
+        _, prior = _ladder_call(name, instance, formals, command['expected_arguments'], sources)
+        if prior != original[key]:
+            raise GXWFormatError('stale Ladder FB pin arguments')
+        changes = []
+        # Preserve native interface interleaving, caller statements and all other call sites.
+        transfers = [r for r in block if 'op' in r]
+        for i, (direction, formal, _, _) in enumerate(pins):
+            pin, = [p for p in existing['bindings'] if p['direction'] == direction and p['formal'] == formal]
+            if len(pin['record_indices']) != 2:
+                raise GXWFormatError('expected an explicit transfer pair per pin')
+            for offset, row in zip(pin['record_indices'], transfers[i*2:i*2+2]):
+                old = {k: records[offset][k] for k in ('op', 'args')}
+                if old != row:
+                    changes.append(dict(operation='replace', record_index=offset, expected=old, instructions=[row]))
+        if not changes:
+            raise GXWFormatError('Ladder FB arguments are unchanged')
+        planned = dict(source_name=caller, command=dict(instruction_edits=changes))
+    else:
+        if index != limit:
+            raise GXWFormatError('before_record_index must select the first FEND or terminal END')
+        if (sources.label(instance) or instance.casefold() in sources.catalog or
+                instance.casefold() in sources.project_structures or
+                any(s['name'].casefold() == instance.casefold() for s in project.sources())):
+            raise GXWFormatError('FB instance name is already in use: ' + instance)
+        if any(c['start_record_index'] >= limit for c in calls):
+            raise GXWFormatError('wiring would move another call across the FEND boundary')
+        planned = _insert(caller, block, index, dict(op=records[index]['op'], args=[]))
+        patches[sources.local_table] = dict(upserts=[
+            dict(name=instance, data_type=name, kind='function_block', class_name='VAR')])
+    original[key] = pins
+    registration = _with_call_tree(registration, name, caller=owner['name'], instances=[instance],
+                                   pins=[p['name'] for p in formals])
+    return registration, [planned], patches, original

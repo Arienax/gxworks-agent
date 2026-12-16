@@ -164,6 +164,15 @@ def append_scalar_label_rows(db, declarations):
                         -1, 0, 0, 0, 0, 0, -1, int(bool(device))))
 
 
+def label_type(row):
+    """Keep storage bounds when comparing LD and ST declaration types."""
+    dimensions = row.get("dimensions")
+    if not dimensions or row["type"].upper().startswith("ARRAY"):
+        return row["type"]
+    shape = ",".join(f'{d["start"]}..{d["start"] + d["count"] - 1}' for d in dimensions)
+    return f'ARRAY[{shape}] OF {row["type"]}'
+
+
 def label_group_names(groups):
     names = defaultdict(set)
     for group in groups.values():

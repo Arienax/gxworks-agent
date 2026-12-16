@@ -91,7 +91,7 @@ class WarmCompileSession:
             except NativeEngineeringDriverError as cleanup_error:
                 exc.add_note(str(cleanup_error))
 
-    def compile_prechecked(self, data, *, cpu, save_compiled=False):
+    def compile_prechecked(self, data, *, cpu, save_compiled=False, edit_base=None):
         with self._lock:
             if self._closed:
                 raise NativeEngineeringDriverError('GX Works2 批量编译会话已关闭。')
@@ -100,7 +100,7 @@ class WarmCompileSession:
                 self._thread.start()
                 atexit.register(self._close_at_exit)
             result = Future()
-            self._requests.put((result, (data, cpu, save_compiled)))
+            self._requests.put((result, (data, cpu, save_compiled, edit_base)))
             return result.result()
 
     def close(self):
@@ -236,7 +236,7 @@ class WarmCompileSession:
             raise NativeEngineeringDriverError('编译窗口与本次启动的 GX Works2 进程不一致。')
         return driver
 
-    def _compile(self, data, cpu, save_compiled):
+    def _compile(self, data, cpu, save_compiled, edit_base=None):
         started = time.perf_counter()
         timings = dict(switch_ms=0.0, compile_ms=0.0)
         phases = new_phase_timings()
@@ -271,13 +271,26 @@ class WarmCompileSession:
                 raise NativeEngineeringDriverError('GX Works2 编译未返回可确认的本次摘要。')
             stage = 'save'
             snapshot = None
-            if save_compiled and counts['Error'] == 0:
+            from gxw.fb_conversion import has_fb_definitions, verify_fb_conversions
+            # Only the private revision is saved. The public snapshot remains opt-in.
+            if counts['Error'] == 0 and (save_compiled or has_fb_definitions(data)):
                 with measure_phase(phases, 'save_snapshot_ms'):
                     snapshot = self._driver.snapshot()
+            conversion = {}
+            if snapshot is not None:
+                from gxw.models import GXWFormatError
+                try:
+                    conversion = verify_fb_conversions(data, snapshot, edit_base=edit_base)
+                except GXWFormatError as error:
+                    return {**timings, 'phase_timings_ms': phases, 'reused_warm_window': reused,
+                            'revision_path': str(revision), 'status': 'compile_failed', 'error': str(error),
+                            'compile': compile_receipt, 'summary_counts': counts,
+                            'diagnostics': compile_receipt['diagnostics'], 'compiled_snapshot': None}
             return {**timings, 'phase_timings_ms': phases, 'reused_warm_window': reused, 'revision_path': str(revision),
                     'status': 'compile_failed' if counts['Error'] else 'compiled',
+                    **conversion,
                     'compile': compile_receipt, 'summary_counts': counts,
-                    'diagnostics': compile_receipt['diagnostics'], 'compiled_snapshot': snapshot}
+                    'diagnostics': compile_receipt['diagnostics'], 'compiled_snapshot': snapshot if save_compiled else None}
         except Exception as error:
             if stage in ('bind_window', 'stage_revision', 'switch_project'):
                 timings['switch_ms'] = _elapsed_ms(started)

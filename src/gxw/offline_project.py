@@ -227,17 +227,21 @@ def _source_capabilities(project, selected):
     if selected.get('native_requirements'):
         result['native_requirements'] = selected['native_requirements']
     if selected['unit_kind'] == 'program' and language in ('ladder', 'fbd'):
-        from .fb_registration import project_settings
+        from .fb_registration import ladder_fb_target, project_settings
         try:
             settings = project_settings(project)
         except GXWFormatError as error:
             result['fb_creation'] = {'operations': [], 'reason': str(error)}
         else:
-            enabled = (selected['offline_editable'] and settings['use_labels'] and
-                       settings['native_project_type'] == ('simple' if language == 'ladder' else 'structured'))
+            enabled = selected['offline_editable'] and (
+                ladder_fb_target(settings, project.context['cpu']) if language == 'ladder' else
+                settings['use_labels'] and settings['native_project_type'] == 'structured')
             operations = ['create_ladder_fb'] if language == 'ladder' else ['create_st_fb', 'create_fb']
             result['fb_creation'] = {**settings, 'operations': operations if enabled else [],
                 'tool': 'edit_gxw_project' if language == 'ladder' else 'create_fbd_candidate'}
+            if enabled and language == 'ladder':
+                result['fb_wiring'] = dict(operations=['wire_ladder_fb', 'rewire_ladder_fb'],
+                                           pin_types=['BOOL', 'INT', 'DINT', 'REAL'], tool='edit_gxw_project')
     return result
 
 
