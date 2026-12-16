@@ -16,9 +16,12 @@ import json
 import re
 import struct
 
+from plc.fbd_text import text_cells, widest_pin_row
+from plc.identifiers import GX2_NAME, gx2_reference
+
 from .integrity import read_outer_streams, read_project_hdb
 from .callable_sources import ProjectCallableSources, read_project_declarations
-from .declarations import DeclarationDocument, parse_declarations, edit_declarations, CLASS_CODES
+from .declarations import DeclarationDocument, parse_declarations, edit_declarations, CLASS_CODES, stored_label_name
 from .models import (
     COIL_NODE_KINDS, CONTACT_NODE_KINDS, GRAPH_CONTACT_NODE_KINDS, GXWFormatError, NodeKind, Point, PortDescriptor, Rect, StructuredBlock, StructuredProgram,
 )
@@ -300,6 +303,13 @@ def _matches_derived_ports(supplied, derived):
     return True
 
 
+def _callable_width(name, pins):
+    # Keep the native grid scale and title margins. The width also sets the
+    # output port coordinates used by both the router and the GXW writer.
+    cells = max(text_cells(name) + 2, widest_pin_row(pins))
+    return max(5, (cells + 2) * 7 // 10)
+
+
 def _source_fb_template(key, sources):
     """Observed kind-2 envelope with source formals and unmodified data ports.
 
@@ -310,7 +320,6 @@ def _source_fb_template(key, sources):
     if sources is None or not isinstance(key, str) or not key.startswith('function_block:'):
         raise GXWFormatError(f'no verified native ABI template: {key}')
     name = key.split(':', 1)[1]
-    _, definition = sources.definition(name, 'FUNCTION_BLOCK')
     formals = sources.fixed_interface(name)
     regular = {side: [row for row in formals[side] if row['class_code'] != 5]
                for side in ('inputs', 'outputs')}
@@ -324,13 +333,7 @@ def _source_fb_template(key, sources):
     # ordinary inputs, IN_OUT pairs, then outputs in its connector description.
     # BOX::Paint
     # draws a cross when this description differs from the current interface.
-    text_units = lambda value: len(value.encode('utf-16le')) // 2
-    row_text = {}
-    for row, _, y in positions:
-        row_text[y] = row_text.get(y, 0) + text_units(row['name'])
-    # Native character-based width floor; existing authored boxes retain their
-    # saved widths and the GUI may expand for the configured font.
-    width = max(5, (max([text_units(name)+2,*row_text.values()]) + 2) * 7 // 10)
+    width = _callable_width(name, ((y, row['name']) for row, _, y in positions))
     ports = tuple(PortDescriptor(16, flag, 0 if flag else width, y,
                     struct.pack('<IIII', 16, flag, 0 if flag else width, y))
                   for _, flag, y in positions)
@@ -352,8 +355,9 @@ def source_node_template(key, sources, *, symbol=None, fbd_contract=None):
     if key=='comment':
         text='Comment' if symbol is None else symbol
         lines=text.splitlines() or ['']
-        width=max(12,min(100,max(len(line) for line in lines)*7//10+3))
-        height=max(3,1+sum(max(1,(len(line)*7//10+width-1)//width) for line in lines))
+        lengths = [text_cells(line) * 7 // 10 for line in lines]
+        width = max(12, min(100, max(lengths) + 3))
+        height = max(3, 1 + sum(max(1, (length + width - 1) // width) for length in lengths))
         return replace(native_catalog()['input'],kind=NodeKind.UNKNOWN,kind_code=0x10,
             symbol=text,object_flag=1,reserved=0,ports=(),bbox=Rect(0,0,width,height))
     if key in native_catalog():
@@ -375,13 +379,8 @@ def source_node_template(key, sources, *, symbol=None, fbd_contract=None):
                 outputs = [pin for pin in contract['pins'] if pin['direction'] == 'output']
                 if len(inputs) + len(outputs) > 256:
                     raise GXWFormatError('source FBD instruction block exceeds the graphic port extent')
-                text_units = lambda value: len(value.encode('utf-16le')) // 2
-                rows = {}
-                for side in (inputs, outputs):
-                    for index, pin in enumerate(side):
-                        row = 2 + index
-                        rows[row] = rows.get(row, 0) + text_units(pin['name'])
-                width = max(5, (max([text_units(name) + 2, *rows.values()]) + 2) * 7 // 10)
+                width = _callable_width(name, ((i, pin['name']) for side in (inputs, outputs)
+                                               for i, pin in enumerate(side)))
                 entries = []
                 entries.extend((pin, 3, 0, index + 2) for index, pin in enumerate(inputs))
                 entries.extend((pin, 0 if pin['role'] == 'execution_status' else 2,
@@ -412,11 +411,7 @@ def source_node_template(key, sources, *, symbol=None, fbd_contract=None):
         entries = [(row, True, index+2) for index,row in enumerate(regular['inputs'])]
         entries += [(row, flag, shared_y+index) for index,row in enumerate(inouts) for flag in (True,False)]
         entries += [(row, False, index+2) for index,row in enumerate(regular['outputs'])]
-        text_units = lambda value: len(value.encode('utf-16le')) // 2
-        row_widths = {}
-        for row, _, y in entries:
-            row_widths[y] = row_widths.get(y,0) + text_units(row['name'])
-        width = max(5,(max([text_units(name)+2,*row_widths.values()])+2)*7//10)
+        width = _callable_width(name, ((y, row['name']) for row, _, y in entries))
         ports = []
         for row, incoming, y in entries:
             flags = (7 if row['class_code'] == 11 else 3) if incoming else (
@@ -503,9 +498,7 @@ class ProjectSourceContext:
             if not isinstance(patch, dict) or set(patch) - {'upserts', 'renames', 'remove', 'order', 'return_type'}:
                 raise GXWFormatError('invalid declaration table edit')
             from .offline_authoring import _edited_document
-            from .offline_project import read_offline_project
-            documents[name] = _edited_document(read_offline_project(self.raw).context,
-                self.sources, documents[name], patch)
+            documents[name] = _edited_document(self.sources.text_context, self.sources, documents[name], patch)
         return self.sources.with_declarations(documents) if declaration_edits else self.sources
 
     def svg(self):
@@ -660,7 +653,7 @@ def source_checks(context, *, semantic=None, lint_before=None, lint_edit=False, 
         title,_ = structured_block_text(block.raw_header)
         value = title.strip()
         if value:
-            if not re.fullmatch(r'[^\W\d]\w*:', value, re.UNICODE):
+            if not re.fullmatch(rf'{GX2_NAME}:', value):
                 findings.append(dict(
                     code='fbd_network_title_label',
                     severity='error',
@@ -1061,6 +1054,8 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     if not isinstance(edits, dict):
         raise GXWFormatError("declaration edits must map table names to edits")
     changed = dict(declarations or {})
+    original_sources = sources or ProjectCallableSources.from_project(
+        raw, source.logical_name, documents, target_model=target_model)
     if any(name not in documents or document.raw != documents[name].raw
            for name, document in changed.items()):
         raise GXWFormatError('stale or foreign declaration source in FBD transaction')
@@ -1073,28 +1068,20 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
         if logical in changed:
             raise GXWFormatError('declaration table is edited twice in the FBD transaction: '+logical)
         from .offline_authoring import _edited_document
-        from .offline_project import read_offline_project
-        changed[logical] = _edited_document(read_offline_project(raw).context,
-            sources or ProjectCallableSources.from_project(raw, source.logical_name, documents,
-                                                           target_model=target_model),
-            documents[logical], patch)
+        changed[logical] = _edited_document(original_sources.text_context, original_sources, documents[logical], patch)
         if not defer_project_checks and save_policy == 'checked' and patch.get('renames') and documents[logical].scope == 'global' and len(program_names) > 1:
             raise GXWFormatError('global label rename requires all program references; this edit is bound to one Program.pou')
-    context = (sources or ProjectCallableSources.from_project(raw, source.logical_name, documents,
-                                                             target_model=target_model)).with_declarations(
-        {**documents, **changed}) if changed else sources
+    context = original_sources.with_declarations({**documents, **changed}) if changed else original_sources
     program = build_object_program(source, model, sources=context if sources is not None else None,
                                    original_sources=sources if changed else None, save_policy=save_policy)
     for logical, patch in edits.items():
-        if documents[logical].scope != 'global' and logical != (sources or context).local_table:
+        if documents[logical].scope != 'global' and logical != original_sources.local_table:
             continue
         for old_name in patch.get('renames', {}) if save_policy == 'checked' and not defer_project_checks else ():
             if patch['renames'][old_name].casefold() == old_name.casefold():
                 continue
-            reference = re.compile(r'(?<!\w)' + re.escape(old_name) + r'(?!\w)', re.IGNORECASE)
+            reference = gx2_reference(old_name)
             if any(node.kind != NodeKind.FUNCTION and reference.search(node.symbol) for node in program.nodes):
-                original_sources = sources or ProjectCallableSources.from_project(
-                    raw, source.logical_name, documents, target_model=target_model)
                 binding = original_sources.label(old_name)
                 if binding is None or binding[0] == logical:
                     raise GXWFormatError('renamed label still has a graph reference; update graph and declaration together: ' + old_name)
@@ -1103,7 +1090,7 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     if changed and save_policy == 'checked' and not defer_project_checks:
         for node in program.nodes:
             if node.kind == NodeKind.FUNCTION_BLOCK:
-                prior = (sources or context.with_declarations(documents)).label(node.symbol)
+                prior = original_sources.label(node.symbol)
                 binding = context.label(node.symbol)
                 if prior and not binding or binding and (binding[1].type_code not in (0,15)
                         or binding[1].data_type.casefold()!=node.type_name.casefold()):
@@ -1111,8 +1098,7 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
     # Synchronize only explicitly new/renamed/retyped instances. Imported
     # unresolved instances are read issues, not permission to repair their
     # declarations during a no-op or an unrelated graph edit.
-    current = context or ProjectCallableSources.from_project(raw, source.logical_name, documents,
-                                                             target_model=target_model)
+    current = context
     originals = {node.offset: node for node in source.nodes}
     instance_types = {}
     for node in program.nodes:
@@ -1128,7 +1114,7 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
         # A draft can retain unresolved instance/type diagnostics. Explicitly
         # removed or renamed declarations must never be silently re-created.
         if save_policy == 'draft' and changed:
-            prior = (sources or current.with_declarations(documents)).label(node.symbol)
+            prior = original_sources.label(node.symbol)
             binding = current.label(node.symbol)
             if prior and (binding is None or binding[1].data_type.casefold()!=node.type_name.casefold()):
                 continue
@@ -1150,6 +1136,9 @@ def prepare_object_project(model, *, baseline=None, save_policy='checked', decla
             raise GXWFormatError('new FB instance requires the current readable local declaration table')
         if not defer_project_checks and binding and documents[table].scope == 'global' and len(program_names) > 1:
             raise GXWFormatError('global FB type edit requires all program references')
+        # A graph clone can carry a longer stored FB symbol than the native
+        # table editor accepts. Keep the instance and its declaration identical.
+        stored_label_name(node.symbol, current.text_context['codepage'])
         changed[table] = edit_declarations(changed.get(table, documents[table]), upserts=[{
             'name': node.symbol, 'data_type': node.type_name, 'kind': 'function_block'}],
             native_fbd_locals=table == local)

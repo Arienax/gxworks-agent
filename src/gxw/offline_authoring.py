@@ -15,9 +15,11 @@ from copy import copy, deepcopy
 from dataclasses import replace
 import re
 
+from plc.identifiers import GX2_IDENTIFIER, gx2_reference
+
 from .callable_sources import ProjectCallableSources
-from .declarations import BASIC_TYPES, CLASS_CODES, _type_parts, edit_declarations, parse_declarations
-from .fb_authoring import _name, _rows, _st_implementation, normalize_declaration_address_pair
+from .declarations import BASIC_TYPES, CLASS_CODES, _type_parts, check_label_name, edit_declarations, parse_declarations
+from .fb_authoring import _ladder_globals, _rows, _st_implementation, normalize_declaration_address_pair
 from .models import COIL_NODE_KINDS, CONTACT_NODE_KINDS, GXWFormatError, NodeKind
 from .project_writer import (PreparedProjectWrite, ProjectWriteResult, binary_diff, prepare_project_write,
                              prepare_st_project_write, write_prepared_project)
@@ -166,7 +168,7 @@ def _token_checks(streams, groups, sources, documents, *, text_encoding, bind_so
                     continue
                 if text.casefold() in aliases.get(token.offset, ()):
                     continue
-                match = re.match(r'[^\W\d]\w*', text, re.UNICODE)
+                match = GX2_IDENTIFIER.match(text)
                 if match:
                     references.add(match[0])
                 else:
@@ -250,7 +252,7 @@ def _existing_st_rows(config, sources, document, rows):
                 or set(row) - {'name', 'data_type', 'class_name', 'kind', 'initial_value', 'comment',
                                'device', 'iec_address', 'member_devices', 'structure_array_addresses'}):
             raise GXWFormatError('invalid existing ST declaration fields')
-        _name(row['name'], config['codepage'])
+        check_label_name(row['name'], config['codepage'])
         names.append(row['name'])
     if len({name.casefold() for name in names}) != len(names):
         raise GXWFormatError('duplicate existing ST declaration')
@@ -400,19 +402,22 @@ def _edited_document(config, sources, document, patch):
         if len(names) != len(set(names)):
             raise GXWFormatError('duplicate declaration upsert')
         _removals(patch.get('remove', ()), upserts)
-    for row in upserts:
-        if isinstance(row, dict) and isinstance(row.get('name'), str):
-            _name(row['name'], config['codepage'])
-    for name in (patch.get('renames') or {}).values():
-        _name(name, config['codepage'])
     owner = next((name for name, group in sources.source_groups.items() if group['labels'] == document.logical_name), None)
     owner_source = sources.source_streams.get(owner)
     # Native-created local caches use the same observed Program/FB shape for ST
     # and FBD. Existing rows retain their original caches through the editor.
-    native_locals = (document.owner_pou_type in (0x1000000, 0x1000002) and owner_source is not None
-                     and owner_source[source_payload_offset(owner_source)] in (193, 208))
-    return edit_declarations(document, **patch, native_fbd_locals=native_locals,
-                             structure_members=_structure_layouts(sources, document, patch))
+    language = owner_source[source_payload_offset(owner_source)] if owner_source is not None else None
+    ladder = language in (1, 240) or (document.scope == 'global' and _ladder_globals(sources))
+    native_locals = document.owner_pou_type in (0x1000000, 0x1000002) and language in (193, 208)
+    edited = edit_declarations(document, **patch, native_fbd_locals=native_locals,
+                               structure_members=_structure_layouts(sources, document, patch))
+    touched = {row['name'].casefold() for row in upserts}
+    touched.update(name.casefold() for name in (patch.get('renames') or {}).values())
+    for row in edited.rows:
+        if row.name.casefold() in touched:
+            check_label_name(row.name, config['codepage'], ladder=ladder,
+                             short=row.class_code in (3, 4, 5) or row.type_code == 15)
+    return edited
 
 
 def _declaration_rows(document, sources):
@@ -528,7 +533,7 @@ def _check_graphs(baseline, streams, groups, sources, documents, programs, *,
             if previous is None or previous.symbol != node.symbol:
                 continue
             for name in {row.name for table in sources.declarations.values() for row in table.rows}:
-                if not re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', node.symbol, re.I):
+                if not gx2_reference(name).search(node.symbol):
                     continue
                 old, new = before_sources.label(name), after_sources.label(name)
                 if old is not None and (new is None or old[0] != new[0]):

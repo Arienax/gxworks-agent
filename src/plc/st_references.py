@@ -5,13 +5,15 @@
 from functools import cached_property
 import re
 
+from plc.identifiers import GX2_NAME, GX2_NAME_PART
 from plc.st_frontend import GX3_TYPED_DEVICE, Node, Parser, STUncovered, parse_source
 from plc.st_semantics import (Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable,
                               gx3_input_signature, literal_value)
 from plc.target_identity import PLATFORM_GXWORKS3, target_platform
 from plc.validation import DEVICE_ADDRESS_RE, device_address_status
 
-_SYMBOL = re.compile(r"(?:%[A-Z]+)?[^\W\d]\w*(?:\.\w+)*")
+# Both dialects have already passed lexical analysis. Keep bit selectors as well.
+_SYMBOL = re.compile(rf"(?:%[A-Z]+)?{GX2_NAME}(?:\.{GX2_NAME_PART}+)*")
 
 
 class STReferences:

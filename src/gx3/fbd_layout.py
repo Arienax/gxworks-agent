@@ -5,10 +5,11 @@
 
 from collections import defaultdict
 from heapq import heappop, heappush
-import re
 from statistics import median, median_low
 
-from .fbd_edits import block_spec_for_node
+from plc.identifiers import GX3_IDENTIFIER
+
+from .fbd_edits import block_spec_for_node, operand_width
 from .fbddb import _IMPLICIT_PORTS
 from .models import GX3FormatError
 
@@ -32,8 +33,9 @@ def _shape(node, specs):
         return 4, 4, {"output": {None: (4, 2)}}
     if kind not in ("inVariable", "outVariable", "contact", "coil"):
         raise GX3FormatError(f"Unsupported FBD node type {kind!r}")
-    return 13, 4, {side: {None: (0 if side == "input" else 13, 2)}
-                   for side in _IMPLICIT_PORTS[kind]}
+    width = operand_width(node)
+    return width, 4, {side: {None: (0 if side == "input" else width, 2)}
+                      for side in _IMPLICIT_PORTS[kind]}
 
 
 def _endpoint(value, direction, shapes):
@@ -58,7 +60,7 @@ def _network(model, specs, seen):
     nodes, shapes = {}, {}
     for node in model["nodes"]:
         key = node.get("key") if isinstance(node, dict) else None
-        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", key) or key in seen:
+        if not isinstance(key, str) or not GX3_IDENTIFIER.fullmatch(key) or key in seen:
             raise GX3FormatError("New FBD node keys must be unique identifiers")
         if node.keys() & {"op", "position", "execution_order"}:
             raise GX3FormatError("Symbolic FBD nodes are assigned coordinates and execution order by the layout")

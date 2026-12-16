@@ -9,12 +9,15 @@ from xml.etree import ElementTree as ET
 from xml.parsers import expat
 from xml.sax.saxutils import escape
 
+from plc.fbd_text import text_cells, widest_pin_row
+from plc.identifiers import GX3_IDENTIFIER, GX3_NAME, gx3_name
+
 from .fbddb import _canvas_graph, _node, _unknown_records
 from .fbd_catalog import fbd_forms
 from .models import GX3FormatError
 
 
-_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_LABEL_PATH = re.compile(rf"{GX3_NAME}(?:\.(?:{GX3_NAME}|[0-9]+))*")
 _START_TAG = re.compile(rb"""<(?:[^>"']|"[^"]*"|'[^']*')*>""")
 _SHAPES = {"leftPowerRail", "contact", "coil", "inVariable", "outVariable", "block"}
 _EDIT_FIELDS = {
@@ -118,7 +121,8 @@ def _coords(value):
 
 def _symbol(value):
     # Devices and simple identifiers share this shape. The compiler checks scope and type.
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_#.:+\-]{1,128}", value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 128
+            or not (_LABEL_PATH.fullmatch(value) or re.fullmatch(r"[A-Za-z0-9_#.:+\-]+", value))):
         raise GX3FormatError("Use a simple FBD label, device or literal")
     return value
 
@@ -133,11 +137,24 @@ class _BlockSpec(NamedTuple):
     value_types: tuple = ()
 
 
+def _text_width(cells):
+    # A GX3 row is four grid units high. Allow three units for a full-width glyph.
+    return (3 * cells + 1) // 2
+
+
+def operand_width(node):
+    symbol = node.get("symbol")
+    return max(13, _text_width(text_cells(symbol)) + 2) if isinstance(symbol, str) else 13
+
+
 def block_spec_for_node(node, specs):
     name = node.get("type_name")
     if not isinstance(name, str) or name.upper() not in specs:
         raise GX3FormatError("Block has no verified FBD pin interface")
     spec = specs[name.upper()]
+    instance = node.get("instance_name")
+    if spec.needs_instance and isinstance(instance, str):
+        spec = spec._replace(width=max(spec.width, _text_width(text_cells(instance)) + 4))
     if "data_type" in node and node["data_type"] not in spec.value_types:
         allowed = ", ".join(spec.value_types) or "none"
         raise GX3FormatError(f"{name} does not have that verified data_type (allowed: {allowed})")
@@ -159,7 +176,7 @@ def _block_specs(new_pous, *, cpu="FX5U", version=None, saved_pous=()):
              for name, row in fbd_forms(cpu, version).items()}
     for pou in (*saved_pous, *new_pous):
         name = pou["name"]
-        if pou.get("pou_type") != "function_block" or not _NAME.fullmatch(name) or name.upper() in specs:
+        if pou.get("pou_type") != "function_block" or not gx3_name(name) or name.upper() in specs:
             raise GX3FormatError("FBD declarations require a uniquely named custom ST function block")
         rows = pou.get("local_labels", ())
         inputs = (*(('EN',) if pou.get("en_eno", True) else ()),
@@ -168,11 +185,14 @@ def _block_specs(new_pous, *, cpu="FX5U", version=None, saved_pous=()):
                    *(row["name"] for row in rows if row.get("class") == "VAR_OUTPUT"))
         pins = (*inputs, *outputs)
         if (any(row.get("class") == "VAR_IN_OUT" for row in rows)
-                or any(not _NAME.fullmatch(pin) for pin in pins)
+                or any(not gx3_name(pin) for pin in pins)
                 or len({pin.casefold() for pin in pins}) != len(pins)):
             raise GX3FormatError("Custom FBD blocks require unique input and output pin names")
         negatable = {"EN", "ENO"} | {row["name"] for row in rows if row["data_type"].upper() == "BOOL"}
-        specs[name.upper()] = _BlockSpec(inputs, outputs, negatable, True, 18)
+        row = widest_pin_row((i, pin) for side in (inputs, outputs) for i, pin in enumerate(side))
+        # Leave two units at each edge and a clear gap between opposite pins.
+        width = max(18, _text_width(text_cells(name)) + 4, _text_width(row) + 6)
+        specs[name.upper()] = _BlockSpec(inputs, outputs, negatable, True, width)
     return specs
 
 
@@ -183,7 +203,7 @@ def _new_node(edit, ident, specs, declarations, forms):
     order = edit.get("execution_order")
     if type(order) is not int or not 1 <= order <= 32767:
         raise GX3FormatError("FBD execution order must be a positive integer up to 32767")
-    width, height = (4 if kind == "leftPowerRail" else 13), 4
+    width, height = (4 if kind == "leftPowerRail" else operand_width(edit)), 4
     fields = {}
     kind_fields = {"leftPowerRail": set(), "contact": {"symbol", "negated", "edge"}, "coil": {"symbol", "storage"},
                    "inVariable": {"symbol"}, "outVariable": {"symbol"}, "block": {"type_name", "instance_name", "input_count", "data_type"}}
@@ -198,7 +218,7 @@ def _new_node(edit, ident, specs, declarations, forms):
         height = 4 + 4 * max(len(inputs), len(outputs))
         instance = edit.get("instance_name")
         if needs_instance:
-            if not isinstance(instance, str) or declarations.get(instance.casefold(), "").upper() != type_name.upper():
+            if not gx3_name(instance) or declarations.get(instance.casefold(), "").upper() != type_name.upper():
                 raise GX3FormatError("The block needs a matching local instance declaration")
             fields["instanceName"] = instance
         elif instance is not None:
@@ -371,7 +391,7 @@ def edit_canvas(xml, index, edits, local_labels, new_pous, *, cpu, version, save
         nodes = _node_map(canvas, spans)
         if op == "add_node":
             key = edit.get("key")
-            if not isinstance(key, str) or not _NAME.fullmatch(key) or key in refs:
+            if not isinstance(key, str) or not GX3_IDENTIFIER.fullmatch(key) or key in refs:
                 raise GX3FormatError("New FBD node keys must be unique identifiers")
             node, count = _new_node(edit, next_id, specs, declarations, forms)
             if next_id + count - 1 > 0x7fffffff:

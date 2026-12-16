@@ -5,6 +5,7 @@
 from collections import defaultdict
 import re
 
+from plc.identifiers import gx3_name
 from plc.st_frontend import parse_initializer
 from plc.validation import parse_device_reference
 
@@ -15,7 +16,6 @@ _COLUMNS = {1: "class", 2: "name", 3: "type", 6: "initial", 7: "device", 15: "co
 _TYPES = {5121: "local", 5122: "global", 5123: "struct", 5125: "function", 5126: "function_block"}
 _DATA_TYPES = {1: "BOOL", 2: "WORD", 3: "DWORD", 4: "INT", 5: "DINT", 6: "REAL", 8: "TIME"}
 
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 DECLARATION_PRIMITIVES = frozenset({"BOOL", "INT", "DINT", "WORD", "DWORD", "REAL", "TIME"})
 # PLCopen represents standard FB instances as derived types, never as scalars.
 ST_LIBRARY_FB_TYPES = {"ton": "TON"}
@@ -31,7 +31,7 @@ _RESERVED = DECLARATION_PRIMITIVES | frozenset(
 _IEC_FUNCTIONS = frozenset({"MAX", "MIN"})
 
 def validate_declaration_name(value, cpu):
-    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value) or value == "_":
+    if not gx3_name(value):
         raise ValueError(f"Invalid GX Works3 identifier: {value!r}.")
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 

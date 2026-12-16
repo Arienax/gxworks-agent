@@ -17,6 +17,7 @@ from functools import lru_cache
 import json
 import re
 
+from plc.identifiers import GX2_IDENTIFIER, encode_gx2_name
 from plc.instruction_steps import (
     default_step_width_catalog, instruction_step_width, native_token_encodings,
     stored_header_width,
@@ -216,7 +217,12 @@ def _fx_literal_codes(op, index, args, *, profile, plc_model=None):
                 and {'arity', 'operand_order', 'operand_types'} <= set(spec.verified_fields)
                 and index < len(spec.operands)):
             forms = {('K', 16): 0xe8, ('K', 32): 0xe9, ('H', 16): 0xea, ('H', 32): 0xeb}
-            codes.update(forms[form] for form in spec.operands[index].integer_literal_widths)
+            # A parameter's logical width can differ from its stored token.
+            # FX3U DBKCMP stores even K1 in its word count slot as a dword.
+            # Use the contract only for prefixes missing from the native forms.
+            observed = {prefix for (prefix, _), code in forms.items() if code in codes}
+            codes.update(forms[form] for form in spec.operands[index].integer_literal_widths
+                         if form[0] not in observed)
     if op == 'OUT' and index == 1 and len(args) == 2:
         counter = re.fullmatch(r'C([0-9]+)', args[0])
         if counter is None or int(counter[1]) < 200:
@@ -566,11 +572,11 @@ def encode_instruction(op: str, args: Sequence[str | Mapping] = (), *, profile: 
             if arg.startswith("'") and profile == 'fx3u':
                 if op not in _FX_LABEL_BITS and op not in _FX_LABEL_MOVES:
                     raise GXWFormatError('unobserved FX source label instruction form: ' + op)
-                if not text_encoding or not re.fullmatch(r"'[^\W\d]\w*", arg):
+                if not text_encoding or not GX2_IDENTIFIER.fullmatch(arg[1:]):
                     raise GXWFormatError('expected an FX label name and the project encoding')
                 try:
-                    raw = _token(0xdf, arg[1:].encode(text_encoding))
-                except UnicodeError as exc:
+                    raw = _token(0xdf, encode_gx2_name(arg[1:], text_encoding))
+                except (LookupError, UnicodeError) as exc:
                     raise GXWFormatError('FX label is outside the project code page') from exc
             if op in {'CALL', 'CALLP'} and index == 0 and profile == 'fx3u' and plc_model == 'FX3U':
                 from plc.storage.errors import StorageRuleError

@@ -396,6 +396,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | --- | --- |
 | `tests/test_device_entity_cleanup.py` | focused coverage for device entity cleanup |
 | `tests/test_device_identity_delivery.py` | focused coverage for device identity delivery |
+| `tests/test_gx_identifiers.py` | GX2 and GX3 Unicode identifier rules, ST source positions and references, code-page round trips and FBD pin spacing |
 | `tests/test_index_register_operands.py` | focused coverage for index register operands |
 | `tests/test_instruction_contract_alignment.py` | instruction registry/manual evidence/validator/schema/prompt alignment, including model-specific analog and zone-reset contracts |
 | `tests/test_instruction_registry.py` | focused coverage for instruction registry |

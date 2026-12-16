@@ -14,6 +14,8 @@ import re
 import struct
 from collections.abc import Mapping
 
+from plc.identifiers import GX2_IDENTIFIER, encode_gx2_name
+
 from .models import GXWFormatError
 from .source_header import source_payload_offset
 
@@ -308,6 +310,32 @@ def serialize_declarations(document: DeclarationDocument) -> bytes:
     return bytes(header) + b"".join(serialize_label(row) for row in document.rows) + document.trailer
 
 
+def stored_label_name(name, codepage=None):
+    """Check the spelling for lossless GXW storage, independent of the editor's width."""
+    if not isinstance(name, str) or not GX2_IDENTIFIER.fullmatch(name):
+        raise GXWFormatError("invalid declaration name")
+    if codepage is not None:
+        try:
+            return encode_gx2_name(name, 'cp' + str(codepage))
+        except (UnicodeError, LookupError) as error:
+            raise GXWFormatError(f"Label {name!r} cannot be represented by the project codepage {codepage}") from error
+
+
+def check_label_name(name, codepage=None, *, ladder=False, short=False):
+    """GX Works2, Simple/Structured Project manuals, sections 5.2–5.4.
+
+    ST and structured ladder/FBD count characters. Ordinary ladder and
+    SFC count half-width positions in the saved project's code page.
+    """
+    raw = stored_label_name(name, codepage)
+    limit = 16 if ladder and short else 32
+    width = len(raw) if ladder and raw is not None else len(name)
+    if width > limit:
+        unit = "bytes" if ladder else "characters"
+        raise GXWFormatError(f"GX Works2 label {name!r} exceeds {limit} {unit}")
+    return name
+
+
 def _type_parts(data_type):
     if not isinstance(data_type, str) or not data_type.strip():
         raise GXWFormatError("declaration type is required")
@@ -329,7 +357,7 @@ def _type_parts(data_type):
         if not 1 <= int(sized_string[1]) <= 255:
             raise GXWFormatError("sized STRING length must be between 1 and 255")
         return "STRING", bounds
-    if not re.fullmatch(r"[^\W\d]\w*", text, re.UNICODE):
+    if not GX2_IDENTIFIER.fullmatch(text):
         raise GXWFormatError("invalid declaration base type")
     return text, bounds
 
@@ -461,8 +489,7 @@ def edit_declarations(document: DeclarationDocument, *, upserts=(), renames=None
     renames = renames or {}
     rename_map = {}
     for old, new in renames.items():
-        if not isinstance(new, str) or not re.fullmatch(r"[^\W\d]\w*", new, re.UNICODE):
-            raise GXWFormatError("invalid declaration name")
+        stored_label_name(new)
         hits = [row for row in rows if row.name.casefold() == old.casefold()]
         if len(hits) != 1:
             raise GXWFormatError(f"declaration not found: {old}")
@@ -485,8 +512,7 @@ def edit_declarations(document: DeclarationDocument, *, upserts=(), renames=None
         if set(item) - allowed:
             raise GXWFormatError("unknown declaration edit fields")
         name = item.get("name", "")
-        if not isinstance(name, str) or not re.fullmatch(r"[^\W\d]\w*", name, re.UNICODE):
-            raise GXWFormatError("invalid declaration name")
+        stored_label_name(name)
         hits = [i for i, row in enumerate(rows) if row.name.casefold() == name.casefold()]
         if len(hits) > 1:
             raise GXWFormatError("ambiguous declaration edit")

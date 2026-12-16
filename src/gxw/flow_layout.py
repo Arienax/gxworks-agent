@@ -4,7 +4,8 @@
 """Layer a structured network and connect its ports in the gaps between nodes."""
 from collections import defaultdict
 from math import ceil
-from unicodedata import east_asian_width
+
+from plc.fbd_text import text_cells
 
 from .models import GXWFormatError
 from .topology import _cells, _route
@@ -34,12 +35,12 @@ def flow_geometry(nodes, ports, templates, members, levels, nets, top):
     for n in core:
         if n not in terminals:
             # Contacts, coils and FB instance names are centred on the symbol.
-            label_px = sum(18 if east_asian_width(c) in ('F', 'W') else 9 for c in nodes[n]['symbol'])
-            overhang = max(0, ceil((label_px / 34 - width[n]) / 2))
+            cells = text_cells(nodes[n]['symbol'])
+            overhang = max(0, ceil((cells / 2 - width[n]) / 2))
             left_pad[n] = right_pad[n] = overhang
     for n in terminals:
         owner = attached[n][0] if n in attached else n
-        padding = ceil(len(nodes[n]['symbol']) / 2) + (4 if n in attached else 1)
+        padding = ceil(text_cells(nodes[n]['symbol']) / 2) + (4 if n in attached else 1)
         side = left_pad if nodes[n]['template'] == 'input' else right_pad
         side[owner] = max(side[owner], padding)
     cursor = 5
@@ -73,7 +74,7 @@ def flow_geometry(nodes, ports, templates, members, levels, nets, top):
         if n in terminals:
             p = next(iter(ports[n].values()))
             px, py = x + p['x'], y + p['y']
-            label = max(2, ceil(len(nodes[n]['symbol']) / 2))
+            label = max(2, ceil(text_cells(nodes[n]['symbol']) / 2))
             far = px + (-label if nodes[n]['template'] == 'input' else label)
             obstacles.update(_cells((far, py), (px, py)))
         else:

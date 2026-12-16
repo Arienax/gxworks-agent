@@ -20,9 +20,14 @@ def _engineering_text(*, empty=False, maximum=None):
             **({} if empty else {'minLength': 1}), **({'maxLength': maximum} if maximum is not None else {})}
 
 
+def _gx2_label_name():
+    return {**_engineering_text(maximum=32),
+            'description': '可用中文，须能用工程代码页无损保存。普通梯形图和 SFC 最长 32 字节，FB 实例和输入输出标签最长 16 字节。'}
+
+
 def _engineering_declarations(scope, *, maximum=4096, nonempty=False, visible=False):
     text = _engineering_text(empty=True)
-    fields = {'name': _engineering_text(maximum=255),
+    fields = {'name': _gx2_label_name(),
               'data_type': _engineering_text(), 'initial_value': text, 'comment': text}
     if scope != 'structure':
         classes = (['VAR_GLOBAL', 'VAR_GLOBAL_CONSTANT', 'VAR', 'VAR_CONSTANT', 'VAR_INPUT',
@@ -53,7 +58,7 @@ def _engineering_declaration_edits():
     patch = _engineering_object({
         'upserts': _engineering_declarations('any', maximum=8192),
         'renames': {'type': 'object', 'maxProperties': 8192, 'propertyNames': identity,
-                    'additionalProperties': _engineering_text(maximum=255)},
+                    'additionalProperties': _gx2_label_name()},
         'remove': {'type': 'array', 'maxItems': 8192, 'uniqueItems': True, 'items': identity},
         'order': {'type': 'array', 'maxItems': 8192, 'uniqueItems': True, 'items': identity},
         'return_type': _engineering_text(maximum=255),

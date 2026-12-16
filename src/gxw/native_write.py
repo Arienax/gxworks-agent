@@ -11,8 +11,9 @@ from .project_metadata import project_stream_mapping
 
 import base64
 from dataclasses import fields
-import re
 import struct
+
+from plc.identifiers import GX2_IDENTIFIER, encode_gx2_name
 
 from .declarations import BASIC_TYPES, LabelRecord, _type_parts, local_table_for, parse_declarations
 from .models import GXWFormatError
@@ -192,7 +193,7 @@ def native_source_creation_plan(raw: bytes, name: str, *, pou_kind='function_blo
     """Create an empty FBD Program, FB or FUNCTION through its native constructor."""
     if not isinstance(pou_kind, str) or pou_kind not in _NATIVE_POU_TYPES:
         raise GXWFormatError('native FBD creation requires program, function_block or function POU kind')
-    if not isinstance(name, str) or not re.fullmatch(r'[^\W\d]\w*', name, re.UNICODE):
+    if not isinstance(name, str) or not GX2_IDENTIFIER.fullmatch(name):
         raise GXWFormatError('invalid native POU name')
     project, programs = _native_project_source_inventory(raw)
     if pou_kind == 'function':
@@ -206,7 +207,7 @@ def native_source_creation_plan(raw: bytes, name: str, *, pou_kind='function_blo
     if any(row['name'].casefold() == name.casefold() for row in programs):
         raise GXWFormatError('native POU name already exists')
     try:
-        name.encode('cp' + str(project['codepage']))
+        encode_gx2_name(name, 'cp' + str(project['codepage']))
     except (LookupError, UnicodeError) as error:
         raise GXWFormatError('native POU name cannot be represented by the project codepage') from error
     return {'program_name': name, 'cpu': project['cpu'], 'codepage': project['codepage'],
@@ -279,7 +280,7 @@ def native_scope_creation_plan(raw: bytes, name: str, *, scope_kind: str, resour
     """Create a resource or an empty task using the original typed constructor."""
     if scope_kind not in ('resource', 'task'):
         raise GXWFormatError('native scope creation requires resource or task kind')
-    if not isinstance(name, str) or not re.fullmatch(r'[^\W\d]\w*', name, re.UNICODE):
+    if not isinstance(name, str) or not GX2_IDENTIFIER.fullmatch(name):
         raise GXWFormatError('invalid native scope name')
     project, programs = _native_project_source_inventory(raw)
     resources, tasks = _native_scope_inventory(raw)
@@ -290,7 +291,7 @@ def native_scope_creation_plan(raw: bytes, name: str, *, scope_kind: str, resour
           or any(row['task'].casefold() == name.casefold() for row in tasks)):
         raise GXWFormatError('native task requires an existing resource and a unique task name')
     try:
-        name.encode('cp' + str(project['codepage']))
+        encode_gx2_name(name, 'cp' + str(project['codepage']))
     except (LookupError, UnicodeError) as error:
         raise GXWFormatError('native scope name cannot be represented by the project codepage') from error
     return {'cpu': project['cpu'], 'codepage': project['codepage'], 'resource': name if scope_kind == 'resource' else resource,
@@ -321,11 +322,11 @@ def native_program_creation_plan(raw: bytes, name: str, *, resource: str, task: 
         native_scope_creation_plan(raw, task, scope_kind='task', resource=resource)
     elif scope_mode == 'new_resource':
         native_scope_creation_plan(raw, resource, scope_kind='resource')
-        if (not isinstance(task, str) or not re.fullmatch(r'[^\W\d]\w*', task, re.UNICODE)
+        if (not isinstance(task, str) or not GX2_IDENTIFIER.fullmatch(task)
                 or any(row['task'].casefold() == task.casefold() for row in tasks)):
             raise GXWFormatError('new resource requires a valid unique task name')
         try:
-            task.encode('cp' + str(source['codepage']))
+            encode_gx2_name(task, 'cp' + str(source['codepage']))
         except (LookupError, UnicodeError) as error:
             raise GXWFormatError('native task name cannot be represented by the project codepage') from error
     else:

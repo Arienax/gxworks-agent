@@ -10,6 +10,8 @@ import re
 from uuid import NAMESPACE_OID, uuid5
 from xml.etree import ElementTree as ET
 
+from plc.identifiers import gx3_name
+
 from .container import read_container, read_database
 from .fbd_catalog import fbd_capability, fbd_forms
 from .labels import label_group_names, scalar_label_rows, supports_scalar_label_writes
@@ -184,7 +186,7 @@ def plan_fbddb_edits(project, member=None, worksheet_id=None, edits=(), *, creat
             sheet = sheets[0]
             key, xml, storage = sheet["id"], sheet["xml"], sheet["storage"]
         if local_labels or new_pous:
-            if not isinstance(program, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", program):
+            if not gx3_name(program):
                 raise GX3FormatError("Declarations require the owning FBD Program name")
             if create:
                 if len(members) != 1 or any(container.with_suffix(suffix) for suffix in ("_LDDB.db", "_STDB.db")):

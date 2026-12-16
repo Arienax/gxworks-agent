@@ -15,6 +15,8 @@ from copy import deepcopy
 import re
 from types import SimpleNamespace
 
+from plc.identifiers import GX2_NAME_PART
+
 from .compiler_assignment import parse_compiler_assignment
 from .compiler_symbols import compiler_symbol_paths
 from .compiler_tables import parse_compiler_tables
@@ -79,7 +81,7 @@ def prepare_live_assignments(raw, queries, *, revision, compile_run_id, identity
         binding = deepcopy(query)
         if query.get('scope') == 'instance':
             parts = query['name'].split('.')
-            if any(not part or not re.fullmatch(r'\w+', part, re.UNICODE) for part in parts):
+            if any(not re.fullmatch(GX2_NAME_PART + '+', part) for part in parts):
                 raise GXWFormatError('Current instance queries require an exact declared member path')
             binding.update(scope='local', name=parts[0])
         if binding not in binding_queries:

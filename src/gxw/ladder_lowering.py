@@ -5,6 +5,8 @@
 from copy import deepcopy
 import re
 
+from plc.fbd_text import text_cells
+
 from .models import GXWFormatError
 
 
@@ -619,7 +621,7 @@ def _layout_fbd_component(nodes, ports, templates, members, levels, nets, block,
         if len(related) != len(members)-1:
             simple = False
     if simple:
-        label_width = max([2]+[len(nodes[name]['symbol']) for name in related if nodes[name]['template']=='input'])
+        label_width = max([2]+[text_cells(nodes[name]['symbol']) for name in related if nodes[name]['template']=='input'])
         x, y = label_width+6, top
         positions[call] = (x,y)
         width = templates[call].bbox.right-templates[call].bbox.left
@@ -650,7 +652,7 @@ def _layout_fbd_component(nodes, ports, templates, members, levels, nets, block,
             column = [name for name in members if levels[name] == level]
             left = [(name,p) for name in column for p in ports[name].values() if p['x']==0]
             right = [(name,p) for name in column for p in ports[name].values() if p['x']!=0]
-            label_width = max([0]+[len(nodes[name]['symbol'])+2 for name in column
+            label_width = max([0]+[text_cells(nodes[name]['symbol'])+2 for name in column
                                   if nodes[name]['template']=='input'])
             x = cursor+2*len(left)+3+label_width
             width = max(templates[name].bbox.right-templates[name].bbox.left for name in column)
@@ -729,7 +731,7 @@ def _layout_callable_component(nodes,ports,templates,members,levels,nets,block,r
     chained=[index for index,(source,sinks) in enumerate(classified)
         if source[1] in calls and any(name in calls for _,name,_ in sinks)]
     padding=max(6,len(shared)+4)
-    labels=max([0]+[len(nodes[name]['symbol']) for name in members if nodes[name]['template']=='input'])
+    labels=max([0]+[text_cells(nodes[name]['symbol']) for name in members if nodes[name]['template']=='input'])
     x=labels+padding+4
     positions={}
     ordered=sorted(calls,key=lambda name:(levels[name],members.index(name)))

@@ -9,6 +9,8 @@ from copy import deepcopy
 import json
 import re
 
+from plc.identifiers import GX2_NAME, GX2_NAME_PART
+
 
 SELECTION_POLICY_VERSION = "functional-capabilities-v3-model-comparison"
 SELECTION_POLICY = """\n# Capability selection and maintainability
@@ -226,7 +228,7 @@ def review_maintainability(program, *, target_mode="ladder", plc_model="FX3U", c
         code = str((program or {}).get("st_code") or "") if isinstance(program, dict) else str(program or "")
         # Lexical inventory only: strings/comments cannot manufacture a call.
         scrubbed = _visible_st(code)
-        for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", scrubbed or ''):
+        for match in re.finditer(rf"(?<!{GX2_NAME_PART})({GX2_NAME})\s*\(", scrubbed or ''):
             name = match.group(1)
             if name.upper() not in {"IF", "ELSIF", "WHILE", "CASE"}:
                 calls[name] += 1
@@ -234,7 +236,7 @@ def review_maintainability(program, *, target_mode="ladder", plc_model="FX3U", c
                     "column": match.start()-code.rfind('\n', 0, match.start())})
         literal_writes = defaultdict(list)
         for match in re.finditer(
-                r"(?mi)^[ \t]*([A-Za-z_]\w*(?:[ \t]*\[[^\]\r\n]+\])?)[ \t]*:="
+                rf"(?mi)^[ \t]*({GX2_NAME}(?:[ \t]*\[[^\]\r\n]+\])?)[ \t]*:="
                 r"[ \t]*(TRUE|FALSE|K[+-]?\d+|H[0-9A-F]+|[+-]?\d+)[ \t]*;", scrubbed or ''):
             start = match.start(1)
             literal_writes[match.group(2).upper()].append({

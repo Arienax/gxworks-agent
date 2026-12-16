@@ -14,6 +14,8 @@ from copy import copy, deepcopy
 from dataclasses import replace
 import re
 
+from plc.identifiers import GX2_NAME_PART
+
 from .declarations import BASIC_TYPES, CLASS_CODES, LabelRecord, _type_parts
 from .fb_authoring import (_context, _definition_rows, _global_plan, _name, _native_rows, _rows)
 from .models import GXWFormatError
@@ -154,7 +156,7 @@ def active_callable_sources(baseline, tables, *, owner, kind='program', identity
                 or not _same_native_cpu(table_identity['cpu_menu'], config['cpu'])
                 or table_identity.get('project_codepage', config['codepage']) != config['codepage']):
             raise GXWFormatError('Current declaration page does not belong to this owner/CPU/version')
-        if not isinstance(name, str) or not re.fullmatch(r'\w+', name, re.UNICODE):
+        if not isinstance(name, str) or not re.fullmatch(GX2_NAME_PART + '+', name):
             raise GXWFormatError('Current native declaration owner is invalid')
         key = ('global' if scope == 'global' else 'local', name.casefold())
         if key in seen:

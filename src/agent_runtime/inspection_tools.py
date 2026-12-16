@@ -257,7 +257,9 @@ def _register_gx3_authoring_tools(registry):
         return {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object",
             "properties": properties, "required": required, "additionalProperties": False}}
 
-    label = {"name": {**text, "maxLength": 128}, "data_type": {**text, "maxLength": 180,
+    label = {"name": {**text, "maxLength": 128,
+                      "description": "支持中文和 GX3 允许的 Unicode 基本多文种平面字符，不能以半角数字开头。"},
+             "data_type": {**text, "maxLength": 180,
              "description": "、".join(sorted(DECLARATION_PRIMITIVES)) +
                  "、STRING[n] (1..255)，结构体名、FB 类型名或一至三维数组，如 ARRAY[0..3,1..8] OF INT。"
                  "标准定时器实例用 TON，如 {name:'tonWait',data_type:'TON'}，调用 tonWait(IN := bRun, PT := T#500ms)，"
