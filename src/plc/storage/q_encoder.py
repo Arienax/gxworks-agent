@@ -28,6 +28,7 @@ import struct
 import sys
 from typing import Any, Optional, Tuple
 
+from plc.identifiers import encode_gx2_name
 from plc.storage.context import QStorageContext
 from plc.storage.errors import StorageFramingError, StorageRuleError
 from plc.storage.operands_q import (ALLOCATION_DEVICE_CODES, MODULE_PREFIX_CODES as _MODULE_PREFIX_CODES,
@@ -519,7 +520,7 @@ def encode_q_operand(text, *, op, index, source=None, profile='q03udv', text_enc
         if text_encoding is None or len(text) == 1:
             raise StorageRuleError('Q label needs the explicit project code page')
         try:
-            return _token(0xdf, text[1:].encode(text_encoding))
+            return _token(0xdf, encode_gx2_name(text[1:], text_encoding))
         except (UnicodeError, LookupError) as exc:
             raise StorageRuleError('Q label cannot be encoded in the project code page') from exc
     pieces = []

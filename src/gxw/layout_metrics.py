@@ -7,12 +7,13 @@ from collections import defaultdict
 from dataclasses import replace
 from heapq import heappop, heappush
 from itertools import combinations
-from unicodedata import category, east_asian_width
 from xml.etree import ElementTree
+
+from plc.fbd_text import text_cells
 
 from .connectivity import _point_on_wire, build_connectivity_graph
 from .models import NodeKind, Point
-from .render import _render_single
+from .render import _LABEL_FONTS, _render_single
 
 _SVG = '{http://www.w3.org/2000/svg}'
 _GRID_PIXELS = 34
@@ -178,7 +179,7 @@ def _preview_boxes(view, sources):
 
 def _text_boxes(label):
     x, y = float(label.get('x')), float(label.get('y'))
-    font = 15 if label.get('class') == 'symbol' else 13
+    font = _LABEL_FONTS.get(label.get('class'), 13)
     anchor = label.get('text-anchor')
     spans = label.findall(_SVG + 'tspan')
     for line in spans or [label]:
@@ -187,9 +188,7 @@ def _text_boxes(label):
         value = line.text or ''
         if label.get('{http://www.w3.org/XML/1998/namespace}space') != 'preserve':
             value = ' '.join(value.split())
-        cells = sum(2 if east_asian_width(char) in {'W', 'F'} else 1
-                    for char in value if category(char) not in {'Cf', 'Mn', 'Me'})
-        width = cells * font * 0.60
+        width = text_cells(value) * font * 0.60
         if width:
             left = line_x - width * (1 if anchor == 'end' else .5 if anchor == 'middle' else 0)
             yield left, y - font * .80, left + width, y + font * .20

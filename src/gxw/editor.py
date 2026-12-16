@@ -14,6 +14,8 @@ from dataclasses import replace
 from typing import Mapping
 from uuid import uuid4
 
+from plc.identifiers import GX2_IDENTIFIER
+
 from .declarations import _type_parts
 from .models import GXWFormatError, NodeKind
 from .object_model import _key, catalog_description, default_baseline, read_project, read_project_context
@@ -598,10 +600,11 @@ def edit_draft(value, command=None, *, templates=None, context=None):
                     for node in model['nodes'] if visible else ():
                         if node['template'].startswith('function:'):
                             continue
-                        if node['symbol'].casefold() == name.casefold():
-                            node['symbol'] = new
-                        elif node['symbol'].casefold().startswith((name.casefold() + '.', name.casefold() + '[')):
-                            node['symbol'] = new + node['symbol'][len(name):]
+                        root = GX2_IDENTIFIER.match(node['symbol'])
+                        if root and root[0].casefold() == name.casefold():
+                            tail = node['symbol'][root.end():]
+                            if not tail or tail.startswith(('.', '[')):
+                                node['symbol'] = new + tail
                     if context:
                         _rebind_formal_references(model, table, previous_sources, context)
                 else:

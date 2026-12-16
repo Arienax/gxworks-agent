@@ -125,12 +125,11 @@ def prepare_source_candidate(text, declarations=None, *, plc_model, confirmed_sp
     """Bind a source bundle to one entry Program, keeping its type and callable definitions."""
     from plc.st_feedback import format_st_finding
     from plc.st_validation import inspect_st_program
-    from gxw.fb_authoring import _name
-    from gxw.declarations import _type_parts
+    from gxw.declarations import _type_parts, check_label_name
     supplied = deepcopy(declarations or [])
     seen = set()
     for row in supplied:
-        _name(row['name'], 65001)
+        check_label_name(row['name'])
         if row['name'].casefold() in seen:
             raise ValueError('Duplicate declaration: ' + row['name'])
         seen.add(row['name'].casefold())
@@ -147,12 +146,20 @@ def prepare_source_candidate(text, declarations=None, *, plc_model, confirmed_sp
         text, parsed = lower_generated(text, parsed, supplied, changes, plc_model=plc_model)
     program, = [unit for unit in parsed.units if unit.kind == 'program']
     names = set(parsed.types)
+    for members in parsed.types.values():
+        if isinstance(members, list):
+            for member in members:
+                check_label_name(member.name)
     for unit in parsed.units:
+        for declaration in unit.declarations:
+            check_label_name(declaration.name)
         if unit.name.upper() in names:
             raise ValueError('Duplicate ST type or POU: ' + unit.name)
         names.add(unit.name.upper())
     rows = {row['name'].casefold(): row for row in supplied}
     source_names = set()
+    for declaration in parsed.declarations:
+        check_label_name(declaration.name)
     for declaration in [*parsed.declarations, *program.declarations]:
         row = declaration.native_row()
         key = row['name'].casefold()

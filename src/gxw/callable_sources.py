@@ -14,6 +14,8 @@ from copy import deepcopy
 from functools import lru_cache
 import re
 
+from plc.identifiers import GX2_IDENTIFIER, GX2_NAME
+
 from .container_writer import validate_cfb_streams
 from .integrity import read_project_hdb
 from .declarations import (BASIC_TYPES, CLASS_CODES, _type_parts, local_table_for,
@@ -326,7 +328,7 @@ def _project_structures(metadata, streams):
         document = None
         try:
             if (any(fields.get(key) != value for key, value in expected.items())
-                    or re.fullmatch(r'[^\W\d]\w*', name) is None or logical not in streams):
+                    or not GX2_IDENTIFIER.fullmatch(name) or logical not in streams):
                 raise GXWFormatError('project structure has no current native type/source owner')
             document = parse_structure_declarations(streams[logical], logical_name=logical)
         except GXWFormatError as error:
@@ -477,6 +479,7 @@ class ProjectCallableSources:
         result.declaration_owners = {group['labels']: name for name, group in
                                     source_groups.items()}
         result.source_streams = streams
+        result.text_context = contexts[0]
         if result.cpu in {'Q03UDV', 'Q06UDV'} and 'MELSECFunction.lif' in streams:
             # Both Q menus retain this registered built-in role when the
             # visible editor and Workspace save use different stream names.
@@ -661,7 +664,7 @@ class ProjectCallableSources:
                 storage=dict(device=None, iec_address=None), member_path=[], issues=[],
                 types=[self.value_type_identity(local.owner_return_type)],
                 implicit_function_result=True)
-        root = re.match(r'[^\W\d]\w*', text)
+        root = GX2_IDENTIFIER.match(text)
         binding = self.label(root[0]) if root else None
         if binding is not None:
             table, declaration = binding
@@ -700,7 +703,7 @@ class ProjectCallableSources:
                     result['member_path'].append(dict(indices=indices, shape=[list(v) for v in bounds]))
                     bounds, remaining, current_type = [], remaining[match.end():], base
                     continue
-                match = re.match(r'\.([^\W\d]\w*)', remaining)
+                match = re.match(rf'\.({GX2_NAME})', remaining)
                 if not match or bounds:
                     raise FBDSemanticError('fbd_actual_syntax', 'Member access needs a scalar declared owner', expression=text)
                 member_name = match[1]
@@ -938,9 +941,10 @@ class ProjectCallableSources:
         infers current compilation, public check completion or PLC behavior.
         """
         known_types = self.project_structure_names | {name for _, name in self.library_structures}
-        parsed = re.fullmatch(r'([^\W\d]\w*)(?:\[(-?[0-9]+)\])?(?:\.([^\W\d]\w*)(?:\[(-?[0-9]+)\])?)?', symbol)
+        component = rf'({GX2_NAME})(?:\[(-?[0-9]+)\])?'
+        parsed = re.fullmatch(rf'{component}(?:\.{component})?', symbol)
         if parsed is None:
-            root = re.match(r'([^\W\d]\w*)(?=\.|\[)', symbol)
+            root = re.match(rf'({GX2_NAME})(?=\.|\[)', symbol)
             binding = self.label(root[1]) if root else None
             if binding is not None:
                 try:

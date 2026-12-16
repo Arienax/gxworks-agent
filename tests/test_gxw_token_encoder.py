@@ -48,8 +48,8 @@ def _group_cpu(group):
 def test_offline_source_grammar_covers_programmable_catalogue_without_native_admission(monkeypatch):
     from gxworks2.project_profiles import NATIVE_PROJECT_PROFILES
     from gxw.token_profiles import source_token_profile, source_token_capability
-    from gxw import native_diagnostics
-    monkeypatch.setattr(native_diagnostics, 'native_code_reader_scope',
+    from gxw import diagnostic_bindings
+    monkeypatch.setattr(diagnostic_bindings, 'native_code_reader_scope',
                         lambda *args: (_ for _ in ()).throw(AssertionError('native admission used offline')))
     for target in NATIVE_PROJECT_PROFILES:
         for member in [target.cpu, *target.cpu.removesuffix('(RemoteI/O)').split('/')]:

@@ -7,6 +7,7 @@ import re
 from collections import defaultdict
 
 from gxw.declarations import _type_parts
+from plc.identifiers import GX3_IDENTIFIER, GX3_NAME
 from plc.st_frontend import STParseError, indexed_target, parse_source
 from plc.st_source_edits import apply_edits, fresh_name, nodes
 
@@ -15,7 +16,7 @@ from .native_support import DECLARATION_CPUS
 
 
 def _used_names(text, declarations):
-    used = {token.upper() for token in re.findall(r'\w+', text)}
+    used = {token.upper() for token in GX3_IDENTIFIER.findall(text)}
     for group in (declarations.get('global_labels', ()), declarations.get('structs', ()),
                   declarations.get('new_pous', ()),
                   *(group['declarations'] for group in declarations.get('local_labels', ()))):
@@ -26,7 +27,7 @@ def _used_names(text, declarations):
 def _atom_edit(text, node, replacement):
     # Parenthesized atoms include the parentheses in their source range.
     fragment = text[node.span.start:node.span.end]
-    match = re.fullmatch(r'[\s(]*(\w+)[\s)]*', fragment)
+    match = re.fullmatch(rf'[\s(]*({GX3_NAME})[\s)]*', fragment)
     if match and match[1].upper() == node[1]:
         return node.span.start + match.start(1), node.span.start + match.end(1), replacement
     return None

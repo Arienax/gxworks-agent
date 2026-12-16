@@ -3,13 +3,20 @@
 
 """Deterministic SVG preview of the parsed native object graph."""
 from html import escape
-from unicodedata import east_asian_width
+
+from plc.fbd_text import text_cells
 
 from .structured_pou import structured_block_text
 
 from .models import COIL_NODE_KINDS, GXWFormatError, NodeKind
 from .object_model import _ports
 from .semantic import CoilRole, ContactPolarity, LadderEdge, build_semantic_model
+
+
+# Shared with layout_metrics. The native editor draws the pin names inside
+# the connector margins and uses most of a grid row for the glyph height.
+_LABEL_FONTS = {'symbol': 15, 'operand': 20, 'block-title': 20, 'formal': 24}
+_LABEL_STYLES = ''.join(f'.{name}{{font-size:{size}px}}' for name, size in _LABEL_FONTS.items())
 
 
 def render_structured_svg(program, *, sources=None):
@@ -38,7 +45,7 @@ def _render_single(program, sources=None):
     right = max([1, *[n.bbox.right for n in program.nodes], *[max(w.start.x, w.end.x) for w in program.wires]])
     bottom = max([program.canvas_height, *[n.bbox.bottom for n in program.nodes]])
     def label_width(text):
-        return 9 * sum(2 if east_asian_width(c) in ('W', 'F') else 1 for c in text)
+        return text_cells(text) * _LABEL_FONTS['operand'] * 0.6
 
     heading = ''
     if program.blocks:
@@ -55,13 +62,18 @@ def _render_single(program, sources=None):
                 left_edge = min(left_edge, pin - extent)
             else:
                 right_edge = max(right_edge, pin + extent)
+        elif node.kind == NodeKind.FUNCTION_BLOCK:
+            center = (node.bbox.left + node.bbox.right) * unit / 2
+            extent = label_width(node.symbol) / 2
+            left_edge, right_edge = min(left_edge, center - extent), max(right_edge, center + extent)
     extra_y = 24 if heading else 0
     width = max(right_edge - left_edge, label_width(heading)) + 2 * margin
     height = bottom * unit + 2 * margin + extra_y
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="Structured Ladder FBD">',
              '<style>text{font-family:Consolas,"Microsoft YaHei",sans-serif;font-size:13px;fill:#213349}'
              '.wire{stroke:#58748e;stroke-width:2;fill:none}.node{stroke:#254a6e;stroke-width:2;fill:#f4f8fc}'
-             '.symbol{font-size:15px;fill:#174f7d}.port{fill:#fff;stroke:#254a6e;stroke-width:1.5}</style>',
+             f'{_LABEL_STYLES}'
+             '.symbol,.operand{fill:#174f7d}.port{fill:#fff;stroke:#254a6e;stroke-width:1.5}</style>',
              f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
              f'<text class="network-heading" x="{margin}" y="{margin}">{escape(heading)}</text>' if heading else '',
              f'<g transform="translate({margin-left_edge} {margin+extra_y})">']
@@ -105,18 +117,25 @@ def _render_single(program, sources=None):
         elif n.kind in (NodeKind.INPUT, NodeKind.OUTPUT):
             point = n.port_point(0)
             source = n.kind == NodeKind.INPUT
-            parts.append(f'<text class="symbol" x="{point.x*unit+(-6 if source else 6)}" y="{point.y*unit-6}" text-anchor="{"end" if source else "start"}">{escape(n.symbol)}</text>')
+            parts.append(f'<text class="operand" x="{point.x*unit+(-6 if source else 6)}" y="{point.y*unit+7}" text-anchor="{"end" if source else "start"}">{escape(n.symbol)}</text>')
         else:
-            parts.append(f'<rect class="node" x="{x}" y="{y+unit}" width="{width}" height="{max(unit,height-unit)}" rx="3"/>')
+            is_call = n.kind in (NodeKind.FUNCTION, NodeKind.FUNCTION_BLOCK)
+            # Keep the top border between the instance and the type name.
+            top = unit - 5 if is_call else unit
+            parts.append(f'<rect class="node" x="{x}" y="{y+top}" width="{width}" height="{max(unit,height-top)}" rx="3"/>')
             if n.type_name:
-                parts.append(f'<text class="symbol" x="{x+width/2}" y="{y+unit*.6}" text-anchor="middle">{escape(n.symbol)}</text>')
+                parts.append(f'<text class="operand" x="{x+width/2}" y="{y+unit*.65}" text-anchor="middle">{escape(n.symbol)}</text>')
             label = n.type_name or n.symbol or ('RETURN' if n.kind==NodeKind.RETURN else '')
-            parts.append(f'<text x="{x+width/2}" y="{y+unit*1.45}" text-anchor="middle">{escape(label)}</text>')
+            title_style = ' class="block-title"' if is_call else ''
+            parts.append(f'<text{title_style} x="{x+width/2}" y="{y+unit*1.5}" text-anchor="middle">{escape(label)}</text>')
+            inset = 6 + unit // 2 if is_call else 6
+            style = ' class="formal"' if is_call else ''
             for index, (formal, port) in enumerate(zip(_ports(n, sources), n.ports)):
                 name = formal.get('formal_name') or formal['name']
                 px, py = n.port_point(index).x*unit, n.port_point(index).y*unit
                 left = port.local_x == 0
-                parts.append(f'<text x="{px+(6 if left else -6)}" y="{py-5}" text-anchor="{"start" if left else "end"}">{escape(name)}</text>')
+                parts.append(f'<text{style} x="{px+(inset if left else -inset)}" y="{py+(8 if is_call else -5)}" '
+                             f'text-anchor="{"start" if left else "end"}">{escape(name)}</text>')
         for i in range(len(n.ports)):
             p = n.port_point(i)
             negated = bool(n.ports[i].port_kind_code & 8) and n.kind in (

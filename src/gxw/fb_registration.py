@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 
 from .cfb_allocator import append_history_streams
 from .container_writer import replace_project_stream, validate_cfb_streams
-from .declarations import _string
+from .declarations import _string, check_label_name
 from .fb_authoring import _name
 from .integrity import read_project_hdb, rebuild_project_integrity
 from .models import GXWFormatError
@@ -273,7 +273,7 @@ def prepare_ladder_fb(raw, edit):
         for call in calls:
             if not isinstance(call, dict) or set(call) != {'instance', 'arguments'}:
                 raise GXWFormatError('each Ladder FB call requires instance and arguments')
-            instance = _name(call['instance'], project.context['codepage'])
+            instance = check_label_name(call['instance'], project.context['codepage'], ladder=True, short=True)
             if sources.label(instance) or instance.casefold() in seen:
                 raise GXWFormatError('FB instance name is already in use: ' + instance)
             seen.add(instance.casefold())

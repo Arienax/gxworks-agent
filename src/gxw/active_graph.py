@@ -17,6 +17,8 @@ import json
 import re
 from types import SimpleNamespace
 
+from plc.identifiers import GX2_IDENTIFIER, GX2_NAME
+
 from .callable_sources import ProjectCallableSources
 from .connectivity import build_connectivity_graph
 from .models import (GXWFormatError, NodeKind, Point, PortDescriptor, Rect,
@@ -69,7 +71,7 @@ def _port_name_key(value):
     # GX renders a reserved formal such as Next as @'Next'. Recognize only
     # that complete wrapper around the existing Core declaration identifier
     # shape; never trim punctuation or guess an unknown escape sequence.
-    quoted = re.fullmatch(r"@'([^\W\d]\w*)'", value, re.UNICODE)
+    quoted = re.fullmatch(rf"@'({GX2_NAME})'", value)
     return (quoted[1] if quoted else value).casefold()
 
 
@@ -445,7 +447,7 @@ def validate_add_terminal_action(action):
             or set(action) != {'action', 'network', 'template', 'symbol', 'x', 'y'}
             or action['action'] != 'add_terminal' or action['template'] != 'input'
             or not isinstance(action['symbol'], str) or len(action['symbol']) > 255
-            or re.fullmatch(r'[^\W\d]\w*', action['symbol'], re.UNICODE) is None):
+            or not GX2_IDENTIFIER.fullmatch(action['symbol'])):
         raise GXWFormatError('Live add_terminal requires an input template and one declaration identifier')
     _integer(action['network'], maximum=511)
     for key in ('x', 'y'):

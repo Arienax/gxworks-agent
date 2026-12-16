@@ -7,16 +7,37 @@ import re
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
+from plc.identifiers import GX3_IDENTIFIER
 from plc.target_identity import gx3_target_identity
 
 from .container import has_table, read_database
 from .models import AnalysisState, GX3FormatError
 
 _CONFIGS = ("!!Config.xml", "Config.xml")
-_PRM_PROGRAM = re.compile(rb"\x01\x00\x0e\x00(..)((?:[A-Za-z0-9_]\x00)+)\x00\x00", re.S)
+_PRM_PROGRAM = re.compile(rb"\x01\x00\x0e\x00(..)", re.S)
 # The final byte of this record prefix varies by CPU family.
 _PRM_POU_FILES = re.compile(rb"\xff\xff....\x02\x37\x00.", re.S)
-_QPG_NAMES = re.compile(rb"(..)((?:[A-Za-z0-9_]\x00)+)\x00\x00", re.S)
+# QPG counts bytes (including the UTF-16 terminator), CPU.PRM counts code units.
+_QPG_NAMES = re.compile(rb"(?=([\x04-\xff]\x00|[\x00\x02]\x01))")
+
+
+def _program_names(data, *, qpg):
+    for match in (_QPG_NAMES if qpg else _PRM_PROGRAM).finditer(data):
+        size = int.from_bytes(match[1], "little") * (1 if qpg else 2)
+        start = match.end(1)
+        end = start + size
+        if size % 2 or not 4 <= size <= 258 or data[end - 2:end] != b"\0\0":
+            continue
+        try:
+            name = data[start:end - 2].decode("utf-16le")
+        except UnicodeDecodeError:
+            continue
+        # Arbitrary binary fields can look like single UTF-16 characters.
+        # Native QPG POU names are followed by a zero-filled reserved area.
+        if qpg and not name.isascii() and end != len(data) and data[end:end + 32] != bytes(32):
+            continue
+        if GX3_IDENTIFIER.fullmatch(name) or re.fullmatch(r"[0-9][A-Za-z0-9_]*", name):
+            yield name
 
 
 def normalize_guid(value):
@@ -99,10 +120,7 @@ def _compiled_members(container):
             for key in ids:
                 links.setdefault(key, []).append(parts[1])
         elif parts[2] == "Program.qpg":
-            owner["name_candidates"] = list(dict.fromkeys(
-                value.decode("utf-16le") for length, value in _QPG_NAMES.findall(data)
-                if int.from_bytes(length, "little") == len(value) + 2
-            ))
+            owner["name_candidates"] = list(dict.fromkeys(_program_names(data, qpg=True)))
     return paths, links
 
 
@@ -159,10 +177,7 @@ def read_metadata(container):
             values[section] = reader(container)
         except (TypeError, ValueError) as error:
             issues[section] = AnalysisState("unreadable", (str(error),))
-    programs = list(dict.fromkeys(
-        value.decode("utf-16le") for length, value in _PRM_PROGRAM.findall(container.members.get("CPU.PRM", b""))
-        if int.from_bytes(length, "little") == len(value) // 2 + 1
-    ))
+    programs = list(dict.fromkeys(_program_names(container.members.get("CPU.PRM", b""), qpg=False)))
     convert_data, links = values["convert_data"]
     return dict(result, programs=programs, hardware=values["hardware"], parameters=parameters,
                 steps=values["steps"], convert_data=convert_data, pou_links=links, section_states=issues)

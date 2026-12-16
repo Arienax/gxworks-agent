@@ -17,6 +17,7 @@ from functools import lru_cache
 import json
 import re
 
+from plc.identifiers import GX2_IDENTIFIER, encode_gx2_name
 from plc.instruction_steps import (
     default_step_width_catalog, instruction_step_width, native_token_encodings,
     stored_header_width,
@@ -566,11 +567,11 @@ def encode_instruction(op: str, args: Sequence[str | Mapping] = (), *, profile: 
             if arg.startswith("'") and profile == 'fx3u':
                 if op not in _FX_LABEL_BITS and op not in _FX_LABEL_MOVES:
                     raise GXWFormatError('unobserved FX source label instruction form: ' + op)
-                if not text_encoding or not re.fullmatch(r"'[^\W\d]\w*", arg):
+                if not text_encoding or not GX2_IDENTIFIER.fullmatch(arg[1:]):
                     raise GXWFormatError('expected an FX label name and the project encoding')
                 try:
-                    raw = _token(0xdf, arg[1:].encode(text_encoding))
-                except UnicodeError as exc:
+                    raw = _token(0xdf, encode_gx2_name(arg[1:], text_encoding))
+                except (LookupError, UnicodeError) as exc:
                     raise GXWFormatError('FX label is outside the project code page') from exc
             if op in {'CALL', 'CALLP'} and index == 0 and profile == 'fx3u' and plc_model == 'FX3U':
                 from plc.storage.errors import StorageRuleError

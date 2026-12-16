@@ -12,6 +12,8 @@ import copy
 import re
 from collections.abc import Mapping
 
+from plc.identifiers import GX2_NAME
+
 
 def is_ordered_ladder(value):
     return isinstance(value, Mapping) and any(
@@ -26,7 +28,7 @@ def source_record_kind(row):
 def source_label_reference(value):
     """Q/L stored label spelling; its declaration and type need separate binding."""
     return isinstance(value, str) and bool(re.fullmatch(
-        r"'[^\W\d]\w*(?:\[[^\[\]\x00\r\n]+\]|\.[^\W\d]\w*)*", value))
+        rf"'{GX2_NAME}(?:\[[^\[\]\x00\r\n]+\]|\.{GX2_NAME})*", value))
 
 
 def source_grouped_reference(value):

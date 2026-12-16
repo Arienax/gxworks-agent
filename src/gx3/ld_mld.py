@@ -8,6 +8,7 @@ from math import isfinite
 import re
 import struct
 
+from plc.identifiers import GX3_NAME, GX3_NAME_PART, gx3_name
 from plc.st_frontend import STParseError, parse_body
 
 from .ld_builder import (
@@ -27,10 +28,11 @@ _CONTACT_TYPES = dict(no="NO", nc="NC", rising="P", falling="F")
 _COMPARISON_TYPES = {**_INTEGER_WIDTHS, "float": "float", "string": "string"}
 _UNCONDITIONAL = {"FOR", "NEXT", "FEND", "SRET", "IRET"}
 _OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LC"}
-_CALL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 _REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:E[+-]?[0-9]+)?)", re.ASCII | re.I)
 _INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
-_REFERENCE = re.compile(r"@?[^\W\d]\w*(?:(?:[.\\][^\W\d]\w*)|\[[^\[\]\s]+\])*")
+_SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
+_REFERENCE = re.compile(rf"@?{GX3_NAME}(?:[.\\]{GX3_NAME}|{_SUBSCRIPT})*")
+_BIT_REFERENCE = re.compile(_REFERENCE.pattern + r"\.[0-9]+")
 _REAL_ARITHMETIC = {"E" + symbol + suffix for symbol in "+-*/" for suffix in ("", "P")}
 # EBIN reads packed decimal notation and writes REAL. Only EBCD reads a REAL source.
 _REAL_SOURCES = {"EMOV": 1, "EMOVP": 1, "DEMOV": 1, "DEMOVP": 1, "EBCD": 1, "EBCDP": 1,
@@ -127,7 +129,9 @@ def _operand(value, cpu, path, *, real=False):
                  and token.upper() not in {"TRUE", "FALSE"}, path, "GX3_LD_REAL_OPERAND",
                  "实数源操作数需要 REAL 设备或标签、JSON 数值或 E 常量。",
                  '例如填写 D20、60、75.5 或 "E60"。整数常量 "K60" 请改为 60 或 "E60"。')
-    _require(0 < len(token) <= 512 and _TOKEN.fullmatch(token) and not _INVALID_COMMENT_CHAR.search(token),
+    _require(0 < len(token) <= 512 and _TOKEN.fullmatch(token) and not _INVALID_COMMENT_CHAR.search(token)
+             and (token.isascii() or token.startswith('"') or _REFERENCE.fullmatch(token)
+                  or _BIT_REFERENCE.fullmatch(token)),
              path, "GX3_LD_OPERAND_TYPE", "操作数必须是单个三菱操作数、整数或有限浮点数。", "请逐项填写 args。")
     upper = token.upper()
     if cpu in LD_M8000_UNAVAILABLE and re.fullmatch(r"M0*8000(?:L?Z[0-9]+)?", upper):
@@ -253,7 +257,7 @@ def _branch(conditions, commands, cpu, path):
 
 
 def _call_name(value, path):
-    _require(isinstance(value, str) and _CALL_NAME.fullmatch(value), path, "GX3_LD_CALL_NAME",
+    _require(gx3_name(value), path, "GX3_LD_CALL_NAME",
              "实例、函数和引脚名称须为标识符。", "请填写声明中的名称。")
     return value
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from .identifiers import GX2_IDENTIFIER
 from .st_frontend import parse_source
 from .st_semantics import bind_arguments, fx_negated_int_quotient
 from .st_source_edits import apply_edits as _apply, fresh_name as _fresh, nodes
@@ -127,7 +128,7 @@ def _calls(text, parsed, supplied, changes, plc_model):
 
 
 def _locals(text, parsed, supplied, changes):
-    used = {n.upper() for n in re.findall(r'\w+', text)} | {r['name'].upper() for r in supplied}
+    used = {n.upper() for n in GX2_IDENTIFIER.findall(text)} | {r['name'].upper() for r in supplied}
     edits = []
     for unit in parsed.units:
         for decl in unit.declarations:
@@ -181,7 +182,7 @@ def _single_write(text, parsed, supplied, changes):
     body = list(nodes(program.body))
     if any(n.kind in ('return', 'jump') for n in body):
         return text
-    used = {n.upper() for n in re.findall(r'\w+', text)} | {r['name'].upper() for r in rows}
+    used = {n.upper() for n in GX2_IDENTIFIER.findall(text)} | {r['name'].upper() for r in rows}
     edits, extra, publish = [], [], []
     for name, row in coils.items():
         writes = [s for s in body if s.kind == 'assign' and s[1].kind == 'atom' and s[1][1] == name]
@@ -292,7 +293,7 @@ def _program_outputs(text, parsed, supplied, changes):
 def _int_comparisons(text, parsed, supplied, changes):
     """Use GX2's native signed comparison explicitly, at the original evaluation point."""
     program = next(u for u in parsed.units if u.kind == 'program')
-    used = {s.upper() for s in re.findall(r'\w+', text)} | {r['name'].upper() for r in supplied}
+    used = {s.upper() for s in GX2_IDENTIFIER.findall(text)} | {r['name'].upper() for r in supplied}
     temps, edits = {}, []
     for branch in nodes(program.body):
         if branch.kind != 'if':

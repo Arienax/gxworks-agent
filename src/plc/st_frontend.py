@@ -14,6 +14,8 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 import re
 
+from plc.identifiers import GX2_NAME, GX3_NAME, st_identifier_view
+
 
 class STParseError(ValueError):
     def __init__(self, message, offset=0):
@@ -132,7 +134,7 @@ _GX3_TOKENS = re.compile(
 )
 
 
-def _gx3_projection(raw, *, prefix=0):
+def _gx3_projection(raw, *, prefix=0, original=None):
     from plc.validation import DEVICE_ADDRESS_RE
 
     view = bytearray(raw)
@@ -146,10 +148,10 @@ def _gx3_projection(raw, *, prefix=0):
         if kind == 'block':
             end = raw.find(b'*)' if token == b'(*' else b'*/', cursor)
             if end == -1:
-                raise STParseError('Unterminated ST block comment', len(raw[prefix:start].decode('utf-8')))
+                raise STParseError('Unterminated ST block comment', len((original or raw)[prefix:start].decode('utf-8')))
             nested = raw.find(token, cursor, end)
             if nested != -1:
-                raise STParseError('Nested ST block comment', len(raw[prefix:nested].decode('utf-8')))
+                raise STParseError('Nested ST block comment', len((original or raw)[prefix:nested].decode('utf-8')))
             cursor = end + 2
             if token == b'/*':
                 view[start:cursor] = re.sub(rb'[^\r\n]', b' ', raw[start:cursor])
@@ -178,14 +180,20 @@ class _Adapter:
             raise STUncovered('ST source is absent or exceeds the inspection size limit')
         self.source = source
         self.prefix = 'PROGRAM __BODY__\n' if body else ''
-        self.raw = (self.prefix + source + ('\nEND_PROGRAM' if body else '')).encode('utf-8')
+        wrapped = self.prefix + source + ('\nEND_PROGRAM' if body else '')
+        try:
+            self.raw = wrapped.encode('utf-8')
+        except UnicodeEncodeError as error:
+            raise STParseError('Invalid Unicode surrogate in ST source', error.start - len(self.prefix)) from error
         self.line_starts = [0, *(match.end() for match in re.finditer('\n', source))]
         self.byte_offsets = None
         if not source.isascii():
             self.byte_offsets = array('I', [0])
             for char in source:
                 self.byte_offsets.append(self.byte_offsets[-1] + len(char.encode('utf-8')))
-        projected = _gx3_projection(self.raw, prefix=len(self.prefix)) if gx3 else self.legacy_projection()
+        view = self.raw if source.isascii() else st_identifier_view(wrapped, gx3=gx3).encode('utf-8')
+        projected = (_gx3_projection(view, prefix=len(self.prefix), original=self.raw)
+                     if gx3 else self.legacy_projection(view))
         try:
             import tree_sitter
             import tree_sitter_iec61131_3_st
@@ -232,7 +240,8 @@ class _Adapter:
                 raise MissingStructureTerminator(missing_ends)
             raise STParseError('Invalid ST syntax')
 
-    def legacy_projection(self):
+    @staticmethod
+    def legacy_projection(raw):
         # A bit-qualified GX device is an identifier, rather than a floating
         # member name. Equal-length projection keeps every byte position intact.
         from plc.validation import DEVICE_ADDRESS_RE
@@ -240,7 +249,7 @@ class _Adapter:
             token = match.group()
             return token.replace('.', '_') if DEVICE_ADDRESS_RE.fullmatch(token) else token
         projected = re.sub(rb'\b[A-Za-z]+[0-9A-Fa-f]+\.[0-9]+\b',
-            lambda m: view(re.match(r'.*', m.group().decode())).encode(), self.raw)
+            lambda m: view(re.match(r'.*', m.group().decode())).encode(), raw)
         projected = re.sub(rb'\bW?STRING\s*\[[0-9]+\]',
             lambda m: m.group().replace(b'[', b'(').replace(b']', b')'), projected, flags=re.I)
         # The native declaration formatter spells stored class 10 VAR_RETAIN.
@@ -533,7 +542,8 @@ def parse_source(source, *, gx3=True):
     # Only choose the input form, never a second parsing backend.
     comments = r'(?s)\(\*.*?\*\)|//[^\n]*' + (r'|/\*.*?\*/' if gx3 else '')
     head = re.sub(comments, ' ', source).lstrip() if isinstance(source, str) else ''
-    if re.match(r'(PROGRAM|FUNCTION_BLOCK|FUNCTION|TYPE)\b', head, re.I):
+    first = re.match(GX3_NAME if gx3 else GX2_NAME, head)
+    if first and first[0].upper() in {'PROGRAM', 'FUNCTION_BLOCK', 'FUNCTION', 'TYPE'}:
         return parse_unit(source, gx3=gx3)
     return SourceUnit([parse_body(source, gx3=gx3)], [], {}, body_only=True)
 

@@ -9,8 +9,10 @@ import base64
 from dataclasses import replace
 import re
 
+from plc.identifiers import GX2_IDENTIFIER, encode_gx2_name
+
 from .callable_sources import ProjectCallableSources
-from .declarations import (BASIC_TYPES, CLASS_CODES, _type_parts, edit_declarations,
+from .declarations import (BASIC_TYPES, CLASS_CODES, _type_parts, check_label_name, edit_declarations,
                            parse_declarations)
 from .models import GXWFormatError
 from .native_write import workspace_body
@@ -157,6 +159,15 @@ def _global_snapshot(sources, logical):
     return dict(name=logical.removesuffix('.gh'),kind='global_table',declarations=rows)
 
 
+def _ladder_globals(sources):
+    # A mixed project can have globals used solely by ST or structured FBD.
+    # Apply the narrower table width when all registered owners are Ladder/SFC.
+    streams = getattr(sources, 'source_streams', {})
+    groups = getattr(sources, 'source_groups', None)
+    return bool(groups) and all(name in streams and streams[name][source_payload_offset(streams[name])] in (1, 240)
+                                for name in groups)
+
+
 def _global_plan(config, sources, command, caller):
     if (set(command)-{'operation','source_name','declarations','device_profile'}
             or not {'operation','source_name','declarations'}<=command.keys() or not isinstance(command['declarations'],list)):
@@ -175,13 +186,14 @@ def _global_plan(config, sources, command, caller):
         before=dict(name=logical.removesuffix('.gh'),kind='global_table',declarations=[])
     else: before = _global_snapshot(sources,logical)
     rows = [dict(row) for row in before['declarations']]
+    ladder = _ladder_globals(sources)
     seen = set()
     from plc.device_policy import device_address
     for supplied in command['declarations']:
         allowed={'name','data_type','class_name','kind','initial_value','comment','device','iec_address','member_devices'}
         if not isinstance(supplied,dict) or set(supplied)-allowed or not {'name','data_type'} <= supplied.keys():
             raise GXWFormatError('invalid global declaration fields')
-        name = _name(supplied['name'],config['codepage'])
+        name = check_label_name(supplied['name'], config['codepage'], ladder=ladder)
         if name.casefold() in seen:
             raise GXWFormatError('duplicate global declaration upsert: '+name)
         seen.add(name.casefold())
@@ -195,6 +207,8 @@ def _global_plan(config, sources, command, caller):
             if kind!='variable': raise GXWFormatError('basic global requires variable kind')
             initial = BASIC_TYPES[base][1] if not bounds else ''
         elif kind=='function_block':
+            if ladder:
+                check_label_name(name, config['codepage'], ladder=True, short=True)
             sources.definition(base,'FUNCTION_BLOCK')
             if bounds: raise GXWFormatError('global FB instances must be scalar')
             initial=''
@@ -274,6 +288,7 @@ def _pou_labels_plan(config, streams, groups, sources, command, caller):
         if (not isinstance(row,dict) or not {'name','data_type'}<=row.keys()
                 or set(row)-{'name','data_type','class_name','kind','initial_value','comment'}):
             raise GXWFormatError('POU declarations require name and data_type')
+        check_label_name(row['name'], config['codepage'])
         if row['name'].casefold() in seen: raise GXWFormatError('duplicate POU declaration upsert')
         seen.add(row['name'].casefold())
         base,bounds=_type_parts(row['data_type'])
@@ -377,10 +392,10 @@ def _context(raw, *, require_fbd=False, allow_source_gaps=False):
 
 
 def _name(name, codepage):
-    if not isinstance(name, str) or len(name) > 255 or not re.fullmatch(r'[^\W\d]\w*', name, re.UNICODE):
+    if not isinstance(name, str) or len(name) > 255 or not GX2_IDENTIFIER.fullmatch(name):
         raise GXWFormatError('invalid project definition name')
     try:
-        name.encode('cp' + str(codepage))
+        encode_gx2_name(name, 'cp' + str(codepage))
     except (LookupError, UnicodeError) as error:
         raise GXWFormatError('definition name cannot be represented by the project codepage') from error
     return name
@@ -405,7 +420,7 @@ def _definition_rows(config, sources, document, declarations, *, structure=False
             allowed |= {'class_name', 'kind'}
         if not isinstance(row, dict) or set(row) - allowed or not {'name', 'data_type'} <= row.keys():
             raise GXWFormatError('invalid definition declaration fields')
-        _name(row['name'], config['codepage'])
+        check_label_name(row['name'], config['codepage'])
         if row['name'].casefold() in seen:
             raise GXWFormatError('duplicate definition member: ' + row['name'])
         seen.add(row['name'].casefold())

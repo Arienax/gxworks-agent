@@ -9,6 +9,7 @@ from gx3.devices import split_device
 from gx3.fbddb import FBD_DECLARATION_SUPPORT, fbd_project_interfaces
 from gx3.labels import global_label_declarations
 from gxworks3 import catalog_cache
+from plc.identifiers import gx3_name
 from plc.st_frontend import STParseError, parse_source
 
 
@@ -111,7 +112,6 @@ _INTENTS = (
     ("division", r"\bdiv(?:ide|ision)?\b|除法|相除|除以", ("DIV",), "第一个输入除以第二个。INT 结果取整数商，除数必须非零。"),
 )
 _PIN_CLASSES = {"VAR_INPUT": "inputs", "VAR_OUTPUT": "outputs"}
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PHYSICAL_IO = re.compile(r"\b[XY][0-9][0-9A-F]*\b", re.I | re.ASCII)
 _INSTANCE_COUNT = re.compile(
     r"([0-9]+|[一二两三四五六七八九十]+)\s*(?:个|路|套)?\s*(?:(?:相互|互相)?(?:独立|不同|单独)的?)?\s*"
@@ -154,7 +154,7 @@ def _reuse_intent(requirement):
 
 
 def _fb_interface(name, rows, source, *, en_eno=True):
-    if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+    if not gx3_name(name):
         return None
     ports = {"inputs": [], "outputs": []}
     if en_eno:
@@ -168,7 +168,7 @@ def _fb_interface(name, rows, source, *, en_eno=True):
             continue
         pin = row.get("name")
         data_type = row.get("data_type") or row.get("type")
-        if (not isinstance(pin, str) or not _IDENTIFIER.fullmatch(pin) or pin.casefold() in seen
+        if (not gx3_name(pin) or pin.casefold() in seen
                 or not isinstance(data_type, str) or not data_type.strip() or data_type.startswith("unknown_type:")):
             return None
         seen.add(pin.casefold())
@@ -204,7 +204,8 @@ def build_gx3_fbd_context(cpu, version, requirement, project=None, *, new_pous=(
         intents.append(dict(intent=intent, conditions=conditions,
                             blocks=[available[name]["name"] for name in admitted],
                             status="available" if admitted else "interface_unavailable"))
-    mentioned = [name for name in available if re.search(rf"\b{re.escape(name)}\b", lower, re.ASCII)]
+    mentioned = [name for name in available if (re.search(rf"\b{re.escape(name)}\b", lower, re.ASCII)
+                                                if name.isascii() else name in lower)]
     ordered = dict.fromkeys((*priority, *mentioned, *available))
     result = dict(cpu=cpu, version=version, blocks=[available[name] for name in ordered], intents=intents,
                   local_labels=declarations, global_labels=global_label_declarations((project or {}).get("labels", {})),

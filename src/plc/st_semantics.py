@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from copy import copy
 import re
+from plc.identifiers import GX2_NAME, GX3_NAME
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members, target_series
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
@@ -100,6 +101,9 @@ def expression_numeric_type(node, symbols, *, reference):
 
 def literal_value(text):
     """Decode source literals; names return None, malformed literals raise."""
+    if not text.isascii() and not any(ch in text for ch in ("'", '"', '#')):
+        # Full-width digits in a label are not an IEC decimal literal.
+        return None
     token = text.upper().replace('_', '')
     declared, base, payload = None, None, text
     if '#' in token and token.split('#', 1)[0] not in {'2', '8', '16', 'T', 'TIME'}:
@@ -334,7 +338,7 @@ class Symbols:
                 if type(value) is not int:
                     raise STUncovered('Array bound is not a bound integer constant: ' + match[0])
                 return str(value)
-            dimensions = re.sub(r'\b[A-Za-z_]\w*\b', bound, array[1])
+            dimensions = re.sub(GX3_NAME if self.gx3 else GX2_NAME, bound, array[1])
             text = 'ARRAY [' + dimensions + '] OF ' + array[2]
         base, bounds = _type_parts(text)
         if base.upper() in seen:
