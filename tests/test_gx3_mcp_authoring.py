@@ -1478,7 +1478,7 @@ def test_declaration_xml_rejects_instruction_and_standard_function_names(name):
 def test_fx5u_st_fb_input_rejects_the_native_stop_mnemonic():
     from gxworks3.project_xml import preflight_declarations
 
-    fb = dict(name="MotorControl", pou_type="function_block", local_labels=[
+    fb = dict(name="MotorControl", pou_type="function_block", st_text="M0 := TRUE;", local_labels=[
         dict(name="Stop", data_type="BOOL", **{"class": "VAR_INPUT"}),
     ])
     with pytest.raises(ValueError, match="STOP.*bStopRequest"):
