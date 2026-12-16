@@ -145,14 +145,15 @@ def test_offline_original_existing_fb_new_instance_and_port_edit_preserve_defini
     old, new = read_offline_project(raw), read_offline_project(result.data)
     changed = {key for key in old.streams if old.streams[key] != new.streams[key]}
     expected_changes = {expected['source'], context.sources.local_table}
-    if index == 602:  # FDCounter has a project FBD body, unlike the ST and library controls.
+    if index in (0, 600, 602):  # Two project ST definitions and a project FBD definition. CTD is external.
         from src.gxw.compiler_call_tree import parse_compiler_call_tree
         expected_changes.add('CallTree.dat')
         tree = parse_compiler_call_tree(new.streams['CallTree.dat'])
         refs = [{n.ascii_key: {r.ascii_key for r in n.references} for n in nodes} for nodes in tree.maps]
-        caller = '23, , , POU_01'
-        item = '28, , FDCOUNTER, ' + clone['symbol'].upper()
-        assert {'27, , , FDCOUNTER', item} <= refs[1][caller]
+        caller = '23, , , ' + old.select(expected['source'])['name'].upper()
+        definition = prototype.type_name.upper()
+        item = f'28, , {definition}, ' + clone['symbol'].upper()
+        assert {'27, , , ' + definition, item} <= refs[1][caller]
         assert caller in refs[2][item]
     assert changed == expected_changes
     # Deleting the graphic keeps its now-unused declaration and every definition.

@@ -465,6 +465,22 @@ def _dual_fbd_project():
         dict(id='hold', template='coil', symbol='StateBit')], wires=[
         {'from': 'rail.OUT', 'to': 'start.IN'}, {'from': 'start.OUT', 'to': 'hold.IN'}])])
     raw = generate_object_project(body, baseline=raw).data
+    return _wire_fbd_instances(raw)
+
+
+def _dual_st_project(text='StateBit := SignalBit;'):
+    from gxw.fb_registration import create_st_fb
+    from gxw.project_templates import blank_fbd_baseline
+
+    cmd = dict(operation='create_st_fb', source_name='LatchFB', st_text=text, declarations=[
+        dict(name='SignalBit', class_name='VAR_INPUT', data_type='BOOL'),
+        dict(name='StateBit', class_name='VAR_OUTPUT', data_type='BOOL')])
+    return _wire_fbd_instances(create_st_fb(blank_fbd_baseline('Q04UDV'), cmd, save_policy='checked').data)
+
+
+def _wire_fbd_instances(raw):
+    from gxw.object_model import generate_object_project
+
     nets = [dict(nodes=[dict(id='src'+k, template='input', symbol=f'X{i}'),
                         dict(id='call'+k, template='function_block:LatchFB', symbol='Inst'+k),
                         dict(id='sink'+k, template='output', symbol=f'Y{i}')], wires=[
@@ -475,9 +491,10 @@ def _dual_fbd_project():
     return result.data
 
 
-def test_fbd_new_instances_join_both_call_tree_maps_without_ld_aliases():
+@pytest.mark.parametrize('make', [_dual_fbd_project, _dual_st_project])
+def test_fbd_new_instances_join_both_call_tree_maps_without_ld_aliases(make):
     from gxw.compiler_call_tree import parse_compiler_call_tree
-    project = read_offline_project(_dual_fbd_project())
+    project = read_offline_project(make())
     caller = project.select()
     tree = parse_compiler_call_tree(project.streams['CallTree.dat'])
     refs = [{n.ascii_key: {r.ascii_key for r in n.references} for n in nodes} for nodes in tree.maps]
@@ -498,6 +515,28 @@ def _break_reverse_reference(raw, instance):
     changed = bytearray(data)
     changed[ref.offset + len(ref.raw) - 1] ^= 1
     return write_project_replacements(raw, {name: (p.mapping[name], data, bytes(changed))}, invalidate=False).data
+
+
+def test_structured_fbd_conversion_checks_st_body_caller_and_declarations(monkeypatch):
+    from gxw import fb_conversion
+
+    raw = _dual_st_project()
+    assert fb_conversion.has_fb_definitions(raw)
+    caller = read_offline_project(raw).select()['name']
+    names = {owner + suffix for owner in (caller, 'LatchFB') for suffix in ('.Program.pou', '.Labels.lh')}
+    for pending in names:
+        monkeypatch.setattr(fb_conversion, 'conversion_state',
+                            lambda p, name: 'pending' if name == pending else 'converted')
+        with pytest.raises(GXWFormatError, match='pending: ' + pending):
+            fb_conversion.verify_fb_conversions(raw, raw)
+    monkeypatch.setattr(fb_conversion, 'conversion_state', lambda *_: 'converted')
+    result = fb_conversion.verify_fb_conversions(raw, raw)
+    assert result == {'fbd_fb_conversion': dict(converted=sorted(names), matched_calls=2,
+                                                callee_languages=['st'], instance_count=2)}
+    with pytest.raises(GXWFormatError, match='CallTree.dat'):
+        fb_conversion.verify_fb_conversions(raw, _break_reverse_reference(raw, 'InstB'))
+    with pytest.raises(GXWFormatError, match='ST FB body changed'):
+        fb_conversion.verify_fb_conversions(raw, _dual_st_project('StateBit := NOT SignalBit;'))
 
 
 def test_structured_fbd_conversion_compares_graph_and_both_instances(monkeypatch):

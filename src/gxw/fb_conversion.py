@@ -12,9 +12,17 @@ from .offline_project import read_offline_project
 from .source_header import source_payload_offset
 
 
+def graph_fb_definitions(sources):
+    """Project POU bodies usable by an FBD caller. Library bodies use .lnb."""
+    return [s for s in sources if s['unit_kind'] == 'function_block'
+            and s['language'] in ('st', 'fbd') and s['source_name'].endswith('.pou')]
+
+
 def has_fb_definitions(data):
-    return any(s['unit_kind'] == 'function_block' and s['language'] in ('ladder', 'fbd')
-               for s in read_offline_project(data).sources())
+    sources = read_offline_project(data).sources()
+    return (any(s['unit_kind'] == 'function_block' and s['language'] == 'ladder' for s in sources)
+            or (any(s['unit_kind'] == 'program' and s['language'] == 'fbd' for s in sources)
+                and bool(graph_fb_definitions(sources))))
 
 
 def conversion_state(project, name):
@@ -73,21 +81,21 @@ class _GraphCall(NamedTuple):
     definition: str
     instance: str
     fb_source: str
+    fb_language: str
     caller_table: str
     fb_table: str
     instance_table: str
 
 
 def _graph_calls(project):
-    """Select direct calls to project-defined graphical FBs, excluding library blocks and LD."""
+    """Select direct FBD Program calls to project-defined FBD and ST blocks."""
     from .callable_sources import ProjectCallableSources
     from .structured_pou import parse_structured_pou
 
     sources = project.sources()
     definitions = defaultdict(list)
-    for source in sources:
-        if source['unit_kind'] == 'function_block' and source['language'] == 'fbd':
-            definitions[source['name'].casefold()].append(source)
+    for source in graph_fb_definitions(sources):
+        definitions[source['name'].casefold()].append(source)
     if not definitions:
         return []
     calls = []
@@ -117,7 +125,7 @@ def _graph_calls(project):
                     or resolved.get('library') or resolved['source_kind'] != 'project_labels'):
                 raise GXWFormatError(f'Unresolved FBD FB instance in {logical}: {node.symbol}')
             calls.append(_GraphCall(logical, index, owner['name'], definition['name'], node.symbol,
-                                    fb, context.local_table, table, instance[0]))
+                                    fb, definition['language'], context.local_table, table, instance[0]))
     return calls
 
 
@@ -130,22 +138,25 @@ def verify_fbd_conversion(original, current):
         return {}
     if calls != _graph_calls(current):
         raise GXWFormatError('Saved FBD FB call sites, instances or definition owners changed')
-    bodies, labels, registered = set(), set(), {}
+    bodies, labels, registered = {}, set(), {}
     for call in calls:
-        bodies.update((call.caller_source, call.fb_source))
+        bodies[call.caller_source] = 'fbd'
+        bodies[call.fb_source] = call.fb_language
         labels.update((call.caller_table, call.fb_table, call.instance_table))
         instances, _ = registered.setdefault((call.caller, call.definition), (set(), set()))
         instances.add(call.instance)
-    for name in sorted(bodies | labels):
+    for name in sorted(bodies.keys() | labels):
         if conversion_state(current, name) != 'converted':
             raise GXWFormatError(f'GX Works2 left an FBD FB source or declaration pending: {name}')
         if name in bodies:
             if workspace_body(original.streams[name]) != workspace_body(current.streams[name]):
-                raise GXWFormatError(f'Native FBD graph changed: {name}')
+                kind = 'ST FB body' if bodies[name] == 'st' else 'FBD graph'
+                raise GXWFormatError(f'Native {kind} changed: {name}')
         elif declaration_fields(original, name) != declaration_fields(current, name):
             raise GXWFormatError(f'Native FBD label declarations changed: {name}')
     check_structured_registration(original, current, registered)
-    return dict(converted=sorted(bodies | labels), matched_calls=len(calls),
+    return dict(converted=sorted(bodies.keys() | labels), matched_calls=len(calls),
+                callee_languages=sorted({call.fb_language for call in calls}),
                 instance_count=sum(len(instances) for instances, _ in registered.values()))
 
 
@@ -154,10 +165,10 @@ def verify_fb_conversions(before, saved, *, edit_base=None):
 
     result = {}
     original = read_offline_project(before)
-    languages = {s['language'] for s in original.sources() if s['unit_kind'] == 'function_block'}
-    if 'ladder' in languages:
+    sources = original.sources()
+    if any(s['unit_kind'] == 'function_block' and s['language'] == 'ladder' for s in sources):
         result['ladder_fb_conversion'] = verify_ladder_conversion(before, saved, edit_base=edit_base)
-    if 'fbd' in languages:
+    if graph_fb_definitions(sources) and any(s['unit_kind'] == 'program' and s['language'] == 'fbd' for s in sources):
         fbd = verify_fbd_conversion(original, read_offline_project(saved))
         if fbd:
             result['fbd_fb_conversion'] = fbd

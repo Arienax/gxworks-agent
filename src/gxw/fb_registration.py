@@ -188,16 +188,16 @@ def register_fb(raw, name, language):
 
 
 def register_fbd_instances(baseline, replacements):
-    """Add newly placed project FBD instances to the saved Program's call tree."""
+    """Register project-defined ST and FBD instances added to a graphical Program."""
     from .compiler_call_tree import register_call_tree_fb
+    from .fb_conversion import graph_fb_definitions
     from .models import NodeKind
     from .structured_pou import parse_structured_pou
 
     project = read_offline_project(baseline)
     tree = project.streams['CallTree.dat']
     sources = project.sources()
-    definitions = {s['name'].casefold(): s['name'] for s in sources
-                   if s['unit_kind'] == 'function_block' and s['language'] == 'fbd'}
+    definitions = {s['name'].casefold(): s['name'] for s in graph_fb_definitions(sources)}
     if not definitions:
         return
     for caller in sources:
