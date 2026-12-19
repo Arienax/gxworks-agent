@@ -652,6 +652,7 @@ Owns cross-cutting orchestration that does not fit a narrower stable owner. New 
 | `tests/test_execution_coordinator.py` | focused coverage for execution coordinator |
 | `tests/test_execution_read.py` | focused coverage for execution read |
 | `tests/test_read_continuation.py` | saved-program repair and readable document continuation paging contract |
+| `tests/test_normalization_receipts.py` | normalization summaries, permission-bound detail pages, replay and MCP transport limits |
 | `tests/test_hardware_read_only.py` | focused coverage for hardware read only |
 <!-- TEST-BOUNDARY-REGISTRY-END -->
 

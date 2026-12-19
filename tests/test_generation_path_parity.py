@@ -451,7 +451,8 @@ def _parity(candidate, store, project_id, directory, monkeypatch, *, previous=No
     assert data["validation_profile"] == api["metadata"]["validation_profile"] == PROFILE
     assert data["normalization"] == api["metadata"]["normalization"]
     for key in ("changes", "skipped"):
-        assert all(set(item) == {"message", "network_ids"} for item in data["normalization"][key])
+        fields = {"message", "network_ids"} | ({"reason"} if key == "skipped" else set())
+        assert all(set(item) == fields for item in data["normalization"][key])
     assert set(api["artifacts"]) == ARTIFACT_NAMES
     # Check actual CSV, comments, SVG, ladder JSON and IR bytes, not just
     # that both paths claim to have compiled or supply identically named files.
@@ -598,7 +599,7 @@ def _save(service, project_id, api, action, *, path, base_id=None, request_id):
 @pytest.mark.parametrize("path", ["api", "mcp"])
 @pytest.mark.parametrize("mode", ["full", "partial"])
 def test_full_and_partial_edits_save_reload_and_preview_with_generation_profile(
-    tmp_path, monkeypatch, path, mode,
+    tmp_path, monkeypatch, path, mode, source_only_ladder,
 ):
     store, project_id = _project(tmp_path, conflict=True)
     # Both versions retain duplicate Y0 writers and a selected-approach

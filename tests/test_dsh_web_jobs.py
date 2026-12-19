@@ -500,6 +500,38 @@ def test_dsh_external_change_after_own_save_still_ends_job(offline_web):
         assert len(service.projects.raw_project(project_id)['versions']) == 1
 
 
+@pytest.mark.parametrize('mode', ['references_only', 'full_facts'])
+def test_host_reuses_saved_receipt_without_research_or_a_second_save(offline_web, monkeypatch, mode):
+    open_web, _, queries = offline_web
+    monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', mode)
+    restored = []
+
+    def author(runtime):
+        tool, = (row['function'] for row in runtime.request('/tools')['tools']
+                 if row['function']['name'] == 'gxworks_read_context_unit')
+        assert set(tool['parameters']['properties']) == {'id', 'ids'}
+        data = runtime.tool('create_program_candidate', ladder={'r': [
+            {'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
+            {'b': [{'i': ['NO X1'], 'o': ['COIL Y1']}]}]})
+        action, = data['next_actions']
+        assert action['tool'] == tool['name']
+        assert action['arguments']['id'] == data['normalization']['skipped_summary']['detail_ref']
+        count = len(queries)
+        for _ in range(2):
+            restored.append(runtime.tool(action['tool'], **action['arguments'])['normalization'])
+        assert len(queries) == count
+
+    service, client = open_web(author)
+    with client:
+        pid = create_project(client)
+        job = submit(client, pid, 'direct_generation', 'receipt', text='X0 controls Y0. X1 controls Y1.')
+        output = completed(client, service, job)
+        assert output['status'] == 'saved'
+        version = service.projects.raw_version(pid, output['version_id'])
+        assert restored == [version['normalization']] * 2
+        assert len(service.projects.raw_project(pid)['versions']) == 1
+
+
 def test_manual_workflow_reads_pages_then_saves_positional_word_shift(offline_web, monkeypatch):
     open_web, _, _ = offline_web
     monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', 'references_only')
@@ -515,7 +547,7 @@ def test_manual_workflow_reads_pages_then_saves_positional_word_shift(offline_we
 
     def author(runtime):
         names = {row['function']['name'] for row in runtime.request('/tools')['tools']}
-        assert 'read_official_manual_pages' in names and 'gxworks_read_context_unit' not in names
+        assert 'read_official_manual_pages' in names and 'gxworks_read_context_unit' in names
         assert 'knowledge_version' not in runtime.prompt
         context = runtime.prompt['engineering_context']
         assert 'instruction_research' not in context

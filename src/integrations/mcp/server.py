@@ -35,11 +35,11 @@ HOSTED_READ_INSTRUCTIONS = (
 
 WORKFLOW_INSTRUCTIONS = (
     f"GXWorks Agent {PROJECT_URL}. "
-    "Inspect .gxw with inspect_gxw_project and .gx3 with inspect_gx3_project. Reuse source_ref for read-only analysis "
-    "or gx3_ref for GX3. Never select an unrelated project. For GX2 generation or edits, use get_generation_context "
-    "on the intended project. Use Direct for specified logic or porting. Ask only for missing facts. "
-    "Follow the tool's schema, output_contract and next_actions. Use search_plc_manual for PLC knowledge gaps. "
-    "Reuse $conversation_ref or restore it with gxworks_read_context_unit. "
+    "Inspect .gxw via inspect_gxw_project (read-only source_ref), .gx3 via inspect_gx3_project (gx3_ref). "
+    "Use get_generation_context on the intended GX2 project for generation and edits. "
+    "Use Direct for specified logic or porting. Ask only for missing facts. "
+    "Follow schema, output_contract and next_actions. Check PLC gaps via search_plc_manual. "
+    "Use gxworks_read_context_unit for $conversation_ref or optional skipped_summary.detail_ref (id, then next_ref). "
 ) + CLIENT_MANAGED_READ_INSTRUCTIONS + (
     "Report task, save, compile, cold reopen and behavior results separately. Report native_summary errors, "
     "compiler warnings, program-check warnings and warning_total separately. Null counts are unknown. "
@@ -55,21 +55,21 @@ WORKFLOW_INSTRUCTIONS = (
 )
 
 SERVER_INSTRUCTIONS = WORKFLOW_INSTRUCTIONS + (
-    "Standalone reads the bound snapshot. confirmation_required leaves the candidate unsaved and imports unexecuted."
+    "Standalone reads the bound snapshot. confirmation_required leaves the candidate unsaved and imports unexecuted. "
+    "locate_native_code_steps returns CAPABILITY_UNSUPPORTED."
 )
 SERVICE_SERVER_INSTRUCTIONS = WORKFLOW_INSTRUCTIONS + (
     "Service uses the bound workbench project and its approval policy. Check proposal status with get_operation_status. "
     "The agent cannot approve a pending proposal. Leave it for operator review."
 )
 LOCAL_SERVER_INSTRUCTIONS = (
-    "GXWorks Agent runs independently and no Web workbench is required. When the user says a GX2 project is "
-    "already selected, skip project discovery and start the requested operation. For version checks and simulator "
-    "results call get_operation_status first. On NO_PROJECT_SELECTED use list_projects and select_project. "
-    "Use create_project for GX2. For new GX3 ST, call get_gx3_st_context with the process requirement before "
-    "drafting, then validate_gx3_st and create_gx3_project. "
-    "Use Design for open-ended requirements and wait for human confirmation. "
-    "Local edits can save a version. Bind live edits to the actual window and check readback before reporting success. "
-    "Respect startup consent. For keyed requests recover GX2 with get_operation_status and GX3 with get_gx3_compile_status. "
+    "Local mode runs independently and no Web workbench is required. Skip discovery for an already selected GX2 "
+    "project. On NO_PROJECT_SELECTED use list_projects and select_project. Create GX2 via create_project. "
+    "For new GX3 ST pass the process requirement to get_gx3_st_context before drafting, then validate_gx3_st "
+    "and create_gx3_project. Use Design with human confirmation for open-ended tasks. "
+    "Local edits can save versions. Bind live edits to the actual window and verify readback. Respect startup consent. "
+    "For GX2 versions, simulator results and keyed retries check get_operation_status first. "
+    "Recover GX3 keyed requests with get_gx3_compile_status. "
 ) + WORKFLOW_INSTRUCTIONS
 
 

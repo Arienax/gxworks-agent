@@ -139,7 +139,8 @@ class ApplicationServiceClient:
         return response.get('ok') is True
 
     def call_tool(self, name, arguments, call_id, *, project_id, version_id=None, defer_read=False):
-        if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
+        from application.context_units import RESTORE_TOOL
+        if (name != RESTORE_TOOL and name not in SAFE_TOOL_NAMES) or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
             raise ValueError("Tool is not in the shared safe tool list.")
         payload = {"project_id": project_id, "name": name, "arguments": arguments, "call_id": call_id}
         if version_id is not None:
@@ -215,7 +216,13 @@ class ServiceMCPToolAdapter:
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
         call = ToolCall(call_id, name, arguments)
         if name == RESTORE_TOOL:
-            return restore_context_units(self.read_units, call, budget)
+            def read_detail(args):
+                return self.client.call_tool(name, args, self._session_id + '_' + uuid.uuid4().hex,
+                                             project_id=self.project_id, version_id=self.version_id).data
+            try:
+                return restore_context_units(self.read_units, call, budget, detail_reader=read_detail)
+            except ServiceConnectionError:
+                return _error(call, 'SERVICE_UNAVAILABLE', 'Cannot reach the receipt owner.')
         if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
             return _error(call, "UNKNOWN_TOOL", "Tool is not in the shared safe tool list.")
         try:

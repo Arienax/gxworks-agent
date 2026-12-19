@@ -72,6 +72,7 @@ class EngineeringSession:
             raise ValueError("Application state must be outside the engineering workspace")
         self.service = WorkbenchService(self.workspace, state_dir, exclusive_workspace=True,
                                         settings=_ExternalClientSettings())
+        self.receipt_subject = 'local:' + self.service.gx2_requests.caller_scope
         self.design = DesignSession(self.service, separate_tasks=True)
         self.project_id = record_id(project_id, "project") if project_id else None
         self.version_id = record_id(version_id, "version") if version_id else None
@@ -93,10 +94,11 @@ class EngineeringSession:
 
     @classmethod
     def attach(cls, service, *, project_id, version_id=None, change_scope=None, program=None, before_write=None,
-               design_job_id=None, direct_input=None):
+               design_job_id=None, direct_input=None, receipt_subject='workbench'):
         """Bind host-owned tools to the Web service without creating another workspace."""
         session = cls.__new__(cls)
         session.service = service
+        session.receipt_subject = receipt_subject
         session.workspace = service.projects.workspace
         session.project_id = record_id(project_id, 'project')
         session.version_id = record_id(version_id, 'version') if version_id else None
@@ -401,9 +403,27 @@ class EngineeringSession:
         envelope = {"ok": False, "tool": call.name, "error": {"code": code, "message": message, "next_actions": []}}
         return ToolResult(call.id, call.name, json.dumps(envelope, ensure_ascii=False), envelope, is_error=True)
 
+    def restore_detail(self, arguments):
+        with self._call_lock:
+            if self._closed:
+                raise ToolPreconditionError('SESSION_CLOSED', 'The engineering session is closed')
+            return self.service.restore_normalization(arguments, subject=self.receipt_subject,
+                project_id=self.project_id, version_id=self.version_id,
+                inspection=None if getattr(self, '_host_owned', False) else self.inspection)
+
+    def _public_result(self, call, envelope):
+        if envelope.get('proposal_id') and (envelope.get('data') or {}).get('normalization'):
+            envelope = self.service.candidate_receipt(envelope, project_id=self._require_project(),
+                                                      subject=self.receipt_subject)
+        public = public_tool_result_data(ToolResult(call.id, call.name, "", envelope, is_error=not envelope.get('ok')))
+        return ToolResult(call.id, call.name, json.dumps(public, ensure_ascii=False), public, is_error=not bool(public.get("ok")))
+
     def invoke(self, call: ToolCall, context=None) -> ToolResult:
         if self._closed:
             return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
+        from application.context_units import RESTORE_TOOL, restore_detail
+        if call.name == RESTORE_TOOL:
+            return self._public_result(call, restore_detail(call.arguments, self.restore_detail))
         if call.name not in (*SESSION_TOOL_NAMES, *SAFE_TOOL_NAMES):
             return self._error(call, "UNKNOWN_TOOL", "Tool is not in the engineering tool registry")
         if call.name == 'export_project_review' and getattr(self, '_host_owned', False):
@@ -455,8 +475,7 @@ class EngineeringSession:
                         change_scope=getattr(self, "change_scope", None), program=getattr(self, "program", None),
                         direct_input=getattr(self, "direct_input", None),
                         access="local", invoke=dispatch)
-                    return ToolResult(call.id, call.name, json.dumps(envelope, ensure_ascii=False),
-                                      envelope, is_error=not envelope["ok"])
+                    return self._public_result(call, envelope)
                 if call.name in {'configure_native_environment', 'save_gxworks2_ui_profile'}:
                     context = replace(build_tool_context({}), inspection=self.inspection)
                     return self.service.projects.runtime.invoke(call, context)
@@ -465,6 +484,8 @@ class EngineeringSession:
                         return self._error(call, 'PERMISSION_DENIED', 'This operation requires MCP --mode local.')
                     live_editor = call.name in LIVE_EDITOR_TOOL_NAMES
                     context = replace(build_tool_context({}), inspection=self.inspection, allow_live_editor=live_editor,
+                                      normalization_receipts=self.service.normalization_receipts,
+                                      receipt_subject=self.receipt_subject,
                                       cancelled=self.cam_cancelled.is_set if call.name in CANCELLABLE_MOTION_TOOLS else None,
                                       allow_gx3_file_output=not live_editor, allow_gx3_scenario=not live_editor)
                     return self.service.projects.runtime.invoke(call, context)
@@ -573,8 +594,7 @@ class EngineeringSession:
             if call.name in {'get_design_context', 'get_generation_context', 'search_plc_manual'} and envelope.get('ok'):
                 from application.read_delivery import PreparedReadEnvelope
                 envelope = PreparedReadEnvelope(envelope)
-            public = public_tool_result_data(ToolResult(call.id, call.name, "", envelope))
-            return ToolResult(call.id, call.name, json.dumps(public, ensure_ascii=False), public, is_error=not bool(public.get("ok")))
+            return self._public_result(call, envelope)
         except WorkspaceBusyError:
             return self._error(call, "WORKSPACE_BUSY", "Another operation owns this workspace. Retry after it finishes or configure a separate --local --workspace.")
         except ConflictError:
@@ -633,23 +653,13 @@ class EngineeringSession:
                 envelope['ok'] = False
             return envelope
         if proposal["action"] == "accept_local" and proposal["status"] == "accepted":
-            status = result.get('status')
-            envelope["status"] = status if status in {'saved_native_diagnostic', 'saved_behavior_draft'} else 'saved'
-            data.update(requires_confirmation=False, version_id=result["version_id"], save_result=result)
+            from application.normalization_receipts import apply_saved_version
             saved = self.service.projects.raw_version(self.project_id, result['version_id'])
-            data.update(delivery=saved.get('delivery'), validation=saved.get('validation'))
-            for key in ('program_size', 'behavior_result', 'behavior_check'):
-                if key in saved:
-                    data[key] = copy.deepcopy(saved[key])
-            data['activation_blocked'] = bool(saved.get('activation_blocked'))
+            apply_saved_version(envelope, result, saved)
             manifest = self._version_artifacts(self.project_id, result['version_id'])
             data.update(artifacts=manifest["artifacts"], engineering_delivery=manifest["engineering_delivery"])
             if 'st_check' in manifest:
                 data['st_check'] = manifest['st_check']
-            data["message"] = {
-                'saved_native_diagnostic': "原生操作未通过，已保存诊断版本，未激活。请核对 validation 的失败阶段和原因。",
-                'saved_behavior_draft': "Candidate saved with validation findings. Activation is blocked.",
-            }.get(status, "Local version saved. See validation and behavior results for the checks performed.")
             if saved.get('target_mode') == 'st':
                 data["next_actions"] = [{"tool": "get_project_artifacts", "arguments": {"version_id": result["version_id"]}}]
                 if 'gxw' in saved.get('artifacts', {}):
@@ -667,7 +677,6 @@ class EngineeringSession:
                     'instructions': 'For a correction, read the saved version edit context with only the change request. '
                                     'Reuse previously read manuals; do not resubmit the original generation receipt. '
                                     'Canonical ladder edits retain compact syntax and accept partial rungs.'}
-            data.pop("pending_action", None)
         elif proposal["status"] == "pending":
             envelope["status"] = "execution_consent_required"
             data["message"] = "This native engineering operation requires operator startup consent: --approval-mode full --confirm-full-access. Submit a new operation call after configuration; existing pending actions are not executed automatically."

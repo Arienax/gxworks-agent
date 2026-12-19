@@ -372,6 +372,7 @@ def test_confirmation_generation_save_and_delivery_preserve_same_receipt(tmp_pat
 def test_external_context_receipt_survives_candidate_save_without_claiming_model_use(tmp_path, monkeypatch):
     import application.generation_context as gc
     from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
+    from application.generation_receipts import ToolReceiptStore
     from application.proposals import ProposalService
     from application.workspace import WorkspaceWriterLock
     from application.session import ProjectSession as SessionStore
@@ -381,14 +382,20 @@ def test_external_context_receipt_survives_candidate_save_without_claiming_model
     project = store.create_project("External handoff")
     store.set_confirmed_spec(project["id"], _confirmed())
     context = build_tool_context(store.get_project(project["id"]))
-    registry = build_default_tool_registry()
-    returned = registry.call("get_generation_context", {}, context)["data"]
+    receipts = ToolReceiptStore(tmp_path / "receipts")
+    registry = build_default_tool_registry(receipt_store=receipts)
+    page = registry.call("get_generation_context", {"read_budget_tokens": 64000}, context)["data"]
+    assert page["delivery"]["complete"]
+    returned = page["document"]
+    assert "generation_handoff" not in returned
+    stored = receipts.read("generation", returned["generation_context_id"])["handoff"]
     candidate = registry.call("create_program_candidate", {
         "ladder": _ladder(), "generation_context_id": returned["generation_context_id"],
     }, context)
     assert candidate["ok"] and candidate["status"] == "confirmation_required"
     receipt = candidate["data"]["generation_handoff"]
-    assert receipt["generation_evidence"] == returned["generation_handoff"]["generation_evidence"]
+    assert receipt["external_context_id"] == returned["generation_context_id"]
+    assert receipt["generation_evidence"] == stored["generation_evidence"]
     assert receipt["external_model_use"] == "not_observed"
     lock = WorkspaceWriterLock(store.base_dir, tmp_path / "locks").acquire()
     try:

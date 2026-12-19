@@ -115,3 +115,15 @@ def isolate_gxw_delivery_installation(monkeypatch):
     """Offline tests never launch vendor software installed on the developer machine."""
     import application.gxw_delivery as delivery
     monkeypatch.setattr(delivery, "installation", lambda: None)
+
+
+@pytest.fixture
+def source_only_ladder(monkeypatch):
+    """Exercise saved source IR, before optional GXW delivery rewrites it as ordered instructions."""
+    from application import gxw_delivery
+
+    def no_template(output, language, cpu, **options):
+        assert language == 'ladder'
+        raise gxw_delivery.DeliveryUnavailable('source-only ladder')
+
+    monkeypatch.setattr(gxw_delivery, 'create_blank', no_template)

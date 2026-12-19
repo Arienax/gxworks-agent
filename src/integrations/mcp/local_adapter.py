@@ -28,8 +28,9 @@ class LocalMCPToolAdapter:
 
     def list_tools(self, *, read_budget_tokens=None):
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
-        tools = [mcp_tool(schema, read_budget_tokens=budget)
-                 for schema in [*self.session.list_tools(), restore_tool_schema()]]
+        tools = [mcp_tool(schema, read_budget_tokens=budget) for schema in self.session.list_tools()
+                 if schema['function']['name'] != RESTORE_TOOL]
+        tools.append(mcp_tool(restore_tool_schema(), read_budget_tokens=budget))
         self._available_names = frozenset(tool.name for tool in tools)
         return tools
 
@@ -37,7 +38,8 @@ class LocalMCPToolAdapter:
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
         call = ToolCall(call_id, name, arguments)
         if name == RESTORE_TOOL:
-            return restore_context_units(self.read_units, call, budget)
+            return restore_context_units(self.read_units, call, budget,
+                                         detail_reader=getattr(self.session, 'restore_detail', None))
         try:
             logical_id = self._call_ids.setdefault(str(call_id), self._session_id + "_" + uuid.uuid4().hex)
             result = invoke_host_read(ToolCall(logical_id, name, arguments), self.session.invoke,

@@ -198,7 +198,9 @@ def normalization_summary(report):
             code = item.get("operation" if key == "changes" else "reason", "")
             value = {"message": (operations if key == "changes" else reasons).get(code, code),
                      "network_ids": [f"N{identifier:04d}" for identifier in item.get("rung_ids", [])]}
-            if value not in items:
+            if key == "skipped":
+                value["reason"] = code
+            if key == "changes" or value not in items:
                 items.append(value)
         result[key] = items
     return result

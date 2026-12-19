@@ -653,10 +653,14 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
 
     @app.post("/api/agent/tools/call", response_model=dto.AgentToolResult, response_model_exclude_unset=True)
     def agent_call(command: AgentCall, request: Request):
+        import hashlib
         options = command.model_dump()
         if request.headers.get('x-gxworks-deferred-read') == '1':
             options['defer_read'] = True
-        result = service.agent_call(options)
+        # The loopback middleware authenticated this bearer. No caller-supplied
+        # argument can select the owner of a receipt or recover another's pages.
+        subject = 'agent:' + hashlib.sha256(security.agent_token.encode()).hexdigest()
+        result = service.agent_call(options, receipt_subject=subject)
         if result.get('is_error'):
             code = result['data'].get('error', {}).get('code')
             if code in GXW_PROTECTION_CODES:

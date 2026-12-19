@@ -38,6 +38,9 @@ class ToolContext:
     allow_live_editor: bool = False
     cancelled: Optional[Callable[[], bool]] = None
     st_declarations: Optional[Sequence[Mapping[str, Any]]] = None
+    # Assigned by the host, never derived from model arguments.
+    normalization_receipts: Any = None
+    receipt_subject: Optional[str] = None
 
     @property
     def project_id(self) -> str:

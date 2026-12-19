@@ -51,7 +51,10 @@ def _workspace_files(store):
             for path in store.base_dir.rglob("*") if path.is_file()}
 
 
-def test_partial_generation_keeps_untouched_source_and_persists_public_normalization(saved_baseline):
+@pytest.mark.parametrize("delivery", ["source", "gxw"])
+def test_partial_generation_keeps_untouched_source_and_persists_public_normalization(saved_baseline, delivery, request):
+    if delivery == "source":
+        request.getfixturevalue("source_only_ladder")
     service, project_id, base_id, original = saved_baseline
     changed = _rung(1, "X2", "Y0")
     # Unknown rung metadata remains source data; the normalization receipt must
@@ -69,9 +72,9 @@ def test_partial_generation_keeps_untouched_source_and_persists_public_normaliza
     assert normalization["changes"]
     assert proposal["summary"]["normalization"] == normalization
     assert set(normalization) == {"changes", "skipped"}
-    for records in normalization.values():
+    for key, records in normalization.items():
         for record in records:
-            assert set(record) == {"message", "network_ids"}
+            assert set(record) == {"message", "network_ids"} | ({"reason"} if key == "skipped" else set())
     assert "private-audit-marker" not in json.dumps(normalization)
     assert "C:/private" not in json.dumps(normalization)
     accepted = service.proposals.accept(proposal["id"])
@@ -81,8 +84,19 @@ def test_partial_generation_keeps_untouched_source_and_persists_public_normaliza
     assert version["normalization"] == normalization
     reloaded = SessionStore(service.store.base_dir, create=False).load_program_ir(project_id, saved_id, persist_legacy=False)
     source = ir_to_ladder(reloaded)
-    assert source["rungs"][1] == original["rungs"][1]
-    assert len(source["rungs"][0]["branches"][0]["inputs"]) == 1
+    if delivery == "source":
+        assert source["rungs"][1] == original["rungs"][1]
+        assert len(source["rungs"][0]["branches"][0]["inputs"]) == 1
+    else:
+        from application.gxw_files import validate_ladder_candidate
+        folder = service.store.version_dir(project_id, saved_id)
+        artifacts = {key: (folder / path).read_bytes() for key, path in version["artifacts"].items()}
+        assert validate_ladder_candidate(artifacts)["program_ir"] == reloaded
+        ordered = [row for rung in source["rungs"] for row in rung["ordered_instructions"]]
+        assert [row["text"] for row in ordered if row["kind"] == "statement"] == [
+            rung["debug_note"] for rung in original["rungs"]]
+        assert [(row["op"], row["args"]) for row in ordered if row["kind"] == "instruction"] == [
+            ("LD", ["X2"]), ("OUT", ["Y0"]), ("LD", ["X1"]), ("AND", ["X1"]), ("OUT", ["Y1"]), ("END", [])]
     assert ir_to_ladder(service.store.load_program_ir(project_id, base_id, persist_legacy=False)) == original
     after_save = _workspace_files(service.store)
     assert service.version_preview(project_id, saved_id)["read_only"] is True

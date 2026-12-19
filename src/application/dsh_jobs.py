@@ -220,6 +220,7 @@ class ToolBridge:
         if self.session:
             self.session.close()
         self.session = EngineeringSession.attach(self.service, project_id=snapshot['project_id'],
+            receipt_subject='dsh:' + self.session_id,
             version_id=snapshot.get('version_id'), change_scope=snapshot.get('change_scope'),
             program=snapshot.get('program'), before_write=self.before_write, design_job_id=ctx.job_id,
             direct_input=({'facts': snapshot.get('direct_user_facts'),
@@ -311,10 +312,9 @@ class ToolBridge:
                 'properties': {'id': {'type': 'string'}, 'question': {'type': 'string'},
                     'options': {'type': 'array', 'items': {'type': 'string'}}, 'required': {'type': 'boolean'}},
                 'required': ['id', 'question'], 'additionalProperties': False}}}, ['questions']))
-        if not self.manual_mode:
-            restore = restore_tool_schema()
-            restore['function']['parameters']['properties'].pop('read_budget_tokens', None)
-            result.append(restore)
+        restore = restore_tool_schema()
+        restore['function']['parameters']['properties'].pop('read_budget_tokens', None)
+        result.append(restore)
         return result
 
     def prepare_context(self, capacity):
@@ -517,7 +517,7 @@ class ToolBridge:
         if name == RESTORE_TOOL:
             try:
                 args['read_budget_tokens'] = getattr(self, 'read_capacity', 64000)
-                result = self.units.restore(args, hosted=True)
+                result = self.units.restore(args, hosted=True, detail_reader=self.session.restore_detail)
                 result.pop('delivery', None)
                 return result
             except ToolPreconditionError as error:
