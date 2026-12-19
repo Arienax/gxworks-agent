@@ -277,6 +277,16 @@ def _storage(op, args, model):
     return reads, writes, tuple(regions), spec, unknown
 
 
+def incremented_device(step):
+    """Track a counter or pointer advanced by one, including commuted ADD."""
+    if step.op in {'INC', 'DINC', 'INCP', 'DINCP'} and step.args:
+        return step.args[0]
+    if (step.op in {'ADD', 'DADD', '+', 'D+'} and len(step.args) in (2, 3)
+            and step.args[-1] in step.reads and any(integer_operand(a) == 1 for a in step.args[:-1])):
+        return step.args[-1]
+    return None
+
+
 def _ring_domains(steps, first_scan, always_on):
     """Prove 0..n-1 at scan entry from initialization and guarded wrap.
 
@@ -289,8 +299,7 @@ def _ring_domains(steps, first_scan, always_on):
             writers[device].append(step)
     domains = {}
     for device, rows in writers.items():
-        inc = [r for r in rows if r.op == 'INC' or
-               (r.op in {'ADD', '+'} and r.args[:2] == (device, 'K1'))]
+        inc = [r for r in rows if r.op in {'INC', 'ADD', '+'} and incremented_device(r) == device]
         if (len(inc) != 1 or any(r is not inc[0] and
                 (r.op != 'MOV' or r.constant != 0 or r.args[-1] != device) for r in rows)):
             continue

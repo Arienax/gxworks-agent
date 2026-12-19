@@ -1311,9 +1311,14 @@ def validate_plc_ir(
         "networks", "devices", "timing", "logic", "analysis", "io_map", "source"
     ):
         if program.get(field) != rebuilt.get(field):
+            if field == 'analysis':
+                from plc.static_analysis import previous_scan_analysis
+                if program.get(field) == previous_scan_analysis(rebuilt[field]):
+                    continue
             if field == 'analysis' and source.get('format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
                 from plc.ordered_source import source_analysis_equivalent
-                if source_analysis_equivalent(program.get(field), rebuilt.get(field)):
+                if (source_analysis_equivalent(program.get(field), rebuilt.get(field))
+                        or source_analysis_equivalent(program.get(field), previous_scan_analysis(rebuilt[field]))):
                     continue
             raise PLCIRValidationError(f"{field} is stale or inconsistent")
     if validate_ladder:

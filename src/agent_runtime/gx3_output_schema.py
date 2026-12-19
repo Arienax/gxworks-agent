@@ -34,7 +34,7 @@ _LINT_FINDING = {"type": "object", "required": ["code", "device", "reference_cou
                  "properties": {"code": _TEXT, "device": _TEXT, "reference_count": _COUNT, "references": _OBJECTS,
                                 "severity": {"enum": ["info", "warning"]}, "first_read_pos": {"type": "number"},
                                 "first_write_pos": {"type": "number"}, "note": _TEXT, "message": _TEXT,
-                                "interlock": _TEXT, "comment": _TEXT, "rungs": _OBJECTS,
+                                "interlock": _TEXT, "comment": _TEXT, "rungs": _OBJECTS, "rung_count": _COUNT,
                                 "guarded_branches": {"type": "array", "items": _COUNT},
                                 "unguarded_branches": {"type": "array", "items": _COUNT},
                                 "states": {"type": "array", "items": {"type": "integer"}},
@@ -67,6 +67,8 @@ _WRITE_REVIEW = {"type": "object", "required": ["target_count", "targets", "trun
 _STATIC_PROPERTIES = {**_STATIC_CHECK, "bit_write_review": _WRITE_REVIEW, "source_corrections": _OBJECTS}
 _LD_DIAGNOSTIC = {"type": "object", "required": ["rung_index", "path", "code", "message", "suggestion"],
                   "properties": {"rung_index": _NULLABLE_COUNT, "path": _TEXT, "code": _TEXT,
+                                 "severity": {"enum": ["warning", "error"]}, "addresses": _TEXTS,
+                                 "network_refs": _TEXTS, "evidence": _TEXTS,
                                  "message": _TEXT, "suggestion": _TEXT}}
 _LD_SUMMARY = {"type": "object", "required": ["rung_index", "output_count"],
                "properties": {key: _COUNT for key in ("rung_index", "width", "height", "output_count")} | {"comment": _TEXT}}

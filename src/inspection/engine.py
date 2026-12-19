@@ -319,6 +319,7 @@ def run_local_inspection(
                 confirmed_spec=confirmed_spec,
                 plc_model=model,
                 request=request_payload,
+                include_scan=False,  # The IR pass below supplies these with full network locations.
             )
         )
         _program, deterministic_findings = _static_findings(

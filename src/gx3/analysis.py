@@ -564,6 +564,72 @@ def _scan_delay(device, reads, writes, rungs, graph):
                            note="该软元件在更早梯级被读取、在更晚梯级才首次写入，状态变化可能滞后 1 个扫描周期生效。")
 
 
+def _grid_contact(contact):
+    if contact.get("comparison"):
+        args = [o.get("device") or "K" + str(o.get("constant")) for o in contact["operands"]]
+        return dict(type="COMPARE", expression=contact["comparison"], comparison_operands=args,
+                    comparison_data_type=contact.get("comparison_data_type"))
+    kind = {"rising": "P", "falling": "F"}.get(contact.get("edge"),
+                                             "NC" if contact["polarity"] == _CLOSED else "NO")
+    return dict(type=kind, address=contact["device"])
+
+
+def _scan_lint(project, writes, comments):
+    """One checked LD grid. Do not serialize tasks or re-evaluate branch taps."""
+    from plc.ir import lower_rung_instructions
+    from plc.scan_diagnostics import diagnose_scan
+    from plc.validation import SUPPORTED_PLC_MODELS
+
+    if (project["cpu"] not in SUPPORTED_PLC_MODELS or len(project["sources"]) != 1
+            or len(project.get("metadata", {}).get("programs", ())) > 1 or not writes):
+        return
+    source = project["sources"][0]
+    if source.get("inline_st") or source["analysis_state"].status != "checked":
+        return
+    by_block = defaultdict(dict)
+    for w in writes:
+        by_block[w.rung][w.cell["pos"]] = w
+    networks, locations = [], {}
+    last_position = None
+    for rung in source["blocks"]:
+        if rung["kind"] in {"statement", "end"}:
+            continue
+        key = (source["member"], rung["id"])
+        group = sorted(by_block[key].values(), key=lambda w: w.cell["pos"][1])
+        if (not group or last_position is not None and group[0].rung_pos <= last_position or not group[0].paths
+                or any(w.paths != group[0].paths for w in group)
+                or any(c["kind"] not in {"wire", "contact"} and c["pos"] not in by_block[key]
+                       for c in rung["cells"])):
+            return
+        last_position = group[0].rung_pos
+        paths = [[_grid_contact(c) for c in path] for path in group[0].paths]
+        inputs = paths[0] if len(paths) == 1 else [dict(type="parallel_block", branches=paths)]
+        outputs = []
+        for w in group:
+            args = []
+            for item in w.cell["operands"]:
+                if item.get("literal_uncertain") or item.get("address_uncertain"):
+                    return
+                if item["kind"] == "constant" and type(item.get("value")) is int:
+                    args.append("K" + str(item["value"]))
+                elif item.get("device"):
+                    args.append(item["device"] + (item.get("index_device") or ""))
+                else:
+                    return
+            op = w.cell["operator"]
+            outputs.append(dict(type="APP_INSTR", opcode="OUT" if op == "c" else op, operands=args))
+        rows = lower_rung_instructions(dict(shared_inputs=inputs, branches=[dict(outputs=outputs)]))
+        idx = len(networks) + 1
+        locations[idx] = group
+        networks.append(dict(order=idx-1, rung_id=idx, id=f"N{idx:04d}", instructions=rows))
+    findings, _, _ = diagnose_scan(networks, plc_model=project["cpu"],
+                                    devices={k: {"comment": " ".join(v)} for k, v in comments.items()})
+    for finding in findings:
+        affected = [w for i in finding["rung_ids"] for w in locations[i]]
+        yield _safety_finding(finding["code"], finding["addresses"][0], finding["message"],
+                              *affected, note=" | ".join(finding["evidence"]))
+
+
 def lint_gx3_project(project, *, xref=None):
     """Review decoded source for write conflicts, scan order and interlock patterns."""
     if xref is None:
@@ -591,6 +657,7 @@ def lint_gx3_project(project, *, xref=None):
     findings.extend(_unguarded_resets(moves, resets, {(write.rung[0], write.device) for write in latches}))
     findings.extend(_same_scan_cascades(moves))
     findings.extend(_word_pair_overlaps(project, ladder_writes))
+    findings.extend(_scan_lint(project, ladder_writes, comments))
     findings.extend(_unused_commented_io(project, xref, comments))
     for device, references in xref["devices"].items():
         references = [ref for ref in references if not ref.get("address_uncertain")]

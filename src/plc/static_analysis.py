@@ -19,6 +19,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from plc.ir import analyze_instruction_access
+from plc.scan_diagnostics import SCAN_RULES, diagnose_scan
 
 
 STATIC_ANALYSIS_SCHEMA_VERSION = 1
@@ -38,6 +39,7 @@ RULE_IDS = (
     "DEAD_END_STATE",
     "SCAN_BUDGET_WARNING",
     "PULSE_LOSS_WARNING",
+    *SCAN_RULES,
 )
 
 _DEVICE_RE = re.compile(r"^(SM|SD|X|Y|M|D|T|C|S|V|Z)(\d+)$", re.I)
@@ -150,7 +152,9 @@ def normalize_scan_context(value):
     result = {}
     if value.get("task_kind"):
         result["task_kind"] = str(value["task_kind"]).lower()
-    for key in ("unordered_networks", "external_writes"):
+    if value.get('step_mode') in ('automatic', 'single_step'):
+        result['step_mode'] = value['step_mode']
+    for key in ("unordered_networks", "external_writes", "step_buttons"):
         items = value.get(key)
         if isinstance(items, (list, tuple)):
             if key == "unordered_networks":
@@ -158,6 +162,13 @@ def normalize_scan_context(value):
             else:
                 result[key] = sorted({canonical_reference_device(a) for a in items
                                       if isinstance(a, str) and REFERENCE_DEVICE_TOKEN_RE.fullmatch(a)})
+    persistent = value.get("persistent_ranges")
+    if isinstance(persistent, (list, tuple)):
+        result["persistent_ranges"] = [
+            [canonical_reference_device(a) for a in pair] for pair in persistent
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+            and all(isinstance(a, str) and REFERENCE_DEVICE_TOKEN_RE.fullmatch(a) for a in pair)
+        ]
     ranges = value.get("ranges")
     if isinstance(ranges, Mapping):
         result["ranges"] = {
@@ -1032,6 +1043,9 @@ def analyze_static_program(
             )
         )
 
+    scan_findings, reuse, unknown = diagnose_scan(
+        networks, plc_model=plc_model, devices=devices, config=normalized_config)
+    findings.extend(scan_findings)
     severity_rank = {"error": 0, "warning": 1, "info": 2}
     findings.sort(
         key=lambda item: (
@@ -1049,6 +1063,8 @@ def analyze_static_program(
         "plc_model": str(plc_model or "").upper(),
         "config": normalized_config,
         "rules_checked": list(RULE_IDS),
+        **({"scan_order_unknown": list(unknown)} if unknown else {}),
+        **({"storage_reuse": reuse} if reuse else {}),
         "dependency_graph": graph,
         "mutex": mutex_results,
         "same_scan_expectations": expectation_results,
@@ -1056,6 +1072,17 @@ def analyze_static_program(
         "findings": findings,
         "counts": counts,
     }
+
+
+def previous_scan_analysis(analysis):
+    """Exact previous projection for reading IR saved before these advisories."""
+    previous = {key: value for key, value in analysis.items()
+                if key not in {"scan_order_unknown", "storage_reuse"}}
+    previous["rules_checked"] = [code for code in analysis["rules_checked"] if code not in SCAN_RULES]
+    previous["findings"] = [row for row in analysis["findings"] if row["code"] not in SCAN_RULES]
+    previous["counts"] = dict(analysis["counts"])
+    previous["counts"]["warning"] -= len(analysis["findings"]) - len(previous["findings"])
+    return previous
 
 
 def trace_upstream(

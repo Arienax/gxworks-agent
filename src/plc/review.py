@@ -39,6 +39,14 @@ class ReviewFinding:
         return asdict(self)
 
 
+@dataclass
+class ScanReviewFinding(ReviewFinding):
+    code: str = ""
+    addresses: List[str] = field(default_factory=list)
+    network_refs: List[str] = field(default_factory=list)
+    json_paths: List[str] = field(default_factory=list)
+
+
 WRITE_OPCODES = {"SET", "RST", "MOV", "DMOV", "ZRST"}
 BIT_OWNER_RE = re.compile(r"^(?:Y|M)\d+$", re.IGNORECASE)
 STATE_REGISTER_RE = re.compile(r"^D\d+$", re.IGNORECASE)
@@ -90,6 +98,10 @@ CATEGORY_LABELS = {
     "motion_completion": "运动完成信号",
     "alarm_logic": "故障/报警逻辑",
     "online_observation": "在线观测可读性",
+    "state_snapshot_disconnected": "状态快照同步",
+    "persistent_storage_overlap": "持久区写入冲突",
+    "repeated_event_accounting": "单次事件重复入账",
+    "single_step_permit_bypass": "单步许可消费",
 }
 
 SEVERITY_LABELS = {
@@ -99,7 +111,7 @@ SEVERITY_LABELS = {
 }
 
 
-def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None):
+def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None, *, include_scan=True):
     """Return advisory findings for a ladder dictionary.
 
     The original one-argument API remains valid and defaults to FX3U.
@@ -111,13 +123,14 @@ def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None):
     rungs = data.get("rungs", [])
     if not isinstance(rungs, list):
         return []
-    from plc.ir import lower_rung_instructions
-    from plc.static_analysis import initial_reset_coil_owners
-    initialized_coils = initial_reset_coil_owners([
-        {"id": f"N{index:04d}", "order": index, "rung_id": rung.get("rung_id"),
+    from plc.ir import _network_id, lower_rung_instructions
+    from plc.static_analysis import initial_reset_coil_owners, normalize_analysis_config
+    networks = [
+        {"id": _network_id(rung.get("rung_id") or index + 1), "order": index, "rung_id": rung.get("rung_id"),
          "ladder": rung, "instructions": lower_rung_instructions(rung)}
         for index, rung in enumerate(rungs)
-    ], plc_model=model)
+    ]
+    initialized_coils = initial_reset_coil_owners(networks, plc_model=model)
     findings = []
     findings.extend(_review_model_compatibility(data, model))
     findings.extend(_review_confirmed_io(data, confirmed_spec))
@@ -129,6 +142,14 @@ def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None):
     findings.extend(_review_instruction_completion(rungs, model))
     findings.extend(_review_alarm_logic(data, confirmed_spec))
     findings.extend(_review_online_observations(data, request))
+    if include_scan:
+        from plc.scan_diagnostics import diagnose_scan
+        devices = {d: {"comment": text} for d, text in (data.get("device_comments") or {}).items()}
+        config = normalize_analysis_config(confirmed_spec=confirmed_spec)
+        diagnostics, _, _ = diagnose_scan(networks, plc_model=model, devices=devices, config=config)
+        for row in diagnostics:
+            findings.append(ScanReviewFinding(**row, address=next(iter(row["addresses"]), None),
+                                              json_path=next(iter(row["json_paths"]), None)))
     return _deduplicate_findings(findings)
 
 

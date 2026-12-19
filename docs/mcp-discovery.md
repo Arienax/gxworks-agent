@@ -60,6 +60,35 @@
 
 检查可分析的程序时，用实际返回的 `source_ref` 读取诊断。快照用于分析。若要查保存版本的 Simulator2 测试，在原工程按 `version_id` 调用 `get_operation_status`，指定 `required_checks` 和 `run_ids`。详见[交付判定](engineering-delivery.md#gx-works2)。
 
+### 梯形图的单扫描诊断
+
+当前程序的 `get_diagnostics`、`validate_project` 和 `validate_current_program` 可返回下列警告。精简模式按发现结果的 `via` 调用。对 GX3，`validate_gx3_ladder` 在网格或 bodyMLD 预检通过后检查可还原为有序指令的梯级，`lint_gx3_project` 检查执行顺序明确、可解析为同一序列的单程序 LD 网格。预检用 `warning_count` 与 `truncated` 标出摘要，工程检查可按 `next_offset` 翻页。
+
+| 规则 | 核对内容 |
+|---|---|
+| `STATE_SNAPSHOT_DISCONNECTED` | 比较所读的状态字和转移所写的字不同。检查循环取样是否早于读操作，首扫初值能否覆盖后续扫描。 |
+| `PERSISTENT_STORAGE_OVERLAP` | 运算结果的完整字区与记录区相交。核对索引范围、步长及记录存活期。索引未知时不推定交集字数。 |
+| `REPEATED_EVENT_ACCOUNTING` | 记录步保持时，计数、指针或槽写入可能重复。检查各副作用读到的许可和完成位。 |
+| `SINGLE_STEP_PERMIT_BYPASS` | 已识别单步意图，后续转移可能在同扫复用按键沿或跨扫自行推进。 |
+
+查看 `evidence` 中的触发条件、采样位置和未知前提，结合 `network_refs`、`addresses` 和 `json_paths` 定位。GX3 工程检查用 `note` 和 `rungs` 关联原位置。警告保留现有校验结论。离线未发现问题也需要独立验证运行行为。
+
+Python 用 `plc.ir.build_scan_view(program)` 查看详细顺序和读写区。可将已知约束作为 `build_plc_ir` 的 `analysis_config.scan` 或已确认规格的 `logic_contracts.scan` 提供，下面的设备和范围均为示例。
+
+```json
+{
+  "scan": {
+    "ranges": {"D12": [0, 7]},
+    "persistent_ranges": [["D100", "D131"]],
+    "external_writes": ["D60"],
+    "step_mode": "single_step",
+    "step_buttons": ["X6"]
+  }
+}
+```
+
+范围包含两端。已知自动运行可指定 `step_mode` 为 `automatic`。外部更新不假定写入先后。中断、跨任务、未确定次序的网络（`unordered_networks`）或无法展开的控制流会在 `scan_order_unknown` 中说明。已辨明的互斥临时区和允许的块内搬移重叠列在 `storage_reuse`。ST 和 FBD 继续由各自的语义分析器处理。
+
 ### GX Works3
 
 例如用 `gxworks_discover` 精确读取编译操作的输入定义。

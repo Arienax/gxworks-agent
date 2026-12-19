@@ -5,6 +5,7 @@
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from math import isfinite
+import json
 import re
 import struct
 
@@ -334,7 +335,7 @@ def _lower(rung, cpu, path, inline):
             _require(conditions == [], path + ".conditions", "GX3_LD_CALL_POSITION",
                      "FUN 调用使用无 EN/ENO 的函数框。", "请为 FUN 调用省略 conditions。")
             call = _fun_call(rung["fun_call"], cpu, path + ".fun_call")
-        return [*statement, call], 1
+        return [*statement, call], 1, None
     if "branches" in rung:
         rows = rung["branches"]
         _require("outputs" not in rung and isinstance(rows, list) and 1 <= len(rows) <= MAX_ROWS,
@@ -356,13 +357,48 @@ def _lower(rung, cpu, path, inline):
             op, args = commands[0]
             _require(not (_POINTER.fullmatch(op) and args), path + ".outputs[0]", "GX3_LD_ARGUMENTS",
                      "指针标签不接受操作数。", "请只填写指针标签的 op。")
-            return [*statement, " ".join((op, *args))], 1
+            return [*statement, " ".join((op, *args))], 1, None
         branches = [_branch([], commands, cpu, path)]
     shared = {"kind": "no", "device": "SM400"} if conditions == [] else conditions
     shared_inputs = _conditions(shared, cpu, path + ".conditions")
     ordered = lower_rung_instructions(dict(shared_inputs=shared_inputs, branches=branches), preserve_operand_case=True)
     sequence = [" ".join((row["op"], *row["args"])) for row in ordered]
-    return [*statement, *sequence], sum(len(branch["outputs"]) for branch in branches)
+    return [*statement, *sequence], sum(len(branch["outputs"]) for branch in branches), ordered
+
+
+def review_ld_plan(report, rungs, ordered=None):
+    """Project warnings only after successful LD validation. Never change admission."""
+    from plc.scan_diagnostics import diagnose_scan
+    from plc.validation import SUPPORTED_PLC_MODELS
+
+    cpu = report["plc_model"]
+    if report["error_count"] or cpu not in SUPPORTED_PLC_MODELS:
+        return
+    if ordered is None:
+        try:
+            ordered = [_lower(rung, cpu, f"rungs[{i}]", [])[2] for i, rung in enumerate(rungs)]
+        except _InvalidRung:
+            return  # A grid-only spelling has no verified instruction sequence.
+    if not all(ordered):
+        return  # Calls and non-cyclic control cannot be flattened into this task.
+    networks = [dict(id=f"N{i+1:04d}", rung_id=i+1, order=i, instructions=rows,
+                     comment=rungs[i].get("comment", "")) for i, rows in enumerate(ordered)]
+    findings, _, _ = diagnose_scan(networks, plc_model=cpu)
+    warnings = []
+    truncated = report["truncated"]
+    for finding in findings:
+        index = finding["rung_ids"][0] - 1
+        truncated |= len(finding["addresses"]) > 12 or len(finding["network_refs"]) > 12
+        warnings.append(dict(code=finding["code"], severity="warning", rung_index=index,
+                             path=f"rungs[{index}]", message=finding["message"], suggestion=finding["suggestion"],
+                             addresses=finding["addresses"][:12], network_refs=finding["network_refs"][:12],
+                             evidence=finding["evidence"]))
+    visible = _visible_diagnostics(warnings)
+    report.update(warning_count=len(warnings), diagnostics=visible, truncated=truncated or len(visible) < len(warnings))
+    # Preserve the diagnostic ahead of optional comments on large UTF-8 batches.
+    while visible and report["rung_summaries"] and len(json.dumps(report, ensure_ascii=False).encode("utf-8")) > 6800:
+        report["rung_summaries"].pop()
+        report["truncated"] = True
 
 
 def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
@@ -370,7 +406,10 @@ def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
     report, _ = build_ld_rungs(rungs, plc_model=plc_model)
     cpu = report["plc_model"]
     report["write_path"] = "lddb"
-    if (not force_mld and not report["error_count"]) or cpu not in _LD_OUTPUT_FORMS or not isinstance(rungs, list):
+    if not force_mld and not report["error_count"]:
+        review_ld_plan(report, rungs)
+        return report, None
+    if cpu not in _LD_OUTPUT_FORMS or not isinstance(rungs, list):
         return report, None
     if not all(isinstance(rung, dict) for rung in rungs):
         return report, None
@@ -381,10 +420,11 @@ def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
     if any(item["rung_index"] is None for item in report["diagnostics"]):
         return report, None
 
-    instructions, inline, diagnostics, summaries = [], [], [], []
+    instructions, inline, diagnostics, summaries, ordered = [], [], [], [], []
     for i, rung in enumerate(rungs):
         try:
-            sequence, output_count = _lower(rung, cpu, f"rungs[{i}]", inline)
+            sequence, output_count, rows = _lower(rung, cpu, f"rungs[{i}]", inline)
+            ordered.append(rows)
             instructions.extend(sequence)
         except _InvalidRung as error:
             diagnostics.append(dict(error.diagnostic, rung_index=i))
@@ -398,4 +438,6 @@ def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
                   body_mld_capabilities=list(_BODY_MLD_CAPABILITIES),
                   error_count=len(diagnostics), diagnostics=visible, rung_summaries=summaries[:12],
                   truncated=len(diagnostics) != len(visible) or len(summaries) > 12)
+    if not inline:
+        review_ld_plan(report, rungs, ordered)
     return report, None if diagnostics else LadderMld(tuple(instructions), tuple(inline))

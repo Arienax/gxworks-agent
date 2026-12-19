@@ -247,6 +247,7 @@ def _validate_current_program(
         depth="basic",
     )
     findings = []
+    from plc.scan_diagnostics import SCAN_RULES
     for finding in (report.get("findings") or [])[:30]:
         if not isinstance(finding, Mapping):
             continue
@@ -263,6 +264,8 @@ def _validate_current_program(
                     "suggestion",
                     "rung_ids",
                     "devices",
+                    *(("addresses", "network_refs", "json_paths", "evidence")
+                      if finding.get("code") in SCAN_RULES else ()),
                 )
                 if finding.get(key) not in (None, "", [])
             }

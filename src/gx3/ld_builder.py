@@ -362,4 +362,7 @@ def build_ld_rungs(rungs, *, plc_model):
 
 def validate_gx3_ladder(rungs, *, plc_model):
     """Validate structured GX3 LD rungs without reading or writing a project."""
-    return build_ld_rungs(rungs, plc_model=plc_model)[0]
+    from .ld_mld import review_ld_plan
+    result = build_ld_rungs(rungs, plc_model=plc_model)[0]
+    review_ld_plan(result, rungs)
+    return result
