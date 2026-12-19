@@ -88,6 +88,9 @@ def _record_descriptor(record, included):
     requested = str(record.get("structured_fact_requested_target") or "").strip().upper()
     if requested and requested not in aliases:
         aliases.append(requested)
+    for address in (record.get('device_address_rule') or {}).get('addresses', ()):
+        if address not in aliases:
+            aliases.append(address)
     descriptor = {
         "id": str(record["id"]), "kind": kind, "target": target,
         "target_aliases": aliases, "dimensions": list(dict.fromkeys(dimensions)),

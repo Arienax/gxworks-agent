@@ -85,6 +85,9 @@ _NON_ITERATION = re.compile(
 
 def _conflicts_with_purpose(function, text):
     text = str(text or "")
+    if function == "timer" and re.search(r"watchdog|看门狗", text, re.I):
+        # “Refreshes the watchdog timer” is not a process delay.
+        return True
     if function == "loop" and _NON_ITERATION.search(text):
         return True
     if function == "queue" and (re.search(r"\b(?:FILO|LIFO)\b|先进后出|后进先出", text, re.I)
@@ -177,6 +180,17 @@ def _instruction_purposes(packet):
     return purposes if described or purposes else None
 
 
+def selected_purposes(records, opcodes):
+    """Use the selected owners' operation claims, never a residual keyword hit."""
+    from knowledge.structured_facts import authored_packet
+    purposes = set()
+    for row in records:
+        if row.get('instruction_opcode') in opcodes:
+            purposes.update(_instruction_purposes(authored_packet(row)) or ())
+    # An enqueue operation alone does not cover dequeue, nor a loop its end.
+    return purposes - {'queue', 'loop'}
+
+
 def _support_matches(function, record, packet):
     kind = record.get('fact_kind')
     value = packet.get('value')
@@ -212,6 +226,12 @@ def functional_queries(requirement):
     from knowledge.query_vocabulary import matching_entries
     for entry in matching_entries(text):
         name, terms = entry['function'], entry['terms']
+        if name == 'task_execution' and not any(
+                phrase.casefold() in text.casefold() for phrase in entry['phrases']
+                if not re.search(r'首扫|首次扫描|first[ _-]scan', phrase, re.I)):
+            # Initialisation on the first scan alone is not a request for an
+            # interrupt/task instruction. Device definitions are resolved separately.
+            continue
         queries[name] = queries.get(name, 'PLC') + ' ' + terms
     return [{'function': name, 'query': query} for name, query in queries.items()]
 
@@ -399,7 +419,8 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
         from knowledge.evidence import KnowledgeQuery
         function = query['function']
         recall_function = _RECALL_FUNCTION.get(function, function)
-        scoped_query = KnowledgeQuery(query['query'], metadata={'semantic_function': recall_function})
+        scoped_query = KnowledgeQuery(query['query'], metadata={'semantic_function': recall_function,
+                                                               'requested_function': function})
         return retrieve(scoped_query, plc_model=plc_model, task_type="generate",
                         top_k=64, char_budget=200000, source_lanes=("fact", "example"))
 

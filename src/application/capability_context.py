@@ -114,9 +114,13 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     manifest = copy.deepcopy(getattr(knowledge, "manifest", {}))
     if check_cpu_version is None:
         check_cpu_version = cpu_version_requested(requirement, confirmed_spec)
-    targets = (manifest.get("structured_facts") or {}).get("targets") or structured_fact_targets(
+    from knowledge.analysis_router import excluded_instruction_names
+    structured = manifest.get("structured_facts") or {}
+    targets = structured.get("targets") or structured_fact_targets(
         requirement, confirmed_spec, plc_model=plc_model)
-    explicit = targets.get("instructions") or []
+    origins = (structured or targets).get('_instruction_origins', {})
+    excluded = set((structured or targets).get('_excluded_instructions', ())) | excluded_instruction_names(requirement)
+    explicit = [target for target in targets.get("instructions", ()) if target["opcode"] not in excluded]
     from application.composition_context import composition_experiment
     experiment = composition_experiment()
     selected = None if for_analysis else (confirmed_spec or {}).get("selected_approach")
@@ -127,6 +131,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         from knowledge.retriever import discover_capabilities
         options = ({"relation_limit": experiment.relation_limit,
                     "relation_records": manifest.get("records", [])} if experiment.arm in {"C", "D"} else {})
+        if excluded:
+            options['excluded_instructions'] = excluded
         discovery = discover_capabilities("" if repair_scope else discovery_query, plc_model=plc_model, target_mode=target_mode,
                                           explicit_targets=explicit, catalog=catalog,
                                           retrieved_records=manifest.get("records", []), **options)
@@ -146,11 +152,17 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     # before rendering; explicit calls are unlimited, advisory alternatives use
     # the same cap as the FBD catalogue selector.
     from application.fbd_context import DISCOVERY_CALLABLE_LIMIT
-    relevant = [c for c in candidates if set(c['functions']) - {'project_catalog'}]
+    relevant = [c for c in candidates if set(c['functions']) - {'project_catalog'}
+                and not (c['kind'] == 'instruction' and c['name'] in excluded)]
     mandatory = [c for c in relevant if 'explicit' in c['functions']]
+    satisfied = {function for c in mandatory if c['kind'] == 'instruction'
+                 for function in c['functions']} - {'queue', 'loop'}
+    for candidate in relevant:
+        candidate['_origin'] = (origins.get(candidate['name'], 'selected')
+                                if 'explicit' in candidate['functions'] else 'candidate')
     advisory, advisory_ids = [], set()
     lanes = [[c for c in relevant if function in c['functions'] and 'explicit' not in c['functions']]
-             for function in discovery['functions']]
+             for function in discovery['functions'] if function not in satisfied]
     open_ladder = selection_scope == "task_options" and target_mode == "ladder"
     if not repair_scope and (for_analysis or open_ladder or selected and selected_plan_query is not None):
         # Keep distinct families per operation without spending the planning
@@ -173,7 +185,7 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     candidates = [c for c in candidates if c['id'] in retained_ids]
 
     base = str(knowledge)
-    if discovery['functions'] and target_mode in {'ladder', 'st'}:
+    if (discovery['functions'] or explicit or excluded) and target_mode in {'ladder', 'st'}:
         # The primary query also recalls broad instruction hits. They must not
         # bypass the same purpose selection used by functional discovery.
         exact_ids = set((manifest.get('structured_facts') or {}).get('record_ids', ()))
@@ -182,13 +194,15 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         kept, dropped = [], []
         for record in manifest.get('records', []):
             opcode = str(record.get('instruction_opcode') or '').upper()
-            if opcode and opcode not in allowed and str(record['id']) not in exact_ids and record.get('model_text'):
+            dependency = (record.get('_origin') == 'required_dependency'
+                          or '_origin' not in record and str(record['id']) in exact_ids)
+            if opcode and (opcode in excluded or opcode not in allowed and not dependency):
                 dropped.append(record)
             else:
                 kept.append(record)
         retained_blocks = {row.get('model_text') for row in kept}
         for record in dropped:
-            if record['model_text'] not in retained_blocks:
+            if record.get('model_text') and record['model_text'] not in retained_blocks:
                 base = base.replace(record['model_text'], '')
             manifest.setdefault('omitted_ids', []).append(record['id'])
         manifest['records'] = kept
@@ -251,6 +265,7 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
             covered.add(opcode)
     facts_tokens = 0
     related_seeds = []
+    explicit_names = {target['opcode'] for target in explicit}
     for target in additional:
         rows, report = retrieve_instruction_facts(requirement, plc_model=plc_model, task_type="generate",
             targets=[target], compact_sources=True, language=target_mode,
@@ -264,6 +279,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
             discovery["omitted_evidence"].append(target["opcode"])
             discovery["gaps"].append({"target": target["opcode"], "reason": "no_complete_fact_unit"})
         for row in rows:
+            row = {**row, '_origin': (origins.get(target['opcode'], 'selected')
+                                      if target['opcode'] in explicit_names else 'candidate')}
             related_seeds.append(row)
             from knowledge.retriever import format_knowledge_reference
             block = project_cpu_version_text(format_knowledge_reference(row), requested=check_cpu_version)
@@ -276,7 +293,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
             facts_tokens += cost
             discovery["included_evidence"].append(row["id"])
             from knowledge.evidence import evidence_record
-            manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True), 'model_text': block})
+            manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True),
+                                                       '_origin': row['_origin'], 'model_text': block})
     from knowledge.fact_dependencies import related_device_facts
     functions = set(discovery['functions'])
     timer_counter_families = [family for family, uses in (
@@ -299,7 +317,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         facts_tokens += estimate_tokens(block + '\n\n')
         model_units[str(row['id'])] = block
         discovery['included_evidence'].append(row['id'])
-        manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True), 'model_text': block})
+        manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True),
+                                                   '_origin': 'required_dependency', 'model_text': block})
         present.add(str(row['id']))
     if discovery['included_evidence'] and manifest.get('status') == 'excluded':
         manifest.update(status='included', reason='functional_instruction_facts')

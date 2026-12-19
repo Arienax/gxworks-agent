@@ -63,7 +63,7 @@ def query_languages(query, preferred=None):
 
 def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, language=None):
     """Return exact fact identities without retrieving any manual prose."""
-    from knowledge.analysis_router import route_analysis_request
+    from knowledge.analysis_router import excluded_instruction_names, route_analysis_request
     from knowledge.instruction_facts import instruction_fact_targets
     from plc.device_identity import canonical_reference_device
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
@@ -90,7 +90,9 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         from knowledge.evidence import KnowledgeQuery
         entity_query = KnowledgeQuery(entity_query, precompiled=getattr(query, 'precompiled', False),
                                       metadata=query.metadata, truncated=getattr(query, 'truncated', False))
-    instructions = instruction_fact_targets(entity_query, spec)
+    excluded = excluded_instruction_names(scoped_query)
+    instructions = [target for target in instruction_fact_targets(entity_query, spec)
+                    if target['opcode'] not in excluded]
     identified = {str(row.get("opcode") or "").upper() for row in instructions}
     try:
         alias_targets = _declared_instruction_alias_targets(route.query_text, plc_model=plc_model)
@@ -107,7 +109,7 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         if any(item.get('base_opcode', item.get('opcode')) == target.get('base_opcode', target.get('opcode'))
                for item in instructions):
             continue
-        if target["opcode"] not in identified:
+        if target["opcode"] not in identified and target["opcode"] not in excluded:
             instructions.append(target)
             identified.add(target["opcode"])
     language_features = []
@@ -174,6 +176,10 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     explicit_errors = set(explicit_error_terms(query))
     errors = [code for code in errors if code not in identified or code in explicit_errors]
     devices = list(dict.fromkeys(value.upper() for value in route.devices))
+    from plc.validation import INDEXED_DEVICE_ADDRESS_RE, INDEXED_DEVICE_TOKEN_RE
+    indexed = [part.upper() for token in INDEXED_DEVICE_TOKEN_RE.finditer(route.query_text)
+               for part in INDEXED_DEVICE_ADDRESS_RE.fullmatch(token[0]).groups()]
+    devices = list(dict.fromkeys([*devices, *indexed]))
     if compiler_query:
         diagnostics = re.findall(r'\bC[0-9A-F]{4,7}\b', str(query).upper())
         devices = [device for device in devices if device not in diagnostics]
@@ -186,6 +192,13 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     return {
         "version": _VERSION,
         "instructions": copy.deepcopy(instructions),
+        # Host selection metadata stays separate from the public target shape.
+        "_instruction_origins": {
+            target["opcode"]: "named" if target["opcode"] in route.opcodes or target.get("requested_alias")
+            else "selected" for target in instructions
+        },
+        "_excluded_instructions": sorted(excluded),
+        "_selected_devices": [value for value in devices if canonical_reference_device(value) not in routed_addresses],
         "devices": devices,
         "device_families": family_targets(scoped_query),
         "errors": errors,
@@ -1453,10 +1466,15 @@ def _device_family_behavior_coverage(query, records, address, *, plc_model):
             'runtime_execution': 'not_established'}
 
 
+def _numbering_applies(row, address):
+    rule = row.get('device_address_rule') or {}
+    return rule.get('address') == address or address in rule.get('addresses', ())
+
+
 def _device_numbering_coverage(query, records, address, *, plc_model):
     """Address facts answer numbering questions, never special-device meaning."""
     numbering_question = bool(re.search(r'编号|进制|地址|越界|上限|范围|numbering|radix|address|range|limit', str(query), re.I))
-    rows = [row for row in records if (row.get('device_address_rule') or {}).get('address') == address]
+    rows = [row for row in records if _numbering_applies(row, address)]
     if not rows:
         return None
     from plc.target_identity import target_members
@@ -1542,7 +1560,7 @@ def retrieval_coverage(query, records, *, plc_model, targets=None, language=None
                 numbering = _device_numbering_coverage(query, records, identity(kind, target), plc_model=plc_model)
                 if numbering and not range_coverage and not selected:
                     entry.update(numbering)
-                    selected = [row for row in records if row.get('structured_fact_requested_target') == target]
+                    selected = [row for row in records if _numbering_applies(row, identity(kind, target))]
             delivered = records if delivered_records is None else delivered_records
             entry['corpus'] = 'present' if entry['identity_found'] else 'absent'
             entry['knowledge'] = entry['status']
@@ -2622,11 +2640,12 @@ def _current_device_numbering_rows(rows, cpu):
     return results
 
 
-def _device_address_records(devices, *, plc_model, task_type, connection):
+def _device_address_records(devices, *, plc_model, task_type, connection, query=None):
     """Deliver exact address-numbering facts, including a rejected boundary."""
     from knowledge.fact_corpus import resolve
     from plc.device_identity import canonical_reference_device
-    from plc.validation import DEVICE_ADDRESS_RE, device_address_status
+    from plc.validation import (DEVICE_ADDRESS_RE, INDEXED_DEVICE_TOKEN_RE, SOURCE_DEVICE_PROFILES,
+                                device_address_status, parse_device_address)
     from plc.target_support import normalize_target_cpu
     cpu = normalize_target_cpu(plc_model)
     requests = []
@@ -2644,6 +2663,11 @@ def _device_address_records(devices, *, plc_model, task_type, connection):
                         task_type=task_type, connection=connection, domain_results=True) or [])]
     rows = _current_device_numbering_rows(rows, cpu)
     results = []
+    group_ordinary = (task_type in {'generate', 'edit'}
+                      and not INDEXED_DEVICE_TOKEN_RE.search(str(query or ''))
+                      and not re.search(r'间接|变址|越界|跨界|indirect|indexed|boundary', str(query or ''), re.I))
+    special = SOURCE_DEVICE_PROFILES.get(cpu, {}).get('special_regions', {})
+    groups = {}
     for address, (prefix, digits, bit) in requests:
         for row in rows:
             packet = authored_packet(row)
@@ -2665,10 +2689,36 @@ def _device_address_records(devices, *, plc_model, task_type, connection):
             packet = copy.deepcopy(packet)
             packet['value'] = {**value, 'address': address,
                                'numbering_status': device_address_status(address, cpu)}
+            key = None
+            # One source row owns the CPU, radix, allocation and region table.
+            # Group only its ordinary interior addresses. Preserve per-address
+            # evidence for endpoints, special areas, word bits and invalid data.
+            if (group_ordinary and prefix in {'X', 'Y', 'M', 'D'} and not bit
+                    and packet['value']['numbering_status'] == 'valid'
+                    and (parsed := parse_device_address(address, cpu))):
+                number = parsed[1]
+                region = next(((lo, hi) for lo, hi in value.get('regions', ()) if lo < number < hi), None)
+                if region and not any(lo <= number <= hi for lo, hi in special.get(prefix, ())):
+                    key = (row['id'], region)
+                    if key in groups:
+                        grouped, envelope = groups[key]
+                        rule = envelope['value']
+                        if 'address' in rule:
+                            rule['addresses'] = [rule.pop('address')]
+                            grouped.pop('structured_fact_requested_target')
+                        if address not in rule['addresses']:
+                            rule['addresses'].append(address)
+                        continue
             results.append({**copy.deepcopy(row), 'id': f"{row['id']}:address:{address}",
                 'text': json.dumps(packet, ensure_ascii=False), 'structured_fact_requested_target': address,
                 'device_lookup_basis': 'reviewed_address_numbering',
                 'device_address_rule': packet['value'], 'fact_dimensions': ['numbering', 'range', 'allocation']})
+            if key:
+                groups[key] = (results[-1], packet)
+    for grouped, packet in groups.values():
+        if 'addresses' in packet['value']:
+            grouped['id'] += ':' + ','.join(packet['value']['addresses'][1:])
+            grouped['text'] = json.dumps(packet, ensure_ascii=False)
     return results
 
 
@@ -2709,7 +2759,7 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
         return [*_device_range_records(authored_targets, plc_model=plc_model,
                     task_type=task_type, connection=connection),
                 *_device_address_records(authored_targets, plc_model=plc_model,
-                    task_type=task_type, connection=connection), *authored]
+                    task_type=task_type, connection=connection, query=query), *authored]
     if connection is None or schema is None:
         return []
     table = schema.get("device_records")

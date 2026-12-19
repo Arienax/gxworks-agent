@@ -1477,7 +1477,7 @@ def test_exact_instruction_residual_broad_retrieval_uses_instruction_prefilter(m
     def broad_lookup(*args, **kwargs):
         calls.append((args, kwargs))
         assert kwargs.get("exclude_chunk_types") == ("instruction",)
-        assert kwargs.get("exclude_structured_kinds") == ()
+        assert kwargs.get("exclude_structured_kinds") == ("error",)
         return []
 
     monkeypatch.setattr(retriever, "retrieve_knowledge", broad_lookup)
@@ -1490,6 +1490,7 @@ def test_exact_instruction_residual_broad_retrieval_uses_instruction_prefilter(m
     assert receipt["residual_retrieval"] is True
     assert receipt["residual_pre_filters"] == {
         "exclude_chunk_types": ["instruction"],
+        "exclude_structured_kinds": ["error"],
     }
 
 

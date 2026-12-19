@@ -148,18 +148,67 @@ def _covered_structured_kinds(targets, records, *, limits=False):
     return frozenset(covered)
 
 
-def _residual_prefilters(covered_kinds, targets=None):
+def _residual_prefilters(covered_kinds, targets, query, task):
+    from knowledge.text_matching import diagnostic_lookup_requested
     covered = set(covered_kinds or ())
-    if (targets or {}).get('errors'):
-        # Explicit diagnostic identities always use their exact owner. Keep
-        # generic troubleshooting prose, not neighbouring code definitions.
+    requirement = getattr(query, 'metadata', {}).get('capability_requirement') or query
+    if targets.get('errors') or not (task == 'debug' or diagnostic_lookup_requested(requirement)):
+        # A named code has an exact owner. Only an open diagnostic question
+        # needs a broad catalogue search.
         covered.add('error')
+    if ('device' in covered or targets.get('errors') and not targets.get('devices')) and not targets.get('instructions'):
+        # Exact address definitions, their paired devices and any explicitly
+        # requested families have already had a direct lookup. Do not fill the
+        # remaining slots with other device classes or unrelated process packets.
+        covered.update(('device', 'device_family', 'process'))
     return {
         "exclude_chunk_types": ("instruction",) if "instruction" in covered else (),
         "exclude_structured_kinds": tuple(
-            kind for kind in ("device", "error") if kind in covered
+            kind for kind in ("device", "error", "device_family", "process") if kind in covered
         ),
     }
+
+
+def _instruction_name(row):
+    kind = row.get('fact_kind') or row.get('structured_fact_kind') or row.get('chunk_type')
+    name = row.get('instruction_opcode')
+    if not name and kind == 'instruction':
+        name = row.get('fact_target') or row.get('structured_fact_target')
+    return str(name or '').upper()
+
+
+def _target_origin(row, targets):
+    """Priority in the exact lane does not imply a user-named identity."""
+    if op := _instruction_name(row):
+        return targets.get('_instruction_origins', {}).get(op, 'selected')
+    if row.get('fact_kind') in {'device', 'device_family'}:
+        rule = row.get('device_address_rule') or {}
+        requested = rule.get('addresses') or [row.get('structured_fact_requested_target') or row.get('fact_target')]
+        if any(name in targets.get('_selected_devices', ()) for name in requested):
+            return 'selected'
+        if not (any(name in targets.get('devices', ()) for name in requested)
+                or row.get('fact_target') in targets.get('device_families', ())):
+            return 'required_dependency'
+    return 'named'
+
+
+def _residual_candidates(rows, targets, prefilters, task):
+    """Scope legacy and hybrid hits before loading projected instruction bodies."""
+    requested = {name for item in targets.get('instructions', ()) if (name := _fact_identity('instruction', item)[0])}
+    excluded = set(targets.get('_excluded_instructions', ()))
+    for row in rows:
+        kind = row.get('fact_kind') or row.get('structured_fact_kind') or row.get('chunk_type')
+        if kind in prefilters['exclude_structured_kinds'] and not (kind == 'error' and targets.get('errors')):
+            continue
+        op = _instruction_name(row)
+        if op and (op in excluded or requested and op not in requested):
+            continue
+        if requested and task in {'generate', 'edit'} and kind == 'device':
+            # Task devices and instruction dependencies have their own owners.
+            # Functional discovery still resolves resources for open operations.
+            if row.get('fact_target') not in targets.get('devices', ()):
+                continue
+        yield row
 
 
 def _diagnostic_candidate_rows(rows, codes, namespace=None):
@@ -209,6 +258,9 @@ def _residual_fact_text(query, targets, covered_kinds):
     from knowledge.structured_facts import without_structured_targets
     resolved = _resolved_targets(targets, covered_kinds)
     residual = without_structured_targets(query, resolved)
+    if targets.get('_excluded_instructions'):
+        from knowledge.analysis_router import positive_requirement_text
+        residual = positive_requirement_text(residual)
     missing = []
     for key in ('instructions', 'devices', 'errors', 'device_families', 'language_features'):
         if resolved[key]:
@@ -581,7 +633,9 @@ def retrieve_fact_aware_knowledge(
         ),
     ]
     from knowledge.fact_dependencies import related_device_facts
-    direct.extend(related_device_facts(direct, plc_model=plc_model, task_type=task))
+    direct = [{**row, '_origin': _target_origin(row, targets)} for row in direct]
+    dependencies = related_device_facts(direct, plc_model=plc_model, task_type=task)
+    direct.extend({**row, '_origin': 'required_dependency'} for row in dependencies)
     direct = [
         compact_structured_fact_record(row)
         for row in [*filter_records(direct, lanes), *filter_records(references, reference_lanes)]
@@ -590,7 +644,7 @@ def retrieve_fact_aware_knowledge(
         direct = _diagnostic_candidate_rows(direct, targets['errors'], targets.get('diagnostic_namespace'))
     limits = bool(re.search(r'限制|条件|范围|约束|\blimit|restrict|constraint|domain|range', str(query), re.I))
     covered_kinds = _covered_structured_kinds(targets, direct, limits=limits)
-    prefilters = _residual_prefilters(covered_kinds, targets)
+    prefilters = _residual_prefilters(covered_kinds, targets, query, task)
 
     resolved_targets = _resolved_targets(targets, covered_kinds)
     residual = _residual_fact_text(query, targets, covered_kinds)
@@ -605,6 +659,7 @@ def retrieve_fact_aware_knowledge(
         **prefilters,
     ) if lanes and normalized_top_k and plan["facts"] and residual.strip() and not diagnostic_only else []
     broad = filter_records(exclude_structured_target_hits(broad, resolved_targets), lanes)
+    broad = list(_residual_candidates(broad, targets, prefilters, task))
     if targets.get('errors'):
         broad = _diagnostic_candidate_rows(broad, targets['errors'], targets.get('diagnostic_namespace'))
     from knowledge.structured_facts import project_device_source_records
@@ -626,7 +681,8 @@ def retrieve_fact_aware_knowledge(
     from knowledge.structured_facts import merge_exact_records
     direct = [{**row, '_explicit_target': True} for row in merge_exact_records(direct, plc_model=plc_model)]
     seen = {str(row.get('id')) for row in direct}
-    return [*direct, *select_ranked([row for row in broad if str(row.get('id')) not in seen], normalized_top_k)]
+    residual_rows = select_ranked([row for row in broad if str(row.get('id')) not in seen], normalized_top_k)
+    return [*direct, *({**row, '_origin': 'residual'} for row in residual_rows)]
 
 def format_knowledge_reference(result, *, debug=False):
     """Format one evidence unit through the public knowledge facade."""
@@ -728,6 +784,8 @@ def build_knowledge_context(
                 manifest.setdefault("duplicate_source_ids", []).append(marker)
                 continue
             record = evidence_record(result)
+            if result.get('_origin'):
+                record['_origin'] = result['_origin']
             if origin:
                 record['citation_origin'] = origin
             if relations:
@@ -771,11 +829,6 @@ def build_knowledge_context(
             and "instruction_fact_targets" in query_meta
         ):
             exact_targets["instructions"] = list(query_meta.get("instruction_fact_targets") or ())
-        # Raw generation requests often contain ordinary settled X/Y wiring.
-        # Those are control inputs, not automatic requests for device-manual
-        # definitions. The compiled generation path supplies explicit targets.
-        if task in {"generate", "edit"} and not getattr(query, "precompiled", False):
-            exact_targets["devices"] = []
 
     exact_targets = {**exact_targets, 'errors': list(dict.fromkeys(
         canonical_error_code(code) for code in exact_targets.get('errors', ()) if canonical_error_code(code)))}
@@ -827,13 +880,14 @@ def build_knowledge_context(
             def superseded(row):
                 return ((row.get('instruction_opcode') or row.get('fact_kind') == 'instruction') and
                         str(row.get('instruction_opcode') or row.get('fact_target') or '').upper() in replaced)
-            direct_results = [row for row in direct_results if not superseded(row)] + replacements
+            direct_results = [row for row in direct_results if not superseded(row)] + [
+                {**row, '_origin': _target_origin(row, exact_targets)} for row in replacements]
             broad_results = [row for row in broad_results if not superseded(row)]
     direct_results = [context_reference(row) for row in [*direct_results, *process_results]]
     eligible_direct_results = direct_results
     covered_kinds = _covered_structured_kinds(exact_targets, direct_results,
         limits=bool(re.search(r'限制|条件|范围|约束|\blimit|restrict|constraint|domain|range', str(query), re.I)))
-    prefilters = _residual_prefilters(covered_kinds, exact_targets)
+    prefilters = _residual_prefilters(covered_kinds, exact_targets, query, task)
     residual_query = _residual_fact_text(query, exact_targets, covered_kinds)
     diagnostic_only = (exact_targets.get('diagnostic_namespace') == 'compiler' and
                        not any(exact_targets.get(key) for key in ('instructions', 'devices', 'language_features')))
@@ -842,6 +896,8 @@ def build_knowledge_context(
 
     manifest["structured_facts"] = {
         "version": exact_targets.get("version", "structured-facts-v1"),
+        "_instruction_origins": exact_targets.get("_instruction_origins", {}),
+        "_excluded_instructions": exact_targets.get("_excluded_instructions", []),
         "targets": {
             "instructions": instruction_targets,
             "devices": device_targets,
@@ -923,28 +979,37 @@ def build_knowledge_context(
 
 def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder",
                           explicit_targets=(), catalog=(), relation_records=(), relation_limit=0,
-                          retrieved_records=()):
+                          retrieved_records=(), excluded_instructions=()):
     """Reuse hybrid hits and indexed functions, with shared resource recall."""
-    from knowledge.capability_discovery import discover, functional_queries
+    from knowledge.analysis_router import excluded_instruction_names
+    from knowledge.capability_discovery import discover, functional_queries, selected_purposes
     from knowledge.fact_corpus import resolve
+    excluded = set(excluded_instructions) | excluded_instruction_names(requirement)
+    explicit_targets = [row for row in explicit_targets if row.get('opcode') not in excluded]
+    requested = {row['opcode'] for row in explicit_targets}
 
     def lookup(opcodes):
-        return resolve('instruction', opcodes, plc_model=plc_model, task_type='generate') or ()
+        names = [op for op in opcodes if op not in excluded]
+        if not names:
+            return ()
+        return resolve('instruction', names, plc_model=plc_model, task_type='generate') or ()
 
     # Reuse the main hybrid search's instruction identities. Functional
     # discovery adds indexed aliases, then applies the existing purpose filter.
-    opcodes = list(dict.fromkeys(row['instruction_opcode'] for row in retrieved_records
-                                if row.get('instruction_opcode')))
+    opcodes = list(dict.fromkeys(row['opcode'] for row in explicit_targets)) or list(dict.fromkeys(
+        row['instruction_opcode'] for row in retrieved_records if row.get('instruction_opcode')))
     seeds = lookup(opcodes) if opcodes else ()
+    satisfied = selected_purposes(seeds, requested) if target_mode != 'fbd' else set()
     # Standalone callers share one supplemental recall for missing aliases.
     # Companion resources also share one query instead of one per purpose.
     from knowledge.query_vocabulary import resource_queries
     queries = functional_queries(requirement)
-    terms = list(dict.fromkeys(term for query in queries
+    terms = list(dict.fromkeys(term for query in queries if query['function'] not in satisfied
                               for term in (query['query'], *resource_queries(query['function']))))
+    scope = {'_excluded_instructions': sorted(excluded)}
     supplemental = (retrieve_fact_aware_knowledge(
         " ".join(terms), plc_model=plc_model, task_type="generate", top_k=64,
-        source_lanes=("fact", "example")) if terms and not seeds else ())
+        source_lanes=("fact", "example"), targets=scope) if terms and not seeds else ())
     resource_terms = list(dict.fromkeys(term for query in queries
                                        for term in resource_queries(query['function'])))
     resources = (core.retrieve_broad_knowledge(
@@ -958,11 +1023,15 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
         if not function:
             # Exact relation lookups keep their original retrieval semantics.
             return retrieve_fact_aware_knowledge(query, **options)
-        scoped = resolve('function', [function], plc_model=plc_model, task_type='generate')
+        covered = query.metadata.get('requested_function', function) in satisfied
+        scoped = () if covered else resolve('function', [function], plc_model=plc_model, task_type='generate')
         if scoped is None:
-            return retrieve_fact_aware_knowledge(query, **options)
+            return retrieve_fact_aware_knowledge(query, targets=scope, **options)
         records = {}
         for row in (*seeds, *scoped, *resources, *supplemental):
+            op = _instruction_name(row)
+            if op and (op in excluded or covered and op not in requested):
+                continue
             records.setdefault(str(row['id']), row)
         return filter_records(list(records.values()), options.get('source_lanes'))[:options['top_k']]
 

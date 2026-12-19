@@ -15,12 +15,15 @@ ERROR_CODE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:0X)?([0-9A-F]{4,7})(H)?(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
-_ERROR_CONTEXT_RE = re.compile(r"error|fault|alarm|diagnos|错误|故障|报警|异常|诊断", re.I)
+_DIAGNOSTIC_REQUEST = re.compile(
+    r"(?:错误|故障|报警|异常|诊断)(?:代码|码|编号|号|诊断|原因|排查|处理方法)|"
+    r"(?:查询|排查|诊断|解释|发生|出现|报出)[^，,。；;\n]{0,12}(?:错误|故障|异常|报警)|"
+    r"(?:故障|错误|异常|报警)[^，,。；;\n]{0,8}(?:怎么办|怎么处理|如何解决|如何排查)|编译(?:错误|警告)|"
+    r"\b(?:diagnos\w*|troubleshoot\w*|(?:error|fault|alarm)\s+(?:code|number|cause|message)s?)\b", re.I)
 _EXPLICIT_ERROR_RE = re.compile(
-    r"(?:错误|故障|报警|异常|诊断)\s*(?:代码|码|编号|号)?\s*[:：#]?\s*"
-    r"((?:0X)?[0-9A-F]{1,7}H?)(?![A-Za-z0-9_])"
-    r"|(?:error|fault|alarm)\s*(?:code|no\.?|number)?\s*[:#]?\s*"
-    r"((?:0X)?[0-9A-F]{1,7}H?)(?![A-Za-z0-9_])", re.I)
+    r"(?:(?:错误|故障|报警|异常|诊断)\s*(?:代码|码|编号|号)?\s*[:：#为是]?\s*"
+    r"|(?:error|fault|alarm)\s*(?:code|no\.?|number)?\s*[:#]?\s*)"
+    r"((?:0X)?[0-9A-F]{1,7}H?)(?![A-Za-z0-9_])(?!\s*(?:ms\b|s\b|秒|毫秒|分钟|次|件|个))", re.I)
 
 ASCII_TERM_RE = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]{1,23}"
@@ -233,14 +236,19 @@ def error_code_aliases(value):
 
 
 def explicit_error_terms(query):
-    return tuple(dict.fromkeys(canonical_error_code(match[1] or match[2])
+    return tuple(dict.fromkeys(canonical_error_code(match[1])
                               for match in _EXPLICIT_ERROR_RE.finditer(normalize_text(query))))
+
+
+def diagnostic_lookup_requested(query):
+    """A process alarm output alone does not ask for a diagnostic catalogue."""
+    return bool(_DIAGNOSTIC_REQUEST.search(normalize_text(query)))
 
 
 def diagnostic_reference_text(query):
     """Mask only code occurrences explicitly bound to the error namespace."""
     text = normalize_text(query)
-    spans = [match.span(1 if match[1] else 2) for match in _EXPLICIT_ERROR_RE.finditer(text)]
+    spans = [match.span(1) for match in _EXPLICIT_ERROR_RE.finditer(text)]
     for start, end in reversed(spans):
         text = text[:start] + ' ' * (end - start) + text[end:]
     return text
@@ -253,14 +261,17 @@ def error_terms(query, *, plc_model=None):
     execution support for that CPU. An explicit error namespace takes priority.
     """
     normalized = normalize_text(query)
-    has_error_context = bool(_ERROR_CONTEXT_RE.search(normalized))
     values = list(explicit_error_terms(normalized))
     for match in ERROR_CODE_RE.finditer(normalized):
         code = canonical_error_code(match[0])
         if REFERENCE_DEVICE_TOKEN_RE.fullmatch(match[0]) and code not in values:
             continue
         has_hex_letter = bool(re.search(r"[A-F]", code))
-        if not (has_error_context or match.group(2) or has_hex_letter):
+        # Do not bind every duration, threshold and quantity to a distant
+        # occurrence of "alarm". A decimal code needs its own diagnostic cue.
+        suffix = normalized[match.end():]
+        if not (match.group(2) or match[0].upper().startswith('0X') or has_hex_letter
+                or re.match(r"\s*(?:错误|故障|报警码|诊断码|error\b|fault\b)", suffix, re.I)):
             continue
         values.append(code)
     return list(dict.fromkeys(values))[:12]

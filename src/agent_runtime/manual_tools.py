@@ -27,7 +27,8 @@ def _read_official_manual_pages(context: ToolContext, arguments: Mapping[str, An
 def _language_coverage(rows, languages, *, debug=False, explicit_query_langs=frozenset()):
     from knowledge.structured_facts import authored_packet
     matches = {language: set() for language in languages}
-    explicit_rows = [row for row in rows if row.get('_explicit_target')]
+    explicit_rows = [row for row in rows if row.get('_origin') in {'named', 'selected'}
+                     or '_origin' not in row and row.get('_explicit_target')]
     universal_only = (
         bool(explicit_rows)
         and not explicit_query_langs
@@ -41,7 +42,10 @@ def _language_coverage(rows, languages, *, debug=False, explicit_query_langs=fro
             matches[packet_lang].update(
                 (source.get('manual_id') or 'authored') for source in (sources or [{'manual_id': 'authored'}])
             )
-        for fact in (packet.get('value') or {}).get('facts', []):
+        value = packet.get('value')
+        for fact in value.get('facts', []) if isinstance(value, Mapping) else ():
+            if not isinstance(fact, Mapping):
+                continue
             if fact.get('selection_applicability') not in (None, 'applicable'):
                 continue
             scoped_langs = fact.get('scope', {}).get('languages', ())

@@ -133,6 +133,123 @@ def test_explicit_out_delivers_declared_timer_counter_dependencies():
         language='ladder', top_k=0, targets={'instructions': [{'opcode': 'OUT'}]})
     assert {'T', 'C'} <= {row.get('fact_target') for row in rows if row.get('fact_kind') == 'device_family'}
     assert all(row.get('technical_status') != 'candidate_evidence' for row in rows)
+    assert all(row['_origin'] == 'required_dependency' for row in rows if row.get('fact_kind') == 'device_family')
+
+
+def test_named_and_selected_calls_keep_distinct_origins_and_uncovered_functions():
+    from knowledge.structured_facts import structured_fact_targets
+    from knowledge.retriever import discover_capabilities, retrieve_fact_aware_knowledge
+    spec = {'selected_approach': {'generation_contract': {'required_opcodes': ['ZCP']}}}
+    query = '用 WSFL 移位，区间比较，另用先进先出队列。'
+    targets = structured_fact_targets(query, spec, plc_model='FX3U')
+    rows = retrieve_fact_aware_knowledge(query, task_type='generate', language='ladder', targets=targets)
+    assert {r['instruction_opcode']: r['_origin'] for r in rows if r.get('instruction_opcode')
+            and r.get('_explicit_target')} == {'WSFL': 'named', 'ZCP': 'selected'}
+    discovery = discover_capabilities(query, explicit_targets=targets['instructions'], retrieved_records=rows)
+    names = {c['name'] for c in discovery['candidates']}
+    assert {'WSFL', 'ZCP', 'SFWR', 'SFRD'} <= names
+    assert not names & {'POP', 'SFL', 'CMP', 'TZCP'}
+
+
+@pytest.mark.parametrize('opcode', ['DDVIT', 'POP', 'TZCP'])
+def test_named_instruction_keeps_body_card_and_form(opcode):
+    from application.confirmed_generation_context import build_direct_generation_context
+    from application.generation_agent import _compact_wire_renderer
+    context = build_direct_generation_context(f'查阅 {opcode} 指令的用法', 'FX3U', model_profile={},
+        wire_renderer=_compact_wire_renderer('FX3U', direct=True))
+    units = wire_payload(context)['knowledge']
+    assert any(u.get('kind') == 'instruction' and u.get('target') == opcode and u['value'] for u in units)
+    assert any(u.get('kind') == 'instruction_capability' and u.get('name') == opcode for u in units)
+    assert any(u.get('kind') == 'ladder_instruction_form' and u.get('opcode') == opcode for u in units)
+    assert not any('_origin' in row or '_instruction_origins' in row for row in dictionaries(units))
+
+
+def test_prohibitions_and_satisfied_purposes_are_filtered_before_expansion(monkeypatch):
+    from application import capability_context
+    from application.confirmed_generation_context import build_direct_generation_context
+    from application.generation_agent import _compact_wire_renderer
+    from knowledge import fact_dependencies, instruction_facts, structured_facts
+    forbidden = {'DDVIT', 'POP', 'TZCP', 'SFL', 'CMP'}
+    seen = set()
+
+    def observe(module, name, targets):
+        original = getattr(module, name)
+        def wrapped(*args, **kwargs):
+            seen.update(t.get('opcode') or t.get('instruction_opcode') for t in targets(args, kwargs))
+            return original(*args, **kwargs)
+        monkeypatch.setattr(module, name, wrapped)
+
+    observe(structured_facts, 'resolve_instruction_records', lambda a, k: a[0])
+    observe(instruction_facts, 'retrieve_instruction_facts', lambda a, k: k['targets'])
+    observe(fact_dependencies, 'related_device_facts', lambda a, k: a[0])
+    observe(capability_context, '_call_contract_units', lambda a, k: [*a[0], *k['explicit']])
+    query = '首扫初始化。使用 WSFL 移位，使用 ZCP 区间比较。禁止 DDVIT / POP / TZCP。'
+    context = build_direct_generation_context(query, 'FX3U', model_profile={},
+        wire_renderer=_compact_wire_renderer('FX3U', direct=True))
+    units = wire_payload(context)['knowledge']
+    assert {'WSFL', 'ZCP'} <= seen
+    assert not forbidden & seen
+    assert not forbidden & {u.get('target') or u.get('name') or u.get('opcode') for u in units}
+
+
+def test_excluded_opcodes_cannot_reenter_open_functional_recall():
+    from knowledge.structured_facts import structured_fact_targets
+    from knowledge.retriever import discover_capabilities
+    targets = structured_fact_targets('禁用 DDVIT, POP，TZCP，改用 ZCP', plc_model='FX3U')
+    assert {row['opcode'] for row in targets['instructions']} == {'ZCP'}
+    discovery = discover_capabilities('需要移位、区间比较和中断任务。不要使用 DDVIT、POP、TZCP。')
+    names = {card['name'] for card in discovery['candidates']}
+    assert names and not names & {'DDVIT', 'POP', 'TZCP'}
+
+
+def test_first_scan_and_diagnostic_requests_stay_in_their_own_namespaces():
+    from knowledge.retriever import retrieve_fact_aware_knowledge
+    from knowledge.structured_facts import authored_packet, structured_fact_targets
+    rows = retrieve_fact_aware_knowledge('M8002 首次扫描的初始脉冲', language='ladder')
+    assert not any(row.get('fact_kind') == 'error' for row in rows)
+    assert not any(row.get('fact_kind') in {'process', 'device_family', 'device'}
+                   and row.get('_origin') == 'residual' for row in rows)
+    device = next(row for row in rows if row.get('fact_target') == 'M8002')
+    meaning = authored_packet(device)['value']['semantic_facts']
+    assert meaning['function'] == 'initial_pulse' and meaning['duration'] == 'one_scan'
+    quantities = '报警 5000 ms，累计 1000 件报警，达到 4000 后复位，上限 65535。'
+    assert structured_fact_targets(quantities, plc_model='FX3U')['errors'] == []
+    rows = retrieve_fact_aware_knowledge(quantities, language='ladder')
+    assert not any(row.get('fact_kind') == 'error' for row in rows)
+    rows = retrieve_fact_aware_knowledge(quantities + '另外查询错误码为 6733。', language='ladder')
+    assert {row['fact_target'] for row in rows if row.get('fact_kind') == 'error'} == {'6733'}
+    assert not any(row.get('_origin') == 'residual' and row.get('fact_kind') in {'device', 'device_family'}
+                   for row in rows)
+
+
+def test_only_an_open_diagnostic_query_admits_broad_error_records(monkeypatch):
+    from knowledge import retriever
+    calls = []
+    def broad(*args, **kwargs):
+        calls.append(kwargs['exclude_structured_kinds'])
+        return [{'id': 'diagnostic', 'fact_kind': 'error', 'fact_target': '6733', 'manual_type': 'authored_facts'}]
+    monkeypatch.setattr(retriever, 'retrieve_knowledge', broad)
+    for query, diagnostic in [('运行 5000 ms 后输出报警', False), ('PLC 出现故障如何排查', True)]:
+        rows = retriever.retrieve_fact_aware_knowledge(query, plc_model='FX3U')
+        assert ('error' not in calls[-1]) == diagnostic
+        assert any(r.get('fact_kind') == 'error' and r.get('_origin') == 'residual' for r in rows) == diagnostic
+
+
+def test_generation_groups_only_equivalent_ordinary_address_rules():
+    from knowledge.retriever import retrieve_fact_aware_knowledge
+    from knowledge.structured_facts import retrieval_coverage
+    query = 'D10 D11 D7999 D8000 D8001 D8512 X1 X2 Y2 Y3 M3 M4 M8002'
+    rows = retrieve_fact_aware_knowledge(query, task_type='generate', language='ladder', top_k=0)
+    rules = [r['device_address_rule'] for r in rows if r.get('device_address_rule')]
+    assert {tuple(rule['addresses']) for rule in rules if 'addresses' in rule} == {
+        ('D10', 'D11'), ('X1', 'X2'), ('Y2', 'Y3'), ('M3', 'M4')}
+    assert {'D7999', 'D8000', 'D8001', 'D8512', 'M8002'} <= {rule.get('address') for rule in rules}
+    coverage = retrieval_coverage(query, rows, plc_model='FX3U', language='ladder')
+    assert all(entry['delivery'] == 'delivered' for entry in coverage['targets'] if entry['kind'] == 'device')
+    for query in ('变址 D10Z0 D11 D12', '检查 D7998 至 D8001 跨界'):
+        rows = retrieve_fact_aware_knowledge(query, task_type='edit', language='ladder', top_k=0)
+        addresses = {r['device_address_rule'].get('address') for r in rows if r.get('device_address_rule')}
+        assert ({'D10', 'Z0', 'D11', 'D12'} if 'Z0' in query else {'D7998', 'D8001'}) <= addresses
 
 
 @pytest.mark.parametrize('requirement,cpu,function,expected,unrelated', [
