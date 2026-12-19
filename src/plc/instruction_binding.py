@@ -448,9 +448,12 @@ def operation_intent_prompt(spec, *, target_model='FX3U'):
 def instruction_write_footprint(output, target_model, registry):
     """Return known writes and whether the whole footprint is formalized."""
     from plc.ir import analyze_instruction_access
-    from plc.instruction_definition import evaluate_expression
     _reads, writes = analyze_instruction_access(output.get('opcode'), output.get('operands', []), plc_model=target_model)
-    known = {canonical_device(w) for w in writes}
+    return _effect_write_footprint(output, target_model, registry, {canonical_device(w) for w in writes})
+
+
+def _effect_write_footprint(output, target_model, registry, known):
+    from plc.instruction_definition import evaluate_expression
     form = registry.resolve_form(output.get('opcode'), cpu=target_model)
     if form is None or not form.spec.native_operand_order:
         return known, False
@@ -490,6 +493,74 @@ def instruction_write_footprint(output, target_model, registry):
         except (DefinitionError, KeyError, ValueError):
             continue
     return known, False
+
+
+def integer_operand(value):
+    """A native integer literal, never an indexed literal or a device number."""
+    text = str(value).strip().upper()
+    if re.fullmatch(r"K[+-]?\d{1,10}", text):
+        return int(text[1:])
+    if re.fullmatch(r"H[0-9A-F]{1,8}", text):
+        return int(text[1:], 16)
+    return None
+
+
+def _word_counts(op, args, model, spec):
+    """Physical 16-bit word extents, independent of operand admission.
+
+    JY997D16601R PDF 258–263, 277–285; JY997D55801AB 236–251,
+    279–283, 401–416; SH080809ENG-X 301–302, 311–317. These widths
+    do not describe packed bits, counters, or write permissions.
+    """
+    from plc.target_identity import target_family
+
+    counts = {}
+    if spec and 'operand_types' in spec.verified_fields:
+        counts.update((i, p.device_point_count) for i, p in enumerate(spec.operands)
+                      if p.device_point_count > 1)
+    name = op.removesuffix('P')
+    fx3 = model in {'FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'}
+    fx5 = model in {'FX5U', 'FX5UC', 'FX5UJ', 'FX5S'}
+    if not (fx3 or fx5 or target_family(model) in {'Q', 'L'}):
+        return counts
+    if name in {'BMOV', 'FMOV', 'DFMOV'} and len(args) == 3:
+        n = integer_operand(args[2])
+        if n is not None and not 1 <= n <= (512 if fx3 else 65535):
+            n = None
+        words = 2 if name == 'DFMOV' else 1
+        counts.update({0: n if name == 'BMOV' else words, 1: n * words if n else None})
+    elif fx3 or fx5:
+        if name in {'MUL', 'DIV', 'DMUL', 'DDIV', '*', '/', 'D*', 'D/'} and len(args) == 3:
+            words = 2 if name in {'DMUL', 'DDIV', 'D*', 'D/'} else 1
+            counts.update({0: words, 1: words, 2: 2 * words})
+        elif name in {'DMOV', 'DINC', 'DDEC', 'DADD', 'DSUB'}:
+            counts.update(dict.fromkeys(range(len(args)), 2))
+    return counts
+
+
+def scan_operand_access(op, args, model):
+    """Combine saved-source roles, closed effects and physical operand spans.
+
+    Keep symbolic counts separate. Neither a known head nor a span inferred
+    for diagnostics upgrades an instruction's binding/verification status.
+    """
+    from plc.ir import analyze_instruction_access, analyze_instruction_access_regions
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry, condition_connector
+
+    reads, writes = analyze_instruction_access(op, args, plc_model=model)
+    spec = registry.resolve_source_form(op, len(args), cpu=model)
+    counts = _word_counts(op, args, model, spec)
+    if spec and spec.definition_facts and not condition_connector(op):
+        writes, _ = _effect_write_footprint(
+            {'opcode': op, 'operands': args}, model, registry, set(writes))
+        for region in analyze_instruction_access_regions(op, args, plc_model=model):
+            if region.get('unit') == 'words' and 'operand_index' in region:
+                index = region['operand_index']
+                if region.get('resolved_count') is not None:
+                    counts[index] = region['resolved_count']
+                elif isinstance(region.get('count'), Mapping):
+                    counts.setdefault(index, None)
+    return set(reads), set(writes), counts, spec
 
 
 def _same_native_operand(actual, expected, value_type):

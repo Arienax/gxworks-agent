@@ -183,7 +183,7 @@ def test_timer_feedback_does_not_assume_a_contact_resets_with_another_timer_writ
 
 
 @pytest.mark.parametrize("model,source", [
-    ("FX3U", "JY997D16601-Rev.R:pdf100"),
+    ("FX3U", "JY997D16601-Rev.R:pdf100,101"),
     ("FX5U", "JY997D55801-Rev.AB:pdf136,137"),
 ])
 def test_timer_feedback_cites_the_exact_cpu_runtime_source(model, source):

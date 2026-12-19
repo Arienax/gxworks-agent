@@ -141,6 +141,34 @@ def _parameter_map(spec: Mapping[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def normalize_scan_context(value):
+    """Optional task and storage contracts. Never infer them from device names."""
+    from plc.device_identity import canonical_reference_device, REFERENCE_DEVICE_TOKEN_RE
+
+    if not isinstance(value, Mapping):
+        return {}
+    result = {}
+    if value.get("task_kind"):
+        result["task_kind"] = str(value["task_kind"]).lower()
+    for key in ("unordered_networks", "external_writes"):
+        items = value.get(key)
+        if isinstance(items, (list, tuple)):
+            if key == "unordered_networks":
+                result[key] = sorted({_network_key(item) for item in items if item is not None})
+            else:
+                result[key] = sorted({canonical_reference_device(a) for a in items
+                                      if isinstance(a, str) and REFERENCE_DEVICE_TOKEN_RE.fullmatch(a)})
+    ranges = value.get("ranges")
+    if isinstance(ranges, Mapping):
+        result["ranges"] = {
+            canonical_reference_device(device): list(bounds) for device, bounds in ranges.items()
+            if isinstance(device, str) and REFERENCE_DEVICE_TOKEN_RE.fullmatch(device)
+            and isinstance(bounds, (list, tuple)) and len(bounds) == 2
+            and all(type(n) is int for n in bounds) and -32768 <= bounds[0] <= bounds[1] <= 32767
+        }
+    return result
+
+
 def normalize_analysis_config(
     value: Optional[Mapping[str, Any]] = None,
     *,
@@ -269,7 +297,9 @@ def normalize_analysis_config(
     if not isinstance(allocation, Mapping):
         allocation = {}
 
+    scan = normalize_scan_context(raw.get("scan", contracts.get("scan")))
     return {
+        **({"scan": scan} if scan else {}),
         "mutex": sorted(mutex_pairs, key=lambda item: tuple(item["devices"])),
         "same_scan_expectations": sorted(
             expectations,

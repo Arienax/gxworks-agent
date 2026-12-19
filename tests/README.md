@@ -414,6 +414,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_plc_multi_agent.py` | focused coverage for plc multi agent |
 | `tests/test_plc_semantics.py` | PLC semantic interpretation and saved SFC document projection without GUI |
 | `tests/test_plc_static_analysis.py` | focused coverage for plc static analysis |
+| `tests/test_scan_flow.py` | Ordered ladder guards, operand storage and bounded scan data flow |
 | `tests/test_plc_timing.py` | focused coverage for plc timing |
 | `tests/test_compiled_instruction_catalog.py` | compiled instruction catalog build, validation and reload lifecycle |
 | `tests/test_cpu_version_check_policy.py` | opt-in CPU version applicability checks alongside ordinary operand constraints |

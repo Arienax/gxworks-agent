@@ -1175,6 +1175,28 @@ def build_plc_ir(
     return payload
 
 
+def build_scan_view(program, *, plc_model=None, config=None):
+    """Recompute ordered ladder effects from IR or its canonical networks.
+
+    The detailed trace stays local. ST syntax trees and FBD connection graphs
+    have their own evaluation/binding rules and are not ladder sequences.
+    """
+    from plc.scan_flow import derive_scan_view
+    from plc.static_analysis import normalize_scan_context
+
+    if isinstance(program, Mapping):
+        if not is_plc_ir(program):
+            raise PLCIRValidationError("build_scan_view requires ladder IR or canonical networks")
+        networks = program["networks"]
+        plc_model = plc_model or program["plc"]["cpu"]
+        if config is None:
+            config = program.get("analysis", {}).get("config")
+    else:
+        networks = program
+    return derive_scan_view(networks, plc_model=str(plc_model or "FX3U").upper(),
+                            context=normalize_scan_context((config or {}).get("scan")))
+
+
 def ir_to_ladder(program: Mapping[str, Any]) -> Dict[str, Any]:
     if not is_plc_ir(program):
         if isinstance(program, Mapping) and isinstance(program.get("rungs"), list):

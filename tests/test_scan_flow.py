@@ -1,0 +1,119 @@
+"""Single-scan data flow is independent of the state-machine recognizer."""
+import pytest
+
+from plc.ir import PLCIRValidationError, build_plc_ir, build_scan_view, validate_plc_ir
+
+
+def _source(*networks, cpu='FX3U', scan=None):
+    rungs = []
+    for i, text in enumerate(networks):
+        instructions = []
+        for operation in text.split('|'):
+            op, *args = operation.split()
+            instructions.append({'op': op, 'args': args})
+        rungs.append({'rung_id': 90 - i, 'ordered_instructions': instructions})
+    return build_plc_ir({'rungs': rungs, 'device_comments': {}}, plc_model=cpu,
+                        analysis_config={'scan': scan})
+
+
+def test_split_state_transfers_keep_sample_positions_and_shared_accumulator():
+    ir = _source('LD M8002 | MOV K0 D1', 'LD M14 | MPS | AND= D1 H1 | RST M14 | MOV K2 D75',
+                 'MPP | AND= K2 D1 | MOV K3 D75', 'LD= D1 K3 | OUT Y0')
+    assert not ir['logic']['state_machines']
+    view = build_scan_view(ir)
+    assert not view.unknown
+    transfers = [s for s in view.steps if 'D75' in s.writes]
+    assert [(s.network, s.instruction_index, s.constant) for s in transfers] == [
+        ('N0089', 4, 2), ('N0088', 2, 3)]
+    assert transfers[0].path == '$.rungs[1].ordered_instructions[4]'
+    assert transfers[0].guard[0][0] == transfers[1].guard[0][0]
+    assert transfers[0].guard[0][0].position == 2
+    assert [t.key for s in transfers for t in s.guard[0][1:]] == [('D1', '=', 1), ('D1', '=', 2)]
+    assert [s.network for s in view.steps if 'D1' in s.reads] == ['N0089', 'N0088', 'N0087']
+    assert view.steps[-1].controls == {'D1'}
+
+
+@pytest.mark.parametrize('condition,action,trigger', [
+    ('LDF X0', 'OUT M4', 'falling'), ('LD M4 | ANDP X7', 'SET M5', 'rising'),
+    ('LD M4 | MEF', 'OUT Y1', 'falling'), ('LD X0', 'MOVP H1 D55', 'rising'),
+    ('LD M2 | ORP X7', 'SET M5', 'mixed'), ('LD M2 | INV', 'MOV D0 D1', 'level'),
+])
+def test_enable_edges_and_pulse_forms(condition, action, trigger):
+    step = build_scan_view(_source(condition + ' | ' + action)).steps[-1]
+    assert step.trigger == trigger
+    if 'INV' in condition:
+        assert step.requires('M2', 'off')
+
+
+@pytest.mark.parametrize('cpu,operation,reads,writes', [
+    ('FX3U', 'MUL D1 K5 D80', {'D1'}, {'D80', 'D81'}),
+    ('FX3U', 'DDIV D1 D3 D80', {'D1', 'D2', 'D3', 'D4'}, {'D80', 'D81', 'D82', 'D83'}),
+    ('FX5U', 'DMUL D1 D3 D80', {'D1', 'D2', 'D3', 'D4'}, {'D80', 'D81', 'D82', 'D83'}),
+    ('Q03UDV', 'D/ D1 D3 D80', {'D1', 'D2', 'D3', 'D4'}, {'D80', 'D81', 'D82', 'D83'}),
+    ('FX3U', 'BMOV D5 D80 H3', {'D5', 'D6', 'D7'}, {'D80', 'D81', 'D82'}),
+    ('FX5U', 'DFMOV D5 D80 K2', {'D5', 'D6'}, {'D80', 'D81', 'D82', 'D83'}),
+    ('Q03UDV', 'FMOV D5 D80 K3', {'D5'}, {'D80', 'D81', 'D82'}),
+])
+def test_source_bound_word_extents(cpu, operation, reads, writes):
+    step = build_scan_view(_source('LD M9 | ' + operation, cpu=cpu)).steps[-1]
+    assert reads <= step.reads and writes <= step.writes
+    dest = next(r for r in step.regions if r.access == 'write' and r.start == 80)
+    assert (dest.space, dest.radix, dest.unit, dest.intervals) == ('D', 10, 'words', ((80, 79 + len(writes)),))
+
+
+def test_word_bits_radix_and_dynamic_counts_are_distinct():
+    step = build_scan_view(_source('LD X17 | OUT Y10')).steps[-1]
+    assert (step.regions[0].radix, step.regions[0].start) == (8, 8)
+    view = build_scan_view(_source('LD D21.A | OUT YAA', 'LD M4 | BMOV D4 D8 D91', cpu='Q03UDV'))
+    assert view.steps[0].regions[0].bit_offset == 10
+    assert (view.steps[1].regions[0].radix, view.steps[1].regions[0].start) == (16, 170)
+    dest = next(r for r in view.steps[-1].regions if r.access == 'write')
+    assert dest.length is None and not dest.intervals and dest.unknown == 'dynamic_length'
+
+
+def test_wrapped_pointer_proves_strided_slots_without_filling_the_gaps():
+    ir = _source('LD M8002 | LD< D39 K0 | OR>= D39 K16 | ANB | MOV K0 D39',
+                 'LD M5 | MUL K4 D39 D100 | MOV D100 Z3',
+                 'LD M5 | DMOV D5 D700Z3', 'LD M5 | INC D39 | AND>= D39 K16 | MOV K0 D39')
+    store = next(s for s in build_scan_view(ir).steps if 'D700Z3' in s.writes)
+    region = next(r for r in store.regions if r.access == 'write')
+    assert region.stride == 4 and region.index == 'Z3' and 'Z3' in store.reads
+    assert region.intervals == tuple((700 + i * 4, 701 + i * 4) for i in range(16))
+    assert 'D700' not in store.writes
+
+
+@pytest.mark.parametrize('scan,guard,expect', [
+    ({'ranges': {'D40': [0, 3]}}, 'LD M0', ((12, 12), (16, 16), (20, 20), (24, 24))),
+    ({}, 'LD>= D40 K0 | AND< D40 K3', ((12, 12), (16, 16), (20, 20))),
+    ({}, 'LD>= D40 K0', ()), ({}, 'LD< D40 K5', ()),
+    ({'ranges': {'D40': [0, 3]}, 'external_writes': ['D40']}, 'LD M0', ()),
+    ({'ranges': {'D40': [0, 20000]}}, 'LD M0', ()),
+])
+def test_unbounded_or_external_input_never_becomes_zero_offset(scan, guard, expect):
+    ir = _source(guard + ' | MUL D40 K4 D50 | MOV D50 Z1 | MOV D12Z1 D0', scan=scan)
+    validate_plc_ir(ir, validate_ladder=False)
+    view = build_scan_view(ir)
+    region = next(r for r in view.steps[-1].regions if r.index)
+    assert region.intervals == expect
+    assert bool(region.unknown) == (not expect)
+    if 'external_writes' in scan:
+        assert any('external_write_order' in s.unknown for s in view.steps)
+
+
+def test_guard_mismatch_and_intervening_index_write_invalidate_bounds():
+    for prefix in ('LD X1 | MOV K2 Z2', 'LD M8000 | MOV K2 Z2 | LD X1 | MOV D50 Z2'):
+        view = build_scan_view(_source(prefix, 'LD X2 | MOV D22 D20Z2'))
+        assert next(r for r in view.steps[-1].regions if r.index).unknown == 'index_domain'
+
+
+def test_no_total_order_across_interrupts_multiple_tasks_jumps_or_non_ladder_sources():
+    ir = _source('LD M0 | SET M20', 'LD M20 | RST M0')
+    for scan in ({'task_kind': 'interrupt'}, {'unordered_networks': [89]}):
+        view = build_scan_view(ir, config={'scan': scan})
+        assert 'task_order' in view.unknown and all(s.order is None for s in view.steps)
+    ir['networks'][1]['task_id'] = 'other'
+    assert 'cross_task' in build_scan_view(ir).unknown
+    assert 'control_flow' in build_scan_view(_source('LD M0 | CJ P1')).unknown
+    for payload in ({'st_text': 'A := TRUE;'}, {'connections': []}):
+        with pytest.raises(PLCIRValidationError):
+            build_scan_view(payload)
