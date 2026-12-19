@@ -1062,6 +1062,132 @@ def _coverage_instruction(facts=(), *, call=None, models=('FX3U',)):
     return {'fact_kind': 'instruction', 'fact_target': 'SAMPLE', 'text': json.dumps(packet)}
 
 
+def _disabled_facts():
+    common = {'status': 'source_verified', 'verification': 'source_checked',
+              'sources': [{'manual_id': 'synthetic'}]}
+    return [
+        dict(common, id='pins', dimension='parameters.typed_operands', value={'operands': [
+            {'name': 'EN', 'direction': 'input', 'type': 'BOOL'},
+            {'name': 'ENO', 'direction': 'output', 'type': 'BOOL'},
+            {'name': 'Q', 'direction': 'output', 'type': 'INT'},
+            {'name': 'R', 'direction': 'output_variable', 'type': 'INT'}]}),
+        dict(common, id='binding', dimension='execution.form', value={'operand_binding': {
+            'execution_arguments': [{'parameter': 'EN', 'role': 'execution_condition'},
+                                    {'parameter': 'ENO', 'role': 'execution_status'}]}}),
+        dict(common, id='off', dimension='execution.disabled',
+             value={'when_disabled': 'retain', 'outputs': [{'parameter': 'Q', 'target': 'unused'}]}),
+        dict(common, id='cases', dimension='execution.outcome', value={'cases': [
+            {'EN': False, 'ENO': False, 'result': 0, 'output': {'target': {'parameter': 'R'}}}]}),
+    ]
+
+
+def _disabled_answer(facts):
+    from knowledge.structured_facts import retrieval_coverage
+    entry, = retrieval_coverage('disabled', [_coverage_instruction(facts)], plc_model='FX3U',
+                               targets={'instructions': ['SAMPLE']}, language='fbd', aspects=['disabled'])['targets']
+    return next(row for row in entry['aspects'] if row['aspect'] == 'disabled')
+
+
+@pytest.mark.parametrize('binding', [{}, {'operand_binding': 'source_parameter'}, {'operand_binding': None}])
+def test_disabled_coverage_ignores_non_execution_bindings_and_keeps_each_output(binding):
+    facts = _disabled_facts()
+    facts.append(dict(facts[1], id='other', dimension='constraints.operation_error', value=binding))
+    assert _disabled_answer(facts) == {'aspect': 'disabled', 'status': 'answered'}
+    # A scalar result cannot identify either of two data outputs.
+    del facts[3]['value']['cases'][0]['output']
+    assert _disabled_answer(facts) == {'aspect': 'disabled', 'status': 'unresolved',
+                                       'gap_reasons': ['disabled_output_state_missing']}
+    assert _disabled_answer([facts[2], facts[4]])['status'] == 'answered'
+
+
+@pytest.mark.parametrize('index,update,reason', [
+    (0, {'operands': None}, 'invalid_typed_operands'),
+    (0, {'operands': 'EN'}, 'invalid_typed_operands'),
+    (0, {'operands': [[{'name': 'EN'}]]}, 'invalid_typed_operands'),
+    (0, {'operands': [{'name': 'EN'}, 'Q']}, 'invalid_typed_operands'),
+    (1, {'operand_binding': [[]]}, 'invalid_operand_binding'),
+    (1, {'operand_binding': {'execution_arguments': None}}, 'invalid_execution_arguments'),
+    (1, {'operand_binding': {'execution_arguments': 'EN'}}, 'invalid_execution_arguments'),
+    (1, {'operand_binding': {'execution_arguments': [{'parameter': []}]}}, 'invalid_execution_arguments'),
+    (2, {'outputs': 'Q'}, 'invalid_disabled_outputs'),
+    (2, {'outputs': [{'target': 'Q'}]}, 'invalid_disabled_outputs'),
+    (2, {'outputs': [['Q']]}, 'invalid_disabled_outputs'),
+    (3, {'cases': None}, 'invalid_disabled_cases'),
+    (3, {'cases': 'EN'}, 'invalid_disabled_cases'),
+    (3, {'cases': [[{'EN': False}]]}, 'invalid_disabled_cases'),
+])
+def test_disabled_coverage_rejects_malformed_execution_shapes(index, update, reason):
+    facts = _disabled_facts()
+    facts[index]['value'].update(update)
+    result = _disabled_answer(facts)
+    assert result['status'] == 'unresolved' and reason in result['gap_reasons']
+
+
+def test_disabled_coverage_does_not_infer_a_single_output_from_a_malformed_target():
+    facts = _disabled_facts()
+    facts[0]['value']['operands'].pop(2)
+    facts[2]['value'] = {'when_disabled': 'retain'}
+    case = facts[3]['value']['cases'][0]
+    case['output'] = {'target': ['R']}
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+    del case['output']
+    assert _disabled_answer(facts)['status'] == 'answered'
+    del case['ENO']
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+
+
+@pytest.mark.parametrize('change', [
+    {'status': 'conflict'}, {'conditions': ['mode']}, {'selection_applicability': 'unverified'},
+    {'sources': [{'manual_id': 'synthetic', 'conditions': ['mode']}]}, {'depends_on': ['absent']},
+])
+def test_disabled_coverage_keeps_conditional_or_conflicting_evidence_unresolved(change):
+    facts = _disabled_facts()
+    facts[1].update(change)
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+    facts = _disabled_facts()
+    facts[3].update(change)
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+
+
+def test_process_list_keeps_the_technical_value_and_package_source_only():
+    from knowledge.evidence import citation_origin
+    from shared.model_context import technical_knowledge_results
+    packet = {'content_origin': 'authored_fact', 'kind': 'process', 'target': 'ALWAYS_ON',
+              'value': ['M8000'], 'sources': [{'manual_id': 'process'}]}
+    row = {'id': 'process:ALWAYS_ON', 'text': json.dumps(packet)}
+    origin = citation_origin(row)
+    assert origin['sources'] == packet['sources']
+    assert 'source_claims' not in origin and 'source_gaps' not in origin
+    assert technical_knowledge_results([row], origins={})[0]['knowledge'][0]['value'] == ['M8000']
+
+
+@pytest.mark.parametrize('value', [None, ['bad instruction'], {'facts': []}, {'facts': 'EN'},
+                                   {'facts': [['not a group']]},
+                                   {'facts': [{'id': 'off', 'dimension': 'execution.disabled', 'scope': []}]},
+                                   {'facts': [{'id': 'off', 'dimension': 'execution.disabled', 'value': [1]}]}])
+def test_bad_instruction_envelope_cannot_hide_behind_valid_claims(value):
+    from knowledge.evidence import citation_origin
+    from knowledge.structured_facts import retrieval_coverage
+    row = _coverage_instruction(_disabled_facts())
+    packet = json.loads(row['text'])
+    bad = dict(row, id='bad', text=json.dumps({**packet, 'value': value}))
+    reason = 'instruction_fact_groups_missing_or_invalid'
+    assert citation_origin(bad)['source_gaps'] == [reason]
+    answer = retrieval_coverage('SAMPLE', [row, bad], plc_model='FX3U',
+                                targets={'instructions': ['SAMPLE']})['targets'][0]
+    assert answer['status'] == 'incomplete'
+    assert all(a['status'] == 'unresolved' and reason in a['gap_reasons'] for a in answer['aspects'])
+
+
+def test_citation_prefers_valid_definition_groups_and_falls_back_to_packet_groups():
+    from knowledge.evidence import citation_origin
+    row = dict(_coverage_instruction(), id='sample')
+    row['definition_fact_groups'] = [{'id': 'direct', 'sources': [{'manual_id': 'direct'}]}]
+    assert citation_origin(row)['source_claims'][0]['id'] == 'direct'
+    row['definition_fact_groups'] = ['bad']
+    assert citation_origin(row)['source_claims'][0]['id'] == 'cpu'
+
+
 @pytest.mark.parametrize('second_status,dependency,complete', [
     ('source_verified', False, True), ('candidate_evidence', False, False),
     ('unknown', False, False), ('conflict', False, False), ('source_verified', True, False),

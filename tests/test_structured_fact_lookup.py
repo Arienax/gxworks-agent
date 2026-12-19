@@ -2039,7 +2039,8 @@ def test_overlapping_cpu_packets_cannot_hide_conflicting_behaviour():
                 'value': {'edge': edge}}]}}
         records.append({'text': json.dumps(packet)})
     assert _instruction_aspects(records, ['execution'], plc_model='FX3U', language=None,
-                                query='ANDP edge') == [{'aspect': 'execution', 'status': 'unresolved'}]
+                                query='ANDP edge') == [{'aspect': 'execution', 'status': 'unresolved',
+                                                       'gap_reasons': ['source_conflict']}]
 
 
 @pytest.mark.parametrize('query,language,expected', [

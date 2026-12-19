@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 
@@ -168,16 +169,32 @@ def citation_origin(result):
     ) if result.get(key) not in (None, '', [], {})}
     if result.get('_source_file'):
         origin['source_file'] = result['_source_file']
-    if not origin:
-        return None
     packet = authored_packet(result)
-    groups = result.get('definition_fact_groups') or (packet.get('value') or {}).get('facts') or []
+
+    def valid_groups(rows):
+        return isinstance(rows, (list, tuple)) and rows and all(
+            isinstance(row, Mapping) and isinstance(row.get('id'), str) and row['id']
+            and isinstance(row.get('value', {}), Mapping)
+            and isinstance(row.get('scope', {}), Mapping)
+            and isinstance(row.get('sources', ()), (list, tuple))
+            and all(isinstance(source, Mapping) for source in row.get('sources', ())) for row in rows)
+
+    groups = result.get('definition_fact_groups')
+    if not valid_groups(groups):
+        value = packet.get('value')
+        groups = value.get('facts') if isinstance(value, Mapping) else None
+        if not valid_groups(groups):
+            groups = ()
+    if (packet.get('kind') or result.get('fact_kind')) == 'instruction' and not groups:
+        origin['source_gaps'] = ['instruction_fact_groups_missing_or_invalid']
     if packet.get('sources'):
         origin['sources'] = copy.deepcopy(packet['sources'])
     claims = [{key: copy.deepcopy(group[key]) for key in ('id', 'dimension', 'scope', 'sources') if key in group}
-              for group in groups if isinstance(group, dict) and group.get('sources')]
+              for group in groups if group.get('sources')]
     if claims:
         origin['source_claims'] = claims
+    if not origin:
+        return None
     text = str(result.get('text') or '').strip()
     raw = list(re.finditer(r'(?m)^\[UNINTERPRETED SOURCE (\{[^\n]+\})\]\n', text))
     if raw:
