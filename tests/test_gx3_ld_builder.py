@@ -476,6 +476,16 @@ def test_bodymld_rejects_ambiguous_branch_or_pointer_shape(row, code):
     assert body is None and report["diagnostics"][0]["code"] == code
 
 
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+@pytest.mark.parametrize("op,source", [("FMOV", 0), ("BMOV", "D0")])
+def test_gx3_transfer_counts_use_their_own_native_limits(cpu, op, source):
+    rungs = [rung(contact("X0"), output(op, source, "D1000", count)) for count in (513, 0, 32768)]
+    report, built = build_ld_rungs(rungs[:1], plc_model=cpu)
+    assert report["status"] == "passed" and len(built) == 1
+    issues = validate_gx3_ladder(rungs[1:], plc_model=cpu)["diagnostics"]
+    assert [issue["code"] for issue in issues] == ["GX3_LD_TRANSFER_COUNT"] * 2
+
+
 def test_static_diagnostic_paths_and_bounds():
     rungs = [
         rung(contact("X8"), output("OUT", "Y0")),

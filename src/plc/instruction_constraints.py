@@ -571,6 +571,132 @@ def _numeric_range_check(rule, values):
     return ('unverified', 'constraint_input_or_path_selection_required') if unknown else ('passed', '')
 
 
+def _native_count_ranges(groups, signature, *, target, model, language, version, context):
+    """Bind reviewed count facets to their own native operand table, never to a display card."""
+    if (language != 'ladder' or context.get('project_mode') not in ('native_ladder', 'native_ladder_instruction')
+            or not signature):
+        return {}
+    result = {}
+    for group in groups.values():
+        if not group.dimension.endswith('.range'):
+            continue
+        value = group.value
+        position = value.get('position')
+        scope = group.scope or {}
+        if (type(position) is not int or not 1 <= position <= len(signature)
+                or group.dimension != f'parameters.{position}.range'
+                or value.get('symbol') != signature[position - 1]
+                or set(value) != {'position', 'symbol', 'value'} or not isinstance(value['value'], Mapping)
+                or tuple(scope.get('models', ())) != (model,) or tuple(scope.get('forms', ())) != (target,)
+                or tuple(scope.get('languages', ())) != (language,)
+                or _scope(group, target=target, model=model, language=language, version=version) != 'passed'
+                or not any(c in ({'context': 'project_mode', 'equals': 'native_ladder_instruction'},
+                                 {'context': 'project_mode', 'equals': 'native_ladder'}) for c in group.conditions)):
+            continue
+        # Use the same witnesses, conditions and prerequisites as the range.
+        # A signature with the same arity in another mode cannot bind this facet.
+        types, conflicting_order = set(), False
+        for table in groups.values():
+            if (table.dimension not in ('parameters.typed_operands', 'parameters.order')
+                    or table.status != 'source_verified'
+                    or table.verification != 'source_checked' or table.scope != group.scope
+                    or table.conditions != group.conditions or table.depends_on != group.depends_on
+                    or not any(source and source in table.sources for source in group.sources)
+                    or any(s.get('conditions') or s.get('applicability') for s in table.sources)
+                    or table.value.get('representation') != 'native_ladder_instruction'):
+                continue
+            if table.dimension == 'parameters.order':
+                if table.value.get('symbols') != list(signature):
+                    conflicting_order = True
+                continue
+            pins = table.value.get('operands')
+            if (not isinstance(pins, list) or table.value.get('operand_count') != len(signature)
+                    or len(pins) != len(signature) or any(not isinstance(pin, Mapping)
+                    or pin.get('name') != name for name, pin in zip(signature, pins))):
+                continue
+            pin = pins[position - 1]
+            raw_type = pin.get('type')
+            if (pin.get('direction') != 'input' or pin.get('role') not in ('transfer_count', 'element_count')
+                    or not isinstance(raw_type, Mapping) or raw_type.get('kind') != 'int'
+                    or type(raw_type.get('signed')) is not bool or pin.get('unit')):
+                continue
+            try:
+                value_type = ValueType.from_mapping(raw_type)
+            except DefinitionError:
+                continue
+            if value_type.encoding == 'binary' and not value_type.unit:
+                types.add(value_type)
+        if types:
+            # An explicit unavailability record is never a positive prerequisite.
+            unavailable = any(dep in groups and groups[dep].dimension == 'identity.applicability'
+                              and (groups[dep].value.get('available') is False
+                                   or groups[dep].value.get('model_states', {}).get(model) == 'unsupported')
+                              for dep in group.depends_on)
+            unique = len(types) == 1 and not unavailable and not conflicting_order
+            result[group.id] = next(iter(types)) if unique else None
+    return result
+
+
+def _count_range_check(group, value_type, values, signature):
+    """Only a violation shared by disagreeing encodings is conclusive."""
+    index = group.value['position'] - 1
+    operands = values.get('$OPERANDS')
+    if value_type is None or not isinstance(operands, (list, tuple)) or len(operands) != len(signature):
+        return 'unverified', 'numeric_range_operand_binding_missing', {}
+    token = operands[index]
+    details = {'operand_index': index, 'symbol': signature[index], 'operand': token}
+    number = values.get('$' + str(index))
+    text = token.strip().upper() if isinstance(token, str) else ''
+    if not re.fullmatch(r'K[+-]?[0-9]+|H[0-9A-F]+', text) or type(number) is not int:
+        return 'unverified', 'constraint_input_unknown_or_unrepresentable', details
+    base = 16 if text.startswith('H') else 10
+    details['literal_base'] = base
+    try:
+        literal = int(text[1:], base)
+        if base == 16:
+            literal = value_type.decode_bits(literal)
+    except (DefinitionError, ValueError):
+        return 'unverified', 'constraint_input_unknown_or_unrepresentable', details
+    if literal != number or values.get(signature[index], number) != number:
+        return 'unverified', 'numeric_range_operand_binding_conflict', details
+
+    rule = group.value['value']
+    bounds = {'minimum', 'maximum'}
+
+    def valid(bound):
+        return (bool(bound) and not set(bound) - bounds
+                and all(type(v) is int and value_type.bounds[0] <= v <= value_type.bounds[1]
+                        for v in bound.values())
+                and bound.get('minimum', value_type.bounds[0]) <= bound.get('maximum', value_type.bounds[1]))
+
+    def evaluate(bound):
+        return _numeric_range_check({'ranges': [{'operand_index': index, **bound}]}, values)
+
+    if valid(rule):
+        details['range'] = dict(rule)
+        return (*evaluate(rule), details)
+    encoded = rule.get('encoded_ranges')
+    if (not isinstance(encoded, list) or not encoded or set(rule) - {'encoded_ranges', 'source_range_disagreement'}
+            or rule.get('source_range_disagreement', 'preserved') != 'preserved'):
+        return 'unverified', 'numeric_range_not_formalized', details
+    by_base = {}
+    for part in encoded:
+        if not isinstance(part, Mapping) or type(part.get('base')) is not int or part['base'] not in (10, 16):
+            return 'unverified', 'numeric_range_not_formalized', details
+        bound = {key: value for key, value in part.items() if key != 'base'}
+        if not valid(bound) or part['base'] in by_base:
+            return 'unverified', 'numeric_range_not_formalized', details
+        by_base[part['base']] = bound
+    details['encoded_ranges'] = copy.deepcopy(encoded)
+    if base not in by_base:
+        return 'unverified', 'literal_base_not_documented', details
+    selected = evaluate(by_base[base])
+    details['literal_range_status'] = selected[0]
+    if any(evaluate(bound) != selected for bound in by_base.values()):
+        return 'unverified', 'source_range_disagreement', details
+    return (*selected, details)
+
+
 def _expt_operand_values(values):
     base = next((values[k] for k in ('IN1', 'S1', 'BASE', 'LEFT', '$0') if k in values), UNKNOWN)
     exponent = next((values[k] for k in ('IN2', 'S2', 'EXPONENT', 'RIGHT', '$1') if k in values), UNKNOWN)
@@ -1367,12 +1493,16 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 if group.id in by_id and by_id[group.id] != group:
                     raise DefinitionError('Conflicting derived PWM constraint identity')
                 by_id[group.id] = group
+    count_ranges = _native_count_ranges(by_id, signature, target=target, model=plc_model,
+        language=language, version=version, context=context) if phase == 'input' else {}
     checks, findings, visiting, cached = [], [], set(), {}
 
-    def outcome(group, status, reason=''):
+    def outcome(group, status, reason='', details=None):
         row = {'fact_id': group.id, 'dimension': group.dimension, 'status': status, 'reason': reason,
                'target': target, 'phase': phase, 'scope': copy.deepcopy(group.scope or {}),
                'sources': copy.deepcopy(list(group.sources))}
+        if details:
+            row.update(details)
         if status in {'failed', 'unverified'}:
             code = group.value.get('code')
             if not code:
@@ -1392,6 +1522,15 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
             row.update(code=code,
                        severity='error' if status == 'failed' else 'unverified',
                        message=reason or group.value.get('rule', group.id))
+            if status == 'failed' and group.id in count_ranges:
+                bounds = row.get('range') or next(item for item in row['encoded_ranges']
+                                                   if item['base'] == row['literal_base'])
+                def limit(number):
+                    if row['literal_base'] == 16 and number >= 0:
+                        return f'H{number:X}'
+                    return f'K{number}'
+                limits = ', '.join(f"{key} {limit(bounds[key])}" for key in ('minimum', 'maximum') if key in bounds)
+                row['message'] = f"{reason}: {target} {row['symbol']}={row['operand']} ({limits})"
             for key in ('error_code', 'error_domain'):
                 if group.value.get(key):
                     row[key] = group.value[key]
@@ -1473,6 +1612,13 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
             if any(status not in {'passed', 'not_checked'} for status in dependencies):
                 return outcome(group, 'unverified', 'constraint_dependency_unresolved')
             value = group.value
+            if identity in count_ranges and (root_ids is None or identity in root_ids):
+                if any(status != 'passed' for status in dependencies):
+                    return outcome(group, 'unverified', 'constraint_dependency_unresolved')
+                if any(other != identity and by_id[other].dimension == group.dimension
+                       and by_id[other].value != value for other in count_ranges):
+                    return outcome(group, 'unverified', 'source_range_disagreement')
+                return outcome(group, *_count_range_check(group, count_ranges[identity], values, signature))
             if not group.dimension.startswith('constraints.'):
                 return outcome(group, 'passed')
             if 'predicate' in value:
@@ -1655,6 +1801,7 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
 
     roots = [g.id for g in by_id.values() if g.dimension.startswith('constraints.')
              and g.value.get('phase', 'input') in {phase, 'both'}]
+    roots.extend(count_ranges)
     if root_ids is not None:
         selected = list(root_ids) if isinstance(root_ids, (list, tuple)) else []
         if (not selected or any(not isinstance(i, str) for i in selected)

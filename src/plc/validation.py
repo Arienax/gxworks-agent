@@ -547,6 +547,20 @@ def _parse_k_value(value):
     return int(match.group(1)) if match else None
 
 
+def _check_operand_constraints(spec, operands, path, plc_model, language, opcode):
+    from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
+    report = check_instruction_constraints(opcode or spec.mnemonic,
+        literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode),
+        plc_model=plc_model, language=language,
+        context={'project_mode': 'native_ladder' if language == 'ladder' else language, 'program_context': language})
+    if report['status'] == 'failed':
+        finding = next(f for f in report['findings'] if f['severity'] == 'error')
+        index = finding.get('operand_index')
+        if type(index) is int and 0 <= index < len(operands):
+            path = f"{path}.operands[{index}]"
+        _fail(path, finding['message'])
+
+
 def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, language='ladder', opcode=None):
     """Enforce source-verified operand boundaries from the instruction contract."""
 
@@ -568,15 +582,7 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
                       "Require 0 <= n2 <= n1.")
     coverage = spec.contract_coverage()
     if coverage.get("numeric_and_memory_boundaries") != "source_verified":
-        from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
-        report = check_instruction_constraints(opcode or spec.mnemonic,
-                                               literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode),
-                                               plc_model=plc_model, language=language,
-                                               context={'project_mode': 'native_ladder' if language == 'ladder' else language,
-                                                        'program_context': language})
-        if report['status'] == 'failed':
-            _fail(path, next(f['message'] for f in report['findings'] if f['severity'] == 'error'))
-        return
+        return _check_operand_constraints(spec, operands, path, plc_model, language, opcode)
 
     for rule in spec.disjoint_bit_ranges:
         indexes = (
@@ -646,14 +652,7 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
             f"{path}.operands[{rule.operand_index}]",
             f"{spec.mnemonic} {rule.label} constant must be {limit}{unit}",
         )
-    from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
-    report = check_instruction_constraints(opcode or spec.mnemonic,
-                                           literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode),
-                                           plc_model=plc_model, language=language,
-                                           context={'project_mode': 'native_ladder' if language == 'ladder' else language,
-                                                    'program_context': language})
-    if report['status'] == 'failed':
-        _fail(path, next(f['message'] for f in report['findings'] if f['severity'] == 'error'))
+    _check_operand_constraints(spec, operands, path, plc_model, language, opcode)
 
 def _validate_comments(comments, path, plc_model="FX3U"):
     _require_dict(comments, path)
@@ -2298,9 +2297,9 @@ def validate_ladder_candidate_structure(
     after the user confirms the specification.  Review/simulation/GX execution
     may still run stronger checks later.
 
-    The checks retained here are limited to JSON shape, supported element
-    encodings, device/address syntax and ranges, instruction catalogue/arity,
-    writable targets, and unique rung identifiers.
+    Checks include JSON shape, supported element encodings, device/address
+    syntax and ranges, instruction catalogue/arity, applicable source-checked
+    literal bounds, writable targets and unique rung identifiers.
     """
     _validate_ladder_structure(data, plc_model, partial=False,
                               require_catalogued_instructions=require_catalogued_instructions)

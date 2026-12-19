@@ -8,6 +8,127 @@ from plc.instruction_constraints import _condition
 from plc.instruction_definition import UnknownInstructionSemantics
 
 
+def _count_facts():
+    common = {'scope': {'forms': ['COPY'], 'models': ['FX3U'], 'languages': ['ladder']},
+              'status': 'source_verified', 'verification': 'source_checked',
+              'sources': [{'manual_id': 'example', 'pdf_page': 12}],
+              'conditions': [{'context': 'project_mode', 'equals': 'native_ladder_instruction'}]}
+    table = dict(common, id='pins', dimension='parameters.typed_operands', value={
+        'representation': 'native_ladder_instruction', 'operand_count': 2, 'operands': [
+            {'name': 'D', 'direction': 'output'},
+            {'name': 'N', 'direction': 'input', 'role': 'element_count',
+             'type': {'kind': 'int', 'bits': 16, 'signed': True}}]})
+    count = dict(common, id='count', dimension='parameters.2.range',
+                 value={'position': 2, 'symbol': 'N', 'value': {'maximum': 10}})
+    return [table, copy.deepcopy(count)]
+
+
+def _count_report(facts, *, token='K11', number=11, mode='native_ladder', **kwargs):
+    return check_fact_constraints(facts, {'$OPERANDS': ['D0', token], '$1': number},
+        target='COPY', plc_model='FX3U', language='ladder', context={'project_mode': mode}, **kwargs)
+
+
+@pytest.mark.parametrize('change', [
+    {'scope': {'models': ['FX5U']}}, {'scope': {'forms': ['COPYP']}},
+    {'scope': {'forms': ['COPY'], 'models': ['FX3U', 'FX5U'], 'languages': ['ladder']}},
+    {'conditions': []}, {'conditions': [{'context': 'project_mode', 'equals': 'structured_ladder_block'}]},
+    {'status': 'candidate_evidence'}, {'status': 'conflict'}, {'depends_on': ['missing']},
+    {'sources': [{'manual_id': 'other'}]}, {'dimension': 'parameters.1.range'},
+    {'value': {'position': 1, 'symbol': 'N', 'value': {'maximum': 10}}},
+    {'value': {'position': 2, 'symbol': 'D', 'value': {'maximum': 10}}},
+    {'value': {'position': 2, 'symbol': 'N', 'value': {'maximum': 10, 'unit': 'ms'}}},
+    {'value': {'position': 2, 'symbol': 'N', 'value': {'maximum': True}}},
+])
+def test_parameter_range_needs_an_exact_native_count_witness(change):
+    facts = _count_facts()
+    assert _count_report(facts)['status'] == 'failed'
+    facts[1].update(change)
+    assert _count_report(facts)['status'] != 'failed'
+
+
+def test_parameter_range_preserves_scope_ambiguity_and_stricter_rules():
+    table, count = _count_facts()
+    for mode in (None, 'structured_ladder_block'):
+        assert _count_report([table, count], mode=mode)['status'] != 'failed'
+    assert _count_report([table, count], phase='result')['status'] != 'failed'
+    assert _count_report([table, count], token='D50', number=None)['status'] == 'unverified'
+    assert _count_report([table, count], token='K10')['status'] == 'unverified'
+    contrary = dict(count, id='different', value=dict(count['value'], value={'maximum': 12}))
+    assert _count_report([table, count, contrary])['status'] == 'unverified'
+    order = dict(count, id='order', dimension='parameters.order',
+                 value={'representation': 'native_ladder_instruction', 'symbols': ['N', 'D']})
+    assert _count_report([table, count, order])['status'] == 'unverified'
+    strict = dict(count, id='strict', dimension='constraints.numeric_ranges',
+                  value={'ranges': [{'operand_index': 1, 'maximum': 6}]})
+    result = _count_report([table, count, strict], token='K7', number=7)
+    assert result['status'] == 'failed' and result['findings'][0]['fact_id'] == 'strict'
+    selected = _count_report([table, count, strict], root_ids=['strict'])
+    assert selected['root_selection'] == ['strict'] and len(selected['checks']) == 1
+
+
+@pytest.mark.parametrize('change', [
+    {'unit': 'ms'}, {'direction': 'output'}, {'role': 'milliseconds'}, {'type': {'kind': 'int', 'bits': 16}},
+    {'type': {'kind': 'int', 'bits': 16, 'signed': True, 'encoding': 'bcd'}},
+])
+def test_parameter_range_cannot_reinterpret_another_operand_domain(change):
+    facts = _count_facts()
+    facts[0]['value']['operands'][1].update(change)
+    assert _count_report(facts)['status'] != 'failed'
+
+
+@pytest.mark.parametrize('condition', [
+    {'context': 'cpu_version', 'minimum': '3.00'}, {'context': 'machine_variant', 'equals': 'v2'}])
+def test_parameter_range_keeps_conditions_and_dependencies(condition):
+    facts = _count_facts()
+    facts.append(dict(facts[0], id='available', dimension='identity.applicability',
+                      value={'available': True}, conditions=[condition]))
+    for group in facts[:2]:
+        group['depends_on'] = ['available']
+    result = check_fact_constraints(facts, {'$OPERANDS': ['D0', 'K11'], '$1': 11}, target='COPY',
+        plc_model='FX3U', language='ladder', context={'project_mode': 'native_ladder', 'cpu_version': '2.20'})
+    assert result['status'] != 'failed'
+
+
+@pytest.mark.parametrize('op,count,expected', [
+    ('BMOV', 'K513', 'failed'), ('BMOV', 'K0', 'passed'), ('BMOV', 'D50', 'unverified'),
+    ('FMOV', 'K0', 'failed'), ('FMOV', 'K4', 'passed'), ('FMOV', 'K511', 'passed'),
+    ('FMOV', 'H1FF', 'passed'), ('FMOV', 'K512', 'unverified'), ('FMOV', 'H200', 'unverified'),
+    ('FMOV', 'K513', 'failed'), ('FMOV', 'D50', 'unverified'), ('FMOV', 'H201', 'failed')])
+def test_fx3u_transfer_count_range_reaches_both_ladder_validators(op, count, expected):
+    from plc.instruction_constraints import literal_operand_values
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    from plc.validation import PLCJsonValidationError, validate_ladder_candidate_structure, validate_ladder_full
+
+    args = ['D0' if op == 'BMOV' else 'K0', 'D1000', count]
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu='FX3U', operand_count=3)
+    values = literal_operand_values(spec, args, plc_model='FX3U', opcode=op)
+    result = check_instruction_constraints(op, values, plc_model='FX3U', language='ladder',
+        context={'project_mode': 'native_ladder_instruction', 'cpu_version': '2.20'})
+    check, = [row for row in result['checks'] if row['dimension'] == 'parameters.3.range']
+    assert check['status'] == expected and check['operand'] == count
+    assert (result['status'] == 'failed') == (expected == 'failed')
+    assert any(s.get('manual_number') == 'JY997D16601' and s.get('revision') == 'R'
+               and (258 if op == 'BMOV' else 262) in s['pdf_pages'] for s in check['sources'])
+    if op == 'BMOV' and count == 'K0':
+        assert check['range'] == {'maximum': 512}
+    if count in ('K512', 'H200'):
+        assert check['reason'] == 'source_range_disagreement'
+        assert check['literal_base'] == (10 if count == 'K512' else 16)
+        assert check['literal_range_status'] == ('passed' if count == 'K512' else 'failed')
+        assert {r['base']: r['maximum'] for r in check['encoded_ranges']} == {10: 512, 16: 511}
+    ladder = {'device_comments': {}, 'rungs': [{'rung_id': 1, 'header_element': None, 'shared_inputs': [],
+        'branches': [{'branch_id': 1, 'y_offset_level': 0, 'inputs': [{'type': 'NO', 'address': 'X0'}],
+                      'outputs': [{'type': 'APP_INSTR', 'opcode': op, 'operands': args}]}]}]}
+    for validate, options in [(validate_ladder_candidate_structure, {}),
+                              (validate_ladder_full, {'confirmed_spec': {'cpu_version': '2.20'}})]:
+        if expected == 'failed':
+            with pytest.raises(PLCJsonValidationError, match='operand_outside_numeric_range') as error:
+                validate(ladder, plc_model='FX3U', **options)
+            assert error.value.path.endswith('.operands[2]') and count in str(error.value)
+        else:
+            assert validate(ladder, plc_model='FX3U', **options) is ladder
+
+
 def test_serial_qualified_form_keeps_hardware_check_separate_from_editor_binding():
     from plc.instruction_constraints import bind_operand_signature
 
