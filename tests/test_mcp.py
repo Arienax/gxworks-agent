@@ -2029,6 +2029,7 @@ def test_project_without_version_has_a_valid_context(tmp_path):
 
 
 def test_generation_tool_schemas_describe_only_model_owned_input(empty_project):
+    from application.candidate_edits import REPAIR_GUIDANCE
     store, project_id = empty_project
     adapter = MCPToolAdapter(build_default_tool_runtime(), SessionToolContextProvider(store.base_dir, project_id))
     schemas = {tool.name: tool.input_schema for tool in adapter.list_tools()}
@@ -2040,6 +2041,7 @@ def test_generation_tool_schemas_describe_only_model_owned_input(empty_project):
     assert not context_schema.get("required")
     assert context_schema["additionalProperties"] is False
     schema = schemas["create_program_candidate"]
+    assert REPAIR_GUIDANCE in schema["properties"]["ladder"]["description"]
     assert schema["required"] == ["ladder"]
     assert schema["additionalProperties"] is False
     assert set(schema["properties"]) == {"program_name", "ladder", "workflow", "generation_context_id",

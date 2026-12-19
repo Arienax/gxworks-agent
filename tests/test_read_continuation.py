@@ -426,6 +426,72 @@ def test_mcp_reuses_facts_across_resolved_pages():
     assert len(rows) == 15 and all('$conversation_ref' in r for r in rows)
 
 
+def _offered_repair(**settings):
+    from application.candidate_edits import CandidateEdits
+    edits = CandidateEdits()
+    original = {'generation_context_id': 'task-A',
+                'implementation_review': {'selected': 'MOV', 'manual_documents': ['read-1']},
+                'ladder': {'r': [{'i': ['NO X0'], 'o': ['MOVQ D1 D2']}]}, **settings}
+    error = ToolPreconditionError('INSTRUCTION_BINDING_FAILED', 'invalid opcode',
+                                  details={'binding_issues': [{'path': '$.rungs[0].outputs[0]'}]})
+    edits.offer(original, error)
+    return edits, original, error.details, {'ladder': {'repair_id': error.details['repair_id'],
+        'repairs': [{'index': 0, 'rung': {'i': ['NO X0'], 'o': ['MOV D1 D2']}}]}}
+
+
+def test_local_repair_same_program_restores_exact_submission_and_exclusive_example():
+    import json
+    edits, original, details, patch = _offered_repair(program_name='MAIN')
+    repeated = {**patch, 'program_name': 'MAIN', 'generation_context_id': 'task-A'}
+    before = copy.deepcopy(repeated)
+    restored = edits.expand(repeated)
+    assert restored == edits.expand(patch) == edits.expand({**patch, 'program_name': 'MAIN'})
+    assert restored['program_name'] == 'MAIN'
+    assert restored['implementation_review'] == original['implementation_review']
+    assert repeated == before
+    assert edits.expand({**repeated, 'implementation_review': original['implementation_review']}) == restored
+    message = details['repair_instruction']
+    example, _ = json.JSONDecoder().raw_decode(message[message.index('{'):])
+    assert set(example) == {'ladder'} and set(example['ladder']) == {'repair_id', 'repairs'}
+    assert set(example['ladder']['repairs'][0]) == {'index', 'rung'}
+    assert all(field in message for field in ('不要重传', 'program_name', 'implementation_review'))
+
+
+@pytest.mark.parametrize('scenario,code', [
+    ('rename', 'CANDIDATE_REPAIR_CONFLICT'), ('case', 'CANDIDATE_REPAIR_CONFLICT'),
+    ('space', 'CANDIDATE_REPAIR_CONFLICT'), ('review', 'CANDIDATE_REPAIR_CONFLICT'),
+    ('task', 'CANDIDATE_REPAIR_CONFLICT'), ('unknown', 'CANDIDATE_REPAIR_CONFLICT'),
+    ('index', 'CANDIDATE_REPAIR_SCOPE'), ('duplicate', 'CANDIDATE_REPAIR_SCOPE'),
+    ('expired', 'CANDIDATE_REPAIR_EXPIRED'),
+])
+def test_local_repair_repeated_name_does_not_relax_other_checks(scenario, code):
+    edits, _, details, patch = _offered_repair(program_name='MAIN')
+    patch['program_name'] = 'MAIN'
+    changes = {'rename': {'program_name': 'SECOND'}, 'case': {'program_name': 'main'},
+               'space': {'program_name': 'MAIN '}, 'review': {'implementation_review': {'selected': 'ADD'}},
+               'task': {'generation_context_id': 'task-B'}, 'unknown': {'unrelated': 1}}
+    patch.update(changes.get(scenario, {}))
+    repairs = patch['ladder']['repairs']
+    if scenario == 'index':
+        repairs[0]['index'] = 1
+    elif scenario == 'duplicate':
+        repairs.append(copy.deepcopy(repairs[0]))
+    elif scenario == 'expired':
+        edits.discard(details['repair_id'])
+    with pytest.raises(ToolPreconditionError) as caught:
+        edits.expand(patch)
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize('settings,submitted', [({}, 'MAIN'), ({'program_name': None}, None),
+                                                ({'program_name': 1}, 1)])
+def test_local_repair_name_requires_a_stored_string(settings, submitted):
+    edits, _, _, patch = _offered_repair(**settings)
+    with pytest.raises(ToolPreconditionError) as caught:
+        edits.expand({**patch, 'program_name': submitted})
+    assert caught.value.code == 'CANDIDATE_REPAIR_CONFLICT'
+
+
 def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeypatch):
     from agent_runtime.messages import ToolCall
     from application.engineering_session import EngineeringSession
@@ -444,7 +510,7 @@ def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeyp
         tool = 'create_program_candidate'
         rows = [{'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
                 {'b': [{'i': ['NO X1'], 'o': ['MOVQ D0 D1']}]}]
-        rejected = invoke('first', tool, generation_context_id=context_id, ladder={'r': rows})['error']
+        rejected = invoke('first', tool, generation_context_id=context_id, program_name='MAIN', ladder={'r': rows})['error']
         assert rejected['code'] == 'INSTRUCTION_BINDING_FAILED' and rejected['allowed_indexes'] == [1]
         patch = {'repair_id': rejected['repair_id'], 'repairs': [{'index': 0, 'rung': rows[0]}]}
         assert invoke('scope', tool, ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_SCOPE'
@@ -453,7 +519,7 @@ def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeyp
         patch['repairs'][0]['rung'] = {'b': {'i': 'NO X1', 'o': 'MOV D0 D18'}}
         assert invoke('address', tool, ladder=patch)['error']['added_addresses'] == ['D18']
         patch['repairs'][0]['rung'] = {'b': {'i': 'NO X1', 'o': 'MOV D0 D1'}}
-        saved = invoke('edit', tool, ladder=patch)
+        saved = invoke('edit', tool, ladder=patch, program_name='MAIN')
         assert saved['ok'] and saved['status'] == 'saved'
         program = session.service.store.load_program_ir(session.project_id, saved['version_id'])
         ops = [(i['op'], i.get('args')) for n in program['networks'] for i in n['instructions']]

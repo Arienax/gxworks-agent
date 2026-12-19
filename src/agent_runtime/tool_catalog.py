@@ -6,6 +6,7 @@ from __future__ import annotations
 from itertools import chain
 from agent_runtime.tool_policy import REQUEST_KEY_SCHEMA, SAFE_TOOL_NAMES
 from agent_runtime.tool_registry import ToolDefinition
+from application.candidate_edits import REPAIR_GUIDANCE
 from knowledge.manual_locator import PDF_READ_GUIDANCE
 from simulator.io_example import IO_EXAMPLE_SCHEMA
 from agent_runtime.engineering_schema import (
@@ -244,7 +245,7 @@ def generation_definitions(generation):
                 },
                 "ladder": {
                     "type": "object",
-                    "description": "按 output_schema 直接传程序对象。Direct 使用 result 对象，含 decisions、program 和 open_items。已确认的 Design 使用 {r:[...]}，兼容 ladder_v1 {rungs:[...]}。device_comments 兼容 [{address,comment}] 与 {address:comment}。收到 repair_id 后可改传 {repair_id,repairs:[{index,rung}]}，只替换指出的梯级。不要空调用。",
+                    "description": "按 output_schema 直接传程序对象。Direct 使用 result 对象，含 decisions、program 和 open_items。已确认的 Design 使用 {r:[...]}，兼容 ladder_v1 {rungs:[...]}。device_comments 兼容 [{address,comment}] 与 {address:comment}。不要空调用。" + REPAIR_GUIDANCE,
                 },
                 "io_example": IO_EXAMPLE_SCHEMA,
                 "workflow": {"type": "string", "enum": ["direct_generation", "detailed"],

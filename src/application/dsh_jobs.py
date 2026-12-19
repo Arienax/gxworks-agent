@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from agent_runtime.messages import ToolCall
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema, without_knowledge
+from application.candidate_edits import REPAIR_GUIDANCE, require_repair_task
 from application.instruction_research import new_candidate
 from application.read_delivery import PAGED_READ_TOOLS, REVIEWED_READ_TOOLS, collect_host_read, serialized_size
 from application.workspace import ConflictError, atomic_json, read_json
@@ -32,7 +33,7 @@ Direct 阶段不需要额外方案确认。生成、确认后实施、修改均�
 提交 create_program_candidate 或 patch_program。不要调用其他模型代写。
 新建时工具参数的最外层必须是 ladder，不能空调用。直接提交一个 JSON 对象，不用 Markdown 或字符串包裹。
 每个梯级的 b 是分支数组，每个分支用 i 和 o 数组。位置指令和操作数写在同一个字符串里，也可用资料给出的 form_ref 对象。
-选型和依据简洁填写，不重复抄写资料。若返回 repair_id，保留其余程序，只按返回的索引补交梯级。
+选型和依据简洁填写，不重复抄写资料。局部返修只传 ladder，按回执给出的索引补交梯级。
 保存成功后根据回执简短报告结果和未验证项，无需重复读取或重新编译。
 工程工具的诊断是继续修正的反馈，不能把一次工具错误当成整个任务结束。
 修正必须保留用户要求和修改范围；资料未知不等于不支持，不自行编造操作数或工艺条件。
@@ -279,7 +280,7 @@ class ToolBridge:
                 continue
             if name == 'create_program_candidate':
                 tool['description'] = ('提交并保存梯形图。示例 {"ladder":{"r":[{"c":[],"b":[{"i":["NO X0"],"o":["COIL Y0"]}]}],"device_comments":[]}}。'
-                    '仅在收到 repair_id 后可按回执局部替换。')
+                    + REPAIR_GUIDANCE)
                 schema['properties']['ladder']['description'] = '程序对象，遵循本轮 output_contract。不要传空对象。'
                 schema['properties'].pop('workflow', None)
             if name in PAGED_READ_TOOLS:
@@ -338,6 +339,7 @@ class ToolBridge:
             if isinstance(args.get('ladder'), dict) and 'repair_id' in args['ladder']:
                 # Reuse the exact review from the original submission, even
                 # when extra manuals have been consulted in the meantime.
+                require_repair_task(args, self.generation_receipt)
                 args['generation_context_id'] = self.generation_receipt
                 return
             review = args.pop('implementation_review', None)
@@ -506,13 +508,13 @@ class ToolBridge:
         return error
 
     def invoke(self, payload):
+        from agent_runtime.tool_errors import ToolPreconditionError
         self.ctx.checkpoint()
         name = payload['name']
         if self.binding_question:
             return {'ok': False, 'error': self.binding_question}
         args = copy.deepcopy(payload.get('arguments') or {})
         if name == RESTORE_TOOL:
-            from agent_runtime.tool_errors import ToolPreconditionError
             try:
                 args['read_budget_tokens'] = getattr(self, 'read_capacity', 64000)
                 result = self.units.restore(args, hosted=True)
@@ -570,7 +572,10 @@ class ToolBridge:
                     'message': '未收到有效 JSON。下一次仅提交 ladder.r 和 ladder.device_comments，省略选型说明和自测样例。'
                                '每个梯级形如 {"c":[],"b":[{"i":["NO X0"],"o":["MOV D0 D1"]}]}，按实际任务填写。'}
                 return {'ok': False, 'tool': name, 'error': self._submission_error(submission, error)}
-        self._bind_submission(name, args)
+        try:
+            self._bind_submission(name, args)
+        except ToolPreconditionError as error:
+            return {'ok': False, 'tool': name, 'error': error.payload()}
         call_id = self.session_id + ':' + str(payload['call_id'])
         self.ctx.emit('progress', {'stage': 'tools', 'message': '正在执行工程工具：' + name})
         envelope = (self._read(name, args, call_id, hold_for_turn=payload.get('host_context') is True)
@@ -579,6 +584,7 @@ class ToolBridge:
         error = envelope.get('error') or {}
         binding_errors = {'INSTRUCTION_REVIEW_REQUIRED', 'INSTRUCTION_READ_INCOMPLETE'}
         if (name in {'create_program_candidate', 'patch_program'} and self.initial_context
+                and not (isinstance(args.get('ladder'), dict) and 'repair_id' in args['ladder'])
                 and self.generation_document and error.get('code') in binding_errors):
             self._refresh_generation_binding(call_id + ':refresh')
             self._bind_submission(name, args)
