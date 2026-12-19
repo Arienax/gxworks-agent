@@ -135,8 +135,12 @@ def _entity_references(connection, schema, terms, plc_model, task_type, source_l
                 _quote_identifier(chunk_column),
             )
     occurrence_column = _first_column(columns, _ENTITY_OCCURRENCE_COLUMNS)
+    from knowledge.scope import owner_hit_scope
+    binding = owner_hit_scope(connection, schema, source_lanes, exclude_chunk_types,
+                              exclude_structured_kinds, plc_model)
+    collation = "" if binding else " COLLATE NOCASE"
     term_clause = " OR ".join(
-        "e.{} COLLATE NOCASE = ?".format(_quote_identifier(column))
+        "e.{}{} = ?".format(_quote_identifier(column), collation)
         for column in term_columns
     )
     order_clause = (
@@ -154,7 +158,12 @@ def _entity_references(connection, schema, terms, plc_model, task_type, source_l
     )
     scope_values = []
     scope_cte = ""
-    if chunks_table:
+    if binding:
+        predicate, values = binding
+        clause = (" AND EXISTS (SELECT 1 FROM runtime_chunk_bindings b WHERE "
+                  f"b.id=e.{_quote_identifier(chunk_column)} AND {predicate})")
+        sql = sql.replace(" WHERE (" + term_clause + ")", " WHERE (" + term_clause + ")" + clause)
+    elif chunks_table:
         from knowledge.scope import source_subquery
         subquery, scope_values = source_subquery(
             connection, schema, source_lanes,
@@ -174,7 +183,8 @@ def _entity_references(connection, schema, terms, plc_model, task_type, source_l
         batch = variants[offset:offset + 128]
         selects = [f"SELECT {index} AS _query_variant, hits.* FROM ({sql}) AS hits"
                    for index in range(len(batch))]
-        parameters = tuple(scope_values) + tuple(term for term in batch for _ in term_columns)
+        parameters = tuple(scope_values) + tuple(
+            item for term in batch for item in ([term] * len(term_columns) + (values if binding else [])))
         for row in connection.execute(scope_cte + " UNION ALL ".join(selects), parameters):
             variant_rows.setdefault(batch[row['_query_variant']], []).append(row)
 
@@ -403,8 +413,16 @@ def _fts_references(connection, schema, expression, candidate_limit, source_lane
         "FROM {name} WHERE {name} MATCH ? ORDER BY _bm25 LIMIT ?"
     ).format(name=table_name)
     params = [expression]
-    if schema.get("chunks"):
-        from knowledge.scope import source_subquery
+    from knowledge.scope import owner_hit_scope, source_subquery
+    binding = owner_hit_scope(connection, schema, source_lanes, exclude_chunk_types,
+                              exclude_structured_kinds, plc_model)
+    if binding:
+        predicate, values = binding
+        clause = (" AND EXISTS (SELECT 1 FROM runtime_chunk_bindings b WHERE "
+                  f"b.rowid={table_name}.rowid AND {predicate})")
+        sql = sql.replace(" ORDER BY _bm25", clause + " ORDER BY _bm25")
+        params.extend(values)
+    elif schema.get("chunks"):
         fts_id = _first_column(table["columns"], _CHUNK_ID_COLUMNS)
         subquery, values = source_subquery(
             connection, schema, source_lanes, rowid=not bool(fts_id),
@@ -556,8 +574,17 @@ def _retrieve_uncached(path, identity, query, plc_model, task_type, top_k, char_
         for value in exclude_structured_kinds or ()
         if str(value).strip()
     }))
-    allowed_prefilter_ids = None
-    if exclude_chunk_types or exclude_structured_kinds or plc_model:
+    exact_terms = _exact_terms(query)
+    metadata_refs = _broad_metadata_references(
+        connection,
+        schema,
+        query,
+        exact_terms,
+        plc_model,
+        task_type,
+        **({"source_lanes": source_lanes} if source_lanes is not None else {}),
+    )
+    if metadata_refs and (exclude_chunk_types or exclude_structured_kinds or plc_model):
         from knowledge.scope import source_subquery
         sql, values = source_subquery(
             connection, schema, source_lanes,
@@ -569,17 +596,6 @@ def _retrieve_uncached(path, identity, query, plc_model, task_type, top_k, char_
             str(row[0]) for row in connection.execute(sql, values).fetchall()
         }
 
-    exact_terms = _exact_terms(query)
-    metadata_refs = _broad_metadata_references(
-        connection,
-        schema,
-        query,
-        exact_terms,
-        plc_model,
-        task_type,
-        **({"source_lanes": source_lanes} if source_lanes is not None else {}),
-    )
-    if allowed_prefilter_ids is not None:
         metadata_refs = [
             reference for reference in metadata_refs
             if reference.get("kind") != "id"
@@ -912,6 +928,34 @@ class KnowledgeReadError(RuntimeError):
     """Selected records exist, but their technical payload could not be read."""
 
 
+def _other_owner_kinds(connection):
+    """Seek the next distinct key in facts_target instead of scanning every owner."""
+    cached = index_access.cached_value(connection, "other_owner_kinds")
+    if cached is not None:
+        return cached
+    kinds, last = set(), ""
+    while row := connection.execute("SELECT kind FROM facts WHERE kind > ? ORDER BY kind LIMIT 1", (last,)).fetchone():
+        last = row[0]
+        kinds.add(str(last).casefold())
+    return index_access.cache_value(connection, "other_owner_kinds", frozenset(kinds - {"instruction", "language"}))
+
+
+def owner_lexical_forms(terms, plc_model, *, limit=24):
+    """A bounded FTS fallback. Fetch search keys, never owner payloads."""
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    path = DEFAULT_INSTRUCTION_REGISTRY.selected_owner_database_path()
+    if path is None:
+        return ()
+    db = _connection(path, _index_identity(path))
+    schema = _schema(db)
+    refs = _fts_references(db, schema, _fts_expression(terms), max(0, min(limit, 24)),
+                           source_lanes=("fact",), plc_model=plc_model, task_type="generate",
+                           exclude_structured_kinds=("language",))
+    rows = _fetch_chunks(db, schema, [(k, v) for k, v, *_ in refs])
+    return tuple(dict.fromkeys(row["instruction_opcode"] for k, v, *_ in refs
+                               if (row := rows.get((k, str(v)))) and row["instruction_opcode"]))
+
+
 def _hydrate_selected(records):
     from knowledge.record_projection import hydrate_result
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
@@ -984,8 +1028,7 @@ def retrieve_broad_knowledge(
         owner_identity = _index_identity(owner_path)
         try:
             owner_connection = _connection(owner_path, owner_identity)
-            other_kinds = {str(row[0]).casefold() for row in owner_connection.execute(
-                "SELECT DISTINCT kind FROM facts WHERE kind NOT IN ('instruction','language')")}
+            other_kinds = _other_owner_kinds(owner_connection)
             lanes = []
             for lane_identity, exclusions, domain in (
                 (owner_identity, set(normalized_structured_excluded) | other_kinds, 'selected_owner'),

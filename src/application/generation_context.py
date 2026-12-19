@@ -197,6 +197,8 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
         if analysis_discovery or normalized_task in {"generate", "edit"}:
             from application.capability_context import augment_generation_knowledge
             requirement = metadata.get("capability_requirement") or metadata.get("residual_fact_query") or str(primary_query)
+            if analysis_discovery:
+                requirement = metadata.get("discovery_requirement", requirement)
             if selected_plan_query is not None:
                 requirement = metadata.get("residual_fact_query", "")
             return augment_generation_knowledge(

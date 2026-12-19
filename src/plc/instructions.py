@@ -1341,6 +1341,13 @@ class InstructionRegistry:
             raise ValueError('Selected instruction owner bundle changed; reload the checking context')
         return store.database_path
 
+    def selected_owner_signature(self):
+        """Bind optional search indexes to the already selected manifest."""
+        if self.selected_owner_database_path() is None:
+            return None
+        store = self._definition_owner_store
+        return store.fact_bundle_version, store.database_sha256
+
     def fact_bundle_current(self):
         if self._compiled_catalog is not None and not self._compiled_catalog.current():
             return False

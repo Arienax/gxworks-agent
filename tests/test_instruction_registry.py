@@ -211,7 +211,8 @@ def test_literal_definition_heading_ownership_excludes_common_reference_topics(h
 
 @requires_instruction_definitions
 @pytest.mark.parametrize('entry', DEFAULT_INSTRUCTION_REGISTRY.definition_inventory or (None,),
-                         ids=lambda e: e['target_model'] + ':' + e['opcode'] if e else None)
+                         # Truth testing a lazy Mapping reads its complete payload during collection.
+                         ids=lambda e: e['target_model'] + ':' + e['opcode'] if e is not None else None)
 def test_every_compiled_owner_enters_the_same_view_without_admission_or_review_inheritance(entry):
     from plc.instruction_definition import instruction_task_view, DEFINITION_DIMENSIONS
     from plc.instruction_resolution import resolve_instruction_lanes

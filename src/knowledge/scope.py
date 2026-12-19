@@ -154,6 +154,41 @@ def source_sql(connection, schema, lanes=None, *, exclude_chunk_types=()):
     return "(" + predicate + ")", [value for pair in accepted for value in pair]
 
 
+def owner_hit_scope(connection, schema, lanes, exclude_chunk_types, exclude_structured_kinds, plc_model):
+    """Predicate on one pooled owner binding, evaluated before the hit limit.
+
+    runtime_fact_publication writes one concrete CPU per binding, upper-case
+    entities and the same type in chunks and facts. Other transports keep
+    source_subquery's partition handling, including multi-model rows.
+    """
+    from knowledge.index_access import cached_value, cache_value
+    from knowledge.exact_search_storage import SEARCH_SERIALIZATION
+    from knowledge.fact_corpus import PUBLICATION_STATUS
+
+    if not {"key", "value"} <= set(schema.get("meta", {}).get("columns", ())):
+        return None
+    pooled = cached_value(connection, "pooled_owner_search")
+    if pooled is None:
+        markers = dict(connection.execute(
+            "SELECT key,value FROM meta WHERE key IN ('owner_store_serialization','search_serialization')"))
+        pooled = cache_value(connection, "pooled_owner_search", (
+            markers.get("owner_store_serialization") == "instruction-owner-store-v1"
+            and markers.get("search_serialization") == SEARCH_SERIALIZATION))
+    if not pooled:
+        return None
+    excluded = {str(k).casefold() for k in (*exclude_chunk_types, *exclude_structured_kinds)}
+    types = [kind for kind in ("instruction", "language") if kind not in excluded]
+    if not types or lanes is not None and "fact" not in lanes:
+        return "0", []
+    predicate = ("b.content_origin='authored_fact' AND b.distribution_status=? AND "
+                 "b.chunk_type IN (" + ",".join("?" for _ in types) + ")")
+    values = [PUBLICATION_STATUS, *types]
+    if plc_model:
+        predicate += " AND b.plc_models=?"
+        values.append(json.dumps([str(plc_model).upper()], ensure_ascii=False))
+    return predicate, values
+
+
 def source_subquery(
     connection, schema, lanes=None, *, rowid=False,
     exclude_chunk_types=(), exclude_structured_kinds=(),

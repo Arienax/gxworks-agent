@@ -6,8 +6,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 
 from knowledge.evidence import evidence_record
 
@@ -157,6 +155,12 @@ def _instruction_purposes(packet):
             else:
                 label = operation.replace('_', ' ')
                 matches = {function for function in _PURPOSE_TERMS if _matches_purpose(function, label)}
+                # A counter value can be an input to communications or a
+                # sequencer. Only use actual counting and device-form claims.
+                if not re.search(r"\bcount(?:ing| up| down)\b|\b(?:up|down) counter\b", label, re.I):
+                    matches.discard('counter')
+                if not re.search(r"\b(?:range|zone|all|fill|batch)\b|^clear$", label, re.I):
+                    matches.discard('bulk_reset')
                 if dimension == 'effects.documented_processing':
                     processing.update(matches)
                 else:
@@ -223,7 +227,7 @@ def functional_queries(requirement):
         for name, _, expansion in FUNCTION_TERMS:
             if name in {'range_shift', 'queue'}:
                 queries[name] = 'PLC ' + expansion
-    from knowledge.query_vocabulary import matching_entries
+    from knowledge.query_vocabulary import ROLE_TERMS, matching_entries, process_intents, selection_requested
     for entry in matching_entries(text):
         name, terms = entry['function'], entry['terms']
         if name == 'task_execution' and not any(
@@ -233,7 +237,38 @@ def functional_queries(requirement):
             # interrupt/task instruction. Device definitions are resolved separately.
             continue
         queries[name] = queries.get(name, 'PLC') + ' ' + terms
-    return [{'function': name, 'query': query} for name, query in queries.items()]
+    needs = process_intents(text)
+    if "range_shift" in needs and "shift" not in needs:
+        queries.pop("shift", None)
+    if "block_move" not in needs and ({"move", "fill"} & needs.keys() or "bulk_reset" in queries):
+        queries.pop("block_move", None)
+    # An execution qualifier on a data operation need not consume a separate
+    # edge-detector slot. Keep independent detection and falling-edge requests.
+    if any(intent.trigger == "pulse" for intent in needs.values()) and not re.search(
+            r"下降沿|边沿检测|上升沿检测|检测.{0,6}上升沿|生成.{0,6}脉冲|edge detect", text, re.I):
+        queries.pop("edge", None)
+    if selection_requested(text) and not re.search(r"区间|范围|大小|数值|上下限|比较触点", text):
+        queries.pop("compare", None)
+    specific = {name: "PLC " + ROLE_TERMS[intent.role] for name, intent in needs.items()}
+    for name, query in queries.items():
+        specific.setdefault(name, query)
+    return [{'function': name, 'query': query} for name, query in specific.items()]
+
+
+def coverage_order(candidates, functions):
+    """Keep named calls, then cover distinct roles before offering variants."""
+    ordered = [c for c in candidates if "explicit" in c["functions"]]
+    seen = {c["id"] for c in ordered}
+    covered = {role for c in ordered for role in c["functions"]}
+    for function in [*functions, "project_catalog"]:
+        if function in covered:
+            continue
+        candidate = next((c for c in candidates if function in c["functions"]), None)
+        if candidate:
+            ordered.append(candidate)
+            seen.add(candidate["id"])
+            covered.update(candidate["functions"])
+    return [*ordered, *(c for c in candidates if c["id"] not in seen)]
 
 
 def process_behavior_preferences(requirement):
@@ -391,9 +426,10 @@ def _instruction_card(opcode, plc_model, record, *, target_mode=None):
 
 
 def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalog=(), retrieve, lookup=None,
-             relation_records=(), relation_limit=0):
+             relation_records=(), relation_limit=0, queries=None):
     from knowledge.structured_facts import authored_packet
-    queries = functional_queries(requirement)
+    if queries is None:
+        queries = functional_queries(requirement)
     candidates, seen, gaps = [], {}, []
     supporting_evidence = {}
     source_records = list(relation_records)
@@ -424,12 +460,8 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
         return retrieve(scoped_query, plc_model=plc_model, task_type="generate",
                         top_k=64, char_budget=200000, source_lanes=("fact", "example"))
 
-    if len(queries) > 1:
-        with ThreadPoolExecutor(max_workers=min(4, len(queries)), thread_name_prefix="plc-discovery") as executor:
-            pending = [executor.submit(copy_context().run, recall, query) for query in queries]
-            query_hits = [result.result() for result in pending]
-    else:
-        query_hits = [recall(query) for query in queries]
+    # Reuse this request's read-only connection and caches across roles.
+    query_hits = [recall(query) for query in queries]
 
     ranked = []
     purposes = {}
@@ -440,7 +472,7 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
         ranked.append((function, hits))
         for record in hits:
             opcode = str(record.get('instruction_opcode') or '').upper()
-            if not opcode or target_mode == 'fbd':
+            if not opcode or target_mode == 'fbd' or record.get('_effect_match'):
                 continue
             matched = _instruction_purposes(authored_packet(record))
             if matched is not None:
@@ -467,7 +499,9 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
                 continue
             if _conflicts_with_purpose(function, record.get('section')):
                 continue
-            if op in purposes:
+            if record.get('_effect_match'):
+                matched = True
+            elif op in purposes:
                 matched = function in purposes[op]
             else:
                 matched = (function in (record.get('semantic_functions') or ())
@@ -480,6 +514,8 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
                     add(seen['instruction:' + op], function)
                     continue
                 card = _instruction_card(op, plc_model, record, target_mode=target_mode)
+                if card and record.get('_effect_match'):
+                    card['_effect_match'] = record['_effect_match']
                 if card and target_mode == "st" and not card.get("st_call"):
                     card["unknown"].append("language_specific_call_signature")
                 add(card, function)

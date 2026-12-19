@@ -117,6 +117,13 @@ class CompactBindings:
             common = params
         return common
 
+    def _fact_names(self, opcode, spec, requirements):
+        from plc.instruction_constraints import bind_operand_signature
+
+        return bind_operand_signature(spec.definition_facts, target=opcode, plc_model=self.plc_model,
+            language="ladder", context={"project_mode": "native_ladder_instruction"},
+            structural_requirements=requirements)
+
     def _signature(self, opcode, count):
         key = opcode, count
         if key in self._forms:
@@ -124,15 +131,12 @@ class CompactBindings:
         form = self._form(opcode, count)
         if form is None:
             return None
-        from plc.instruction_constraints import bind_operand_signature
         spec = form.spec
         requirements = {}
         if {"arity", "operand_order"} <= set(spec.verified_fields) and spec.contract_sources:
             names = spec.native_operand_order
         else:
-            names = bind_operand_signature(spec.definition_facts, target=opcode, plc_model=self.plc_model,
-                language="ladder", context={"project_mode": "native_ladder_instruction"},
-                structural_requirements=requirements)
+            names = self._fact_names(opcode, spec, requirements)
         if not spec.accepts_arity(count):
             return None
         if names is None:
@@ -157,6 +161,10 @@ class CompactBindings:
             minimum = requirements["cpu_serial_first_five_minimum"]
             result["applicability"] = {**requirements, "status": (
                 "unverified" if self.serial is None else "passed" if self.serial >= minimum else "failed")}
+            if self.serial is None:
+                # The public knowledge projection omits review labels. Keep
+                # the outstanding hardware check visible on the call itself.
+                result["applicability"]["cpu_serial_check_required"] = True
         self._forms[key] = result
         return result
 
@@ -172,6 +180,14 @@ class CompactBindings:
                 counts.add(spec.min_operands)
             if spec.max_operands is not None:
                 counts.add(spec.max_operands)
+            # A conditional owner can publish an exact signature without an
+            # unconditional catalogue arity. Rebind it below to retain all
+            # applicability checks, including unresolved serial requirements.
+            if (spec.min_operands is None and spec.max_operands is None
+                    and not spec.native_overloads and spec.definition_facts):
+                names = self._fact_names(opcode, spec, {})
+                if names:
+                    counts.add(len(names))
             for count in sorted(counts):
                 if count <= 32 and (signature := self._signature(opcode, count)):
                     result.append(signature)

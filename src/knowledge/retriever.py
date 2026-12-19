@@ -151,7 +151,8 @@ def _covered_structured_kinds(targets, records, *, limits=False):
 def _residual_prefilters(covered_kinds, targets, query, task):
     from knowledge.text_matching import diagnostic_lookup_requested
     covered = set(covered_kinds or ())
-    requirement = getattr(query, 'metadata', {}).get('capability_requirement') or query
+    metadata = getattr(query, 'metadata', {})
+    requirement = metadata.get('capability_requirement') or query
     if targets.get('errors') or not (task == 'debug' or diagnostic_lookup_requested(requirement)):
         # A named code has an exact owner. Only an open diagnostic question
         # needs a broad catalogue search.
@@ -161,11 +162,26 @@ def _residual_prefilters(covered_kinds, targets, query, task):
         # requested families have already had a direct lookup. Do not fill the
         # remaining slots with other device classes or unrelated process packets.
         covered.update(('device', 'device_family', 'process'))
+    # Native data operations have their own bounded lookup after this pass.
+    # Do not hydrate broad instruction hits here only to discard them at
+    # selection. Explicit calls, other languages and resource facts keep their
+    # usual paths, as do requests that need an additional functional search.
+    deferred = ()
+    if (task in {"generate", "edit", "analysis"} and metadata.get("target_mode") == "ladder"
+            and metadata.get("capability_requirement") and not metadata.get("repair_scope")
+            and metadata.get("selected_plan_query") is None and not targets.get("instructions")
+            and not targets.get("language_features")):
+        from knowledge.capability_discovery import functional_queries
+        from knowledge.query_vocabulary import process_intents
+        from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+        if (DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store and (needs := process_intents(requirement))
+                and all(q["function"] in needs for q in functional_queries(requirement))):
+            deferred = ("instruction", "language")
     return {
         "exclude_chunk_types": ("instruction",) if "instruction" in covered else (),
         "exclude_structured_kinds": tuple(
             kind for kind in ("device", "error", "device_family", "process") if kind in covered
-        ),
+        ) + deferred,
     }
 
 
@@ -830,6 +846,9 @@ def build_knowledge_context(
         ):
             exact_targets["instructions"] = list(query_meta.get("instruction_fact_targets") or ())
 
+    if query_meta.get("capability_requirement") and query_meta.get("target_mode") == "ladder" and not query_meta.get("repair_scope"):
+        from knowledge.query_vocabulary import literal_targets
+        exact_targets = literal_targets(exact_targets, query_meta["capability_requirement"])
     exact_targets = {**exact_targets, 'errors': list(dict.fromkeys(
         canonical_error_code(code) for code in exact_targets.get('errors', ()) if canonical_error_code(code)))}
     if task in {'generate', 'edit'} and (language == 'st' or re.search(r'\bST\b|结构化文本', str(query), re.I)):
@@ -979,10 +998,10 @@ def build_knowledge_context(
 
 def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder",
                           explicit_targets=(), catalog=(), relation_records=(), relation_limit=0,
-                          retrieved_records=(), excluded_instructions=()):
+                          retrieved_records=(), excluded_instructions=(), for_analysis=False):
     """Reuse hybrid hits and indexed functions, with shared resource recall."""
     from knowledge.analysis_router import excluded_instruction_names
-    from knowledge.capability_discovery import discover, functional_queries, selected_purposes
+    from knowledge.capability_discovery import coverage_order, discover, functional_queries, selected_purposes
     from knowledge.fact_corpus import resolve
     excluded = set(excluded_instructions) | excluded_instruction_names(requirement)
     explicit_targets = [row for row in explicit_targets if row.get('opcode') not in excluded]
@@ -1002,9 +1021,19 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
     satisfied = selected_purposes(seeds, requested) if target_mode != 'fbd' else set()
     # Standalone callers share one supplemental recall for missing aliases.
     # Companion resources also share one query instead of one per purpose.
-    from knowledge.query_vocabulary import resource_queries
+    from knowledge.query_vocabulary import resource_queries, selection_requested
+    from knowledge.operation_recall import OperationRecall
     queries = functional_queries(requirement)
+    comparison = for_analysis or selection_requested(requirement)
+    if comparison:
+        satisfied.clear()
+    operations = None
+    if target_mode == "ladder":
+        operations = OperationRecall(requirement, plc_model, seeds, requested, excluded, comparison, queries)
+        satisfied.difference_update(operations.needs)
+        satisfied.update(operations.satisfied)
     terms = list(dict.fromkeys(term for query in queries if query['function'] not in satisfied
+                              and not (operations and operations.handles(query['function']))
                               for term in (query['query'], *resource_queries(query['function']))))
     scope = {'_excluded_instructions': sorted(excluded)}
     supplemental = (retrieve_fact_aware_knowledge(
@@ -1023,8 +1052,10 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
         if not function:
             # Exact relation lookups keep their original retrieval semantics.
             return retrieve_fact_aware_knowledge(query, **options)
-        covered = query.metadata.get('requested_function', function) in satisfied
-        scoped = () if covered else resolve('function', [function], plc_model=plc_model, task_type='generate')
+        name = query.metadata.get('requested_function', function)
+        covered = name in satisfied
+        indexed = operations and operations.handles(name)
+        scoped = () if covered or indexed else resolve('function', [function], plc_model=plc_model, task_type='generate')
         if scoped is None:
             return retrieve_fact_aware_knowledge(query, targets=scope, **options)
         records = {}
@@ -1033,12 +1064,21 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
             if op and (op in excluded or covered and op not in requested):
                 continue
             records.setdefault(str(row['id']), row)
-        return filter_records(list(records.values()), options.get('source_lanes'))[:options['top_k']]
+        rows = list(records.values())
+        if indexed:
+            supporting = [r for r in rows if r.get('fact_kind') in {'device', 'device_family', 'process'}]
+            rows = [*operations.recall(name, rows, lookup), *supporting]
+        return filter_records(rows, options.get('source_lanes'))[:options['top_k']]
 
-    return discover(requirement, plc_model=plc_model, target_mode=target_mode,
-                    explicit_targets=explicit_targets, catalog=catalog,
-                    retrieve=recall, lookup=lookup,
-                    relation_records=relation_records, relation_limit=relation_limit)
+    result = discover(requirement, plc_model=plc_model, target_mode=target_mode,
+                      explicit_targets=explicit_targets, catalog=catalog, queries=queries,
+                      retrieve=recall, lookup=lookup,
+                      relation_records=relation_records, relation_limit=relation_limit)
+    if operations and operations.needs:
+        result['candidates'] = coverage_order(result['candidates'], result['functions'])
+        result['recall_lanes'] = operations.lanes
+        result['gaps'].extend(operations.gaps)
+    return result
 
 
 

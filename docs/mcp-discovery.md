@@ -60,6 +60,16 @@
 
 检查可分析的程序时，用实际返回的 `source_ref` 读取诊断。快照用于分析。若要查保存版本的 Simulator2 测试，在原工程按 `version_id` 调用 `get_operation_status`，指定 `required_checks` 和 `run_ids`。详见[交付判定](engineering-delivery.md#gx-works2)。
 
+### 中文工艺候选与方案比较
+
+在 `full_facts` 下，梯形图需求可以直接描述操作，例如“把相同数值填满连续区域”或“按字把历史记录右移并补入新值”。补充位宽、执行方式和目标软元件有助于缩小选择范围。“累计值”会优先考虑双字，明确的 16 位要求优先。“每个扫描”和“上升沿”会选择不同的执行形式。
+
+`get_generation_context` 的 `document.generation_input.knowledge` 优先放点名指令和各操作的首选。`get_design_context` 的 `document.knowledge` 以及明确要求对比选型的生成请求还会保留同功能备选。禁止使用的指令从候选中排除。`instruction_capability` 是候选卡，`instruction` 给出已交付的事实。需要采用备选时，按当前 CPU 和形式用 `search_plc_manual` 补查调用条件。两种 MCP 路由共用该逻辑。
+
+若 `ladder_instruction_form.applicability` 带有 `cpu_serial_check_required`，应核对目标 CPU 序列号前五位是否达到 `cpu_serial_first_five_minimum`。列出调用形式只说明参数可绑定。
+
+Python 可调用 `knowledge.retriever.discover_capabilities` 查看功能和备选。`recall_lanes` 标识选定属主、效果索引或词法检索的来源，`gaps` 保留未匹配或点名形式冲突。可选侧表的使用方法见[工艺召回](fact-task-projection.md#native-ladder-process-recall)。
+
 ### 梯形图的单扫描诊断
 
 当前程序的 `get_diagnostics`、`validate_project` 和 `validate_current_program` 可返回下列警告。精简模式按发现结果的 `via` 调用。对 GX3，`validate_gx3_ladder` 在网格或 bodyMLD 预检通过后检查可还原为有序指令的梯级，`lint_gx3_project` 检查执行顺序明确、可解析为同一序列的单程序 LD 网格。预检用 `warning_count` 与 `truncated` 标出摘要，工程检查可按 `next_offset` 翻页。

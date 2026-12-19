@@ -1584,6 +1584,14 @@ def _selected_alias_owner_exists(registry, opcode, plc_model):
     return any(registry.definition_header(opcode, cpu=model) is not None for model in models)
 
 
+def _instruction_alias_occurs(query, alias):
+    # “增加一个报警灯” contains 加一 but describes a quantity, not arithmetic.
+    if alias.endswith(("加一", "减一")) and not re.search(
+            re.escape(alias) + r"(?![个次条段秒分时套台份种组行点])", query):
+        return False
+    return alias_occurs(query, alias)
+
+
 def _declared_instruction_alias_targets(query, *, plc_model=None):
     """Resolve declared natural-language names, not inferred implementation intent.
 
@@ -1598,15 +1606,24 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
     _index, _path, connection, schema, _meta = _runtime('instruction')
     if connection is not None and _meta.get('owner_store_serialization') == 'instruction-owner-store-v1':
         from plc.target_identity import target_members
+        # This publication stores literal forms (including punctuation) in
+        # entity_index. Seek whole tokens by its leading key, not all owners
+        # of a CPU. Descriptive aliases live in the mixed catalogue below.
         sql = ('SELECT DISTINCT e.entity AS alias,f.target AS opcode FROM entity_index e '
-               "JOIN facts f ON f.id=e.chunk_id WHERE f.kind='instruction'")
+               "CROSS JOIN facts f ON f.id=e.chunk_id WHERE f.kind='instruction'")
         members = sorted(target_members(plc_model)) if plc_model else []
         if members:
             sql += ' AND f.plc_model IN (' + ','.join('?' for _ in members) + ')'
-        rows = [dict(row) for row in connection.execute(sql, members)]
-        literals = {row['alias'] for row in rows}
         scoped = re.sub(r'^\s*' + re.escape(str(plc_model)) + r'\s*[:：]?\s*', '', query,
                         count=1, flags=re.I) if plc_model else query
+        boundary = r'[A-Za-z0-9_$.:/+*<>=!&%~?\-]'
+        tokens = list(dict.fromkeys(re.findall(boundary + '+', scoped.upper())))
+        rows = []
+        for start in range(0, len(tokens), 128):
+            parts = tokens[start:start + 128]
+            where = ' AND e.entity IN (' + ','.join('?' for _ in parts) + ')'
+            rows.extend(dict(row) for row in connection.execute(sql + where, [*members, *parts]))
+        literals = {row['alias'] for row in rows}
         listed = [token.strip('`\"\'') for token in re.split(r'[\s,，;；]+', scoped.strip()) if token]
         literal_list = bool(listed) and all(token.upper() in literals for token in listed)
         for row in rows:
@@ -1616,7 +1633,6 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
             if (re.fullmatch(r'(?:[$A-Z][A-Z0-9_.$@+<>!=\-]{0,63}|' + LITERAL_ARITHMETIC_MNEMONIC_PATTERN + ')', alias, re.I)
                     and alias.upper() == row['opcode'].upper()):
                 continue
-            boundary = r'[A-Za-z0-9_$.:/+*<>=!&%~?\-]'
             if not re.search(r'(?<!' + boundary + ')' + re.escape(alias) + r'(?!' + boundary + ')', scoped, re.I):
                 continue
             if (not re.search(r'[A-Za-z0-9_]', alias) and not literal_list
@@ -1648,7 +1664,7 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
         for alias, row in rows:
             if alias not in searchable and alias not in normalized:
                 continue
-            if not alias_occurs(query, row['alias']):
+            if not _instruction_alias_occurs(query, row['alias']):
                 continue
             if plc_model and not scope_matches(row['plc_models'], plc_model):
                 continue
@@ -1679,7 +1695,7 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
                 continue
             if not re.search(r"(?<![A-Za-z0-9_.$])" + re.escape(alias) + r"(?![A-Za-z0-9_.$])", query):
                 continue
-        if len(alias) < 2 or not alias_occurs(query, alias):
+        if len(alias) < 2 or not _instruction_alias_occurs(query, alias):
             continue
         if not _selected_alias_owner_exists(DEFAULT_INSTRUCTION_REGISTRY, opcode, plc_model):
             continue

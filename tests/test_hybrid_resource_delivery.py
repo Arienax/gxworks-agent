@@ -109,12 +109,22 @@ def test_installed_indexes_pair_each_database_with_its_vectors():
     if not all(paths):
         pytest.skip('Requires mounted fact index and Owner Store')
     artifacts = set()
-    for path in paths:
+    for i, path in enumerate(paths):
         connection = core._connection(path, core._index_identity(path))
-        state = core._dense_index_ready(connection, core._schema(connection))
+        schema = core._schema(connection)
+        meta = core._load_meta(connection, schema)
+        state = core._dense_index_ready(connection, schema)
+        if (i == 1 and meta.get('owner_store_serialization') == 'instruction-owner-store-v1'
+                and not schema.get('vector_embeddings') and not meta.get('vector_artifact')
+                and not meta.get('vector_status') and not meta.get('vector_model')):
+            # A lexical owner publication must never borrow the mixed corpus vectors.
+            assert not state['ready'] and state['reason'] == 'unavailable'
+            assert core.owner_lexical_forms('data transfer', 'FX3U')
+            continue
         assert state['ready'], state
+        assert state['model_path'] not in artifacts
         artifacts.add(state['model_path'])
-    assert len(artifacts) == 2
+    assert artifacts
     rows = core.retrieve_broad_knowledge('PLC clock pulse period', plc_model='FX3U', top_k=12,
         source_lanes=('fact',), exclude_structured_kinds=('instruction', 'language', 'example', 'error'))
     assert {'M8011', 'M8012'} <= {row.get('fact_target') for row in rows}

@@ -24,6 +24,29 @@ Operand-specific narrowing uses only source-verified, source-checked, certainly 
 
 Model delivery strips pure source/review positions and raw manual fields, retains technical conditions, dependencies, knowledge status, selection applicability and Core execution capability boundaries, and exposes selection uncertainty without backend source IDs. Existing PLC validation still receives authoritative unprojected definitions.
 
+## Native Ladder process recall
+
+In full facts mode, shared discovery recognizes scalar and block transfers, repeated fills, in-place updates, arithmetic, shift registers and interval comparisons. A candidate needs compatible CPU ownership, a checked effect and an ordered native operand table. Width, direction, trigger and the destination narrow compatible forms. A total or accumulator suggests 32 bits when width is absent. Unknown constraints still require a scoped contract check.
+
+Direct generation covers each operation before presenting alternative forms. Explicit calls retain their facts. Design or an explicit request to compare implementations keeps alternative cards for an already named operation. A prohibition applies to supplemental recall too. An advisory card alone does not establish that a specific instance is valid.
+
+### Optional read-only index
+
+Build once per owner publication from the repository root. The script reads one owner at a time and creates a new SQLite file. Use an unused output path in an existing directory. On PowerShell, with `GXW2_KNOWLEDGE_RUNTIME_DIR` pointing to an installed publication, run the following commands.
+
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+$env:GXW2_KNOWLEDGE_MODE = "full_facts"
+$manifest = Join-Path $env:GXW2_KNOWLEDGE_RUNTIME_DIR "instruction_definitions.manifest.json"
+$index = Join-Path $env:GXW2_KNOWLEDGE_RUNTIME_DIR "native-operations.effects.sqlite"
+python -m scripts.build_instruction_effect_index --manifest $manifest --output $index --model FX3U --model FX5U --model Q03UDV
+$env:GXW2_INSTRUCTION_EFFECT_INDEX = $index
+```
+
+Set the index variable in the process that starts the application. Omit `--model` to build all members. Omitting both the output option and the environment override selects `<database-stem>.effects.sqlite` beside the database. The runtime opens a matching index read-only on demand. It checks the selected bundle version and database identity from the manifest. The file limit is 32 MiB. The cache holds up to 128 member/operation lookups with at most 24 small rows each. No full owner packet is stored there.
+
+A missing, stale or unreadable index falls back to scoped aliases and bounded full-text search. Both paths recheck candidates against the current source owners. The index does not need its own vector model. `recall_lanes` distinguishes `selected_owner`, `effect_index` and `scoped_lexical`. The existing exact lookup, ST and FBD contracts, and validation rules still apply.
+
 ## Regression command
 
 `PYTHONPATH=src python -m unittest discover -s checks -p test_fact_task_projection.py -v`

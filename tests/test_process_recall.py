@@ -1,0 +1,344 @@
+"""Process-language routing and read-only native operand/effect discovery."""
+from contextlib import closing
+from types import SimpleNamespace
+import sqlite3
+
+import pytest
+
+from knowledge.capability_discovery import coverage_order, functional_queries
+from knowledge.instruction_effects import Effect, NATIVE, verified_effects
+from knowledge.query_vocabulary import literal_targets, process_intents, selection_requested
+
+
+@pytest.mark.parametrize("text, role, bits, trigger, direction", [
+    ("上升沿把 16 位测量值传入D12", "move", 16, "pulse", ""),
+    ("32 位原位递增，禁止脉冲执行", "increment", 32, "level", ""),
+    ("不使用递增，改用双字原位减一", "decrement", 32, "", ""),
+    ("把同一数值写入连续的五个字", "fill", 0, "", ""),
+    ("将 D50 到 D69 成批复制到 D120", "block_move", 0, "", ""),
+    ("把两个寄存器相加", "addition", 0, "", ""),
+    ("求两个双字整数的和", "addition", 32, "", ""),
+    ("求 2 个 16 位有符号整数之差", "subtraction", 16, "", ""),
+    ("单字寄存器左移一位", "shift", 16, "", "left"),
+    ("连续执行两个32位整数求差", "subtraction", 32, "level", ""),
+    ("移位寄存器左移并补入新值", "range_shift", 0, "", "left"),
+    ("位寄存器左移并补入新值", "range_shift", 1, "", "left"),
+    ("字区移位寄存器向右移位", "range_shift", 16, "", "right"),
+    ("判断数据是否越过上下限", "zone_compare", 0, "", ""),
+])
+def test_process_language_extracts_constraints_without_mnemonics(text, role, bits, trigger, direction):
+    intent, = process_intents(text).values()
+    assert (intent.role, intent.bits, intent.trigger, intent.direction) == (role, bits, trigger, direction)
+    if trigger == "pulse":
+        assert "edge" not in {q["function"] for q in functional_queries(text)}
+
+
+def test_scoped_qualifiers_and_separate_edge_detection():
+    intents = process_intents("先对双字原位加一，然后按电平复制单字到 D24，同时做上下限判断")
+    assert list(intents) == ["increment", "move", "compare"]
+    assert intents["increment"].bits == 32 and not intents["increment"].trigger
+    assert (intents["move"].bits, intents["move"].target, intents["move"].trigger) == (16, "D24", "level")
+    assert intents["compare"].bits == 0 and not intents["compare"].target
+    assert "edge" in {q["function"] for q in functional_queries("检测上升沿，双字原位加一")}
+    total = process_intents("将累计值转存到另一区")["move"]
+    assert total.preferred == 32 and not total.bits
+    assert process_intents("32位浮点寄存器相加")["addition"].encoding == "real"
+
+
+@pytest.mark.parametrize("text", [
+    "流程、历史、报警、步骤", "保存一条记录，增加一个报警灯", "不做移位", "禁止原位加一",
+    "不要比较方案", "本次不使用复制寄存器", "不要批量传送",
+])
+def test_negations_and_ordinary_quantities_do_not_assign_roles(text):
+    from knowledge.analysis_router import route_analysis_request
+    from knowledge.structured_facts import _instruction_alias_occurs
+    assert not process_intents(text)
+    assert not selection_requested(text)
+    assert not _instruction_alias_occurs(route_analysis_request(text).query_text, "加一")
+    assert _instruction_alias_occurs("原位加一", "加一")
+
+
+def test_plain_event_count_does_not_override_hardware_and_readout_requests():
+    assert list(process_intents("不做移位，只需计数")) == ["counter"]
+    for text in ("对高速输入计数", "读取当前计数", "清除累计计数", "用C6计数", "递减计数"):
+        assert "counter" not in process_intents(text)
+
+
+def test_selection_is_distinct_from_comparing_numbers():
+    assert selection_requested("用这条指令，比较其他传送方案")
+    assert selection_requested("列出同类指令备选")
+    assert not selection_requested("使用区间比较指令比较 D10 和上下限")
+    assert not selection_requested("不要对比选型，直接生成")
+
+
+def test_alias_is_not_a_width_decision_and_explicit_calls_stay_named():
+    alias = {"opcode": "A", "requested_alias": "加一", "target_resolution": "declared_manual_alias"}
+    named = {"opcode": "B"}
+    targets = {"instructions": [alias, named], "_instruction_origins": {"A": "named", "B": "selected"}}
+    result = literal_targets(targets, "对32位整数原位加一")
+    assert result["instructions"] == [named] and result["_instruction_origins"] == {"B": "selected"}
+    assert targets["instructions"] == [alias, named]
+
+
+def test_roles_precede_repeated_variants_and_preserve_named_targets():
+    cards = [{"id": str(n), "functions": roles} for n, roles in enumerate([
+        ["addition"], ["addition"], ["explicit", "move"], ["move"], ["increment", "compare"], ["compare"]])]
+    result = coverage_order(cards, ["addition", "move", "increment", "compare"])
+    assert [card["id"] for card in result] == ["2", "0", "4", "1", "3", "5"]
+
+
+def _fact(dimension, value, **changes):
+    return {"dimension": dimension, "value": value, "status": "source_verified",
+            "verification": "source_checked", "sources": [{"id": "manual"}], **changes}
+
+
+def _table(*directions, bits=16):
+    return _fact("parameters.typed_operands", {
+        "representation": NATIVE, "operand_count": len(directions),
+        "operands": [{"direction": direction, "type": {"kind": "int", "bits": bits}}
+                     for direction in directions]})
+
+
+def _owner(opcode="COPY", cpu="FX3U"):
+    return {"target_model": cpu, "opcode": opcode, "facts": [
+        _fact("effects.transfer", {"operation": "copy"}),
+        _table("input", "output"), _fact("execution.form", {"form": "continuous"})]}
+
+
+def test_verified_effects_need_scoped_native_ordered_tables():
+    owner = _owner()
+    expected = (Effect("COPY", "move", 16, "IO", "level", "", "binary"),)
+    assert verified_effects(owner, "FX3U", "COPY") == expected
+    assert not verified_effects(owner, "FX5U", "COPY")
+    assert not verified_effects(owner, "FX3U", "OTHER")
+    assert not verified_effects({**owner, "call_available": False}, "FX3U", "COPY")
+    for invalid in ({"scope": {"languages": ["st"]}}, {"scope": {"models": ["FX5U"]}},
+                    {"scope": {"forms": ["OTHER"]}}, {"status": "declared_unverified"},
+                    {"verification": "unchecked"}, {"sources": []},
+                    {"conditions": [{"context": "project_mode", "equals": "structured"}]}):
+        for position in (0, 1):
+            bad = _owner()
+            bad["facts"][position].update(invalid)
+            assert not verified_effects(bad, "FX3U", "COPY")
+    owner["facts"].append(_table("input", "output", bits=0))
+    assert verified_effects(owner, "FX3U", "COPY") == expected
+    for table in (_table("input"), _table("output", "input"), _table("input", "output", "input")):
+        assert not verified_effects({"facts": [owner["facts"][0], table]}, "FX3U", "COPY")
+
+
+def test_region_and_expression_evidence_describe_distinct_operations():
+    operation = _fact("effects.range_shift", {"relation": {"direction": "right"}})
+    table = _table("input", "in_out", "input", "input")
+    pulse = _fact("execution.trigger", {"trigger": "execution_condition_rising_edge"})
+    assert verified_effects({"facts": [operation, table, pulse]}, "FX5U", "TEST") == (
+        Effect("TEST", "range_shift", 16, "IBII", "pulse", "right", "binary"),)
+    expr = {"op": "sub", "args": [{"op": "parameter"}, {"op": "constant", "value": 1}]}
+    facts = [_fact("effects.expression_write", {"outputs": [{"expression": expr}]}), _table("in_out", bits=32)]
+    assert verified_effects({"facts": facts}, "Q03UDV", "TEST")[0].role == "decrement"
+    expr["args"][1]["value"] = 2
+    assert not verified_effects({"facts": facts}, "Q03UDV", "TEST")
+
+
+def test_index_is_bounded_versioned_read_only_and_optional(tmp_path, monkeypatch):
+    from knowledge import effect_index as idx, mode
+    from plc import instructions
+    from scripts import build_instruction_effect_index as builder
+
+    signature = ("bundle", "original")
+    side = tmp_path / "ops.sqlite"
+    monkeypatch.setenv("GXW2_INSTRUCTION_EFFECT_INDEX", str(side))
+    monkeypatch.setattr(mode, "is_references_only", lambda: False)
+    registry = SimpleNamespace(selected_owner_database_path=lambda: tmp_path / "never_read.sqlite",
+                               selected_owner_signature=lambda: signature)
+    monkeypatch.setattr(instructions, "DEFAULT_INSTRUCTION_REGISTRY", registry)
+    assert idx.indexed_effects("FX3U", {"move"}) == {} and not side.exists()
+    with closing(sqlite3.connect(":memory:")) as source, closing(sqlite3.connect(side)) as index:
+        source.execute("CREATE TABLE runtime_owner_index(vendor,target_model,opcode,owner)")
+        count = idx.MAX_ROWS + 3
+        source.executemany("INSERT INTO runtime_owner_index VALUES ('mitsubishi','FX3U',?,?)",
+                           [(f"OP{i}", f"OP{i}") for i in range(count)])
+        monkeypatch.setattr(builder, "hydrate_owner_packet", lambda db, key: {"value": _owner(key)})
+        assert builder._write(source, index, signature, ("FX3U",)) == (count, count)
+    before = side.read_bytes()
+    found = idx.indexed_effects("FX3U", {"move", "compare"})
+    assert set(found) == {"move"} and len(found["move"]) == idx.MAX_ROWS
+    assert not idx.indexed_effects("FX3U/FX3UC", {"move"})
+    assert side.read_bytes() == before and not (tmp_path / "never_read.sqlite").exists()
+    assert idx._lookup.cache_info().maxsize == 128
+    signature = ("bundle", "replacement")
+    assert not idx.indexed_effects("FX3U", {"move"})
+    signature = ("bundle", "original")
+    monkeypatch.setattr(idx, "MAX_BYTES", len(before) - 1)
+    assert not idx.indexed_effects("FX3U", {"move"})
+    side.write_bytes(b"broken")
+    assert not idx.indexed_effects("FX3U", {"move"})
+
+
+def test_pooled_owner_queries_seek_bindings_before_entity_and_fts_limits(monkeypatch):
+    from knowledge import core, scope
+    from knowledge.exact_search_storage import create_search_pool, insert_chunk
+    from knowledge.runtime_fact_publication import _SCHEMA_SQL
+    from knowledge.fact_corpus import PUBLICATION_STATUS
+
+    def unexpected_partition(*args, **kwargs):
+        raise AssertionError("A pooled owner lookup must not enumerate binding partitions")
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript(_SCHEMA_SQL)
+        create_search_pool(db)
+        db.execute("INSERT INTO meta VALUES ('owner_store_serialization', 'instruction-owner-store-v1')")
+        # Distractors exceed both per-term and FTS limits, including wrong
+        # language and publication state on the right CPU.
+        for i in range(83):
+            model = "FX3U" if i < 80 else "FX5U"
+            kind = "language" if i == 80 else "instruction"
+            status = "unreviewed" if i == 81 else PUBLICATION_STATUS
+            insert_chunk(db, (f"row{i:03d}", "transfer", "{}", '["' + model + '"]',
+                              "COPY", kind, "authored_fact", status), rowid=i + 1)
+            db.execute("INSERT INTO entity_index VALUES ('COPY', ?)", (f"row{i:03d}",))
+            db.execute("INSERT INTO chunks_fts(rowid,text) VALUES (?, 'transfer')", (i + 1,))
+        schema = core._schema(db)
+        monkeypatch.setattr(scope, "source_subquery", unexpected_partition)
+        options = dict(plc_model="FX5U", task_type="generate", source_lanes=("fact",),
+                       exclude_structured_kinds=("language",))
+        hits = core._entity_references(db, schema, ["copy", "UNKNOWN"], **options)
+        assert [r[1] for r in hits] == ["row082"]
+        refs = core._fts_references(db, schema, "transfer", 1, **options)
+        assert [r[1] for r in refs] == [83]
+        assert not core._fts_references(db, schema, "transfer", 1, exclude_chunk_types=("instruction",), **options)
+        options["source_lanes"] = ("example",)
+        assert not core._entity_references(db, schema, ["COPY"], **options)
+
+
+def test_missing_signatures_do_not_materialize_unrelated_owners(monkeypatch):
+    from application.capability_context import _call_contract_units
+    from plc import instructions
+
+    def resolve(name, *, cpu):
+        assert cpu == "Q03UDV" and name in {"UNKNOWN", "ALIAS"}
+        if name == "ALIAS":
+            return SimpleNamespace(opcode="CANONICAL", spec=SimpleNamespace(st_call={"name": name}))
+
+    registry = SimpleNamespace(resolve_st_call=resolve, describe_call=lambda op, cpu:
+                               {"opcode": op, "target_model": cpu} if op == "CANONICAL" else {})
+    monkeypatch.setattr(instructions, "DEFAULT_INSTRUCTION_REGISTRY", registry)
+    calls = _call_contract_units([{"instruction_opcode": "UNKNOWN"}], plc_model="Q03UDV",
+                                 explicit=[{"opcode": "ALIAS"}])
+    assert [row[0] for row in calls] == ["call-contract:Q03UDV:CANONICAL"]
+
+
+@pytest.fixture
+def scoped_recall():
+    from knowledge.mode import is_references_only
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    if is_references_only() or not registry.has_selected_owner_store:
+        pytest.skip("Requires an installed instruction owner publication")
+    from knowledge.retriever import discover_capabilities
+    from knowledge.structured_facts import structured_fact_targets
+
+    def recall(text, cpu="FX3U", *, analysis=False):
+        targets = structured_fact_targets(text, plc_model=cpu, language="ladder")
+        return discover_capabilities(text, plc_model=cpu, for_analysis=analysis,
+                                     explicit_targets=literal_targets(targets, text)["instructions"])
+    return recall
+
+
+def _names(result):
+    return [c["name"] for c in result["candidates"] if c["kind"] == "instruction"]
+
+
+def test_no_arity_hint_does_not_authorize_an_ambiguous_or_oversized_form(monkeypatch):
+    from application.compact_bindings import CompactBindings
+
+    bindings = CompactBindings("FX3U")
+    generic = SimpleNamespace(data_type="any", word_count=1)
+    spec = SimpleNamespace(native_operand_order=(), operands=(generic,), native_overloads=(),
+                           verified_fields=(), min_operands=None, max_operands=None,
+                           definition_facts=(object(),), accepts_arity=lambda count: True)
+    monkeypatch.setattr(bindings, "_form", lambda *args: SimpleNamespace(spec=spec))
+    for names in (None, ("S", "S"), tuple(f"S{i}" for i in range(33))):
+        monkeypatch.setattr(bindings, "_fact_names", lambda *args: names)
+        assert bindings.instruction_forms(["COPY"]) == []
+    monkeypatch.setattr(bindings, "_fact_names", lambda *args: ("S", "D"))
+    assert bindings.instruction_forms(["COPY"])[0]["form_ref"] == "FX3U:COPY:2"
+
+
+def test_conditional_shift_form_retains_the_same_hardware_check_as_positional_binding(scoped_recall):
+    from application.compact_bindings import CompactBindingError, CompactBindings
+    from shared.model_context import model_knowledge_value, model_review_view
+
+    cpu = "Q03UDV"
+    opcode = _names(scoped_recall("把历史字寄存器向右移位并补入新数据", cpu))[0]
+    assert opcode == "WSFR"
+    bindings = CompactBindings(cpu)
+    accepted, condition = bindings.positional_binding(opcode, 4)
+    assert accepted and condition["status"] == "unverified"
+    form, = bindings.instruction_forms([opcode])
+    assert form["applicability"] == condition
+    assert [param["name"] for param in form["parameters"]] == ["S", "D", "N1", "N2"]
+    minimum = condition["cpu_serial_first_five_minimum"]
+    public = model_review_view(model_knowledge_value(form))
+    assert public["applicability"]["cpu_serial_first_five_minimum"] == minimum
+    assert public["applicability"]["cpu_serial_check_required"] is True
+    for serial, status in ((minimum - 1, "failed"), (minimum, "passed")):
+        checked = CompactBindings(cpu, {"hardware_profile": {"cpu_serial_first_five": serial}})
+        resolved, = checked.instruction_forms([opcode])
+        assert resolved["applicability"]["status"] == status
+        assert "cpu_serial_check_required" not in resolved["applicability"]
+        assert checked.accepts_positional(opcode, 4) == (status == "passed")
+        if status == "failed":
+            with pytest.raises(CompactBindingError) as error:
+                checked.call({"form_ref": form["form_ref"], "parameters": []}, "output")
+            assert error.value.binding_diagnostic["reason"] == "cpu_serial_below_minimum"
+
+
+@pytest.mark.parametrize("cpu, text, expected", [
+    ("FX3U", "32 位原位加一，上升沿触发", "DINCP"),
+    ("FX3U", "上升沿时把16位数据传入D8", "MOVP"),
+    ("FX3U", "不要脉冲执行，16 位原位加一", "INC"),
+    ("FX3U", "把历史字寄存器向右移位并补入新数据", "WSFR"),
+    ("FX3U", "位寄存器左移，目标软元件 M30，按电平执行", "SFTL"),
+    ("FX3U", "将连续四字数据块复制到D200", "BMOV"),
+    ("FX3U", "判断数值处于哪个区间", "ZCP"),
+    ("FX3U", "不做移位，只需计数", "INC"),
+    ("FX5U", "将一个双字复制到 D52，要求脉冲执行", "DMOVP"),
+    ("Q03UDV", "对连续区域做同值填充，双字", "DFMOV"),
+    ("Q03UDV", "32 位整数求和", "D+"),
+    ("Q03UDV", "求两个整数的差", "-"),
+])
+def test_selected_owner_ranks_source_checked_forms(scoped_recall, cpu, text, expected):
+    result = scoped_recall(text, cpu)
+    assert _names(result)[0] == expected
+    assert result["candidates"][0]["sources"]
+    assert set(result["recall_lanes"].values()) <= {"effect_index", "scoped_lexical"}
+
+
+def test_incompatible_devices_and_explicit_prohibitions_do_not_reenter(scoped_recall):
+    assert not _names(scoped_recall("把字区历史记录向左移位，补入新值，禁止 WSFL"))
+    assert not _names(scoped_recall("按字移位寄存器左移，目标 M64"))
+    assert not _names(scoped_recall("保存一条记录，增加一个报警灯"))
+    assert _names(scoped_recall("不要脉冲执行，16 位原位加一")) == ["INC"]
+    assert _names(scoped_recall("32 位整数求和，电平执行")) == ["DADD"]
+    assert _names(scoped_recall("先求和再原位加一，同时做区间判定"))[:3] == ["ADD", "INC", "ZCP"]
+
+
+def test_comparison_retains_alternatives_while_direct_preserves_the_named_role(scoped_recall):
+    assert _names(scoped_recall("用 WSFL 实现移位")) == ["WSFL"]
+    assert _names(scoped_recall("用 ZCP 指令比较数值")) == ["ZCP"]
+    for text, analysis in [("用 WSFL 实现移位", True), ("比较 WSFL 和其他移位方案", False)]:
+        names = _names(scoped_recall(text + "，禁止 SFL 和 SFR", analysis=analysis))
+        assert names[0] == "WSFL" and len(names) > 1 and not {"SFL", "SFR"} & set(names)
+    assert "DMOV" in _names(scoped_recall("使用 MOV 指令", analysis=True))
+
+
+def test_hints_do_not_authorize_a_different_owner_effect(scoped_recall, tmp_path, monkeypatch):
+    from knowledge import operation_recall
+    monkeypatch.setenv("GXW2_INSTRUCTION_EFFECT_INDEX", str(tmp_path / "missing.sqlite"))
+    result = scoped_recall("把同一个值填满连续区域")
+    assert result["recall_lanes"]["fill"] == "scoped_lexical"
+    assert _names(result)[0] == "FMOV"
+    wrong = Effect("MOV", "increment", 16, "B", "level", "", "binary")
+    monkeypatch.setattr(operation_recall, "indexed_effects", lambda model, roles: {"increment": [wrong]})
+    names = _names(scoped_recall("原位递增"))
+    assert names[0] == "INC" and "MOV" not in names
