@@ -265,6 +265,9 @@ class ToolRegistry:
                     or (name == 'patch_program' and isinstance(error, GXWFormatError)
                         and ('instructions[' in str(error) or 'operands[' in str(error)))):
                 details['input_validation'] = True
+                if name == 'create_program_candidate' and getattr(error, 'source_network_indexes', None):
+                    original = {**decoded, 'implementation_review': review} if review is not None else decoded
+                    self._candidate_edits.offer_validation(original, error, context.plc_model, details)
             binding_diagnostic = getattr(error, 'binding_diagnostic', None)
             if isinstance(binding_diagnostic, dict):
                 details['binding_diagnostic'] = copy.deepcopy(binding_diagnostic)

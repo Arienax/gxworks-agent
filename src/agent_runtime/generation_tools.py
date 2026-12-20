@@ -646,6 +646,7 @@ def _create_program_candidate(
         ):
             ladder['device_comments'] = {row['address']: row['comment'] for row in raw_comments}
     fragment_receipt = None
+    prepared = None
     if ladder.get('mode') == 'partial' and 'r' in ladder:
         from application.compact_protocol import expand_compact_partial
         ladder = expand_compact_partial(ladder, _ladder_user_facts(context) or {}, plc_model=context.plc_model)
@@ -692,12 +693,19 @@ def _create_program_candidate(
                 next_actions=[{'tool': 'search_plc_manual', 'arguments': {
                     'query': ' '.join(missing), 'plc_model': context.plc_model, 'language': 'ladder',
                     'aspects': ['arity', 'order', 'roles', 'devices', 'constraints']}}] if missing else [])
-    def prepare(value):
-        return core.create_program_candidate(
-            value, plc_model=context.plc_model,
-            program_name=arguments.get("program_name", (context.program_ir or {}).get("program_name", "MAIN")),
-            confirmed_spec=candidate_spec, previous_program=context.program_ir)
     from plc.validation import PLCJsonValidationError
+
+    def prepare(value):
+        try:
+            return core.create_program_candidate(
+                value, plc_model=context.plc_model,
+                program_name=arguments.get("program_name", (context.program_ir or {}).get("program_name", "MAIN")),
+                confirmed_spec=candidate_spec, previous_program=context.program_ir)
+        except PLCJsonValidationError as error:
+            from application.candidate_edits import validation_sources
+            error.source_network_indexes = validation_sources(error, prepared, fragment_receipt)
+            raise
+
     try:
         candidate = prepare(ladder)
     except PLCJsonValidationError as error:

@@ -42,12 +42,17 @@ def candidate_arguments(args):
     return {**args, 'ladder': ladder} if isinstance(ladder, dict) else args
 
 
-def _rows(ladder):
+def _program(ladder):
     if not isinstance(ladder, dict):
         return None
     program = ladder.get('result', ladder)
     if isinstance(program, dict):
         program = program.get('program', program)
+    return program
+
+
+def _rows(ladder):
+    program = _program(ladder)
     if not isinstance(program, dict) or set(program) - {'r', 'device_comments', 'decisions', 'open_items'}:
         return None
     rows = program.get('r')
@@ -62,6 +67,55 @@ def _devices(value):
     from plc.device_identity import canonical_reference_device, reference_device_tokens
     text = json.dumps(value, ensure_ascii=False)
     return {canonical_reference_device(device) for device in reference_device_tokens(text)}
+
+
+def validation_sources(error, prepared, fragments):
+    """Compose only one-to-one indexes from the pre-normalization validator."""
+    ids = getattr(error, 'input_rung_ids', ())
+    if (not ids or not prepared or prepared['representation'] != 'compact_ladder'
+            or prepared['construction_binding'].get('rung_spans')):
+        return None
+    indexes = list(range(len(ids)))
+    if 'source_network_indexes' not in prepared and ids != tuple(range(1, len(ids) + 1)):
+        return None
+    for stage in (prepared, fragments or {}):
+        if 'source_network_indexes' not in stage:
+            continue
+        mapping = stage['source_network_indexes']
+        if (not isinstance(mapping, (list, tuple)) or len(mapping) != len(ids)
+                or any(type(i) is not int for i in mapping) or set(mapping) != set(range(len(ids)))):
+            return None
+        indexes = [mapping[i] for i in indexes]
+    return indexes
+
+
+def _comment_addresses(comments):
+    if isinstance(comments, dict):
+        return list(comments)
+    return [row.get('address') for row in comments if isinstance(row, dict)] if isinstance(comments, list) else []
+
+
+def _move_comment(ladder, before, after, old):
+    """Follow an exact address-only correction. Never infer wiring from text."""
+    from plc.device_identity import REFERENCE_DEVICE_TOKEN_RE, canonical_reference_device
+    new = _devices(after) - _devices(before)
+    if len(new) != 1:
+        return
+    address, = new
+    comments = _program(ladder)['device_comments']
+    if (not address.startswith(old[0])
+            or any(canonical_reference_device(key) == address for key in _comment_addresses(comments))):
+        return
+    changed = REFERENCE_DEVICE_TOKEN_RE.sub(lambda m: address if m[0] == old else m[0],
+                                           json.dumps(before, ensure_ascii=False))
+    if json.loads(changed) != after:
+        return
+    if isinstance(comments, dict):
+        comments[address] = comments.pop(old)
+    else:
+        for row in comments:
+            if row['address'] == old:
+                row['address'] = address
 
 
 def check_edit_devices(added, requirement, specification):
@@ -101,6 +155,32 @@ class CandidateEdits:
             match = re.match(r'^content\.r\.(\d+)(?:\.|$)', error.details['path'])
             if match:
                 indexes.add(int(match[1]))
+        self._remember(args, rows, indexes, error.details)
+
+    def offer_validation(self, args, error, plc_model, details):
+        from plc.validation import parse_device_address, should_auto_repair_validation_error
+        sources = getattr(error, 'source_network_indexes', None)
+        if not sources or not args.get('generation_context_id') or not should_auto_repair_validation_error(error):
+            return
+        rows = _rows(args.get('ladder'))
+        if not rows or len(rows) != len(sources):
+            return
+        path = getattr(error, 'path', None) or str(error).partition(':')[0]
+        match = re.match(r'^\$\.rungs\[(\d{1,6})\](?=\.|$)', path)
+        if match and int(match[1]) < len(sources):
+            self._remember(args, rows, {sources[int(match[1])]}, details)
+            return
+        # Comments are checked before contacts. Only an invalid I/O key
+        # with a single original owner can follow a one-rung correction.
+        comment = re.fullmatch(r'\$\.device_comments\.([XY]\d+)', path)
+        if comment and parse_device_address(comment[1], plc_model) is None:
+            old = comment[1]
+            keys = _comment_addresses(_program(args['ladder']).get('device_comments'))
+            indexes = {i for i, row in enumerate(rows) if old in _devices(row)}
+            if keys.count(old) == 1 and len(indexes) == 1:
+                self._remember(args, rows, indexes, details, old)
+
+    def _remember(self, args, rows, indexes, details, comment=None):
         if not indexes or not all(type(i) is int and 0 <= i < len(rows) for i in indexes):
             return
         saved = {k: v for k, v in args.items() if not k.startswith('_')}
@@ -108,15 +188,14 @@ class CandidateEdits:
             return
         identity = uuid4().hex
         with self._lock:
-            self._items[identity] = (deepcopy(saved), indexes)
+            self._items[identity] = (deepcopy(saved), indexes, comment)
             if len(self._items) > 8:
                 self._items.popitem(last=False)
         indexes = sorted(indexes)
         snippets = [{'index': i, 'rung': rows[i]} for i in indexes[:3]]
         if len(json.dumps(snippets, ensure_ascii=False).encode()) <= 1600:
-            error.details['rejected_rungs'] = deepcopy(snippets)
-        error.details.update(repair_id=identity, allowed_indexes=indexes,
-                             repair_instruction=REPAIR_GUIDANCE)
+            details['rejected_rungs'] = deepcopy(snippets)
+        details.update(repair_id=identity, allowed_indexes=indexes, repair_instruction=REPAIR_GUIDANCE)
 
     def expand(self, args):
         value = args['ladder']
@@ -127,7 +206,7 @@ class CandidateEdits:
             record = self._items.get(identity) if isinstance(identity, str) else None
             if not record:
                 raise ToolPreconditionError('CANDIDATE_REPAIR_EXPIRED', '未找到本次临时候选，请按当前工程上下文提交。')
-            saved, indexes = record
+            saved, indexes, comment = record
             require_repair_task(args, saved['generation_context_id'])
             extra = set(args) - {'ladder', 'generation_context_id', 'implementation_review'}
             # A repeated name is redundant only against this live submission.
@@ -157,6 +236,9 @@ class CandidateEdits:
         if 'implementation_review' in args and args['implementation_review'] != restored.get('implementation_review'):
             raise ToolPreconditionError('CANDIDATE_REPAIR_CONFLICT', '局部修复需沿用原实现审阅记录。' + REPAIR_GUIDANCE)
         restored['_added_devices'] = _devices([rows[i] for i in seen]) - _devices(prior)
+        if comment:
+            i, = seen
+            _move_comment(restored['ladder'], prior[i], rows[i], comment)
         # Registry checks the original receipt against current project, CPU,
         # specification, source, version and Direct inputs before executing.
         return restored

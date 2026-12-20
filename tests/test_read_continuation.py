@@ -527,6 +527,82 @@ def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeyp
         assert invoke('again', tool, ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_EXPIRED'
 
 
+@pytest.mark.parametrize('contact,output,fix,reason', [
+    ('X28', 'COIL Y1', 'COIL Y1', 'X28'),
+    ('X1', 'BMOV D0 D1000 K513', 'BMOV D0 D1000 K4', 'K513'),
+    ('X1', 'FMOV K0 D1000 K513', 'FMOV K0 D1000 K4', 'K513'),
+    ('X1', 'COIL Y0', 'COIL Y1', 'duplicate COIL'),
+])
+def test_validation_repair_roundtrip(tmp_path, monkeypatch, contact, output, fix, reason):
+    from agent_runtime.messages import ToolCall
+    from application.engineering_session import EngineeringSession
+    from knowledge.mode import is_references_only
+    from plc.validation import validate_ladder_full
+
+    if reason == 'K513' and is_references_only():
+        pytest.skip('transfer count evidence requires the instruction facts corpus')
+    if reason == 'duplicate COIL':
+        # Exercise a real strict validator failure, without making the
+        # production structural fast path enforce the full policy.
+        monkeypatch.setattr('plc.generation.validate_ladder_candidate_structure', validate_ladder_full)
+    monkeypatch.setattr('application.gxw_delivery.installation', lambda: None)
+    with EngineeringSession(tmp_path / 'work', state_dir=tmp_path / 'state') as session:
+        def invoke(identity, tool='create_program_candidate', **args):
+            return session.invoke(ToolCall(identity, tool, args)).data
+
+        invoke('new', 'create_project', name='Repair', plc_model='FX3U', generation_mode='direct')
+        read = invoke('ctx', 'get_generation_context', user_requirement='X0 Y0 X1 Y1 D0 D1000',
+                      read_budget_tokens=64000)
+        receipt = read['data']['document']['generation_context_id']
+        rows = [{'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
+                {'b': [{'i': ['NO ' + contact], 'o': [output]}]}]
+        err = invoke('bad', program_name='MAIN', generation_context_id=receipt, ladder={'r': rows})['error']
+        assert err['code'] == 'TOOL_FAILED' and err['input_validation'] and reason in err['message']
+        assert err['allowed_indexes'] == [1] and err['rejected_rungs'] == [{'index': 1, 'rung': rows[1]}]
+        assert 'repair_id' in err['repair_instruction']
+        edit = {'index': 0, 'rung': {'b': [{'i': ['NO X7'], 'o': [fix]}]}}
+        patch = {'repair_id': err['repair_id'], 'repairs': [edit]}
+        assert invoke('index', ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_SCOPE'
+        edit['index'] = 1
+        assert invoke('device', ladder=patch)['error']['added_addresses'] == ['X7']
+        edit['rung']['b'][0]['i'] = ['NO X1']
+        assert invoke('wrong', ladder=patch, program_name='OTHER')['error']['code'] == 'CANDIDATE_REPAIR_CONFLICT'
+        assert invoke('ok', ladder=patch, program_name='MAIN')['status'] == 'saved'
+
+
+def test_validation_repair_requires_unique_source_and_repairable_path():
+    from application.candidate_edits import CandidateEdits, validation_sources
+    from plc.validation import PLCJsonValidationError, ValidationProfileUnavailableError
+    edits = CandidateEdits()
+    rows = [{'i': ['NO X0'], 'o': ['COIL Y0']}, {'i': ['NO X28'], 'o': ['COIL Y1']}]
+    args = {'generation_context_id': 'task', 'ladder': {'r': rows, 'device_comments': {'X28': 'part'}}}
+    prepared = {'representation': 'compact_ladder', 'construction_binding': {}}
+
+    def offer(path='$.rungs[0].branches[0]', mapping=(1, 0), ids=(1, 2), cls=PLCJsonValidationError):
+        error = cls(path + ': invalid')
+        error.input_rung_ids = ids
+        error.source_network_indexes = validation_sources(error, prepared, {'source_network_indexes': mapping})
+        details = {}
+        edits.offer_validation(args, error, 'FX3U', details)
+        return details
+
+    assert offer()['allowed_indexes'] == [1]
+    assert not offer(ids=()) and not offer(ids=(2, 1))
+    assert not offer(cls=ValidationProfileUnavailableError)
+    for invalid in ((1, 1), (1, 2), (0,), (True, 0), (0, 1, 1), None):
+        assert not offer(mapping=invalid)
+    for path in ('$.rungs', '$.rungs[2]', '$.plc_model', '$.rungs[0]x', '$.device_comments.X0'):
+        assert not offer(path)
+    assert offer('$.device_comments.X28')['allowed_indexes'] == [1]
+    rows[0]['i'] = ['NO X28']
+    assert not offer('$.device_comments.X28')
+    rows[0]['i'] = ['FRAG op']
+    assert not offer()
+    rows[0]['i'] = ['NO X0']
+    rows[1]['i'] *= 300
+    assert 'rejected_rungs' not in offer()
+
+
 def test_saved_compact_program_accepts_local_correction_without_retrieval(tmp_path, monkeypatch):
     from application.gxw_delivery import DeliveryUnavailable
     # An offline GXW also has ordered source. Exercise the retained compact

@@ -289,7 +289,15 @@ def prepare_ladder_candidate(
         if native_forms:
             messages.append(tr('已规范为 Q 系原生整数算术形式：') + '；'.join(native_forms))
     progress(tr('程序已生成，开始验证。将按已有规格和验收用例检查逻辑与动作时序。'))
-    validate_ladder_candidate_structure(parsed, plc_model=plc_model, require_catalogued_instructions=True)
+    try:
+        validate_ladder_candidate_structure(parsed, plc_model=plc_model, require_catalogued_instructions=True)
+    except PLCJsonValidationError as error:
+        # Only this pass still addresses the submitted networks. Normalization
+        # below may split or merge them, even when their total count is stable.
+        if submitted.get('mode') != 'partial' and isinstance(parsed['rungs'], list):
+            error.input_rung_ids = tuple(r.get('rung_id') if isinstance(r, dict) else None
+                                         for r in parsed['rungs'])
+        raise
     from plc.condition_normalizer import normalize_shared_conditions
     parsed, normalization = normalize_shared_conditions(parsed, allowed_rung_ids=normalization_scope, plc_model=plc_model)
     validate_ladder_candidate_structure(parsed, plc_model=plc_model, require_catalogued_instructions=True)
