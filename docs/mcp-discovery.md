@@ -36,7 +36,9 @@
 
 `search_plc_manual`、`get_generation_context` 和 `get_design_context` 默认直接返回 `data.document`。在完整事实模式下，单条指令超过单页预算时，版本 4 可按 `additional_knowledge` 的完整条件组续读。首段包含指令形式、参数表和能放下的条件组。续段保留指令标识、适用范围和相同的 `citation_id`。`additional_knowledge_page.total` 是该单元的条件组总数，续段的 `offset` 是从 0 开始的组位置，`unit` 是原结果内的知识单元序号。
 
-按 `data.delivery.next` 顺序读取，直至 `complete=true`。精简模式将返回的操作名和参数交给 `gxworks_read`。Python 调用方可用 `assemble_read_pages` 还原文档。若指令头或单个条件组仍放不下，按 `READ_BUDGET_TOO_SMALL` 中的 `host_output_tokens` 调整宿主容量，再使用 `next_actions` 给出的原查询和新预算从头读取。
+按 `data.delivery.next` 顺序读取，直至 `complete=true`。精简模式沿用该操作的 `via`，例如查手册走 `gxworks_read`，本地 `get_design_context` 走 `gxworks_apply`。Python 调用方可用 `assemble_read_pages` 还原文档。若指令头或单个条件组仍放不下，按 `READ_BUDGET_TOO_SMALL` 中的 `host_output_tokens` 调整宿主容量，再使用 `next_actions` 给出的原查询和新预算从头读取。
+
+`search_plc_manual` 的 `aspects` 使用互不重复的枚举值。续页保持原工程、CPU 和查询参数，跳页会返回 `READ_PAGE_SKIPPED`。收到 `STALE_READ_CURSOR` 时按原查询重新读取。MCP 在末页或宿主组装的完整响应通过最终封装检查后登记审阅。部分读取和封装失败的读取不提供已审阅的引用。
 
 ### 一次查找连续的读取操作
 

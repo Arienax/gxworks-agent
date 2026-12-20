@@ -230,13 +230,14 @@ class ServiceMCPToolAdapter:
             # Give each logical call a stable UUID within this server session;
             # a failed response retried with the same id keeps its backend key.
             logical_id = self._call_ids.setdefault(str(call_id), self._session_id + "_" + uuid.uuid4().hex)
-            result = invoke_host_read(ToolCall(logical_id, name, arguments),
+            return invoke_host_read(ToolCall(logical_id, name, arguments),
                 lambda request: self.client.call_tool(request.name, request.arguments, request.id,
                     project_id=self.project_id, version_id=self.version_id,
                     **({'defer_read': True} if request.defer_read else {})), budget,
-                read_units=self.read_units, finish_read=lambda tool, document_id, accepted:
+                read_units=self.read_units,
+                render=lambda result: to_mcp_result(ToolResult(call_id, result.name, result.content,
+                                                               result.data, result.is_error)),
+                finish_read=lambda tool, document_id, accepted:
                     self.client.finish_host_read(tool, document_id, accepted, project_id=self.project_id))
-            return to_mcp_result(ToolResult(call_id, result.name, result.content, result.data, result.is_error),
-                                 read_units=self.read_units)
         except (ServiceConnectionError, ValueError):
             return _error(call, "SERVICE_UNAVAILABLE", "Local application service call failed; inspect the existing operation receipt before submitting a new action.")

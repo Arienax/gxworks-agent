@@ -178,6 +178,10 @@ class ToolRegistry:
                     raise ValueError('Provide st_text (do not pass both st_text and st_code)')
                 decoded['st_text'] = decoded.pop('st_code')
             self._validate_arguments(definition.parameters, decoded)
+            if definition.name == 'search_plc_manual' and 'aspects' in decoded:
+                aspects = decoded['aspects']
+                if len(aspects) != len(set(aspects)):
+                    raise ValueError('arguments.aspects must not contain duplicate entries')
             if definition.name in {'execute_native_engineering', 'create_fbd_candidate', 'create_st_candidate'} | NATIVE_INSPECTION_TOOL_NAMES:
                 _validate_engineering_input(definition.name, definition.parameters, decoded)
         except ValueError as error:
@@ -205,7 +209,8 @@ class ToolRegistry:
                 binding = (manual_binding(context, decoded.get('language')) if name == 'search_plc_manual'
                            else read_binding(context, durable=self._read_delivery.durable))
                 if decoded.get('cursor'):
-                    return self._read_delivery.resume(definition.name, decoded, binding)
+                    return self._read_delivery.resume(definition.name, decoded, binding,
+                        project_id=(project_context or context).project_id, defer_read=defer_read)
             review = None
             patch = decoded['patch'] if name == 'patch_program' else {}
             needs_patch_context = (name == 'patch_program' and

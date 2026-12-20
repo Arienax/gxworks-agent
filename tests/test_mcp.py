@@ -1749,6 +1749,23 @@ def test_adapter_delegates_invalid_argument_decoding_to_registry(saved_project, 
     assert _mcp_body(result)["error"]["code"] == "INVALID_ARGUMENTS"
 
 
+@pytest.mark.parametrize('aspects', [['constraints', 'constraints'], ['unknown'], [None], 'constraints'])
+def test_manual_aspects_rejected_before_retrieval_on_both_routes(aspects):
+    from integrations.mcp.discovery import DiscoveryAdapter
+    direct = MCPToolAdapter(build_default_tool_runtime(), StaticToolContextProvider(build_tool_context({})))
+    compact = DiscoveryAdapter(direct, mode='standalone')
+    name = 'search_plc_manual'
+    matched = _mcp_body(compact.call_tool('gxworks_discover', {'query': name}, 'discover'))['data']['matches']
+    schema = next(row['inputSchema'] for row in matched if row['name'] == name)
+    assert len(json.dumps(schema, ensure_ascii=False).encode()) <= 3200
+    args = {'query': 'OUT', 'aspects': aspects}
+    for response in (direct.call_tool(name, args, 'direct'),
+                     compact.call_tool('gxworks_read', {'name': name, 'arguments': args}, 'compact')):
+        assert response.is_error
+        error = _mcp_body(response)['error']
+        assert error['code'] == 'INVALID_ARGUMENTS' and 'aspects' in error['message']
+
+
 @pytest.mark.parametrize("name", [*sorted(FORBIDDEN_TOOL_NAMES), "arbitrary_shell", "approve_action"])
 def test_forbidden_and_unknown_calls_never_invoke_runtime(saved_project, name):
     class UntrustedRuntime:
@@ -3074,6 +3091,10 @@ def test_model_manual_query_does_not_load_unreadable_program_ir(saved_project, t
         result = invoke({'query': 'MEP'})
         assert not (result['is_error'] if isinstance(result, dict) else result.is_error), result
         assert calls == [('FX3U', None, None)]
+        if entry == 'local_mcp':
+            assert owned.service.lock is None
+            identity = _mcp_body(result)['data']['delivery']['document_id']
+            assert owned._manual_reads[project_id] == {identity}
     finally:
         if owned is not None:
             owned.close()

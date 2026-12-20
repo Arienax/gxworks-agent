@@ -604,13 +604,13 @@ class ReadDeliveryStore:
                 'fact_scope': _binding_value(saved.get('fact_scope')), 'pages': [], 'last_read': -1}
 
     def finish_host_read(self, tool, identity, project_id, *, accepted):
-        """Publish a read only once the host can deliver the assembled document."""
+        """Publish after the final page fits. A rejected page invalidates its pending sequence."""
         with self._lock:
             saved = self._documents.get(identity) or self._resume_pending(identity, None)
             if saved is None and accepted:
                 saved = self._load_completed_review(identity)
             if (saved is None or saved['tool'] != tool or saved.get('project_id') != project_id
-                    or saved['last_read'] != len(saved['pages']) - 1):
+                    or (accepted and saved['last_read'] != len(saved['pages']) - 1)):
                 return None
             if saved.get('defer_read'):
                 if accepted:
@@ -657,22 +657,25 @@ class ReadDeliveryStore:
                         break
             return copy.deepcopy(found)
 
-    def resume(self, tool, arguments, binding):
+    def resume(self, tool, arguments, binding, *, project_id=None, defer_read=False):
         cursor = str(arguments.get('cursor') or '')
-        identity, separator, page = cursor.rpartition(':')
+        identity, separator, number = cursor.rpartition(':')
+        page = int(number) if separator and re.fullmatch(r'0|[1-9][0-9]*', number) else -1
         with self._lock:
             key = self._binding_key(binding)
             saved = self._documents.get(identity) or (self._resume_pending(identity, key)
-                    if separator and page.isdigit() else None)
+                    if page >= 0 else None)
             request = {k: v for k, v in arguments.items() if k != 'cursor'}
-            if (not separator or not page.isdigit() or saved is None or saved['tool'] != tool
-                    or saved['binding'] != key
-                    or not 0 <= int(page) < len(saved['pages'])):
+            # A manual's CPU and language survive a program save. A cursor
+            # still belongs to the project that initiated the read.
+            if (saved is None or saved['tool'] != tool or saved['binding'] != key
+                    or (project_id is not None and saved.get('project_id') != project_id)
+                    or not 0 <= page < len(saved['pages'])):
                 raise ToolPreconditionError('STALE_READ_CURSOR',
                     '读取游标已失效或 CPU、工程版本、事实库发生变化；请去掉 cursor 重新读取。',
                     next_actions=[{'tool': tool}])
             follow = saved['pages'][saved['last_read']]['data']['delivery']['next']
-            if int(page) > saved['last_read'] + 1:
+            if page > saved['last_read'] + 1:
                 raise ToolPreconditionError('READ_PAGE_SKIPPED', '按 delivery.next 顺序读取，不能跳过中间页。',
                                             next_actions=[follow])
             expected = saved['arguments']
@@ -683,12 +686,18 @@ class ReadDeliveryStore:
             if request and tool not in _CONTEXT_READ_TOOLS:
                 changed.extend(sorted(expected.keys() - request.keys()))
             if changed:
-                retry = saved['pages'][int(page) - 1]['data']['delivery']['next'] if int(page) else follow
+                retry = saved['pages'][page - 1]['data']['delivery']['next'] if page else follow
                 raise ToolPreconditionError('STALE_READ_CURSOR',
                     '续页参数与游标绑定的原查询不一致；按返回的 delivery.next 续读，另开查询请去掉 cursor。',
                     details={'changed_arguments': changed}, next_actions=[retry] if retry else [])
-            if int(page) > saved['last_read']:
-                saved['last_read'] = int(page)
+            if page > saved['last_read']:
+                # A caller can hand an existing application cursor to MCP.
+                # Never publish the last page before its host has accepted it.
+                if defer_read and not saved.get('defer_read'):
+                    saved['defer_read'] = True
+                    if self._receipt_store is not None:
+                        self._receipt_store.write('pending_reads', identity, saved)
+                saved['last_read'] = page
                 if saved['last_read'] == len(saved['pages']) - 1 and not saved.get('defer_read'):
                     self._save_completed_review(identity, saved)
                     if self._receipt_store is not None:
@@ -700,7 +709,7 @@ class ReadDeliveryStore:
             self._documents.move_to_end(identity)
             while len(self._documents) > self.capacity:
                 self._documents.popitem(last=False)
-            return PreparedReadEnvelope(copy.deepcopy(saved['pages'][int(page)]))
+            return PreparedReadEnvelope(copy.deepcopy(saved['pages'][page]))
 
     def prepare(self, envelope, arguments, binding, *, review_binding=None, manual_scope=None,
                 origins=None, fact_owner=None, defer_read=False):
@@ -1025,7 +1034,11 @@ class ReadDeliveryStore:
     def check_review(self, binding, review, receipt=None, *, manual_scope=None, fact_owner=None, references=()):
         from application.instruction_research import normalize_review_assumptions
         with self._lock:
-            documents = {key: doc for key, doc in self._documents.items() if not doc.get('defer_read')}
+            # Keep an unfinished generation visible as an incomplete task, so
+            # implicit submissions cannot fall back to an older complete read.
+            documents = {key: doc for key, doc in self._documents.items()
+                         if not doc.get('defer_read') or (doc['tool'] == 'get_generation_context'
+                             and doc['last_read'] < len(doc['pages']) - 1)}
             document_id = review.get('context_document') if review else None
             manuals = set(review.get('manual_documents', ())) if review else set()
             receipt_document = None
@@ -1095,6 +1108,7 @@ class ReadDeliveryStore:
                     review['context_document'] = document_id
             manuals = {key for key in manuals if key in matching
                        and matching[key]['tool'] == 'search_plc_manual'
+                       and matching[key].get('project_id') == generation.get('project_id')
                        and matching[key]['last_read'] == len(matching[key]['pages']) - 1}
             if review is not None and 'manual_documents' in review:
                 review['manual_documents'] = sorted(manuals)

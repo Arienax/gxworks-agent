@@ -432,6 +432,139 @@ def test_only_host_delivered_contexts_are_eligible_for_implicit_submission(tmp_p
     assert reopened.check_review(binding, None)['generation_context_id'] == 'generation-context-' + 'b' * 32
 
 
+@pytest.mark.parametrize('compact', [False, True])
+@pytest.mark.parametrize('stage', ['single', 'hosted', 'first', 'middle', 'last', 'exception'])
+def test_rejected_mcp_wrapper_cannot_publish_review_or_citations(tmp_path, monkeypatch, compact, stage):
+    import json
+    from dataclasses import replace
+    from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
+    from agent_runtime.runtime import InProcessToolRuntime
+    from application.generation_receipts import ToolReceiptStore
+    from application.read_delivery import manual_binding, read_review_binding
+    from integrations.mcp import tool_adapter
+    from integrations.mcp.context_provider import StaticToolContextProvider
+    from integrations.mcp.discovery import DiscoveryAdapter
+
+    receipts = ToolReceiptStore(tmp_path)
+    registry = build_default_tool_registry(receipt_store=receipts)
+    context = build_tool_context({'id': 'p1', 'plc_model': 'FX5U', 'target_mode': 'ladder'})
+    tool = 'get_generation_context'
+    receipt = 'generation-context-' + 'e' * 32
+    unit = _grouped_instruction()
+    if stage == 'single':
+        unit['value']['additional_knowledge'] = unit['value']['additional_knowledge'][:1]
+    registry._tools[tool] = replace(registry._tools[tool], handler=lambda *_: {
+        'plc_model': 'FX5U', 'target_mode': 'ladder', 'generation_context_id': receipt, 'knowledge': [unit]})
+    direct = tool_adapter.MCPToolAdapter(InProcessToolRuntime(registry), StaticToolContextProvider(context),
+                                        read_budget_tokens=32000 if stage == 'hosted' else None)
+    adapter = DiscoveryAdapter(direct, mode='standalone') if compact else direct
+    store = registry._read_delivery
+    binding, scope = read_review_binding(context), manual_binding(context)
+    original = tool_adapter._read_result_fits
+    blocked = []
+
+    def oversized_wrapper(public, response=None):
+        if response is not None and public.get('ok'):
+            delivery = public['data']['delivery']
+            if (delivery['page'] == {'first': 0, 'middle': 1, 'exception': 1}.get(stage)
+                    or stage in {'single', 'hosted', 'last'} and delivery['complete']):
+                identity = delivery['document_id']
+                assert not receipts.read('reads', identity)
+                blocked.append((identity, set(store._documents[identity]['citations'])))
+                if stage == 'exception':
+                    raise ValueError('Could not serialize the final MCP response')
+                response.meta['padding'] = 'x' * 300000
+        return original(public, response)
+
+    monkeypatch.setattr(tool_adapter, '_read_result_fits', oversized_wrapper)
+    args = {} if stage in {'single', 'hosted'} else {'read_budget_tokens': 1500}
+    for i in range(16):
+        response = (adapter.call_tool('gxworks_read', {'name': tool, 'arguments': args}, str(i))
+                    if compact else adapter.call_tool(tool, args, str(i)))
+        body = json.loads(response.content[0].text)
+        if response.is_error:
+            break
+        with pytest.raises(ToolPreconditionError) as pending:
+            store.check_review(binding, None)
+        assert pending.value.code == 'INSTRUCTION_READ_INCOMPLETE'
+        args = body['data']['delivery']['next']['arguments']
+    expected = 'TOOL_FAILED' if stage == 'exception' else 'READ_OBJECT_TOO_LARGE'
+    assert response.is_error and body['error']['code'] == expected
+    (identity, citations), = blocked
+    assert citations and not direct.read_units.units
+    if stage in {'middle', 'exception'}:
+        skipped = direct.call_tool(tool, {'cursor': identity + ':2'}, 'skip-rejected-page')
+        assert skipped.is_error and json.loads(skipped.content[0].text)['error']['code'] == 'STALE_READ_CURSOR'
+    assert not receipts.read('read_ids', receipt) and not receipts.generation_reads(binding)
+    assert not list(receipts.fact_reads(('p1', scope), citations))
+    assert not any(receipts.read(kind, identity) for kind in ('reads', 'pending_reads', 'read_progress'))
+    for owner in (store, ReadDeliveryStore(receipt_store=receipts)):
+        assert not owner.referenced_citations('p1', scope, citations)
+        assert owner.check_review(binding, None) is None
+        with pytest.raises(ToolPreconditionError) as denied:
+            owner.check_review(binding, {'context_document': identity}, receipt)
+        assert denied.value.code == 'INSTRUCTION_REVIEW_REQUIRED'
+
+
+@pytest.mark.parametrize('initial_defer', [True, False])
+def test_manual_group_pages_bind_project_until_durable_completion(tmp_path, initial_defer):
+    from dataclasses import replace
+    from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
+    from application.generation_receipts import ToolReceiptStore
+    from application.read_delivery import manual_binding
+
+    receipts = ToolReceiptStore(tmp_path)
+    registry = build_default_tool_registry(receipt_store=receipts)
+    tool = 'search_plc_manual'
+    registry._tools[tool] = replace(registry._tools[tool], handler=lambda *_: {
+        'plc_model': 'FX5U', 'language': 'ladder', 'results': [{'knowledge': [_grouped_instruction()]}]})
+    context = build_tool_context({'id': 'p1', 'plc_model': 'FX5U'})
+    other = build_tool_context({'id': 'p2', 'plc_model': 'FX5U'})
+    cpu = build_tool_context({'id': 'p1', 'plc_model': 'FX3U'})
+    scope = manual_binding(context)
+    first = registry.call(tool, {'query': 'OUT', 'read_budget_tokens': 1500}, context, defer_read=initial_defer)
+    delivery = first['data']['delivery']
+    identity, args = delivery['document_id'], delivery['next']['arguments']
+    citation = first['data']['document']['results'][0]['knowledge'][0]['citation_id']
+    store = registry._read_delivery
+    assert not store.finish_host_read(tool, identity, 'p1', accepted=True)
+    for owner, change, code in [
+        (context, {'cursor': identity + ':2'}, 'READ_PAGE_SKIPPED'),
+        (context, {'query': 'MOV'}, 'STALE_READ_CURSOR'),
+        (context, {'cursor': 'read-' + '0' * 32 + ':1'}, 'STALE_READ_CURSOR'),
+        (context, {'cursor': identity + ':²'}, 'STALE_READ_CURSOR'),
+        (other, {}, 'STALE_READ_CURSOR'), (cpu, {}, 'STALE_READ_CURSOR'),
+    ]:
+        assert registry.call(tool, {**args, **change}, owner, defer_read=True)['error']['code'] == code
+        assert not receipts.read('reads', identity)
+        assert not store.referenced_citations('p1', scope, {citation})
+    pages = [first]
+    saved = build_tool_context(context.project, version={'id': 'new-version', 'target_mode': 'ladder'})
+    while follow := pages[-1]['data']['delivery']['next']:
+        page = registry.call(tool, follow['arguments'], saved, defer_read=True)
+        assert page['ok'] and not receipts.read('reads', identity)
+        pages.append(page)
+        if len(pages) == 2:
+            # An application read handed to MCP must stay deferred on reopen.
+            assert receipts.read('pending_reads', identity)['defer_read']
+            registry = build_default_tool_registry(receipt_store=receipts)
+            store = registry._read_delivery
+            assert registry.call(tool, args, other, defer_read=True)['error']['code'] == 'STALE_READ_CURSOR'
+    assert store.finish_host_read(tool, identity, 'p1', accepted=True)
+    assert registry.call(tool, args, saved, defer_read=True) == pages[1]
+    assert store.finish_host_read(tool, identity, 'p1', accepted=True)
+    reopened = ReadDeliveryStore(receipt_store=receipts)
+    assert citation in reopened.referenced_citations('p1', scope, {citation})
+    assert not reopened.referenced_citations('p2', scope, {citation})
+    for project in ('p1', 'p2'):
+        generation = reopened.prepare({'ok': True, 'tool': 'get_generation_context', 'data': {
+            'generation_context_id': 'task-' + project}}, {}, (project,), fact_owner=project)
+        review = {'context_document': generation['data']['delivery']['document_id'], 'manual_documents': [identity]}
+        result = reopened.check_review((project,), review, manual_scope=scope, fact_owner=project)
+        assert (citation in result['citations']) == (project == 'p1')
+        assert result['model_facts'] == (assemble_read_pages(pages)['results'][0]['knowledge'] if project == 'p1' else [])
+
+
 def test_referenced_facts_match_project_cpu_language_and_library_version(tmp_path):
     from application.generation_receipts import ToolReceiptStore
 

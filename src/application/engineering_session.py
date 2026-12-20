@@ -250,9 +250,12 @@ class EngineeringSession:
 
     def finish_host_read(self, tool, document_id, accepted):
         with self._call_lock:
-            # Manual lookup can be scoped to an explicit CPU without a project.
-            project_id = (self.project_id or '') if tool == 'search_plc_manual' else self._require_project()
-            workspace_lock = self.service.lock.thread_lock if project_id else nullcontext()
+            # Read-only manual lookup doesn't start the workspace writer, even
+            # with a selected project. The session and read store still lock it.
+            manual = tool == 'search_plc_manual'
+            project_id = (self.project_id or '') if manual else self._require_project()
+            workspace_lock = (nullcontext() if manual and (not project_id or self.service.lock is None)
+                              else self.service.lock.thread_lock)
             with workspace_lock:
                 registry = self.registry if tool == 'get_design_context' else self.service.projects.runtime.registry
                 store = registry._read_delivery
@@ -264,7 +267,7 @@ class EngineeringSession:
                 if accepted and tool == 'get_design_context':
                     analysis_id = completed['receipt']
                     self.design.mark_read_complete(project_id, analysis_id, citations=store.design_citations(analysis_id))
-                if accepted and tool == 'search_plc_manual' and project_id:
+                if accepted and manual and project_id:
                     self._manual_reads.setdefault(project_id, set()).add(document_id)
                 return True
 

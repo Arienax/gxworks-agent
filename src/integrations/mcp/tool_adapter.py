@@ -191,38 +191,70 @@ def restore_context_units(units, call, read_budget_tokens=None, *, detail_reader
     return to_mcp_result(ToolResult(call.id, call.name, '', data, is_error=not data['ok']))
 
 
-def invoke_host_read(call, invoke, read_budget_tokens, *, read_units=None, finish_read=None):
-    """Consume a read sequence on behalf of a host with a configured budget."""
+def invoke_host_read(call, invoke, read_budget_tokens, *, read_units=None, finish_read=None, render=None):
+    """Deliver a page or an assembled read. Publish only after rendering the actual host response."""
     from application.read_delivery import (MAX_RESOLVED_BYTES, MAX_RESOLVED_TOKENS, PAGED_READ_TOOLS,
                                            REVIEWED_READ_TOOLS, collect_host_read)
+    def deliver(result):
+        return render(result) if render is not None else result
+
     args = {} if call.arguments in (None, "") else call.arguments
-    if (read_budget_tokens is None or call.name not in PAGED_READ_TOOLS or not isinstance(args, dict)
-            or args.get("cursor") or args.get("read_format") == "paged"):
-        return invoke(call)
-    page_budget = max(read_budget_tokens, MAX_RESOLVED_TOKENS)
-    request = {**args, "read_format": "resolved", "read_budget_tokens": page_budget}
+    hosted = (read_budget_tokens is not None and isinstance(args, dict)
+              and not args.get("cursor") and args.get("read_format") != "paged")
+    if call.name not in PAGED_READ_TOOLS or (not hosted and render is None):
+        return deliver(invoke(call))
+
     deferred = finish_read is not None and call.name in REVIEWED_READ_TOOLS
-    envelope = collect_host_read(call.name, request, call.id,
-        lambda read_id, args: invoke(ToolCall(read_id, call.name, args, defer_read=deferred)).data)
-    if envelope.get("ok"):
-        document_id = envelope['data']['delivery']['document_id']
+    if hosted:
+        request = {**args, "read_format": "resolved",
+                   "read_budget_tokens": max(read_budget_tokens, MAX_RESOLVED_TOKENS)}
+        envelope = collect_host_read(call.name, request, call.id,
+            lambda read_id, args: invoke(ToolCall(read_id, call.name, args, defer_read=deferred)).data)
+        if not envelope.get("ok"):
+            if (envelope.get("error") or {}).get("code") in {"READ_BUDGET_TOO_SMALL", "READ_OBJECT_TOO_LARGE"}:
+                return deliver(_host_overflow(call))
+            return deliver(ToolResult(call.id, call.name, "", envelope, is_error=True))
         envelope['data']['delivery']['limits'] = {'estimated_tokens': read_budget_tokens,
             'utf8_bytes': max(MAX_RESOLVED_BYTES, read_budget_tokens * 8)}
+        result = ToolResult(call.id, call.name, "", envelope)
+    else:
+        result = invoke(replace(call, defer_read=deferred))
+        if result.is_error:
+            return deliver(result)
+        envelope = result.data
 
-        def accept(value):
-            if not _read_result_fits(value):
-                return False
-            if deferred and not finish_read(call.name, document_id, True):
-                raise ValueError('Host could not register complete read delivery.')
-            return True
+    delivery = envelope['data']['delivery']
+    response = None
 
-        projected = read_units.project(envelope, fits=accept) if read_units is not None else envelope
-        if projected is not envelope or accept(envelope):
-            return ToolResult(call.id, call.name, "", projected)
-        if deferred:
-            finish_read(call.name, document_id, False)
-    elif (envelope.get("error") or {}).get("code") not in {"READ_BUDGET_TOO_SMALL", "READ_OBJECT_TOO_LARGE"}:
-        return ToolResult(call.id, call.name, "", envelope, is_error=True)
+    def accept(value):
+        nonlocal response
+        # Optional conversation IDs can make the projection larger than the
+        # original page. Try the undecorated page only if this estimate fails.
+        if (hosted or value is not envelope) and not _read_result_fits(value):
+            return False
+        response = deliver(replace(result, data=value))
+        if response.is_error:
+            return False
+        if deferred and delivery['complete'] and not finish_read(call.name, delivery['document_id'], True):
+            raise ValueError('Host could not register complete read delivery.')
+        return True
+
+    # project() remembers facts only when its callback accepts them. Return
+    # that very response, without a second serialization after publication.
+    try:
+        if read_units is not None and 'conversation_unit_ids' not in envelope['data']:
+            read_units.project(envelope, fits=accept)
+        if response is None:
+            accept(envelope)
+    finally:
+        # resume() has already advanced the cursor. A failed serialization
+        # must not let the caller skip the page that never reached the host.
+        if deferred and (response is None or response.is_error):
+            finish_read(call.name, delivery['document_id'], False)
+    return response if response is not None else deliver(_host_overflow(call))
+
+
+def _host_overflow(call):
     return ToolResult(call.id, call.name, "", {"ok": False, "tool": call.name, "error": {
         "code": "HOST_CONTEXT_TOO_LARGE",
         "message": "完整资料超过宿主交付容量。可按具体缺项查询；完整交付需宿主提供足够容量。",
@@ -288,16 +320,16 @@ class MCPToolAdapter:
                 return self.runtime.registry._read_delivery.finish_host_read(
                     tool, document_id, context.project_id, accepted=accepted)
 
-            result = invoke_host_read(ToolCall(call_id, name, decoded),
+            translated = invoke_host_read(ToolCall(call_id, name, decoded),
                 lambda request: self.runtime.invoke(request, context), budget,
-                read_units=self.read_units, finish_read=finish_read)
-            translated = to_mcp_result(result, context=context, read_units=self.read_units,
-                                       available_tools={tool.name for tool in self.list_tools()})
+                read_units=self.read_units, finish_read=finish_read,
+                render=lambda result: to_mcp_result(result, context=context,
+                    available_tools={tool.name for tool in self.list_tools()}))
         except Exception:
             logger.exception("Runtime failed for call_id=%s tool=%s", call_id, name)
             return _error(call, "TOOL_FAILED", "Tool execution failed; check server logs.")
         logger.info(
             "call_id=%s tool=%s project_id=%s version_id=%s is_error=%s",
-            call_id, name, context.project_id, context.version_id, result.is_error,
+            call_id, name, context.project_id, context.version_id, translated.is_error,
         )
         return translated
