@@ -32,6 +32,12 @@
 
 搜索支持中文、日本語和 English。可在 `query` 中包含文件扩展名、CPU 型号或原工具名。已明确工程类型时可传 `platform` 为 `gx2` 或 `gx3`，共享工具的后续建议会按平台筛选。关键词搜索默认每页 2 项，仅按分类浏览时默认每页 5 项。`limit` 可设为 1–12。翻页时沿用原条件并将 `next_offset` 传给 `offset`。PLC 指令和手册内容仍用 `search_plc_manual` 与 `read_official_manual_pages` 获取。
 
+### 续读指令的适用条件
+
+`search_plc_manual`、`get_generation_context` 和 `get_design_context` 默认直接返回 `data.document`。在完整事实模式下，单条指令超过单页预算时，版本 4 可按 `additional_knowledge` 的完整条件组续读。首段包含指令形式、参数表和能放下的条件组。续段保留指令标识、适用范围和相同的 `citation_id`。`additional_knowledge_page.total` 是该单元的条件组总数，续段的 `offset` 是从 0 开始的组位置，`unit` 是原结果内的知识单元序号。
+
+按 `data.delivery.next` 顺序读取，直至 `complete=true`。精简模式将返回的操作名和参数交给 `gxworks_read`。Python 调用方可用 `assemble_read_pages` 还原文档。若指令头或单个条件组仍放不下，按 `READ_BUDGET_TOO_SMALL` 中的 `host_output_tokens` 调整宿主容量，再使用 `next_actions` 给出的原查询和新预算从头读取。
+
 ### 一次查找连续的读取操作
 
 将两步按顺序写在同一个 `query` 中，例如下列请求。

@@ -47,6 +47,143 @@ def test_large_resolved_documents_keep_readable_facts_and_schema_references():
         ReadDeliveryReceiver().receive('get_generation_context', pages[1], binding='v1', cursor='bad')
 
 
+def _grouped_instruction():
+    return {'kind': 'instruction', 'target': 'OUT', 'scope': {'models': ['FX5U']},
+            'context': {'language': 'ladder'}, 'value': {
+                'family': 'OUT', 'forms': [{'opcode': 'OUT', 'conditions': ['not a pulse']}],
+                'parameter_tables': [{'parameters': [{'role': 'write', 'position': 1}]}],
+                'knowledge_status': 'unknown',
+                'additional_knowledge': [
+                    {'conditions': [{'operand': i, 'requires': ['X0', 'M1']}],
+                     'scope': {'models': ['FX5U']}, 'knowledge_status': 'unknown',
+                     'semantics': {'constraint': '完整条件"\\' * 70}}
+                    for i in range(11)]}}
+
+
+@pytest.mark.parametrize('tool,path', [
+    ('search_plc_manual', ('results',)),
+    ('get_generation_context', ('generation_input', 'knowledge')),
+    ('get_generation_context', ('instruction_research', 'manual', 'knowledge')),
+    ('get_design_context', ('knowledge',)),
+])
+def test_instruction_pages_preserve_whole_groups_headers_and_citations(tool, path):
+    import json
+    from agent_runtime.messages import ToolResult
+    from application.context_units import ContextUnits
+    from application.read_delivery import GROUP_PAGE, merge_read_documents
+    from integrations.mcp.tool_adapter import to_mcp_result
+
+    unit = _grouped_instruction()
+    manual = tool == 'search_plc_manual'
+    item = ({'fact_kind': 'instruction', 'fact_target': 'OUT', 'plc_models': ['FX5U'],
+             'instruction_opcode': 'OUT', 'knowledge': [unit]} if manual else unit)
+    doc = {'plc_model': 'FX5U', 'target_mode': 'ladder'}
+    owner = doc
+    for key in path[:-1]:
+        owner = owner.setdefault(key, {})
+    owner[path[-1]] = [item]
+    payload = {'ok': True, 'tool': tool, 'data': doc}
+    store, cache = ReadDeliveryStore(), ContextUnits()
+    binding = ('project', 'FX5U', 'v1')
+    full = store.prepare(payload, {'read_budget_tokens': 32000}, binding)
+    assert full['data']['delivery']['complete'] and GROUP_PAGE not in json.dumps(full)
+    args = {'read_budget_tokens': 1500}
+    pages = collect(store, store.prepare(payload, args, binding), binding)
+    assert len(pages) >= 3
+    merged, groups, ids = {}, [], set()
+    for i, page in enumerate(pages):
+        assert _fits(page, 1500, 32768)
+        result = ToolResult('read', tool, '', page)
+        mcp = to_mcp_result(result, read_units=cache)
+        assert not mcp.is_error and to_mcp_result(result, read_units=cache).content == mcp.content
+        section = json.loads(mcp.content[0].text)['data']['document']
+        merged = merge_read_documents(merged, section)
+        rows = section
+        for key in path:
+            rows = rows[key]
+        row, = rows
+        if manual:
+            assert {k: v for k, v in row.items() if k != 'knowledge'} == {
+                k: v for k, v in item.items() if k != 'knowledge'}
+            row, = row['knowledge']
+        ids.add(row['citation_id'])
+        assert row['kind'] == 'instruction' and row['target'] == 'OUT'
+        assert row['scope'] == unit['scope'] and row['context'] == unit['context']
+        assert row['value']['family'] == 'OUT' and row['value']['knowledge_status'] == 'unknown'
+        assert row[GROUP_PAGE]['total'] == len(unit['value']['additional_knowledge'])
+        if i:
+            assert row[GROUP_PAGE]['offset'] == len(groups)
+            assert not {'forms', 'parameter_tables'}.intersection(row['value'])
+        else:
+            for key in ('forms', 'parameter_tables'):
+                assert row['value'][key] == unit['value'][key]
+        groups.extend(row['value']['additional_knowledge'])
+    assert len(ids) == 1 and groups == unit['value']['additional_knowledge']
+    assert not cache.units
+    assert merged == assemble_read_pages(pages) == full['data']['document']
+
+
+def test_grouped_result_keeps_siblings_and_distinct_repeated_instructions():
+    from application.read_delivery import merge_read_documents
+    unit = _grouped_instruction()
+    row = {'fact_kind': 'instruction', 'knowledge': [{'kind': 'process'}, unit, unit]}
+    payload = {'ok': True, 'tool': 'search_plc_manual', 'data': {'results': [row, row]}}
+    store = ReadDeliveryStore()
+    full = store.prepare(payload, {'read_budget_tokens': 64000}, ('v1',))
+    pages = collect(store, store.prepare(payload, {'read_budget_tokens': 1800}, ('v1',)), ('v1',))
+    assert assemble_read_pages(pages) == full['data']['document']
+    with pytest.raises(ValueError, match='instruction groups'):
+        merge_read_documents(pages[0]['data']['document'], pages[2]['data']['document'])
+    changed = copy.deepcopy(pages[1]['data']['document'])
+    changed['results'][0]['knowledge'][0]['scope'] = {'models': ['FX3U']}
+    with pytest.raises(ValueError, match='instruction groups'):
+        merge_read_documents(pages[0]['data']['document'], changed)
+
+
+def test_header_can_fill_its_own_page_without_splitting_the_first_group():
+    unit = _grouped_instruction()
+    unit['value']['parameter_tables'] = [{'description': 'x' * 1800}]
+    unit['value']['additional_knowledge'] = [{'conditions': ['y' * 1900]}]
+    payload = {'ok': True, 'tool': 'get_design_context', 'data': {'knowledge': [unit]}}
+    store = ReadDeliveryStore(max_bytes=3500)
+    pages = collect(store, store.prepare(payload, {}, ('v1',)), ('v1',))
+    assert len(pages) == 2 and all(_fits(p, 6000, 3500) for p in pages)
+    assert pages[0]['data']['document']['knowledge'][0]['value']['additional_knowledge'] == []
+    assert assemble_read_pages(pages) == ReadDeliveryStore().prepare(payload, {}, ('v1',))['data']['document']
+
+
+@pytest.mark.parametrize('path,kind', [('knowledge', 'process'), ('networks', 'instruction')])
+def test_similarly_named_non_instruction_data_stays_indivisible(path, kind):
+    unit = {**_grouped_instruction(), 'kind': kind}
+    with pytest.raises(ToolPreconditionError) as caught:
+        ReadDeliveryStore(max_tokens=1000).prepare(
+            {'ok': True, 'tool': 'get_generation_context', 'data': {path: [unit]}}, {}, ('v1',))
+    assert caught.value.code == 'READ_BUDGET_TOO_SMALL'
+    assert caught.value.details['object_location'] == [path]
+
+
+@pytest.mark.parametrize('large_header', [False, True])
+def test_instruction_retry_covers_later_larger_groups_and_preserves_original_request(large_header):
+    unit = _grouped_instruction()
+    if large_header:
+        unit['value']['parameter_tables'][0]['description'] = '表' * 1300
+    unit['value']['additional_knowledge'][3]['conditions'].append('单条完整条件' * 720)
+    payload = {'ok': True, 'tool': 'search_plc_manual', 'data': {'results': [{'knowledge': [unit]}]}}
+    args = {'query': 'OUT', 'plc_model': 'FX5U', 'aspects': ['constraints'], 'read_budget_tokens': 1000}
+    store = ReadDeliveryStore()
+    with pytest.raises(ToolPreconditionError) as caught:
+        store.prepare(payload, args, ('v1',))
+    error = caught.value
+    assert error.code == 'READ_BUDGET_TOO_SMALL' and not store._documents
+    assert error.details['object_kind'] == ('instruction_header' if large_header else 'additional_knowledge_group')
+    required = error.details['required_read_budget_tokens']
+    assert required > 1000 and error.details['host_output_tokens'] == 2 * required
+    retry = {**args, 'read_budget_tokens': required}
+    assert error.next_actions == [{'tool': payload['tool'], 'arguments': retry}]
+    pages = collect(store, store.prepare(payload, retry, ('v1',)), ('v1',))
+    assert assemble_read_pages(pages) == store.prepare(payload, {'read_budget_tokens': 64000}, ('v1',))['data']['document']
+
+
 def test_host_instructions_split_on_headings_and_round_trip():
     text = ''.join(f'# Rule {i}\n' + '说明' * 310 + '\n' for i in range(9))
     doc = {'analysis_instructions': text, 'analysis_schema': {'type': 'object'}}

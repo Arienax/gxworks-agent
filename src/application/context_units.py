@@ -10,7 +10,7 @@ import json
 from threading import RLock
 
 from agent_runtime.tool_errors import ToolPreconditionError
-from application.read_delivery import MAX_RESOLVED_BYTES, MAX_RESOLVED_TOKENS, _fits, read_limits
+from application.read_delivery import GROUP_PAGE, MAX_RESOLVED_BYTES, MAX_RESOLVED_TOKENS, _fits, read_limits
 from application.workspace import atomic_json, read_json
 
 RESTORE_TOOL = 'gxworks_read_context_unit'
@@ -115,6 +115,10 @@ def _knowledge_scope(data):
 
 
 def _unit_identity(unit, scope):
+    # A continuation shares the citation of the whole instruction. It must
+    # remain readable on replay, never cached or replaced as a complete fact.
+    if isinstance(unit, dict) and GROUP_PAGE in unit:
+        return None, ''
     wire = json.dumps(unit, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     if any(marker in wire for marker in ('"$ref"', '"$concat"', '"$merge"', '"$conversation_ref"')):
         return None, wire
