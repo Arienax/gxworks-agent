@@ -381,6 +381,7 @@ def ladder_patch_candidate(context, patch, *, generation_handoff=None):
     from plc.core import PLCCore
     diff = PLCCore().diff_programs(context.program_ir, after)
     return {'requires_confirmation': True, 'diff': diff, 'validation': payload['metadata']['validation'],
+        'diagnostics': {'findings': after['analysis']['findings']},
         **({'local_repairs': repairs} if repairs else {}),
         'behavior_result': payload['metadata']['behavior_result'],
         'program_size': payload['metadata']['program_size'],

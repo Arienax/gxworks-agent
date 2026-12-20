@@ -375,7 +375,7 @@ def ordered_source_format(rungs):
 
 
 def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_only=False, check_stack=True):
-    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, source_instruction_arities
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory, source_instruction_arities
     from plc.device_profiles import SOURCE_DEVICE_PROFILES, DEVICE_LIMITS
     from plc.validation import (DEVICE_ADDRESS_RE, INDEXED_DEVICE_ADDRESS_RE,
         _validate_operand_token, _validate_instruction_boundaries,
@@ -417,9 +417,14 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
         if not op or op != op.strip().upper() or any(not isinstance(arg, str) for arg in args):
             raise ValueError(path + ' has invalid opcode or operands')
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
-        if spec is None:
-            if require_catalogued:
+        if require_catalogued and spec is None:
+            # AND also names an ST function. Its interface filter must not
+            # shadow the registered single-contact form in native LD source.
+            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(op, cpu=plc_model)
+            if (op not in {'LD', 'LDI', 'AND', 'ANI', 'OR', 'ORI', 'LDP', 'LDF', 'ANDP', 'ANDF', 'ORP', 'ORF'}
+                    or not form or form.spec.category != InstructionCategory.CONDITION):
                 raise ValueError(path + ': instruction is not catalogued for ' + plc_model + ': ' + op)
+            spec = form.spec
         if not require_catalogued:
             spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(args), cpu=plc_model)
         if require_catalogued and spec is not None and not spec.supports_cpu(plc_model):

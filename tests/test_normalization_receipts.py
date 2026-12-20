@@ -57,6 +57,63 @@ def _content(result):
     return body
 
 
+@pytest.mark.parametrize('name', [TOOL, 'patch_program'])
+@pytest.mark.parametrize('status', ['saved', 'confirmation_required'])
+def test_candidate_scan_warning_projection_is_bounded_and_private(name, status):
+    from plc.scan_diagnostics import SNAPSHOT
+    secret = {'sources': ['internal'], 'fact_ids': ['internal'], 'audit': 'internal',
+              'provenance': 'internal', 'validation': {'details': 'internal'}}
+    row = dict(code=SNAPSHOT, severity='warning', message='状态', suggestion='同步',
+               addresses=['M0'] * 18, network_refs=['N0001'] * 16, rung_ids=list(range(50)),
+               evidence=['trigger=level', secret, 'write'] * 12, **secret)
+    data = {'diagnostics': {'findings': [row] * 30 + [{**row, 'code': 'internal'}], **secret},
+            'maintainability_review': secret}
+    raw = dict(ok=True, tool=name, status=status, data=data)
+    result = _public(raw)
+    assert _public(result) == result and 'internal' not in json.dumps(result)
+    warnings = result['data']['scan_warnings']
+    assert warnings['total_count'] == 30 and warnings['truncated']
+    assert len(json.dumps(warnings, ensure_ascii=False).encode()) <= 4096
+    first = warnings['items'][0]
+    assert first['code'] == SNAPSHOT and first['severity'] == 'warning'
+    assert all(len(first[k]) <= 12 for k in ('addresses', 'network_refs', 'rung_ids'))
+    assert first['evidence'] == ['trigger=level', 'write'] * 2
+
+
+def _scan_candidate():
+    return {'ladder': {'r': [{'b': [{'i': [f'= D19 K{k}'], 'o': [f'MOV K{k+1} D23']}]}
+                             for k in (1, 2)]}}
+
+
+@pytest.mark.parametrize('route', ['direct', 'compact'])
+def test_saved_ordered_patch_returns_scan_warnings(tmp_path, route):
+    from application.engineering_session import EngineeringSession
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+    from plc.ir import canonical_sha256
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        direct = LocalMCPToolAdapter(session)
+        compact = DiscoveryAdapter(direct, mode='local')
+
+        def call(name, args):
+            reply = (direct.call_tool(name, args, name) if route == 'direct' else
+                     compact.call_tool('gxworks_apply', dict(name=name, arguments=args), name))
+            value = _content(reply)
+            assert value['ok'], value.get('error')
+            return value
+
+        call('create_project', dict(name='Scan', plc_model='FX3U', generation_mode='direct'))
+        saved = call(TOOL, _scan_candidate())
+        ir = session.service.store.load_program_ir(session.project_id, saved['version_id'])
+        assert 'instruction_sequence' in ir['source']['format']
+        patched = call('patch_program', {'patch': {'base_revision': ir['revision'],
+            'base_ir_sha256': canonical_sha256(ir), 'device_comments': {'D19': '状态快照'}}})
+        for response in (saved, patched):
+            assert response['status'] == 'saved' and not response['data']['activation_blocked']
+            warning, = response['data']['scan_warnings']['items']
+            assert warning['code'] == 'STATE_SNAPSHOT_DISCONNECTED'
+            assert 'diagnostics' not in response['data']
+
+
 def test_saved_projection_is_idempotent_and_all_rows_recover_after_restart(tmp_path, monkeypatch):
     store = ToolReceiptStore(tmp_path)
     receipts = NormalizationReceipts(store)
@@ -312,12 +369,12 @@ def test_authenticated_service_rechecks_pending_approval_and_routes_detail_to_ba
         client = ApplicationServiceClient(origin, token, opener=Opener())
         direct = ServiceMCPToolAdapter(client, project)
         compact = DiscoveryAdapter(direct, mode='service')
-        args = {'ladder': {'r': [{'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
-                                 {'b': [{'i': ['NO X1'], 'o': ['COIL Y1']}]}]}}
+        args = _scan_candidate()
         if keyed:
             args['request_key'] = 'service-save'
         pending = _content(direct.call_tool(TOOL, args, 'candidate'))
         assert pending.get('status') == 'confirmation_required', pending.get('error')
+        assert pending['data']['scan_warnings']['items'][0]['code'] == 'STATE_SNAPSHOT_DISCONNECTED'
         original = pending['data']['normalization']
         assert pending['data']['proposal_status'] == 'pending' and 'skipped_summary' not in original
         stored, = (service.receipt_store.directory / 'normalization').glob('*.json')
@@ -327,6 +384,7 @@ def test_authenticated_service_rechecks_pending_approval_and_routes_detail_to_ba
         service.proposals.accept(pending['proposal_id'])
         saved = _content(direct.call_tool(TOOL, args, 'retry' if keyed else 'candidate'))
         assert saved['status'] == 'saved' and not saved['data']['requires_confirmation']
+        assert saved['data']['scan_warnings'] == pending['data']['scan_warnings']
         if keyed:
             assert saved['data']['request']['state'] == 'completed' and saved['data']['request']['replayed']
         assert 'pending_action' not in saved['data']
@@ -336,6 +394,7 @@ def test_authenticated_service_rechecks_pending_approval_and_routes_detail_to_ba
         assert token not in stored.read_text('utf-8') and token not in json.dumps(saved)
         again = _content(compact.call_tool('gxworks_apply', {'name': TOOL, 'arguments': args}, 'candidate'))
         assert again['data']['normalization'] == saved['data']['normalization']
+        assert again['data']['scan_warnings'] == saved['data']['scan_warnings']
         action, = again['data']['next_actions']
         assert action['tool'] == 'gxworks_read'
         before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob('*') if p.is_file()}

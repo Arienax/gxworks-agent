@@ -1230,6 +1230,13 @@ def validate_plc_ir(
     validate_ladder: bool = True,
     require_catalogued_instructions: bool | None = None,
 ) -> Mapping[str, Any]:
+    _validated_ir(program, confirmed_spec=confirmed_spec, validate_ladder=validate_ladder,
+                  require_catalogued_instructions=require_catalogued_instructions)
+    return program
+
+
+def _validated_ir(program, *, confirmed_spec=None, validate_ladder=True, require_catalogued_instructions=None):
+    """Check the saved version unchanged and return the current derived view."""
     if not is_plc_ir(program):
         raise PLCIRValidationError(f"kind must be {IR_KIND!r}")
     if program.get("schema_version") != IR_SCHEMA_VERSION:
@@ -1297,8 +1304,7 @@ def validate_plc_ir(
     expected_hash = str(source.get("ladder_sha256", "") or "")
     if expected_hash and expected_hash != canonical_sha256(ladder):
         raise PLCIRValidationError("source.ladder_sha256 does not match IR contents")
-    rebuilt = build_plc_ir(
-        ladder,
+    options = dict(
         plc_model=str(plc.get("cpu", "FX3U")),
         program_name=str(program.get("program_name", "MAIN")),
         revision=revision,
@@ -1307,20 +1313,20 @@ def validate_plc_ir(
         analysis_config=(program.get("analysis") or {}).get("config", {}),
         _canonicalize_devices=False,
     )
-    for field in (
-        "networks", "devices", "timing", "logic", "analysis", "io_map", "source"
-    ):
-        if program.get(field) != rebuilt.get(field):
-            if field == 'analysis':
-                from plc.static_analysis import previous_scan_analysis
-                if program.get(field) == previous_scan_analysis(rebuilt[field]):
-                    continue
-            if field == 'analysis' and source.get('format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
-                from plc.ordered_source import source_analysis_equivalent
-                if (source_analysis_equivalent(program.get(field), rebuilt.get(field))
-                        or source_analysis_equivalent(program.get(field), previous_scan_analysis(rebuilt[field]))):
-                    continue
-            raise PLCIRValidationError(f"{field} is stale or inconsistent")
+    rebuilt = build_plc_ir(ladder, **options)
+    mismatch = _ir_mismatch(program, rebuilt)
+    if mismatch in {'networks', 'timing', 'analysis'} and options['plc_model'] == 'FX3U/FX3UC':
+        # M8002 used to be classified as LEVEL under the menu spelling.
+        # Accept a complete previous reconstruction, never a mix of versions.
+        from plc.runtime_semantics import _legacy_scan_facts
+        token = _legacy_scan_facts.set(True)
+        try:
+            if not _ir_mismatch(program, build_plc_ir(ladder, **options)):
+                mismatch = None
+        finally:
+            _legacy_scan_facts.reset(token)
+    if mismatch:
+        raise PLCIRValidationError(f"{mismatch} is stale or inconsistent")
     if validate_ladder:
         from plc.validation import validate_ladder_full
 
@@ -1333,7 +1339,25 @@ def validate_plc_ir(
             confirmed_spec=confirmed_spec,
             require_catalogued_instructions=require_catalogued_instructions,
         )
-    return program
+    return rebuilt
+
+
+def _ir_mismatch(program, rebuilt):
+    for field in ("networks", "devices", "timing", "logic", "analysis", "io_map", "source"):
+        if program.get(field) == rebuilt.get(field):
+            continue
+        if field == 'analysis':
+            from plc.static_analysis import previous_scan_analysis
+            previous = previous_scan_analysis(rebuilt[field])
+            if program.get(field) == previous:
+                continue
+            if program['source'].get('format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
+                from plc.ordered_source import source_analysis_equivalent
+                if (source_analysis_equivalent(program.get(field), rebuilt[field])
+                        or source_analysis_equivalent(program.get(field), previous)):
+                    continue
+        return field
+    return None
 
 
 def apply_network_patch(program: Mapping[str, Any], patch: Mapping[str, Any]) -> Dict[str, Any]:

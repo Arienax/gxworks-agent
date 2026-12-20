@@ -107,6 +107,13 @@ def _model_tool_document(name, value):
                 "get_generation_context": "generation_context",
                 "get_fbd_catalog": "catalog"}.get(name)
     enveloped = isinstance(value, Mapping) and value.get("tool") == name and "data" in value
+    if name in {'create_program_candidate', 'patch_program'}:
+        data = public.get('data') if enveloped else public
+        if isinstance(data, dict) and isinstance(data.get('diagnostics'), Mapping):
+            from plc.scan_diagnostics import scan_warnings
+            warnings = scan_warnings(data['diagnostics'].get('findings') or ())
+            if warnings['total_count']:
+                data['scan_warnings'] = warnings
     if document:
         from shared.engineering_documents import project_document
         source = value["data"] if enveloped else value

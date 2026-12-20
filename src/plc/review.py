@@ -153,9 +153,18 @@ def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None, *, 
     return _deduplicate_findings(findings)
 
 
-def _iter_elements(data):
+def _iter_elements(data, plc_model='FX3U'):
+    from plc.ir import _device_tokens
     for rung_idx, rung in enumerate(data.get("rungs", []) or []):
         if not isinstance(rung, dict):
+            continue
+        if 'ordered_instructions' in rung:
+            for index, row in enumerate(rung['ordered_instructions']):
+                if not isinstance(row, dict) or row.get('kind', 'instruction') != 'instruction':
+                    continue
+                devices = [d for arg in row.get('args', ()) for d in _device_tokens(arg, plc_model)]
+                element = {'opcode': row.get('op'), 'ordered_devices': devices}
+                yield rung_idx, rung, None, None, element, f'$.rungs[{rung_idx}].ordered_instructions[{index}]'
             continue
         header = rung.get("header_element")
         if isinstance(header, dict):
@@ -197,6 +206,10 @@ def _iter_elements(data):
 
 
 def _element_devices(element):
+    if 'ordered_devices' in element:
+        from plc.device_identity import REFERENCE_DEVICE_TOKEN_RE
+        yield from (d for d in element['ordered_devices'] if REFERENCE_DEVICE_TOKEN_RE.fullmatch(d))
+        return
     address = element.get("address")
     if isinstance(address, str) and address:
         yield address.upper()
@@ -220,7 +233,7 @@ def _all_used_devices(data):
 
 def _review_model_compatibility(data, plc_model):
     findings = []
-    for _, rung, _, _, element, path in _iter_elements(data):
+    for _, rung, _, _, element, path in _iter_elements(data, plc_model):
         for address in _element_devices(element):
             if parse_device_address(address, plc_model) is not None:
                 continue

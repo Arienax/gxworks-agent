@@ -27,6 +27,40 @@ def _one(program, code):
 _STATE = ('LD= D14 K3 | MOV K4 D80', 'LD= K4 D14 | MOV H3 D80')
 
 
+def test_menu_control_facts_and_exact_legacy_reconstruction():
+    from plc.runtime_semantics import control_runtime_facts, _legacy_scan_facts
+    menu = 'FX3U/FX3UC'
+    for key in ('always_on', 'first_scan', 'timers'):
+        assert control_runtime_facts(menu)[key] == control_runtime_facts('FX3U')[key]
+    for unknown in ('FX3U/FX1S', 'FX3U/', 'FX3U/FX3UC/FX5U', 'FX2N/FX2NC', 'FX5U/FX5UC', 'UNKNOWN', None):
+        assert not control_runtime_facts(unknown)
+    token = _legacy_scan_facts.set(True)
+    try:
+        old = _source('LD M8002 | MOV K0 D14', *_STATE, cpu=menu)
+    finally:
+        _legacy_scan_facts.reset(token)
+    unchanged = copy.deepcopy(old)
+    assert not old['timing']['first_scan_networks']
+    assert validate_plc_ir(old, validate_ladder=False) is old
+    assert old == unchanged
+    old['timing']['first_scan_networks'] = ['N0090']
+    with pytest.raises(PLCIRValidationError):
+        validate_plc_ir(old, validate_ladder=False)
+
+
+@pytest.mark.parametrize('model', ['FX3U', 'FX3U/FX3UC'])
+def test_ordered_contacts_and_writes_count_as_references_without_bypassing_catalog(model):
+    from plc.validation import validate_ladder_full
+    ladder = ir_to_ladder(_source('LD X7 | AND M501 | AND= D255 K1 | SET M506 | OUT Y3', cpu=model))
+    ladder['device_comments'] = {k: '故障' for k in ('X7', 'Y3', 'M501', 'M506', 'D255', 'X11')}
+    validate_ladder_full(ladder, plc_model=model)
+    assert [f.address for f in review_ladder(ladder, plc_model=model) if f.category == 'alarm_logic'] == ['X11']
+    for op, operands in (('AND', ['X28']), ('AND', []), ('UNKNOWNAPP', ['M0']), ('D/', ['D0', 'D2', 'D4'])):
+        ladder['rungs'][0]['ordered_instructions'][1] = {'op': op, 'args': operands}
+        with pytest.raises(ValueError):
+            validate_ladder_full(ladder, plc_model=model)
+
+
 @pytest.mark.parametrize('prefix,suffix', [
     ((), ()), (('LD M8002 | MOV K0 D14',), ()), (('LD X6 | MOV D80 D14',), ()),
     (('LD M8000 | MOV D80 D14 | MOV K0 D14',), ()),

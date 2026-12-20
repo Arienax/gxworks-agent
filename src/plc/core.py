@@ -170,13 +170,8 @@ class PLCCore:
         return copy.deepcopy(dict(network))
 
     def get_diagnostics(self, program: Mapping[str, Any]) -> Mapping[str, Any]:
-        validate_plc_ir(program, validate_ladder=False)
-        analysis = program.get("analysis") or {}
-        from plc.scan_diagnostics import SCAN_RULES
-        if not set(SCAN_RULES).issubset(analysis.get('rules_checked', ())):
-            from plc.ir import build_plc_ir
-            analysis = build_plc_ir(program, plc_model=program['plc']['cpu'],
-                                    io_map=program.get('io_map'))['analysis']
+        from plc.ir import _validated_ir
+        analysis = _validated_ir(program, validate_ladder=False)['analysis']
         return {
             **{k: copy.deepcopy(analysis[k]) for k in ('scan_order_unknown', 'storage_reuse') if k in analysis},
             "counts": copy.deepcopy(analysis.get("counts") or {}),

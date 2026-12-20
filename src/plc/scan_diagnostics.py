@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 import re
 
 from plc.ir import build_scan_view
@@ -22,6 +24,47 @@ _MOVES = {'MOV', 'DMOV', 'MOVP', 'DMOVP'}
 _WORD = re.compile(r'(?:D|R|ZR|W|SD|SW)[0-9A-F]+$')
 _SINGLE = re.compile(r'单步|步进按钮|single[-_ ]?step|step[ _-]?(?:button|mode)|寸動|ステップ運転', re.I)
 _AUTO = re.compile(r'自动模式|自动运行|auto(?:matic)?[ _-]?(?:mode|run)|自動運転', re.I)
+
+
+def scan_warnings(findings):
+    """Bound the advisory subset independently of audit and normalization data."""
+    rows = []
+    total = used = 0
+    truncated = False
+    for item in findings:
+        if not isinstance(item, Mapping) or item.get('code') not in SCAN_RULES or item.get('severity') != 'warning':
+            continue
+        total += 1
+        if len(rows) >= 8 or used >= 4000:
+            continue
+        row = {'code': item['code'], 'severity': 'warning'}
+        for field in ('message', 'suggestion'):
+            text = item.get(field)
+            if isinstance(text, str):
+                row[field] = text[:240]
+                truncated |= len(text) > 240
+        for field in ('addresses', 'network_refs', 'rung_ids', 'evidence'):
+            values = item.get(field, ())
+            if not isinstance(values, (list, tuple)):
+                continue
+            limit, width = (6, 160) if field == 'evidence' else (12, 48)
+            if field == 'rung_ids':
+                selected = [v for v in values[:limit] if type(v) is int]
+            else:
+                selected = [v[:width] for v in values[:limit] if isinstance(v, str)]
+            truncated |= len(values) != len(selected) or list(values[:limit]) != selected
+            row[field] = selected
+        # Keep the first location even for a long multibyte witness. GX3
+        # reserves 2400 bytes including its own rung index and path.
+        size = len(json.dumps(row, ensure_ascii=False).encode('utf-8'))
+        for field in ('evidence', 'network_refs', 'addresses', 'rung_ids'):
+            while len(row.get(field, ())) > 1 and size > 2200:
+                truncated = True
+                size -= len(json.dumps(row[field].pop(), ensure_ascii=False).encode('utf-8')) + 2
+        used += size + 2
+        if used <= 4000:
+            rows.append(row)
+    return {'items': rows, 'total_count': total, 'truncated': truncated or total > len(rows)}
 
 
 def _terms(step, relation):

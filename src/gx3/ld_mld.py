@@ -368,7 +368,7 @@ def _lower(rung, cpu, path, inline):
 
 def review_ld_plan(report, rungs, ordered=None):
     """Project warnings only after successful LD validation. Never change admission."""
-    from plc.scan_diagnostics import diagnose_scan
+    from plc.scan_diagnostics import diagnose_scan, scan_warnings
     from plc.validation import SUPPORTED_PLC_MODELS
 
     cpu = report["plc_model"]
@@ -385,16 +385,17 @@ def review_ld_plan(report, rungs, ordered=None):
                      comment=rungs[i].get("comment", "")) for i, rows in enumerate(ordered)]
     findings, _, _ = diagnose_scan(networks, plc_model=cpu)
     warnings = []
-    truncated = report["truncated"]
-    for finding in findings:
+    projected = scan_warnings(findings)
+    truncated = report["truncated"] or projected["truncated"]
+    for finding in projected["items"]:
         index = finding["rung_ids"][0] - 1
-        truncated |= len(finding["addresses"]) > 12 or len(finding["network_refs"]) > 12
         warnings.append(dict(code=finding["code"], severity="warning", rung_index=index,
                              path=f"rungs[{index}]", message=finding["message"], suggestion=finding["suggestion"],
                              addresses=finding["addresses"][:12], network_refs=finding["network_refs"][:12],
                              evidence=finding["evidence"]))
     visible = _visible_diagnostics(warnings)
-    report.update(warning_count=len(warnings), diagnostics=visible, truncated=truncated or len(visible) < len(warnings))
+    report.update(warning_count=projected["total_count"], diagnostics=visible,
+                  truncated=truncated or len(visible) < len(warnings))
     # Preserve the diagnostic ahead of optional comments on large UTF-8 batches.
     while visible and report["rung_summaries"] and len(json.dumps(report, ensure_ascii=False).encode("utf-8")) > 6800:
         report["rung_summaries"].pop()
