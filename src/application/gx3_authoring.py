@@ -989,7 +989,7 @@ class GX3Authoring:
                                                   required=("st_text", *submitted))])
         ladder = None
         if initial_rungs is not None:
-            check, ladder = plan_ladder_rungs(initial_rungs, plc_model=cpu)
+            check, ladder = plan_ladder_rungs(initial_rungs, plc_model=cpu, device_comments=comments)
             reply["ladder_static_check"] = check
             if check["error_count"]:
                 return dict(reply, status="failed", code="GX3_STATIC_ERRORS",
@@ -1132,6 +1132,7 @@ class GX3Authoring:
                     ld_check = dict(status="passed", error_count=0, write_path="bodyMLD")
                 else:
                     ld_check, ladder = plan_ladder_rungs(ld_rungs["rungs"], plc_model=cpu,
+                                                       device_comments=device_comments,
                                                        force_mld=source.get("kind") == "FUNCTION_BLOCK")
                 if (ladder is not None or source.get("kind") == "FUNCTION_BLOCK"
                         or sum(s["language"] == "LD" for s in entry.project["sources"]) > 1):

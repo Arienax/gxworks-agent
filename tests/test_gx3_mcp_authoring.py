@@ -678,6 +678,35 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
     _run(tmp_path, exercise)
 
 
+def test_decoded_step_warning_with_rung_or_device_comments(tmp_path, monkeypatch):
+    from plc.scan_diagnostics import STEP
+    _mock_create(monkeypatch, blank_ladder(tmp_path))
+    button = rung(contact('X4', 'rising'), output('SET', 'M30'))
+    rungs = [
+        button, rung(group('parallel', contact('X0'), contact('M30')), output('OUT', 'M40')),
+        *(rung(dict(kind='compare', op='=', left='D53', right=k), output('OUT', f'M{60+k}'))
+          for k in (0, 1)),
+        *(rung(group('series', contact(f'M{60+k}'), contact('M40')), output('MOV', k + 1, 'D53'))
+          for k in (0, 1)),
+    ]
+
+    async def exercise(client, call, tools):
+        no_intent = await call('validate_gx3_ladder', plc_model='FX5U', rungs=rungs)
+        assert no_intent['warning_count'] == 0
+        checked = await call('validate_gx3_ladder', plc_model='FX5U',
+                             rungs=[dict(button, comment='单步按钮'), *rungs[1:]])
+        created = await call('create_gx3_project', plc_model='FX5U', language='ladder',
+                             initial_rungs=rungs, device_comments={'X4': '单步按钮'},
+                             output_path=str(tmp_path / 'step.gx3'))
+        assert created['status'] == 'passed'
+        for check in (checked, created['ladder_static_check']):
+            assert check['warning_count'] == 1 and check['error_count'] == 0
+            warning, = check['diagnostics']
+            assert warning['code'] == STEP and 'permit=X4->M30->M40' in warning['evidence']
+
+    _run(tmp_path, exercise)
+
+
 def test_comment_warning_on_gx3_source_write_without_device_comments(tmp_path, monkeypatch):
     _mock_create(monkeypatch, blank_ladder(tmp_path))
     rung = dict(outputs=[dict(op="OUT", device="Y0")], comment="设备就绪")

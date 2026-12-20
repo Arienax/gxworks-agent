@@ -1315,16 +1315,21 @@ def _validated_ir(program, *, confirmed_spec=None, validate_ladder=True, require
     )
     rebuilt = build_plc_ir(ladder, **options)
     mismatch = _ir_mismatch(program, rebuilt)
-    if mismatch in {'networks', 'timing', 'analysis'} and options['plc_model'] == 'FX3U/FX3UC':
+    if mismatch in {'networks', 'timing', 'analysis'}:
         # M8002 used to be classified as LEVEL under the menu spelling.
         # Accept a complete previous reconstruction, never a mix of versions.
-        from plc.runtime_semantics import _legacy_scan_facts
-        token = _legacy_scan_facts.set(True)
-        try:
-            if not _ir_mismatch(program, build_plc_ir(ladder, **options)):
-                mismatch = None
-        finally:
-            _legacy_scan_facts.reset(token)
+        from plc.runtime_semantics import _scan_revision
+        revisions = ['before_menu_facts'] if options['plc_model'] == 'FX3U/FX3UC' else []
+        if mismatch == 'analysis':
+            revisions.append('before_decoders')
+        for revision_name in revisions:
+            token = _scan_revision.set(revision_name)
+            try:
+                if not _ir_mismatch(program, build_plc_ir(ladder, **options)):
+                    mismatch = None
+                    break
+            finally:
+                _scan_revision.reset(token)
     if mismatch:
         raise PLCIRValidationError(f"{mismatch} is stale or inconsistent")
     if validate_ladder:

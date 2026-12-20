@@ -350,7 +350,74 @@ def _one_shot(step, writers, always_on):
     return False
 
 
-def _repeated_events(view, writers):
+def _may_alias(step, address):
+    """An indirect or partial write need not appear in the scalar writer map."""
+    for region in step.regions:
+        if region.access != 'write' or not address.startswith(region.space):
+            continue
+        try:
+            point = int(address[len(region.space):], region.radix)
+        except ValueError:
+            continue
+        spans = region.intervals
+        if not spans or any(lo <= point <= hi for lo, hi in spans):
+            return True
+    return False
+
+
+def _decoded_states(view, writers):
+    """A single OUT samples a single 16-bit equality, not a live alias."""
+    tests = {s.position for s in view.steps if s.op in {'LD=', 'AND=', 'OR='}}
+    indirect = [s for s in view.steps if any(r.access == 'write' and (r.index or r.unknown or r.bit_offset is not None)
+                                           for r in s.regions)]
+    decoded = {}
+    for coil in view.steps:
+        if (coil.op != 'OUT' or len(coil.args) != 1 or not coil.guard or coil.unknown
+                or coil.trigger != 'level'):
+            continue
+        bit, = coil.args
+        if (not re.fullmatch(r'(?:M|L|B|Y)[0-9A-F]+', bit) or bit in view.external_writes
+                or len(writers.get(bit, ())) != 1 or any(_may_alias(w, bit) for w in indirect)):
+            continue
+        terms = {t for path in coil.guard for t in path
+                 if t.relation != 'on' or t.device not in view.always_on}
+        if len(terms) != 1:
+            continue
+        test, = terms
+        if (test.position not in tests or test.relation != '=' or type(test.value) is not int
+                or not _WORD.fullmatch(test.device) or test.device in view.external_writes
+                or not all(test in path for path in coil.guard)
+                or any(test.position < w.position < coil.position for w in writers.get(test.device, ()))):
+            continue
+        decoded[bit] = test
+    return decoded
+
+
+def _decoded_exit(event, test, effects, view, writers):
+    """Prove departure before the next sample for every exposed side effect."""
+    coil, = writers[event]
+    if any(t.position <= coil.position for s in effects for p in s.guard for t in p if t.device == event):
+        return False
+    word = test.device
+    changes = writers.get(word, ())
+    # Include writes early in the following scan. The same numeric value in
+    # another literal spelling is not proof of departure.
+    def leaves(step):
+        return (step.op == 'MOV' and step.args[-1] == word and step.constant is not None
+                and step.constant % 65536 != test.value % 65536)
+
+    for move in reversed(changes):
+        if move.position <= effects[-1].position:
+            break
+        if (leaves(move) and move.trigger == 'level' and move.requires(event)
+                and all(_covers(s.guard, move.guard, writers, view.always_on) for s in effects)
+                and all(leaves(s) for s in view.steps if (s.position > move.position or s.position < test.position)
+                        and (word in s.writes or _may_alias(s, word)))):
+            return True
+    return False
+
+
+def _repeated_events(view, writers, decoded):
     counters = [s for s in view.steps if incremented_device(s)]
     records = [s for s in view.steps if any(r.index and r.access == 'write' for r in s.regions)]
     if not counters:
@@ -363,18 +430,22 @@ def _repeated_events(view, writers):
         if options:
             event = max(sorted(options), key=lambda d: (
                 any(s.op == 'SET' for s in writers.get(d, ())),
+                d in decoded,
                 -sum(s.requires(d) for s in counters)))
             grouped[event].append(record)
     for event, stores in grouped.items():
-        counts = [s for s in counters if s.requires(event) and any(
-            implies(s.guard, record.guard) or implies(record.guard, s.guard) for record in stores)]
+        counts = [s for s in counters if s.requires(event) and (event in decoded or any(
+            implies(s.guard, record.guard) or implies(record.guard, s.guard) for record in stores))]
         effects = sorted([*counts, *stores], key=lambda s: s.position)
         unguarded = [s for s in effects if not _one_shot(s, writers, view.always_on)]
         if not unguarded:
             continue
+        if event in decoded and _decoded_exit(event, decoded[event], unguarded, view, writers):
+            continue
         entries = [s for s in writers.get(event, ()) if s.op == 'SET']
         exits = [s for s in writers.get(event, ()) if s.op == 'RST' and s.requires(event)]
-        if not entries and not exits and any(t.relation == '=' for s in stores for p in s.guard for t in p):
+        if event not in decoded and not entries and not exits and any(
+                t.relation == '=' for s in stores for p in s.guard for t in p):
             # A word-state comparison can limit the lifetime independently
             # of a shared RUN relay. Do not treat the RUN relay as an event.
             continue
@@ -425,14 +496,25 @@ class _Transition:
     read: int
 
 
-def _transitions(view, writers):
+def _transitions(view, writers, decoded):
     for s in view.steps:
         if not s.guard or not s.args:
             continue
         if s.op in _MOVES and s.constant is not None:
             target = s.args[-1]
             for path in s.guard:
+                states = {decoded[t.device].value for t in path if t.relation == 'on'
+                          and t.device in decoded and decoded[t.device].device == target}
+                states.update(t.value for t in path if t.device == target and t.relation == '=')
                 for t in path:
+                    if (t.relation == 'on' and t.device in decoded and s.op == 'MOV'
+                            and len(states) == 1 and writers[t.device][0].position < t.position
+                            and s.requires(t.device)):
+                        # The state was sampled at the comparator, not at the
+                        # later contact. Adjacent coils may share a snapshot.
+                        t = decoded[t.device]
+                        if t.value % 65536 == s.constant % 65536:
+                            continue
                     if t.device == target and t.relation == '=' and type(t.value) is int and t.value != s.constant:
                         yield _Transition(f'{target}={t.value}', f'{target}={s.constant}', s, t.position)
         if s.op != 'SET' or s.requires(s.args[0], 'off'):
@@ -445,21 +527,53 @@ def _transitions(view, writers):
                 yield _Transition(old, s.args[0], s, read)
 
 
-def _permits(path, writers):
-    """Button edges, their pulse coils, and pending permissions held by SET."""
-    for term in path:
+def _permits(path, writers, auto, external, *, legacy=False):
+    """Trace positive contacts to one edge, retaining the latch across OUTs."""
+    pending = deque((t, (), None) for t in path)
+    budget = len(path) + 64
+    while pending and budget:
+        term, chain, latch = pending.popleft()
+        budget -= 1
         if term.relation == 'rising' and term.device:
-            yield term.device, None
-        if term.relation != 'on':
+            yield term.device, latch, chain
+        if (term.relation != 'on' or term.device in chain or len(chain) >= 4
+                or (not legacy and term.device in external)):
             continue
         sources = [w for w in writers.get(term.device, ()) if w.op != 'RST']
         if len(sources) != 1:
             continue
         source, = sources
-        if source.op not in {'OUT', 'PLS', 'SET'} or source.trigger != 'rising':
+        if source.op not in {'OUT', 'PLS', 'SET'} or not source.guard:
             continue
-        for button in _terms(source, 'rising') or _mandatory(source):
-            yield button, term if source.op == 'SET' else None
+        if source.op == 'SET':
+            if latch is not None:
+                continue  # clearing one latch need not consume the other
+            latch = term
+        via = (term.device, *chain)
+        if source.trigger == 'rising':
+            if not legacy and all(any(t.relation == 'on' and t.device in auto for t in branch)
+                                  for branch in source.guard):
+                continue
+            for button in sorted(_terms(source, 'rising') or _mandatory(source)):
+                yield button, latch, via
+        elif not legacy and source.trigger == 'level' and source.position < term.position:
+            for branch in source.guard:
+                if any(t.relation == 'on' and t.device in auto for t in branch):
+                    continue
+                for t in branch:
+                    if len(pending) >= budget:
+                        break
+                    if t.relation in ('on', 'rising'):
+                        pending.append((t, via, latch))
+
+
+def _consumed(latch, previous, writers, view):
+    # An OUT may have sampled the pending bit before the state transition.
+    # A later RST consumes it for next scan, not for that saved accumulator.
+    return any(w.op == 'RST' and w.trigger == 'level'
+               and (implies(((),), w.guard, view.always_on)
+                    or w.position > latch.position and _covers(previous.step.guard, w.guard, writers, view.always_on))
+               for w in writers.get(latch.device, ()))
 
 
 def _blocked(term, previous, writers):
@@ -471,7 +585,7 @@ def _blocked(term, previous, writers):
     return last is not None and last.op == op and _same_enable(last, previous.step, writers)
 
 
-def _step_permits(view, writers, config, devices):
+def _step_permits(view, writers, config, devices, decoded, *, legacy=False):
     if config.get('step_mode') == 'automatic':
         return
     names = {d: str(v.get('comment') or (v.get('io') or {}).get('label') or '')
@@ -485,9 +599,14 @@ def _step_permits(view, writers, config, devices):
     def in_mode(edge):
         return [p for p in edge.step.guard if not any(
             t.device in auto and t.relation == 'on' or t.device in single and t.relation == 'off'
+            or (not legacy and t.device in view.first_scan and t.relation == 'on')
             for t in p)]
 
-    edges = list(_transitions(view, writers))
+    edges = list(_transitions(view, writers, decoded))
+
+    def permits(path):
+        return _permits(path, writers, auto, view.external_writes, legacy=legacy)
+
     outgoing = defaultdict(list)
     for edge in edges:
         outgoing[edge.source].append(edge)
@@ -495,11 +614,12 @@ def _step_permits(view, writers, config, devices):
     for entry in edges:
         if entry.source in covered:
             continue
-        pulses = {button for p in in_mode(entry) for button, _ in _permits(p, writers)}
+        origins = [(button, via) for p in in_mode(entry) for button, _, via in permits(p)]
+        pulses = {button for button, _ in origins}
         if requested:
             pulses &= requested
         if not pulses or not requested and config.get('step_mode') != 'single_step' and not (
-                (pulses | _terms(entry.step, 'on')) & single):
+                (pulses | _terms(entry.step, 'on') | {d for _, via in origins for d in via}) & single):
             continue
         pending = deque([entry])
         reached = {entry.target: entry}
@@ -511,9 +631,15 @@ def _step_permits(view, writers, config, devices):
                 if not paths:
                     continue
                 for path in paths:
+                    # A separate edge returning to the original value (e.g.
+                    # an alarm acknowledgement) is not autonomous advancement.
+                    if not legacy and nxt.target == entry.source and any(
+                            t.relation == 'rising' and t.device not in pulses for t in path):
+                        continue
                     # A stored permission is fresh only after consumption.
-                    if not any(button in pulses and (latch is None or _blocked(latch, previous, writers))
-                               for button, latch in _permits(path, writers)):
+                    if not any(button in pulses and (latch is None or _blocked(latch, previous, writers)
+                               or not legacy and _consumed(latch, previous, writers, view))
+                               for button, latch, _ in permits(path)):
                         problems.append(nxt)
                         reasons.add('next_scan')
                     if previous.step.position < nxt.read and not any(
@@ -531,15 +657,18 @@ def _step_permits(view, writers, config, devices):
         while witness[-1].source in reached:
             witness.append(reached[witness[-1].source])
         states = [e.target for e in reversed(witness)]
-        permits = sorted(pulses)
+        buttons = sorted(pulses)
+        chains = ['permit=' + '->'.join((button, *via)) for button, via in origins
+                  if button in pulses and len(via) > 1]
         yield _diagnostic(STEP, [e.step for e in (*reached.values(), *problems)],
-                          [*permits, *(e.target.split('=')[0] for e in (*reached.values(), *problems))],
-                          f'单步许可 {"/".join(permits)} 进入 {entry.target} 后，'
+                          [*buttons, *(e.target.split('=')[0] for e in (*reached.values(), *problems))],
+                          f'单步许可 {"/".join(buttons)} 进入 {entry.target} 后，'
                           f'到 {problems[0].target} 的转移可能无需新的按键沿。',
                           '每次转移消费一次许可，同时防止本扫描重复使用和下一扫描自行推进。',
-                          trigger='rising(' + ','.join(permits) + ')',
+                          trigger='rising(' + ','.join(buttons) + ')',
                           unknown=['feedback_timing', 'intentional_transient_steps'],
-                          evidence=['path=' + '->'.join(states[:32]), 'advance=' + ','.join(sorted(reasons))])
+                          evidence=['path=' + '->'.join(states[:32]), 'advance=' + ','.join(sorted(reasons)),
+                                    *chains[:2]])
 
 
 def diagnose_scan(networks, *, plc_model, devices=None, config=None):
@@ -551,7 +680,23 @@ def diagnose_scan(networks, *, plc_model, devices=None, config=None):
     for step in view.steps:
         for device in step.writes:
             writers[device].append(step)
+    from plc.runtime_semantics import _scan_revision
+    legacy = _scan_revision.get() != 'current'
+    decoded = {} if legacy else _decoded_states(view, writers)
+    if not legacy:
+        # Source-only plans (including GX3 validation) may carry a rung
+        # comment instead of a device table. Require one unambiguous button.
+        devices = dict(devices or {})
+        for network in networks:
+            text = str(network.get('comment') or '')
+            if _SINGLE.search(text) and not _AUTO.search(text):
+                keys = {i['args'][0] for i in network.get('instructions', ())
+                        if i.get('op') in {'LDP', 'ANDP', 'ORP'} and len(i.get('args', ())) == 1}
+                if len(keys) == 1:
+                    button, = keys
+                    devices.setdefault(button, {'comment': text})
     reuse = []
     findings = [*_snapshots(view, writers), *_overlaps(view, writers, scan, plc_model, reuse),
-                *_repeated_events(view, writers), *_step_permits(view, writers, scan, devices or {})]
+                *_repeated_events(view, writers, decoded),
+                *_step_permits(view, writers, scan, devices or {}, decoded, legacy=legacy)]
     return findings, reuse, ()

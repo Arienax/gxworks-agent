@@ -366,7 +366,7 @@ def _lower(rung, cpu, path, inline):
     return [*statement, *sequence], sum(len(branch["outputs"]) for branch in branches), ordered
 
 
-def review_ld_plan(report, rungs, ordered=None):
+def review_ld_plan(report, rungs, ordered=None, *, device_comments=None):
     """Project warnings only after successful LD validation. Never change admission."""
     from plc.scan_diagnostics import diagnose_scan, scan_warnings
     from plc.validation import SUPPORTED_PLC_MODELS
@@ -383,7 +383,9 @@ def review_ld_plan(report, rungs, ordered=None):
         return  # Calls and non-cyclic control cannot be flattened into this task.
     networks = [dict(id=f"N{i+1:04d}", rung_id=i+1, order=i, instructions=rows,
                      comment=rungs[i].get("comment", "")) for i, rows in enumerate(ordered)]
-    findings, _, _ = diagnose_scan(networks, plc_model=cpu)
+    devices = {d: {'comment': text} for d, text in (device_comments or {}).items()
+               if isinstance(text, str)} if isinstance(device_comments, dict) else {}
+    findings, _, _ = diagnose_scan(networks, plc_model=cpu, devices=devices)
     warnings = []
     projected = scan_warnings(findings)
     truncated = report["truncated"] or projected["truncated"]
@@ -402,13 +404,13 @@ def review_ld_plan(report, rungs, ordered=None):
         report["truncated"] = True
 
 
-def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
+def plan_ladder_rungs(rungs, *, plc_model, force_mld=False, device_comments=None):
     """Keep the strict offline validation for existing grid inputs."""
     report, _ = build_ld_rungs(rungs, plc_model=plc_model)
     cpu = report["plc_model"]
     report["write_path"] = "lddb"
     if not force_mld and not report["error_count"]:
-        review_ld_plan(report, rungs)
+        review_ld_plan(report, rungs, device_comments=device_comments)
         return report, None
     if cpu not in _LD_OUTPUT_FORMS or not isinstance(rungs, list):
         return report, None
@@ -440,5 +442,5 @@ def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
                   error_count=len(diagnostics), diagnostics=visible, rung_summaries=summaries[:12],
                   truncated=len(diagnostics) != len(visible) or len(summaries) > 12)
     if not inline:
-        review_ld_plan(report, rungs, ordered)
+        review_ld_plan(report, rungs, ordered, device_comments=device_comments)
     return report, None if diagnostics else LadderMld(tuple(instructions), tuple(inline))

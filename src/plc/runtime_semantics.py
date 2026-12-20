@@ -17,7 +17,7 @@ from functools import lru_cache
 
 
 # Confined to exact reconstruction of older IR inside validate_plc_ir.
-_legacy_scan_facts = ContextVar('legacy_scan_facts', default=False)
+_scan_revision = ContextVar('scan_revision', default='current')
 
 
 @lru_cache(maxsize=1)
@@ -37,7 +37,7 @@ def control_runtime_facts(plc_model):
     facts.update(copy.deepcopy(data.get(model, {})))
     # GX2 menu identity, JY997D16601 R §37.2.1. Share just the RUN
     # monitor and initial pulse, not model-specific control capabilities.
-    if model == 'FX3U/FX3UC' and not _legacy_scan_facts.get():
+    if model == 'FX3U/FX3UC' and _scan_revision.get() != 'before_menu_facts':
         for key in ('always_on', 'always_on_source', 'first_scan'):
             facts[key] = copy.deepcopy(data['FX3U'][key])
     return facts

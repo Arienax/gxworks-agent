@@ -28,17 +28,17 @@ _STATE = ('LD= D14 K3 | MOV K4 D80', 'LD= K4 D14 | MOV H3 D80')
 
 
 def test_menu_control_facts_and_exact_legacy_reconstruction():
-    from plc.runtime_semantics import control_runtime_facts, _legacy_scan_facts
+    from plc.runtime_semantics import control_runtime_facts, _scan_revision
     menu = 'FX3U/FX3UC'
     for key in ('always_on', 'first_scan', 'timers'):
         assert control_runtime_facts(menu)[key] == control_runtime_facts('FX3U')[key]
     for unknown in ('FX3U/FX1S', 'FX3U/', 'FX3U/FX3UC/FX5U', 'FX2N/FX2NC', 'FX5U/FX5UC', 'UNKNOWN', None):
         assert not control_runtime_facts(unknown)
-    token = _legacy_scan_facts.set(True)
+    token = _scan_revision.set('before_menu_facts')
     try:
         old = _source('LD M8002 | MOV K0 D14', *_STATE, cpu=menu)
     finally:
-        _legacy_scan_facts.reset(token)
+        _scan_revision.reset(token)
     unchanged = copy.deepcopy(old)
     assert not old['timing']['first_scan_networks']
     assert validate_plc_ir(old, validate_ladder=False) is old
@@ -253,3 +253,100 @@ def test_one_gated_or_path_does_not_authorize_the_other_in_single_step():
     data = ir_to_ladder(ir)
     data['device_comments'] = {'X6': '单步按钮', 'M22': '自动模式'}
     assert not _findings(build_plc_ir(data))
+
+
+_DECODE = ('LD= D9 K0 | OUT M30', 'LD= K1 D9 | OUT M31', 'LD= D9 K2 | OUT M32')
+_ADVANCE = ('LD M30 | AND M40 | MOV K1 D9', 'LD M31 | AND M40 | MOV K2 D9')
+_BUTTON = {'step_buttons': ['X6'], 'step_mode': 'single_step'}
+
+
+def test_previous_decoder_report_is_checked_and_recomputed_without_mutation():
+    from plc.runtime_semantics import _scan_revision
+    token = _scan_revision.set('before_decoders')
+    try:
+        old = _source('LDP X6 | SET M70', 'LD M70 | OUT M40', *_DECODE, *_ADVANCE, scan=_BUTTON)
+    finally:
+        _scan_revision.reset(token)
+    assert not _findings(old)
+    assert [f['code'] for f in PLCCore().get_diagnostics(old)['findings'] if f['code'] in SCAN_RULES] == [STEP]
+    assert not _findings(old)
+    old['analysis']['counts']['warning'] += 1
+    with pytest.raises(PLCIRValidationError, match='analysis'):
+        validate_plc_ir(old, validate_ladder=False)
+
+
+@pytest.mark.parametrize('hops', [2, 3, 4])
+def test_step_latch_behind_decoded_states_preserves_the_sample_time(hops):
+    path = ['M70', *['M' + str(i) for i in range(71, 69+hops)], 'M40']
+    gates = [f'LD {a} | OR X0 | OUT {b}' for a, b in zip(path, path[1:])]
+    prefix = ['LD M8002 | RST M70', 'LDP X4 | RST M70', 'LDP X6 | SET M70', *gates]
+    sample = _source(*prefix, *_DECODE, *_ADVANCE, scan=_BUTTON)
+    hit = _one(sample, STEP)
+    assert 'advance=next_scan' in hit['evidence']
+    assert 'permit=X6->' + '->'.join(path) in hit['evidence']
+    assert 'path=D9=1->D9=2' in hit['evidence']
+    data = ir_to_ladder(sample)
+    assert not _findings(build_plc_ir(data))
+    data['device_comments'] = {'X6': '启动/单步按钮', 'X0': '自动模式选择'}
+    _one(build_plc_ir(data), STEP)
+    assert not _findings(build_plc_ir(data, analysis_config={'scan': {'step_mode': 'automatic'}}))
+    # Consuming a latch after OUT is sufficient for the next scan's sample.
+    consumed = [row + ' | RST M70' for row in _ADVANCE]
+    assert not _findings(_source(*prefix, *_DECODE, *consumed, scan=_BUTTON))
+    early = [row.replace(' | MOV', ' | RST M70 | MOV') for row in _ADVANCE]
+    assert not _findings(_source(*prefix, *_DECODE, *early, scan=_BUTTON))
+    # An interleaved decoder can still sample a second state this scan.
+    interleaved = _source(*prefix, _DECODE[0], consumed[0], _DECODE[1], consumed[1], scan=_BUTTON)
+    assert 'advance=same_scan' in _one(interleaved, STEP)['evidence']
+
+
+@pytest.mark.parametrize('prefix', [
+    ['LDP X6 | OUT M70', 'LD M70 | OUT M40'],
+    ['LD X6 | PLS M70', 'LD M70 | OUT M40'],
+    ['LD M8000 | RST M70', 'LDP X6 | SET M70', 'LD M70 | OUT M40'],
+    ['LD M40 | OUT M70', 'LD M70 | OUT M40'],
+    ['LDP X6 | SET M70', 'LD M70 | OUT M71', 'LD M71 | OUT M72',
+     'LD M72 | OUT M73', 'LD M73 | OUT M40'],
+    ['LDP X6 | SET M70', 'LD M70 | OUT M40', 'LD X0 | OUT M40'],
+])
+def test_no_step_claim_for_pulses_cycles_or_unresolved_permission_sources(prefix):
+    assert not _findings(_source(*prefix, *_DECODE, *_ADVANCE, scan=_BUTTON))
+
+
+def test_acknowledgement_and_startup_are_not_automatic_advances():
+    prefix = ('LDP X6 | SET M70', 'LD M70 | OUT M40', 'LD= D9 K0 | AND M40 | MOV K5 D9')
+    assert not _findings(_source(*prefix, 'LDP X7 | AND= D9 K5 | MOV K0 D9',
+                                 'LD M8002 | AND= D9 K5 | MOV K0 D9', scan=_BUTTON))
+    # A different state bit writer or a mixed comparator loses the proof.
+    for decode in (('LD= D9 K0 | OR X3 | OUT M30',), (_DECODE[0], 'LD X3 | RST M30')):
+        assert not _findings(_source(*prefix[:2], *decode, *_DECODE[1:], *_ADVANCE, scan=_BUTTON))
+    assert not _findings(_source(*prefix[:2], *_DECODE, *_ADVANCE,
+                                 scan={**_BUTTON, 'external_writes': ['D9']}))
+    mixed = 'LD M30 | AND M31 | AND M40 | MOV K1 D9'
+    assert not _findings(_source(*prefix[:2], *_DECODE, mixed, _ADVANCE[1], scan=_BUTTON))
+
+
+_RECORD = 'LD M31 | AND X1 | INC D7 | INC D8 | MOV D7 D80Z1'
+
+
+@pytest.mark.parametrize('suffix', [
+    (), ('LD M31 | AND X2 | MOV K2 D9',), ('LD M31 | MOV K1 D9',),
+    ('LD M31 | MOV K2 D9', 'LD X2 | MOV K1 D9'),
+    ('LD M31 | MOV K2 D9', 'LD X2 | MOV D4 D9'),
+    ('LD M31 | MOV K2 D9', 'LD X2 | MOV D4 D9Z2'),
+    ('LD M31 | MOVP K2 D9',), ('LD M31 | SET M12', 'LD M31 | ANI M12 | MOV K2 D9'),
+    ('LD M31 | INC D11', 'LD M31 | AND X1 | MOV K2 D9'),
+    ('LD M31 | AND X1 | MOV K2 D9', 'LD X5 | SET M31'),
+])
+def test_decoded_record_requires_unconditional_departure_for_all_effects(suffix):
+    assert 'M31' in _one(_source(*_DECODE, _RECORD, *suffix), REPEAT)['addresses']
+
+
+def test_decoded_record_distinguishes_saved_enable_from_delayed_exit():
+    prefix = ('LD M8000 | RST M12', *_DECODE)
+    effects = 'LD M31 | ANI M12 | INC D7 | INC D8 | MOV D7 D80Z1 | SET M12'
+    _one(_source(*prefix, effects, 'LD M31 | ANI M12 | MOV K2 D9'), REPEAT)
+    assert not _findings(_source(*prefix, effects + ' | MOV H2 D9'))
+    assert not _findings(_source(*_DECODE, _RECORD, 'LD M31 | AND X1 | MOV K2 D9'))
+    _one(_source('LD X2 | MOV K1 D9', *_DECODE, _RECORD, 'LD M31 | MOV K2 D9'), REPEAT)
+    _one(_source(*_DECODE, _RECORD, 'LD M31 | MOV K2 D9', scan={'external_writes': ['D9']}), REPEAT)
