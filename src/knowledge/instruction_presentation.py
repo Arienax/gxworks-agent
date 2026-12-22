@@ -878,12 +878,132 @@ def merge_instruction_units(units, *, origins=None):
     return [*modules.values(), *merged]
 
 
+_SINGLE_WORD = _key(dict(device_unit_bits=16, high_words_follow=True, low_word_offset=0,
+                         value_bits=16, word_count=1))
+
+
+def _compact_parameter(parameter):
+    if 'word_device_layout' in parameter and _key(parameter['word_device_layout']) == _SINGLE_WORD:
+        parameter.pop('word_device_layout')
+    alternatives = parameter.get('facet_alternatives')
+    if isinstance(alternatives, dict):
+        for facet, entries in list(alternatives.items()):
+            if isinstance(entries, list):
+                alternatives[facet] = _unique(entry for entry in entries
+                    if facet not in parameter or _key(entry) != _key(parameter[facet]))
+                if not alternatives[facet]:
+                    del alternatives[facet]
+        if not alternatives:
+            del parameter['facet_alternatives']
+
+
+def _qualification_rules(claim):
+    """Flatten source envelopes, leaving negative CPU restrictions and unresolved rules intact."""
+    rules = []
+    for entry in claim if isinstance(claim, list) else [claim]:
+        if not isinstance(entry, Mapping):
+            return None
+        if set(entry) == {'qualifications'}:
+            rows = entry['qualifications']
+        elif 'rule' in entry and 'qualifications' not in entry:
+            rows = [entry]
+        else:
+            return None  # Keep the envelope if it carries its own qualifications.
+        for row in rows if isinstance(rows, list) else [rows]:
+            if not isinstance(row, Mapping):
+                return None
+            if row == {'role': 'source_navigation', 'status': 'not_applicable'}:
+                continue
+            rule = dict(row)
+            if rule.get('status') == 'formalized':
+                rule.pop('status')
+            if rule.get('role') in ('device_cpu_scope', 'operand_constraint'):
+                rule.pop('role')
+            if rule:
+                rules.append(rule)
+    return rules
+
+
+def _structural_echo(dimension, entry, tables, forms, mode):
+    if not isinstance(entry, Mapping):
+        return False
+    if dimension in {'execution.form', 'execution.source_form'}:
+        if not forms or set(entry) - {'form', 'width_bits'} or entry.get('form') not in ('continuous', 'pulse'):
+            return False
+        return all(form.get('modifiers', {}).get('pulse') is (entry['form'] == 'pulse')
+                   and ('width_bits' not in entry or entry['width_bits'] == form.get('data_bits'))
+                   for form in forms)
+    if dimension == 'parameters.operand_roles':
+        operands = entry.get('operands')
+        if set(entry) != {'operands'} or not isinstance(operands, list) or not operands:
+            return False
+        return any(all(isinstance(item, Mapping) and set(item) == {'name', 'purpose_class'}
+                       and item['purpose_class'] == 'operand' and item['name']
+                       and any(p.get('name') == item['name'] for p in table.get('parameters', []))
+                       for item in operands) for table in tables)
+    # The generic EN/ENO wrapper adds no operand to a native ladder instruction.
+    # Structured calls can have real enable pins with their own qualifications.
+    symbols = entry.get('symbols')
+    if (mode != 'native_ladder_instruction' or not isinstance(symbols, list)
+            or not all(isinstance(s, str) for s in symbols)
+            or entry != dict(symbols=symbols, binding='documented_structured_block_ports',
+                             argument_order='not_inferred', types_and_directions='separate_facts')):
+        return False
+    names = sorted(s.upper() for s in symbols if s not in ('EN', 'ENO'))
+    if symbols.count('EN') != 1 or symbols.count('ENO') != 1:
+        return False
+    return bool(names) and any(names == sorted(str(p.get('name', '')).upper() for p in table.get('parameters', []))
+                               for table in tables)
+
+
+def _compact_effect_bindings(effect, covers):
+    """Keep operand identity and ordering unless the effect itself spells them out."""
+    if isinstance(effect, list):
+        for row in effect:
+            _compact_effect_bindings(row, covers)
+    if not isinstance(effect, dict):
+        return
+    for child in effect.values():
+        if isinstance(child, (dict, list)):
+            _compact_effect_bindings(child, covers)
+    if isinstance(effect.get('expression_parameters'), list):
+        remaining = [row for row in effect['expression_parameters'] if not (
+            isinstance(row, Mapping) and set(row) == {'kind', 'name', 'type'} and row['kind'] == 'parameter'
+            and covers(row['name'], {'type': row['type']}))]
+        if remaining:
+            effect['expression_parameters'] = remaining
+        else:
+            effect.pop('expression_parameters')
+    binding = effect.get('operand_binding')
+    if not isinstance(binding, dict):
+        return
+    for key in ('inputs', 'output', 'outputs'):
+        if key not in binding:
+            continue
+        items = binding[key]
+        rows = items if isinstance(items, list) else [items]
+        for row in rows:
+            if not isinstance(row, dict) or 'parameter' not in row:
+                continue
+            _compact_parameter(row)
+            if set(row) == {'parameter', 'type'} and covers(row['parameter'], {'type': row['type']}):
+                row.pop('type')
+        if rows and all(isinstance(row, Mapping) and set(row) == {'parameter'} for row in rows):
+            names = [row['parameter'] for row in rows]
+            if effect.get(key) == (names if isinstance(items, list) else names[0]):
+                binding.pop(key)
+    if not binding:
+        effect.pop('operand_binding')
+
+
 def model_instruction_view(unit):
     """Deliver effective interfaces and unique programming claims, not their DAG."""
     if unit.get('kind') != 'instruction' or 'family' not in (unit.get('value') or {}):
         return copy.deepcopy(unit)
     unit = expand_semantic_references(unit)
     value, context = unit['value'], unit.get('context') or {}
+    if isinstance(context.get('aspects'), list):
+        context['aspects'] = _unique(context['aspects'])
     languages = context.get('languages') or [context.get('language') or 'ladder']
     mode = context.get('project_mode') or ('native_ladder_instruction' if languages == ['ladder'] else None)
     forms = [row['opcode'] for row in value.get('forms', [])]
@@ -902,6 +1022,9 @@ def model_instruction_view(unit):
             if key in metadata:
                 continue
             if key == 'forms' and child == forms:
+                continue
+            if key == 'word_device_layout':
+                result[key] = copy.deepcopy(child)
                 continue
             if key == 'word_device_convention' and child == {'applies_to': '16_bit_word_devices',
                     'device_unit_bits': 16, 'high_words_follow': True, 'low_word_offset': 0}:
@@ -938,9 +1061,9 @@ def model_instruction_view(unit):
                 continue
             table = clean(source)
             table.pop('id', None)
-            table.pop('forms', None)
             table['language'] = language
             for parameter in table.get('parameters', []):
+                _compact_parameter(parameter)
                 if 'role' in parameter and parameter.get('role') == parameter.get('purpose'):
                     parameter.pop('role')
             tables.append(table)
@@ -971,6 +1094,13 @@ def model_instruction_view(unit):
         return container == claim
     def parameter_covers(name, claim):
         matches = [parameter for parameter in parameters if parameter.get('name') == name]
+        if set(claim) == {'type'}:
+            # A purpose-only interface does not contradict a typed one. A
+            # narrower table or a conflicting type cannot prove a binding.
+            typed = [p for p in matches if 'type' in p]
+            return bool(name and any(p in covered for p in typed)) and all(
+                _key(p['type']) == _key(claim['type']) and not p.get('facet_alternatives', {}).get('type')
+                for p in typed)
         return bool(matches) and all(contains(parameter, claim) for parameter in matches)
     def is_table_reference(item):
         if isinstance(item, list):
@@ -982,6 +1112,10 @@ def model_instruction_view(unit):
         if not selected_group(original):
             continue
         group = clean({key: child for key, child in original.items() if key != 'semantics'})
+        matching_tables = [table for table in tables if all(
+            not table.get(key) or table[key] == group.get(key)
+            for key in ('conditions', 'scope', 'forms', 'applicability_conditions', 'knowledge_status'))]
+        covered = [p for table in matching_tables for p in table.get('parameters', [])]
         semantics = {}
         for dimension, original_claim in original.get('semantics', {}).items():
             if is_table_reference(original_claim):
@@ -989,8 +1123,10 @@ def model_instruction_view(unit):
             claim = clean(original_claim)
             if dimension in {'identity.instruction_class', 'parameters.variant_family'}:
                 continue
-            if complete_table and dimension in {'parameters.connection_role', 'parameters.operand_roles'}:
-                continue
+            if dimension in {'parameters.connection_role', 'parameters.operand_roles',
+                              'execution.form', 'execution.source_form'}:
+                claim = [row for row in (claim if isinstance(claim, list) else [claim])
+                         if not _structural_echo(dimension, row, matching_tables, value.get('forms', []), mode)]
             if complete_table and dimension in {'parameters.fbd_signature', 'parameters.st_signature', 'parameters.ladder_signature'}:
                 if isinstance(claim, Mapping) and any(len(claim.get('parameters', [])) == len(table.get('parameters', []))
                         and all(contains(actual, expected) for actual, expected in zip(table['parameters'], claim['parameters'])) for table in tables):
@@ -1019,8 +1155,6 @@ def model_instruction_view(unit):
                     if usage['parameter_usage']:
                         retained.append(usage)
                 claim = retained
-            if dimension in {'execution.form', 'execution.source_form'} and complete_table:
-                continue
             if dimension == 'parameters.source_width' and isinstance(claim, Mapping) and any(
                     isinstance(parameter.get('type'), Mapping) and parameter['type'].get('kind') == 'int' for parameter in parameters) and all(
                     parameter.get('type', {}).get('bits') == claim.get('bits') for parameter in parameters
@@ -1035,16 +1169,16 @@ def model_instruction_view(unit):
                     clean(entry).get('value', clean(entry)).get('available') is True for entry in form.get('applicability', []))
                     for form in value.get('forms', [])):
                 continue
-            if dimension == 'identity.applicability' and all(any(
-                    clean(entry).get('value', clean(entry)) == claim and clean(entry).get('conditions', []) == group.get('conditions', [])
-                    for entry in form.get('applicability', [])) for form in value.get('forms', [])):
-                continue
-            if dimension == 'effects.documented_processing' and isinstance(claim, Mapping):
-                claim['expression_parameters'] = [parameter for parameter in claim.get('expression_parameters', [])
-                    if not parameter_covers(parameter.get('name'), {'type': parameter.get('type')})
-                    and not parameter_covers(parameter.get('name'), {'operation_value_type': parameter.get('type')})]
-                if not claim['expression_parameters']:
-                    claim.pop('expression_parameters')
+            if dimension == 'identity.applicability' and value.get('forms'):
+                # Compare each qualified claim with every literal form. Different
+                # variants and conditional model marks remain separate.
+                common = set.intersection(*[
+                    {_key(clean(entry)) for entry in form.get('applicability', [])}
+                    for form in value['forms']])
+                claim = [row for row in (claim if isinstance(claim, list) else [claim])
+                         if _key({**group, 'value': row}) not in common and (group or _key(row) not in common)]
+            if dimension.startswith('effects.'):
+                _compact_effect_bindings(claim, parameter_covers)
             if dimension == 'memory.result_layout' and isinstance(claim, Mapping) and not group.get('conditions') and not group.get('scope'):
                 if parameter_covers(claim.get('head_operand'), {'occupied_bit_count': claim.get('bit_count')}) and set(claim) <= {'head_operand', 'bit_count', 'exclusive_use'}:
                     if 'exclusive_use' in claim:
@@ -1052,12 +1186,17 @@ def model_instruction_view(unit):
                             if parameter.get('name') == claim.get('head_operand'):
                                 parameter['exclusive_use'] = claim['exclusive_use']
                     continue
-            if dimension == 'parameters.source_qualifications' and isinstance(claim, Mapping):
-                claim = [{key: child for key, child in row.items() if key in {'allowed_models', 'code', 'device_kinds', 'rule'}}
-                         for row in claim.get('qualifications', [])]
-                dimension = 'constraints.device_models'
+            if dimension == 'parameters.source_qualifications':
+                rules = _qualification_rules(claim)
+                if rules is not None:
+                    dimension, claim = 'constraints.device_models', rules
             if claim not in (None, {}, []):
-                semantics[dimension] = claim
+                semantics.setdefault(dimension, []).extend(claim if isinstance(claim, list) else [claim])
+        if not semantics and group:
+            # Never orphan a condition or unresolved status by removing its last claim.
+            semantics = {key: clean(item) for key, item in original.get('semantics', {}).items()
+                         if key in {'parameters.operand_roles', 'parameters.connection_role',
+                                    'execution.form', 'execution.source_form'}}
         if semantics:
             group['semantics'] = semantics
             groups.append(group)
@@ -1091,6 +1230,8 @@ def model_instruction_view(unit):
             minimum = claim.get('minimum_cpu_versions')
             if minimum and any(condition.get('minimum_by_model') == minimum for condition in applicable.get('conditions', [])):
                 claim.pop('minimum_cpu_versions')
+        if compact.get('applicability'):
+            compact['applicability'] = _unique(compact['applicability'])
         compact_forms.append(compact)
     value['forms'] = _unique(compact_forms)
     return unit

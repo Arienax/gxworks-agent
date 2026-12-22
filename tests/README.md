@@ -340,6 +340,7 @@ Owns prompt assembly, token/context budgeting, RAG query construction, retrieval
 | `tests/test_functional_fact_delivery.py` | natural requirements and confirmed plans reaching generation with source-scoped instruction semantics |
 | `tests/test_process_recall.py` | Chinese process intent, source-checked effects, bounded index fallback and comparison options |
 | `tests/test_hybrid_resource_delivery.py` | hybrid dense/sparse resource loader binding and text-id preservation |
+| `tests/test_knowledge_presentation.py` | model-facing instruction and device facts, constraint preservation and scoped deduplication |
 | `tests/test_rag_integration_compatibility.py` | compatibility between public runtime resolution and compiled RAG owner facts |
 | `tests/test_retrieval_reuse.py` | retrieval batching, per-term limits, CPU scope preservation and owner replacement |
 | `tests/test_shared_generation_context.py` | focused coverage for shared generation context |
