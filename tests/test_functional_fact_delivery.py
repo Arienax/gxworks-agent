@@ -113,13 +113,11 @@ def test_complete_semantics_retain_mcp_research_groups(sorting_context):
     assert 'explicit' not in plan['families']
 
 
-def test_natural_timing_delivers_timer_ranges_and_clock_definitions(sorting_context):
+def test_timed_stations_keep_timer_ranges_without_unrequested_clock_pulses(sorting_context):
     payload = wire_payload(sorting_context)
     units = payload['knowledge']
-    clocks = {unit['target']: unit['value']['semantic_facts'] for unit in units
-              if unit.get('kind') == 'device' and unit.get('target') in {'M8011', 'M8012'}}
-    assert clocks['M8011']['period_ms'] == 10
-    assert clocks['M8012']['period_ms'] == 100
+    assert not {'M8011', 'M8012', 'M8013', 'M8014'} & {unit.get('target') for unit in units}
+    assert sum(unit.get('target') == 'T' for unit in units if unit.get('kind') == 'device_family') == 1
     ranges = [node for unit in units if unit.get('target') == 'T' for node in dictionaries(unit)
               if 'first' in node and 'last' in node and 'unit_ms' in node]
     assert any(row['first'] == 200 and row['last'] == 245 and row['unit_ms'] == 10 for row in ranges)

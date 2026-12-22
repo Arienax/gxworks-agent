@@ -269,7 +269,9 @@ def included_evidence_ids(text, records=(), *, check_cpu_version=None):
             return {json.dumps(clean, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
                     for unit in units for item in instruction_form_units(unit)
                     if (clean := model_knowledge_value(item if versions else without_cpu_versions(item))) not in (None, {}, [])}
-        delivered = literal_keys(technical_context_units(text), versions=True)
+        from knowledge.device_presentation import device_unit_covered
+        delivered_units = technical_context_units(text)
+        delivered = literal_keys(delivered_units, versions=True)
         # Plain text has no policy flag. Accept either complete representation
         # of the source, while comparing against the actual delivered content.
         policies = (True, False) if check_cpu_version is None else (check_cpu_version,)
@@ -278,7 +280,7 @@ def included_evidence_ids(text, records=(), *, check_cpu_version=None):
                     and str(record['id']) not in ids):
                 units = technical_context_units(record['model_text'])
                 if any((required := literal_keys(units, versions=versions)) and required <= delivered
-                       for versions in policies):
+                       for versions in policies) or (units and all(device_unit_covered(unit, delivered_units) for unit in units)):
                     ids.append(str(record['id']))
     pattern = (
         r"(?ms)^\[KNOWLEDGE (\{[^\r\n]*\})\][ \t]*\r?\n"

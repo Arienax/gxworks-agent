@@ -225,57 +225,16 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
                 dropped.append(record)
             else:
                 kept.append(record)
-        retained_blocks = {row.get('model_text') for row in kept}
-        for record in dropped:
-            if record.get('model_text') and record['model_text'] not in retained_blocks:
-                base = base.replace(record['model_text'], '')
-            manifest.setdefault('omitted_ids', []).append(record['id'])
-        manifest['records'] = kept
-    from application.context_compiler import deduplicate_evidence_text
-    base, duplicate_units = deduplicate_evidence_text(base)
-    base = project_knowledge_context(KnowledgeContext(base, manifest), cpu_version=check_cpu_version)
-    manifest = base.manifest
-    discovery["deduplicated_units"] = duplicate_units
-    source_tokens = estimate_tokens(base)
-    call_units = _call_contract_units(manifest.get("records", []), plc_model=plc_model, explicit=explicit)
-    discovery.update(included_call_contracts=[], omitted_call_contracts=[])
-    parts, model_units = [], {}
-    for identity, block in call_units:
-        block = project_cpu_version_text(block, requested=check_cpu_version)
-        if not block:
-            discovery["omitted_call_contracts"].append(identity)
-            continue
-        parts.append(block)
-        model_units[identity] = block
-        discovery["included_call_contracts"].append(identity)
-    if base:
-        parts.append(base)
-
+    else:
+        kept, dropped = list(manifest.get('records', [])), []
     from knowledge.capability_discovery import coverage_order
     ordered = coverage_order(candidates, discovery["functions"])
-    candidates_tokens = 0
-    for candidate in ordered:
-        # Audit identities remain in the manifest, outside model text.
-        brief = _candidate_brief(candidate, target_mode)
-        call_identity = "call-contract:" + plc_model + ":" + candidate["name"]
-        if call_identity in discovery["included_call_contracts"]:
-            brief.pop("target_call", None)
-        block = project_cpu_version_text(technical_block(brief), requested=check_cpu_version)
-        if not block:
-            discovery["omitted_candidates"].append(candidate['id'])
-            continue
-        model_units['capability:' + candidate['id']] = block
-        cost = estimate_tokens(block + "\n\n")
-        parts.append(block)
-        candidates_tokens += cost
-        discovery["included_candidates"].append(candidate["id"])
-    included = set(discovery["included_candidates"])
     # A functional hit identifies an option, not its programming semantics.
     # Resolve retained options through the same CPU/language-scoped fact path
     # as explicit calls, without promoting them into user requirements. The
     # discovery card's authored family view can contain other CPU scopes.
     covered = {str(r.get("fact_target") or r.get("instruction_opcode") or "").upper()
-               for r in manifest.get("records", [])}
+               for r in kept}
     additional = []
     for target in [*explicit, *({"opcode": c["name"], "base_opcode": c.get("family") or c["name"]}
                                for c in ordered if c["kind"] == "instruction" and c["name"] not in brief_only)]:
@@ -302,30 +261,71 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
             row = {**row, '_origin': (origins.get(target['opcode'], 'selected')
                                       if target['opcode'] in explicit_names else 'candidate')}
             related_seeds.append(row)
-            from knowledge.retriever import format_knowledge_reference
-            block = project_cpu_version_text(format_knowledge_reference(row), requested=check_cpu_version)
-            if not block:
-                discovery["omitted_evidence"].append(row['id'])
-                continue
-            model_units[str(row['id'])] = block
-            cost = estimate_tokens(block + "\n\n")
-            parts.append(block)
-            facts_tokens += cost
-            discovery["included_evidence"].append(row["id"])
-            from knowledge.evidence import evidence_record
-            manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True),
-                                                       '_origin': row['_origin'], 'model_text': block})
     from knowledge.fact_dependencies import related_device_facts
     functions = set(discovery['functions'])
     timer_counter_families = [family for family, uses in (
         ('T', {'timer', 'off_delay'}), ('C', {'counter', 'counter_read', 'counter_range_write'}),
     ) if explicit or uses & functions]
-    supplements = [*discovery.pop('supporting_evidence', []),
-                   *related_device_facts(related_seeds, plc_model=plc_model,
-                                         timer_counter_families=timer_counter_families)]
+    dependencies = related_device_facts(related_seeds, plc_model=plc_model,
+                                        timer_counter_families=timer_counter_families)
+    # A functional resource hit can be incidental (e.g. a clock on a timeout
+    # query). Resolve the chosen instructions before deciding which to keep.
+    from knowledge.device_presentation import select_device_evidence
+    supporting = [{'_origin': 'supporting', **row} for row in discovery.pop('supporting_evidence', [])]
+    selected_rows = select_device_evidence([*kept, *related_seeds, *dependencies, *supporting],
+        query=requirement, confirmed_spec=confirmed_spec, plc_model=plc_model, task_type='generate')
+    selected_ids = {id(row) for row in selected_rows}
+    dropped.extend(row for row in kept if id(row) not in selected_ids)
+    retained = [row for row in kept if id(row) in selected_ids]
+    original = {id(row) for row in [*kept, *related_seeds]}
+    supplements = [row for row in selected_rows if id(row) not in original]
+    retained_blocks = {row.get('model_text') for row in retained}
+    for record in dropped:
+        if record.get('model_text') and record['model_text'] not in retained_blocks:
+            base = base.replace(record['model_text'], '')
+        manifest.setdefault('omitted_ids', []).append(record['id'])
+    manifest['records'] = retained
+    manifest['plc_model'] = plc_model
+    from application.context_compiler import deduplicate_evidence_text
+    base, duplicate_units = deduplicate_evidence_text(base)
+    base = project_knowledge_context(KnowledgeContext(base, manifest), cpu_version=check_cpu_version)
+    manifest = base.manifest
+    discovery["deduplicated_units"] = duplicate_units
+    source_tokens = estimate_tokens(base)
+    call_units = _call_contract_units(manifest.get("records", []), plc_model=plc_model, explicit=explicit)
+    discovery.update(included_call_contracts=[], omitted_call_contracts=[])
+    parts, model_units = [], {}
+    for identity, block in call_units:
+        block = project_cpu_version_text(block, requested=check_cpu_version)
+        if not block:
+            discovery["omitted_call_contracts"].append(identity)
+            continue
+        parts.append(block)
+        model_units[identity] = block
+        discovery["included_call_contracts"].append(identity)
+    if base:
+        parts.append(base)
+
+    candidates_tokens = 0
+    for candidate in ordered:
+        # Audit identities remain in the manifest, outside model text.
+        brief = _candidate_brief(candidate, target_mode)
+        call_identity = "call-contract:" + plc_model + ":" + candidate["name"]
+        if call_identity in discovery["included_call_contracts"]:
+            brief.pop("target_call", None)
+        block = project_cpu_version_text(technical_block(brief), requested=check_cpu_version)
+        if not block:
+            discovery["omitted_candidates"].append(candidate['id'])
+            continue
+        model_units['capability:' + candidate['id']] = block
+        cost = estimate_tokens(block + "\n\n")
+        parts.append(block)
+        candidates_tokens += cost
+        discovery["included_candidates"].append(candidate["id"])
+    included = set(discovery["included_candidates"])
     present = {str(record.get('id')) for record in manifest.get('records', [])}
-    for row in supplements:
-        if str(row['id']) in present:
+    for row in [*related_seeds, *supplements]:
+        if str(row['id']) in present and row.get('fact_kind') != 'instruction':
             continue
         from knowledge.retriever import format_knowledge_reference
         from knowledge.evidence import evidence_record
@@ -338,7 +338,7 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         model_units[str(row['id'])] = block
         discovery['included_evidence'].append(row['id'])
         manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True),
-                                                   '_origin': 'required_dependency', 'model_text': block})
+            '_origin': row.get('_origin', 'required_dependency'), 'model_text': block})
         present.add(str(row['id']))
     if discovery['included_evidence'] and manifest.get('status') == 'excluded':
         manifest.update(status='included', reason='functional_instruction_facts')
@@ -394,6 +394,7 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
 
 def reconcile_discovery(discovery, evidence, *, system_prompt=""):
     """The final compiler determines what actually reached the model."""
+    from knowledge.device_presentation import device_unit_covered
     from shared.model_context import technical_context_units
     result = copy.deepcopy(discovery)
     model_units = result.get('model_units', {})
@@ -412,7 +413,8 @@ def reconcile_discovery(discovery, evidence, *, system_prompt=""):
                 and unit.get('name') == value.get('name')
                 and set(value.get('functions', ())) <= set(unit.get('functions', ()))
                 for unit in delivered_units) for value in expected)
-        return bool(expected) and all(value in delivered_units for value in expected)
+        return bool(expected) and all(value in delivered_units or device_unit_covered(value, delivered_units)
+                                      for value in expected)
     for included_key, omitted_key, prefix in (("included_call_contracts", "omitted_call_contracts", ""),
                                               ("included_candidates", "omitted_candidates", "capability:"),
                                               ("included_evidence", "omitted_evidence", "")):

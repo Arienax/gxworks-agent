@@ -1,5 +1,6 @@
 """Lossless model views, independent of the validator and the source definitions."""
 import copy
+import json
 
 import pytest
 
@@ -185,3 +186,165 @@ def test_real_bmov_direction_overlap_and_count(full_registry):
     assert rule['overlap'] == 'preserve_source_data_by_automatic_transfer_order'
     assert rule['direction_selector'] == {
         'device': 'M8024', 'false': {'source': 'S', 'destination': 'D'}, 'true': {'source': 'D', 'destination': 'S'}}
+
+
+def _device(kind, target, models, **value):
+    return dict(kind=kind, target=target, scope={'models': models}, value=value)
+
+
+def test_device_family_scope_addresses_and_citations_are_reconciled_together():
+    from knowledge.fact_coverage import included_evidence_ids
+    from knowledge.evidence import KnowledgeContext
+    from shared.model_context import knowledge_unit_key, technical_block, technical_context_units
+
+    def output(address, model='FX3U', status='valid'):
+        return _device('device_family', 'Y', [model], cpu=model, family='Y', address=address,
+                       range_basis='model_address_numbering', numbering_status=status,
+                       allocation_constraints={'io_combined_maximum_points': 256})
+    raw = [output('Y0'), output('Y1'), output('Y1'), output('Y8', status='invalid'), output('Y2', 'FX5U')]
+    records = [dict(id=str(i), model_text=technical_block(unit), citation_origin={'id': str(i)})
+               for i, unit in enumerate(raw)]
+    ctx = KnowledgeContext('\n'.join(row['model_text'] for row in records),
+                           {'plc_model': 'FX3U', 'records': records})
+    origins = {}
+    fx3, fx5 = technical_context_units(ctx, origins=origins)
+    assert fx3['value']['addresses'] == ['Y0', 'Y1']
+    assert fx3['value']['additional_records'] == [raw[3]['value']]
+    assert fx3['value']['allocation_constraints'] == {'io_combined_maximum_points': 256}
+    assert fx5 == raw[4]
+    assert origins[knowledge_unit_key(fx3)] == [{'id': str(i)} for i in range(4)]
+    assert set(included_evidence_ids(technical_block(fx3), records)) == {'0', '1', '2', '3'}
+    fx3['value']['addresses'].remove('Y1')
+    assert set(included_evidence_ids(technical_block(fx3), records)) == {'0', '3'}
+
+
+def test_unmatched_cpus_and_qualified_family_claims_are_never_reassigned():
+    from shared.model_context import technical_block, technical_context_units
+    claims = [_device('device_family', 'D', ['FX3U', 'FX3UC'], maximum_number=8511),
+              _device('device_family', 'D', ['FX5U', 'FX5UC'], maximum_number=7999)]
+    conditional = dict(claims[0], conditions=[dict(context='cpu', allowed_models=['FX3UC'])])
+    text = '\n'.join(technical_block(u) for u in [*claims, conditional])
+    assert technical_context_units(text) == [*claims, conditional]
+    current, other, restricted = technical_context_units(text, plc_model='FX3U')
+    assert current['scope']['models'] == restricted['scope']['models'] == ['FX3U']
+    assert restricted['conditions'] == conditional['conditions']
+    assert other == claims[1]
+
+
+def test_fuzzy_device_filter_respects_named_confirmed_and_instruction_dependencies():
+    from knowledge.device_presentation import select_device_evidence
+    from shared.model_context import technical_block
+
+    def hit(name, function, origin='residual'):
+        packet = _device('device', name, ['FX3U'], semantic_facts={'function': function})
+        return dict(fact_kind='device', fact_target=name, _origin=origin, model_text=technical_block(packet))
+    rows = [hit('M8013', 'clock_pulse'), hit('M8198', 'high_speed_counter_edge_count_selector'),
+            hit('M8318', 'bfm_initialization_failure'), hit('M8394', 'hcmov_interrupt_program_drive_contact'),
+            hit('M8168', 'smov_hex_data_handling', 'required_dependency'),
+            hit('D8120', 'serial_format', 'named'), hit('M8029', 'completion_flag'),
+            hit('M100', 'clock_pulse'), hit('M8011', 'clock_pulse', 'supporting')]
+    effect = dict(fact_kind='instruction', fact_target='EXAMPLE',
+                  text=json.dumps({'required_state': {'M8318': False}}))
+    kept = select_device_evidence([*rows, effect], plc_model='FX3U', task_type='generate',
+                                  query='M8013', confirmed_spec={'bindings': [{'address': 'M8198'}]})
+    assert [r['fact_target'] for r in kept] == ['M8013', 'M8198', 'M8318', 'M8168', 'D8120', 'M8029', 'M100', 'EXAMPLE']
+
+
+@pytest.mark.parametrize('device,function,requirement', [
+    ('M8199', 'high_speed_counter_edge_count_selector', 'C255 计数'),
+    ('M8411', 'modbus_configuration_request', 'Modbus 串口通信'),
+    ('M8351', 'y001_positioning_instruction_activation', '脉冲输出定位'),
+    ('SM412', 'clock', '周期脉冲'),
+])
+def test_special_subsystems_need_an_explicit_use_or_dependency(device, function, requirement):
+    from knowledge.device_presentation import select_device_evidence
+    from shared.model_context import technical_block
+    cpu = 'Q03UDV' if device.startswith('SM') else 'FX3U'
+    packet = _device('device', device, [cpu], semantic_facts={'function': function})
+    row = dict(fact_kind='device', fact_target=device, _origin='residual', model_text=technical_block(packet))
+    def select(query):
+        return select_device_evidence([row], query=query, plc_model=cpu, task_type='generate')
+    assert not select('到位反馈，超时五秒报警')
+    assert select(requirement) == [row]
+    assert select(device) == [row]
+
+
+def _knowledge(registry, query, tool):
+    if tool == 'get_generation_context':
+        doc = _read(registry, tool, 'FX3U', user_requirement=query, workflow='direct_generation')
+        return doc['generation_input']['knowledge']
+    doc = _read(registry, tool, 'FX3U', query=query, language='ladder', plc_model='FX3U')
+    return [unit for row in doc['results'] for unit in row['knowledge']]
+
+
+@pytest.mark.parametrize('tool', ['search_plc_manual', 'get_generation_context'])
+@pytest.mark.parametrize('query,device,function', [
+    ('1 秒闪烁报警灯', 'M8013', 'clock_pulse'),
+    ('高速计数器 C251 计数方向', 'M8198', 'high_speed_counter_edge_count_selector'),
+    ('M8002 首扫初始化', 'M8002', 'initial_pulse'),
+    ('上电初始化', 'M8002', 'initial_pulse'),
+    ('常通', 'M8000', 'plc_run_state_monitor'),
+    ('D8120 串口通信格式', 'D8120', None),
+])
+def test_device_selection_keeps_named_and_functional_targets(full_registry, tool, query, device, function):
+    units = _knowledge(full_registry, query, tool)
+    if function is None:
+        # The index supplies address numbering, not a serial-format bit table.
+        family = next(u for u in units if u['kind'] == 'device_family' and u['target'] == 'D')
+        assert family['value']['address'] == device
+        assert family['value']['numbering_status'] == 'valid'
+        assert 'io_combined_maximum_points' not in family['value'].get('allocation_constraints', {})
+        return
+    match = next(u for u in units if u['kind'] == 'device' and u['target'] == device)
+    assert match['scope']['models'] == ['FX3U']
+    facts = match['value']['semantic_facts']
+    assert facts['function'] == function
+    if device == 'M8013':
+        assert facts['period_ms'] == 1000
+    if device == 'M8198':
+        assert 'C251' in facts['counters']
+        assert sum(u['kind'] == 'device_family' and u['target'] == 'C' for u in units) == 1
+
+
+def test_timer_tables_remain_complete_and_clock_selection_is_explicit(full_registry):
+    units = _knowledge(full_registry, '到位超时5秒后停机报警，定时器复位后再启动。', 'get_generation_context')
+    assert not {u.get('target') for u in units} & {'M8011', 'M8012', 'M8013', 'M8014', 'M8198', 'M8199'}
+    timer, = [u['value'] for u in units if u['kind'] == 'device_family' and u['target'] == 'T']
+    assert timer['maximum_number'] == 511
+    assert 'io_combined_maximum_points' not in timer.get('allocation_constraints', {})
+    for first, last, ms, latched in [(0, 199, 100, False), (200, 245, 10, False),
+                                     (246, 249, 1, True), (250, 255, 100, True), (256, 511, 1, False)]:
+        for n in range(first, last + 1):
+            out, = [r for r in timer['OUT'] if r['first'] <= n <= r['last']]
+            region, = [r for r in timer['ranges'] if r['first'] <= n <= r['last']]
+            assert out['unit_ms'] == region['unit_ms'] == ms
+            assert out['reset_on_disable'] is not latched and region['latched'] is latched
+            assert (region['timer_class'] == 'accumulative') is latched
+    assert next(r for r in timer['ranges'] if r['first'] == 192)['timer_class'] == 'subroutine_and_interrupt_subroutine'
+
+
+def test_bulk_copy_keeps_instruction_dependency_without_special_module_noise(full_registry):
+    units = _knowledge(full_registry, '如何批量复制连续寄存器？', 'get_generation_context')
+    assert not {'M8168', 'M8318', 'M8394'} & {u.get('target') for u in units}
+    bmov = next(u for u in units if u.get('target') == 'BMOV' and u['kind'] == 'instruction')
+    assert any(g['semantics'].get('effects.range_copy', {}).get('required_state') == {'M8024': False}
+               for g in bmov['value']['additional_knowledge'])
+    for u in units:
+        if u.get('target') == 'M8024':
+            assert u['value']['semantic_facts']['function'] == 'bmov_direction_reverse'
+
+
+def test_manual_inline_schema_matches_direct_and_stays_compact():
+    pytest.importorskip('mcp')
+    from agent_runtime.plc_tools import build_tool_context
+    from agent_runtime.runtime import build_default_tool_runtime
+    from integrations.mcp.context_provider import StaticToolContextProvider
+    from integrations.mcp.discovery import DiscoveryAdapter
+    from integrations.mcp.tool_adapter import MCPToolAdapter
+    tool = 'search_plc_manual'
+    direct = MCPToolAdapter(build_default_tool_runtime(), StaticToolContextProvider(build_tool_context({'plc_model': 'FX5U'})))
+    compact = DiscoveryAdapter(direct, mode='standalone')
+    rows = compact.call_tool('gxworks_discover', {'query': tool}, 'inline').structured_content['data']['matches']
+    schema = next(row['inputSchema'] for row in rows if row['name'] == tool)
+    assert schema == next(t.input_schema for t in direct.list_tools() if t.name == tool)
+    assert len(json.dumps(schema, ensure_ascii=False).encode()) == 2205 < 3200

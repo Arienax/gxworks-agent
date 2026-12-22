@@ -143,6 +143,9 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
                 if project_mode:
                     row['_knowledge_context']['project_mode'] = project_mode
             rows.append(row)
+    if not debug:
+        from knowledge.device_presentation import select_device_evidence
+        rows = select_device_evidence(rows, query=query, plc_model=context.plc_model, task_type='analysis')
     coverage = retrieval_coverage(query, rows, plc_model=context.plc_model, language=language,
                                   aspects=arguments.get('aspects'))
     if languages:
@@ -152,7 +155,7 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
     if not debug:
         from shared.model_context import technical_knowledge_results, model_knowledge_coverage
         origins = {}
-        results = technical_knowledge_results(rows, origins=origins)
+        results = technical_knowledge_results(rows, origins=origins, plc_model=context.plc_model)
         coverage = model_knowledge_coverage(coverage)
         if languages:
             coverage['language'] = _language_coverage(rows, languages, explicit_query_langs=explicit_query_langs)

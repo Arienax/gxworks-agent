@@ -259,7 +259,7 @@ def knowledge_origins(context):
     return index
 
 
-def technical_context_units(context, *, origins=None, source_index=None):
+def technical_context_units(context, *, origins=None, source_index=None, plc_model=None):
     """Structured complete knowledge units, without repeating instruction prose."""
     units, seen = [], set()
     text = str(context or '')
@@ -282,15 +282,25 @@ def technical_context_units(context, *, origins=None, source_index=None):
             seen.add(marker)
             units.append(value)
     from knowledge.instruction_presentation import merge_instruction_units, SHARED_INSTRUCTION_KINDS
+    from knowledge.device_presentation import merge_device_units
     if origins is not None and source_index is None:
         source_index = knowledge_origins(context)
-    lineage = {} if origins is not None and source_index else None
-    projected = [(unit, projected_unit) for unit in merge_instruction_units(units, origins=lineage)
-                 if unit.get('kind') not in SHARED_INSTRUCTION_KINDS
-                 and (projected_unit := model_knowledge_value(unit)) not in (None, {}, [])]
-    described = {form['opcode'] for _, unit in projected if unit.get('kind') == 'instruction'
+    sources = {} if origins is not None and source_index else None
+    lineage = {} if sources is not None else None
+    model = plc_model or getattr(context, 'manifest', {}).get('plc_model')
+    projected = []
+    for unit in merge_instruction_units(units, origins=sources):
+        if unit.get('kind') in SHARED_INSTRUCTION_KINDS:
+            continue
+        value = model_knowledge_value(unit)
+        if value not in (None, {}, []):
+            projected.append(value)
+            if lineage is not None:
+                lineage[id(value)] = sources.get(id(unit), [])
+    projected = merge_device_units(projected, plc_model=model, origins=lineage)
+    described = {form['opcode'] for unit in projected if unit.get('kind') == 'instruction'
                  for form in unit.get('value', {}).get('forms', [])}
-    families = {(unit['value']['family'], model) for _, unit in projected if unit.get('kind') == 'instruction'
+    families = {(unit['value']['family'], model) for unit in projected if unit.get('kind') == 'instruction'
                 for model in unit.get('scope', {}).get('models', [])}
     def compact_capability(unit):
         if unit.get('kind') != 'instruction_capability':
@@ -307,7 +317,7 @@ def technical_context_units(context, *, origins=None, source_index=None):
         return ({key: unit[key] for key in ('kind', 'name', 'functions')}
                 if unit.get('functions') else None)
     result = []
-    for original, unit in projected:
+    for unit in projected:
         value = compact_capability(unit)
         if value is None:
             continue
@@ -319,7 +329,7 @@ def technical_context_units(context, *, origins=None, source_index=None):
             key = knowledge_unit_key(content)
             clean = without_cpu_versions(content)
             clean_key = knowledge_unit_key(clean) if clean is not None else key
-            for index in lineage.get(id(original), []):
+            for index in lineage.get(id(unit), []):
                 records = source_index.get(knowledge_unit_key(units[index]), [])
                 _add_origins(origins, key, records)
                 if clean_key != key:
@@ -552,7 +562,7 @@ def model_knowledge_value(value):
     return result
 
 
-def technical_knowledge_results(records, *, origins=None):
+def technical_knowledge_results(records, *, origins=None, plc_model=None):
     """Use the same batch composition for a manual-tool response as a prompt."""
     records = list(records)
     blocks = [technical_knowledge_text(row) for row in records]
@@ -565,7 +575,7 @@ def technical_knowledge_results(records, *, origins=None):
                     value = json.loads(body)
                     if isinstance(value, Mapping):
                         _add_origins(source_index, knowledge_unit_key(value), [origin])
-    units = technical_context_units('\n'.join(blocks), origins=origins, source_index=source_index)
+    units = technical_context_units('\n'.join(blocks), origins=origins, source_index=source_index, plc_model=plc_model)
     results = []
     for unit in units:
         original = next((row for row in records if row.get('fact_target') == unit.get('target')
@@ -701,6 +711,7 @@ def technical_context_text(text, *, origins=None):
     value = _CONTEXT_BLOCK.sub(project, value)
     if _KNOWLEDGE_BODY.search(value):
         units = technical_context_units(value, origins=origins,
+                                        plc_model=getattr(text, 'manifest', {}).get('plc_model'),
                                         source_index=knowledge_origins(text) if origins is not None else None)
         return '\n\n'.join(technical_block(unit) for unit in units)
     # Custom builders may return one JSON payload without a knowledge wrapper.

@@ -584,6 +584,7 @@ def test_mcp_context_and_design_preserve_public_references(tmp_path, monkeypatch
 
     monkeypatch.setattr("knowledge.retriever.retrieve_fact_aware_knowledge", unexpected)
     monkeypatch.setattr("knowledge.retriever.discover_capabilities", unexpected)
+    monkeypatch.setattr("knowledge.device_presentation.select_device_evidence", unexpected)
     store = ProjectSession(tmp_path)
     project = store.create_project({"name": "Manual references", "plc_model": "FX3U", "target_mode": "ladder"})
     provider = SessionToolContextProvider(store.base_dir, project["id"])
