@@ -1,5 +1,6 @@
 # Copyright 2026 Arienax
-# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Optional MCP tests: deterministic fixtures, no GUI, vendor software or network."""
 
@@ -40,6 +41,7 @@ from plc.ir import build_plc_ir, canonical_sha256
 from application.session import ProjectSession as SessionStore
 from agent_runtime.runtime import InProcessToolRuntime, build_default_tool_runtime
 from agent_runtime.tool_policy import LOCAL_TOOL_NAMES
+from shared.project_info import PROJECT_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2331,10 +2333,12 @@ def test_mcp_client_declares_read_capacity_without_model_arguments():
             async with anyio.create_task_group() as tg:
                 tg.start_soon(server.run, *server_streams, server.create_initialization_options())
                 async with ClientSession(*client_streams, extensions=extensions) as client:
-                    await client.initialize()
+                    initialized = await client.initialize()
+                    assert initialized.server_info.version == PROJECT_VERSION
                     schema = next(tool.input_schema for tool in (await client.list_tools()).tools
                                   if tool.name == 'search_plc_manual')
                     result = await client.call_tool('search_plc_manual', {'query': 'operand'})
+                    assert result.meta['io.modelcontextprotocol/serverInfo']['version'] == PROJECT_VERSION
                     body = json.loads(result.content[0].text)
                     assert result.structured_content is None
                 tg.cancel_scope.cancel()

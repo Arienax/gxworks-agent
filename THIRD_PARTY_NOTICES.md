@@ -16,8 +16,10 @@ See the [interoperability principles](docs/INTEROPERABILITY.md) and [native capa
 Python and npm dependencies retain their own licenses and copyright notices.
 Dependency versions are listed in `requirements/` and `web/package-lock.json`.
 Distributors of binaries must collect and retain the notices required by the
-dependencies they include. The project's AGPL-3.0 license does not replace
-those terms.
+dependencies they include. The project's [AGPL-3.0-only license](LICENSE) and
+[Section 7 terms](ADDITIONAL-TERMS.md) do not replace those terms. The
+dependency notices in a binary package may also cover build tools and
+optional dependencies present in the build environment.
 
 Web Ladder generation embeds the DeepSeek Harness Python SDK and distributes
 the independent DSH SDK runtime, copyright (c) 2026 DeepSeek, under MIT.
@@ -37,6 +39,28 @@ The official manual reader uses pypdfium2 5.14.0 under Apache-2.0 or
 BSD-3-Clause. Executable packages include its PDFium binary and the original
 wrapper and PDFium dependency notices under `THIRD_PARTY_LICENSES/pypdfium2/`.
 
-Executable packages include project-authored fact representations and original
-examples. Vendor manuals and original manual-text indexes are excluded. Source
-references identify the basis of facts and do not grant a vendor license.
+## GX Works3 archive support
+
+GX3 inspection uses [py7zr 1.1.4](https://github.com/miurahr/py7zr/tree/v1.1.4)
+(LGPL-2.1-or-later). Its compression and volume dependencies include
+[inflate64](https://pypi.org/project/inflate64/), [multivolumefile](https://pypi.org/project/multivolumefile/),
+[pybcj](https://pypi.org/project/pybcj/) and [pyppmd](https://pypi.org/project/pyppmd/).
+Release packages provide the respective LGPL notices and installed versions
+under `THIRD_PARTY_LICENSES/<package>/`. A separate license for GXWorks Agent
+does not waive these libraries' licensing, source or relinking requirements.
+
+## Web assets
+
+The workbench and simulator viewer include third-party frontend code.
+Notices are grouped under `THIRD_PARTY_LICENSES/frontend/` in binary packages.
+The npm tarball for `react-remove-scroll-bar` 2.3.8 omits its MIT license file.
+The build supplies the [upstream license](https://github.com/theKashey/react-remove-scroll-bar/blob/8ca9ba5ea52de03308fe8ced94f7b159a44d28ff/LICENSE)
+from [the retained copy](packaging/licenses/react-remove-scroll-bar-2.3.8.LICENSE).
+
+## Knowledge resources
+
+The default `references_only` build includes a manual catalog and source
+references. The optional `full_facts` profile adds the project-authored fact
+database and original cases. Vendor manuals and original manual-text indexes
+are excluded. References do not grant a vendor license. See the
+[optional knowledge source notices](resources/manuals/THIRD_PARTY_NOTICES.md).

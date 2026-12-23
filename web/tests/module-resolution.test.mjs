@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -66,6 +69,12 @@ test('all relative frontend imports resolve identically with either filesystem p
     const text = readFileSync(path.join(webRoot, source), 'utf8');
     for (const { fileName: specifier } of ts.preProcessFile(text, true, true).importedFiles) {
       if (!specifier.startsWith('.')) continue;
+      if (specifier.endsWith('?url&inline')) {
+        // Vite resolves URL imports as assets, including files outside web/src.
+        const asset = path.resolve(webRoot, path.dirname(source), specifier.split('?')[0]);
+        assert.ok(readdirSync(path.dirname(asset)).includes(path.basename(asset)), `Missing or miscased asset: ${specifier}`);
+        continue;
+      }
       const importer = `/project/${source}`;
       const sensitive = resolve(specifier, importer, virtualFiles, true);
       const insensitive = resolve(specifier, importer, virtualFiles, false);
@@ -81,7 +90,7 @@ test('all relative frontend imports resolve identically with either filesystem p
 
 // Inspect Vite's real output graph, not import strings or a single entry file.
 // A vendor split alone must not disguise an oversized initial download.
-test('production chunks defer optional panels and respect the default size budget', async () => {
+test('production builds include legal notices, defer optional panels and respect the default size budget', async () => {
   const { build } = await import('vite');
   const result = await build({ root: webRoot, logLevel: 'silent', build: { write: false } });
   const chunks = (Array.isArray(result) ? result : [result])
@@ -111,6 +120,12 @@ test('production chunks defer optional panels and respect the default size budge
     assert.ok(bytes(chunk) <= 500_000, `${chunk.fileName} exceeds Vite's default 500 kB warning budget.`);
   }
   const deferred = new Set(chunks.flatMap(chunk => chunk.dynamicImports));
+  for (const file of ['LICENSE', 'ADDITIONAL-TERMS.md']) {
+    const data = readFileSync(path.join(webRoot, '..', file)).toString('base64');
+    const owner = chunks.find(chunk => chunk.code.includes(data));
+    assert.ok(owner, `Offline download missing for ${file}`);
+    assert.ok(deferred.has(owner.fileName) && !allInitial.has(owner.fileName), `${file} must load on demand.`);
+  }
   for (const feature of ['Settings', 'SimulationWorkbench', 'FBDPanel', 'HardwarePanel', 'NativeEngineeringPlan']) {
     const owners = chunks.filter(chunk => Object.keys(chunk.modules).some(id =>
       id.replaceAll('\\', '/').endsWith(`/src/features/${feature}.tsx`)));
