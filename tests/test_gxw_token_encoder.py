@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Pure Ladder encoding against frozen native bytes and independent CSV facts."""
 from dataclasses import replace
 import json

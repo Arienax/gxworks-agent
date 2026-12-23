@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7). */
+
 .delivery-report {max-width:1100px;line-height:1.75;overflow-wrap:anywhere;font-size:14px}
 .delivery-report h1 {font-size:23px;line-height:1.4;margin:0 0 20px}
 .delivery-report h2 {font-size:18px;margin:32px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--border)}

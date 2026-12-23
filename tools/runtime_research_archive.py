@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Offline, version-scoped inverse data for runtime research projection.
 
 Only compilation imports this module. Runtime readers never open the archive.

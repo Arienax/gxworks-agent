@@ -1,5 +1,7 @@
 # Web source license
 
-Project-authored files in this directory are offered under [GNU Affero General Public License v3.0 (AGPL-3.0)](../LICENSE), unless a file states another license. Copyright 2026 Arienax;
-the original project and author attribution are recorded in [NOTICE](../NOTICE).
-Installed dependencies retain their own terms and notices.
+Unless a file says otherwise, the project-authored workbench source is
+licensed under [AGPL-3.0-only](../LICENSE). Copyright 2026 Arienax.
+The [Section 7 terms](../ADDITIONAL-TERMS.md) apply to marked material.
+See [NOTICE](../NOTICE) for attribution and [license scope](../LICENSE-SCOPE.md)
+for exclusions. Dependencies retain their own licenses and notices.

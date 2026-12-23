@@ -1,5 +1,6 @@
 // Copyright 2026 Arienax
-// Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 // Japanese strings load on demand: the workbench starts in the stored locale and
 // only pulls this table when that locale is Japanese.
@@ -1228,5 +1229,7 @@ export const japanese: Record<string, string> = {
   "原作者": "原作者",
   "原始仓库": "オリジナルリポジトリ",
   "许可协议": "ライセンス",
-  "本工作台与发行包随附 NOTICE 文件，其中注明原作者与原始仓库地址。": "本ワークベンチと各配布パッケージには、原作者とオリジナルリポジトリを記載した NOTICE ファイルが同梱されます。",
+  "附加条款": "追加条項",
+  "您可依照 AGPLv3 及适用的附加条款再分发本软件。除法律规定或另有约定外，本软件不附带任何担保。": "本ソフトウェアは AGPLv3 および適用される追加条項に従って再配布できます。法令または別途の合意に定めがある場合を除き、本ソフトウェアは無保証です。",
+  "本版本的许可、附加条款和署名详见随附的 LICENSE、ADDITIONAL-TERMS.md 和 NOTICE 文件。": "このバージョンのライセンス、追加条項、著作者表示は、同梱の LICENSE、ADDITIONAL-TERMS.md、NOTICE をご覧ください。",
 };

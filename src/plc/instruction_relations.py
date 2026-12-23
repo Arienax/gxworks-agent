@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Bind authored relation vocabularies to their own operand declarations.
 
 This is knowledge compilation, not an instruction executor. Relationships must

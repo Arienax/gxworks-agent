@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """ALT's section form declarations and explicit old-CPU pulse exclusion."""
 import unittest
 from tools.fact_applied_review import (_structured_pulse_form_states,

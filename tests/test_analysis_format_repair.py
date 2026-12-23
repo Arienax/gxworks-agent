@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """A malformed real GLM flowchart must not strand an analysis draft."""
 
 from tools.offline_inputs import private_path

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Same fixed model response through the API workflow and a real MCP client.
 
 These are isolated software regressions, not live-model or GX Simulator tests.

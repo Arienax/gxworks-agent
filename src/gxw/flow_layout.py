@@ -1,5 +1,6 @@
 # Copyright 2026 Arienax
-# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Layer a structured network and connect its ports in the gaps between nodes."""
 from collections import defaultdict

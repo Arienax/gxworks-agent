@@ -12,12 +12,12 @@ GXWorks Agent は三菱電機 PLC 向けのエンジニアリングツールチ�
 
 ## クイックスタート
 
-Windows 10/11 x64 用のリリースパッケージをダウンロードし、ZIP 全体を展開してください。両パッケージとも Python ランタイムを同梱しており、システムへの Node.js インストールは不要です。[ダウンロード](https://github.com/Arienax/gxworks-agent/releases/latest)
+[リリースページ](https://github.com/Arienax/gxworks-agent/releases/latest)から MCP の ZIP をダウンロードし、Windows 10/11 x64 上で展開してください。配布ファイルはリリースごとに異なります。Full 版がない場合は、Web ワークベンチを[ソースから起動](#source-setup)できます。どちらのビルドも Python を同梱し、システムへの Node.js のインストールは不要です。
 
 | パッケージ | 主な用途 | 起動コマンド |
 | --- | --- | --- |
 | `GXWorks-Agent-MCP-windows-x64.zip` | Codex、Claude Desktop、DeepSeek Harness などの MCP クライアント接続 | `gxworks-agent-mcp.exe --mode local` |
-| `GXWorks-Agent-Full-windows-x64.zip` | 実行時リソースを共有して Web ワークベンチと MCP を併用 | `GXWorks-Agent-Launcher.exe` / `gxworks-agent-mcp.exe` |
+| `GXWorks-Agent-Full-windows-x64.zip` | Full 版（配布時のみ） — 実行時リソースを共有して Web ワークベンチと MCP を併用 | `GXWorks-Agent-Launcher.exe` / `gxworks-agent-mcp.exe` |
 
 <a name="mcp"></a>
 
@@ -41,7 +41,7 @@ Windows 10/11 x64 用のリリースパッケージをダウンロードし、ZI
 
 短縮オプションはそれぞれ `--local`、`--service`、`--standalone` です。`local` モードでは `list_projects` と `select_project(project_id=...)` で既存プロジェクトを選択するか、`create_project` で対象 CPU と言語を指定して新規作成します（GX Works2 の既定は Ladder）。DeepSeek Harness では [dsh-gxworks プラグイン](https://github.com/Arienax/dsh-gxworks)を併用できます。
 
-DeepSeek Harness では、単一の自己完結型 npm パッケージ `dsh-gxworks@0.5.0`（約 43 MB）を利用できます。GX Works3 アダプターを含む Windows x64 MCP ランタイムを同梱しています。初回展開時に旧版のローカルランタイムディレクトリを自動削除します。使用中のディレクトリは残る場合があります。
+DeepSeek Harness では [dsh-gxworks npm パッケージ](https://www.npmjs.com/package/dsh-gxworks)を利用できます。Windows x64 用 MCP ランタイムと GX Works3 アダプターを同梱しています。初回展開時に旧版ランタイムの削除を試みます。使用中のディレクトリは残る場合があります。
 
 <a name="web"></a>
 
@@ -168,6 +168,8 @@ Simulator2 のテストでは対象 CPU に応じて書き込み先のデバイ�
 
 ![GX Works2 と GX Works3 の編集、処理結果の確認、シミュレーションの操作一覧](resources/assets/feature-functions-ja.png)
 
+<a name="source-setup"></a>
+
 ## ソースからの実行とリソース配置
 
 開発には Python **3.13**（CI は **3.13.14**）、Web フロントエンドには Node.js **22.14+** と npm を使用します。Windows ランチャーや x86 ネイティブアダプターのビルドには `%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe` の **.NET Framework 4.0 C# コンパイラー**が必要です。詳細は[コントリビューションガイド](CONTRIBUTING.md#development-environment)と[依存環境](requirements/README.md)を参照してください。
@@ -202,7 +204,7 @@ MCP ツールの開発時は、クライアントのローカル起動引数に 
 
 実機への試運転前に、生成ロジックを実際の CPU、配線、運転モード、機械動作範囲と照合し、対応する GX エディターで検証したうえでメーカー製ソフトウェアから書き込んでください。非常停止、安全インターロック、オーバートラベル保護は独立したハードウェア安全回路または安全システムで実装してください。
 
-オリジナルの作者は [Arienax](https://github.com/Arienax) です。コントリビューターが権利を持つソースコードには [AGPL-3.0](LICENSE) が適用されます。[ライセンス範囲](LICENSE-SCOPE.md)、[第三者の権利表記](THIRD_PARTY_NOTICES.md)、[NOTICE](NOTICE) も参照してください。[コントリビューション](CONTRIBUTING.md) · [Issue](https://github.com/Arienax/gxworks-agent/issues)
+原作者は [Arienax](https://github.com/Arienax) です。[AGPL-3.0-only](LICENSE) に加え、明示された部分には[第 7 条に基づく追加条項](ADDITIONAL-TERMS.md)が適用されます。[適用範囲](LICENSE-SCOPE.md)、[第三者の権利表記](THIRD_PARTY_NOTICES.md)、[NOTICE](NOTICE) をご覧ください。[貢献ガイド](CONTRIBUTING.md) · [Issue](https://github.com/Arienax/gxworks-agent/issues)
 
 ---
 
@@ -211,3 +213,7 @@ MCP ツールの開発時は、クライアントのローカル起動引数に 
 GXWorks Agent が作業時間の短縮に役立ったら、コーヒー一杯分のご支援をいただけるとうれしいです。[Afdian（愛発電）](https://ifdian.net/a/arienax) から、または下のコードを WeChat で読み取って応援できます。
 
 <img src="resources/assets/wechat-reward.jpg" width="320" alt="WeChat の支援用コード">
+
+## 商用ライセンス
+
+AGPL と適用される追加条項に従う商用利用に別途の許諾は不要です。別条件での再配布や OEM 組み込みをご希望の場合は Arienax（[Arienax1226@gmail.com](mailto:Arienax1226@gmail.com)）までお問い合わせください。

@@ -12,12 +12,12 @@ GXWorks Agent 是一套面向三菱 PLC 的工程工具链，可通过 MCP 接�
 
 ## 快速上手
 
-下载 Windows 10/11 x64 发布包并完整解压。两款可执行包均自带 Python 运行时，无需额外安装 Node.js。[下载发布包](https://github.com/Arienax/gxworks-agent/releases/latest)
+从[发布页](https://github.com/Arienax/gxworks-agent/releases/latest)下载 MCP 压缩包，在 Windows 10/11 x64 上完整解压。实际提供的文件以各版本发布页为准。若需要 Web 工作台而发布页未提供 Full 包，可[从源码运行](#source-setup)。两种构建均自带 Python 运行时，无需在系统中安装 Node.js。
 
 | 发布包 | 适用场景 | 启动入口 |
 | --- | --- | --- |
 | `GXWorks-Agent-MCP-windows-x64.zip` | 接入 Codex、Claude Desktop、DeepSeek Harness 等 MCP 客户端 | `gxworks-agent-mcp.exe --mode local` |
-| `GXWorks-Agent-Full-windows-x64.zip` | 同时使用 Web 工作台与 MCP，共享运行知识与模板 | `GXWorks-Agent-Launcher.exe` / `gxworks-agent-mcp.exe` |
+| `GXWorks-Agent-Full-windows-x64.zip` | Full 构建（如有提供） — 同时使用 Web 工作台与 MCP，共享运行知识与模板 | `GXWorks-Agent-Launcher.exe` / `gxworks-agent-mcp.exe` |
 
 <a name="mcp"></a>
 
@@ -41,7 +41,7 @@ GXWorks Agent 是一套面向三菱 PLC 的工程工具链，可通过 MCP 接�
 
 三种模式对应的简写参数分别为 `--local`、`--service` 和 `--standalone`。在 `local` 模式下，可先用 `list_projects` 查看已有工程并通过 `select_project(project_id=...)` 切换，或直接调用 `create_project` 指定目标 CPU 与语言（GX Works2 新工程默认为 Ladder）。DeepSeek Harness 用户可搭配 [dsh-gxworks 插件](https://github.com/Arienax/dsh-gxworks)使用。
 
-DeepSeek Harness 可安装单一独立 npm 包 `dsh-gxworks@0.5.0`（约 43 MB），内置 Windows x64 MCP 运行时及 GX Works3 适配器。首次解压时自动尝试清理旧版本的本地运行时目录。仍在使用的目录可能保留。
+DeepSeek Harness 用户可安装 [dsh-gxworks npm 包](https://www.npmjs.com/package/dsh-gxworks)，其中包含 Windows x64 MCP 运行时和 GX Works3 适配器。首次解压时会尝试清理旧版运行时目录，仍在使用的目录可能保留。
 
 <a name="web"></a>
 
@@ -176,6 +176,8 @@ Simulator2 执行测试时按目标 CPU 校验可写软元件和数值范围。`
 
 ![GX Works2 与 GX Works3 的工程编辑、请求恢复和仿真测试入口](resources/assets/feature-functions.png)
 
+<a name="source-setup"></a>
+
 ## 从源码运行与安装资源
 
 源码开发推荐使用 Python **3.13**（CI 固定 **3.13.14**），Web 前端需要 Node.js **22.14+** 与 npm；构建 Windows 启动器或 x86 原生适配器需要位于 `%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe` 的 **.NET Framework 4.0 C# 编译器**。详见[贡献指南](CONTRIBUTING.md#development-environment)与[依赖环境](requirements/README.md)。
@@ -210,7 +212,7 @@ py -3.13 -m venv .venv-mcp
 
 设备投运前，请务必结合实际 CPU、接线、运行模式与机械行程复核生成逻辑，并在对应 GX 编辑器中检查目标工程后再通过厂商软件写入。急停、安全联锁与超程保护必须由独立硬件安全回路或安全系统实现。
 
-项目由 [Arienax](https://github.com/Arienax) 原创，贡献者享有权利的源码采用 [AGPL-3.0](LICENSE) 许可。另见[许可范围](LICENSE-SCOPE.md)、[第三方权利声明](THIRD_PARTY_NOTICES.md)与 [NOTICE](NOTICE)。[贡献指南](CONTRIBUTING.md) · [问题反馈](https://github.com/Arienax/gxworks-agent/issues)
+原作者为 [Arienax](https://github.com/Arienax)。项目采用 [AGPL-3.0-only](LICENSE)，明确标注的材料适用[第 7 条附加条款](ADDITIONAL-TERMS.md)。详见[许可范围](LICENSE-SCOPE.md)、[第三方权利声明](THIRD_PARTY_NOTICES.md)及[署名声明](NOTICE)。[贡献指南](CONTRIBUTING.md) · [问题反馈](https://github.com/Arienax/gxworks-agent/issues)
 
 ---
 
@@ -219,3 +221,7 @@ py -3.13 -m venv .venv-mcp
 如果 GXWorks Agent 帮你省了时间，欢迎通过[爱发电](https://ifdian.net/a/arienax)或用微信扫描下方赞赏码，请我喝杯咖啡。谢谢你的支持！
 
 <img src="resources/assets/wechat-reward.jpg" width="320" alt="微信赞赏码">
+
+## 商业授权
+
+遵守 AGPL 及适用附加条款即可商用，无需另行授权。如需洽谈其他许可条件，例如闭源再分发或 OEM 集成，请联系 Arienax [Arienax1226@gmail.com](mailto:Arienax1226@gmail.com)。

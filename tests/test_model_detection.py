@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 from application.model_detection import inspect_openai_compatible
 from model_runtime.provider import TextDelta, ToolCallEnd
 from agent_runtime.messages import ToolCall
