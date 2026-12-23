@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Documented instruction families, composed by the existing form registry.
 
 These are programming knowledge, not executable effects or call promotions.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Compare a candidate's materialized sources with its frozen implementation plan."""
 from __future__ import annotations
 

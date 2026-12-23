@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Offline source-bound library readback, using independent frozen native inputs.
 
 The original Q06UDV -> L02 library transfer contains ST definitions. FBD cases

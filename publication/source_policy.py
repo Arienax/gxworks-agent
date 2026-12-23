@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Keep research materials and local development output out of source exports."""
 from __future__ import annotations
 
@@ -69,7 +72,7 @@ def exclusion_reason(name: str) -> str | None:
     path = PurePosixPath(name.replace('\\', '/'))
     parts = tuple(part.casefold() for part in path.parts)
     value = path.as_posix().casefold()
-    if value in {'resources/manuals/catalog.json.gz', 'resources/knowledge/third_party_notices.md'}:
+    if value in {'resources/manuals/catalog.json.gz', 'resources/manuals/third_party_notices.md'}:
         return None
     if any(part in CACHE_DIRECTORIES for part in parts):
         return 'local cache or build output'

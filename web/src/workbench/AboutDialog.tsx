@@ -1,13 +1,19 @@
 // Copyright 2026 Arienax
-// Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
-import { Github } from "lucide-react";
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+/// <reference types="vite/client" />
+
+import { Download, Github } from "lucide-react";
+// Keep license downloads local to this build, including in offline installations.
+import licenseUrl from "../../../LICENSE?url&inline";
+import termsUrl from "../../../ADDITIONAL-TERMS.md?url&inline";
 import { Modal } from "../components/ui";
 
 export const AUTHOR_NAME = "Arienax";
 export const AUTHOR_URL = "https://github.com/Arienax";
 export const PROJECT_URL = "https://github.com/Arienax/gxworks-agent";
 export const COPYRIGHT_NOTICE = "© 2026 Arienax";
-export const LICENSE_NAME = "AGPL-3.0";
+export const LICENSE_NAME = "AGPL-3.0-only";
 
 export function AboutDialog({
   open,
@@ -50,10 +56,21 @@ export function AboutDialog({
             </a>
           </dd>
           <dt>{t("许可协议")}</dt>
-          <dd>{LICENSE_NAME}</dd>
+          <dd>
+            <a href={licenseUrl} download="LICENSE.txt">
+              <Download size={14} aria-hidden="true" /> {t("下载")} {LICENSE_NAME}
+            </a>
+          </dd>
+          <dt>{t("附加条款")}</dt>
+          <dd>
+            <a href={termsUrl} download="ADDITIONAL-TERMS.md">
+              <Download size={14} aria-hidden="true" /> {t("下载")} ADDITIONAL-TERMS.md
+            </a>
+          </dd>
         </dl>
+        <p>{t("您可依照 AGPLv3 及适用的附加条款再分发本软件。除法律规定或另有约定外，本软件不附带任何担保。")}</p>
         <p className="muted">
-          {t("本工作台与发行包随附 NOTICE 文件，其中注明原作者与原始仓库地址。")}
+          {t("本版本的许可、附加条款和署名详见随附的 LICENSE、ADDITIONAL-TERMS.md 和 NOTICE 文件。")}
         </p>
       </section>
     </Modal>

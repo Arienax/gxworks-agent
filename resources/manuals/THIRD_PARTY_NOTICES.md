@@ -2,7 +2,7 @@
 
 ## gxw2-skill
 
-The optional RAG import pipeline can ingest material from `Serhioromano/gxw2-skill`, pinned by `resources/knowledge/external_sources.json` to a specific commit. Generated knowledge databases may therefore contain excerpts derived from that project.
+The optional RAG import pipeline can ingest material from `Serhioromano/gxw2-skill`, at a revision specified by the optional private import manifest (`resources/knowledge/external_sources.json`, not distributed here). Generated knowledge databases may therefore contain excerpts derived from that project.
 
 Copyright (c) 2025 Sergey Romanov
 

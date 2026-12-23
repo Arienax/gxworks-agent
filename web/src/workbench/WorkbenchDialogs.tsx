@@ -1,16 +1,19 @@
 // Copyright 2026 Arienax
-// Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 import { Suspense, lazy } from "react";
 import { Button, Modal } from "../components/ui";
 import { DataView } from "../workbench/ResultViews";
-import { AboutDialog } from "./AboutDialog";
 import { ReportDialog, reportDialogFields } from "./ReportDialog";
 import { SFCRequirementDialog, sFCRequirementDialogFields } from "./SFCRequirementDialog";
 import { SettingsDialog, settingsDialogFields } from "./SettingsDialog";
 import { workbenchDialogsFields } from "./dialogFields";
 import type { WorkbenchModel } from "./useWorkbenchController";
 import { pickView } from "./viewProps";
+const AboutDialog = lazy(() =>
+  import("./AboutDialog").then((module) => ({ default: module.AboutDialog })),
+);
 const NewProjectDialog = lazy(() =>
   import("../workbench/NewProjectDialog").then((module) => ({ default: module.NewProjectDialog })),
 );
@@ -108,7 +111,11 @@ export function WorkbenchDialogs(props: Props) {
       >
         <DataView value={environment} />
       </Modal>
-      <AboutDialog open={modal === "about"} onClose={() => setModal("")} t={t} />
+      {modal === "about" && (
+        <Suspense fallback={null}>
+          <AboutDialog open onClose={() => setModal("")} t={t} />
+        </Suspense>
+      )}
       <ReportDialog {...pickView(props, reportDialogFields)} />
       <SFCRequirementDialog {...pickView(props, sFCRequirementDialogFields)} />
     </>

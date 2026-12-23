@@ -1,5 +1,6 @@
 # Copyright 2026 Arienax
-# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Build lean MCP and combined Web/MCP (Full) Windows distributions."""
 from __future__ import annotations
@@ -26,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'src') not in sys.path:
     sys.path.insert(0, str(ROOT / 'src'))
 from knowledge.mode import runtime_corpus_label
+from shared.project_info import PROJECT_VERSION
 
 
 def main():
@@ -39,8 +41,10 @@ def main():
     parser.add_argument('--skip-frontend', action='store_true')
     parser.add_argument('--dsh-source', type=Path,
                         help='DSH SDK source or prebuilt runtime root (also GXWORKS_DSH_SOURCE); required for Full')
-    parser.add_argument('--version', default='0.6.1')
+    parser.add_argument('--version', default=PROJECT_VERSION, type=str.strip)
     args = parser.parse_args()
+    if not args.version:
+        parser.error('--version must not be empty')
     if args.knowledge_profile == 'full_facts' and args.resource_root is None:
         parser.error('--resource-root is required with --knowledge-profile full_facts')
     output = args.output.resolve()
@@ -154,9 +158,9 @@ def _build(args, output, parser):
         if component == 'full':
             run('build-web-launcher', [sys.executable, str(ROOT / 'scripts/build_web_launcher.py'),
                                        str(package / 'GXWorks-Agent-Launcher.exe')])
-        stage_notices(package, component, profile=profile)
+        stage_notices(package, component, profile=profile, source_commit=commit)
         (package / 'release.json').write_text(json.dumps({'version': args.version,
-            'source_commit': commit, 'component': component, 'license': 'AGPL-3.0',
+            'source_commit': commit, 'component': component, 'license': 'AGPL-3.0-only',
             'entrypoints': ['gxworks-agent-mcp.exe'] + (['GXWorks-Agent-Web.exe', 'GXWorks-Agent-Launcher.exe'] if component == 'full' else []),
             'runtime_corpus': runtime_corpus_label(profile),
             **({'generation_runtime': 'bundled-dsh'} if component == 'full' else {})}, indent=2) + '\n', encoding='utf-8')

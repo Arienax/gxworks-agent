@@ -73,6 +73,6 @@
     {"paths": ["tests/fixture_cache.py"], "domains": ["architecture", "gxw", "plc", "web"]},
     {"paths": ["resources/gxw/**", "resources/templates/**", "resources/native/**"], "domains": ["gxw", "native"]},
     {"paths": ["private/research/**", "private/tests/fixtures/**"], "domains": ["gxw", "native", "plc"]},
-    {"paths": ["README*", "LICENSE*", "NOTICE*", "docs/**", "skills/*.md", "private/skills/*.md", "private/docs/**", "private/acceptance/**", "private/local/**"], "domains": []}
+    {"paths": ["README*", "LICENSE*", "ADDITIONAL-TERMS.md", "NOTICE*", "docs/**", "skills/*.md", "private/skills/*.md", "private/docs/**", "private/acceptance/**", "private/local/**"], "domains": []}
   ]
 }

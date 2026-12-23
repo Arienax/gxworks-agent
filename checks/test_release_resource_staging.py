@@ -1,9 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Exercise release.main staging without building Windows executables."""
 import gzip
 import json
 import os
 import subprocess
 from pathlib import Path
+import runpy
 import shutil
 import sys
 import tempfile
@@ -16,6 +20,7 @@ import runtime_knowledge_resources as collector
 from test_instruction_owner_store import fixture
 from knowledge.runtime_fact_publication import OwnerStoreWriter
 from plc.instruction_owner_store import OwnerDefinitionStore
+from shared import project_info
 
 
 class StopBeforeHelpers(Exception):
@@ -23,6 +28,32 @@ class StopBeforeHelpers(Exception):
 
 
 class ReleaseStagingTests(unittest.TestCase):
+    def test_mcp_version_matches_release_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ['build_release', '--output', tmp]
+            with patch.object(sys, 'argv', argv), patch.object(build_release, '_build') as build:
+                build_release.main()
+                self.assertEqual(build.call_args.args[0].version, project_info.MCP_SERVER_INFO['version'])
+                argv.extend(['--version', '1.2.3-rc.4'])
+                build_release.main()
+            version = build.call_args.args[0].version
+            self.assertEqual(version, '1.2.3-rc.4')
+            manifest = Path(tmp) / 'release.json'
+            manifest.write_text(json.dumps({'version': version}), encoding='utf-8')
+
+            def reported_version():
+                return runpy.run_path(project_info.__file__)['MCP_SERVER_INFO']['version']
+
+            with patch.object(sys, 'executable', str(Path(tmp) / 'gxworks-agent-mcp.exe')):
+                self.assertEqual(reported_version(), project_info.PROJECT_VERSION)
+                with patch.object(sys, 'frozen', True, create=True):
+                    self.assertEqual(reported_version(), version)
+                    manifest.unlink()
+                    self.assertEqual(reported_version(), project_info.PROJECT_VERSION)
+                    for data in ('invalid', '[]', '{"version": 42}', '{"version": " "}'):
+                        manifest.write_text(data, encoding='utf-8')
+                        self.assertEqual(reported_version(), project_info.PROJECT_VERSION)
+
     def prepare(self, root, mode):
         catalog = root / 'resources/instructions/mitsubishi'
         knowledge = root / 'resources/knowledge/runtime'

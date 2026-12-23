@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Private scheduling pointers for a fixed instruction scope, never a ledger.
 
 Initialization reads owner admission headers once. A stored True is only a

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Compile programming semantics into an existing v4 owner-store format.
 
 The source index is an offline compilation input. Runtime retrieval reads only

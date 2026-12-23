@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """X535 source rows keep BINHA/BINHAP output devices distinct from input devices."""
 from __future__ import annotations
 

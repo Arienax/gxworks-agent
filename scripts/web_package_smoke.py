@@ -1,5 +1,6 @@
 # Copyright 2026 Arienax
-# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Check a built Web package without creating a project or invoking GX/MX.
 
@@ -32,7 +33,9 @@ def check_package(package, archive_path=None):
         "pattern_library.json", "plc_models.json", "resources/instructions/control_runtime.json",
         "knowledge/THIRD_PARTY_NOTICES.md", "resources/locales/en.json",
         "resources/locales/ja.json", "simulator-gateway/PlcAi.GxSimulator2Gateway.exe",
-        "README.md", "README.zh-CN.md", "LICENSE", "LICENSE-SCOPE.md", "THIRD_PARTY_NOTICES.md",
+        "README.md", "README.zh-CN.md", "README.ja.md", "LICENSE", "NOTICE", "ADDITIONAL-TERMS.md",
+        "LICENSE-SCOPE.md", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES/README.md",
+        "THIRD_PARTY_LICENSES/frontend/react-remove-scroll-bar/LICENSE",
     )
     for name in required:
         if not (package / name).is_file():

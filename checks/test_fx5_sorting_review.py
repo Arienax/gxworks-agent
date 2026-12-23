@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 import unittest
 from tools.fact_fx5_sorting_review import review_sorting_precaution, _PARTIAL, _SAME_RIGHT, _LEFT, _TEXT
 from tools.fact_fx5_precaution_review import review_precaution_clause

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 from gxw.models import NodeKind, Point, PortDescriptor, Rect, StructuredBlock, StructuredNode
 from gxw.models import StructuredProgram, StructuredWire
 from gxw.topology import layout_metrics

@@ -1,25 +1,41 @@
 # Licensing / 许可范围
 
-The project-authored source, documentation, configuration and examples in this
-repository are offered under [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE), except where a file
-states another license. Copyright 2026 Arienax; the original project and author
-attribution are recorded in [NOTICE](NOTICE). Contributors retain their own
-copyright. This release does not relicense earlier copies distributed under
-different terms.
+## Project code and documentation
 
-The included `src/gxw/templates/` files are blank project files saved with GX
-Works2 and the project's data needed to create and edit native engineering
-projects. They contain no redistributed manuals or third-party sample programs.
-AGPL-3.0 covers only rights held by project contributors. It grants no rights
-to GX Works2, GX Works3, MX Component, Mitsubishi Electric trademarks or third-party data in native files. Users obtain licensed local installations and comply with the applicable terms. IEC 61131-10 and PLCopen XML retain their applicable rights and terms.
+Unless marked otherwise, project-authored source, documentation, configuration
+and examples are licensed under [AGPL-3.0-only](LICENSE). Copyright 2026
+Arienax. See [NOTICE](NOTICE) for the original attribution. The
+[Section 7 terms](ADDITIONAL-TERMS.md) apply to material marked with a reference to that
+file, to the extent authorized by the copyright holders. Contributors retain
+their copyright. Earlier copies keep their original terms.
 
-Vendor manuals, derived knowledge databases and original instruction catalogs,
-local reverse-engineering evidence, and internal development documents are not
-included. Installed npm/Python dependencies retain their own licenses; see
+## Third-party rights
+
+The included `src/gxw/templates/` files are blank projects saved with GX
+Works2 and project data needed to create and edit native engineering projects.
+They contain no redistributed manuals or third-party sample programs. The
+project license and any separate license from Arienax cover only rights the
+licensor can grant. They give no rights to GX Works2, GX Works3, MX Component,
+Mitsubishi Electric trademarks or third-party data in native files. Users
+obtain licensed local installations and comply with applicable terms.
+IEC 61131-10 and PLCopen XML retain their applicable rights and terms.
+
+Vendor manuals, derived knowledge databases, original instruction catalogs,
+local reverse-engineering evidence and internal development documents are
+excluded from the public source tree. Vendored code, including the DeepSeek
+Harness SDK, and npm/Python dependencies keep their own licenses. See
 [third-party notices](THIRD_PARTY_NOTICES.md).
 
-本仓库中由项目贡献者创作的源码、文档、配置和示例采用 AGPL-3.0（[GNU Affero General Public License v3.0](LICENSE)）；单独标明
-许可的文件除外。随源码提供的 GXW 工程模板是运行必需资源，不包含三菱手册或
-第三方示例程序。AGPL-3.0 覆盖贡献者拥有的权利。GX Works2、GX Works3、MX Component、三菱商标和原生工程中的第三方内容继续适用各自的许可与权利。旧版本仍适用其发布时的许可。
+## 许可范围
+
+除另有标注外，项目自有源码、文档、配置和示例采用 [AGPL-3.0-only](LICENSE)。
+原始署名见 [NOTICE](NOTICE)。[第 7 条附加条款](ADDITIONAL-TERMS.md) 仅在
+著作权人授权范围内适用于明确引用该文件的材料。贡献者保留各自著作权，
+此前发布的副本沿用原许可。
+
+随附的 GXW 模板为创建和编辑工程所需的空白文件及项目数据，不包含厂商手册
+或第三方示例程序。项目许可及另行商定的许可仅涉及许可人有权授予的权利。
+GX Works2、GX Works3、MX Component、三菱商标及原生工程中的第三方内容保留
+各自的权利。DeepSeek Harness SDK 及其他依赖沿用各自许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
 See [interface provenance](docs/INTERFACE-PROVENANCE.md), the [interoperability principles](docs/INTEROPERABILITY.md), and [native capabilities](docs/NATIVE-CAPABILITIES.md).

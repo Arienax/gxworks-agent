@@ -1,5 +1,6 @@
 # Copyright 2026 Arienax
-# Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Audit and exercise executable distributions in isolated temporary state."""
 from __future__ import annotations
@@ -31,7 +32,8 @@ def package_profile(package):
 def audit(package, component):
     from runtime_knowledge_resources import audit_packaged_knowledge
     audit_packaged_knowledge(package, profile=package_profile(package))
-    required = {"LICENSE", "NOTICE", "LICENSE-SCOPE.md", "THIRD_PARTY_NOTICES.md",
+    required = {"LICENSE", "NOTICE", "ADDITIONAL-TERMS.md", "LICENSE-SCOPE.md", "THIRD_PARTY_NOTICES.md",
+                "THIRD_PARTY_LICENSES/frontend/react-remove-scroll-bar/LICENSE",
                 "docs/INTEROPERABILITY.md", "docs/INTERFACE-PROVENANCE.md", "docs/NATIVE-CAPABILITIES.md",
                 "THIRD_PARTY_LICENSES/README.md", "gxw/templates/fx3u.gxw",
                 "gxw/templates/blank-fbd-projects.zip.xz",
@@ -39,6 +41,8 @@ def audit(package, component):
                 "resources/instructions/mitsubishi/fx3u_step_widths.json"}
     for name in required:
         assert (package / name).is_file(), name
+    for dependency in ('py7zr', 'tree-sitter', 'tree-sitter-iec61131-3-st'):
+        assert any((package / 'THIRD_PARTY_LICENSES' / dependency).glob('*-LICENSE*')), dependency
     # FX5/GX Works3 PWM software contracts remain frozen outside this release.
     for name in ('pwm_contract.generated.json', 'pwm_reviewed_facts.json'):
         assert not (package / 'resources/instructions/mitsubishi' / name).exists(), name

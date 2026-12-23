@@ -1,5 +1,6 @@
 // Copyright 2026 Arienax
-// Licensed under the GNU Affero General Public License v3.0. See LICENSE for the license terms.
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 export type Locale = "zh-CN" | "en" | "ja";
 const words: Record<string, string> = {
@@ -1227,7 +1228,9 @@ const words: Record<string, string> = {
   "原作者": "Original author",
   "原始仓库": "Original repository",
   "许可协议": "License",
-  "本工作台与发行包随附 NOTICE 文件，其中注明原作者与原始仓库地址。": "This workbench and every release package include the NOTICE file naming the original author and repository.",
+  "附加条款": "Additional terms",
+  "您可依照 AGPLv3 及适用的附加条款再分发本软件。除法律规定或另有约定外，本软件不附带任何担保。": "You may redistribute this software under the AGPLv3 and any applicable additional terms. This software comes without warranty unless required by law or otherwise agreed.",
+  "本版本的许可、附加条款和署名详见随附的 LICENSE、ADDITIONAL-TERMS.md 和 NOTICE 文件。": "See the LICENSE, ADDITIONAL-TERMS.md and NOTICE files included with this version for its terms and attribution.",
 };let japanese: Record<string, string> | null = null;
 
 export const japaneseLoaded = () => japanese !== null;

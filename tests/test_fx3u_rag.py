@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 from knowledge.fact_queries import query_is_direction_output_assignment
 
 from tools.offline_inputs import private_path

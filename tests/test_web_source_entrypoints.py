@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Source Web entrypoints and isolated settings diagnostics without npm or GX."""
 from pathlib import Path
 
@@ -85,25 +88,86 @@ def test_release_notices_keep_working_demos_and_component_launchers(tmp_path, mo
     from scripts import release_notices
     source = tmp_path / 'source'
     (source / 'docs').mkdir(parents=True)
-    notices = ('LICENSE', 'NOTICE', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md',
-               'docs/INTEROPERABILITY.md', 'docs/INTERFACE-PROVENANCE.md', 'docs/NATIVE-CAPABILITIES.md')
-    for name in (*notices, 'README.md', 'README.zh-CN.md', 'README.ja.md', 'CHANGELOG.md'):
-        (source / name).write_text(f'{name}\nCopyright 2026 Arienax · 原作者\n![Demo](resources/assets/demo.gif)\n', encoding='utf-8')
+    notices = ('LICENSE', 'NOTICE', 'ADDITIONAL-TERMS.md', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md',
+               'docs/INTEROPERABILITY.md', 'docs/INTERFACE-PROVENANCE.md')
+    for name in (*notices, 'CHANGELOG.md'):
+        (source / name).write_text(f'{name}\nCopyright 2026 Arienax · 原作者\n', encoding='utf-8')
+    for name in ('README.md', 'README.zh-CN.md', 'README.ja.md'):
+        (source / name).write_text(
+            '![Demo](resources/assets/demo.gif)\n<img src="resources/assets/support.jpg">\n'
+            '[Terms](ADDITIONAL-TERMS.md) [Development](CONTRIBUTING.md#development-environment)',
+            encoding='utf-8')
+    (source / 'CONTRIBUTING.md').touch()
+    (source / 'docs/guide.md').touch()
+    (source / 'docs/NATIVE-CAPABILITIES.md').write_text(
+        '[Guide](guide.md#声明登记边界) [Scope](../LICENSE-SCOPE.md) `Word[Signed](0..1)`', encoding='utf-8')
     (source / 'resources/assets').mkdir(parents=True)
     (source / 'resources/assets/demo.gif').write_bytes(b'GIF89a')
+    (source / 'resources/assets/support.jpg').write_bytes(b'JPG')
+    (source / 'web').mkdir()
+    (source / 'web/package-lock.json').write_text('{"packages": {}}', encoding='utf-8')
     package = tmp_path / 'package'
     package.mkdir()
     monkeypatch.setattr(release_notices, 'ROOT', source)
     monkeypatch.setattr(release_notices.metadata, 'distributions', lambda: [])
-    release_notices.stage(package, component)
+    release_notices.stage(package, component, source_commit='abc123')
     assert not tuple(package.glob('*.cmd'))
     for name in notices:
         assert (package / name).read_bytes() == (source / name).read_bytes()
+    base = 'https://github.com/Arienax/gxworks-agent/blob/abc123/'
+    guide = (package / 'docs/NATIVE-CAPABILITIES.md').read_text(encoding='utf-8')
+    assert base + 'docs/guide.md#声明登记边界' in guide
+    assert '[Scope](../LICENSE-SCOPE.md) `Word[Signed](0..1)`' in guide
     for name in ('README.md', 'README.zh-CN.md', 'README.ja.md'):
         readme = (package / name).read_text(encoding='utf-8')
+        assert '[Terms](ADDITIONAL-TERMS.md)' in readme
+        assert base + 'CONTRIBUTING.md#development-environment' in readme
         if component == 'mcp':
             assert '(resources/assets/' not in readme
-            assert 'https://raw.githubusercontent.com/Arienax/gxworks-agent/main/resources/assets/demo.gif' in readme
+            raw = 'https://raw.githubusercontent.com/Arienax/gxworks-agent/abc123/resources/assets/'
+            assert raw + 'demo.gif' in readme
+            assert f'src="{raw}support.jpg"' in readme
         else:
             assert (package / 'resources/assets/demo.gif').read_bytes() == b'GIF89a'
+            assert (package / 'resources/assets/support.jpg').read_bytes() == b'JPG'
+            assert '![Demo](resources/assets/demo.gif)' in readme
+            assert 'src="resources/assets/support.jpg"' in readme
     assert (package / 'resources/assets').exists() == (component == 'full')
+
+
+def test_frontend_notices_require_installed_licenses_and_fill_known_npm_omission(tmp_path, monkeypatch):
+    import json
+    from scripts import release_notices
+    monkeypatch.setattr(release_notices, 'ROOT', tmp_path)
+    web = tmp_path / 'web'
+    web.mkdir()
+    output = tmp_path / 'licenses'
+    name = 'react-remove-scroll-bar'
+    item = {'name': name, 'version': '2.3.8', 'license': 'MIT'}
+    path = 'node_modules/' + name
+    lock = web / 'package-lock.json'
+    lock.write_text(json.dumps({'packages': {path: item}}), encoding='utf-8')
+    with pytest.raises(FileNotFoundError, match='npm ci'):
+        release_notices._stage_frontend(output)
+    (web / path).mkdir(parents=True)
+    manifest = web / path / 'package.json'
+    manifest.write_text(json.dumps(item), encoding='utf-8')
+    upstream = Path('packaging/licenses/react-remove-scroll-bar-2.3.8.LICENSE')
+    (tmp_path / upstream.parent).mkdir(parents=True)
+    (tmp_path / upstream).write_bytes((ROOT / upstream).read_bytes())
+    release_notices._stage_frontend(output)
+    license_file = output / 'frontend' / name / 'LICENSE'
+    assert license_file.read_bytes() == (ROOT / upstream).read_bytes()
+    assert 'Copyright (c) 2025 Anton Korzunov' in license_file.read_text(encoding='utf-8')
+    item['version'] = '2.3.9'
+    manifest.write_text(json.dumps(item), encoding='utf-8')
+    with pytest.raises(ValueError, match='npm ci'):
+        release_notices._stage_frontend(output)
+    lock.write_text(json.dumps({'packages': {path: item}}), encoding='utf-8')
+    with pytest.raises(FileNotFoundError, match='Missing frontend license'):
+        release_notices._stage_frontend(output)
+    (web / path / 'LICENSE').write_bytes(b'New release license')
+    (web / path / 'CopyrightNotice.txt').write_bytes(b'Credits')
+    release_notices._stage_frontend(output)
+    assert license_file.read_bytes() == b'New release license'
+    assert (license_file.parent / 'CopyrightNotice.txt').read_bytes() == b'Credits'

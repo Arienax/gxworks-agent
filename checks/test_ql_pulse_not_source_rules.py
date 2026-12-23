@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Own X Native pulse-NOT contracts must retain their actual source boundaries."""
 from types import SimpleNamespace
 from unittest.mock import patch

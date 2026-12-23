@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Inventory installed instruction content once, without compiling or admitting calls.
 
 The unit identity is a registered base family plus its real interface and source

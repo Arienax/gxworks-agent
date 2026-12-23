@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """BACOS owns a three-word BCD input record, not a scalar or a REAL call."""
 import pytest
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry

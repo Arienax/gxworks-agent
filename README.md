@@ -12,12 +12,12 @@ GXWorks Agent is an engineering toolkit for Mitsubishi PLCs. Connect your own mo
 
 ## Quick start
 
-Download a Windows 10/11 x64 release package and extract the entire ZIP. Both executable packages bundle their own Python runtime and require no system Node.js installation. [Downloads](https://github.com/Arienax/gxworks-agent/releases/latest)
+Download the MCP ZIP from [Releases](https://github.com/Arienax/gxworks-agent/releases/latest) and extract it in full on Windows 10/11 x64. Available assets vary by release. If you need the Web workbench and no Full ZIP is listed, [run from source](#source-setup). Both builds include Python and run without a system Node.js installation.
 
 | Package | Best for | Entry point |
 | --- | --- | --- |
 | `GXWorks-Agent-MCP-windows-x64.zip` | Connecting MCP clients such as Codex, Claude Desktop, or DeepSeek Harness | `gxworks-agent-mcp.exe --mode local` |
-| `GXWorks-Agent-Full-windows-x64.zip` | Using both the Web workbench and MCP with shared runtime resources | `GXWorks-Agent-Launcher.exe` / `gxworks-agent-mcp.exe` |
+| `GXWorks-Agent-Full-windows-x64.zip` | Full build (when available) — Using both the Web workbench and MCP with shared runtime resources | `GXWorks-Agent-Launcher.exe` / `gxworks-agent-mcp.exe` |
 
 <a name="mcp"></a>
 
@@ -41,7 +41,7 @@ The default keeps named tools and short startup instructions. For clients that s
 
 Shorthand flags are `--local`, `--service`, and `--standalone`. In `local` mode, use `list_projects` and `select_project(project_id=...)` to switch to an existing project, or call `create_project` with the target CPU and language (GX Works2 defaults to Ladder). DeepSeek Harness users can pair this with the [dsh-gxworks plugin](https://github.com/Arienax/dsh-gxworks).
 
-DeepSeek Harness can install `dsh-gxworks@0.5.0` as a single self-contained npm package (about 43 MB). It bundles the Windows x64 MCP runtime, including the GX Works3 adapter. First extraction automatically attempts to remove older local runtime directories. In-use directories can remain.
+DeepSeek Harness users can install the [dsh-gxworks npm package](https://www.npmjs.com/package/dsh-gxworks). It includes the Windows x64 MCP runtime and GX Works3 adapter. On first extraction it tries to remove older runtime directories, skipping those still in use.
 
 <a name="web"></a>
 
@@ -176,6 +176,8 @@ Simulator2 tests validate device addresses and stimulus values against the targe
 
 ![GX Works2 and GX Works3 entry points for editing, request recovery, and simulation](resources/assets/feature-functions-en.png)
 
+<a name="source-setup"></a>
+
 ## Run from source and install resources
 
 Development uses Python **3.13** (CI pins **3.13.14**) and Node.js **22.14+** with npm for the Web frontend. Building the Windows launcher or x86 native adapters requires the **.NET Framework 4.0 C# compiler** at `%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe`. See the [contributor guide](CONTRIBUTING.md#development-environment) and [dependency environments](requirements/README.md).
@@ -210,7 +212,7 @@ For specification-driven generation, read `get_project_spec`, submit `changes` t
 
 Before commissioning any machine, verify generated logic against the actual CPU, wiring, operating modes, and mechanical limits, and validate the project in the corresponding GX editor before writing through vendor software. Emergency stops, safety interlocks, and overtravel protection must be implemented in independent hardware safety circuits or safety systems.
 
-Originally created by [Arienax](https://github.com/Arienax). Contributor-owned source is licensed under [AGPL-3.0](LICENSE). See [license scope](LICENSE-SCOPE.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [NOTICE](NOTICE). [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/Arienax/gxworks-agent/issues)
+Originally developed by [Arienax](https://github.com/Arienax). The project uses [AGPL-3.0-only](LICENSE) with [Section 7 terms](ADDITIONAL-TERMS.md) for marked material. See [license scope](LICENSE-SCOPE.md), [third-party notices](THIRD_PARTY_NOTICES.md) and [NOTICE](NOTICE). [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/Arienax/gxworks-agent/issues)
 
 ---
 
@@ -219,3 +221,7 @@ Originally created by [Arienax](https://github.com/Arienax). Contributor-owned s
 If GXWorks Agent has saved you time, you can buy me a coffee on [Afdian](https://ifdian.net/a/arienax) or scan the code below with WeChat. Thanks for your support!
 
 <img src="resources/assets/wechat-reward.jpg" width="320" alt="WeChat tip code">
+
+## Commercial licensing
+
+Commercial use under the AGPL and applicable additional terms requires no separate license. To discuss other terms for proprietary redistribution or OEM integration, contact Arienax at [Arienax1226@gmail.com](mailto:Arienax1226@gmail.com).

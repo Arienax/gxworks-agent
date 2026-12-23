@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """DBL(P) own X285/P221–222 signed conversion; Native and structured distinct."""
 import copy,json
 from pathlib import Path

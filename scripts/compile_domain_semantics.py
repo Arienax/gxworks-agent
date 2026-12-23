@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Compile reviewed non-instruction knowledge into the existing fact corpus.
 
 The source index is read only. Other domains and instruction-owner resources are

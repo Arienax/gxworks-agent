@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Keep presentation tests independent of the user's saved application locale."""
 
 from tools.offline_inputs import private_path, private_root
