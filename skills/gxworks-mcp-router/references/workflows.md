@@ -211,9 +211,25 @@ GX Works2 活编辑回执的 `software_version` 来自已绑定进程。`verifie
 
 在原工程用 `get_operation_status` 传入 `version_id` 和本次 `run_ids`，需要实际 Simulator2 结果时在 `required_checks` 中指定 `simulator2`。分开报告版本保存、原生检查和测试结果，重新编辑后按新版本核对。
 
-需要自动化测试时，使用 Web 工作台中绑定当前启用 Ladder 版本的测试计划。按审批设置获批后，工作台导入程序与注释、准备 Simulator2、分步写入激励并检查响应。按版本查看执行结果、断言和轨迹。MCP 的 `prepare_simulator_scenario` 返回计划，`execution_started=false` 表示尚未执行。
+在 local 模式用 `connect_simulator(plc_model="FX3U")` 连接已启动的目标，按实际 CPU 替换型号。从 `targets` 取 `target_ref`，后续操作使用同一引用。普通软元件写入可调用 `write_simulator_devices`，例如传 `values={"M0":1,"D10":120}`。这次写入不会锁定值，扫描程序可再次改写。
 
-实时观察时用 `connect_simulator` 连接目标，查看状态、读取设备或用 `start_simulator_trace` 开始只读采样。读取 `get_simulator_trace` 后结束自己的采样。除非返回证实程序身份匹配，不能把观测结果归因于本次生成程序。下载、RUN、写入或强制设备需要相应工具及明确授权，不能从生成或观察请求推导。
+多步验证用 `run_simulator_scenario`。假设测试逻辑让 Y0 跟随 X0，可用以下参数。每步按写入、等待、读取、断言的顺序执行，断言地址须出现在该步 `reads` 中。
+
+```json
+{
+  "target_ref": "<target_ref>",
+  "steps": [
+    {"label":"按下","writes":{"X0":1},"wait_ms":150,"reads":["Y0"],"expect":{"Y0":1}},
+    {"label":"松开","writes":{"X0":0},"wait_ms":150,"reads":["Y0"],"expect":{"Y0":0}}
+  ]
+}
+```
+
+已有类型化计划时，用 `prepare_simulator_scenario` 返回的 `view_ref` 或 `suite` 替换上述 `steps`。也可直接传原始 `config`。声明为 input 的 X/M/D 信号需在 `initial` 中给出初值。执行后检查 `results[].assertions` 和 `invariant_violations`，用执行结果中新的 `view_ref` 调用 `get_simulator_trace`。没有构建 Web 前端时仍可执行，`url` 为空。
+
+需要将回归记录保存到当前 Ladder 版本时，用 Web 工作台的测试计划。获批后工作台导入程序与注释、准备 Simulator2、执行测试并保存结果。
+
+实时观察用 `start_simulator_trace`，读取 `get_simulator_trace` 后用 `stop_simulator_trace` 结束采样。采样和准备计划都不会触发写入。连接已有目标时 `program_correspondence` 为 `unverified`，结果只描述本次仿真，不能证明某一版本已下载执行。
 
 ## 指定本地模型与 token 统计
 

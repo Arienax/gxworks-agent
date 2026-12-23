@@ -413,8 +413,7 @@ class GXSimulatorGatewayClient:
             raise RuntimeError("GX Simulator2 gateway is not connected")
         return self._read_plan(native_simulator_read_plan(list(addresses), self.plc_model))
 
-    def read_bound(self, plan, target_binding):
-        """Observe an already-connected, attested target without opening/writing."""
+    def _bound_health(self, target_binding):
         if not isinstance(target_binding, str) or not target_binding:
             raise GatewayProtocolError("A discovered simulator target binding is required")
         health = self.health()
@@ -423,6 +422,32 @@ class GXSimulatorGatewayClient:
             raise GatewayOperationError("Simulator-only route is not attested", code="PERMISSION_DENIED")
         if not health.get("connected") or health.get("target_binding") != target_binding:
             raise GatewayOperationError("Simulator target changed", code="STALE_SIMULATOR_TARGET")
+        return health
+
+    def write_bound(self, plan, target_binding, plc_model):
+        """Write only on the selected connection, including when another client opened it."""
+        from plc.device_policy import DevicePolicyError, native_simulator_model
+        health = self._bound_health(target_binding)
+        capabilities = health.get("capabilities")
+        if not isinstance(capabilities, Mapping) or capabilities.get("bound_device_write") is not True:
+            raise GatewayOperationError(
+                "当前网关不支持绑定目标写入，请用 tools/build_simulator_gateway.ps1 重新构建并重启网关。",
+                code="SIMULATOR_GATEWAY_UPDATE_REQUIRED")
+        try:
+            if native_simulator_model(health) != plc_model:
+                raise GatewayOperationError("Simulator CPU changed", code="SIMULATOR_TARGET_MISMATCH")
+        except DevicePolicyError as error:
+            raise GatewayOperationError(str(error), code=error.code) from error
+        result = self._request("POST", "/devices/write", {
+            "protocol_version": GATEWAY_PROTOCOL_VERSION, "devices": plan, "target_binding": target_binding})
+        if (result.get("target_binding") != target_binding or result.get("simulator_only") is not True
+                or result.get("route") != "GX Simulator2" or type(result.get("written")) is not int
+                or result["written"] != len(plan)):
+            raise GatewayProtocolError("Simulator write acknowledgement does not match the target or device count")
+
+    def read_bound(self, plan, target_binding):
+        """Observe an already-connected, attested target without opening/writing."""
+        self._bound_health(target_binding)
         result = self._request("POST", "/observations/read", {
             "protocol_version": GATEWAY_PROTOCOL_VERSION, "devices": plan, "target_binding": target_binding})
         values = result.get("values")

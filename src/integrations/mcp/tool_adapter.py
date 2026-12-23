@@ -19,7 +19,7 @@ from agent_runtime.plc_tools import FORBIDDEN_TOOL_NAMES, SAFE_TOOL_NAMES
 from agent_runtime.runtime import ToolRuntime, public_tool_result_data
 from agent_runtime.tool_policy import (
     GX3_AUTHORING_TOOL_NAMES, GX3_INSPECTION_TOOL_NAMES, LIVE_EDITOR_READ_TOOL_NAMES,
-    LIVE_EDITOR_WRITE_TOOL_NAMES, LOCAL_TOOL_NAMES, READ_ONLY_TOOL_NAMES,
+    LIVE_EDITOR_WRITE_TOOL_NAMES, LOCAL_TOOL_NAMES, READ_ONLY_TOOL_NAMES, SIMULATOR2_WRITE_TOOLS,
 )
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema
 from gxw.protection import GXWProtectionError
@@ -63,7 +63,8 @@ def mcp_tool(schema, *, read_budget_tokens=None):
                 annotations={"readOnlyHint": name in MCP_READ_ONLY_TOOL_NAMES,
                     **({"openWorldHint": True} if name == "read_official_manual_pages" else {}),
                     "destructiveHint": name in {
-                        "export_project_review", "import_current_program_to_gxworks2", "execute_native_engineering", *LIVE_EDITOR_WRITE_TOOL_NAMES}})
+                        "export_project_review", "import_current_program_to_gxworks2", "execute_native_engineering",
+                        *LIVE_EDITOR_WRITE_TOOL_NAMES, *SIMULATOR2_WRITE_TOOLS}})
 
 
 logger = logging.getLogger(__name__)

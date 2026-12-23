@@ -36,6 +36,7 @@ class ToolContext:
     defer_read: bool = False
     allow_gx3_file_output: bool = False
     allow_gx3_scenario: bool = False
+    allow_simulator2_write: bool = False
     allow_live_editor: bool = False
     cancelled: Optional[Callable[[], bool]] = None
     st_declarations: Optional[Sequence[Mapping[str, Any]]] = None

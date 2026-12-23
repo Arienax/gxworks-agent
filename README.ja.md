@@ -159,7 +159,8 @@ GX Works3 COM はローカルに登録された TypeLib を使用します。第
 | 開いているエディターの編集 | `--mode local` で GX Works2 の ST と単純な LD、および GX Works3 の ST を扱えます。読み戻しで確認した変更はエディターに残り、保存は操作者が行います。[書き込み範囲と実測結果](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 ネイティブソース診断 | 画面で開いた GX Works2 プロジェクトのコンパイル結果は CompileInspector で確認できます。旧バックグラウンドのアドレス割付・コード比較・位置照会は CAPABILITY_UNSUPPORTED を返します。 |
 | Simulator2 自動テスト | Web ワークベンチで現在有効な Ladder の版に対してテスト計画を作成または生成します。承認後、プログラムとコメントを取り込んで Simulator2 を起動し、許可されたデバイスに順に値を書き込み、応答を待って期待値と不変条件を検証します。結果と波形は版ごとに保存し、タイムラインで再生できます。 |
-| Simulator2 の計画作成と監視 | MCP の `prepare_simulator_scenario` は計画と `execution_started=false` を返します。`connect_simulator` と `start_simulator_trace` は稼働中の対象を読み取り専用で監視します。監視中に計画の書き込みや期待値の照合は行いません。 |
+| Simulator2 のローカル MCP 書き込みとテスト | GX Works2 でシミュレーションを開始し、`connect_simulator` で `target_ref` を取得します。`--mode local` で `write_simulator_devices` による書き込みと読み戻し、または `run_simulator_scenario` による書き込み・待機・読み取り・期待値の照合を実行します。`steps` または `prepare_simulator_scenario` の計画を使えます。[実行例とゲートウェイ更新](simulator_gateway/README.md#local-mcp) |
+| Simulator2 の計画作成と監視 | `prepare_simulator_scenario` は計画を作成します。`read_simulator_devices` は現在値を読み、`start_simulator_trace` は読み取り専用で監視します。テスト後も接続は維持されます。次のスキャンで値が上書きされる場合があります。 |
 | Simulator3 起動時の読み取り専用サンプリング | `read_gx3_simulator_devices` で全 21 機種のコンパイル済み隔離コピーを起動時にサンプリングします。1 回に重複しない 1～64 アドレスを読み取り、D は符号なし 16 ビットワード、M/Y/SM はビットです。`simulation.stopped` と `native_diagnostic` を確認します。 |
 | Simulator3 多段入力シナリオ | `local` で `run_gx3_simulator_scenario` を使い、全 21 機種の隔離コピーに 1～32 ステップの入力、待機、読み取り、期待値の比較を実行します。`coverage` はプログラムの X 入力に与えた刺激と Y 出力の観測範囲を報告します。 |
 | Web 実機監視 | FX3U と FX5U を MX Component と設定済みの論理局経由で読み取り専用監視できます。操作者の承認はプロジェクトの版、アドレス範囲、有効期限に紐づきます。 |
