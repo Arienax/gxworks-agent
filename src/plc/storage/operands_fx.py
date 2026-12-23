@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Observed FX operand storage shared by validation and token writing.
 
 Stored literal values and reference bounds do not prove project acceptance,

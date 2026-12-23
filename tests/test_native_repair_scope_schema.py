@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 import application.model_api as api
 from plc.candidate_repair import validation_diagnostic
 from plc.validation import PLCJsonValidationError

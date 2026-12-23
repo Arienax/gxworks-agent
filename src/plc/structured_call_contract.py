@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 """Source-backed ST call contracts kept separate from native instruction admission.
 
 This module only resolves and validates the authored ST signature and its

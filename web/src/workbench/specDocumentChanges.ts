@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 type Row = Record<string, unknown>;
 type Change = { section: string; id?: string; value?: unknown; remove?: boolean };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

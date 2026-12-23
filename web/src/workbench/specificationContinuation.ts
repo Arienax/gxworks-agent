@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 export type AnalysisRequest = { versionId: string | null; program?: string; text: string; generationAction?: "edit" | "regenerate"; conversationId?: string | null };
 
 /** Continue the approved analysis against its original version and program. */

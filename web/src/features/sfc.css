@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7). */
+
 .sfc-panel { display: grid; gap: 1rem; padding: 1rem; }
 .sfc-toolbar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .sfc-toolbar strong { margin-right: auto; }

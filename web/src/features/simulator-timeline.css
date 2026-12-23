@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7). */
+
 .simulator-timeline { background: var(--bg); color: var(--text); display: flex; flex-direction: column; min-width: 0; gap: 0; }
 .simulator-timeline.standalone { min-height: 100vh; }
 .timeline-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: var(--chrome); border-bottom: 1px solid var(--border); }

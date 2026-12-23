@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
 import { updateTest, updateStep, reorderStep } from "../src/features/simulationDraft.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
