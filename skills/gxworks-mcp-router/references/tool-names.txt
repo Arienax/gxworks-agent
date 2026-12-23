@@ -75,6 +75,8 @@ read_native_device_assignments
 read_network
 read_sfc_project
 read_simulator_devices
+write_simulator_devices
+run_simulator_scenario
 read_st_project
 read_official_manual_pages
 replace_active_st

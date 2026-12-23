@@ -264,13 +264,33 @@ namespace PlcAi.GxSimulator2Gateway
             WriteCalls(calls, "MX_WRITE_FAILED");
         }
 
+        public void WriteBound(List<DeviceCall> calls, string binding)
+        {
+            // Route() serializes requests on the COM thread. No reconnect can
+            // replace this target between checking the binding and SetDevice.
+            if (!Connected || String.IsNullOrEmpty(binding) || binding != _targetBinding)
+                throw new GatewayException(409, "STALE_SIMULATOR_TARGET", "Simulator connection changed; discover the target again.");
+            if ((int)_control.ActUnitType != UnitSimulator2 || (int)_control.ActTargetSimulator != TargetSimulatorForFxCpu
+                || (int)_control.ActCpuType != _requestedCpuType)
+                throw new GatewayException(409, "ROUTE_ATTESTATION_FAILED", "Simulator route changed.");
+            string name;
+            int model;
+            int result = Convert.ToInt32(_control.GetCpuType(out name, out model), CultureInfo.InvariantCulture);
+            if (result != 0 || model != _observedCpuType || name != _observedCpuName)
+                throw new GatewayException(409, "SIMULATOR_TARGET_MISMATCH", "Simulator CPU changed.");
+            WriteMany(calls);
+        }
+
         private void WriteCalls(List<DeviceCall> calls, string code)
         {
+            int completed = 0;
             foreach (DeviceCall call in calls)
             {
                 int result = Convert.ToInt32(_control.SetDevice(call.Device, call.Value), CultureInfo.InvariantCulture);
                 if (result != 0)
-                    throw new GatewayException(502, code, "MX Component write failed (" + FormatMxCode(result) + ").");
+                    throw new GatewayException(502, code, "MX Component write failed at " + call.Key
+                        + " after " + completed + " successful writes (" + FormatMxCode(result) + ").");
+                completed++;
             }
         }
 
@@ -486,11 +506,12 @@ namespace PlcAi.GxSimulator2Gateway
                 Dictionary<string, object> health = new Dictionary<string, object>();
                 health["service"] = "plc-ai-gx-simulator2-gateway";
                 health["protocol_version"] = 3;
-                health["gateway_version"] = "3.0";
+                health["gateway_version"] = "3.1";
                 health["capabilities"] = new Dictionary<string, object>
                 {
                     { "device_read", true },
                     { "device_write", true },
+                    { "bound_device_write", true },
                     { "cpu_reset", true },
                     { "scan_monitor", true },
                     { "native_device_plan", true },
@@ -499,7 +520,7 @@ namespace PlcAi.GxSimulator2Gateway
                 health["simulator_only"] = true;
                 health["route"] = "GX Simulator2";
                 health["unit_type"] = MxSimulatorConnection.SimulatorUnitType;
-                health["mx_component_available"] = !String.IsNullOrEmpty(_mx.FindAvailableProgId());
+                health["mx_component_available"] = _mx.Connected || !String.IsNullOrEmpty(_mx.FindAvailableProgId());
                 health["connected"] = _mx.Connected;
                 health["prog_id"] = _mx.ActiveProgId;
                 health["target_binding"] = _mx.Connected ? _mx.TargetBinding : "";
@@ -555,9 +576,19 @@ namespace PlcAi.GxSimulator2Gateway
             if (request.Method == "POST" && request.Path == "/devices/write")
             {
                 Dictionary<string, object> payload = ParseObject(request.Body);
-                NativeRequest.Fields(payload, "protocol_version", "devices");
+                bool bound = payload.ContainsKey("target_binding");
+                if (bound) NativeRequest.Fields(payload, "protocol_version", "devices", "target_binding");
+                else NativeRequest.Fields(payload, "protocol_version", "devices");
                 NativeRequest.Version(payload, 3);
                 List<DeviceCall> calls = NativeRequest.Devices(payload["devices"], true, 256, false);
+                if (bound)
+                {
+                    _mx.WriteBound(calls, payload["target_binding"] as string);
+                    return new Dictionary<string, object> {
+                        { "written", calls.Count }, { "target_binding", _mx.TargetBinding },
+                        { "simulator_only", true }, { "route", "GX Simulator2" }
+                    };
+                }
                 _mx.WriteMany(calls);
                 return new Dictionary<string, object> { { "written", calls.Count } };
             }
