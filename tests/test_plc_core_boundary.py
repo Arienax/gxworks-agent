@@ -831,7 +831,10 @@ def test_l02_structured_timer_counter_views_preserve_type_range_and_native_limit
     assert family['value_type'] == ('bit' if bit else 'word')
     with pytest.raises(DevicePolicyError):
         device_address(prefix + '0', 'L02', native=True)
-    assert parse_device_address(prefix + '0', 'L06') is None
+    assert parse_device_address(prefix + '0', 'L06') == (prefix, 0)
+    assert device_address_rules('L06')['families'][prefix]['allocation']['shares_allocation_with'] == base
+    with pytest.raises(DevicePolicyError):
+        device_address(prefix + '0', 'L06', native=True)
 
 
 @pytest.mark.parametrize('cpu', ['FX3U', 'FX3UC', 'FX3U/FX3UC'])

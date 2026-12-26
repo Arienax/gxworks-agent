@@ -21,7 +21,7 @@ from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory, 
 from plc.ordered_source import project_ordered_graph, split_ordered_circuits, source_label_reference
 from plc.runtime_semantics import control_runtime_facts
 from plc.validation import (
-    SUPPORTED_PLC_MODELS, device_address_radix, is_bit_device, parse_device_reference,
+    device_address_radix, is_bit_device, parse_device_reference,
     parse_indexed_device_address,
 )
 
@@ -216,6 +216,7 @@ def implies(guard, required, always_on=()):
 
 
 def _storage(op, args, model):
+    from plc.validation import SUPPORTED_PLC_MODELS
     reads, writes, counts, spec = scan_operand_access(op, args, model)
     regions, unknown = [], set()
     if model not in SUPPORTED_PLC_MODELS:
