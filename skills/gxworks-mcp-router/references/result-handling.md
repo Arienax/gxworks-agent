@@ -55,6 +55,8 @@ GXW 原生失败可能保留诊断候选并阻止激活。GXW 存在、SVG 可�
 
 `read_gx3_simulator_devices` 在模拟 CPU 故障或停机时返回 `simulator_cpu_error` 或 `simulator_plc_stopped`，此时 `values` 为空。查看 `simulation.run_status`、`simulation.error_code`、`simulation.diagnostics` 和 `native_diagnostic` 定位原因。
 
+`run_simulator_scenario` 的步骤从 0 开始。核对 `passed` 和 `code`。直接步骤用 `mismatches` 查看期望与实值，类型化计划看 `results[].assertions`。断言失败后继续后续步骤，连接变化、CPU 停机或网关错误会中止执行。先前已写入的值不会自动回滚。覆盖范围按已写入和已观察的地址统计。旧网关返回 `SIMULATOR_GATEWAY_UPDATE_REQUIRED` 时，重建并重启 Simulator2 网关后重新连接。
+
 `run_gx3_simulator_scenario` 的 `steps[].index` 从 0 开始。断言未命中时返回 `assertion_mismatch`，对应步骤的 `mismatches` 包含期望和实际值，后续步骤仍继续执行。CPU 停机、报错或写入失败时停止场景，检查 `failed_step`、该步诊断的 `sd0` 和 `sd203`，以及 `simulation.stopped`。已在运行的 Simulator3 不接管。R04CPU 默认无文件寄存器的工程可能拒绝写 R，定位时查看 `native_diagnostic` 和工程参数。
 
 `coverage.exercised_inputs` 列出在已完成步骤中写过 0 和 1 的程序输入。`constant_inputs` 列出只写过一个电平的输入，`unexercised_inputs` 列出未写入的程序输入，`unexercised_outputs` 列出未采样的程序输出。统计以可确认读写方向的 X/Y 引用为准，断言失配的已完成步骤仍计入。只写未采样的输出仍在 `unexercised_outputs`，`coverage_warnings` 提示激励缺口和源码读取范围。

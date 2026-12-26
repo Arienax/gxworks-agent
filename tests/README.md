@@ -528,6 +528,7 @@ Owns simulator/workbench execution, verification, reporting and GX Works2 simula
 | --- | --- |
 | `tests/test_simulation_workbench.py` | focused coverage for simulation workbench |
 | `tests/test_simulator.py` | focused coverage for simulator |
+| `tests/test_simulator2_mcp.py` | local Simulator2 MCP device reads and writes, multi-step scenarios, prepared test plans, cancellation and connection changes |
 | `tests/test_simulator_reporting.py` | Version-bound simulation report data and evidence, not dialog layout |
 | `tests/test_simulator_verification.py` | focused coverage for simulator verification |
 | `tests/test_simulator_cpu_catalog.py` | native simulator CPU catalog mappings and run-status device policies |

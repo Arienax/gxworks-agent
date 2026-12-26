@@ -23,16 +23,18 @@ GX3_FILE_TOOL_NAMES = ("create_gx3_project", "edit_gx3_project", "compile_gx3_pr
 GX3_SCENARIO_TOOL = "run_gx3_simulator_scenario"
 GX3_COMPILE_STATUS_TOOL = "get_gx3_compile_status"
 GX3_LOCAL_TOOL_NAMES = (*GX3_FILE_TOOL_NAMES, GX3_SCENARIO_TOOL, GX3_COMPILE_STATUS_TOOL)
+SIMULATOR2_WRITE_TOOLS = ("write_simulator_devices", "run_simulator_scenario")
 LIVE_EDITOR_READ_TOOL_NAMES = ("read_live_ladder", "read_active_st", "read_gxworks2_active_st")
 LIVE_EDITOR_WRITE_TOOL_NAMES = ("edit_st_selection", "apply_live_ladder_diff", "replace_active_st")
 LIVE_EDITOR_TOOL_NAMES = (*LIVE_EDITOR_READ_TOOL_NAMES, *LIVE_EDITOR_WRITE_TOOL_NAMES)
 BUS_MOTION_READ_TOOLS = ("audit_plc_communication", "diagnose_cam_curve", "inspect_motion_project")
 CAM_OUTPUT_TOOLS = ("create_pcw_project", "create_gx3_cam_project", "adjust_cam_curve")
 CANCELLABLE_MOTION_TOOLS = (*CAM_OUTPUT_TOOLS, "configure_motion_project")
+CANCELLABLE_LOCAL_TOOLS = (*CANCELLABLE_MOTION_TOOLS, "run_simulator_scenario")
 BUS_MOTION_FILE_TOOLS = ("rewrite_plc_ethernet", *CAM_OUTPUT_TOOLS, "rewrite_pcw_axis_parameters",
                          "rewrite_gx3_axis_parameters", "configure_motion_project")
 BUS_MOTION_TOOLS = (*BUS_MOTION_READ_TOOLS, *BUS_MOTION_FILE_TOOLS)
-LOCAL_TOOL_NAMES = (*GX3_LOCAL_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS)
+LOCAL_TOOL_NAMES = (*GX3_LOCAL_TOOL_NAMES, *SIMULATOR2_WRITE_TOOLS, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS)
 GX3_VALIDATION_TOOL_NAMES = ("get_gx3_st_context", "validate_gx3_st", "validate_gx3_ladder", "get_gx3_fbd_context")
 GX3_AUTHORING_TOOL_NAMES = (*GX3_VALIDATION_TOOL_NAMES, *GX3_FILE_TOOL_NAMES)
 GX3_TOOL_NAMES = (*GX3_INSPECTION_TOOL_NAMES, *GX3_AUTHORING_TOOL_NAMES, GX3_SCENARIO_TOOL, GX3_COMPILE_STATUS_TOOL)
@@ -83,6 +85,7 @@ SAFE_TOOL_NAMES = (
     "read_simulator_devices",
     "connect_simulator",
     "prepare_simulator_scenario",
+    *SIMULATOR2_WRITE_TOOLS,
     "start_simulator_trace",
     "get_simulator_trace",
     "stop_simulator_trace",
@@ -132,7 +135,7 @@ DISCOVERY_TOOL_NAMES = frozenset({"get_current_project", "list_gxworks2_sessions
                                 "get_simulator_status", "read_simulator_devices",
                                 "connect_simulator", "prepare_simulator_scenario", "start_simulator_trace",
                                 "get_simulator_trace", "stop_simulator_trace", *GX3_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES,
-                                *BUS_MOTION_TOOLS})
+                                *SIMULATOR2_WRITE_TOOLS, *BUS_MOTION_TOOLS})
 
 
 NATIVE_INSPECTION_TOOL_NAMES = frozenset({"read_native_device_assignments", "compare_native_compiled_code", "locate_native_code_steps"})

@@ -102,8 +102,8 @@ class SimulationViewService:
         normalized, suite = normalize_scenario(config)
         return self.create_normalized(normalized, source=source, binding=binding), suite
 
-    def create_normalized(self, config, *, source=None, binding=None):
-        server = self._http()
+    def create_normalized(self, config, *, source=None, binding=None, allow_headless=False):
+        server = None if allow_headless and not (self.static_dir / "simulator.html").is_file() else self._http()
         with self._lock:
             # Only completed views are evicted. Never hide a running collector.
             if len(self._views) >= 32:
@@ -116,7 +116,7 @@ class SimulationViewService:
             view = SimulationObservation(config, source=source, binding=binding)
             view.view_id = ref
             view.ref = ref
-            view.url = f"http://127.0.0.1:{server.server_port}/views/{ref}/"
+            view.url = f"http://127.0.0.1:{server.server_port}/views/{ref}/" if server else ""
             self._views[ref] = view
             return view
 

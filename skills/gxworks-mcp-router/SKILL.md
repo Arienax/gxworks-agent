@@ -45,7 +45,8 @@ metadata:
 | 查询指令、软元件或诊断码 | `search_plc_manual` 带实际 CPU、目标 `language` 和所需 `aspects` → `read_official_manual_pages` 读取定位到的原文。 |
 | GX Works2 编译 | 在已绑定的可见 GX Works2 工程中使用 CompileInspector。 |
 | GX Works2 窗口诊断 | 用 `inspect_gxworks2_ui` 查看可见窗口或匹配的本地 UI 画像。需要显式保存单个窗口的 UI 样本时用 `save_gxworks2_ui_profile`。 |
-| 模拟器设备/波形观察 | `list_simulator_targets` → 连接或选择实际目标 → 读取设备或启动 trace。连接和观察不包含下载、RUN 或写 PLC。 |
+| Simulator2 软元件与波形 | `connect_simulator` 或 `list_simulator_targets` 取得 `target_ref`。用 `read_simulator_devices` 或 `start_simulator_trace` 观察。local 模式用 `write_simulator_devices` 写入并回读。 |
+| Simulator2 多步测试 | 用 local 模式的 `run_simulator_scenario` 传 `target_ref` 和 `steps`，或传 `prepare_simulator_scenario` 返回的 `view_ref` 执行计划。按[工作流](references/workflows.md#simulator2-测试与观察)核对实际值、断言与失败步骤。 |
 
 `validate_gx3_ladder` 的 `supported_ops` 给出所选 CPU 的离线网格指令，`body_mld_capabilities` 列出原生 `bodyMLD` 路径的扩展能力。FX5U、R04CPU 的实数比较和 `EMOV` 实数源可直接填写 JSON 数值，例如 `60` 和 `75.5`，或填写三菱 `E` 常量。查看 `write_path` 和原生回执确认适用性。iQ-F 的 X/Y 使用八进制，iQ-R 的 X/Y 使用十六进制。两系列的 B/W 均使用十六进制。`FX5UC` 在原生新建菜单中映射到 `FX5U`，后续按保存的 CPU 处理。三种 `RJ72GF15-T2` 为参数专用头站。iQ-R 的 `*SFCPU` 和 `*PSFCPU` 返回受保护空工程路径及 `gx3_ref=null`。无头编辑、编译和 Simulator3 采样返回 `GX3_PROTECTED`，请在 GX Works3 中打开工程。
 

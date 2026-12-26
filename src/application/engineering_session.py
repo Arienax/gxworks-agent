@@ -21,8 +21,8 @@ from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.plc_tools import (SAFE_TOOL_NAMES, READ_ONLY_TOOL_NAMES, DISCOVERY_TOOL_NAMES,
                                      ToolDefinition, ToolRegistry, build_tool_context)
 from agent_runtime.tool_errors import ToolPreconditionError, PROJECT_ACTIONS
-from agent_runtime.tool_policy import (CANCELLABLE_MOTION_TOOLS, GX2_REQUEST_TOOLS, GX3_COMPILE_STATUS_TOOL,
-                                       LIVE_EDITOR_TOOL_NAMES, LOCAL_TOOL_NAMES)
+from agent_runtime.tool_policy import (CANCELLABLE_LOCAL_TOOLS, GX2_REQUEST_TOOLS, GX3_COMPILE_STATUS_TOOL,
+                                       LIVE_EDITOR_TOOL_NAMES, LOCAL_TOOL_NAMES, SIMULATOR2_WRITE_TOOLS)
 from agent_runtime.runtime import public_tool_result_data
 from application.workbench import WorkbenchService
 from application.design_session import DesignSession
@@ -466,7 +466,8 @@ class EngineeringSession:
                         return self._error(call, 'PERMISSION_DENIED', 'This operation requires MCP --mode local.')
                     live_editor = call.name in LIVE_EDITOR_TOOL_NAMES
                     context = replace(build_tool_context({}), inspection=self.inspection, allow_live_editor=live_editor,
-                                      cancelled=self.cam_cancelled.is_set if call.name in CANCELLABLE_MOTION_TOOLS else None,
+                                      allow_simulator2_write=call.name in SIMULATOR2_WRITE_TOOLS,
+                                      cancelled=self.cam_cancelled.is_set if call.name in CANCELLABLE_LOCAL_TOOLS else None,
                                       allow_gx3_file_output=not live_editor, allow_gx3_scenario=not live_editor)
                     return self.service.projects.runtime.invoke(call, context)
                 if (self.project_id and not getattr(self, 'host_direct', False)

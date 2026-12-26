@@ -167,7 +167,8 @@ GX Works3 COM 使用本机注册的 TypeLib，第三方集成授权尚未确认�
 | 活动窗口编辑 | `--mode local` 支持 GX Works2 ST、简单 LD 和 GX Works3 ST。经回读确认的修改留在活动编辑器内，等待保存。[写入范围与实测边界](docs/NATIVE-CAPABILITIES.md#active-window-editing) |
 | GX Works2 原生源码诊断 | 用 CompileInspector 获取已绑定可见工程的编译结果。旧后台地址分配、代码对比和位置查询返回 CAPABILITY_UNSUPPORTED。 |
 | Simulator2 自动化测试 | 在 Web 工作台为当前启用的 Ladder 版本编写或生成测试计划。获批后，工作台导入该版本的程序和注释，启动 Simulator2，按步骤写入允许的激励值、等待并读取响应，检查断言和跨步骤约束。结果与轨迹按版本保存，可在时间轴回放。 |
-| Simulator2 场景准备与实时观察 | MCP 的 `prepare_simulator_scenario` 生成测试计划，返回 `execution_started=false`。用 `connect_simulator` 连接已运行的目标，再用 `start_simulator_trace` 只读采样。采样不会执行计划中的写入或断言。 |
+| Simulator2 本地 MCP 读写与测试 | 在 GX Works2 中启动仿真，用 `connect_simulator` 获取 `target_ref`。在 `--mode local` 下用 `write_simulator_devices` 写入并回读，或用 `run_simulator_scenario` 按步骤写入、等待、采样和断言。可直接传 `steps`，也可执行 `prepare_simulator_scenario` 生成的计划。[调用示例与网关更新](simulator_gateway/README.md#local-mcp) |
+| Simulator2 计划与实时观察 | `prepare_simulator_scenario` 只生成计划。用 `read_simulator_devices` 读取当前值，或用 `start_simulator_trace` 只读采样。执行测试后保留仿真连接和最后的状态，运行中的程序可能在下一次扫描改写软元件。 |
 | Simulator3 上电只读采样 | `read_gx3_simulator_devices` 对全部 21 款 CPU 的已编译隔离副本上电采样。单次 1–64 个不同地址，D 为无符号 16 位字，M/Y/SM 为位。检查 `simulation.stopped` 和 `native_diagnostic`。 |
 | Simulator3 多步激励 | 在 `local` 模式用 `run_gx3_simulator_scenario` 对全部 21 款 CPU 的隔离副本执行 1–32 步激励、等待、读数和断言。`coverage` 回执报告程序 X 输入激励与 Y 输出观测的覆盖情况。 |
 | Web 实机监控 | FX3U 和 FX5U 可通过 MX Component 与已配置的逻辑站只读采样。操作员授权绑定工程版本、地址范围与有效期。 |

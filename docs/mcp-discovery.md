@@ -85,7 +85,7 @@
 - 目录由当前会话实际提供的工具生成。精简模式拒绝直接调用底层工具名，隐藏的操作也无法通过包装调用。
 - 用错入口时返回 `WRONG_TOOL_ROUTE`，不会代替调用者执行变更。调用时复用原工具的参数校验、请求标识、工程上下文、审批与读取预算。服务模式的提案仍由工作台处理。
 - `gxworks_apply` 使用覆盖所有变更的风险提示。逐项提示在操作详情的 `annotations` 内。需要按每个工具名称制定客户端审批规则时请选择直接模式。
-- 准备 Simulator2 计划、采样、执行获批测试是不同操作。执行 Simulator3 场景也有独立前置条件。工具发现本身不会启动任何一种仿真器。
+- 在 local 模式下，Simulator2 的 `write_simulator_devices` 和 `run_simulator_scenario` 通过 `gxworks_apply` 调用。传入 `connect_simulator` 返回的 `target_ref`。只准备计划或采样时使用 `gxworks_read`。查询工具列表不会启动仿真器。
 
 ## 对照评测
 
