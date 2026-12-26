@@ -352,3 +352,63 @@ def test_manual_inline_schema_matches_direct_and_stays_compact():
     schema = next(row['inputSchema'] for row in rows if row['name'] == tool)
     assert schema == next(t.input_schema for t in direct.list_tools() if t.name == tool)
     assert len(json.dumps(schema, ensure_ascii=False).encode()) == 2205 < 3200
+
+
+@pytest.mark.parametrize('kind,data,missing', [
+    ('contact', dict(combine='and', test='rising_edge', operand='s', negate_test=False,
+                     combines_with='preceding_ladder_operation_result'), 'combine'),
+    ('coil', dict(target='d', operation='assign', value='preceding_operation_result'), 'value'),
+    ('pulse_output', dict(target='d', edge='falling', trigger_object='execution_command',
+                          normal_on_duration_scans=1, otherwise=False), 'edge'),
+    ('timer', dict(target='d', preset='sv', done_comparison='current_greater_or_equal_preset',
+                   retentive_reset_instruction='RST', when_disabled={
+                       'T': 'clear_value_and_contact', 'ST': 'hold_value_and_contact'}), 'when_disabled'),
+    ('counter', dict(target='d', preset='sv', device_kind='LC', increment=1,
+                     count_event='execution_command_rising_edge', preset_zero_effective_value=1,
+                     while_command_on='no_additional_count',
+                     after_count_up='hold_value_and_contact_until_reset'), 'count_event'),
+    ('device_state', dict(target='d', operation='reset', bit_value=False, when_disabled='unchanged',
+                          word_value=0, timer_counter={'current_value': 0, 'contact': False}), 'timer_counter'),
+    ('reset', dict(operation='clear', first='d1', last='d2', same_device_type_required=True,
+                   inclusive=True, nonascending='reset_first_only'), 'last'),
+    ('arithmetic', dict(operation='increment', target='d', amount=1, signed=True, width_bits=32), 'amount'),
+    ('exchange', dict(operands=['d1', 'd2'], width_bits=16), 'operands'),
+    ('rotation', dict(target='d', distance='n', direction='left', width_bits=32, includes_carry=False),
+     'includes_carry'),
+    ('rotation', dict(operation='rotate', data_operand='D', count_operand='n', direction='right',
+                      width_bits=16, bits_per_digit=4, carry_device='SM700', carry_flag='included',
+                      carry_result='last_shifted_bit', operand_width_policy='word_width_or_digit_specified_bits',
+                      reference_domain='positive_effective_count', count_policy='modulo_effective_operand_bits'),
+     'carry_result'),
+    ('shift', dict(operation='shift_device_span', direction='right', data_operand='D', range_count_operand='n',
+                   carry_device='SM700', carry_result='last_shifted_out_element', shift_units=1, element_bits=1,
+                   fill_value=0, fill_position='last_element', source_state='before_instruction_evaluation',
+                   reference_domain='positive_span_count'), 'fill_value'),
+    ('shift', dict(source='s', start='d', region_length='n1', distance='n2', direction='left',
+                   unit='bit', fill_start='start'), 'source'),
+    ('population_count', dict(source='s', target='d', width_bits=32, counted_bit=1), 'counted_bit'),
+    ('bit_judgment', dict(source='s', target='d', bit_position='n', width_bits=32,
+                          result='selected_bit_state', least_significant_bit=0), 'result'),
+    ('aggregate', dict(operation='mean', source_start='s', target='d', count='n', width_bits=16,
+                       remainder='discard'), 'remainder'),
+    ('aggregate', dict(operation='sum', source_start='s', target='d', count='n', source_width_bits=32,
+                       result_width_bits=64, signed=True, reads_destination_before_write=False), 'result_width_bits'),
+    ('queue', dict(operation='read_oldest', order='FIFO', source='s', target='d', span_including_pointer='n',
+                   pointer='s', read_offset=1, pointer_delta=-1, remaining_data='shift_toward_pointer_one_word',
+                   when_empty='unchanged'), 'pointer_delta'),
+    ('queue', dict(operation='append', source='s', target='d', span_including_pointer='n',
+                   pointer='d', write_offset='previous_count_plus_one', pointer_delta=1,
+                   reference_domain='space_available'), 'write_offset'),
+])
+def test_documented_effect_requires_result_and_bindings(kind, data, missing):
+    from knowledge.instruction_presentation import substantive_effect
+
+    def accepts(value):
+        return substantive_effect({'dimension': 'effects.' + kind, 'value': value})
+
+    assert accepts(data)
+    assert not accepts({k: v for k, v in data.items() if k != missing})
+    assert not accepts(dict(data, knowledge_scope='operation_summary'))
+    assert not accepts(dict(data, full_source_relation_complete=False))
+    assert not accepts(dict(data, unresolved_items=['result']))
+    assert not accepts({**data, missing: 'unknown'})

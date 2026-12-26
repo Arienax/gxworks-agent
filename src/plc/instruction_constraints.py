@@ -529,7 +529,7 @@ def _numeric_range_check(rule, values):
     ranges = rule.get('ranges')
     if not isinstance(ranges, list) or not ranges:
         return 'unverified', 'numeric_range_operand_binding_missing'
-    unknown = False
+    unknown = disputed = False
     for boundary in ranges:
         if not isinstance(boundary, Mapping):
             return 'unverified', 'numeric_range_operand_binding_missing'
@@ -541,6 +541,12 @@ def _numeric_range_check(rule, values):
                 return 'unverified', str(error)
         if type(index) is not int or index < 0:
             return 'unverified', 'numeric_range_operand_binding_missing'
+        if 'disputed_values' in boundary:
+            disputed_values = boundary['disputed_values']
+            if (not isinstance(disputed_values, (list, tuple)) or not disputed_values
+                    or any(type(value) is not int and (type(value) is not float or not math.isfinite(value))
+                           for value in disputed_values)):
+                return 'unverified', 'numeric_range_operand_binding_missing'
         alternatives = boundary.get('by_hardware_path', [boundary])
         def has_numeric_bound(item):
             return any(item.get(key) is not None for key in ('minimum', 'maximum'))
@@ -572,9 +578,14 @@ def _numeric_range_check(rule, values):
                     and checked not in item.get('excluded_values', ()))
         if checked in boundary.get('excluded_values', ()) or not any(contains(item) for item in alternatives):
             return 'failed', 'operand_outside_numeric_range'
+        # Some editions disagree on one endpoint between the operand table
+        # and the operation text. Still check independent limits for failures.
+        disputed |= checked in boundary.get('disputed_values', ())
         # This union only proves that some documented path can accept it.
         # The output-path constraint checks the actual hardware selection.
         unknown |= 'by_hardware_path' in boundary
+    if disputed:
+        return 'unverified', 'numeric_boundary_sources_disagree'
     return ('unverified', 'constraint_input_or_path_selection_required') if unknown else ('passed', '')
 
 

@@ -133,6 +133,106 @@ def _merge_components(components, *, default_forms, parameter_tables=False):
     return [{**{key: value for key, value in item.items() if key != 'value'}, **item['value']} for item in output]
 
 
+def _documented_relation(dimension, rule):
+    """Recognize a complete result within the stated domain of a manual rule.
+
+    This is a check on an explanation. It neither implements an instruction
+    nor makes a restricted case (e.g. positive counts) unconditional.
+    """
+    def name(item):
+        return isinstance(item, str) and item.strip().casefold() not in (
+            '', 'unknown', 'unresolved', 'not_established', 'not_specified')
+
+    def binds(*keys):
+        return all(name(rule.get(key)) for key in keys)
+
+    def equals(**items):
+        return all(type(rule.get(k)) is type(v) and rule[k] == v for k, v in items.items())
+
+    if not isinstance(dimension, str) or not dimension.startswith('effects.'):
+        return False
+    kind = dimension.removeprefix('effects.')
+    op = rule.get('operation')
+    direction = rule.get('direction')
+    width = rule.get('width_bits')
+    word = type(width) is int and width in (16, 32)
+    if kind == 'contact':
+        return (binds('operand') and rule.get('test') in ('on', 'off', 'rising_edge', 'falling_edge')
+                and isinstance(rule.get('negate_test', False), bool)
+                and rule.get('combine') in ('replace', 'and', 'or')
+                and rule.get('combines_with') == 'preceding_ladder_operation_result')
+    if kind == 'pulse_output':
+        return (binds('target') and rule.get('edge') in ('rising', 'falling')
+                and equals(trigger_object='execution_command', normal_on_duration_scans=1, otherwise=False))
+    if kind == 'coil':
+        return binds('target') and equals(operation='assign', value='preceding_operation_result')
+    if kind == 'device_state':
+        return (binds('target') and equals(when_disabled='unchanged') and (
+            equals(operation='set', bit_value=True)
+            or equals(operation='reset', bit_value=False, word_value=0)
+            and rule.get('timer_counter') == {'contact': False, 'current_value': 0}))
+    if kind == 'timer':
+        off = rule.get('when_disabled')
+        return (binds('target', 'preset', 'retentive_reset_instruction')
+                and rule.get('done_comparison') == 'current_greater_or_equal_preset'
+                and isinstance(off, Mapping) and off.get('T') == 'clear_value_and_contact'
+                and off.get('ST') == 'hold_value_and_contact')
+    if kind == 'counter':
+        return (binds('target', 'preset') and rule.get('device_kind') in ('C', 'LC')
+                and equals(count_event='execution_command_rising_edge', increment=1,
+                           preset_zero_effective_value=1, while_command_on='no_additional_count',
+                           after_count_up='hold_value_and_contact_until_reset'))
+    if kind == 'reset':
+        return (binds('first', 'last')
+                and equals(operation='clear', inclusive=True, same_device_type_required=True,
+                           nonascending='reset_first_only'))
+    if kind == 'arithmetic':
+        return (binds('target') and op in ('increment', 'decrement') and word
+                and equals(amount=1) and isinstance(rule.get('signed'), bool))
+    if kind == 'exchange':
+        operands = rule.get('operands')
+        return word and isinstance(operands, list) and len(operands) == 2 and all(map(name, operands))
+    if kind == 'rotation' and direction in ('left', 'right') and word:
+        if 'data_operand' in rule:
+            return (binds('data_operand', 'count_operand', 'carry_device')
+                    and rule.get('carry_flag') in ('included', 'excluded')
+                    and equals(operation='rotate', carry_result='last_shifted_bit', bits_per_digit=4,
+                               operand_width_policy='word_width_or_digit_specified_bits',
+                               count_policy='modulo_effective_operand_bits',
+                               reference_domain='positive_effective_count'))
+        return binds('target', 'distance') and isinstance(rule.get('includes_carry'), bool)
+    if kind == 'shift' and direction in ('left', 'right'):
+        if op == 'shift_device_span':
+            return (binds('data_operand', 'range_count_operand', 'carry_device')
+                    and equals(shift_units=1, element_bits=1, fill_value=0,
+                               fill_position='first_element' if direction == 'left' else 'last_element',
+                               carry_result='last_shifted_out_element',
+                               source_state='before_instruction_evaluation', reference_domain='positive_span_count'))
+        return (binds('start', 'source', 'region_length', 'distance') and rule.get('unit') in ('bit', 'word')
+                and rule.get('fill_start') == ('start' if direction == 'left' else 'start_plus_length_minus_distance'))
+    if kind == 'population_count':
+        return word and binds('source', 'target') and equals(counted_bit=1)
+    if kind == 'bit_judgment':
+        return (word and binds('source', 'target', 'bit_position')
+                and equals(result='selected_bit_state', least_significant_bit=0))
+    if kind == 'aggregate' and binds('source_start', 'target', 'count'):
+        if op == 'mean':
+            return word and rule.get('remainder') == 'discard'
+        return (op == 'sum' and isinstance(rule.get('signed'), bool) and equals(reads_destination_before_write=False)
+                and (rule.get('source_width_bits'), rule.get('result_width_bits')) in ((16, 32), (32, 64)))
+    if kind == 'queue' and binds('source', 'target', 'span_including_pointer'):
+        if op == 'read_oldest':
+            return equals(order='FIFO', pointer=rule['source'], read_offset=1, pointer_delta=-1,
+                          remaining_data='shift_toward_pointer_one_word', when_empty='unchanged')
+        if op == 'read_newest':
+            return equals(order='LIFO', pointer=rule['source'], read_offset='previous_count', pointer_delta=-1,
+                          when_empty='unchanged', zero_flag='SM8020_on_empty_or_last_read')
+        if op == 'append':
+            return equals(pointer=rule['target'], write_offset='previous_count_plus_one', pointer_delta=1,
+                          reference_domain='space_available')
+    return False
+
+
 def substantive_effect(fact):
     """An operation name or operand role alone is not a result definition."""
     value = fact.get('value') or {}
@@ -163,6 +263,13 @@ def substantive_effect(fact):
             return True
         except (DefinitionError, TypeError, ValueError, KeyError):
             return False
+    dimension = fact.get('dimension') or ''
+    if _documented_relation(dimension, value):
+        return True
+    if dimension == 'effects.queue':
+        # A queue operation also updates the pointer. The generic copy
+        # relation below cannot establish that side effect.
+        return False
     # These are source-authored relation structures, not mnemonic heuristics.
     # Each needs both its input/state binding and a concrete result relation.
     shapes = (

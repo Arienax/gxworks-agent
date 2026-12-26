@@ -164,6 +164,31 @@ def test_bound_manual_range_remains_enforced(number, expected):
     assert check_fact_constraints([fact], {'$0': number}, target='TEST', plc_model='FX3U')['status'] == expected
 
 
+@pytest.mark.parametrize('number,result', [(1, 'failed'), (2, 'passed'), (32767, 'passed'),
+                                            (32768, 'unverified'), (32769, 'failed')])
+def test_only_the_disputed_boundary_needs_additional_evidence(number, result):
+    from plc.instruction_constraints import check_fact_constraints
+    fact = {'id': 'range', 'dimension': 'constraints.numeric_ranges',
+            'value': {'ranges': [{'operand_index': 1, 'minimum': 2, 'maximum': 32768,
+                                  'disputed_values': [32768]}]},
+            'status': 'source_verified', 'verification': 'source_checked',
+            'scope': {'models': ['FX5U'], 'forms': ['TEST']}, 'sources': [{'manual_id': 'synthetic'}]}
+    actual = check_fact_constraints([fact], {'$1': number}, target='TEST', plc_model='FX5U')
+    assert actual['status'] == result
+    if number == 32768:
+        assert actual['findings'][0]['reason'] == 'numeric_boundary_sources_disagree'
+
+
+def test_disputed_number_cannot_hide_a_definite_failure_on_another_operand():
+    from plc.instruction_constraints import _numeric_range_check
+    first = dict(operand_index=0, minimum=0, maximum=9, disputed_values=[0])
+    second = dict(operand_index=1, minimum=0, maximum=9)
+    assert _numeric_range_check({'ranges': [first, second]}, {'$0': 0, '$1': 10}) == (
+        'failed', 'operand_outside_numeric_range')
+    for bad in ('0', [None], [True], [float('nan')], []):
+        assert _numeric_range_check({'ranges': [dict(first, disputed_values=bad)]}, {'$0': 0})[0] == 'unverified'
+
+
 @pytest.mark.parametrize('expression,expected', [('2.0 ** 3.0', 'passed'), ('0.0 ** 3.0', 'failed'),
                                                ('(-1.0) ** 2.0', 'failed'), ('B ** 2.0', 'unverified')])
 def test_st_operator_inspection_consumes_retrievable_constraints(expression, expected):
