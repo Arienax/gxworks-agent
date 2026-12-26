@@ -22,8 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT)]
 from knowledge.fact_corpus import CORPUS_KIND, PUBLICATION_STATUS
 from knowledge.evidence import text_sha256
-from tools.fact_diagnostic_review import expand_diagnostic_definitions, bind_diagnostic_sources
-from tools.fact_device_review import reviewed_device_records
 
 
 def _json(value):
@@ -273,8 +271,13 @@ def compile_domain_semantics(database, dense, manifest, source_index, definition
         raise ValueError('Compilation output must not contain its source inputs')
     definition_data = json.loads(Path(definitions).read_text(encoding='utf-8')) if definitions else {}
     with sqlite3.connect(Path(source_index).resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as source:
-        records = bind_diagnostic_sources(source, expand_diagnostic_definitions(definition_data)) if definitions else []
-        devices = reviewed_device_records(source,json.loads(Path(device_definitions).read_text(encoding='utf-8'))) if device_definitions else []
+        records, devices = [], []
+        if definitions:
+            from tools.fact_diagnostic_review import expand_diagnostic_definitions, bind_diagnostic_sources
+            records = bind_diagnostic_sources(source, expand_diagnostic_definitions(definition_data))
+        if device_definitions:
+            from tools.fact_device_review import reviewed_device_records
+            devices = reviewed_device_records(source, json.loads(Path(device_definitions).read_text(encoding='utf-8')))
     target_database = output_dir / Path(database).name
     with sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as original:
         with sqlite3.connect(target_database) as compiled:
