@@ -181,7 +181,10 @@ def chunk_result(row, meta, path, plc_model, task_type, connection=None, *, qual
             from knowledge.runtime_fact_publication import hydrate_language_packet
             result["text"] = json.dumps(hydrate_language_packet(connection, authored["runtime_language"], authored["runtime_language_model"]),
                                         ensure_ascii=False, separators=(",", ":"))
-        result = _current_timer_record(_current_fx1_numbering(result), plc_model)
+        from knowledge.scan_records import current_scan_record
+        result = current_scan_record(_current_fx1_numbering(result), plc_model)
+        if not result.get('runtime_dimension'):
+            result = _current_timer_record(result, plc_model)
     # Chunk IDs belong to one database, not a global namespace. Once a
     # separate owner pair is selected, qualify result identities consistently
     # here for BOTH exact and broad consumers; never change fact/dependency IDs.

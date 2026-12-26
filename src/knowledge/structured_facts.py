@@ -2998,18 +2998,16 @@ def resolve_process_records(needs, *, plc_model="FX3U", task_type="generate"):
     from knowledge.fact_corpus import resolve
     __index, _, authored_connection, _, authored_meta = _runtime()
     if authored_meta.get('corpus_kind') == 'authored_plc_facts_v1':
+        from knowledge.scan_records import process_record
         results = []
         for need in needs or ():
+            if not isinstance(need, Mapping):
+                continue
             target = str(need.get('target', '')).upper()
             kind, key = ('device_family', 'T') if target == 'TIMER' else ('device_family', 'C') if target == 'COUNTER' else ('process', target)
             rows = resolve(kind, [key], plc_model=plc_model, task_type=task_type, connection=authored_connection, domain_results=True) or []
-            # Family catalogue presence is insufficient for process behavior.
-            rows = [row for row in rows if row.get('runtime_dimension')]
-            for row in rows:
-                row.update(fact_kind='process', structured_fact_kind='process', fact_target=target,
-                    structured_fact_target=target, process_fact_need=copy.deepcopy(need),
-                    fact_dimensions=[need.get('dimension', 'definition')])
-            results.extend(rows[:1])
+            if result := process_record(plc_model, need, rows):
+                results.append(result)
         return results
     from plc.runtime_semantics import control_runtime_facts, timer_runtime_fact
     facts = control_runtime_facts(plc_model)

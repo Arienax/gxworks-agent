@@ -102,13 +102,22 @@ def generation_process_fact_needs(spec: Mapping[str, Any], *, plc_model: str | N
     # Natural-language requests may need a device definition before any
     # confirmed execution contract exists. This asks for source evidence; it
     # does not select an address, allocate state, or certify a runtime trace.
+    def named_relays(topic):
+        # Bind an explicit M/SM request to its own clause. M8002, SM8002
+        # and SM402 are distinct addresses, even on migration questions.
+        clauses = re.split(r'[，,；;。\n]', requirement)
+        relevant = [part for part in clauses if re.search(topic, part, re.I)]
+        pattern = r'(?<![A-Za-z0-9_])S?M[0-9]+(?![A-Za-z0-9_])'
+        return sorted({name.upper() for part in relevant for name in re.findall(pattern, part, re.I)})
+
     if re.search(r"首(?:次|个)?扫描|第一个.{0,8}扫描|初始脉冲|first[ -]?scan|initial\s+pulse", requirement, re.I):
         needs.append({"target": "FIRST_SCAN", "dimension": "definition",
-                      "devices": [], "basis": "explicit_process_question"})
+                      "devices": named_relays(r"扫描|初始脉冲|first[ -]?scan|initial\s+pulse"),
+                      "basis": "explicit_process_question"})
     if re.search(r"时钟|clock", requirement, re.I) and not re.search(
             r"实时时钟|\bRTC\b|real[ -]?time\s+clock|校时|clock\s+(?:data|setting|write)", requirement, re.I):
         needs.append({"target": "CLOCK", "dimension": "definition",
-                      "devices": [], "basis": "explicit_process_question"})
+                      "devices": named_relays(r"时钟|clock"), "basis": "explicit_process_question"})
     behavior_facts = any(row.get('status') == 'confirmed' for row in view.get('behavior_constraints', []))
     if "FIRST_SCAN" in semantics or any(row.get('kind') == 'initialize' and row.get('status') == 'confirmed'
                                        for row in view.get('behavior_constraints', [])):

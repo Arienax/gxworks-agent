@@ -1465,15 +1465,14 @@
     {
       "id": "fx3u_run_monitor",
       "devices": [
-        "M8000",
-        "M8001"
+        "M8000"
       ],
       "models": [
         "FX3U",
         "FX3UC"
       ],
       "status": "source_verified",
-      "description": "RUN monitor: M8000 is the NO contact (ON while the PLC is in RUN), M8001 the NC contact (OFF while in RUN); both are CPU-owned and read-only.",
+      "description": "RUN monitor. M8000 is ON while the PLC is in RUN and is read-only.",
       "access": "system",
       "conditions": [],
       "notes": [
@@ -1505,21 +1504,64 @@
       "semantic_facts": {
         "function": "plc_run_state_monitor",
         "on_state": "run",
-        "read_only": true
+        "read_only": true,
+        "on_in_run": true,
+        "inverse": false
       }
     },
     {
-      "id": "fx3u_initial_pulse",
+      "id": "fx3u_run_monitor_inverse",
       "devices": [
-        "M8002",
-        "M8003"
+        "M8001"
       ],
       "models": [
         "FX3U",
         "FX3UC"
       ],
       "status": "source_verified",
-      "description": "Initial pulse: M8002 is ON and M8003 is OFF during the first scan after the PLC enters RUN; both are CPU-owned and read-only.",
+      "description": "Inverse RUN monitor. M8001 is OFF while the PLC is in RUN and is read-only.",
+      "access": "system",
+      "conditions": [],
+      "notes": [
+        "Driving M8000/M8001 from the user program is not permitted."
+      ],
+      "search_terms": [
+        "inverse RUN monitor",
+        "always OFF",
+        "常时OFF",
+        "反向运行监视"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_programming_r",
+          "manual_number": "JY997D16601",
+          "revision": "R",
+          "official_url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf",
+          "pdf_pages": [
+            827,
+            867
+          ]
+        }
+      ],
+      "value_type": "bit",
+      "semantic_facts": {
+        "function": "plc_run_state_monitor",
+        "read_only": true,
+        "on_in_run": false,
+        "inverse": true
+      }
+    },
+    {
+      "id": "fx3u_initial_pulse",
+      "devices": [
+        "M8002"
+      ],
+      "models": [
+        "FX3U",
+        "FX3UC"
+      ],
+      "status": "source_verified",
+      "description": "M8002 is ON for the first scan after the PLC enters RUN. It is CPU-owned and read-only.",
       "access": "system",
       "conditions": [],
       "notes": [
@@ -1550,7 +1592,53 @@
       "semantic_facts": {
         "function": "initial_pulse",
         "duration": "one_scan",
-        "read_only": true
+        "read_only": true,
+        "first_scan_on": true,
+        "next_scan_on": false,
+        "inverse": false
+      }
+    },
+    {
+      "id": "fx3u_initial_pulse_inverse",
+      "devices": [
+        "M8003"
+      ],
+      "models": [
+        "FX3U",
+        "FX3UC"
+      ],
+      "status": "source_verified",
+      "description": "M8003 is OFF for the first scan after the PLC enters RUN and ON for subsequent scans. It is CPU-owned and read-only.",
+      "access": "system",
+      "conditions": [],
+      "notes": [
+        "The normally closed contact of M8003 is true for the first scan."
+      ],
+      "search_terms": [
+        "inverse initial pulse",
+        "反向初始脉冲",
+        "首扫反向触点"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_programming_r",
+          "manual_number": "JY997D16601",
+          "revision": "R",
+          "official_url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf",
+          "pdf_pages": [
+            827,
+            867
+          ]
+        }
+      ],
+      "value_type": "bit",
+      "semantic_facts": {
+        "function": "initial_pulse",
+        "duration": "after_first_scan",
+        "read_only": true,
+        "first_scan_on": false,
+        "next_scan_on": true,
+        "inverse": true
       }
     },
     {

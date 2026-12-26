@@ -24,6 +24,15 @@ def _device_view(unit, model):
     family = unit.get('target')
     if not cpu or not family or (models and cpu not in models) or value.get('family', family) != family:
         return None
+    # Keep scan-only limits on the operation they qualify. In particular
+    # C0..C199 being 16 bit must never qualify the rest of a CPU's C area.
+    if (family in ('T', 'C') and scope.get('program_type') == 'scan' and scope.get('limitations')
+            and (family == 'T' and 'OUT' in value or family == 'C' and 'trigger' in value)):
+        operation = {k: scope.pop(k) for k in ('program_type', 'limitations')}
+        if family == 'C':
+            unit['value'] = {'scan_counter': {**value, 'scope': operation}}
+        else:
+            value['timer_operation_scope'] = operation
     # JY997D26001-L §2.1: the combined point count belongs to the X/Y rows.
     limits = value.get('allocation_constraints')
     if (cpu in ('FX3U', 'FX3UC') and family not in ('X', 'Y') and isinstance(limits, dict)
@@ -112,22 +121,27 @@ _SPECIAL = re.compile(r'(?<![A-Z0-9])(?P<family>S?[MD])(?P<number>[0-9]+)(?![0-9
 def _requested_devices(text, plc_model):
     # These are lookup aliases, never definitions. The mounted, CPU-scoped
     # facts below must independently establish the requested function.
-    if plc_model not in ('FX3U', 'FX3UC'):
+    from plc.runtime_semantics import control_runtime_facts
+    facts = control_runtime_facts(plc_model)
+    if not facts:
         return {}
     requested = {}
     if _FIRST.search(text):
-        requested['M8002'] = 'initial_pulse'
+        requested.update(dict.fromkeys(facts.get('first_scan', {}).get('devices', ()), 'initial_pulse'))
     if _RUN.search(text):
-        requested['M8000'] = 'plc_run_state_monitor'
+        requested.update(dict.fromkeys(facts.get('always_on', ()), 'plc_run_state_monitor'))
     if _CLOCK.search(text):
-        requested.update(dict.fromkeys(('M8011', 'M8012', 'M8013', 'M8014'), 'clock_pulse'))
+        requested.update(dict.fromkeys(facts.get('clock_relays', {}), 'clock_pulse'))
+        requested.update(dict.fromkeys(facts.get('parameter_clocks', {}), 'parameter_clock'))
+    if explicit := {m[0].upper() for m in _SPECIAL.finditer(text)}:
+        return {key: value for key, value in requested.items() if key in explicit}
     return requested
 
 
 # Match the function declared by a device fact, never a list of addresses to
 # suppress. Unclassified functions and general completion/status flags stay.
 _TOPICS = (
-    (r'clock(?:_pulse)?$|duty_timing_clock_', _CLOCK),
+    (r'clock(?:_pulse)?$|parameter_clock|duty_timing_clock_', _CLOCK),
     (r'initial_pulse|initial_scan', _FIRST),
     (r'plc_run_state_monitor|always_on', _RUN),
     (r'high_speed_counter|hsc_|hsct_|hsz_|hcmov_', _HSC),
@@ -173,6 +187,11 @@ def select_device_evidence(records, *, query, plc_model, task_type, confirmed_sp
     requested = _requested_devices(text, plc_model)
     devices = {r['fact_target'] for r in records if r.get('fact_kind') == 'device' and r.get('fact_target')}
     missing = [name for name in requested if name not in devices]
+    # An already selected system clock satisfies an unqualified pulse
+    # request. Do not expand that reply to every clock on the CPU.
+    if (not re.search(r'[0-9]|可设|可调|全部|所有|parameter|adjustable|all clocks', text, re.I)
+            and any(requested.get(key) == 'clock_pulse' for key in devices)):
+        missing = [key for key in missing if requested[key] not in ('clock_pulse', 'parameter_clock')]
     if missing and not query_is_out_of_scope(query, plc_model):
         from knowledge.fact_corpus import resolve
         for row in resolve('device', missing, plc_model=plc_model, task_type=task_type) or ():

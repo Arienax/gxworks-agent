@@ -9,6 +9,18 @@ import copy
 from functools import lru_cache
 
 
+def relay_source(source):
+    """Normalize a scan source without changing its original manual edition."""
+    source = copy.deepcopy(source)
+    if 'pdf_pages' not in source:
+        source['pdf_pages'] = [source.pop('pdf_page')]
+    key = source['manual_number'].replace('-', '').lower() + source['revision'].lower()
+    source.setdefault('manual_id', {'jy997d16601r': 'fx3_programming_r',
+                                    'jy997d26001l': 'fxcpu_device_common_l',
+                                    'jy997d34701m': 'fxcpu_basic_applied_m'}.get(key, key))
+    return source
+
+
 @lru_cache(maxsize=144)
 def _contacts(model):
     # Resolve the exact member before deriving any aliases or human labels.
@@ -19,12 +31,7 @@ def _contacts(model):
     rows = {}
 
     def add(device, role, description, source, **fields):
-        source = dict(source)
-        if 'pdf_pages' not in source:
-            source['pdf_pages'] = [source.pop('pdf_page')]
-        key = source['manual_number'].replace('-', '').lower() + source['revision'].lower()
-        source.setdefault('manual_id', {'jy997d16601r': 'fx3_programming_r',
-                                        'jy997d26001l': 'fxcpu_device_common_l'}.get(key, key))
+        source = relay_source(source)
         rows[device] = {
             'id': f'scan_relay:{model}:{device}', 'devices': [device], 'canonical_devices': [device],
             'models': [model], 'status': 'source_verified', 'description': description,
