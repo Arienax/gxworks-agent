@@ -23,6 +23,91 @@ _REVISIONS = {
 }
 
 
+# JY992D59101-C p.5 has an FX1 column. The English book's "FX" column
+# refers to a different controller.
+_FX1_FNC = (
+    ('CJ', 0, 131), ('CALL', 1, 134), ('SRET', 2, 134), ('IRET', 3, 135),
+    ('EI', 4, 135), ('DI', 5, 135), ('FEND', 6, 139), ('WDT', 7, 140),
+    ('FOR', 8, 141), ('NEXT', 9, 141), ('CMP', 10, 143), ('ZCP', 11, 144),
+    ('MOV', 12, 145), ('BCD', 18, 152), ('BIN', 19, 153), ('ADD', 20, 155),
+    ('SUB', 21, 156), ('MUL', 22, 157), ('DIV', 23, 158), ('INC', 24, 159),
+    ('DEC', 25, 159), ('WAND', 26, 160), ('WOR', 27, 160), ('WXOR', 28, 160),
+    ('SFTR', 34, 167), ('SFTL', 35, 167), ('ZRST', 40, 175), ('DECO', 41, 176),
+    ('ENCO', 42, 177), ('REF', 50, 187), ('REFF', 51, 188), ('HSCS', 53, 191),
+    ('HSCR', 54, 193), ('IST', 60, 205), ('VRRD', 85, 255),
+)
+
+
+def fx1_fnc_forms():
+    """Mnemonic, FNC, programming page and independent FX1 reference card."""
+    # JY992D58801-B pp.88–96. The D in DAND replaces W. HSCS/HSCR have
+    # only a 32-bit form, and controller operations such as SRET have neither suffix.
+    for i, (op, fnc, page) in enumerate(_FX1_FNC):
+        if fnc in {53, 54}:
+            forms = ['D' + op]
+        elif fnc in {10, 11, 12} or 18 <= fnc <= 28:
+            double = 'D' + op.removeprefix('W')
+            forms = [op, op + 'P', double, double + 'P']
+        elif fnc in {0, 1, 7, 34, 35, 40, 41, 42, 50, 51, 85}:
+            forms = [op, op + 'P']
+        else:
+            forms = [op]
+        for form in forms:
+            # Page 95 ends after FNC 51. The next four sections share p.96.
+            yield form, fnc, page, 96 if fnc >= 53 else 88 + i // 4
+
+
+def _fx1_sections(catalog):
+    """Use the Japanese editions named for FX1 in JY997D16901-R p.114."""
+    manuals = catalog['manuals']
+    english = manuals['jy992d48301j']
+    english['plc_models'] = [cpu for cpu in english['plc_models'] if cpu != 'FX1']
+    for key, number, version, date, title in (
+        ('jy992d59101c', 'JY992D59101', 'C', '1999-12', 'FX0/FX0S/FX0N/FX1/FX2/FX2C Programming Manual'),
+        ('jy992d58801b', 'JY992D58801', 'B', '1997-01', 'FX1 Handy Manual'),
+    ):
+        manuals[key] = dict(manual_number=number, revision=version, title=title,
+                            published=date, language='ja', manual_type='programming',
+                            plc_models=['FX1'], priority=100, official_url=(
+                                'https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/'
+                                + number.lower() + '/' + key + '.pdf'))
+
+    def row(title, number, pages, key='jy992d59101c'):
+        return dict(manual_id=key, section=title, section_number=number,
+                    outline_path=[title], pdf_pages=list(pages), plc_models=['FX1'])
+
+    for section, ops, pages in (
+        ('3-2', 'LD LDI OUT', [62]), ('3-3', 'AND ANI', [63]), ('3-4', 'OR ORI', [64]),
+        ('3-5', 'ORB', [65]), ('3-6', 'ANB', [66]), ('3-7', 'MPS MRD MPP', [67, 68, 69]),
+        ('3-8', 'MC MCR', [71, 72]), ('3-9', 'PLS PLF', [73]), ('3-10', 'SET RST', [74]),
+        ('3-12', 'NOP END', [76]), ('4-1', 'STL RET', [81, 82]),
+    ):
+        for opcode in ops.split():
+            title = 'FX1 / ' + ops
+            evidence = [*pages, 75] if opcode in {'OUT', 'RST'} else pages
+            catalog['instructions'].append(dict(row(title, section, evidence),
+                                                opcode=opcode, title=title, fnc_number=''))
+    for opcode, fnc, page, card in fx1_fnc_forms():
+        title = f'FX1 / FNC {fnc:02d} {opcode}'
+        catalog['instructions'].append(dict(row(title, '6', [page]),
+                                            opcode=opcode, title=title, fnc_number=str(fnc)))
+        catalog['instructions'].append(dict(row(title, '9', [card], 'jy992d58801b'),
+                                            opcode=opcode, title=title, fnc_number=str(fnc)))
+    # For absent edge contacts the complete instruction list is the primary
+    # evidence. Never point to an implementation for FX2N as an FX1 section.
+    for opcode in 'LDP LDF ANDP ANDF ORP ORF INV'.split():
+        title = 'FX1 / basic instruction list (applicability)'
+        catalog['instructions'].append(dict(row(title, '3-1', [61]), opcode=opcode,
+                                            title=title, fnc_number=''))
+    for family, pages in {'X': [29, 31], 'Y': [29, 31], 'M': [29], 'S': [29],
+                          'D': [29, 55], 'V': [29, 57], 'Z': [29, 57],
+                          'T': [29, 37], 'C': [29, 43, 44, 47], 'P': [29, 59]}.items():
+        title = 'FX1 / Devices / ' + family
+        catalog['devices'].append(dict(row(title, '2', pages), family=family))
+        catalog['devices'].append(dict(row('FX1 / Specifications', '1-5', [18], 'jy992d58801b'),
+                                       family=family))
+
+
 def bind_gx2_sections(catalog):
     """Use same-edition bookmarks. A location identifies where to check a CPU, not its availability."""
     editions = {key for key, manual in catalog['manuals'].items()
@@ -65,3 +150,5 @@ def bind_gx2_sections(catalog):
             instruction.update(row, title=row['section'])
     for (_, opcode), row in bindings.items():
         catalog['instructions'].append(dict(row, opcode=opcode, fnc_number='', title=row['section']))
+    if 'jy992d48301j' in editions and 'FX1' in catalog['manuals']['jy992d48301j'].get('plc_models', []):
+        _fx1_sections(catalog)

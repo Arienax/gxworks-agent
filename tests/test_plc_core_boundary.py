@@ -531,34 +531,47 @@ def test_device_numbering_facts_keep_configuration_and_model_conditions():
     assert device_address_rules('L26-BT')['allocation_constraints']['shared_file_capacity_points'] == 393216
 
 
-@pytest.mark.parametrize('cpu,address', [('Q13UDV', 'D41983'), ('Q01U', 'X1FFF'), ('L26-BT', 'D143359'), ('FX3G/FX3GC', 'T319')])
+@pytest.mark.parametrize('cpu,address', [('Q13UDV', 'D41983'), ('Q01U', 'X1FFF'), ('L26-BT', 'D143359'),
+                                         ('FX3G/FX3GC', 'T319'), ('FX1', 'C135')])
 def test_runtime_address_lookup_and_generation_use_the_shared_cpu_rules(cpu, address):
     from knowledge.structured_facts import resolve_device_records, resolve_device_family_records, retrieval_coverage
     from plc.device_profiles import device_address_rules
     from plc.validation import DEVICE_ADDRESS_RE
     from application.fbd_context import compose_fbd_context
+    from knowledge.mode import is_references_only
+    from knowledge.retriever import build_knowledge_context
+    prefix = DEVICE_ADDRESS_RE.fullmatch(address)[1]
+    expected = device_address_rules(cpu)['families'][prefix]['maximum_number']
+    payload = compose_fbd_context(request='Use ' + address, plc_model=cpu,
+                                  catalog={'program': 'MAIN', 'nodes': []}).payload
+    assert payload['device_address_rules']['cpu'] == cpu
+    assert payload['device_address_rules']['families'][prefix]['maximum_number'] == expected
     rows = resolve_device_records([address], plc_model=cpu)
     exact = [row for row in rows if row.get('device_address_rule')]
+    knowledge = build_knowledge_context(address + ' 地址编号范围', plc_model=cpu, task_type='analysis')
+    if is_references_only():
+        references = knowledge.manifest['manual_references']
+        assert not exact and address in knowledge and 'maximum_number' not in knowledge
+        assert any(address in r['matched_targets'] and r['manual_id'] and r['pdf_pages'] for r in references)
+        return
     assert len(exact) == 1
     fact = exact[0]['device_address_rule']
     assert fact['cpu'] == cpu and fact['numbering_status'] == 'valid'
-    prefix = DEVICE_ADDRESS_RE.fullmatch(address)[1]
-    expected = device_address_rules(cpu)
-    assert fact['maximum_number'] == expected['families'][prefix]['maximum_number']
+    assert fact['maximum_number'] == expected
+    if cpu == 'FX1':
+        assert exact[0]['manual_id'] == 'jy992d59101c'
+        assert fact['maximum_number'] == 254 and fact['regions'][0] == [0, 135]
+        rejected = resolve_device_records(['C136'], plc_model=cpu)
+        (invalid,) = [r['device_address_rule'] for r in rejected if r.get('device_address_rule')]
+        assert invalid['numbering_status'] == 'invalid' and invalid['maximum_number'] == 254
     families = resolve_device_family_records([prefix], plc_model=cpu)
     from knowledge.structured_facts import authored_packet
     assert authored_packet(families[0])['value']['cpu'] == cpu
     report = retrieval_coverage(address + ' 地址编号范围', rows, plc_model=cpu)
     assert report['status'] == 'complete', report
-    from knowledge.retriever import build_knowledge_context
-    knowledge = build_knowledge_context(address + ' 地址编号范围', plc_model=cpu, task_type='analysis')
     assert address in knowledge and 'maximum_number' in knowledge
     assert '"cpu":"' + cpu + '"' in knowledge
     assert knowledge.manifest['retrieval_coverage']['status'] == 'complete'
-    payload = compose_fbd_context(request='Use ' + address, plc_model=cpu,
-                                  catalog={'program': 'MAIN', 'nodes': []}).payload
-    assert payload['device_address_rules']['cpu'] == cpu
-    assert payload['device_address_rules']['families'][prefix]['maximum_number'] == fact['maximum_number']
 
 
 @pytest.mark.parametrize("address,valid", [

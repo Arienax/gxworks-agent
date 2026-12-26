@@ -26,7 +26,14 @@ def test_fx3_addition_uses_fnc_body_and_not_the_example_on_reading_instructions(
 
 @pytest.mark.parametrize('cpu,op,book,page', [
     ('FX0N', 'LDP', 'jy992d48301j', 34),
-    ('FX1', 'ORP', 'jy992d48301j', 36),
+    ('FX1', 'ORP', 'jy992d59101c', 61),
+    ('FX1', 'DMOV', 'jy992d58801b', 91),
+    ('FX1', 'DHSCR', 'jy992d58801b', 96),
+    ('FX1', 'DHSCS', 'jy992d58801b', 96),
+    ('FX1', 'DANDP', 'jy992d58801b', 93),
+    ('FX1', 'REFF', 'jy992d58801b', 95),
+    ('FX1', 'VRRDP', 'jy992d58801b', 96),
+    ('FX1', 'SET', 'jy992d59101c', 74),
     ('FX1N', 'ANDP', 'jy992d88101e', 33),
     ('FX2N', 'ORP', 'jy992d88101e', 34),
     ('FX3S', 'LDP', 'fx3_programming_r', 196),
