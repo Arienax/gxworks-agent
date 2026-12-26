@@ -96,24 +96,42 @@ def source_knowledge_entry(opcode, model, facts, *, registry_member=False):
             'gaps': ['manual_only_not_admitted'], 'semantic_completeness': 'not_established'}
 
 
+_STRUCTURED_INTERFACES = {
+    'structured_call': ('st', 'reviewed_st_signature'),
+    'structured_expression': ('st', 'reviewed_st_expression'),
+    'fbd_call': ('fbd', 'reviewed_fbd_signature'),
+}
+
+
+def _has_structured_interface(details, current, name):
+    language, status = _STRUCTURED_INTERFACES[name]
+    if language not in (details.get('interfaces') or ()):
+        return False
+    marker = details.get(name)
+    if marker is None and name == 'structured_call' and current == status:
+        # Older reviewed ST calls carry their admission on the owner.
+        return True
+    if not isinstance(marker, Mapping) or marker.get('available') is not True:
+        return False
+    if name == 'fbd_call':
+        return (marker.get('call_kind') == 'instruction_block'
+                and marker.get('graphical_interface_verified') is True)
+    return name != 'structured_expression' or marker.get('call_kind') == 'expression'
+
+
 def withdraw_native_call_admission(entry):
     """Remove a failed Native review, retaining separately admitted interfaces."""
     previous = entry.get('call_admission_details')
     details = copy.deepcopy(previous) if isinstance(previous, Mapping) else {}
     interfaces = []
     status = 'definition_only'
-    for marker_name, interface, reviewed_status in (
-        ('structured_call', 'st', 'reviewed_st_signature'),
-        ('structured_expression', 'st', 'reviewed_st_expression'),
-        ('fbd_call', 'fbd', 'reviewed_fbd_signature'),
-    ):
-        marker = details.get(marker_name)
-        if (isinstance(marker, Mapping) and marker.get('available') is True
-                and interface in details.get('interfaces', [])
-                and (interface != 'fbd' or marker.get('graphical_interface_verified') is True)):
+    for marker_name, (interface, reviewed_status) in _STRUCTURED_INTERFACES.items():
+        if (entry.get('call_available') is True
+                and _has_structured_interface(details, entry.get('support_status'), marker_name)):
             if interface not in interfaces:
                 interfaces.append(interface)
-            status = reviewed_status
+            if status == 'definition_only':
+                status = reviewed_status
     for field in ('applicability', 'applicability_cases'):
         details.pop(field, None)
     details.update(interfaces=interfaces, declared_scope='explicit' if interfaces else 'not_admitted')
@@ -419,6 +437,9 @@ def refresh_reviewed_call_admission(entry, registry):
     entry['facts'] = [copy.deepcopy(reviewed.get(fact['id'], fact)) for fact in facts]
     had_structured_call = (entry.get('support_status') == 'reviewed_st_signature'
         or entry.get('call_admission_details', {}).get('structured_call', {}).get('available') is True)
+    previous = entry.get('call_admission_details') or {}
+    had_expression = previous.get('structured_expression', {}).get('available') is True
+    had_fbd = previous.get('fbd_call', {}).get('available') is True
     entry.update(registry_member=True, call_available=True, support_status='reviewed_native_signature',
         call_admission_reason='admitted',
         call_admission_details={'declared_scope': 'explicit', 'interfaces': ['ladder']})
@@ -434,7 +455,81 @@ def refresh_reviewed_call_admission(entry, registry):
         # ST interface. Revalidate its current sources instead of copying stale
         # admission metadata after a source change.
         refresh_reviewed_structured_call_admission(entry, registry)
+    if had_expression:
+        refresh_reviewed_structured_expression_admission(entry, registry)
+    if had_fbd:
+        refresh_reviewed_fbd_instruction_block_admission(entry, registry)
     return True
+
+
+def _update_structured_interface(entry, registry, name, marker, *, reason='', refusals=()):
+    """Change only the reviewed interface. Never infer LD from an ST or FBD name."""
+    interface, reviewed = _STRUCTURED_INTERFACES[name]
+    current = entry.get('support_status')
+    previous = entry.get('call_admission_details')
+    details = dict(previous) if isinstance(previous, Mapping) else {}
+    # Some existing native signatures predate explicit interface lists. A
+    # failed FBD lookup must not replace an absent list with an empty one.
+    if marker is None and name not in details and current != reviewed:
+        return False
+    implicit = ['ladder'] if current in {'existing_declared_scope', 'reviewed_native_signature'} else []
+    previous_interfaces = details.get('interfaces', implicit)
+    if not isinstance(previous_interfaces, (list, tuple)):
+        previous_interfaces = []
+    interfaces, statuses = [], []
+    if entry.get('call_available') is True:
+        native_interfaces = [i for i in previous_interfaces if i in ('ladder', 'native_ladder_instruction')]
+        if (native_interfaces and entry.get('registry_member') is True
+                and current in {'existing_declared_scope', 'reviewed_native_signature',
+                                'reviewed_st_expression', 'reviewed_st_signature', 'reviewed_fbd_signature'}):
+            model = entry['target_model']
+            native = registry.resolve_catalog_form(entry['opcode'], cpu=model)
+            if (native is not None and native.spec.supports_cpu(model)
+                    and not native.spec.replacement_for_cpu(model)):
+                interfaces.extend(native_interfaces)
+                statuses.append('reviewed_native_signature' if current == 'reviewed_native_signature'
+                                else 'existing_declared_scope')
+        for other, (language, status) in _STRUCTURED_INTERFACES.items():
+            if other != name and _has_structured_interface(details, current, other):
+                interfaces.append(language)
+                statuses.append(status)
+
+    # Each marker owns its sources and conditions. Retain independent
+    # signatures and their evidence when a second language is added.
+    removed = details.pop(name, None)
+    if marker is None and not statuses:
+        entry.update(call_available=False, support_status='definition_only', call_admission_reason=reason,
+                     call_admission_details={'interfaces': [], 'reasons': list(refusals)})
+        return False
+    if marker is not None:
+        if not statuses:
+            details = {'declared_scope': 'explicit'}
+            if name != 'fbd_call':
+                details['source_contract_fact_ids'] = list(marker['source_contract_fact_ids'])
+            if marker.get('applicability_cases'):
+                details.update(applicability='conditional',
+                               applicability_cases=copy.deepcopy(marker['applicability_cases']))
+        details[name] = marker
+        interfaces.append(interface)
+        statuses.append(reviewed)
+        if name != 'structured_expression':
+            entry['registry_member'] = True
+        else:
+            entry.setdefault('registry_member', False)
+        entry['gaps'] = [gap for gap in entry.get('gaps', []) if gap != 'manual_only_not_admitted']
+    elif isinstance(removed, Mapping) and current == reviewed:
+        if (removed.get('source_contract_fact_ids')
+                and details.get('source_contract_fact_ids') == removed['source_contract_fact_ids']):
+            details.pop('source_contract_fact_ids', None)
+        if removed.get('applicability_cases') and details.get('applicability_cases') == removed['applicability_cases']:
+            details.pop('applicability_cases', None)
+            details.pop('applicability', None)
+    details['interfaces'] = list(dict.fromkeys(interfaces))
+    status = next(s for s in ('reviewed_native_signature', 'reviewed_st_signature', 'reviewed_st_expression',
+                              'reviewed_fbd_signature', 'existing_declared_scope') if s in statuses)
+    entry.update(call_available=True, support_status=status, call_admission_reason='admitted',
+                 call_admission_details=details)
+    return marker is not None
 
 
 def refresh_reviewed_structured_call_admission(entry, registry):
@@ -448,57 +543,18 @@ def refresh_reviewed_structured_call_admission(entry, registry):
     from plc.structured_call_contract import resolve_structured_call_contract
     from gxw.models import GXWFormatError
     model, opcode = entry['target_model'], entry['opcode']
-    native = registry.resolve_catalog_form(opcode, cpu=model)
-    required_native = {'form_identity', 'cpu_applicability', 'arity', 'operand_order', 'operand_roles', 'operand_types'}
-    native_admitted = (entry.get('call_available') is True
-        and entry.get('support_status') == 'reviewed_native_signature'
-        and native is not None and native.spec.supports_cpu(model)
-        and required_native <= set(native.spec.verified_fields) and native.spec.contract_sources)
     result = resolve_structured_call_contract(entry.get('facts', []), opcode=opcode, model=model)
-    details = entry.get('call_admission_details')
-    details = details if isinstance(details, dict) else {}
-    fb_signature = any(isinstance(fact, Mapping)
-        and fact.get('dimension') == 'parameters.st_signature'
-        and isinstance(fact.get('value'), Mapping)
-        and fact['value'].get('call_kind') == 'function_block'
-        for fact in entry.get('facts', []))
-    previous_structured = details.get('structured_call')
-    previous_fb_marker = (isinstance(previous_structured, Mapping)
-                          and previous_structured.get('call_kind') == 'function_block')
 
-    def withdraw_function_block(reason):
-        current = dict(details)
-        current.pop('structured_call', None)
-        expression = current.get('structured_expression')
-        if not (isinstance(expression, Mapping) and expression.get('available') is True):
-            current['interfaces'] = [name for name in current.get('interfaces', []) if name != 'st']
-        fbd = current.get('fbd_call')
-        fbd_admitted = (isinstance(fbd, Mapping) and fbd.get('available') is True
-                        and fbd.get('graphical_interface_verified') is True
-                        and 'fbd' in current.get('interfaces', []))
-        expression_admitted = (isinstance(expression, Mapping) and expression.get('available') is True)
-        if native_admitted or fbd_admitted or expression_admitted:
-            entry['call_admission_details'] = current
-            return False
-        entry.update(call_available=False, support_status='definition_only',
-                     call_admission_reason='structured_instance_interface_not_admitted',
-                     call_admission_details={'interfaces': [], 'reasons': [reason]})
-        return False
+    def withdraw(reason):
+        return _update_structured_interface(entry, registry, 'structured_call', None,
+            reason='structured_instance_interface_not_admitted', refusals=[reason])
 
     if not result.accepted:
-        if ((fb_signature or previous_fb_marker)
-                and (previous_fb_marker or entry.get('support_status') == 'reviewed_st_signature')):
-            return withdraw_function_block(','.join(result.refusal_reasons)
-                                           or 'structured_signature_not_admitted')
-        if native_admitted and 'structured_call' in entry.get('call_admission_details', {}):
-            details = entry['call_admission_details']
-            details.pop('structured_call', None)
-            details['interfaces'] = [interface for interface in details.get('interfaces', []) if interface != 'st']
-        if entry.get('support_status') == 'reviewed_st_signature':
-            entry.update(call_available=False, support_status='definition_only',
-                         call_admission_reason='structured_signature_not_admitted',
-                         call_admission_details={'interfaces': [], 'reasons': list(result.refusal_reasons)})
-        return False
+        previous = (entry.get('call_admission_details') or {}).get('structured_call') or {}
+        if previous.get('call_kind') == 'function_block':
+            return withdraw(','.join(result.refusal_reasons) or 'structured_signature_not_admitted')
+        return _update_structured_interface(entry, registry, 'structured_call', None,
+            reason='structured_signature_not_admitted', refusals=result.refusal_reasons)
     contract = result.contract
     instance_interface = None
     if contract.call_kind == 'function_block':
@@ -511,7 +567,7 @@ def refresh_reviewed_structured_call_admission(entry, registry):
         except (GXWFormatError, TypeError, ValueError, AttributeError):
             instance_interface = None
         if instance_interface is None:
-            return withdraw_function_block('st_instance_interface_unavailable')
+            return withdraw('st_instance_interface_unavailable')
 
     structured = {'available': True, 'source_contract_fact_ids': list(contract.fact_ids),
                   'applicability_cases': copy.deepcopy(list(contract.conditions)),
@@ -522,26 +578,7 @@ def refresh_reviewed_structured_call_admission(entry, registry):
                           instance_interface_source={key: copy.deepcopy(instance_interface[key])
                               for key in ('source_kind', 'library', 'source_stream', 'definition',
                                           'kind', 'target_model', 'binding')})
-    fbd = details.get('fbd_call')
-    fbd_admitted = (isinstance(fbd, Mapping) and fbd.get('available') is True
-                    and fbd.get('graphical_interface_verified') is True
-                    and 'fbd' in details.get('interfaces', []))
-    expression = details.get('structured_expression')
-    expression_admitted = isinstance(expression, Mapping) and expression.get('available') is True
-    if native_admitted or fbd_admitted or expression_admitted:
-        details = entry.setdefault('call_admission_details', {})
-        details['interfaces'] = list(dict.fromkeys([*details.get('interfaces', ['ladder']), 'st']))
-        details['structured_call'] = structured
-        return True
-    details = {'declared_scope': 'explicit', 'interfaces': ['st'],
-               'source_contract_fact_ids': list(contract.fact_ids), 'structured_call': structured}
-    if contract.conditions:
-        details.update(applicability='conditional',
-                       applicability_cases=copy.deepcopy(list(contract.conditions)))
-    entry.update(registry_member=True, call_available=True, support_status='reviewed_st_signature',
-                 call_admission_reason='admitted', call_admission_details=details)
-    entry['gaps'] = [gap for gap in entry.get('gaps', []) if gap != 'manual_only_not_admitted']
-    return True
+    return _update_structured_interface(entry, registry, 'structured_call', structured)
 
 
 def refresh_reviewed_structured_expression_admission(entry, registry):
@@ -576,21 +613,8 @@ def refresh_reviewed_structured_expression_admission(entry, registry):
         language_feature=feature if feature is not None else {'target': 'ST.OPERATORS', 'facts': []})
 
     if not result.accepted:
-        if isinstance(existing, dict):
-            details.pop('structured_expression', None)
-            if (not details.get('structured_call')
-                    and entry.get('support_status') != 'reviewed_st_signature'):
-                details['interfaces'] = [name for name in details.get('interfaces', []) if name != 'st']
-            if details:
-                entry['call_admission_details'] = details
-            else:
-                entry['call_admission_details'] = {'interfaces': [],
-                    'reasons': list(result.refusal_reasons)}
-        if entry.get('support_status') == 'reviewed_st_expression':
-            entry.update(call_available=False, support_status='definition_only',
-                call_admission_reason='structured_expression_not_admitted',
-                call_admission_details={'interfaces': [], 'reasons': list(result.refusal_reasons)})
-        return False
+        return _update_structured_interface(entry, registry, 'structured_expression', None,
+            reason='structured_expression_not_admitted', refusals=result.refusal_reasons)
 
     contract = result.contract
     marker = {'available': True, 'call_kind': 'expression',
@@ -616,39 +640,7 @@ def refresh_reviewed_structured_expression_admission(entry, registry):
         'grammar_fact_id': contract.grammar_fact_id,
         'conditions_evaluated': False}
 
-    native = registry.resolve_catalog_form(operator, cpu=model)
-    required_native = {'form_identity', 'cpu_applicability', 'arity', 'operand_order',
-                       'operand_roles', 'operand_types'}
-    native_admitted = (entry.get('call_available') is True
-        and entry.get('support_status') == 'reviewed_native_signature'
-        and native is not None and native.spec.supports_cpu(model)
-        and required_native <= set(native.spec.verified_fields) and native.spec.contract_sources)
-    structured_call = details.get('structured_call')
-    existing_reviewed_admission = (entry.get('call_available') is True
-        and entry.get('support_status') in {'reviewed_native_signature', 'reviewed_st_signature'})
-    if native_admitted or (existing_reviewed_admission
-                           and (entry.get('support_status') in {
-                                    'reviewed_native_signature', 'reviewed_st_signature'}
-                                or isinstance(structured_call, dict)
-                                and structured_call.get('available') is True)):
-        details = dict(details)
-        details['interfaces'] = list(dict.fromkeys([*details.get('interfaces', []), 'st']))
-        details['structured_expression'] = marker
-        details['source_contract_fact_ids'] = list(contract.fact_ids)
-        entry['call_admission_details'] = details
-        return True
-
-    details = {'declared_scope': 'explicit', 'interfaces': ['st'],
-        'source_contract_fact_ids': list(contract.fact_ids),
-        'structured_expression': marker}
-    if contract.conditions:
-        details.update(applicability='conditional',
-                       applicability_cases=copy.deepcopy(list(contract.conditions)))
-    entry.update(registry_member=entry.get('registry_member', False), call_available=True,
-        support_status='reviewed_st_expression', call_admission_reason='admitted',
-        call_admission_details=details)
-    entry['gaps'] = [gap for gap in entry.get('gaps', []) if gap != 'manual_only_not_admitted']
-    return True
+    return _update_structured_interface(entry, registry, 'structured_expression', marker)
 
 
 @lru_cache(maxsize=64)
@@ -710,18 +702,8 @@ def refresh_reviewed_fbd_instruction_block_admission(entry, registry):
             contract = None
 
     if contract is None:
-        had_fbd_interface = ('fbd' in details.get('interfaces', [])
-                             or isinstance(existing_marker, dict))
-        details.pop('fbd_call', None)
-        details['interfaces'] = [name for name in details.get('interfaces', []) if name != 'fbd']
-        if entry.get('support_status') == 'reviewed_fbd_signature' or (
-                had_fbd_interface and not details['interfaces'] and entry.get('call_available') is True):
-            entry.update(call_available=False, support_status='definition_only',
-                         call_admission_reason='fbd_instruction_block_not_admitted',
-                         call_admission_details={'interfaces': [], 'reasons': refusal or ['fbd_signature_missing']})
-        elif details:
-            entry['call_admission_details'] = details
-        return False
+        return _update_structured_interface(entry, registry, 'fbd_call', None,
+            reason='fbd_instruction_block_not_admitted', refusals=refusal or ['fbd_signature_missing'])
 
     marker = {
         'available': True,
@@ -739,23 +721,7 @@ def refresh_reviewed_fbd_instruction_block_admission(entry, registry):
             'binding': graphic_interface['binding'],
         },
     }
-    had_other_admission = (entry.get('call_available') is True
-        and entry.get('support_status') in {'reviewed_native_signature', 'reviewed_st_signature',
-                                            'reviewed_st_expression'})
-    details['interfaces'] = list(dict.fromkeys([*details.get('interfaces', []), 'fbd']))
-    details['fbd_call'] = marker
-    if had_other_admission:
-        entry['call_admission_details'] = details
-        return True
-
-    details.setdefault('declared_scope', 'explicit')
-    if contract.conditions:
-        details.update(applicability='conditional',
-                       applicability_cases=copy.deepcopy(list(contract.conditions)))
-    entry.update(registry_member=True, call_available=True, support_status='reviewed_fbd_signature',
-                 call_admission_reason='admitted', call_admission_details=details)
-    entry['gaps'] = [gap for gap in entry.get('gaps', []) if gap != 'manual_only_not_admitted']
-    return True
+    return _update_structured_interface(entry, registry, 'fbd_call', marker)
 
 
 def _legacy_facts(form, model):
