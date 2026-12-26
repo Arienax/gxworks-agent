@@ -631,7 +631,31 @@ def _rung(*rows):
     return {"rung_id": 1, "ordered_instructions": [{"op": op, "args": list(arguments)} for op, *arguments in rows]}
 
 
-def test_bundled_ladder_executes_boolean_core_and_transfers():
+@pytest.fixture(scope="module")
+def bundled_registry():
+    from plc import instructions
+
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("GXW2_KNOWLEDGE_MODE", "references_only")
+        registry = instructions.DEFAULT_INSTRUCTION_REGISTRY
+        if registry.has_selected_owner_store:
+            registry = instructions.load_default_instruction_registry()
+    assert not registry.has_selected_owner_store
+    return registry
+
+
+@pytest.fixture
+def bundled_simulator(public_mode, monkeypatch, bundled_registry):
+    # A full-facts suite can import both executors during collection. Changing
+    # the environment after that point does not replace their startup registry.
+    from plc import instructions, st_semantics, st_validation
+    from simulator import bounded, st_execution
+
+    for module in (instructions, st_semantics, st_validation, bounded, st_execution):
+        monkeypatch.setattr(module, "DEFAULT_INSTRUCTION_REGISTRY", bundled_registry)
+
+
+def test_bundled_ladder_executes_boolean_core_and_transfers(bundled_simulator):
     from simulator.bounded import ScanMachine
 
     ladder = {"rungs": [_rung(("LD", "X0"), ("ANI", "X1"), ("OUT", "Y0"), ("MOV", "K12", "D0"))]}
@@ -646,7 +670,7 @@ def test_bundled_ladder_executes_boolean_core_and_transfers():
     ("BMOV", ["D0", "D10", "K2"]),
     ("ADD", ["K1", "K2", "D0"]),
 ])
-def test_application_instruction_stops_local_execution_with_next_actions(opcode, arguments):
+def test_application_instruction_stops_local_execution_with_next_actions(bundled_simulator, opcode, arguments):
     from simulator.bounded import check_bounded_traces
 
     ladder = {"rungs": [_rung(("LD", "X0"), (opcode, *arguments), ("OUT", "Y0"))]}
@@ -670,7 +694,7 @@ def test_application_instruction_stops_local_execution_with_next_actions(opcode,
     assert "unverified" not in json.dumps(report)
 
 
-def test_st_application_call_without_a_bundled_signature_reports_exact_opcode():
+def test_st_application_call_without_a_bundled_signature_reports_exact_opcode(bundled_simulator):
     from simulator.bounded import check_bounded_traces
 
     report = check_bounded_traces({"st_code": "ADD(TRUE, D0, D1, D2);"}, {"plc_model": "FX3U"},
