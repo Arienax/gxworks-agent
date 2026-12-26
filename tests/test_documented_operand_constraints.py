@@ -82,6 +82,60 @@ def test_ordinary_bit_selection_excludes_special_coils_and_unknown_labels():
         assert bind(token) is None
 
 
+def _bound_range_inputs(style='decimal_or_word'):
+    table, limits = _typed_device_groups(('T', 'ST'), maximum=32767)
+    value = limits['value']
+    value['native_token'] = style
+    value['parameter_binding'] = dict(basis='reviewed_language_signature', language='ladder',
+                                      signature_fact=table['id'], operand_index=1, direction='input',
+                                      parameter_name='Set_value')
+    table['value']['operands'][1]['direction'] = 'input'
+    if style == 'nesting_number':
+        table['value']['operands'][1]['name'] = value['parameter_binding']['parameter_name'] = 'n'
+        value['ranges'][0]['maximum'] = 14
+    return [table, limits]
+
+
+@pytest.mark.parametrize('token,number,status', [
+    ('K32767', 32767, 'passed'), ('K32768', 1, 'failed'), ('K-1', -1, 'failed'),
+    ('H10', 16, 'failed'), ('H8000', None, 'failed'), ('K4M0', 3, 'failed'),
+    ('T12', 6, 'failed'), ('C2', 1, 'failed'), ('ST3Z0', 2, 'failed'),
+    ('D0', 12, 'passed'), ('D0Z0', None, 'unverified'), ('Label', 4, 'unverified'),
+    ('D2.1', 1, 'failed'), ('LC3', 6, 'failed'), ('M2', 1, 'failed'),
+])
+def test_typed_native_preset_restricts_the_spelling_before_interpreting_a_number(token, number, status):
+    result = _device_report(_bound_range_inputs(), ['T0', token], value=number)
+    assert result['status'] == status, result
+
+
+@pytest.mark.parametrize('token,status', [
+    ('N0', 'passed'), ('n14', 'passed'), ('N15', 'failed'), ('K1', 'failed'),
+    ('D0', 'failed'), ('unknown_label', 'unverified'), ('N-1', 'failed'),
+])
+def test_native_nesting_device_is_not_an_arbitrary_integer(token, status):
+    result = _device_report(_bound_range_inputs('nesting_number'), ['T0', token], value=2)
+    assert result['status'] == status, result
+
+
+@pytest.mark.parametrize('mutation', ['direction', 'name', 'requires', 'bad_flag', 'index', 'unknown_kind'])
+def test_token_restrictions_need_the_declared_pin_and_its_dependency(mutation):
+    table, check = _bound_range_inputs()
+    binding = check['value']['parameter_binding']
+    if mutation == 'direction':
+        table['value']['operands'][1]['direction'] = 'output'
+    if mutation == 'name':
+        binding['parameter_name'] = 'd'
+    if mutation == 'requires':
+        check['depends_on'].clear()
+    if mutation == 'bad_flag':
+        binding['operand_index'] = True
+    if mutation == 'index':
+        check['value']['ranges'][0]['operand_index'] = 0
+    if mutation == 'unknown_kind':
+        check['value']['native_token'] = 'automatic'
+    assert _device_report([table, check], ['T0', 'K10'])['status'] == 'unverified'
+
+
 def _count_facts():
     common = {'scope': {'forms': ['COPY'], 'models': ['FX3U'], 'languages': ['ladder']},
               'status': 'source_verified', 'verification': 'source_checked',

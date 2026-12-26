@@ -563,6 +563,67 @@ def _documented_analog_module_io(rule, values, context, model):
     return 'failed', outcomes[0][1] if outcomes else 'analog_module_configuration_mismatch'
 
 
+def _native_token_range(group, by_id, signature, values, model, language):
+    """Apply a spelling constraint only to the exact native input pin named by the source."""
+    from plc.validation import parse_device_address, parse_indexed_device_address
+
+    rule = group.value
+    binding, ranges = rule.get('parameter_binding'), rule.get('ranges')
+    tokens = values.get('$OPERANDS')
+    unknown = ('unverified', 'numeric_range_operand_binding_missing')
+    if not (language == 'ladder' and signature and isinstance(tokens, (list, tuple))
+            and len(tokens) == len(signature) and isinstance(binding, Mapping)
+            and binding.get('language') == language and binding.get('basis') == 'reviewed_language_signature'
+            and binding.get('direction') == 'input' and isinstance(binding.get('signature_fact'), str)
+            and binding['signature_fact'] in group.depends_on and isinstance(ranges, list)
+            and len(ranges) == 1 and isinstance(ranges[0], Mapping)):
+        return unknown
+    index, ref = binding.get('operand_index'), by_id.get(binding['signature_fact'])
+    if (type(index) is not int or not 0 <= index < len(signature)
+            or type(ranges[0].get('operand_index')) is not int or ranges[0]['operand_index'] != index
+            or not isinstance(binding.get('parameter_name'), str)
+            or signature[index] != binding['parameter_name'].upper()
+            or ref is None or ref.dimension != 'parameters.typed_operands'
+            or ref.value.get('representation') != 'native_ladder_instruction'):
+        return unknown
+    pins = ref.value.get('operands')
+    if (not isinstance(pins, list) or len(pins) != len(signature)
+            or not all(isinstance(p, Mapping) and isinstance(p.get('name'), str) for p in pins)
+            or tuple(p['name'].upper() for p in pins) != signature or pins[index].get('direction') != 'input'
+            or not isinstance(tokens[index], str)):
+        return unknown
+    token = tokens[index].strip().upper()
+    kind = rule['native_token']
+    if kind not in ('nesting_number', 'decimal_or_word'):
+        return unknown
+    expected = r'N([0-9]+)' if kind == 'nesting_number' else r'K([+-]?[0-9]+)'
+    match = re.fullmatch(expected, token)
+    if match:
+        # Parse the token itself. A supplied value cannot override a literal.
+        try:
+            number = int(match[1])
+        except ValueError:
+            return unknown
+        return _numeric_range_check(rule, {**values, '$' + str(index): number})
+    incompatible = ('failed', 'operand_not_allowed_for_' + kind)
+    if re.fullmatch(r'(?:K[+-]?[0-9]+|H[0-9A-F]+|N[+-]?[0-9]+|E[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?)', token):
+        return incompatible
+    if re.fullmatch(r'K[1-8](?:[XYMLBS]|S[MB])[0-9A-F]+(?:Z[0-9]+)?', token):
+        return incompatible
+    address = parse_device_address(token, model)
+    if address is None:
+        indexed = parse_indexed_device_address(token, model)
+        if indexed:
+            address = indexed['base']
+    if not address:
+        return 'unverified', 'native_operand_not_bound'
+    if kind == 'nesting_number' or address[0] not in {'D', 'W', 'SD', 'SW', 'R'} or '.' in token:
+        return incompatible
+    # This checks the value only. Module-buffer forms and unresolved labels
+    # require an independent binding. A missing register value stays unknown.
+    return _numeric_range_check(rule, values)
+
+
 def _numeric_range_check(rule, values):
     ranges = rule.get('ranges')
     if not isinstance(ranges, list) or not ranges:
@@ -1855,6 +1916,8 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                         okay = False
                 return outcome(group, 'passed' if okay else 'failed', '' if okay else value['rule'])
             if group.dimension == 'constraints.numeric_ranges':
+                if 'native_token' in value:
+                    return outcome(group, *_native_token_range(group, by_id, signature, values, plc_model, language))
                 return outcome(group, *_numeric_range_check(value, values))
             evaluated = _evaluate_power_or_expt_constraint(
                 group, values, context, by_id=by_id, phase=phase, target=target, visit=visit)
