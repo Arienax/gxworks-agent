@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from shared.paths import resource_path
+from knowledge.mode import resolve_knowledge_resource
 
 
 @pytest.fixture(scope='module')
@@ -219,7 +219,7 @@ def test_authored_runtime_rejects_renamed_original_database(tmp_path, monkeypatc
     with sqlite3.connect(path) as db:
         db.execute('CREATE TABLE meta(key TEXT,value TEXT)')
         db.execute("INSERT INTO meta VALUES('schema_version','4')")
-    monkeypatch.setattr(index_access, 'resource_path', lambda name: path)
+    monkeypatch.setattr(index_access, 'resolve_knowledge_resource', lambda name: path)
     assert index_access.index_path() is None
 
 
@@ -245,8 +245,9 @@ def test_authored_runtime_manifest_cases_and_exact_model_boundaries():
     from knowledge.fact_corpus import resolve, CORPUS_KIND
     from knowledge.retriever import retrieve_fact_aware_knowledge, build_knowledge_context
     from knowledge.structured_facts import authored_packet
-    path = Path(resource_path('knowledge/runtime/plc_facts.sqlite'))
-    with sqlite3.connect(path) as db:
+    path = resolve_knowledge_resource('knowledge/runtime/plc_facts.sqlite')
+    assert path and path.is_file()
+    with sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True) as db:
         assert db.execute("SELECT value FROM meta WHERE key='corpus_kind'").fetchone()[0] == CORPUS_KIND
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert not tables.intersection({'page_artifacts', 'tables', 'device_sections'})
@@ -930,7 +931,10 @@ def test_replacing_fact_resource_invalidates_existing_core_context(tmp_path):
     from plc.instruction_constraints import check_language_constraints
     import gzip
     resource = tmp_path / 'facts.json.gz'
-    resource.write_bytes(Path(resource_path('instructions/mitsubishi/instruction_definitions.json.gz')).read_bytes())
+    # Replacing a mounted resource must invalidate a context independently
+    # of the installed release's transport (legacy gzip or SQLite).
+    payload = {'schema_version': 1, 'method': 'instruction-material-compiler-v1', 'entries': []}
+    resource.write_bytes(gzip.compress(json.dumps(payload).encode('utf-8')))
     registry = InstructionRegistry()
     registry.load_instruction_definitions(resource)
     assert registry.fact_bundle_current()
@@ -1411,7 +1415,7 @@ def _core_accepts(owners):
 
 def test_applied_review_has_no_dead_code():
     from pathlib import Path
-    text = Path('tools/fact_applied_review.py').read_text(encoding='utf-8')
+    text = private_path('research/review_tools/fact_applied_review.py').read_text(encoding='utf-8')
     assert 'if False' not in text and 'TODO' not in text
 
 
