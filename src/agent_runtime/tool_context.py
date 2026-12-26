@@ -43,6 +43,7 @@ class ToolContext:
     # Assigned by the host, never derived from model arguments.
     normalization_receipts: Any = None
     receipt_subject: Optional[str] = None
+    manual_fact_gap: Optional[Mapping[str, Any]] = None
 
     @property
     def project_id(self) -> str:
@@ -150,6 +151,7 @@ def resolve_tool_context(definition, context, arguments):
     if requirement == "none":
         return context
     if requirement == "model":
+        context = replace(context, manual_fact_gap=None)
         from plc.target_identity import reference_target_identity
         from knowledge.fact_corpus import model_corpus_status
         supplied = arguments.get("plc_model")
@@ -177,7 +179,12 @@ def resolve_tool_context(definition, context, arguments):
                                             details={"plc_model": model, **status})
         else:
             status = model_corpus_status(model)
-            if status["status"] != "facts_available":
+            if (status["status"] == "no_facts_for_model" and definition.name == "search_plc_manual"
+                    and str(arguments.get('query') or '').strip()):
+                from plc.target_identity import gx3_target_identity, is_parameter_only
+                if gx3_target_identity(model) and not is_parameter_only(model):
+                    context = replace(context, manual_fact_gap=status)
+            if status["status"] != "facts_available" and context.manual_fact_gap is None:
                 unavailable = status["status"] == "index_unavailable"
                 raise ToolPreconditionError("KNOWLEDGE_INDEX_UNAVAILABLE" if unavailable else "KNOWLEDGE_UNAVAILABLE",
                     "知识索引不可用，无法完成手册检索。" if unavailable else f"当前资料未覆盖请求的型号 {model}。",

@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import itertools
 import json
+import math
 import re
 
 from plc.device_identity import (canonical_device, decimal_region_address,
@@ -21,10 +22,11 @@ from plc.instruction_definition import Expression, UnknownInstructionSemantics, 
 from plc.instruction_effects import execute_behavior
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 from plc.ir import analyze_instruction_access, canonical_sha256, ir_to_ladder, is_plc_ir, lower_rung_instructions
-from plc.runtime_semantics import control_runtime_facts, first_scan_fact, timer_runtime_fact
+from plc.runtime_semantics import control_runtime_facts, first_scan_fact, standard_scan_issue, timer_runtime_fact
 from plc.specification.behavior import initialization_values, normalize_behavior_constraints, normalize_execution_context
 from plc.validation import is_bit_device
 from simulator.addressing import effective_device, is_indexed, memory_name, word_targets
+from simulator import standard_scan
 
 MAX_SCANS = 8
 MAX_TRACES = 4096
@@ -148,8 +150,14 @@ class ScanMachine:
         self.previous = {memory_name(k, self.model): v for k, v in (previous_inputs or {}).items()}
         self.previous_enables = copy.deepcopy(previous_enables or {})
         self.facts = control_runtime_facts(plc_model)
+        self.standard = self.facts.get('control', {}).get('standard_scan', False)
+        self.scope_issue = standard_scan_issue(self.facts, self.execution_context)
         self.has_owner_store = DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store
         self.first = first_scan_fact(plc_model, execution_context)
+        self.system_bits = set(self.facts.get('always_on', ())) | set(self.facts.get('always_off', ()))
+        self.system_bits.update(self.first.get('devices', ()))
+        self.system_bits.update(self.first.get('inverse_devices', ()))
+        self.system_bits.update(self.facts.get('clock_relays', {}))
         self.gaps, self.writes = [], []
         self.constraint_violations = []
         self.scan_index = 0
@@ -182,6 +190,7 @@ class ScanMachine:
         self._signatures = static_cache.setdefault('signatures', {})
         self.applications = applications if applications is not None else {}
         self.timer_starts = copy.deepcopy(timer_started_at_ms or {})
+        self._drive_targets = {}
         self.timer_held_ms = {}
         self.timestamp_ms = None
         from simulator.st_execution import ExecutionBudget
@@ -203,6 +212,8 @@ class ScanMachine:
 
     def write(self, address, value, location, kind='word', bits=16):
         address = effective_device(address, self.memory, self.model, double=bits == 32)
+        if self.standard and address in self.system_bits:
+            raise UnknownInstructionSemantics('system_relay_write_unverified:' + address)
         devices = digit_specified_devices(address, self.model)
         if devices is not None:
             for index, device in enumerate(devices):
@@ -414,16 +425,21 @@ class ScanMachine:
         self.memory.update({memory_name(k, self.model): v for k, v in frame.get('inputs', {}).items()})
         for device in self.facts.get('always_on', []):
             self.memory[device] = True
+        for device in self.facts.get('always_off', []):
+            self.memory[device] = False
         if self.first.get('available'):
             for device in self.first['devices']:
                 self.memory[device] = bool(first_scan)
+            for device in self.first.get('inverse_devices', ()):
+                self.memory[device] = not first_scan
         timers_seen = set()
         timer_drives = {}
         edge_samples = {}
         timestamp = frame.get('timestamp_ms')
         self._pwm_frame_timestamp_missing = timestamp is None
         if timestamp is not None:
-            if type(timestamp) not in {int,float} or timestamp < 0 or self.timestamp_ms is not None and timestamp < self.timestamp_ms:
+            if (type(timestamp) not in {int, float} or not 0 <= timestamp <= 10**15
+                    or self.timestamp_ms is not None and timestamp < self.timestamp_ms):
                 raise ValueError('explicit_clock_not_monotonic')
             self.timestamp_ms = timestamp
             clocks = self.facts.get('clock_relays', {})
@@ -431,6 +447,12 @@ class ScanMachine:
                 if fact := clocks.get(address):
                     self.memory[address] = (timestamp + phase) % (fact['off_ms'] + fact['on_ms']) >= fact['off_ms']
         before = copy.deepcopy(self.memory)
+        if self.scope_issue:
+            self.gap(self.scope_issue, {})
+            self.gap('unknown_instruction_write_scope', {})
+            self.scan_index += 1
+            return {'before': before, 'after': copy.deepcopy(self.memory), 'writes': [],
+                    'group_snapshots': {}, 'peripherals': {}}
         accumulator, logic_stack, saved = True, [], []
         for rung_index, rung in enumerate(self.ladder.get('rungs', [])):
             if 'ordered_instructions' not in rung:
@@ -459,6 +481,9 @@ class ScanMachine:
                     if record_kind != 'instruction':
                         raise UnknownInstructionSemantics('source_record_' + record_kind + '_unverified')
                     self._require_bundled_instruction(op)
+                    if (self.standard and op in {'MPS', 'MRD', 'MPP', 'OUTHS', 'ZRST'}
+                            and op not in self.facts['control']['forms']):
+                        raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
                     if not self.facts.get('control') and not (op.startswith('ST_') or (op in {'PWM', 'DPWM'} and self.pwm.enabled) or op in
                             {'LD','LDI','AND','ANI','OR','ORI','ORB','ANB','MPS','MRD','MPP','END','NOP',*self.facts.get('transfers',{})}):
                         raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
@@ -536,6 +561,8 @@ class ScanMachine:
                                      '>=': left >= right, '<=': left <= right, '>': left > right, '<': left < right}[suffix]
                         else:
                             device = effective_device(args[0], self.memory, self.model) if pending_indices else args[0]
+                            if self.standard:
+                                standard_scan.contact(device, self.model, self.facts)
                             value = self.bit(device)
                             if suffix == 'I':
                                 value = _not(value)
@@ -561,6 +588,8 @@ class ScanMachine:
                         accumulator = (_and if op == 'ANB' else _or)(logic_stack.pop(), accumulator)
                         continue
                     if op == 'MPS':
+                        if self.standard and len(saved) >= self.facts['control']['max_stack_depth']:
+                            raise UnknownInstructionSemantics('shared_stack_overflow')
                         saved.append(accumulator)
                         continue
                     if op in {'MRD', 'MPP'}:
@@ -571,15 +600,24 @@ class ScanMachine:
                     if op in {'END', 'NOP'}:
                         continue
                     prior = self.previous_enables.get(position)
+                    if (self.standard and op in {'OUT', 'OUTH', 'OUTHS'} and args
+                            and args[0].startswith(('T', 'C'))):
+                        # A changed index must not transfer the previous device's
+                        # edge / zero-preset history to another T or C.
+                        if self._drive_targets.get(position, args[0]) != args[0]:
+                            prior = None
+                        self._drive_targets[position] = args[0]
                     self.previous_enables[position] = accumulator
                     if op in {'OUT', 'OUTH', 'OUTHS'} and args and args[0].startswith('T'):
                         if args[0] in timers_seen:
                             raise UnknownInstructionSemantics('repeated_timer_execution_unverified')
                         timers_seen.add(args[0])
                         timer_drives[args[0]] = accumulator
-                        fact = timer_runtime_fact(self.model, args[0], op)
+                        fact = timer_runtime_fact(self.model, args[0], op, execution_context=self.execution_context)
                         if not fact:
                             raise UnknownInstructionSemantics('timer_fact_unavailable')
+                        if self.standard and len(args) != 2:
+                            raise UnknownInstructionSemantics('timer_preset_required')
                         if accumulator is False:
                             started = self.timer_starts.pop(args[0], None)
                             if fact['reset_on_disable']:
@@ -596,6 +634,17 @@ class ScanMachine:
                                 self.write(args[0], min(count, preset), location)
                                 self.memory[args[0]+'.contact'] = count >= preset
                         elif accumulator is True:
+                            preset = standard_scan.preset_value(
+                                _leaf(args[1], self.memory, signed=False, plc_model=self.model), fact, args[0])
+                            done = self.standard and self.memory.get(args[0]+'.contact') is True
+                            if preset == 0 and 'zero_preset' in fact:
+                                if done:
+                                    continue
+                                if fact['zero_preset'] == 'next_cycle' and prior is None:
+                                    raise UnknownInstructionSemantics('timer_zero_history_unverified')
+                                self.write(args[0], 0, location)
+                                self.memory[args[0]+'.contact'] = fact['zero_preset'] == 'immediate' or prior is True
+                                continue
                             elapsed = frame.get('timer_elapsed_ms', {}).get(args[0])
                             if elapsed is None and timestamp is not None:
                                 if args[0] not in self.timer_starts:
@@ -606,14 +655,17 @@ class ScanMachine:
                                     else:
                                         raise UnknownInstructionSemantics('initial_timer_clock_state_unknown')
                                 elapsed = self.timer_held_ms.get(args[0], 0) + timestamp-self.timer_starts[args[0]]
-                            if type(elapsed) not in {int, float} or elapsed < 0:
+                            if type(elapsed) not in {int, float} or elapsed < 0 or not math.isfinite(elapsed):
                                 raise UnknownInstructionSemantics('explicit_timer_elapsed_time_missing')
+                            # Keep the explicit clock contract on every timed scan.
+                            # Raising a preset does not restart a completed T.
+                            if done:
+                                continue
                             if args[0] in frame.get('timer_elapsed_ms', {}) and not fact['reset_on_disable']:
                                 self.timer_held_ms[args[0]] = elapsed
                                 if timestamp is not None:
                                     self.timer_starts[args[0]] = timestamp
-                            preset = _leaf(args[1], self.memory, signed=False, plc_model=self.model)
-                            count = int(elapsed // fact['unit_ms'])
+                            count = standard_scan.timer_ticks(elapsed, fact['unit_ms'])
                             self.write(args[0], min(count, preset), location)
                             self.memory[args[0]+'.contact'] = count >= preset
                         else:
@@ -629,6 +681,10 @@ class ScanMachine:
                             raise UnknownInstructionSemantics('counter_fact_unavailable')
                         value = self.memory.get(args[0])
                         preset = _leaf(args[1], self.memory, signed=False, plc_model=self.model)
+                        if self.standard:
+                            standard_scan.count_edge(self, args[0], standard_scan.preset_value(preset, fact, args[0]),
+                                                     fact, accumulator, prior, location)
+                            continue
                         if accumulator is True and prior is False and value is not None:
                             self.write(args[0], min(value+1, preset), location)
                         elif accumulator is None or accumulator is True and prior is None:
@@ -637,6 +693,11 @@ class ScanMachine:
                         value = self.memory.get(args[0])
                         self.memory[args[0]+'.contact'] = None if value is None else value >= preset
                         continue
+                    if (self.standard and (op in {'OUT', 'OUTH', 'OUTHS', 'PLS', 'PLF'}
+                                          or op in {'SET', 'RST'} and accumulator is True)):
+                        if op in {'OUTH', 'OUTHS'}:
+                            raise UnknownInstructionSemantics('timer_device_required')
+                        standard_scan.control_target(op, args, self.model, self.facts)
                     if op == 'OUT' and len(args) == 1:
                         self.write(args[0], accumulator, location, 'bit')
                         continue
@@ -688,6 +749,8 @@ class ScanMachine:
                     transfer_bits = self._transfer_bits(op)
                     if transfer_bits:
                         self._check_constraints(op, args, source_operands=location['operands'])
+                        if self.standard:
+                            standard_scan.word_transfer(args, self.model, transfer_bits)
                         bits = transfer_bits
                         # The same formal expression/effect interpreter is used
                         # for the shared source-scoped MOV control subset.
@@ -734,6 +797,8 @@ class ScanMachine:
                         if op in {'OUT', 'OUTH', 'OUTHS'} and args and args[0].startswith('T'):
                             writes = sorted(set(writes) | {args[0]})
                         for address in writes:
+                            if self.standard and address in self.system_bits:
+                                continue
                             self.write(address, None, location, 'bit' if address.startswith(('M', 'Y', 'S')) else 'word')
                             if address.startswith(('T', 'C')):
                                 self.memory[address+'.contact'] = None
@@ -849,14 +914,16 @@ def check_bounded_traces(program, spec, traces, *, version_binding=None, max_tra
             st_reason = str(error)
             st_error = error
         ladder = {'rungs':[{'rung_id':1,'branches':[]}]}
+    control_facts = control_runtime_facts(model)
+    context = (spec.get('selected_approach') or {}).get('construction_plan', {}).get('execution_context', {})
     model_reason = ('program_cpu_conflicts_with_specification' if program_model and declared_model and model != declared_model
-                    else 'missing_cpu_control_facts' if not (control_runtime_facts(model).get('control') or control_runtime_facts(model).get('transfers')) else st_reason)
+                    else 'missing_cpu_control_facts' if not (control_facts.get('control') or control_facts.get('transfers'))
+                    else standard_scan_issue(control_facts, context) or st_reason)
     binding = {'revision': program.get('revision'), 'ir_sha256': canonical_sha256(program)} if ir_program else {
         'st_sha256' if 'st_code' in program else 'ladder_sha256': canonical_sha256(program)}
     binding.update(version_binding or {})
     binding['plc_model'] = model or None
     rows = [r for r in normalize_behavior_constraints(spec.get('behavior_constraints', [])) if r['status'] == 'confirmed']
-    context = (spec.get('selected_approach') or {}).get('construction_plan', {}).get('execution_context', {})
     first = first_scan_fact(model, context)
     legacy_status = DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store
     incomplete = 'unverified' if legacy_status else 'insufficient_trace_evidence'

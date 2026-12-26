@@ -308,7 +308,8 @@ class ToolRegistry:
                     raise ToolPreconditionError('INVALID_TOOL_RESULT', '工具业务结果结构无效。') from error
                 public = _model_tool_value(definition.name, envelope)
                 from knowledge.mode import is_references_only
-                if name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only():
+                if ((name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only())
+                        or (name == 'search_plc_manual' and public['data'].get('references'))):
                     from knowledge.manual_locator import manual_read_workflow
                     document = public['data']
                     inputs = document.get('generation_input') or {}

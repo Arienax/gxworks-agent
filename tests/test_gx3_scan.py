@@ -1,0 +1,240 @@
+# Copyright 2026 Arienax
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
+"""Expected outcomes independent of the runtime form and model tables."""
+import pytest
+
+from plc.runtime_semantics import control_runtime_facts, first_scan_fact, timer_runtime_fact
+from plc.specification.behavior import normalize_execution_context
+from plc.validation import parse_device_address
+from simulator.bounded import ScanMachine, check_bounded_traces
+
+
+FX = ('FX5S', 'FX5UJ', 'FX5U', 'FX5UC')
+R = ('R00CPU', 'R01CPU', 'R02CPU', 'R04CPU', 'R08CPU', 'R16CPU', 'R32CPU', 'R120CPU',
+     'R04ENCPU', 'R08ENCPU', 'R16ENCPU', 'R32ENCPU', 'R120ENCPU',
+     'R08PCPU', 'R16PCPU', 'R32PCPU', 'R120PCPU',
+     'R08PSFCPU', 'R16PSFCPU', 'R32PSFCPU', 'R120PSFCPU',
+     'R08SFCPU', 'R16SFCPU', 'R32SFCPU', 'R120SFCPU')
+LH = ('L04HCPU', 'L08HCPU', 'L16HCPU', 'L32HCPU')
+MX = ('MXR300-16', 'MXR300-32', 'MXR300-64', 'MXR500-128', 'MXR500-256',
+      'MXF100-8', 'MXF100-16', 'MXF100-8-EC', 'MXF100-16-EC', 'MXF100S-0', 'MXF100S-8', 'MXF100S-16')
+SCAN = {'program_type': 'scan', 'initial_execution_program': False}
+
+
+def ladder(*lines):
+    instructions = [{'op': line.split()[0], 'args': line.split()[1:]} for line in lines]
+    return {'rungs': [{'rung_id': 1, 'ordered_instructions': instructions}]}
+
+
+def machine(model, initial, *lines, context=SCAN, **kwargs):
+    return ScanMachine(ladder(*lines), plc_model=model, initial=initial, execution_context=context, **kwargs)
+
+
+@pytest.mark.parametrize('model', FX + R + LH + MX)
+def test_standard_scan_binds_live_index_in_both_modes_and_preserves_high_word(model):
+    program = ladder('LD SM400', 'MOV K7 Z0', 'MOV D10 D1000Z0', 'DMOV D1000Z0 D20',
+                     'LD SM402', 'SET M11', 'LD M11', 'OUT Y0')
+    initial = {'D1000': 91, 'D1007': 9, 'D1008': 0xFEED, 'D10': 88, 'M11': False,
+               'SM400': False, 'SM401': True, 'SM402': False}
+    cpu = ScanMachine(program, plc_model=model, initial=initial, execution_context=SCAN)
+    first = cpu.scan({}, first_scan=True)
+    assert not cpu.gaps
+    assert [w['device'] for w in first['writes']] == ['Z0', 'D1007', 'D20', 'D21', 'M11', 'Y0']
+    assert [first['after'][k] for k in ('D1000', 'D1007', 'D20', 'D21')] == [91, 88, 88, 0xFEED]
+    assert first['after']['Y0'] is True and first['after']['SM403'] is False
+    assert first['after']['SM401'] is False and 'D1000Z0' not in first['after']
+    second = cpu.scan({'inputs': {'SM402': True, 'M11': False, 'D10': 42}})
+    assert not cpu.gaps and second['after']['D20'] == 42 and second['after']['Y0'] is False
+    assert second['after']['SM403'] is True
+    assert ('SM8002' in second['after']) == (model in FX)
+    assert parse_device_address('X10', model) == ('X', 8 if model in FX else 16)
+    assert parse_device_address('Z20' if model == 'FX5UJ' else 'Z24', model) is None
+    spec = {'plc_model': model, 'selected_approach': {'construction_plan': {'execution_context': SCAN}}}
+    trace = {'initial': initial, 'frames': [{}], 'expectations': [
+        {'scan': 0, 'requirement_id': 'boot_output',
+         'predicate': {'op': 'device', 'type': {'kind': 'bool'}, 'name': 'Y0'}}]}
+    report = check_bounded_traces(program, spec, [trace])
+    assert report['status'] == 'no_violation_found_in_tested_scope', report['unsupported_or_missing']
+    assert report['coverage']['traces_tested'] == 1 and not report['checker_exceptions']
+
+
+@pytest.mark.parametrize('model', ('R04CPU', 'R00CPU', 'R16ENCPU', 'R08PCPU', 'FX5UJ', 'L04HCPU'))
+def test_association_conditions_latches_and_contacts_observe_previous_outputs(model):
+    cpu = machine(model, {'M1': True, 'M2': False, 'M3': False, 'Z0': 0xffff},
+                  'LD M1', 'ANI M2', 'MPS', 'AND M1', 'SET L11Z0',
+                  'MRD', 'AND M2', 'RST L10', 'MPP', 'AND L10', 'OUT M3',
+                  'LD M2', 'LD M3', 'AND M1', 'ORB', 'OUT Y0')
+    cpu.scan({})
+    assert not cpu.gaps and cpu.memory['L10'] is True and cpu.memory['Y0'] is True
+    cpu.scan({'inputs': {'M1': False}})
+    assert cpu.memory['L10'] is True and cpu.memory['M3'] is False and cpu.memory['Y0'] is False
+
+
+@pytest.mark.parametrize('model,last_timer,last_counter', [
+    ('FX5S', 1023, 1023), ('FX5UJ', 511, 255), ('FX5UC', 1023, 1023), ('FX5U', 1023, 1023),
+    ('R00CPU', 2047, 1023), ('R02CPU', 2047, 1023), ('R04CPU', 1023, 511), ('R04ENCPU', 1023, 511),
+    ('R16PCPU', 1023, 511), ('R08PSFCPU', 1023, 511), ('R120SFCPU', 1023, 511),
+    ('L04HCPU', 1023, 511), ('MXR500-128', 1023, 511), ('MXF100-8', 1023, 511)])
+def test_timer_and_counter_points_follow_default_or_fixed_allocation(model, last_timer, last_counter):
+    assert timer_runtime_fact(model, f'T{last_timer}')['unit_ms'] == 100
+    assert timer_runtime_fact(model, f'T{last_timer + 1}') is None
+    assert timer_runtime_fact(model, 'T0', 'OUTH')['unit_ms'] == 10
+    assert (timer_runtime_fact(model, 'T0', 'OUTHS') is not None) == (model in FX)
+    assert control_runtime_facts(model)['counter']['last'] == last_counter
+
+
+@pytest.mark.parametrize('model,op,unit', [
+    ('R04CPU', 'OUT', 100), ('R04ENCPU', 'OUTH', 10), ('FX5S', 'OUTHS', 1),
+    ('FX5UJ', 'OUT', 100), ('FX5UC', 'OUTH', 10), ('L04HCPU', 'OUT', 100), ('MXR300-32', 'OUTH', 10)])
+def test_elapsed_time_is_not_scan_count_and_disable_resets(model, op, unit):
+    cpu = machine(model, {'T2': 0, 'T2.contact': False, 'Z0': 2, 'M0': True},
+                  'LD M0', f'{op} T0Z0 K2', 'LD T2', 'OUT M10')
+    for ms, on, expected in [(0, True, 0), (2*unit-0.1, True, 1), (2*unit, True, 2), (3*unit, False, 0)]:
+        cpu.scan({'timestamp_ms': ms, 'inputs': {'M0': on}})
+        assert not cpu.gaps and cpu.memory['T2'] == expected
+        assert cpu.memory['M10'] is (expected == 2)
+
+
+def test_timer_units_support_parameter_steps_without_fractional_tick_loss():
+    context = normalize_execution_context({'program_type': 'scan', 'simulation': {'timer_units_ms': {'OUTH': 0.1}}})
+    cpu = machine('R04CPU', {'M0': True}, 'LD M0', 'OUTH T0 K3', context=context)
+    cpu.scan({'timer_elapsed_ms': {'T0': 0.3}})
+    assert not cpu.gaps and cpu.memory['T0'] == 3 and cpu.memory['T0.contact'] is True
+    assert timer_runtime_fact('FX5U', 'T0', 'OUTH', execution_context=context) is None
+    for op, value in [('OUT', 1001), ('OUT', 1.1), ('OUTH', 0.001), ('OUTH', 100.01)]:
+        invalid = {'simulation': {'timer_units_ms': {op: value}}}
+        assert timer_runtime_fact('R04CPU', 'T0', op, execution_context=invalid) is None
+
+
+@pytest.mark.parametrize('model,page', [('R04CPU', 390), ('FX5U', 64), ('L04HCPU', 497),
+                                        ('MXR300-16', 434), ('MXF100-8', 496), ('MXF100S-0', 437)])
+def test_time_up_survives_a_higher_preset_until_disabled_or_reset(model, page):
+    assert page in timer_runtime_fact(model, 'T0')['source']['device_source']['pdf_pages']
+    cpu = machine(model, {}, 'LD M0', 'OUT T0 D1', 'LD M1', 'RST T0', 'LD T0', 'OUT M2')
+    for drive, reset, preset, elapsed, value, done in [
+            (True, False, 2, 200, 2, True), (True, False, 7, 300, 2, True),
+            (True, True, 7, 400, 0, False), (True, False, 7, 200, 2, False),
+            (True, False, 7, 700, 7, True), (False, False, 7, 800, 0, False)]:
+        cpu.scan({'inputs': {'M0': drive, 'M1': reset, 'D1': preset}, 'timer_elapsed_ms': {'T0': elapsed}})
+        assert not cpu.gaps and cpu.memory['T0'] == value and cpu.memory['M2'] is done
+
+
+def test_retargeting_a_live_index_cannot_reuse_another_counters_edge():
+    cpu = machine('R04CPU', {'C0': 0, 'C1': 0, 'C0.contact': False, 'C1.contact': False},
+                  'LD M0', 'OUT C0Z0 K1')
+    cpu.scan({'inputs': {'M0': False, 'Z0': 0}})
+    cpu.scan({'inputs': {'M0': True, 'Z0': 1}})
+    assert [g['reason'] for g in cpu.gaps] in (['counter_edge_history_unverified'], ['previous_counter_enable_required'])
+    assert cpu.memory['C0'] == 0 and cpu.memory['C1.contact'] is None and cpu.memory['C1'] is None
+
+
+@pytest.mark.parametrize('model,immediate', [('FX5U', False), ('R04CPU', True), ('L08HCPU', True)])
+def test_zero_timer_preset_follows_cpu_rule(model, immediate):
+    cpu = machine(model, {}, 'LD M0', 'OUT T0 K0')
+    for on, expected in [(False, False), (True, immediate), (True, True), (False, False)]:
+        cpu.scan({'inputs': {'M0': on}})
+        assert not cpu.gaps and cpu.memory['T0.contact'] is expected
+
+
+@pytest.mark.parametrize('model', ['FX5U', 'FX5UJ', 'R04CPU', 'L04HCPU', 'MXR300-16'])
+def test_count_only_rises_hold_done_until_reset_even_if_preset_changes(model):
+    cpu = machine(model, {'C0': 0, 'C0.contact': False},
+                  'LD M0', 'OUT C0 D1', 'LD M1', 'RST C0', 'LD C0', 'OUT M2')
+    for drive, reset, limit, value, contact in [
+            (False, False, 2, 0, False), (True, False, 2, 1, False), (True, False, 2, 1, False),
+            (False, False, 2, 1, False), (True, False, 2, 2, True), (False, False, 5, 2, True),
+            (True, False, 5, 2, True), (False, True, 5, 0, False)]:
+        cpu.scan({'inputs': {'M0': drive, 'M1': reset, 'D1': limit}})
+        assert not cpu.gaps and cpu.memory['C0'] == value and cpu.memory['M2'] is contact
+
+
+@pytest.mark.parametrize('model', ['R04CPU', 'FX5U', 'L16HCPU'])
+def test_zero_count_needs_one_rising_edge(model):
+    cpu = machine(model, {'C0': 0, 'C0.contact': False}, 'LD M0', 'OUT C0 K0')
+    for drive, done in [(False, False), (True, True)]:
+        cpu.scan({'inputs': {'M0': drive}})
+        assert not cpu.gaps and cpu.memory['C0.contact'] is done and cpu.memory['C0'] == int(done)
+
+
+@pytest.mark.parametrize('model,op', [
+    ('FX5UJ', 'OUT T512 K1'), ('FX5UJ', 'OUT C256 K1'), ('FX5U', 'OUT C0 K32768'),
+    ('R04CPU', 'OUT T0 K32768'), ('R04CPU', 'OUT C0 K65536'), ('R04CPU', 'OUTHS T0 K1'),
+    ('R04CPU', 'OUT SM400'), ('R04CPU', 'MOV K65536 D0'), ('R04CPU', 'MOV K5 X0'),
+    ('R04CPU', 'SET D1'), ('R04CPU', 'RST C512'), ('FX5S', 'OUT M999999'),
+    ('R04CPU', 'OUT X0'), ('R04CPU', 'OUT D0'), ('R04CPU', 'OUTH M0'),
+    ('L04HCPU', 'MOV K1 K4BOGUS0'), ('MXF100-16', 'PLS X2'),
+    ('MXR300-32', 'MPS'), ('MXF100-8', 'OUT C0 K0')])
+def test_unverified_forms_do_not_succeed(model, op):
+    cpu = machine(model, {'M0': True, 'C0': 0, 'C0.contact': False}, 'LD M0', op)
+    cpu.scan({'timer_elapsed_ms': {'T0': 1, 'T512': 1}})
+    assert cpu.gaps and not any(w['after'] is not None for w in cpu.writes)
+
+
+@pytest.mark.parametrize('model,address', [
+    ('FX5UJ', 'X8'), ('R04CPU', 'C512'), ('L04HCPU', 'T1024'), ('MXF100S-0', 'D0')])
+def test_arbitrary_initial_values_cannot_create_contacts(model, address):
+    cpu = machine(model, {address: True, address + '.contact': True}, 'LD ' + address, 'OUT M3')
+    cpu.scan({})
+    assert cpu.gaps and cpu.memory.get('M3') is None
+
+
+@pytest.mark.parametrize('model', ['FX5U', 'L04HCPU', 'R04CPU'])
+def test_shared_condition_stack_limit_is_on_unmatched_pushes(model):
+    cpu = machine(model, {}, 'LD SM400', *(['MPS'] * 16 + ['MPP', 'MPS'] + ['MPP'] * 16), 'OUT M0')
+    cpu.scan({})
+    assert not cpu.gaps and cpu.memory['M0'] is True
+    cpu = machine(model, {}, 'LD SM400', *(['MPS'] * 17))
+    cpu.scan({})
+    assert any(g['reason'] == 'shared_stack_overflow' for g in cpu.gaps)
+
+
+@pytest.mark.parametrize('model,op,language,current,owner', [
+    ('R04CPU', 'MOV', 'ladder', False, None), ('R04CPU', 'MOV', 'ladder', True, {}),
+    ('R04CPU', 'MOV', 'st', True, None), ('R04CPU', 'BMOV', 'ladder', True, None),
+    ('R16NCCPU', 'MOV', 'ladder', True, None), ('FX3U', 'MOV', 'ladder', True, None)])
+def test_scan_transfers_never_bypass_owner_constraints_or_stale_bundles(
+        monkeypatch, model, op, language, current, owner):
+    from types import SimpleNamespace
+    from plc import instruction_constraints as checks
+    from plc.instruction_definition import UnknownInstructionSemantics
+
+    registry = SimpleNamespace(has_selected_owner_store=True, fact_bundle_current=lambda: current,
+                               definition_entry=lambda opcode, cpu: owner)
+    monkeypatch.setattr(checks, 'check_instruction_constraints',
+                        lambda *a, **kw: {'status': 'failed', 'target': op})
+    with pytest.raises(UnknownInstructionSemantics, match='constraint_failed'):
+        checks.require_simulator_constraints(op, {}, registry=registry, bundled_core=True,
+                                             plc_model=model, language=language)
+
+
+@pytest.mark.parametrize('model', ['RJ72GF15-T2', 'RJ72GF15-T2(SR)', 'R16NCCPU', 'MX-F', 'MX-R', 'MXR-Z500'])
+def test_unreviewed_targets_do_not_inherit_standard_scan(model):
+    assert not control_runtime_facts(model).get('control')
+    assert not first_scan_fact(model, SCAN)['available']
+
+
+@pytest.mark.parametrize('model', ['R08SFCPU', 'R08PSFCPU', 'MXF100S-8'])
+def test_safety_program_not_enabled_by_standard_cpu_device_rules(model):
+    context = {'program_type': 'scan', 'program_context': 'safety'}
+    assert not first_scan_fact(model, context)['available']
+    assert timer_runtime_fact(model, 'T1', execution_context=context) is None
+    spec = {'plc_model': model, 'selected_approach': {'construction_plan': {'execution_context': context}}}
+    result = check_bounded_traces(ladder('LD SM400', 'SET M0'), spec, [{'initial': {}, 'frames': [{}]}])
+    assert result['coverage']['traces_tested'] == 0
+    assert result['unsupported_or_missing'][0]['reason'] in {
+        'non_standard_program_unverified', 'non_standard_program_outside_local_execution_scope'}
+
+
+def test_scan_pulse_does_not_cross_program_types_or_acquire_a_clock_phase():
+    for cpu in ('R04CPU', 'FX5UC', 'MXF100-8', 'L08HCPU'):
+        assert not first_scan_fact(cpu, {'program_type': 'initial'})['available']
+        assert not first_scan_fact(cpu, {})['available']
+        machine_ = machine(cpu, {}, 'LD SM412', 'OUT M0')
+        machine_.scan({'timestamp_ms': 510})
+        assert machine_.memory['M0'] is None
+    assert not first_scan_fact('FX5UJ', {'program_type': 'scan', 'initial_execution_program': True})['available']
+    context = normalize_execution_context({**SCAN, 'clock_phases_ms': {'SM412': 0}})
+    cpu = machine('R04CPU', {}, 'LD SM412', 'OUT M0', context=context)
+    assert [cpu.scan({'timestamp_ms': ms})['after']['M0'] for ms in (499, 500, 999, 1000)] == [False, True, True, False]

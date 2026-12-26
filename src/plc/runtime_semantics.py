@@ -27,10 +27,101 @@ def _control_facts():
     return json.loads(resource_path('instructions/control_runtime.json').read_text(encoding='utf-8'))
 
 
+@lru_cache(maxsize=1)
+def gx3_scan_groups():
+    """The same publication and page bindings drive lookup and execution."""
+    groups = {g['id']: g for g in _control_facts()['gx3_standard']['groups']}
+    # MX-F and MX-F with safety functions share the programming manual.
+    # Device allocation and standard-system relays have separate publications.
+    return tuple({**g, 'instructions': groups[parent]['instructions'], 'forms': groups[parent]['forms']}
+                 if (parent := g.get('instruction_group')) else g for g in groups.values())
+
+
+def standard_scan_issue(facts, context):
+    """Do not apply standard scan evidence to a safety, event or initial program."""
+    if not facts.get('control', {}).get('standard_scan'):
+        return None
+    if context.get('program_type', 'scan') != 'scan':
+        return 'non_scan_program_unverified'
+    if str(context.get('program_context', 'standard')).lower() not in {
+            'standard', 'normal', 'scan', 'ladder', 'main', 'standard_program', 'st'}:
+        return 'non_standard_program_unverified'
+    return None
+
+
+@lru_cache(maxsize=64)
+def _standard_scan(model):
+    from plc.device_profiles import SOURCE_DEVICE_PROFILES
+    group = next(row for row in gx3_scan_groups() if model in row['models'])
+    profile = SOURCE_DEVICE_PROFILES[model]
+    defaults = profile.get('default_allocations', {})
+    limits = profile['device_limits']
+    # Parameter-addressable CPUs can have a much larger address envelope
+    # than the actual number of timers/counters reserved in a new project.
+    def last(prefix):
+        return min(limits[prefix], defaults.get(prefix, limits[prefix] + 1) - 1)
+
+    iqf = group['id'] == 'iqf'
+    instruction = group['instructions']
+    pages = {op: row['pdf_pages'] for row in group['forms'] for op in row['names']}
+
+    def source(*ops):
+        selected = sorted({page for op in ops for page in pages[op]})
+        return {**instruction, 'pdf_pages': selected, 'applicability_pages': instruction['pdf_pages'],
+                'reviewed_models': group['models']}
+
+    control = {'forms': [op for op in pages if op not in ('OUT_C', 'OUT_T')],
+               'immediate_memory_writes': True, 'disabled_coil': False, 'disabled_set_reset': 'retain',
+               'sources': [source(*pages)], 'standard_scan': True}
+    if 'MPS' in pages:
+        control.update(shared_condition='saved_accumulator', max_stack_depth=16)
+    relay = group['system_relays']
+    conditions = {'program_type': 'scan'}
+    if iqf:
+        conditions['initial_execution_program'] = False
+    clock = {f'SM{n}': {'off_ms': ms, 'on_ms': ms}
+             for n, ms in ((410, 50), (411, 100), (412, 500), (413, 1000))}
+    clock['SM409'] = {'off_ms': 5, 'on_ms': 5}
+    if iqf:
+        clock.update({f'SM{n}': {'off_ms': ms, 'on_ms': ms}
+                      for n, ms in ((8011, 5), (8012, 50), (8013, 500), (8014, 30000))})
+    timer = group['timer']
+    timers = {op: [{'first': 0, 'last': last('T'), 'reset_on_disable': True, 'unit_ms': unit,
+                    'adjustable': timer['adjustable'], 'max_preset': timer['max_preset'],
+                    'max_unit_ms': (10000 if group['id'].startswith('mx') else 1000) if op == 'OUT' else 100,
+                    'zero_preset': timer['zero_preset']}]
+              for op, unit in timer['units_ms'].items()}
+    def device_source(kind):
+        return {**group['devices'], 'pdf_pages': group[kind]['device_pages'],
+                'allocation_pages': group['devices']['pdf_pages']}
+
+    timers['source'] = {**source('OUT_T'), 'device_source': device_source('timer'),
+                        'conditions': ['ordinary T', 'one execution per scan', 'explicit elapsed time',
+                                       'default timer units unless configured']}
+    return {
+        'scope': _control_facts()['gx3_standard']['scope'],
+        'control': control, 'transfers': {'MOV': 16, 'DMOV': 32},
+        'transfers_source': source('MOV', 'DMOV'),
+        'always_on': ['SM400', 'SM8000'] if iqf else ['SM400'],
+        'always_off': ['SM401', 'SM8001'] if iqf else ['SM401'],
+        'always_on_source': relay, 'always_off_source': relay,
+        'first_scan': {'devices': ['SM402', 'SM8002'] if iqf else ['SM402'],
+                       'inverse_devices': ['SM403', 'SM8003'] if iqf else ['SM403'],
+                       'execution_type': 'scan', 'conditions': conditions, 'source': relay},
+        'clock_relays': clock, 'clock_relays_source': relay, 'timers': timers,
+        'counter': {'first': 0, 'last': last('C'), 'bits': 16, 'trigger': 'rising',
+                    'holds_on_disable': True, 'stops_at_preset': True, **group['counter'],
+                    'source': {**source('OUT_C'), 'device_source': device_source('counter')}},
+    }
+
+
 def control_runtime_facts(plc_model):
     """Only exact CPU entries; an unknown family never inherits another CPU."""
     model = str(plc_model).strip().upper()
     data = _control_facts()
+    for group in gx3_scan_groups():
+        if model in group['models']:
+            return copy.deepcopy(_standard_scan(model))
     facts = {}
     for group in data.get('reviewed_groups', []):
         if model in group['models']:
@@ -45,24 +136,48 @@ def control_runtime_facts(plc_model):
 
 
 def first_scan_fact(plc_model, execution_context=None):
-    fact = control_runtime_facts(plc_model).get('first_scan')
+    facts = control_runtime_facts(plc_model)
+    fact = facts.get('first_scan')
     if not fact:
         return {'available': False, 'reason': 'missing_cpu_fact', 'target_model': plc_model}
     context = execution_context or {}
     missing = [key for key, value in fact['conditions'].items() if context.get(key) != value]
+    if standard_scan_issue(facts, context) == 'non_standard_program_unverified':
+        missing.append('program_context')
     return {**fact, 'target_model': plc_model, 'available': not missing,
             'reason': 'execution_condition_unverified' if missing else None,
             'unverified_conditions': missing}
 
 
-def timer_runtime_fact(plc_model, address, opcode='OUT'):
-    facts = control_runtime_facts(plc_model).get('timers', {})
+def timer_runtime_fact(plc_model, address, opcode='OUT', *, execution_context=None):
+    control = control_runtime_facts(plc_model)
+    context = execution_context or {}
+    if standard_scan_issue(control, context):
+        return None
+    facts = control.get('timers', {})
     match = re.fullmatch(r'T(\d+)', str(address).upper())
     if match:
-        for interval in facts.get(str(opcode).upper(), []):
+        form = str(opcode).upper()
+        for interval in facts.get(form, []):
             if interval['first'] <= int(match[1]) <= interval['last']:
-                return {**interval, 'target_model': plc_model, 'form': str(opcode).upper(),
-                        'device': str(address).upper(), 'source': copy.deepcopy(facts['source'])}
+                result = {**interval, 'target_model': plc_model, 'form': form,
+                          'device': str(address).upper(), 'source': copy.deepcopy(facts['source'])}
+                simulation = context.get('simulation', {})
+                settings = simulation.get('timer_units_ms', {}) if isinstance(simulation, Mapping) else None
+                if not isinstance(settings, Mapping):
+                    return None
+                if form in settings:
+                    from decimal import Decimal
+                    value = settings[form]
+                    if type(value) not in (int, float) or not 0 < value <= result.get('max_unit_ms', 0):
+                        return None
+                    if not result.get('adjustable') and value != result['unit_ms']:
+                        return None
+                    step = Decimal('1') if form == 'OUT' else Decimal('0.01')
+                    if Decimal(str(value)) % step:
+                        return None
+                    result.update(unit_ms=value, configured=True)
+                return result
     return None
 
 

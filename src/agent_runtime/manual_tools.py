@@ -109,12 +109,22 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
     top_k = int(arguments.get("top_k", 5))
     debug = bool(arguments.get('debug', False))
     scope = {'query': query, 'plc_model': context.plc_model, 'language': language, 'language_source': source}
-    if is_references_only():
+    if is_references_only() or context.manual_fact_gap:
         from application.compact_bindings import CompactBindings
         from knowledge.manual_locator import locate_manuals
 
         located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
                                  aspects=arguments.get('aspects'), debug=debug)
+        if context.manual_fact_gap:
+            if not located['references']:
+                from agent_runtime.tool_errors import ToolPreconditionError
+                raise ToolPreconditionError('KNOWLEDGE_UNAVAILABLE',
+                    f'当前资料未覆盖 {context.plc_model}，官方目录也未定位到可用章节。',
+                    details={**context.manual_fact_gap, 'language': language,
+                             'manual_coverage': located.get('coverage', located.get('catalog'))})
+            located['coverage'] = {'fact_corpus': dict(context.manual_fact_gap),
+                                   'manual_lookup': 'located_read_manual_to_verify'}
+            located['guidance'] = '完整库缺少该型号的事实。以下为官方手册定位，需按页查证。' + located['guidance']
         forms = []
         if language in {None, 'ladder'} and located['references']:
             targets = {op for row in located['references'] if row.get('reference_kind') == 'instruction'
@@ -157,6 +167,18 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
         from shared.model_context import technical_knowledge_results, model_knowledge_coverage
         origins = {}
         results = technical_knowledge_results(rows, origins=origins, plc_model=context.plc_model)
+        # A delivered SET record can still lack its requested purpose or effects.
+        # Decide whether to attach pages before projecting transport-only fields.
+        from plc.target_identity import gx3_target_identity
+        if gx3_target_identity(context.plc_model) and any(
+                row.get('delivery') != 'delivered' or row.get('status') == 'incomplete'
+                for row in coverage.get('targets', ())):
+            from knowledge.manual_locator import locate_manuals
+            located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
+                                     aspects=arguments.get('aspects'))
+            if located['references']:
+                scope['references'] = located['references']
+                scope['guidance'] = '部分目标或所问条件缺少完整依据，请核对所附官方手册页。' + located['guidance']
         coverage = model_knowledge_coverage(coverage)
         if languages:
             coverage['language'] = _language_coverage(rows, languages, explicit_query_langs=explicit_query_langs)

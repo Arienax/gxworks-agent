@@ -208,7 +208,7 @@ def normalize_execution_context(raw):
     inferred from a model name or from a scan number.
     """
     allowed = {'program_type', 'initial_execution_program', 'cpu_version', 'software_version',
-               'pwm', 'hardware', 'program_context', 'simulation'}
+               'pwm', 'hardware', 'program_context', 'simulation', 'clock_phases_ms'}
     if not isinstance(raw, Mapping) or set(raw) - allowed:
         raise DefinitionError('Invalid construction execution context')
     result = copy.deepcopy(dict(raw))
@@ -218,6 +218,13 @@ def normalize_execution_context(raw):
             raise DefinitionError('Execution context text needs an explicit bounded value')
     if 'initial_execution_program' in raw and type(raw['initial_execution_program']) is not bool:
         raise DefinitionError('Initial execution program must be Boolean')
+    if 'clock_phases_ms' in raw:
+        phases = raw['clock_phases_ms']
+        if (not isinstance(phases, Mapping) or len(phases) > 32 or
+                any(not isinstance(device, str) or not re.fullmatch(r'S?M\d{1,6}', device)
+                    or type(value) not in (int, float) or not 0 <= value <= 10**15
+                    for device, value in phases.items())):
+            raise DefinitionError('Clock phase requires a relay and a finite offset in milliseconds')
     if 'hardware' in raw:
         hardware = raw['hardware']
         if not isinstance(hardware, Mapping) or set(hardware) - {'module_type', 'output_type'}:
@@ -261,9 +268,15 @@ def normalize_execution_context(raw):
         result['pwm'] = pwm_config(raw['pwm'])
     if 'simulation' in raw:
         simulation = raw['simulation']
-        if not isinstance(simulation, Mapping) or set(simulation) - {'clock', 'initial_memory'}:
+        if not isinstance(simulation, Mapping) or set(simulation) - {'clock', 'initial_memory', 'timer_units_ms'}:
             raise DefinitionError('Unknown simulation assumptions')
         result['simulation'] = {}
+        if 'timer_units_ms' in simulation:
+            units = simulation['timer_units_ms']
+            if (not isinstance(units, Mapping) or not units or set(units) - {'OUT', 'OUTH'}
+                    or any(type(v) not in (int, float) or not 0 < v <= 10000 for v in units.values())):
+                raise DefinitionError('Invalid timer units in milliseconds')
+            result['simulation']['timer_units_ms'] = dict(units)
         if 'clock' in simulation:
             clock = simulation['clock']
             if (not isinstance(clock, Mapping) or set(clock) != {'kind', 'timestamps_ms'}

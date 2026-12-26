@@ -3135,7 +3135,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -3153,7 +3156,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -3213,6 +3217,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -3227,7 +3246,10 @@
         "SW": 2048,
         "T": 2048,
         "C": 1024,
-        "D": 12288
+        "D": 12288,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -3239,7 +3261,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R00CPU",
           "covered_models": [
@@ -3259,7 +3282,30 @@
             "R00CPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R01CPU": {
@@ -3279,7 +3325,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -3297,7 +3346,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -3357,6 +3407,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -3371,7 +3436,10 @@
         "SW": 2048,
         "T": 2048,
         "C": 1024,
-        "D": 12288
+        "D": 12288,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -3383,7 +3451,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R01CPU",
           "covered_models": [
@@ -3403,7 +3472,30 @@
             "R01CPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R02CPU": {
@@ -3423,7 +3515,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -3441,7 +3536,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -3501,6 +3597,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -3515,7 +3626,10 @@
         "SW": 2048,
         "T": 2048,
         "C": 1024,
-        "D": 12288
+        "D": 12288,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -3527,7 +3641,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R02CPU",
           "covered_models": [
@@ -3547,7 +3662,30 @@
             "R02CPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R16CPU": {
@@ -3567,7 +3705,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -3585,7 +3726,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -3645,6 +3787,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -3659,7 +3816,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -3671,7 +3831,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R16CPU",
           "covered_models": [
@@ -3691,7 +3852,30 @@
             "R16CPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R32CPU": {
@@ -3711,7 +3895,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -3729,7 +3916,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -3789,6 +3977,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -3803,7 +4006,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -3815,7 +4021,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R32CPU",
           "covered_models": [
@@ -3835,7 +4042,30 @@
             "R32CPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R120CPU": {
@@ -3855,7 +4085,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -3873,7 +4106,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -3933,6 +4167,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -3947,7 +4196,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -3959,7 +4211,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R120CPU",
           "covered_models": [
@@ -3979,7 +4232,30 @@
             "R120CPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R04ENCPU": {
@@ -3999,7 +4275,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -4017,7 +4296,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -4077,6 +4357,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -4091,7 +4386,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -4103,7 +4401,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R04ENCPU",
           "covered_models": [
@@ -4123,7 +4422,30 @@
             "R04ENCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R08ENCPU": {
@@ -4143,7 +4465,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -4161,7 +4486,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -4221,6 +4547,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -4235,7 +4576,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -4247,7 +4591,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R08ENCPU",
           "covered_models": [
@@ -4267,7 +4612,30 @@
             "R08ENCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R16ENCPU": {
@@ -4287,7 +4655,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -4305,7 +4676,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -4365,6 +4737,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -4379,7 +4766,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -4391,7 +4781,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R16ENCPU",
           "covered_models": [
@@ -4411,7 +4802,30 @@
             "R16ENCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R32ENCPU": {
@@ -4431,7 +4845,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -4449,7 +4866,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -4509,6 +4927,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -4523,7 +4956,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -4535,7 +4971,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R32ENCPU",
           "covered_models": [
@@ -4555,7 +4992,30 @@
             "R32ENCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R120ENCPU": {
@@ -4575,7 +5035,10 @@
         "SW": 10117631,
         "T": 8993439,
         "C": 8993439,
-        "D": 10117631
+        "D": 10117631,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -4593,7 +5056,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -4653,6 +5117,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -4667,7 +5146,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -4679,7 +5161,8 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
-            379
+            379,
+            404
           ],
           "target_model": "R120ENCPU",
           "covered_models": [
@@ -4699,7 +5182,30 @@
             "R120ENCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R08PCPU": {
@@ -4719,7 +5225,10 @@
         "SW": 5923327,
         "T": 5265151,
         "C": 5265151,
-        "D": 5923327
+        "D": 5923327,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -4737,7 +5246,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -4797,6 +5307,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -4811,7 +5336,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -4824,14 +5352,37 @@
           "related_pdf_pages": [
             78,
             79,
-            465
+            465,
+            491
           ],
           "target_model": "R08PCPU",
           "covered_models": [
             "R08PCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082493engg",
+                "manual_number": "SH-082493ENG",
+                "revision": "G",
+                "pdf_pages": [
+                  462,
+                  491
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R16PCPU": {
@@ -4851,7 +5402,10 @@
         "SW": 5923327,
         "T": 5265151,
         "C": 5265151,
-        "D": 5923327
+        "D": 5923327,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -4869,7 +5423,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -4929,6 +5484,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -4943,7 +5513,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -4956,14 +5529,37 @@
           "related_pdf_pages": [
             78,
             79,
-            465
+            465,
+            491
           ],
           "target_model": "R16PCPU",
           "covered_models": [
             "R16PCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082493engg",
+                "manual_number": "SH-082493ENG",
+                "revision": "G",
+                "pdf_pages": [
+                  462,
+                  491
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R32PCPU": {
@@ -4983,7 +5579,10 @@
         "SW": 5923327,
         "T": 5265151,
         "C": 5265151,
-        "D": 5923327
+        "D": 5923327,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5001,7 +5600,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5061,6 +5661,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5075,7 +5690,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -5088,14 +5706,37 @@
           "related_pdf_pages": [
             78,
             79,
-            465
+            465,
+            491
           ],
           "target_model": "R32PCPU",
           "covered_models": [
             "R32PCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082493engg",
+                "manual_number": "SH-082493ENG",
+                "revision": "G",
+                "pdf_pages": [
+                  462,
+                  491
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R120PCPU": {
@@ -5115,7 +5756,10 @@
         "SW": 5923327,
         "T": 5265151,
         "C": 5265151,
-        "D": 5923327
+        "D": 5923327,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5133,7 +5777,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5193,6 +5838,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5207,7 +5867,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -5220,14 +5883,37 @@
           "related_pdf_pages": [
             78,
             79,
-            465
+            465,
+            491
           ],
           "target_model": "R120PCPU",
           "covered_models": [
             "R120PCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082493engg",
+                "manual_number": "SH-082493ENG",
+                "revision": "G",
+                "pdf_pages": [
+                  462,
+                  491
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R08PSFCPU": {
@@ -5247,7 +5933,10 @@
         "SW": 5917183,
         "T": 5259711,
         "C": 5259711,
-        "D": 5917183
+        "D": 5917183,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5265,7 +5954,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5325,6 +6015,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5339,7 +6044,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -5352,14 +6060,37 @@
           "related_pdf_pages": [
             68,
             69,
-            291
+            291,
+            315
           ],
           "target_model": "R08PSFCPU",
           "covered_models": [
             "R08PSFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082503engb",
+                "manual_number": "SH-082503ENG",
+                "revision": "B",
+                "pdf_pages": [
+                  288,
+                  315
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R16PSFCPU": {
@@ -5379,7 +6110,10 @@
         "SW": 5917183,
         "T": 5259711,
         "C": 5259711,
-        "D": 5917183
+        "D": 5917183,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5397,7 +6131,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5457,6 +6192,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5471,7 +6221,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -5484,14 +6237,37 @@
           "related_pdf_pages": [
             68,
             69,
-            291
+            291,
+            315
           ],
           "target_model": "R16PSFCPU",
           "covered_models": [
             "R16PSFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082503engb",
+                "manual_number": "SH-082503ENG",
+                "revision": "B",
+                "pdf_pages": [
+                  288,
+                  315
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R32PSFCPU": {
@@ -5511,7 +6287,10 @@
         "SW": 5917183,
         "T": 5259711,
         "C": 5259711,
-        "D": 5917183
+        "D": 5917183,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5529,7 +6308,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5589,6 +6369,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5603,7 +6398,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -5616,14 +6414,37 @@
           "related_pdf_pages": [
             68,
             69,
-            291
+            291,
+            315
           ],
           "target_model": "R32PSFCPU",
           "covered_models": [
             "R32PSFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082503engb",
+                "manual_number": "SH-082503ENG",
+                "revision": "B",
+                "pdf_pages": [
+                  288,
+                  315
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R120PSFCPU": {
@@ -5643,7 +6464,10 @@
         "SW": 5917183,
         "T": 5259711,
         "C": 5259711,
-        "D": 5917183
+        "D": 5917183,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5661,7 +6485,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5721,6 +6546,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "series_outer_bound"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5735,7 +6575,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -5748,14 +6591,37 @@
           "related_pdf_pages": [
             68,
             69,
-            291
+            291,
+            315
           ],
           "target_model": "R120PSFCPU",
           "covered_models": [
             "R120PSFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082503engb",
+                "manual_number": "SH-082503ENG",
+                "revision": "B",
+                "pdf_pages": [
+                  288,
+                  315
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R08SFCPU": {
@@ -5775,7 +6641,10 @@
         "SW": 2047,
         "T": 1023,
         "C": 511,
-        "D": 18431
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5793,7 +6662,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5853,6 +6723,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "documented_default_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5867,7 +6752,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -5879,6 +6767,7 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
+            404,
             610,
             611
           ],
@@ -5887,7 +6776,30 @@
             "R08SFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R16SFCPU": {
@@ -5907,7 +6819,10 @@
         "SW": 2047,
         "T": 1023,
         "C": 511,
-        "D": 18431
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -5925,7 +6840,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -5985,6 +6901,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "documented_default_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -5999,7 +6930,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -6011,6 +6945,7 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
+            404,
             610,
             611
           ],
@@ -6019,7 +6954,30 @@
             "R16SFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R32SFCPU": {
@@ -6039,7 +6997,10 @@
         "SW": 2047,
         "T": 1023,
         "C": 511,
-        "D": 18431
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -6057,7 +7018,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -6117,6 +7079,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "documented_default_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -6131,7 +7108,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -6143,6 +7123,7 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
+            404,
             610,
             611
           ],
@@ -6151,7 +7132,30 @@
             "R32SFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "R120SFCPU": {
@@ -6171,7 +7175,10 @@
         "SW": 2047,
         "T": 1023,
         "C": 511,
-        "D": 18431
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
       },
       "radices": {
         "X": 16,
@@ -6189,7 +7196,8 @@
         "B",
         "SB",
         "T",
-        "C"
+        "C",
+        "L"
       ],
       "word_bit_prefixes": [
         "D",
@@ -6249,6 +7257,21 @@
           "kind": "parameter_allocation",
           "current_project_points_required": true,
           "maximum_number_basis": "documented_default_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
         }
       },
       "default_allocations": {
@@ -6263,7 +7286,10 @@
         "SW": 2048,
         "T": 1024,
         "C": 512,
-        "D": 18432
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
       },
       "status": "source_subset",
       "address_families_complete": false,
@@ -6275,6 +7301,7 @@
           "pdf_page": 376,
           "related_pdf_pages": [
             377,
+            404,
             610,
             611
           ],
@@ -6283,7 +7310,30 @@
             "R120SFCPU"
           ]
         }
-      ]
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh081264engar",
+                "manual_number": "SH-081264ENG",
+                "revision": "AR",
+                "pdf_pages": [
+                  376,
+                  377,
+                  404
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "FX1N": {
@@ -37765,5 +38815,2546 @@
       }
     },
     "notes": "Numbering limits are not default allocations. Current PLC parameters, hardware capacity and instruction-specific access conditions must also be satisfied."
+  },
+  "L04HCPU": {
+    "name": "L04HCPU",
+    "family": "LH",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "M": 12287,
+        "B": 8191,
+        "W": 8191,
+        "T": 1023,
+        "C": 511,
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "M": 12288,
+        "B": 8192,
+        "W": 8192,
+        "T": 1024,
+        "C": 512,
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082170chnh",
+          "manual": "SH-082170CHN",
+          "revision": "H",
+          "pdf_page": 484,
+          "related_pdf_pages": [
+            508
+          ],
+          "target_model": "L04HCPU",
+          "covered_models": [
+            "L04HCPU"
+          ]
+        }
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082170chnh",
+                "manual_number": "SH-082170CHN",
+                "revision": "H",
+                "pdf_pages": [
+                  484,
+                  508
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "L08HCPU": {
+    "name": "L08HCPU",
+    "family": "LH",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "M": 12287,
+        "B": 8191,
+        "W": 8191,
+        "T": 1023,
+        "C": 511,
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "M": 12288,
+        "B": 8192,
+        "W": 8192,
+        "T": 1024,
+        "C": 512,
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082170chnh",
+          "manual": "SH-082170CHN",
+          "revision": "H",
+          "pdf_page": 484,
+          "related_pdf_pages": [
+            508
+          ],
+          "target_model": "L08HCPU",
+          "covered_models": [
+            "L08HCPU"
+          ]
+        }
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082170chnh",
+                "manual_number": "SH-082170CHN",
+                "revision": "H",
+                "pdf_pages": [
+                  484,
+                  508
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "L16HCPU": {
+    "name": "L16HCPU",
+    "family": "LH",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "M": 12287,
+        "B": 8191,
+        "W": 8191,
+        "T": 1023,
+        "C": 511,
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "M": 12288,
+        "B": 8192,
+        "W": 8192,
+        "T": 1024,
+        "C": 512,
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082170chnh",
+          "manual": "SH-082170CHN",
+          "revision": "H",
+          "pdf_page": 484,
+          "related_pdf_pages": [
+            508
+          ],
+          "target_model": "L16HCPU",
+          "covered_models": [
+            "L16HCPU"
+          ]
+        }
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082170chnh",
+                "manual_number": "SH-082170CHN",
+                "revision": "H",
+                "pdf_pages": [
+                  484,
+                  508
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "L32HCPU": {
+    "name": "L32HCPU",
+    "family": "LH",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 4095,
+        "M": 12287,
+        "B": 8191,
+        "W": 8191,
+        "T": 1023,
+        "C": 511,
+        "D": 18431,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 1
+        },
+        "LZ": {
+          "kind": "parameter_allocation",
+          "shared_word_capacity": 24,
+          "words_per_point": 2
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "SM": 4096,
+        "M": 12288,
+        "B": 8192,
+        "W": 8192,
+        "T": 1024,
+        "C": 512,
+        "D": 18432,
+        "L": 8192,
+        "Z": 20,
+        "LZ": 2
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082170chnh",
+          "manual": "SH-082170CHN",
+          "revision": "H",
+          "pdf_page": 484,
+          "related_pdf_pages": [
+            508
+          ],
+          "target_model": "L32HCPU",
+          "covered_models": [
+            "L32HCPU"
+          ]
+        }
+      ],
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082170chnh",
+                "manual_number": "SH-082170CHN",
+                "revision": "H",
+                "pdf_pages": [
+                  484,
+                  508
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXR300-16": {
+    "name": "MXR300-16",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082641enge",
+          "manual": "SH-082641ENG",
+          "revision": "E",
+          "pdf_page": 50,
+          "related_pdf_pages": [
+            418,
+            449,
+            2573
+          ],
+          "target_model": "MXR300-16",
+          "covered_models": [
+            "MXR300-16"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082641enge",
+                "manual_number": "SH-082641ENG",
+                "revision": "E",
+                "pdf_pages": [
+                  50,
+                  418,
+                  449
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXR300-32": {
+    "name": "MXR300-32",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082641enge",
+          "manual": "SH-082641ENG",
+          "revision": "E",
+          "pdf_page": 50,
+          "related_pdf_pages": [
+            418,
+            449,
+            2573
+          ],
+          "target_model": "MXR300-32",
+          "covered_models": [
+            "MXR300-32"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082641enge",
+                "manual_number": "SH-082641ENG",
+                "revision": "E",
+                "pdf_pages": [
+                  50,
+                  418,
+                  449
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXR300-64": {
+    "name": "MXR300-64",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082641enge",
+          "manual": "SH-082641ENG",
+          "revision": "E",
+          "pdf_page": 50,
+          "related_pdf_pages": [
+            418,
+            449,
+            2573
+          ],
+          "target_model": "MXR300-64",
+          "covered_models": [
+            "MXR300-64"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082641enge",
+                "manual_number": "SH-082641ENG",
+                "revision": "E",
+                "pdf_pages": [
+                  50,
+                  418,
+                  449
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXR500-128": {
+    "name": "MXR500-128",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082641enge",
+          "manual": "SH-082641ENG",
+          "revision": "E",
+          "pdf_page": 50,
+          "related_pdf_pages": [
+            418,
+            449,
+            2573
+          ],
+          "target_model": "MXR500-128",
+          "covered_models": [
+            "MXR500-128"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082641enge",
+                "manual_number": "SH-082641ENG",
+                "revision": "E",
+                "pdf_pages": [
+                  50,
+                  418,
+                  449
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXR500-256": {
+    "name": "MXR500-256",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082641enge",
+          "manual": "SH-082641ENG",
+          "revision": "E",
+          "pdf_page": 50,
+          "related_pdf_pages": [
+            418,
+            449,
+            2573
+          ],
+          "target_model": "MXR500-256",
+          "covered_models": [
+            "MXR500-256"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082641enge",
+                "manual_number": "SH-082641ENG",
+                "revision": "E",
+                "pdf_pages": [
+                  50,
+                  418,
+                  449
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXF100-8": {
+    "name": "MXF100-8",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082634engf",
+          "manual": "SH-082634ENG",
+          "revision": "F",
+          "pdf_page": 57,
+          "related_pdf_pages": [
+            480,
+            510,
+            2896
+          ],
+          "target_model": "MXF100-8",
+          "covered_models": [
+            "MXF100-8"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082634engf",
+                "manual_number": "SH-082634ENG",
+                "revision": "F",
+                "pdf_pages": [
+                  57,
+                  480,
+                  510
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXF100-16": {
+    "name": "MXF100-16",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082634engf",
+          "manual": "SH-082634ENG",
+          "revision": "F",
+          "pdf_page": 57,
+          "related_pdf_pages": [
+            480,
+            510,
+            2896
+          ],
+          "target_model": "MXF100-16",
+          "covered_models": [
+            "MXF100-16"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082634engf",
+                "manual_number": "SH-082634ENG",
+                "revision": "F",
+                "pdf_pages": [
+                  57,
+                  480,
+                  510
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXF100-8-EC": {
+    "name": "MXF100-8-EC",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082634engf",
+          "manual": "SH-082634ENG",
+          "revision": "F",
+          "pdf_page": 57,
+          "related_pdf_pages": [
+            480,
+            510,
+            2896
+          ],
+          "target_model": "MXF100-8-EC",
+          "covered_models": [
+            "MXF100-8-EC"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082634engf",
+                "manual_number": "SH-082634ENG",
+                "revision": "F",
+                "pdf_pages": [
+                  57,
+                  480,
+                  510
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXF100-16-EC": {
+    "name": "MXF100-16-EC",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082634engf",
+          "manual": "SH-082634ENG",
+          "revision": "F",
+          "pdf_page": 57,
+          "related_pdf_pages": [
+            480,
+            510,
+            2896
+          ],
+          "target_model": "MXF100-16-EC",
+          "covered_models": [
+            "MXF100-16-EC"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082634engf",
+                "manual_number": "SH-082634ENG",
+                "revision": "F",
+                "pdf_pages": [
+                  57,
+                  480,
+                  510
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXF100S-0": {
+    "name": "MXF100S-0",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082728enga",
+          "manual": "SH-082728ENG",
+          "revision": "A",
+          "pdf_page": 52,
+          "related_pdf_pages": [
+            59,
+            286,
+            420,
+            451,
+            335,
+            2276,
+            2284
+          ],
+          "target_model": "MXF100S-0",
+          "covered_models": [
+            "MXF100S-0"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082728enga",
+                "manual_number": "SH-082728ENG",
+                "revision": "A",
+                "pdf_pages": [
+                  52,
+                  59,
+                  286,
+                  420,
+                  451
+                ],
+                "scope": "Standard control only (p.420). Controller names on pp.52, 59 and drive axis counts on p.286 identify MXF100S N32/P32 (no axis), -8 and -16 despite the cover list."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXF100S-8": {
+    "name": "MXF100S-8",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082728enga",
+          "manual": "SH-082728ENG",
+          "revision": "A",
+          "pdf_page": 52,
+          "related_pdf_pages": [
+            59,
+            286,
+            420,
+            451,
+            335,
+            2276,
+            2284
+          ],
+          "target_model": "MXF100S-8",
+          "covered_models": [
+            "MXF100S-8"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082728enga",
+                "manual_number": "SH-082728ENG",
+                "revision": "A",
+                "pdf_pages": [
+                  52,
+                  59,
+                  286,
+                  420,
+                  451
+                ],
+                "scope": "Standard control only (p.420). Controller names on pp.52, 59 and drive axis counts on p.286 identify MXF100S N32/P32 (no axis), -8 and -16 despite the cover list."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "MXF100S-16": {
+    "name": "MXF100S-16",
+    "family": "MX",
+    "addressing": "device_specific",
+    "validation": {
+      "device_limits": {
+        "X": 12287,
+        "Y": 12287,
+        "SM": 413,
+        "M": 65535,
+        "B": 32767,
+        "W": 32767,
+        "T": 1023,
+        "C": 511,
+        "D": 65535,
+        "L": 8191,
+        "Z": 23,
+        "LZ": 11
+      },
+      "radices": {
+        "X": 16,
+        "Y": 16,
+        "B": 16,
+        "W": 16
+      },
+      "bit_prefixes": [
+        "X",
+        "Y",
+        "SM",
+        "M",
+        "B",
+        "T",
+        "C",
+        "L"
+      ],
+      "word_bit_prefixes": [],
+      "dual_view_prefixes": [
+        "T",
+        "C"
+      ],
+      "allocation_rules": {
+        "X": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "Y": {
+          "kind": "fixed_allocation",
+          "numbering_is_not_installed_io": true
+        },
+        "M": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "B": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "W": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "T": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "C": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "D": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "L": {
+          "kind": "parameter_allocation",
+          "current_project_points_required": true,
+          "maximum_number_basis": "default_points_subset"
+        },
+        "Z": {
+          "kind": "fixed_allocation"
+        },
+        "LZ": {
+          "kind": "fixed_allocation"
+        }
+      },
+      "default_allocations": {
+        "X": 12288,
+        "Y": 12288,
+        "M": 65536,
+        "B": 32768,
+        "W": 32768,
+        "T": 1024,
+        "C": 512,
+        "D": 65536,
+        "L": 8192,
+        "Z": 24,
+        "LZ": 12
+      },
+      "status": "source_subset",
+      "address_families_complete": false,
+      "sources": [
+        {
+          "manual_id": "sh082728enga",
+          "manual": "SH-082728ENG",
+          "revision": "A",
+          "pdf_page": 52,
+          "related_pdf_pages": [
+            59,
+            286,
+            420,
+            451,
+            335,
+            2276,
+            2284
+          ],
+          "target_model": "MXF100S-16",
+          "covered_models": [
+            "MXF100S-16"
+          ]
+        }
+      ],
+      "device_regions": {
+        "SM": [
+          [
+            400,
+            403
+          ],
+          [
+            409,
+            413
+          ]
+        ]
+      },
+      "word_value_regions": {
+        "LZ": [
+          {
+            "minimum": 0,
+            "maximum": 11,
+            "bits": 32,
+            "value_kind": "long_index_register",
+            "minimum_operand_bits": 32,
+            "sources": [
+              {
+                "manual_id": "sh082728enga",
+                "manual_number": "SH-082728ENG",
+                "revision": "A",
+                "pdf_pages": [
+                  52,
+                  59,
+                  286,
+                  420,
+                  451
+                ],
+                "scope": "Standard control only (p.420). Controller names on pp.52, 59 and drive axis counts on p.286 identify MXF100S N32/P32 (no axis), -8 and -16 despite the cover list."
+              }
+            ]
+          }
+        ]
+      }
+    }
   }
 }

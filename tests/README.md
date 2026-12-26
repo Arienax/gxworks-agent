@@ -325,6 +325,7 @@ Owns prompt assembly, token/context budgeting, RAG query construction, retrieval
 | `tests/test_gxw2_skill_ranking.py` | GX Works2 skill routing, candidate expansion and unified RRF boundary |
 | `tests/test_instruction_fact_context.py` | task-directed instruction evidence assembly, source integrity and final-budget receipts; no behavioral certification |
 | `tests/test_manual_locator.py` | official manual catalog, CPU and language scope, and references-only delivery |
+| `tests/test_gx3_control_manuals.py` | GX Works3 control pages, CPU scope, local-only publications, full-facts gaps and both MCP routes |
 | `tests/test_official_manual_pages.py` | official PDF page reading, bounds and rendering |
 | Private `tests/review_tools/` | manual excerpt matchers and frozen source-review assertions, run from the private repository with `GXWORKS_AGENT_SOURCE_ROOT`; public owners retain synthetic and runtime tests |
 | `tests/test_instruction_applicability_rag.py` | focused coverage for instruction applicability rag |
@@ -536,6 +537,7 @@ Owns simulator/workbench execution, verification, reporting and GX Works2 simula
 | `tests/test_simulator_reporting.py` | Version-bound simulation report data and evidence, not dialog layout |
 | `tests/test_simulator_verification.py` | focused coverage for simulator verification |
 | `tests/test_simulator_indexed.py` | execution-time Mitsubishi index addressing, memory aliases, CPU-specific numbering and unknown write destinations |
+| `tests/test_gx3_scan.py` | manual-scoped GX Works3 standard scan rules, indexed transfers, system relays, timers, counters and exclusions |
 | `tests/test_simulator_cpu_catalog.py` | native simulator CPU catalog mappings and run-status device policies |
 | `tests/test_simulator_model_routing.py` | CPU model identity routing through native program inspection and simulator entries |
 | `tests/test_simulator_workflow.py` | focused coverage for simulator workflow |

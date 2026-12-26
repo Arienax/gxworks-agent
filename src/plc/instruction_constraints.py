@@ -1957,15 +1957,25 @@ def require_constraints(report):
 
 def require_simulator_constraints(opcode, values, *, registry, bundled_core=False, bundled_facts=(), **scope):
     """Use the bundled execution contract when a Core instruction has no owner."""
-    if ((bundled_core or bundled_facts) and not registry.has_selected_owner_store
-            and registry.fact_bundle_current()
-            and registry.definition_entry(opcode, cpu=scope['plc_model']) is None):
+    if ((bundled_core or bundled_facts) and registry.fact_bundle_current()
+            and registry.definition_entry(opcode, cpu=scope['plc_model']) is None
+            and (not registry.has_selected_owner_store or
+                 (bundled_core and scope.get('language') == 'ladder'
+                  and _reviewed_scan_transfer(opcode, scope['plc_model'])))):
         if bundled_facts:
             options = {key: value for key, value in scope.items() if key != 'signature_cache'}
             require_constraints(check_fact_constraints(bundled_facts, values, target=opcode,
                                                        registry=registry, **options))
         return
     require_constraints(check_instruction_constraints(opcode, values, registry=registry, **scope))
+
+
+def _reviewed_scan_transfer(opcode, model):
+    # A mounted corpus can cover a different set of CPUs. Reuse only the
+    # independently documented ladder transfers of the exact target.
+    from plc.runtime_semantics import control_runtime_facts
+    facts = control_runtime_facts(model)
+    return bool(facts.get('control', {}).get('standard_scan') and opcode in facts.get('transfers', {}))
 
 
 def evaluate_language_numeric(target, left, right, *, plc_model, precision, version=None, registry=None, stage='stored'):

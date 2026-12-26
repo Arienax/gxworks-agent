@@ -21,8 +21,8 @@ from knowledge.scope import query_is_out_of_scope, scope_matches
 from knowledge.text_matching import (
     ERROR_CODE_RE, alias_occurs, canonical_error_code, diagnostic_reference_text, error_terms, normalize_text,
 )
-from plc.device_identity import canonical_reference_device, reference_device_parts, reference_device_tokens
-from plc.target_identity import SERIES_IQF, SERIES_IQR, gx3_target_identity
+from plc.device_identity import INDEXED_BASE_PATTERN, canonical_reference_device, reference_device_parts, reference_device_tokens
+from plc.target_identity import SERIES_IQF, SERIES_IQR, SERIES_LH, SERIES_MX, gx3_target_identity
 from shared.paths import resource_path
 
 CATALOG_RESOURCE = "manuals/catalog.json.gz"
@@ -49,6 +49,10 @@ _IQF_ARITHMETIC = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV"}
 _IQR_ARITHMETIC = {name: symbol for symbol, name in _IQF_ARITHMETIC.items()}
 _GX3_LADDER_CHAPTER = re.compile(r"\d+ (?:SEQUENCE|BASIC) INSTRUCTIONS")
 _GX3_OUTPUT_CHAPTER = re.compile(r"\d+\.\d+ Output Instructions")
+_GX3_INDEXED = re.compile(
+    rf'(?<![A-Z0-9_])(?:(?:K[1-8])?{INDEXED_BASE_PATTERN})?(?:LZ|ZZ|Z)\d+(?![A-Z0-9_])', re.I)
+_GX3_OUT_OPERAND = re.compile(
+    r'(?<![A-Z0-9_])OUT\s+([TC])\d+(?:(?:LZ|ZZ|Z)\d+)?(?![A-Z0-9_.])', re.I)
 _FX_COMPARISON = re.compile(r"(?<![A-Z0-9_])(LD|AND|OR)D?(?:<>|>=|<=|=|>|<)(?![<>=])", re.I)
 _FX_COMPARISON_HEADING = re.compile(r"\b(LD|AND|OR)\s*=,.*?/\s*Data Comparison\b", re.I)
 _CHECK_ITEMS = {
@@ -63,9 +67,9 @@ _AMBIGUOUS_OPCODES = frozenset(
     "bit word move transfer file register clock run flip invert block data read write call modbus".split()
 )
 # Shared system devices and the concepts used to find non-identical implementations.
-_SYSTEM_RELAYS = {8000: "SM400", 8002: "SM402", 8011: "SM409", 8012: "SM410",
-                  8013: "SM411", 8014: "SM412"}
-_FX5_COMPATIBLE_DEVICES = {"M8029": "SM8029", "M8340": "SM8340", "D8340": "SD8340"}
+_SYSTEM_RELAYS = {8000: "SM400", 8001: "SM401", 8002: "SM402", 8003: "SM403",
+                  8011: "SM409", 8012: "SM410", 8013: "SM412"}
+_FX5_COMPATIBLE_DEVICES = {"M8014": "SM8014", "M8029": "SM8029", "M8340": "SM8340", "D8340": "SD8340"}
 _SPECIAL_DEVICE_TOPICS = {
     "M8029": "instruction execution completion flag",
     "M8340": "pulse output positioning busy",
@@ -98,6 +102,9 @@ def _read_catalog(path, modified, size):
     if (catalog.get("schema_version") != 1 or catalog.get("catalog_kind") != MANUAL_LOCATOR_CORPUS
             or not isinstance(catalog.get("manuals"), dict) or not catalog["manuals"]):
         raise ValueError("Invalid official manual locator catalog")
+    if {'sh081266engaf', 'fx5_programming_ab'} <= catalog['manuals'].keys():
+        from knowledge.gx3_control_manuals import extend_control_catalog
+        extend_control_catalog(catalog)
     for name in SECTIONS:
         rows = catalog.get(name)
         if not isinstance(rows, list) or not rows:
@@ -318,6 +325,11 @@ def _reference(row, manual, kind, target, terms, aspects, legacy):
                reference_kind=kind, matched_targets=[target], search_terms=list(dict.fromkeys(terms)),
                check_items=[*_CHECK_ITEMS[kind], *([f"在手册核对所选方面：{', '.join(aspects)}"] if aspects else [])],
                lookup_state="located_read_manual_to_verify")
+    if manual.get('cache_only'):
+        ref['cache_only'] = True
+        ref['check_items'].append('中国官网资料页需手动获取对应修订版，读页工具只读取本地 PDF。')
+    if row.get('control_device') or row.get('family') == 'INDEXED':
+        ref['control_device'] = row['family']
     if legacy:
         ref["legacy_fallback_from"] = [legacy]
         ref["lookup_state"] = "legacy_concept_read_manual_to_verify"
@@ -356,7 +368,10 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     def resolve(token):
         name = token.upper()
         base = aliases.get(name, name)
-        if base.endswith("P") and base[:-1] in instruction_rows:
+        # Rising contacts have dedicated timing diagrams. Only strip a pulse
+        # suffix when it denotes a variant such as MOVP, never LDP/ANDP/ORP.
+        edge_contact = gx3 and base in {'LDP', 'ANDP', 'ORP'}
+        if not edge_contact and base.endswith("P") and base[:-1] in instruction_rows:
             base = base[:-1]
         if base in instruction_rows or name in aliases:
             return SimpleNamespace(base_mnemonic=base)
@@ -387,7 +402,21 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     opcodes.update((name, name) for name in fx_comparisons)
     devices = {}
     legacy_devices = {}
-    new_special_devices = series in {SERIES_IQF, SERIES_IQR} or model.startswith(("Q", "L"))
+    if gx3:
+        # "OUT T0 K3" and "OUT C0 D1" have their own instruction tables.
+        # Preserve a regular coil as well when a query contains both forms.
+        if language in {'', 'ladder'}:
+            forms = _GX3_OUT_OPERAND.findall(query_text)
+            if forms and not re.search(r'\bout\b', _GX3_OUT_OPERAND.sub('', query_text), re.I):
+                opcodes.pop('OUT', None)
+            opcodes.update(('OUT_' + prefix.upper(), 'OUT') for prefix in forms)
+        # Keep the operand intact: the base register page does not describe
+        # how the index changes the addressed cell at execution time.
+        for match in _GX3_INDEXED.finditer(query_text):
+            devices[match[0].upper()] = 'INDEXED'
+            if base := re.match(r'([TC])\d+', match[0], re.I):
+                devices[base[0].upper()] = base[1].upper()
+    new_special_devices = series in {SERIES_IQF, SERIES_IQR, SERIES_LH, SERIES_MX} or model.startswith(("Q", "L"))
     for token in reference_device_tokens(diagnostic_reference_text(query_text)):
         parts = reference_device_parts(token.split(".", 1)[0])
         if parts and token not in opcodes:
@@ -395,7 +424,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             if new_special_devices and (bridge := _legacy_device(target.split(".", 1)[0], series)):
                 legacy_devices[target] = bridge
             else:
-                devices[target] = parts[0]
+                devices.setdefault(target, parts[0])
     codes = error_terms(query_text, plc_model=model)
     if not codes and not devices and ERROR_CODE_RE.fullmatch(query_text.strip()):
         codes = [canonical_error_code(query_text)]
@@ -473,6 +502,9 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     for row in catalog["devices"]:
         for target, family in devices.items():
             if row["family"] == family:
+                if row.get('control_device'):
+                    add(row, "device", target, (target, family, row["section"]), detail=3)
+                    continue
                 if device := row.get("device"):
                     if device == target:
                         add(row, "device", target, (target, family, row["section"]), detail=5)
@@ -645,6 +677,9 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     result["references"] = list(references.values())
     if references:
         result["guidance"] = GUIDANCE
+        if any(row.get('cache_only') for row in result['references']):
+            result['guidance'] = ('中国官网资料页不自动下载。请读取已缓存的指定修订版 PDF，'
+                                  '缺少原文时保留待核实项。')
     else:
         result["coverage"] = {**coverage, "status": "no_matching_locations"}
         result["guidance"] = f"目录有适用于 {model} 的官方手册，本次查询没有定位到对应章节。"
@@ -662,7 +697,11 @@ def manual_read_workflow(references):
         if row.get("reference_kind") == "instruction":
             instructions.setdefault(row["matched_targets"][0], row)
     pages = {}
-    for row in instructions.values() if instructions else references[:1]:
+    selected = list(instructions.values()) if instructions else references[:1]
+    control_query = bool({'OUT_T', 'OUT_C', 'OUTH', 'OUTHS'}.intersection(instructions))
+    selected.extend(r for r in references if r not in selected and (
+        r.get('control_device') == 'INDEXED' or control_query and r.get('control_device') in {'T', 'C'}))
+    for row in selected:
         batch = pages.setdefault(row["manual_id"], [])
         for number in row["pdf_pages"][:MAX_PAGES]:
             if number not in batch:

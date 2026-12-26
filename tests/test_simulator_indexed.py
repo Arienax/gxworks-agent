@@ -20,7 +20,7 @@ def machine(model, initial, *lines, **kwargs):
                        execution_context={'program_type': 'scan'}, **kwargs)
 
 
-@pytest.mark.parametrize('model', ['FX3U', 'FX5U', 'Q03UDV', 'L02'])
+@pytest.mark.parametrize('model', ['FX3U', 'FX5U', 'Q03UDV', 'L02', 'R04CPU'])
 def test_indexed_mov_samples_each_instruction_and_never_aliases_the_operand_text(model):
     cpu = machine(model, {'D1000': 90, 'D1007': 0, 'D1008': 0, 'Z0': 0},
                   'LD M0', 'MOV D10 Z0', 'MOV D11 D1000Z0', 'MOV D1000Z0 D12')
@@ -157,14 +157,14 @@ def test_indexed_latch_uses_the_cpu_bit_family_and_writes_concrete_addresses(mod
 
 
 def test_unreviewed_cpu_control_does_not_invalidate_static_base_of_indexed_operand():
-    cpu = machine('R04CPU', {'M0': True, 'Z0': 3, 'M100': True}, 'LD M0', 'OUT M100Z0')
+    cpu = machine('R16NCCPU', {'M0': True, 'Z0': 3, 'M100': True}, 'LD M0', 'OUT M100Z0')
     cpu.scan({})
     assert any(g['reason'].startswith('cpu_control_form_') for g in cpu.gaps)
     assert cpu.memory['M100'] is True and not cpu.writes
 
 
-def test_unavailable_iqr_mov_never_reports_a_write_to_the_literal_base():
-    cpu = machine('R04CPU', {'M0': True, 'Z0': 3, 'D100': 9}, 'LD M0', 'MOV K5 D100Z0')
+def test_unavailable_nc_mov_never_reports_a_write_to_the_literal_base():
+    cpu = machine('R16NCCPU', {'M0': True, 'Z0': 3, 'D100': 9}, 'LD M0', 'MOV K5 D100Z0')
     cpu.scan({})
     assert cpu.gaps and not cpu.writes
     if cpu.has_owner_store:

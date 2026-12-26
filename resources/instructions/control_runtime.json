@@ -92,74 +92,149 @@
                     {"manual_number": "SH080779ENG", "revision": "AS", "section": "Appendix 2.2 Supported devices", "printed_pages": ["App-30", "App-36", "App-37", "App-38"]}]}
     }
   },
-  "reviewed_groups": [
-    {
-      "models": [
-        "FX5S",
-        "FX5UJ",
-        "FX5UC"
-      ],
-      "facts": {
-        "scope": "Source-checked Boolean Ladder control only. No timer/counter, first-scan relay, transfer or native runtime inheritance from FX5U.",
-        "control": {
-          "forms": [
-            "LD",
-            "LDI",
-            "AND",
-            "ANI",
-            "OR",
-            "ORI",
-            "ANB",
-            "ORB",
-            "MPS",
-            "MRD",
-            "MPP",
-            "OUT"
-          ],
-          "immediate_memory_writes": true,
-          "disabled_coil": false,
-          "shared_condition": "saved_accumulator",
-          "sources": [
-            {
-              "manual_number": "JY997D55801",
-              "revision": "AB",
-              "pdf_pages": [
-                20,
-                37,
-                118,
-                119,
-                120,
-                127,
-                128,
-                129,
-                130,
-                134,
-                135
-              ],
-              "printed_pages": [
-                18,
-                35,
-                116,
-                117,
-                118,
-                125,
-                126,
-                127,
-                128,
-                132,
-                133
-              ],
-              "reviewed_models": [
-                "FX5S",
-                "FX5UJ",
-                "FX5UC"
-              ],
-              "review_basis": "Explicit supported-CPU badges on instruction pages and processing/operation-result tables; no family inheritance."
-            }
-          ]
-        }
+  "gx3_standard": {
+    "scope": "Ordinary scan programs, standard devices. Excludes safety programs, redundant changeover, interrupts and hardware timing. T/C point counts refer to the documented default or fixed profile.",
+    "groups": [
+      {
+        "id": "iqf",
+        "models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"],
+        "instructions": {"manual_id": "fx5_programming_ab", "manual_number": "JY997D55801", "revision": "AB", "pdf_pages": [20, 37]},
+        "system_relays": {"manual_id": "fx5_application_ag", "manual_number": "JY997D55401", "revision": "AG", "pdf_pages": [34, 150, 843, 861, 862]},
+        "devices": {"manual_id": "fx5_application_ag", "manual_number": "JY997D55401", "revision": "AG", "pdf_pages": [58, 62, 64, 65, 66, 67, 68, 70, 86, 87]},
+        "index_pages": [69, 70],
+        "timer": {"device_pages": [62, 63, 64], "units_ms": {"OUT": 100, "OUTH": 10, "OUTHS": 1}, "max_preset": 32767, "zero_preset": "next_cycle", "adjustable": false},
+        "counter": {"device_pages": [65, 66], "max_preset": 32767, "zero_preset": 1},
+        "forms": [
+          {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [118, 119]},
+          {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [121, 122]},
+          {"names": ["ANB", "ORB"], "section": "Block connections", "pdf_pages": [127, 128]},
+          {"names": ["MPS", "MRD", "MPP"], "section": "Saving and restoring operation results", "pdf_pages": [129, 130]},
+          {"names": ["OUT"], "section": "Out (excluding the timer, counter, and annunciator)", "pdf_pages": [134, 135]},
+          {"names": ["OUT_T", "OUTH", "OUTHS"], "section": "Timer", "pdf_pages": [136, 137]},
+          {"names": ["OUT_C"], "section": "Counter", "pdf_pages": [139, 140]},
+          {"names": ["SET"], "section": "Setting devices (excluding annunciator)", "pdf_pages": [145, 146]},
+          {"names": ["RST"], "section": "Resetting devices (excluding annunciator)", "pdf_pages": [147, 148]},
+          {"names": ["PLS"], "section": "Rising edge output", "pdf_pages": [156, 157]},
+          {"names": ["PLF"], "section": "Falling edge output", "pdf_pages": [158, 159]},
+          {"names": ["MOV"], "section": "Transferring 16-bit binary data", "pdf_pages": [401, 402]},
+          {"names": ["DMOV"], "section": "Transferring 32-bit binary data", "pdf_pages": [403, 404]},
+          {"names": ["ZRST"], "section": "Batch-resetting devices", "pdf_pages": [319, 320, 321]}
+        ]
+      },
+      {
+        "id": "iqr",
+        "models": ["R00CPU", "R01CPU", "R02CPU", "R04CPU", "R04ENCPU", "R08CPU", "R08ENCPU", "R08PCPU", "R08PSFCPU", "R08SFCPU", "R120CPU", "R120ENCPU", "R120PCPU", "R120PSFCPU", "R120SFCPU", "R16CPU", "R16ENCPU", "R16PCPU", "R16PSFCPU", "R16SFCPU", "R32CPU", "R32ENCPU", "R32PCPU", "R32PSFCPU", "R32SFCPU"],
+        "instructions": {"manual_id": "sh081266engaf", "manual_number": "SH-081266ENG", "revision": "AF", "pdf_pages": [24, 26]},
+        "system_relays": {"manual_id": "sh081264engar", "manual_number": "SH-081264ENG", "revision": "AR", "pdf_pages": [61, 62, 941]},
+        "devices": {"manual_id": "sh081264engar", "manual_number": "SH-081264ENG", "revision": "AR", "pdf_pages": [376, 377, 404]},
+        "index_pages": [403, 404, 405],
+        "timer": {"device_pages": [385, 390], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 32767, "zero_preset": "immediate", "adjustable": true},
+        "counter": {"device_pages": [393], "max_preset": 65535, "zero_preset": 1},
+        "forms": [
+          {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [156, 157]},
+          {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [159, 160]},
+          {"names": ["ANB", "ORB"], "section": "Block connections", "pdf_pages": [165]},
+          {"names": ["MPS", "MRD", "MPP"], "section": "Saving and restoring operation results", "pdf_pages": [166, 167]},
+          {"names": ["OUT"], "section": "Out (excluding the timer, counter, and annunciator)", "pdf_pages": [172, 173]},
+          {"names": ["OUT_T", "OUTH"], "section": "Timer", "pdf_pages": [174, 175, 176]},
+          {"names": ["OUT_C"], "section": "Counter", "pdf_pages": [180, 181]},
+          {"names": ["SET"], "section": "Setting devices (excluding annunciator)", "pdf_pages": [185, 186]},
+          {"names": ["RST"], "section": "Resetting devices (excluding annunciator)", "pdf_pages": [187, 188]},
+          {"names": ["PLS"], "section": "Rising edge output", "pdf_pages": [193, 194]},
+          {"names": ["PLF"], "section": "Falling edge output", "pdf_pages": [195, 196]},
+          {"names": ["MOV"], "section": "Transferring 16-bit binary data", "pdf_pages": [528, 529]},
+          {"names": ["DMOV"], "section": "Transferring 32-bit binary data", "pdf_pages": [530, 531]}
+        ]
+      },
+      {
+        "id": "lh",
+        "models": ["L04HCPU", "L08HCPU", "L16HCPU", "L32HCPU"],
+        "instructions": {"manual_id": "sh082172chnc", "manual_number": "SH-082172CHN", "revision": "C", "pdf_pages": [24]},
+        "system_relays": {"manual_id": "sh082170chnh", "manual_number": "SH-082170CHN", "revision": "H", "pdf_pages": [619]},
+        "devices": {"manual_id": "sh082170chnh", "manual_number": "SH-082170CHN", "revision": "H", "pdf_pages": [484, 508]},
+        "index_pages": [507, 508, 509],
+        "timer": {"device_pages": [492, 497], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 32767, "zero_preset": "immediate", "adjustable": true},
+        "counter": {"device_pages": [498], "max_preset": 65535, "zero_preset": 1},
+        "forms": [
+          {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [144, 145]},
+          {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [146, 147]},
+          {"names": ["ANB", "ORB"], "section": "Block connections", "pdf_pages": [152]},
+          {"names": ["MPS", "MRD", "MPP"], "section": "Saving and restoring operation results", "pdf_pages": [153, 154]},
+          {"names": ["OUT"], "section": "Out (excluding the timer, counter, and annunciator)", "pdf_pages": [159, 160]},
+          {"names": ["OUT_T", "OUTH"], "section": "Timer", "pdf_pages": [161, 162, 163]},
+          {"names": ["OUT_C"], "section": "Counter", "pdf_pages": [167, 168]},
+          {"names": ["SET"], "section": "Setting devices (excluding annunciator)", "pdf_pages": [172, 173]},
+          {"names": ["RST"], "section": "Resetting devices (excluding annunciator)", "pdf_pages": [174, 175]},
+          {"names": ["PLS"], "section": "Rising edge output", "pdf_pages": [180, 181]},
+          {"names": ["PLF"], "section": "Falling edge output", "pdf_pages": [182, 183]},
+          {"names": ["MOV"], "section": "Transferring 16-bit binary data", "pdf_pages": [496, 497]},
+          {"names": ["DMOV"], "section": "Transferring 32-bit binary data", "pdf_pages": [498, 499]}
+        ]
+      },
+      {
+        "id": "mx_r",
+        "models": ["MXR300-16", "MXR300-32", "MXR300-64", "MXR500-128", "MXR500-256"],
+        "instructions": {"manual_id": "sh082644enge", "manual_number": "SH-082644ENG", "revision": "E", "pdf_pages": [27]},
+        "system_relays": {"manual_id": "sh082641enge", "manual_number": "SH-082641ENG", "revision": "E", "pdf_pages": [2573]},
+        "devices": {"manual_id": "sh082641enge", "manual_number": "SH-082641ENG", "revision": "E", "pdf_pages": [50, 418, 449]},
+        "index_pages": [448, 449, 450],
+        "timer": {"device_pages": [428, 434], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 65535, "zero_preset": "immediate", "adjustable": true},
+        "counter": {"device_pages": [437], "max_preset": 65535, "zero_preset": null},
+        "forms": [
+          {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [206, 207]},
+          {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [208, 209]},
+          {"names": ["ANB", "ORB"], "section": "Block connections", "pdf_pages": [214]},
+          {"names": ["OUT"], "section": "Out (excluding the timer, counter, and annunciator)", "pdf_pages": [219, 220]},
+          {"names": ["OUT_T", "OUTH"], "section": "Timer", "pdf_pages": [221, 222, 223]},
+          {"names": ["OUT_C"], "section": "Counter", "pdf_pages": [227, 228]},
+          {"names": ["SET"], "section": "Setting devices (excluding annunciator)", "pdf_pages": [232, 233]},
+          {"names": ["RST"], "section": "Resetting devices (excluding annunciator)", "pdf_pages": [234, 235]},
+          {"names": ["PLS"], "section": "Rising edge output", "pdf_pages": [240, 241]},
+          {"names": ["PLF"], "section": "Falling edge output", "pdf_pages": [242, 243]},
+          {"names": ["MOV"], "section": "Transferring 16-bit binary data", "pdf_pages": [501, 502]},
+          {"names": ["DMOV"], "section": "Transferring 32-bit binary data", "pdf_pages": [503, 504]}
+        ]
+      },
+      {
+        "id": "mx_f",
+        "models": ["MXF100-8", "MXF100-16", "MXF100-8-EC", "MXF100-16-EC"],
+        "instructions": {"manual_id": "sh082691engf", "manual_number": "SH-082691ENG", "revision": "F", "pdf_pages": [24, 28],
+          "target_products_url": "https://www.mitsubishielectric.com/fa/download/search.page?kisyu=%2Fmxc&mode=manual",
+          "target_products_note": "The SH-082691ENG-F product list includes -EC. See also SH-082634ENG-F p.57 for those controllers."},
+        "system_relays": {"manual_id": "sh082634engf", "manual_number": "SH-082634ENG", "revision": "F", "pdf_pages": [2896]},
+        "devices": {"manual_id": "sh082634engf", "manual_number": "SH-082634ENG", "revision": "F", "pdf_pages": [57, 480, 510]},
+        "index_pages": [509, 510, 511],
+        "timer": {"device_pages": [490, 496], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 65535, "zero_preset": "immediate", "adjustable": true},
+        "counter": {"device_pages": [499], "max_preset": 65535, "zero_preset": null},
+        "forms": [
+          {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [212, 213]},
+          {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [214, 215]},
+          {"names": ["ANB", "ORB"], "section": "Block connections", "pdf_pages": [220]},
+          {"names": ["OUT"], "section": "Out (excluding the timer, counter, and annunciator)", "pdf_pages": [225, 226]},
+          {"names": ["OUT_T", "OUTH"], "section": "Timer", "pdf_pages": [227, 228, 229]},
+          {"names": ["OUT_C"], "section": "Counter", "pdf_pages": [233, 234]},
+          {"names": ["SET"], "section": "Setting devices (excluding annunciator)", "pdf_pages": [238, 239]},
+          {"names": ["RST"], "section": "Resetting devices (excluding annunciator)", "pdf_pages": [240, 241]},
+          {"names": ["PLS"], "section": "Rising edge output", "pdf_pages": [246, 247]},
+          {"names": ["PLF"], "section": "Falling edge output", "pdf_pages": [248, 249]},
+          {"names": ["MOV"], "section": "Transferring 16-bit binary data", "pdf_pages": [509, 510]},
+          {"names": ["DMOV"], "section": "Transferring 32-bit binary data", "pdf_pages": [511, 512]}
+        ]
+      },
+      {
+        "id": "mx_fs",
+        "models": ["MXF100S-0", "MXF100S-8", "MXF100S-16"],
+        "instruction_group": "mx_f",
+        "system_relays": {"manual_id": "sh082728enga", "manual_number": "SH-082728ENG", "revision": "A", "pdf_pages": [335, 2276, 2284]},
+        "devices": {"manual_id": "sh082728enga", "manual_number": "SH-082728ENG", "revision": "A", "pdf_pages": [52, 59, 286, 420, 451],
+          "scope": "Standard control only (p.420). Controller names on pp.52, 59 and drive axis counts on p.286 identify MXF100S N32/P32 (no axis), -8 and -16 despite the cover list."},
+        "index_pages": [450, 451, 452],
+        "timer": {"device_pages": [431, 437], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 65535, "zero_preset": "immediate", "adjustable": true},
+        "counter": {"device_pages": [440], "max_preset": 65535, "zero_preset": null}
       }
-    },
+    ]
+  },
+  "reviewed_groups": [
     {
       "models": ["FX1S", "FX1N", "FX2N", "FX3S", "FX2C"],
       "facts": {
@@ -217,12 +292,6 @@
     "clock_relays_source": {"manual_number": "SH080483ENG", "revision": "BC", "pdf_page": 491,
       "section": "Appendix 2 Special Relay List", "models": ["Q03UDV"],
       "condition": "time-based clock independent of scan; initially OFF at power-on or reset"}
-  },
-  "FX5U": {
-    "first_scan": {"devices": ["SM402", "SM8002"], "execution_type": "scan", "conditions": {"program_type": "scan", "initial_execution_program": false}, "source": {"manual_number": "JY997D55401", "revision": "AG", "pdf_pages": [34, 843]}},
-    "always_on": ["SM400", "SM8000"],
-    "control": {"forms": ["LD", "LDI", "AND", "ANI", "OR", "ORI", "ORB", "ANB", "MPS", "MRD", "MPP", "OUT", "SET", "RST", "MOV", "ZRST"], "immediate_memory_writes": true, "disabled_coil": false, "disabled_set_reset": "retain", "shared_condition": "saved_accumulator", "sources": [{"manual_number": "JY997D55801", "revision": "AB", "pdf_pages": [119, 129, 134, 135, 145, 146, 147, 148, 319, 320, 321, 401, 402]}]},
-    "timers": {"OUT": [{"first": 0, "last": 1023, "unit_ms": 100, "reset_on_disable": true}], "OUTH": [{"first": 0, "last": 1023, "unit_ms": 10, "reset_on_disable": true}], "OUTHS": [{"first": 0, "last": 1023, "unit_ms": 1, "reset_on_disable": true}], "source": {"manual_number": "JY997D55801", "revision": "AB", "pdf_pages": [136, 137], "conditions": ["ordinary T device", "executed once per scan", "time trace supplied separately; no scan-count conversion"]}}
   },
   "FX1N": {"scope": "Direct-word MOV/DMOV and typed Boolean guards only; no startup, timer, counter, hardware I/O or native runtime certification.", "transfers": {"MOV": 16, "DMOV": 32}, "sources": [{"manual_number": "JY997D34701", "revision": "M", "pdf_pages": [141, 142, 143]}]},
   "L02": {"scope": "Direct-word MOV/DMOV and typed Boolean guards only; no startup, timer, counter, hardware I/O or native runtime certification.", "transfers": {"MOV": 16, "DMOV": 32}, "sources": [{"manual_number": "SH080783ENG", "revision": "P", "pdf_pages": [245, 246]}]}

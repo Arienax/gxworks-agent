@@ -11,7 +11,7 @@ import re
 from plc.device_identity import (INDEXED_BASE_PATTERN, canonical_reference_device,
                                  digit_specified_devices, word_region_addresses)
 from plc.instruction_definition import UnknownInstructionSemantics
-from plc.target_identity import SERIES_FX, SERIES_IQR, SERIES_L, SERIES_Q, target_family
+from plc.target_identity import SERIES_FX, SERIES_IQR, SERIES_L, SERIES_LH, SERIES_MX, SERIES_Q, target_family
 from plc.validation import device_address_radix, parse_device_address, parse_indexed_device_address
 
 
@@ -70,9 +70,11 @@ def _index_parts(operand, model, double):
             raise UnknownInstructionSemantics('invalid_indexed_device:' + operand)
         q_ethernet = family == SERIES_Q and re.fullmatch(r'Q\d+UD(EH?|P?V)', model, re.I)
         ql = (family == SERIES_L or q_ethernet) and device[0] in {'D', 'W', 'ZR'}
-        iq_r = family == SERIES_IQR and device[0] in {
+        # SH-081264ENG-AR 403–404, SH-082170CHN-H 507–508 and MX user
+        # manuals SH-082641ENG-E 448–449, SH-082634ENG-F 509–510.
+        long_index = family in {SERIES_IQR, SERIES_LH, SERIES_MX} and device[0] in {
             'M', 'B', 'SB', 'T', 'ST', 'C', 'D', 'W', 'SW', 'R', 'ZR'}
-        if not (iq_r or (prefix == 'ZZ' and ql)):
+        if not (long_index or (prefix == 'ZZ' and ql)):
             raise UnknownInstructionSemantics('index_form_unverified:' + operand)
         if prefix == 'ZZ':
             index, high = 'Z' + number, 'Z' + str(int(number) + 1)

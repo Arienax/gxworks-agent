@@ -164,8 +164,9 @@ def test_explicit_instruction_beats_natural_language(query, pages, related_pages
 
 @pytest.mark.parametrize(("model", "query", "legacy", "device", "pages"), [
     ("FX5U", "M8012 100ms 时钟脉冲", "M8012", "SM410", [843]),
-    ("FX5U", "M8002 初始脉冲", "M8002", "SM402", [67]),
-    ("R04CPU", "M8013", "M8013", "SM411", [444]),
+    ("FX5U", "M8002 初始脉冲", "M8002", "SM402", [843]),
+    ("R04CPU", "M8013", "M8013", "SM412", [941]),
+    ("FX5U", "M8014", "M8014", "SM8014", [150, 862]),
     ("Q03UDV", "M8012", "M8012", "SM410", [383]),
     ("L02", "D8000", "D8000", "SD", [318]),
 ])
@@ -297,7 +298,7 @@ FIELD_QUERIES = {
         ("实时时钟 RTC", r"Reading Clock Data"),
         ("看门狗 WDT", r"Watchdog Timer"),
         ("M8002", r"Special Relay"),
-        ("M8012", r"Scan Information"),
+        ("M8012", r"System clock"),
         ("M8029", r"Special Relays"),
         ("M8340", r"Special Relays"),
         ("D8340", r"Special Registers"),
