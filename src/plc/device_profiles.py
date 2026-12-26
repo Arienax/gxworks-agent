@@ -29,7 +29,7 @@ def program_pointer_domain(plc_model):
     import copy
     from plc.target_identity import target_identity_state, target_family
     members, reason = target_identity_state(plc_model)
-    if reason is not None or not members or target_family(plc_model) not in {'Q', 'L'}:
+    if reason is not None or not members or target_family(plc_model) not in {'Q', 'L', 'FX'}:
         return None
     domains = []
     for member in members:
@@ -53,6 +53,9 @@ def program_pointer_domain(plc_model):
             return None
         domains.append(domain)
     if len({(d['minimum_number'], d['maximum_number']) for d in domains}) != 1:
+        return None
+    if any(d.get(key) != domains[0].get(key) for key in ('direct_branch_operands', 'end_jump_number')
+           for d in domains[1:]):
         return None
     result = copy.deepcopy(domains[0])
     result['sources'] = [copy.deepcopy(s) for d in domains for s in d['sources']]

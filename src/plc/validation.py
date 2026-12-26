@@ -765,14 +765,20 @@ def _validate_program_pointer_number_domain(spec, operands, index, path, plc_mod
     sourced Pn slot still supports a numeric preflight, but a value in range
     does not bypass any of the remaining signature or program checks.
     """
-    if spec is None or spec.mnemonic not in {'BREAK', 'BREAKP', 'CALL', 'CALLP', 'CJ'}:
+    if spec is None or spec.mnemonic not in {'BREAK', 'BREAKP', 'CALL', 'CALLP', 'CJ', 'CJP'}:
         return False
     from plc.device_profiles import program_pointer_domain
     domain = program_pointer_domain(plc_model)
-    if domain is None or index >= len(operands):
+    if domain is None or not 0 <= index < len(operands):
         return False
+    # The FX manual binds the direct P operand and the special END target
+    # independently of the callable catalogue. Never grant an indexed form here.
+    value = operands[index]
+    if not isinstance(value, str) or re.fullmatch(r'P[0-9]+', value.strip(), re.I) is None:
+        return False
+    direct = domain.get('direct_branch_operands', {}).get(spec.mnemonic)
     from plc.instructions import reviewed_native_fact_groups
-    qualified = False
+    qualified = type(direct) is int and direct == index and len(operands) == 1
     for group in reviewed_native_fact_groups(spec, spec.mnemonic, operands, plc_model,
                                             dimensions={'parameters.typed_operands'}):
         native, pins = group.value.get('native_form'), group.value.get('operands')
@@ -792,10 +798,11 @@ def _validate_program_pointer_number_domain(spec, operands, index, path, plc_mod
                 and not any(k in pin for k in ('word_device_layout', 'occupied_bit_count', 'encoding'))):
             qualified = True
             break
-    value = operands[index]
-    if not qualified or not isinstance(value, str) or re.fullmatch(r'P[0-9]+', value.strip(), re.I) is None:
+    if not qualified:
         return False
     number = int(value.strip()[1:])
+    if number == domain.get('end_jump_number') and spec.mnemonic in {'CALL', 'CALLP'}:
+        _fail(path, 'P' + str(number) + ' is reserved for a jump to END, not a subroutine target')
     if not domain['minimum_number'] <= number <= domain['maximum_number']:
         _fail(path, 'Program pointer number is outside the source-verified CPU domain '
               + str(domain['minimum_number']) + '..' + str(domain['maximum_number'])

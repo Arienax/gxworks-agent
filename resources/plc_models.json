@@ -36680,23 +36680,29 @@
       "default": 10
     },
     "soft_limits": {
-      "X": 127,
-      "Y": 127,
+      "X": 95,
+      "Y": 95,
       "M": 8255,
-      "D": 8255,
-      "T": 255,
-      "C": 255,
+      "D": 8069,
+      "T": 245,
+      "C": 254,
       "S": 999,
       "V": 0,
       "Z": 0
     },
     "manual_reference": {
-      "manual_id": "jy992d48301j",
-      "manual": "JY992D48301",
-      "revision": "J",
-      "pdf_page": 322,
+      "manual_id": "jy992d59101c",
+      "manual": "JY992D59101",
+      "revision": "C",
+      "pdf_page": 29,
       "related_pdf_pages": [
-        323
+        31,
+        37,
+        43,
+        44,
+        47,
+        55,
+        59
       ],
       "target_model": "FX1",
       "covered_models": [
@@ -36705,12 +36711,12 @@
     },
     "validation": {
       "device_limits": {
-        "X": 127,
-        "Y": 127,
+        "X": 95,
+        "Y": 95,
         "M": 8255,
-        "D": 8255,
-        "T": 255,
-        "C": 255,
+        "D": 8069,
+        "T": 245,
+        "C": 254,
         "S": 999,
         "V": 0,
         "Z": 0
@@ -36729,15 +36735,45 @@
         "D": [
           [
             0,
-            511
-          ],
-          [
-            1000,
-            2999
+            127
           ],
           [
             8000,
-            8255
+            8069
+          ]
+        ],
+        "C": [
+          [
+            0,
+            135
+          ],
+          [
+            235,
+            237
+          ],
+          [
+            241,
+            241
+          ],
+          [
+            244,
+            244
+          ],
+          [
+            246,
+            247
+          ],
+          [
+            249,
+            249
+          ],
+          [
+            251,
+            252
+          ],
+          [
+            254,
+            254
           ]
         ]
       },
@@ -36768,7 +36804,7 @@
         "D": [
           [
             8000,
-            8255
+            8069
           ]
         ]
       },
@@ -36785,14 +36821,15 @@
           "kind": "fixed_numbering"
         },
         "D": {
-          "kind": "fixed_regions",
-          "file_regions_require_file_register_parameters": true
+          "kind": "fixed_regions"
         },
         "T": {
           "kind": "fixed_numbering"
         },
         "C": {
-          "kind": "fixed_numbering"
+          "kind": "fixed_regions",
+          "high_speed_simultaneous_max": 3,
+          "high_speed_shared_inputs": true
         },
         "S": {
           "kind": "fixed_numbering"
@@ -36808,18 +36845,24 @@
       },
       "default_allocations": {},
       "allocation_constraints": {
-        "io_combined_maximum_points": 256
+        "io_combined_maximum_points": 128
       },
       "status": "source_verified",
       "address_families_complete": true,
       "sources": [
         {
-          "manual_id": "jy992d48301j",
-          "manual": "JY992D48301",
-          "revision": "J",
-          "pdf_page": 322,
+          "manual_id": "jy992d59101c",
+          "manual": "JY992D59101",
+          "revision": "C",
+          "pdf_page": 29,
           "related_pdf_pages": [
-            323
+            31,
+            37,
+            43,
+            44,
+            47,
+            55,
+            59
           ],
           "target_model": "FX1",
           "covered_models": [
@@ -36827,14 +36870,10 @@
           ]
         },
         {
-          "manual_id": "jy997d16901r",
-          "manual": "JY997D16901",
-          "revision": "R",
-          "pdf_page": 109,
-          "related_pdf_pages": [
-            113,
-            114
-          ],
+          "manual_id": "jy992d58801b",
+          "manual": "JY992D58801",
+          "revision": "B",
+          "pdf_page": 18,
           "target_model": "FX1",
           "covered_models": [
             "FX1"
@@ -36845,34 +36884,75 @@
       "native_read_prefixes": [],
       "native_device_limits": {},
       "native_device_regions": {},
-      "model_conditions": [
-        {
-          "cpu_version_scope": "2.0_to_3.06",
-          "manual_section": "8.3",
-          "later_FX_versions_use_section": "8.4"
-        }
-      ],
+      "model_conditions": [],
       "word_value_regions": {
         "C": [
           {
-            "minimum": 200,
-            "maximum": 255,
+            "minimum": 235,
+            "maximum": 254,
             "bits": 32,
             "value_kind": "counter_current_value",
             "sources": [
               {
-                "manual_id": "jy992d48301j",
-                "manual_number": "JY992D48301",
-                "revision": "J",
+                "manual_id": "jy992d59101c",
+                "manual_number": "JY992D59101",
+                "revision": "C",
                 "pdf_pages": [
-                  93,
-                  95,
-                  97
+                  29,
+                  47
+                ]
+              },
+              {
+                "manual_id": "jy992d58801b",
+                "manual_number": "JY992D58801",
+                "revision": "B",
+                "pdf_pages": [
+                  18
                 ]
               }
             ]
           }
         ]
+      },
+      "program_pointer_domain": {
+        "status": "source_verified",
+        "kind": "program_pointer_identity",
+        "prefix": "P",
+        "radix": 10,
+        "minimum_number": 0,
+        "maximum_number": 63,
+        "allocation_verified": false,
+        "sources": [
+          {
+            "manual_id": "jy992d59101c",
+            "revision": "C",
+            "pdf_page": 29,
+            "related_pdf_pages": [
+              59
+            ],
+            "target_model": "FX1",
+            "covered_models": [
+              "FX1"
+            ]
+          },
+          {
+            "manual_id": "jy992d58801b",
+            "revision": "B",
+            "pdf_page": 88,
+            "target_model": "FX1",
+            "covered_models": [
+              "FX1"
+            ]
+          }
+        ],
+        "end_jump_number": 63,
+        "direct_branch_operands": {
+          "CJ": 0,
+          "CJP": 0,
+          "CALL": 0,
+          "CALLP": 0
+        },
+        "scope": "Pointer numbers only. CJ P63 selects END. CALL can target P0 through P62."
       }
     },
     "notes": "Numbering limits are not default allocations. Current PLC parameters, hardware capacity and instruction-specific access conditions must also be satisfied."

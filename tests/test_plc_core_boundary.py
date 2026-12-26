@@ -468,12 +468,53 @@ def test_additional_gxworks3_device_prefixes_do_not_extend_gxworks2_profiles():
     ('FX3G/FX3GC', ['X177', 'T319', 'R23999'], ['X200', 'X8', 'T320', 'R24000', 'M7680']),
     ('FX3S', ['X17', 'Y15', 'T137', 'C200'], ['X20', 'Y16', 'T138', 'C32', 'D3000', 'R0']),
     ('FX1S', ['D2499', 'C235'], ['D2500', 'C234', 'M512']),
+    ('FX1', ['X137', 'Y137', 'M1023', 'M8000', 'S999', 'T245', 'D127', 'D8000', 'D8069',
+             'C135', 'C235', 'C237', 'C241', 'C244', 'C246', 'C247', 'C249', 'C251', 'C252', 'C254'],
+            ['X138', 'X140', 'Y140', 'T246', 'D128', 'D1000', 'D8070', 'D8120',
+             'C136', 'C199', 'C200', 'C234', 'C238', 'C240', 'C242', 'C245', 'C248', 'C250', 'C253', 'C255']),
     ('FX0S/FX0', ['C254', 'T55', 'V', 'Z'], ['C255', 'C239', 'T56', 'D32', 'V0', 'Z1']),
 ])
 def test_manual_numbering_boundaries_include_radices_holes_and_extended_regions(cpu, good, bad):
     from plc.validation import device_address_status
     assert [(address, device_address_status(address, cpu)) for address in good] == [(address, 'valid') for address in good]
     assert [(address, device_address_status(address, cpu)) for address in bad] == [(address, 'invalid') for address in bad]
+
+
+def test_fx1_numbering_uses_the_japanese_fx1_rows_independently_of_fx_and_fx2():
+    from plc.device_profiles import device_address_rules, native_word_value_bits
+    from plc.validation import device_address_status
+    rules = device_address_rules('FX1')
+    assert rules['sources'][0]['manual'] == 'JY992D59101'
+    assert rules['sources'][0]['pdf_page'] == 29
+    assert rules['allocation_constraints']['io_combined_maximum_points'] == 128
+    assert rules['families']['X']['maximum_number'] == 0o137
+    assert rules['families']['C']['maximum_number'] == 254
+    assert rules['families']['C']['allocation']['high_speed_simultaneous_max'] == 3
+    assert rules['program_pointer_domain']['maximum_number'] == 63
+    assert rules['program_pointer_domain']['allocation_verified'] is False
+    assert native_word_value_bits('C', 135, 'FX1') == 16
+    assert native_word_value_bits('C', 235, 'FX1') == 32
+    for model in ('FXU', 'FX2C', 'FX1N', 'FX2N'):
+        assert all(device_address_status(token, model) == 'valid'
+                   for token in ('C199', 'C200', 'T246', 'D128'))
+
+
+@pytest.mark.parametrize('op', ['CJ', 'CJP', 'CALL', 'CALLP'])
+def test_direct_fx1_end_jump_pointer_is_never_a_call_target(op):
+    from dataclasses import replace
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    from plc.validation import _validate_program_pointer_number_domain as check, PLCJsonValidationError
+    # Isolate the P-number rule, including pulse spellings that may lack callable owners.
+    actual = replace(registry.resolve(op.removesuffix('P'), cpu='FX1', operand_count=1), mnemonic=op)
+    assert check(actual, ['P62'], 0, 'address', 'FX1')
+    with pytest.raises(PLCJsonValidationError, match='outside'):
+        check(actual, ['P64'], 0, 'address', 'FX1')
+    if op.startswith('CALL'):
+        with pytest.raises(PLCJsonValidationError, match='END'):
+            check(actual, ['P063'], 0, 'address', 'FX1')
+    else:
+        assert check(actual, ['P063'], 0, 'address', 'FX1')
+    assert not check(actual, ['P62Z'], 0, 'address', 'FX1')
 
 
 def test_device_numbering_facts_keep_configuration_and_model_conditions():
