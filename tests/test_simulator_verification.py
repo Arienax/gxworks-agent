@@ -1050,7 +1050,7 @@ def test_legacy_record_remains_readable_without_migration_or_new_verdict(version
     ('CASE D0 OF -1,0: D0:=2; 1..3: D0:=4; ELSE D0:=0; END_CASE;', [2,4]),
     ('TYPE RecordType:STRUCT Value:INT; END_STRUCT; END_TYPE PROGRAM MAIN VAR item:RecordType; values:ARRAY[-1..1] OF INT:=[2,4,6]; END_VAR item.Value:=values[0]; D0:=item.Value; END_PROGRAM', [4,4]),
     ('FUNCTION Twice:INT VAR_INPUT A:INT; END_VAR Twice:=A*2; END_FUNCTION PROGRAM MAIN D0:=Twice(3); END_PROGRAM', [6,6]),
-    ('FUNCTION_BLOCK Accumulate VAR_INPUT Amount:INT; END_VAR VAR_OUTPUT Sum:INT:=0; END_VAR Sum:=Sum+Amount; END_FUNCTION_BLOCK PROGRAM MAIN VAR instance:Accumulate; END_VAR instance(Amount:=2); D0:=instance.Sum; END_PROGRAM', [2,4]),
+    ('FUNCTION_BLOCK Accumulate VAR_INPUT Amount:INT; END_VAR VAR_OUTPUT RunningTotal:INT:=0; END_VAR RunningTotal:=RunningTotal+Amount; END_FUNCTION_BLOCK PROGRAM MAIN VAR instance:Accumulate; END_VAR instance(Amount:=2); D0:=instance.RunningTotal; END_PROGRAM', [2,4]),
     ('FUNCTION_BLOCK Increment VAR_IN_OUT Value:INT; END_VAR Value:=Value+1; END_FUNCTION_BLOCK PROGRAM MAIN VAR instance:Increment; count:INT:=0; END_VAR instance(Value:=count); D0:=count; END_PROGRAM', [1,2]),
 ])
 def test_st_extended_control_and_scoped_storage_execute_in_shared_machine(source,expected):
@@ -1062,6 +1062,21 @@ def test_st_extended_control_and_scoped_storage_execute_in_shared_machine(source
         observation=machine.scan({'inputs':{}})
         assert not machine.gaps,machine.gaps
         assert observation['after']['D0']==value
+
+
+def test_fx_structured_fb_reserved_output_is_reported_before_execution():
+    from plc.st_frontend import STUncovered
+    from plc.st_validation import bounded_st_instructions, inspect_st_program
+
+    # SH-080782ENG-O, Appendix 2. SUM is FNC 43 on this FXCPU.
+    source = ('FUNCTION_BLOCK Accumulate VAR_INPUT Amount:INT; END_VAR '
+              'VAR_OUTPUT Sum:INT:=0; END_VAR Sum:=Sum+Amount; END_FUNCTION_BLOCK '
+              'PROGRAM MAIN VAR instance:Accumulate; END_VAR instance(Amount:=2); '
+              'D0:=instance.Sum; END_PROGRAM')
+    inspection = inspect_st_program(source, plc_model='FX3U')
+    assert any(row['code'] == 'ST_RESERVED_NAME' for row in inspection['findings'])
+    with pytest.raises(STUncovered, match='ST_RESERVED_NAME'):
+        bounded_st_instructions(source, plc_model='FX3U')
 
 
 @pytest.mark.parametrize('source,value,expected', [
