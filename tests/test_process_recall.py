@@ -109,6 +109,77 @@ def _owner(opcode="COPY", cpu="FX3U"):
         _table("input", "output"), _fact("execution.form", {"form": "continuous"})]}
 
 
+def _state(device, value):
+    return {"context": "device_state", "device": device, "equals": value}
+
+
+def test_relation_intersection_separates_device_identity_from_state():
+    from plc.instruction_relations import fact_context_intersection
+
+    on = {"conditions": [_state("M8023", True)]}
+    assert fact_context_intersection(on, {"conditions": [_state("m8023", False)]}) is None
+    assert fact_context_intersection(on, {"conditions": [_state("M8023", 1)]}) is None
+    assert fact_context_intersection(on, on) == ({}, on["conditions"])
+    assert fact_context_intersection(on, {"conditions": [_state("M8024", False)]}) == (
+        {}, [_state("M8023", True), _state("M8024", False)])
+    assert fact_context_intersection({"conditions": [_state("M8023", False), _state("M8023", True)]}, {}) is None
+
+
+def test_relation_intersection_also_recognizes_literal_on_off_selectors():
+    from plc.instruction_relations import fact_context_intersection
+
+    off = {"conditions": [{"type": "device_state", "device": "M8161", "state": "OFF"}]}
+    on = {"conditions": [{"type": "device_state", "device": "m8161", "state": "ON"}]}
+    assert fact_context_intersection(off, on) is None
+    assert fact_context_intersection(off, {"conditions": [_state("M8161", True)]}) is None
+    assert fact_context_intersection(off, {"conditions": [_state("M8161", False)]})
+    assert fact_context_intersection(on, {"conditions": [_state("M8023", False)]})
+
+
+def test_distinct_device_classes_cannot_share_one_operand():
+    from plc.instruction_relations import fact_context_intersection
+
+    def device(name, *classes):
+        return {"conditions": [{"operand": name, "device_kind": list(classes)}]}
+
+    timer = device("d", "T", "ST")
+    assert fact_context_intersection(timer, device("D", "C", "LC")) is None
+    assert fact_context_intersection(timer, device("d", "ST"))
+    assert fact_context_intersection(timer, device("s", "C"))
+    assert fact_context_intersection(
+        {"conditions": [*timer["conditions"], *device("d", "ST", "C")["conditions"]]},
+        device("d", "C", "T")) is None
+
+
+def test_effect_index_joins_roles_and_triggers_with_their_own_mode():
+    owner = _owner()
+    operation, table, execution = owner["facts"]
+    for fact in owner["facts"]:
+        fact["conditions"] = [_state("M10", False)]
+    other = _table("input", "output", bits=32)
+    other["conditions"] = [_state("M10", True)]
+    owner["facts"].extend([other, _fact("execution.form", {"form": "pulse"},
+                                       conditions=[_state("M10", True)])])
+    assert verified_effects(owner, "FX3U", "COPY") == (Effect("COPY", "move", 16, "IO", "level", "", "binary"),)
+    operation["conditions"].append(_state("M10", True))
+    assert not verified_effects(owner, "FX3U", "COPY")
+
+
+def test_effect_index_respects_variant_and_required_operands():
+    owner = _owner()
+    operation, table, _ = owner["facts"]
+    table["value"]["instruction_variant"] = "data"
+    operation["value"]["instruction_variant"] = "step"
+    assert not verified_effects(owner, "FX3U", "COPY")
+    operation["value"]["instruction_variant"] = "data"
+    for p, name in zip(table["value"]["operands"], ("s", "d")):
+        p["name"] = name
+    operation["conditions"] = [{"kind": "operand_form", "required_operands": ["s1", "s2", "d"]}]
+    assert not verified_effects(owner, "FX3U", "COPY")
+    operation["conditions"][0]["required_operands"] = ["S", "D"]
+    assert verified_effects(owner, "FX3U", "COPY")
+
+
 def test_verified_effects_need_scoped_native_ordered_tables():
     owner = _owner()
     expected = (Effect("COPY", "move", 16, "IO", "level", "", "binary"),)

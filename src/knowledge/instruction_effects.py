@@ -129,12 +129,36 @@ def _effect_roles(dim, value):
         yield _OPERATIONS.get(operation)
 
 
+def _context(fact):
+    scope = {key: [values] if isinstance(values, str) else values
+             for key, values in (fact.get("scope") or {}).items()}
+    return {"scope": scope, "conditions": fact.get("conditions") or []}
+
+
+def _relation_context(relation, table):
+    from plc.instruction_relations import fact_context_intersection, same_relation_interface
+    if not same_relation_interface(relation, table):
+        return None
+    context = fact_context_intersection(_context(relation), _context(table))
+    if context is None:
+        return None
+    scope, conditions = context
+    for c in conditions:
+        if isinstance(c, Mapping) and c.get("kind") == "operand_form" and "required_operands" in c:
+            names = {str(op.get("name", "")).upper() for op in table["value"]["operands"]}
+            required = c["required_operands"]
+            if not isinstance(required, (tuple, list)) or any(str(s).upper() not in names for s in required):
+                return None
+    return {"scope": scope, "conditions": conditions}
+
+
 def verified_effects(owner, model, opcode):
     """Return distinct, ordered native signatures for this literal member/form."""
+    from plc.instruction_relations import fact_context_intersection
     if (not isinstance(owner, Mapping) or owner.get("target_model", model) != model
             or owner.get("opcode", opcode) != opcode or owner.get("call_available") is False):
         return ()
-    roles, tables, triggers, directions = set(), set(), set(), set()
+    relations, tables, executions = [], [], []
     high_speed = False
     for fact in owner.get("facts") or ():
         if (not isinstance(fact, Mapping) or fact.get("status") != "source_verified"
@@ -149,7 +173,7 @@ def verified_effects(owner, model, opcode):
             continue
         modes = [c.get("equals") for c in fact.get("conditions") or ()
                  if isinstance(c, Mapping) and c.get("context") == "project_mode"]
-        if modes and NATIVE not in modes:
+        if modes and any(mode != NATIVE for mode in modes):
             continue
         dim = fact.get("dimension") or ""
         if dim == "parameters.typed_operands" and (NATIVE in modes or value.get("representation") == NATIVE):
@@ -159,25 +183,40 @@ def verified_effects(owner, model, opcode):
             ports = "".join({"input": "I", "output": "O", "in_out": "B"}.get(o.get("direction"), "?")
                             for o in operands)
             if value.get("operand_count", len(ports)) == len(ports):
-                tables.add((_bits(operands[0]), ports, _encoding(operands[0])))
+                tables.append((fact, _bits(operands[0]), ports, _encoding(operands[0])))
         elif dim in {"execution.form", "execution.trigger"}:
             form = value.get("trigger") or value.get("form")
             if isinstance(form, str) and form in _EXECUTIONS:
-                triggers.add(_EXECUTIONS[form])
+                executions.append((_context(fact), _EXECUTIONS[form]))
         elif dim.startswith("effects."):
             high_speed |= "high_speed_counter" in (value.get("predicates") or ())
             matches = set(filter(None, _effect_roles(dim, value)))
-            roles.update(matches)
             relation = value.get("relation")
             direction = value.get("direction") or (relation.get("direction") if isinstance(relation, Mapping) else None)
-            if matches & {"range_shift", "shift"} and direction in ("left", "right"):
+            for role in matches:
+                relations.append((fact, role, direction if role in {"range_shift", "shift"}
+                                  and direction in ("left", "right") else ""))
+    # Join only compatible declarations. A model may have separate integer
+    # and floating-point modes, pulse/level guards or multiple overloads.
+    keys = {}
+    for table, bits, ports, encoding in tables:
+        for fact, role, direction in relations:
+            if ports not in _PORTS[role] or high_speed and role in {"zone_compare", "compare"}:
+                continue
+            context = _relation_context(fact, table)
+            if context is None:
+                continue
+            triggers, directions = keys.setdefault((role, bits, ports, encoding), (set(), set()))
+            triggers.update(trigger for execution, trigger in executions
+                            if fact_context_intersection(context, execution) is not None)
+            if direction:
                 directions.add(direction)
-    if high_speed:
-        roles.difference_update({"zone_compare", "compare"})
-    trigger = next(iter(triggers)) if len(triggers) == 1 else ""
-    direction = next(iter(directions)) if len(directions) == 1 else ""
     # An additional untyped table must not bypass a known width conflict.
-    typed = {ports for bits, ports, _ in tables if bits}
-    return tuple(sorted(Effect(opcode, role, bits, ports, trigger, direction, encoding)
-                        for role in roles for bits, ports, encoding in tables
-                        if ports in _PORTS[role] and (bits or ports not in typed)))
+    typed = {(role, ports) for role, bits, ports, _ in keys if bits}
+
+    def unique(items):
+        return next(iter(items)) if len(items) == 1 else ""
+
+    return tuple(sorted(Effect(opcode, role, bits, ports, unique(triggers), unique(directions), encoding)
+                        for (role, bits, ports, encoding), (triggers, directions) in keys.items()
+                        if bits or (role, ports) not in typed))
