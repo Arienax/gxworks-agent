@@ -189,6 +189,33 @@ def test_disputed_number_cannot_hide_a_definite_failure_on_another_operand():
         assert _numeric_range_check({'ranges': [dict(first, disputed_values=bad)]}, {'$0': 0})[0] == 'unverified'
 
 
+@pytest.mark.parametrize('damage', ['empty', 'cpu_only', 'missing_result', 'inactive_result', 'second_site'])
+def test_power_warning_requires_applicable_domain_checks_at_each_site(damage):
+    from plc.st_validation import inspect_st_program, review_native_warnings
+    source = 'VAR r: REAL; END_VAR r := 2.0 ** 3.0 + 3.0 ** 2.0;'
+    inspection = inspect_st_program(source, plc_model='FX3U')
+
+    def review():
+        return review_native_warnings(source, inspection, native_warning_receipt('C9146'),
+                                      owner='MAIN', plc_model='FX3U')['status']
+
+    assert review() == 'passed'
+    rules = inspection['constraint_checks']
+    if damage == 'empty':
+        rules.clear()
+    elif damage == 'cpu_only':
+        rules[:] = [r for r in rules if r['dimension'] == 'constraints.cpu_availability']
+    elif damage == 'missing_result':
+        rules[:] = [r for r in rules if r['phase'] != 'result']
+    elif damage == 'inactive_result':
+        for rule in rules:
+            if rule['phase'] == 'result':
+                rule['status'] = 'not_applicable'
+    else:
+        rules[:] = [r for r in rules if r.get('source_offset') == rules[0].get('source_offset')]
+    assert review() == 'unverified'
+
+
 @pytest.mark.parametrize('expression,expected', [('2.0 ** 3.0', 'passed'), ('0.0 ** 3.0', 'failed'),
                                                ('(-1.0) ** 2.0', 'failed'), ('B ** 2.0', 'unverified')])
 def test_st_operator_inspection_consumes_retrievable_constraints(expression, expected):

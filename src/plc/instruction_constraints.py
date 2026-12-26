@@ -1883,6 +1883,11 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         facts = cache[3][key]
     else:
         entry = registry.definition_entry(opcode, cpu=plc_model)
+        if entry is None and opcode in {'EXPT', 'EXPT_E'}:
+            from plc.st_power import bundled_expt_constraints
+            guards = bundled_expt_constraints(registry, opcode, plc_model, language)
+            if guards:
+                entry = {'facts': guards}
         if entry is None:
             return {'status': 'unverified', 'target': opcode, 'checks': [], 'findings': [
                 {'code': 'PLC_RULE_COVERAGE', 'severity': 'unverified', 'message': 'instruction_facts_missing:' + opcode}]}
@@ -1941,12 +1946,6 @@ def check_language_constraints(target, values, *, plc_model, version=None, conte
                                     language=language, version=version, context=context, phase=phase)
     for reference in entry.get('references', []):
         if plc_model not in reference.get('models', [plc_model]):
-            continue
-        if (target == 'ST.OPERATOR.POWER' and reference['opcode'] == 'EXPT'
-                and not registry.has_selected_owner_store
-                and registry.definition_entry('EXPT', cpu=plc_model) is None):
-            # The bundled numeric profile and its own constraints execute **.
-            # The EXPT reference adds checks when its separate owner is installed.
             continue
         bound = {name.upper(): values.get(source, UNKNOWN) for name, source in reference['parameters'].items()}
         child = check_instruction_constraints(reference['opcode'], bound, plc_model=plc_model, language=language,

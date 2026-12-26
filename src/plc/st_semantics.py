@@ -718,6 +718,8 @@ class Inspector(_DeviceInspector):
 
     def constraints(self, report, offset):
         for check in report.get('checks', []):
+            if check.get('target') in {'ST.OPERATOR.POWER', 'EXPT', 'EXPT_E'}:
+                check = dict(check, source_offset=offset)
             if check not in self.constraint_checks:
                 self.constraint_checks.append(check)
         for finding in report.get('findings', []):
@@ -729,7 +731,11 @@ class Inspector(_DeviceInspector):
 
     def native_constraints(self, node, form):
         from plc.instruction_constraints import check_instruction_constraints
-        entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(form.opcode, cpu=self.model) or {}
+        opcode = form.opcode if form else node[1].upper()
+        entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(opcode, cpu=self.model) or {}
+        if not entry and opcode in {'EXPT', 'EXPT_E'}:
+            from plc.st_power import bundled_expt_constraints
+            entry = {'facts': bundled_expt_constraints(DEFAULT_INSTRUCTION_REGISTRY, opcode, self.model, 'st')}
         sig_facts = [f for f in entry.get('facts', [])
                      if f['dimension'] == 'parameters.st_signature' and f['status'] == 'source_verified']
         flat_sigs = [f['value'] for f in sig_facts
@@ -744,7 +750,7 @@ class Inspector(_DeviceInspector):
             signature = flat_sigs[0]
         else:
             signature = sig_facts[0]['value'] if len(sig_facts) == 1 else None
-        described = DEFAULT_INSTRUCTION_REGISTRY.describe_call(form.opcode, cpu=self.model)
+        described = DEFAULT_INSTRUCTION_REGISTRY.describe_call(opcode, cpu=self.model) if form else {}
         parameters = signature['parameters'] if signature else described.get('st_parameters')
         if not parameters:
             return None
@@ -785,7 +791,7 @@ class Inspector(_DeviceInspector):
         values['$OPERANDS'] = [tokens.get(name.upper()) for name in order]
         for index, name in enumerate(order):
             values['$' + str(index)] = values.get(name.upper())
-        self.constraints(check_instruction_constraints(form.opcode, values, plc_model=self.model, language='st',
+        self.constraints(check_instruction_constraints(opcode, values, plc_model=self.model, language='st',
             version=self.symbols.context.get('software_version'), context=self.constraint_context()), node[-1])
         return signature
 
@@ -2127,14 +2133,15 @@ class Inspector(_DeviceInspector):
                 self.value_type(argument[3] if argument[0] == 'named' else argument)
             return 'unknown'
         identified = form or DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form(name, cpu=self.model)
-        signature = self.native_constraints(node, identified) if identified else None
+        signature = self.native_constraints(node, identified) if identified or name in {'EXPT', 'EXPT_E'} else None
         # GX Works2 1.635 compiled both forms in an FX3U ST project. Keep
         # project declarations and registry contracts ahead of this fallback.
         if (not identified and not entry and not self.symbols.gx3 and self.model == 'FX3U'
                 and name in {'INT_TO_DINT', 'DINT_TO_INT'}):
             return self._integer_conversion(node, statement_context)
         if signature and not form:
-            self.calls.append({'name': name, 'opcode': identified.opcode, 'source': 'source_signature', 'call_available': False})
+            self.calls.append({'name': name, 'opcode': identified.opcode if identified else name,
+                               'source': 'source_signature', 'call_available': False})
             self.finding('ST_CALL_COVERAGE', name + ' is catalogued but has not been admitted as an executable call',
                          offset=offset, severity='unverified', suggested_fix=call_hint(self.model, name))
             if signature.get('call_kind') == 'statement':

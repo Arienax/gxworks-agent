@@ -227,11 +227,19 @@ def review_native_warnings(source, inspection, receipt, *, owner, plc_model, pro
         elif rule.get('evaluation') == 'EXP(In2*LOG(In1))':
             numeric = [item for item in inspection.get('constraint_checks', [])
                        if item['target'] in {'ST.OPERATOR.POWER', 'EXPT', 'EXPT_E'}]
+            offsets = [node[-1] for node in ast if node[0] == 'binary' and node[1] == '**'
+                       or node[0] == 'call' and node[1].upper() in {'EXPT', 'EXPT_E'}]
+            # A profile or CPU match alone says nothing about the domain
+            # of the base or the actual result at another expression.
+            domains = {(item.get('source_offset'), item.get('phase')) for item in numeric
+                       if item.get('dimension') in {'constraints.predicate', 'constraints.numeric_domain'}
+                       and item['status'] == 'passed' and item.get('sources')}
             statuses = {item['status'] for item in numeric}
-            status = 'failed' if 'failed' in statuses else 'unverified' if not numeric or 'unverified' in statuses else 'passed'
+            complete = offsets and all((pos, phase) in domains for pos in offsets for phase in ('input', 'result'))
+            status = ('failed' if 'failed' in statuses else 'passed'
+                      if complete and statuses <= {'passed', 'not_applicable'} else 'unverified')
             check.update(status=status, reason='power_input_and_result_constraints_' + status,
-                         source_offsets=[node[-1] for node in ast if node[0] == 'binary' and node[1] == '**'
-                                         or node[0] == 'call' and node[1].upper() in {'EXPT', 'EXPT_E'}],
+                         source_offsets=offsets,
                          constraint_fact_ids=sorted({item['fact_id'] for item in numeric}))
         else:
             check['reason'] = 'warning_semantic_check_not_defined'
