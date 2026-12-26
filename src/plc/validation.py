@@ -556,12 +556,13 @@ def _parse_k_value(value):
     return int(match.group(1)) if match else None
 
 
-def _check_operand_constraints(spec, operands, path, plc_model, language, opcode):
+def _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source):
     from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
     report = check_instruction_constraints(opcode or spec.mnemonic,
         literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode),
         plc_model=plc_model, language=language,
-        context={'project_mode': 'native_ladder' if language == 'ladder' else language, 'program_context': language})
+        context={'project_mode': 'native_ladder' if language == 'ladder' else language,
+                 'program_context': language, 'stored_source_review': stored_source})
     if report['status'] == 'failed':
         finding = next(f for f in report['findings'] if f['severity'] == 'error')
         index = finding.get('operand_index')
@@ -570,7 +571,8 @@ def _check_operand_constraints(spec, operands, path, plc_model, language, opcode
         _fail(path, finding['message'])
 
 
-def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, language='ladder', opcode=None):
+def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, language='ladder', opcode=None,
+                                     stored_source=False):
     """Enforce source-verified operand boundaries from the instruction contract."""
 
     if spec is None:
@@ -591,7 +593,7 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
                       "Require 0 <= n2 <= n1.")
     coverage = spec.contract_coverage()
     if coverage.get("numeric_and_memory_boundaries") != "source_verified":
-        return _check_operand_constraints(spec, operands, path, plc_model, language, opcode)
+        return _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source)
 
     for rule in spec.disjoint_bit_ranges:
         indexes = (
@@ -661,7 +663,7 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
             f"{path}.operands[{rule.operand_index}]",
             f"{spec.mnemonic} {rule.label} constant must be {limit}{unit}",
         )
-    _check_operand_constraints(spec, operands, path, plc_model, language, opcode)
+    _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source)
 
 def _validate_comments(comments, path, plc_model="FX3U"):
     _require_dict(comments, path)
@@ -1411,6 +1413,13 @@ def _validate_element(
             else None
         )
         target_address = indexed_addr["base_text"] if indexed_addr else elem.get("address")
+        from plc.scan_operands import tc_finding
+        coil = elem_type in {'TIMER', 'COUNTER'} and is_output
+        issue = tc_finding('OUT' if coil else 'LD', [address, elem.get('value')] if coil else [address], plc_model)
+        if issue:
+            _fail(path + ('.value' if issue['operand_index'] else '.address'), issue['message'])
+        if coil and elem.get('value'):
+            _validate_indexed_device_address(elem['value'], path + '.value', plc_model)
         if plc_model in SOURCE_DEVICE_PROFILES and elem_type not in {"TIMER", "COUNTER"}:
             parsed = _validate_device_address(target_address, f"{path}.address", plc_model)
             if not is_bit_device(target_address, plc_model) or elem_type in {"COIL", "PLS", "PLF"} and parsed[0] == "X":

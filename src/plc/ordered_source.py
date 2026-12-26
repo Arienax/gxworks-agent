@@ -417,6 +417,10 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
             continue
         if not op or op != op.strip().upper() or any(not isinstance(arg, str) for arg in args):
             raise ValueError(path + ' has invalid opcode or operands')
+        if require_catalogued and not syntax_only:
+            from plc.scan_operands import tc_finding
+            if issue := tc_finding(op, args, plc_model):
+                raise ValueError(path + ': ' + issue['message'])
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
         if require_catalogued and spec is None:
             # AND also names an ST function. Its interface filter must not
@@ -469,7 +473,8 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 elif DEVICE_ADDRESS_RE.fullmatch(operand) and not (partial and operand in uncovered):
                     _validate_device_address(operand, path, plc_model)
         if not syntax_only and spec is not None and not (partial and uncovered):
-            _validate_instruction_boundaries(spec, args, path, plc_model, opcode=op)
+            _validate_instruction_boundaries(spec, args, path, plc_model, opcode=op,
+                                             stored_source=not require_catalogued)
             _validate_source_operand_types(spec, args, path, plc_model, allow_indexed_literals=True,
                                            allow_buffer_references=True, allow_stored_text_form=True)
             _validate_app_instruction_write_targets(op, args, path, plc_model, allow_unverified=True, source_spec=spec, allow_buffer_references=True)
@@ -564,6 +569,7 @@ def source_coverage_findings(networks, *, plc_model):
     result = []
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     from plc.instruction_constraints import fx_out_preset_error, check_instruction_constraints
+    from plc.scan_operands import tc_finding
     from plc.static_analysis import _finding
     for network in networks:
         for region in network.get('access_regions', ()):
@@ -585,6 +591,12 @@ def source_coverage_findings(networks, *, plc_model):
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_syntax', 'record_index': row.get('record_index'),
                     'kind': kind, 'operands': list(row['args'])})
+            if kind == 'instruction' and not error and (issue := tc_finding(row.get('op'), row.get('args'), plc_model)):
+                result.append({**_finding(issue['code'], 'error', issue['message'],
+                    'Check contact/coil indexing and preset separately against the selected CPU manual.',
+                    rung_ids=[network['rung_id']], networks=[network['id']]),
+                    'category': 'source_syntax', 'record_index': row.get('record_index'),
+                    'kind': kind, 'operands': list(row['args']), 'source': issue['source']})
             if kind == 'instruction' and row.get('op') == 'RST' and str(plc_model).upper().startswith('Q'):
                 resets = [value for value in row.get('args', []) if re.fullmatch(r'X[0-9A-F]+', value, re.I)]
                 if resets:

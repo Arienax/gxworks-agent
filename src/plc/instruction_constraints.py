@@ -1977,6 +1977,16 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             for model in members], target=opcode, model=plc_model)
     if not registry.fact_bundle_current():
         return _stale_report(opcode)
+    if (language == 'ladder' and phase == 'input' and isinstance(values, Mapping)
+            and not (context or {}).get('stored_source_review')
+            and (root_dimensions is None or 'constraints.operand_range' in root_dimensions)
+            and (context or {}).get('project_mode', 'native_ladder') in ('native_ladder', 'native_ladder_instruction')):
+        from plc.scan_operands import tc_finding
+        if issue := tc_finding(opcode, values.get('$OPERANDS'), plc_model):
+            detail = {**issue, 'fact_id': 'scan:' + issue['code'], 'status': 'failed',
+                      'target': opcode, 'phase': phase, 'cpu': plc_model}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'scan_operand_failure'}
     store = getattr(registry, '_definition_owner_store', None)
     cache = None
     if store is not None:

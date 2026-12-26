@@ -232,3 +232,70 @@ def test_attempt_to_write_a_system_relay_never_replaces_the_cpu_value(model):
                   context={**SCAN, 'initial_execution_program': False})
     cpu.scan({}, first_scan=True)
     assert cpu.gaps and cpu.memory[device] is True
+
+
+@pytest.mark.parametrize('model', QL)
+def test_native_tc_index_validation_respects_contacts_versus_word_reads(model):
+    from plc.scan_operands import tc_finding
+    from plc.ordered_source import validate_ordered_rung, source_coverage_findings
+    from plc.validation import _validate_element, PLCJsonValidationError
+
+    exception = model.endswith(('UDV', 'UDPV'))
+    for op, arg in [('LD', 'C0Z2'), ('ANI', 'ST1Z2'), ('LDP', 'T0Z2'), ('ORPI', 'TS1Z2'),
+                    ('LD', 'CS1Z2'), ('OUTH', 'ST1Z2'), ('RST', 'C0Z2')]:
+        args = [arg, 'K2'] if op == 'OUTH' else [arg]
+        issue = tc_finding(op, args, model)
+        if not exception:
+            assert issue['code'] == 'PLC_TC_INDEX' and issue['operand_index'] == 0
+        else:
+            assert issue is None
+    for op, args in [('OUT', ['C1Z1', 'D0Z2']), ('OUT', ['T0Z0', 'D0Z3']),
+                     ('MOV', ['C0Z2', 'D0']), ('MOV', ['T0Z2', 'D0']), ('LD=', ['T0Z2', 'K1'])]:
+        assert tc_finding(op, args, model) is None
+    rung = {'rung_id': 1, 'ordered_instructions': [{'op': 'LD', 'args': ['T0Z2']},
+                                                  {'op': 'OUT', 'args': ['C1Z0', 'D0Z3']}]}
+    elem = {'type': 'NO', 'address': 'T0Z2'}
+    if exception:
+        validate_ordered_rung(rung, plc_model=model)
+        _validate_element(elem, '$', {'NO'}, plc_model=model)
+    else:
+        with pytest.raises(ValueError, match='Z0 or Z1'):
+            validate_ordered_rung(rung, plc_model=model)
+        with pytest.raises(PLCJsonValidationError, match='Z0 or Z1'):
+            _validate_element(elem, '$', {'NO'}, plc_model=model)
+        # A read-only review must keep the stored source and report the issue.
+        validate_ordered_rung(rung, plc_model=model, require_catalogued=False)
+        findings = source_coverage_findings([{'rung_id': 1, 'id': 'n1', 'ladder': rung}], plc_model=model)
+        assert [row['code'] for row in findings].count('PLC_TC_INDEX') == 1
+
+
+@pytest.mark.parametrize('model,timer_max,counter_max', [
+    ('FX1', 32767, 32767), ('FX3U', 32767, 32767), ('Q03UDV', 32767, 32767), ('L02', 32767, 32767),
+    ('FX5S', 32767, 65535), ('FX5U', 32767, 65535), ('L16HCPU', 32767, 65535),
+    ('R04CPU', 32767, 65535), ('MXR300-16', 65535, 65535), ('MXF100-8', 65535, 65535),
+])
+def test_native_ladder_literal_preset_rules_do_not_leak_into_other_instructions(model, timer_max, counter_max):
+    from plc.instruction_constraints import check_instruction_constraints
+    from plc.validation import _validate_element, PLCJsonValidationError
+    from plc.scan_operands import tc_finding
+    for typ, target, limit in [('TIMER', 'T0', timer_max), ('COUNTER', 'C0', counter_max)]:
+        def validate(number):
+            _validate_element({'type': typ, 'address': target, 'value': number},
+                              '$', {typ}, plc_model=model, is_output=True)
+        validate('K0')
+        validate(f'K{limit}')
+        for bad in ['K-1', f'K{limit+1}']:
+            with pytest.raises(PLCJsonValidationError, match='preset'):
+                validate(bad)
+            issue = check_instruction_constraints('OUT', {'$OPERANDS': [target, bad]}, plc_model=model, language='ladder')
+            assert issue['status'] == 'failed' and issue['findings'][0]['code'] == 'PLC_TC_PRESET_RANGE'
+            assert tc_finding('MOV', [bad, target], model) is None
+        if model not in ('FX1', 'FX3U'):
+            with pytest.raises(PLCJsonValidationError, match='decimal'):
+                validate('H10')
+    assert tc_finding('OUT', ['Y0'], model) is None
+    assert tc_finding('OUT', ['LC0', 'K65536'], model) is None
+    assert tc_finding('OUT', ['LT0', 'K65536'], model) is None
+    if model == 'FX3U':
+        assert tc_finding('OUT', ['C200', 'K-1'], model) is None
+        assert tc_finding('OUT', ['C199Z0', 'K32768'], model) is None

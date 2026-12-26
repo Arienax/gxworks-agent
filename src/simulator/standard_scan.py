@@ -19,11 +19,9 @@ def _ordinary_tc(prefix, number, facts):
 
 def indexed_tc(operand, facts):
     """SH080809ENG-X pp.155,158. This limit never applies to the preset."""
-    maximum = facts['control'].get('tc_index_max')
-    if maximum is not None:
-        match = re.fullmatch(r'(?:T|C)\d+Z(\d+)', operand, re.I)
-        if match and int(match[1]) > maximum:
-            raise UnknownInstructionSemantics('contact_index_unverified:' + operand)
+    from plc.scan_operands import restricted_index
+    if restricted_index(operand, facts['control']):
+        raise UnknownInstructionSemantics('contact_index_unverified:' + operand)
 
 
 def _check_allocation(parsed, model, device, words=1):
