@@ -115,6 +115,38 @@ def version_condition_bounds(condition, *, model=None):
     return path, minimum, maximum, minimum_exclusive
 
 
+def _device_kind_matches(condition, roles, tokens, model):
+    """Evaluate only a concrete device family, without resolving a label or an index value."""
+    from plc.validation import is_bit_device, parse_device_address, parse_indexed_device_address
+
+    name, kinds = condition['operand'], condition['device_kind']
+    if not (isinstance(name, str) and name and isinstance(roles, (list, tuple))
+            and name.upper() in roles and isinstance(tokens, (list, tuple)) and len(roles) == len(tokens)
+            and isinstance(kinds, (list, tuple)) and kinds and all(isinstance(k, str) for k in kinds) and model):
+        raise UnknownInstructionSemantics('operand_device_binding_required')
+    raw = tokens[roles.index(name.upper())]
+    base = raw.strip().upper() if isinstance(raw, str) else ''
+    address = parse_device_address(base, model) if base else None
+    if address is None:
+        indexed = parse_indexed_device_address(base, model) if base else None
+        if not indexed:
+            raise UnknownInstructionSemantics('operand_device_binding_required')
+        address, base = indexed['base'], indexed['base_text']
+    prefix = address[0]
+    special = {'T', 'ST', 'C', 'LC', 'F'}
+    if set(kinds) <= special:
+        return prefix in kinds
+    if len(kinds) == 1:
+        if kinds[0] == 'ordinary_bit_excluding_F_T_ST_C_LC':
+            return prefix not in special and is_bit_device(base, model)
+        if kinds[0] == 'bit_excluding_F':
+            return prefix != 'F' and is_bit_device(base, model)
+        if kinds[0] == 'bit_word_timer_counter_excluding_F':
+            return prefix != 'F' and (is_bit_device(base, model)
+                                      or prefix in {'T', 'ST', 'C', 'LC', 'D', 'W', 'R', 'SD', 'SW'})
+    raise UnknownInstructionSemantics('device_class_not_formalized')
+
+
 def _condition(condition, values, context):
     if not isinstance(condition, Mapping):
         raise UnknownInstructionSemantics('condition_not_formalized')
@@ -139,6 +171,12 @@ def _condition(condition, values, context):
         if roles is None:
             raise UnknownInstructionSemantics('operand_form_binding_required')
         return all(str(name).upper() in roles for name in condition['required_operands'])
+    if set(condition) == {'device_kind', 'operand'}:
+        if context.get('$LANGUAGE') != 'ladder' or context.get('project_mode') not in (
+                'native_ladder', 'native_ladder_instruction'):
+            raise UnknownInstructionSemantics('native_operand_signature_context_required')
+        return _device_kind_matches(condition, context.get('$OPERAND_ROLES'), values.get('$OPERANDS'),
+                                    context.get('$PLC_MODEL'))
     if (condition.get('addressing') == 'SFC_step_group'
             and set(condition) == {'addressing', 'device_kind', 'operand'}
             and condition['device_kind'] in (['S'], ('S',))):
@@ -1372,7 +1410,7 @@ def _serial_minimum(condition):
 
 
 def bind_operand_signature(groups, *, target, plc_model, language=None, version=None, context=None,
-                           signature_cache=None, structural_requirements=None):
+                           signature_cache=None, structural_requirements=None, operand_tokens=None):
     """Bind names from a source-checked, applicable signature and its closure.
 
     This is structural binding, not evaluation of operand values or memory.
@@ -1393,7 +1431,7 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
     bound_context['$LANGUAGE'] = language
     bound_context['$CHECK_CPU_VERSION'] = (bool(bound_context.get('check_cpu_version'))
                                           or bound_context.get('cpu_version') is not None)
-    def available(group, minimums):
+    def available(group, minimums, names):
         if (_scope(group, target=target, model=plc_model, language=language, version=version) != 'passed'
                 or any(source.get('conditions') or source.get('applicability') for source in group.sources)):
             return False
@@ -1409,6 +1447,11 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
                         continue
                     serial = bound_context.get('cpu_serial_first_five')
                     if type(serial) is not int or not minimum <= serial <= 99999:
+                        return False
+                    continue
+                if set(condition) == {'device_kind', 'operand'}:
+                    if not _condition(condition, {'$OPERANDS': operand_tokens},
+                                      {**bound_context, '$OPERAND_ROLES': names}):
                         return False
                     continue
                 if not (set(condition) == {'context', 'equals'}
@@ -1431,7 +1474,16 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
     signatures = {}
     for group in parsed:
         minimums = []
-        if group.dimension != 'parameters.typed_operands' or not available(group, minimums):
+        if group.dimension != 'parameters.typed_operands':
+            continue
+        operands = group.value.get('operands')
+        if not (isinstance(operands, list) and (operands or group.value.get('operand_count') == 0)
+                and all(isinstance(item, Mapping) and isinstance(item.get('name'), str) and item['name']
+                        for item in operands)):
+            continue
+        names = tuple(item['name'].upper() for item in operands)
+        if (len(names) != len(set(names)) or group.value.get('operand_count', len(names)) != len(names)
+                or not available(group, minimums, names)):
             continue
         if group.id not in dependencies:
             closure = select_fact_dependencies(parsed, [group.id], opcode=target, model=plc_model,
@@ -1439,15 +1491,10 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
             dependencies[group.id] = (tuple(by_id[fact['id']] for fact in closure['groups'])
                                       if closure['source_verification_complete'] and not closure['gaps'] else ())
         required = dependencies[group.id]
-        if not required or not all(available(dependency, minimums) for dependency in required):
+        if not required or not all(available(dependency, minimums, names) for dependency in required):
             continue
-        operands = group.value.get('operands')
-        if isinstance(operands, list) and (operands or group.value.get('operand_count') == 0) and all(
-                isinstance(item, Mapping) and isinstance(item.get('name'), str) and item['name'] for item in operands):
-            names = tuple(item['name'].upper() for item in operands)
-            if len(names) == len(set(names)) and group.value.get('operand_count', len(names)) == len(names):
-                # All dependencies must hold. Equivalent declarations are alternatives.
-                signatures.setdefault(names, []).append(max(minimums, default=None))
+        # All dependencies must hold. Equivalent declarations are alternatives.
+        signatures.setdefault(names, []).append(max(minimums, default=None))
     if len(signatures) != 1:
         return None
     names, bounds = next(iter(signatures.items()))
@@ -1483,7 +1530,7 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
     requirements = {}
     signature = bind_operand_signature(groups if signature_cache is not None else list(by_id.values()),
         target=target, plc_model=plc_model, language=language, version=version, context=context,
-        signature_cache=signature_cache, structural_requirements=requirements)
+        signature_cache=signature_cache, structural_requirements=requirements, operand_tokens=values.get('$OPERANDS'))
     minimum = requirements.get('cpu_serial_first_five_minimum')
     serial = context.get('cpu_serial_first_five')
     serial_known = type(serial) is int and 0 <= serial <= 99999

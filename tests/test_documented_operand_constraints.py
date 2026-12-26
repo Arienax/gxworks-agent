@@ -11,6 +11,77 @@ from plc.instruction_constraints import _condition
 from plc.instruction_definition import UnknownInstructionSemantics
 
 
+def _typed_device_groups(kinds, *, order=('d', 'Set_value'), maximum=10):
+    selector = {'device_kind': list(kinds), 'operand': 'd'}
+    mode = {'context': 'project_mode', 'equals': 'native_ladder_instruction'}
+    common = dict(scope={'forms': ['COPY'], 'models': ['FX5U'], 'languages': ['ladder']},
+                  status='source_verified', verification='source_checked',
+                  sources=[{'manual_id': 'example', 'pdf_page': 12}])
+    name = kinds[0]
+    table = dict(common, id=name + '-pins', dimension='parameters.typed_operands',
+                 conditions=[selector, mode], value={'representation': mode['equals'],
+                 'operand_count': len(order), 'operands': [{'name': k} for k in order]})
+    limit = dict(common, id=name + '-range', dimension='constraints.numeric_ranges',
+                 conditions=[selector, mode], depends_on=[table['id']],
+                 value={'ranges': [{'operand_index': 1, 'minimum': 0, 'maximum': maximum}]})
+    return table, limit
+
+
+def _device_report(groups, operands, *, context=None, value=12):
+    return check_fact_constraints(groups, {'$OPERANDS': operands, '$1': value},
+        target='COPY', plc_model='FX5U', language='ladder',
+        context={'project_mode': 'native_ladder', **(context or {})})
+
+
+@pytest.mark.parametrize('device,active,excluded,status', [
+    ('C0', 'C', 'T', 'passed'), ('c1z0', 'C', 'T', 'passed'),
+    ('T0', 'T', 'C', 'failed'), ('T1Z0', 'T', 'C', 'failed'),
+    ('ST0', 'T', 'C', 'failed'),
+])
+def test_condition_uses_the_device_of_the_checked_form(device, active, excluded, status):
+    groups = [*_typed_device_groups(('T', 'ST')), *_typed_device_groups(('C',), maximum=20)]
+    result = _device_report(groups, [device, 'K12'])
+    checks = {r['fact_id']: r['status'] for r in result['checks']}
+    assert checks[active + '-range'] == status
+    assert checks[excluded + '-range'] == 'not_applicable'
+    assert result['status'] == status
+
+
+def test_conditional_device_binding_keeps_unknowns_and_cannot_be_spoofed():
+    groups = _typed_device_groups(('T', 'ST'))
+    for tokens in (['label', 'K12'], ['T0'], [], ['T0Zbad', 'K12'], ['T99999999', 'K12'],
+                   ['T0', 'K12', 'K3'], ['K1', 'K12']):
+        result = _device_report(groups, tokens, context={'$OPERAND_ROLES': ['D', 'SET_VALUE']})
+        assert result['status'] == 'unverified'
+    assert _device_report(groups, ['T0', 'D1Z0'], value=None)['status'] == 'unverified'
+    assert _device_report([dict(groups[0], depends_on=['missing']), groups[1]], ['T0', 'K12'])['status'] == 'unverified'
+    assert _device_report([dict(groups[0], status='declared_unverified'), groups[1]], ['T0', 'K12'])['status'] == 'unverified'
+    assert _device_report(groups, ['T0', 'K12'], context={'project_mode': 'structured_ladder_block'})['status'] != 'failed'
+    assert _device_report(_typed_device_groups(('unknown_class',)), ['T0', 'K12'])['status'] == 'unverified'
+
+
+def test_device_selector_does_not_assume_first_operand_or_mix_signatures():
+    groups = _typed_device_groups(('T',), order=('s', 'd'))
+    from plc.instruction_constraints import bind_operand_signature
+    args = dict(target='COPY', plc_model='FX5U', language='ladder', context={'project_mode': 'native_ladder'})
+    assert bind_operand_signature(groups, **args, operand_tokens=['D10', 'T0']) == ('S', 'D')
+    assert bind_operand_signature(groups, **args, operand_tokens=['T0', 'D10']) is None
+    assert bind_operand_signature(groups, **args) is None
+    both = [*groups, *_typed_device_groups(('C',))]
+    assert bind_operand_signature(both, **args, operand_tokens=['C0', 'T0']) is None
+
+
+def test_ordinary_bit_selection_excludes_special_coils_and_unknown_labels():
+    from plc.instruction_constraints import bind_operand_signature
+    groups = _typed_device_groups(('ordinary_bit_excluding_F_T_ST_C_LC',), order=('d',))
+    def bind(device):
+        return bind_operand_signature(groups, target='COPY', plc_model='FX5U', language='ladder',
+            context={'project_mode': 'native_ladder_instruction'}, operand_tokens=[device])
+    assert bind('M0') == bind('Y10') == ('D',)
+    for token in ('C1', 'T1', 'F1', 'D5', 'ST1', 'LC1', 'missing'):
+        assert bind(token) is None
+
+
 def _count_facts():
     common = {'scope': {'forms': ['COPY'], 'models': ['FX3U'], 'languages': ['ladder']},
               'status': 'source_verified', 'verification': 'source_checked',

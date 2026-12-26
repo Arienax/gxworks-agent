@@ -113,8 +113,10 @@ def project_packet(packet, *, plc_model, language=None, aspects=None, project_mo
     from plc.instruction_constraints import bind_operand_signature
     context.pop('$OPERAND_ROLES', None)
     try:
+        inputs = context.get('parameter_values')
         signature = bind_operand_signature(facts, target=opcode, plc_model=model, language=language,
-                                           version=version, context=context)
+                                           version=version, context=context,
+                                           operand_tokens=inputs.get('$OPERANDS') if isinstance(inputs, Mapping) else None)
     except DefinitionError:
         signature = None  # The dependency selector below reports malformed graphs.
     if signature is not None:
