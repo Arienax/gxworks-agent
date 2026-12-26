@@ -95,6 +95,26 @@ _FEATURE_NAMES = frozenset(words(
 )) - {"modbus"}
 
 
+def _bind_device_views(catalog):
+    """Use the selected CPU's device table for coil, contact and current-value names."""
+    from plc.device_profiles import SOURCE_DEVICE_PROFILES
+    from plc.target_identity import target_members
+    rows = {}
+    for cpu, profile in SOURCE_DEVICE_PROFILES.items():
+        for family, spec in profile.get('allocation_rules', {}).items():
+            if spec.get('kind') != 'structured_device_view':
+                continue
+            ref = spec['source']
+            key = ref['manual_id']
+            if catalog['manuals'].get(key, {}).get('revision') == ref['revision']:
+                rows.setdefault((key, ref['pdf_page'], family, spec['view']), set()).update(target_members(cpu))
+    for (key, page, family, role), models in rows.items():
+        title = f'{family} / {role.replace("_", " ")}'
+        catalog['devices'].append(dict(manual_id=key, pdf_pages=[page], section=title,
+                                       outline_path=['Devices', title], section_number='',
+                                       family=family, plc_models=sorted(models), control_device=True))
+
+
 @lru_cache(maxsize=2)
 def _read_catalog(path, modified, size):
     open_catalog = gzip.open if path.suffix == ".gz" else open
@@ -115,6 +135,7 @@ def _read_catalog(path, modified, size):
                 raise ValueError(f"Invalid manual location in catalog section: {name}")
     from knowledge.gx2_instruction_sections import bind_gx2_sections
     bind_gx2_sections(catalog)
+    _bind_device_views(catalog)
     return catalog
 
 

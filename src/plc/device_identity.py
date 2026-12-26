@@ -28,7 +28,8 @@ DEVICE_TOKEN_RE = re.compile(
 # Read-only manual references include Q/L hexadecimal I/O/link devices and
 # their additional device classes. This lexer grants neither an address range
 # nor writability/execution support; the generation validator stays separate.
-REFERENCE_DEVICE_PATTERN = r'(?:(?:SB|SW|DX|DY|[XYBW])[0-9A-F]+|(?:ZR|SM|SD|ST|TS|TC|TN|CS|CC|CN|ER|[MLFSTCDRVZPI])\d+)(?:\.[0-9A-F]+)?'
+_VALUE_PREFIX = r'(?:L?(?:ST|T|C)[SCN]|LST|LT|LC|LZ)'
+REFERENCE_DEVICE_PATTERN = rf'(?:(?:SB|SW|DX|DY|[XYBW])[0-9A-F]+|(?:{_VALUE_PREFIX}|ZR|SM|SD|ST|ER|[MLFSTCDRVZPI])\d+)(?:\.[0-9A-F]+)?'
 REFERENCE_DEVICE_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9_])' + REFERENCE_DEVICE_PATTERN + r'(?![A-Za-z0-9_])', re.I)
 
 
@@ -40,14 +41,14 @@ def reference_device_tokens(value):
 def canonical_reference_device(value):
     if not isinstance(value, str) or not REFERENCE_DEVICE_TOKEN_RE.fullmatch(value.strip()):
         return value
-    match = re.fullmatch(r'(ZR|SM|SD|ST|SB|SW|DX|DY|TS|TC|TN|CS|CC|CN|ER|[A-Z])([0-9A-F]+)(.*)', value.strip().upper())
+    match = re.fullmatch(rf'({_VALUE_PREFIX}|ZR|SM|SD|ST|SB|SW|DX|DY|ER|[A-Z])([0-9A-F]+)(.*)', value.strip().upper())
     return match[1] + (match[2].lstrip('0') or '0') + match[3] if match else value
 
 
 def reference_device_parts(value):
     if not isinstance(value, str) or not REFERENCE_DEVICE_TOKEN_RE.fullmatch(value.strip()):
         return None
-    match = re.fullmatch(r'(ZR|SM|SD|ST|SB|SW|DX|DY|TS|TC|TN|CS|CC|CN|ER|[A-Z])([0-9A-F]+)', value.strip().upper())
+    match = re.fullmatch(rf'({_VALUE_PREFIX}|ZR|SM|SD|ST|SB|SW|DX|DY|ER|[A-Z])([0-9A-F]+)', value.strip().upper())
     return match.groups() if match else None
 INDEXABLE_HEX_PREFIXES = ("SB", "SW", "X", "Y", "B", "W")
 INDEXABLE_DEC_PREFIXES = (

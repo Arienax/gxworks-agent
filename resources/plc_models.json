@@ -2614,7 +2614,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -2630,7 +2630,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -2649,7 +2649,7 @@
           ]
         },
         {
-          "manual_id": "iqr_cpu_instructions_af",
+          "manual_id": "sh081266engaf",
           "manual": "SH-081266ENG",
           "revision": "AF",
           "pdf_page": 40,
@@ -2672,7 +2672,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -2691,7 +2691,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -2710,7 +2710,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -2729,7 +2729,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -2990,7 +2990,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -3006,7 +3006,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -3025,7 +3025,7 @@
           ]
         },
         {
-          "manual_id": "iqr_cpu_instructions_af",
+          "manual_id": "sh081266engaf",
           "manual": "SH-081266ENG",
           "revision": "AF",
           "pdf_page": 40,
@@ -3048,7 +3048,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -3067,7 +3067,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -3086,7 +3086,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -3105,7 +3105,7 @@
             "minimum_operand_bits": 32,
             "sources": [
               {
-                "manual_id": "iqr_cpu_application_ar",
+                "manual_id": "sh081264engar",
                 "manual_number": "SH-081264ENG",
                 "revision": "AR",
                 "pdf_pages": [
@@ -3255,7 +3255,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -3270,7 +3270,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -3445,7 +3445,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -3460,7 +3460,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -3635,7 +3635,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -3650,7 +3650,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -3825,7 +3825,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -3840,7 +3840,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -4015,7 +4015,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -4030,7 +4030,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -4205,7 +4205,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -4220,7 +4220,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -4395,7 +4395,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -4410,7 +4410,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -4585,7 +4585,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -4600,7 +4600,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -4775,7 +4775,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -4790,7 +4790,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -4965,7 +4965,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -4980,7 +4980,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -5155,7 +5155,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -5170,7 +5170,7 @@
           ]
         },
         {
-          "manual_id": "iqr_programmable_controller_cpu_j",
+          "manual_id": "sh082488engj",
           "manual": "SH-082488ENG",
           "revision": "J",
           "pdf_page": 67,
@@ -6761,7 +6761,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -6939,7 +6939,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -7117,7 +7117,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -7295,7 +7295,7 @@
       "address_families_complete": false,
       "sources": [
         {
-          "manual_id": "iqr_cpu_application_ar",
+          "manual_id": "sh081264engar",
           "manual": "SH-081264ENG",
           "revision": "AR",
           "pdf_page": 376,
@@ -36702,6 +36702,7 @@
         44,
         47,
         55,
+        57,
         59
       ],
       "target_model": "FX1",
@@ -36862,6 +36863,7 @@
             44,
             47,
             55,
+            57,
             59
           ],
           "target_model": "FX1",

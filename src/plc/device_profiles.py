@@ -6,6 +6,58 @@
 import json
 
 
+def _structured_views(cpu, profile):
+    """Publish the three names of one timer/counter, without allocating extra cells."""
+    import copy
+    from plc.target_identity import SERIES_FX, SERIES_Q, SERIES_L, target_family, target_members
+
+    series = target_family(cpu)
+    if series in (SERIES_Q, SERIES_L, SERIES_FX):
+        # SH-080782ENG-O p.4 lists FX1S, but not FX1. The device columns
+        # on pp.56–57 distinguish Q/L retentive timers from FX timers.
+        if cpu == 'FX1':
+            return
+        page = 57 if series == SERIES_FX else 56
+        source = dict(manual_id='structured_fundamentals_o', manual='SH-080782ENG',
+                      revision='O', pdf_page=page, related_pdf_pages=[4],
+                      target_model=cpu, covered_models=list(target_members(cpu)))
+        profile['sources'].append(source)
+        bases = ('T', 'C') if series == SERIES_FX else ('T', 'C', 'ST')
+    else:
+        # Standard program device names as distinct from label member syntax.
+        pages = {('SH-081264ENG', 'AR'): 425, ('SH-082493ENG', 'G'): 512,
+                 ('SH-082503ENG', 'B'): 341, ('SH-082170CHN', 'H'): 529,
+                 ('SH-082641ENG', 'E'): 475, ('SH-082634ENG', 'F'): 537,
+                 ('SH-082728ENG', 'A'): 477, ('JY997D55401', 'AH'): 58}
+        source = next((s for s in profile['sources'] if (s['manual'], s['revision']) in pages), None)
+        if source is None:
+            return
+        page = pages[source['manual'], source['revision']]
+        if page != source['pdf_page'] and page not in source.get('related_pdf_pages', ()):
+            source.setdefault('related_pdf_pages', []).append(page)
+        bases = ('T', 'ST', 'C', 'LC', 'LT', 'LST')
+
+    limits = profile['device_limits']
+    for base in bases:
+        if base not in limits:
+            continue
+        for suffix, role in (('S', 'contact'), ('C', 'coil'), ('N', 'current_value')):
+            name = base + suffix
+            limits[name] = limits[base]
+            profile['allocation_rules'][name] = dict(
+                kind='structured_device_view', view=role, device_family=base, base_prefix=base,
+                shares_allocation_with=base, source={'manual_id': source['manual_id'], 'pdf_page': page,
+                                                     'revision': source['revision']})
+            for kind in ('device_regions', 'default_allocations'):
+                if base in profile.get(kind, {}):
+                    profile[kind][name] = copy.deepcopy(profile[kind][base])
+            if suffix != 'N':
+                if name not in profile['bit_prefixes']:
+                    profile['bit_prefixes'].append(name)
+            elif base in profile.get('word_value_regions', {}):
+                profile['word_value_regions'][name] = copy.deepcopy(profile['word_value_regions'][base])
+
+
 def _source_device_profiles():
     from plc.gx3_device_tables import apply_gx3_numbering
     from shared.paths import resource_path
@@ -14,6 +66,8 @@ def _source_device_profiles():
                 if isinstance(model, dict) and model.get("validation", {}).get("status") in {
                     "source_subset", "source_verified"}}
     apply_gx3_numbering(profiles)
+    for cpu, profile in profiles.items():
+        _structured_views(cpu, profile)
     return profiles
 
 

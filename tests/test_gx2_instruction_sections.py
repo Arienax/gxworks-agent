@@ -8,6 +8,21 @@ import pytest
 from knowledge.manual_locator import locate_manuals, manual_read_workflow
 
 
+@pytest.mark.parametrize('cpu,device,book,page', [
+    ('FX3U', 'CN200', 'structured_fundamentals_o', 57),
+    ('L02', 'TS0', 'structured_fundamentals_o', 56),
+    ('Q03UDV', 'STC0', 'structured_fundamentals_o', 56),
+    ('FX5S', 'LCN0', 'jy997d55401ah', 58),
+    ('R08PCPU', 'LSTN10', 'sh082493engg', 512),
+    ('MXR300-16', 'LCC0', 'sh082641enge', 475),
+])
+def test_timer_and_counter_names_locate_the_members_device_table(cpu, device, book, page):
+    reply = locate_manuals(device, plc_model=cpu, language='st', top_k=1)
+    row, = reply['references']
+    assert row['reference_kind'] == 'device' and row['matched_targets'] == [device]
+    assert (row['manual_id'], row['pdf_pages']) == (book, [page])
+
+
 def first(model, query, language='ladder'):
     result = locate_manuals(query, plc_model=model, language=language, top_k=1)
     row, = result['references']

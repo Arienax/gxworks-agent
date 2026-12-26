@@ -26,11 +26,11 @@ from plc.device_profiles import (
 )
 
 
-_ADDITIONAL_DEVICE_PREFIXES = ("LST", "LT", "LCC", "LCS", "LCN", "LC", "LZ",
-                               "STC", "STS", "STN", "DX", "DY", "FX", "FY", "FD", "RD")
+_ADDITIONAL_DEVICE_PREFIXES = ("LSTS", "LSTC", "LSTN", "LST", "LTS", "LTC", "LTN", "LT",
+                               "LCC", "LCS", "LCN", "LC", "LZ", "DX", "DY", "FX", "FY", "FD", "RD")
 DEVICE_ADDRESS_RE = re.compile(
     r"^(" + "|".join(_ADDITIONAL_DEVICE_PREFIXES) + r"|"
-    r"ZR|ER|SM|SD|SB|SW|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)"
+    r"ZR|ER|SM|SD|SB|SW|STC|STS|STN|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)"
     r"([0-9A-F]+)(?:\.([0-9A-F]+))?$", re.IGNORECASE
 )
 from plc.device_identity import (

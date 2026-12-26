@@ -517,6 +517,56 @@ def test_direct_fx1_end_jump_pointer_is_never_a_call_target(op):
     assert not check(actual, ['P62Z'], 0, 'address', 'FX1')
 
 
+@pytest.mark.parametrize('cpu,roots', [
+    ('FX0N', ('T', 'C')), ('FX1NC', ('T', 'C')), ('FX3U/FX3UC', ('T', 'C')),
+    ('Q03UDV', ('T', 'ST', 'C')), ('Q02/Q02H', ('T', 'ST', 'C')),
+    ('L02', ('T', 'ST', 'C')), ('L26/L26-P', ('T', 'ST', 'C')),
+    ('FX5UJ', ('T', 'ST', 'C', 'LC')),
+    ('R08PCPU', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('R08PSFCPU', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('L04HCPU', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('MXR300-16', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('MXF100S-0', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+])
+def test_structured_device_views_share_the_numbering_of_the_selected_member(cpu, roots):
+    from plc.device_profiles import device_address_rules, native_word_value_bits
+    from plc.device_identity import canonical_reference_device
+    from plc.validation import parse_device_address, device_address_status, is_bit_device
+
+    rules = device_address_rules(cpu)
+    for family in roots:
+        base = rules['families'][family]
+        for suffix, view in [('C', 'coil'), ('S', 'contact'), ('N', 'current_value')]:
+            name = family + suffix
+            number = base['maximum_number']
+            address = name + str(number)
+            alias = rules['families'][name]
+            assert alias['allocation']['shares_allocation_with'] == family
+            assert alias['allocation']['view'] == view
+            assert alias['regions'] == base['regions']
+            assert parse_device_address(address, cpu) == (name, number)
+            assert device_address_status(address, cpu) == 'valid'
+            assert is_bit_device(address, cpu) == (suffix != 'N')
+            assert parse_device_address(name + str(number + 1), cpu) is None
+            assert canonical_reference_device(name + '003') == name + '3'
+            if suffix == 'N':
+                assert native_word_value_bits(name, number, cpu) == native_word_value_bits(family, number, cpu)
+
+
+def test_device_view_exceptions_keep_model_specific_limits():
+    from plc.device_profiles import device_address_rules, native_word_value_bits
+    from plc.validation import parse_device_address
+
+    assert 'TN' not in device_address_rules('FX1')['families']
+    assert parse_device_address('CN32', 'FX0N') is None
+    assert parse_device_address('CN235', 'FX0N') == ('CN', 235)
+    assert native_word_value_bits('CN', 200, 'FX3U') == 32
+    assert parse_device_address('STN0', 'FX2N') is None
+    assert parse_device_address('LTN0', 'FX5U') is None
+    assert parse_device_address('LCN0', 'L02') is None
+    assert native_word_value_bits('LSTN', 12, 'MXF100-8') == 32
+
+
 def test_device_numbering_facts_keep_configuration_and_model_conditions():
     from plc.device_profiles import device_address_rules
     q13 = device_address_rules('Q13UDV')

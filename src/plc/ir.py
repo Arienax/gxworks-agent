@@ -95,7 +95,7 @@ def _device_tokens(value: Any, plc_model: str = 'FX3U') -> List[str]:
     if source_label_reference(value):
         return []
     text = str(value or "").upper()
-    if text.startswith(('L', 'RD', 'DX', 'DY', 'FD', 'FX', 'FY')):
+    if text.startswith(('L', 'ST', 'RD', 'DX', 'DY', 'FD', 'FX', 'FY')):
         from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address
         if plc_model in SUPPORTED_PLC_MODELS and parse_device_address(text, plc_model):
             return [text]
