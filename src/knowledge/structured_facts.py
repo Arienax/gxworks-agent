@@ -62,6 +62,15 @@ def query_languages(query, preferred=None):
     return languages
 
 
+def _language_aliases(entry, feature_lang, requested_languages):
+    """Use the same qualified spelling at catalogue and CPU-scoped lookup."""
+    aliases = list(entry.get('aliases', ()))
+    if feature_lang in requested_languages:
+        prefix = feature_lang.upper() + ' '
+        aliases += [s[len(prefix):] for s in aliases if s.upper().startswith(prefix) and len(s) > len(prefix)]
+    return aliases
+
+
 def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, language=None):
     """Return exact fact identities without retrieving any manual prose."""
     from knowledge.analysis_router import excluded_instruction_names, route_analysis_request
@@ -124,9 +133,10 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     for original in getattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_facts', ()):
         # Match catalogue identities before loading a technical body. An exact
         # Ladder instruction does not consume every ST/FBD feature in the store.
-        if requested_languages and original['target'].partition('.')[0].lower() not in requested_languages:
+        catalogue_lang = original['target'].partition('.')[0].lower()
+        if requested_languages and catalogue_lang not in requested_languages:
             continue
-        aliases = original.get('aliases', [])
+        aliases = _language_aliases(original, catalogue_lang, requested_languages)
         def matches_alias(alias):
             if alias == '**':
                 return '**' in str(query) and (st_context or str(query).strip() == '**'
@@ -145,11 +155,7 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         feature_languages[feature['target']] = feature_lang
         if requested_languages and feature_lang not in requested_languages:
             continue
-        aliases = list(feature.get('aliases', []))
-        if feature_lang in requested_languages:
-            # A declared alias like "FBD EN/ENO" also matches "EN/ENO" in an FBD project.
-            prefix = feature_lang.upper() + ' '
-            aliases += [alias[len(prefix):] for alias in aliases if alias.upper().startswith(prefix)]
+        aliases = _language_aliases(feature, feature_lang, requested_languages)
         feature_aliases[feature['target']] = aliases
         for alias in aliases:
             if matches_alias(alias):

@@ -223,6 +223,24 @@ def test_authored_runtime_rejects_renamed_original_database(tmp_path, monkeypatc
     assert index_access.index_path() is None
 
 
+@pytest.mark.parametrize('model', ['FX3U', 'Q03UDV', 'L02', 'FX5U'])
+def test_qualified_language_alias_reaches_cpu_scoped_feature(model):
+    from knowledge.structured_facts import structured_fact_targets
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    if not DEFAULT_INSTRUCTION_REGISTRY.selected_owner_database_path():
+        pytest.skip('CPU-scoped language records require an installed owner database')
+
+    def targets(query, language):
+        return set(structured_fact_targets(query, plc_model=model, language=language)['language_features'])
+
+    assert targets('EN/ENO', 'st') == {'ST.CALL.ENENO'}
+    assert targets('EN/ENO', 'fbd') == {'FBD.EXECUTION'}
+    assert targets('FBD 与 ST 的 EN/ENO', 'fbd') == {'FBD.EXECUTION', 'ST.CALL.ENENO'}
+    assert targets('FBD 主程序调用 ST FB 的 EN/ENO', 'fbd') == {
+        'FBD.CALL.BINDING', 'FBD.EXECUTION', 'ST.CALL.ENENO'}
+    assert not targets('EN/ENO', 'ladder')
+
+
 def test_authored_runtime_manifest_cases_and_exact_model_boundaries():
     from knowledge.fact_corpus import resolve, CORPUS_KIND
     from knowledge.retriever import retrieve_fact_aware_knowledge, build_knowledge_context

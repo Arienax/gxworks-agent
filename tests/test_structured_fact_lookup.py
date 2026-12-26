@@ -16,30 +16,26 @@ from hypothesis import given, settings, strategies as st
 def test_exact_corpus_lookup_keeps_every_explicit_target_and_source_variant(monkeypatch):
     from knowledge import fact_corpus
 
-    class Cursor:
-        def __init__(self, rows):
-            self.rows = rows
-        def fetchone(self):
-            return self.rows[0] if self.rows else None
-        def fetchall(self):
-            return self.rows
-
-    class Connection:
-        def execute(self, query, arguments=()):
-            if "key='corpus_kind'" in query:
-                return Cursor([(fact_corpus.CORPUS_KIND,)])
-            if "key='fact_bundle_version'" in query:
-                return Cursor([])
-            target = arguments[1]
-            # A shared target can have more than fifty independent source
-            # conditions; the later explicit target must also survive.
-            count = 55 if target == 'MOV' else 1
-            return Cursor([{'id': f'{target}:{i}', 'payload_json': '{"metadata":{}}'}
-                           for i in range(count)])
-
-    monkeypatch.setattr(fact_corpus, 'chunk_result', lambda row, *args: dict(row))
-    result = fact_corpus.resolve('instruction', ['MOV', 'ANDF'],
-                                plc_model='FX3U', connection=Connection())
+    # Use SQLite for metadata, provenance queries and the same join/order as a shipped store.
+    from contextlib import closing
+    with closing(sqlite3.connect(':memory:')) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE meta(key TEXT, value TEXT);
+            CREATE TABLE chunks(id TEXT PRIMARY KEY);
+            CREATE TABLE facts(id TEXT, kind TEXT, target TEXT, plc_model TEXT,
+                               chunk_id TEXT, payload_json TEXT);
+        """)
+        connection.execute("INSERT INTO meta VALUES ('corpus_kind', ?)", (fact_corpus.CORPUS_KIND,))
+        for op, count in [('MOV', 55), ('ANDF', 1), ('LD', 1)]:
+            for n in range(count):
+                ident = f'{op}:{n}'
+                connection.execute('INSERT INTO chunks VALUES (?)', (ident,))
+                connection.execute('INSERT INTO facts VALUES (?,?,?,?,?,?)',
+                                   (ident, 'instruction', op, 'FX3U', ident, '{"metadata":{}}'))
+        monkeypatch.setattr(fact_corpus, 'chunk_result', lambda row, *a, **kw: dict(row))
+        result = fact_corpus.resolve('instruction', ['MOV', 'ANDF'], plc_model='FX3U', connection=connection)
+    assert {r['id'] for r in result} == {f'MOV:{n}' for n in range(55)} | {'ANDF:0'}
     assert len(result) == 56
     assert result[-1]['id'] == 'ANDF:0'
 
@@ -262,7 +258,7 @@ def test_broad_rrf_scores_only_candidate_channel_ranks(monkeypatch, tmp_path, qu
     monkeypatch.setattr(core, "_schema", lambda *a: {"chunks": {}})
     monkeypatch.setattr(core, "_load_meta", lambda *a: {})
     monkeypatch.setattr(core, "_fetch_chunks", lambda *a: rows)
-    monkeypatch.setattr(core, "_chunk_result", lambda row, *a: row)
+    monkeypatch.setattr(core, "_chunk_result", lambda row, *a, **kw: row)
     monkeypatch.setattr(core, "_fts_match_quality", lambda *a: (1.0, []))
     monkeypatch.setattr(core, "_broad_metadata_references", lambda *a, **k: [
         {"kind": "id", "value": "metadata", "match_type": "manual_section", "matched": "", "rank": 0},
@@ -518,7 +514,9 @@ def test_process_facts_resolve_official_operating_sections_and_preserve_raw_sour
             assert row["structured_lookup"] is True
     fx5 = resolve_process_records(needs, plc_model='FX5U')
     assert {r['fact_target'] for r in fx5} == {'FIRST_SCAN','TIMER'}
-    assert all(r['plc_models'] == ['FX5U'] and r['revision'] in {'AG','AB'} for r in fx5)
+    assert all(r['plc_models'] == ['FX5U'] for r in fx5)
+    assert {r['fact_target']: (r['manual_number'], r['revision']) for r in fx5} == {
+        'FIRST_SCAN': ('JY997D55401', 'AH'), 'TIMER': ('JY997D55801', 'AC')}
     first = json.loads(next(r['text'] for r in fx5 if r['fact_target']=='FIRST_SCAN'))
     assert first['conditions'] == {'program_type':'scan','initial_execution_program':False}
     timer = json.loads(next(r['text'] for r in fx5 if r['fact_target']=='TIMER'))
@@ -736,10 +734,12 @@ def test_model_facing_instruction_fact_uses_split_lane_headers():
     ]
 
 
-def test_local_instruction_fallback_keeps_contract_and_step_width_provenance_separate(tmp_path, monkeypatch):
+def test_local_instruction_fallback_keeps_contract_and_step_width_provenance_separate(monkeypatch):
     # Exercise a genuinely unavailable manual index, not a particular mnemonic
     # that happened to be missing from a prior catalogue revision.
-    monkeypatch.setattr(index_access, "index_path", lambda: tmp_path / "not-installed.sqlite")
+    from knowledge import fact_corpus
+    monkeypatch.setattr(index_access, "index_path", lambda: None)
+    monkeypatch.setattr(fact_corpus, "runtime_index_path", lambda kind=None: None)
     rows = resolve_instruction_records(
         [{"opcode": "RST", "base_opcode": "RST", "operands": ["D10"]}],
         plc_model="FX3U",
@@ -2052,12 +2052,21 @@ def test_overlapping_cpu_packets_cannot_hide_conflicting_behaviour():
     ('EN/ENO', 'fbd', {'FBD.CALL.ENENO'}),
     ('FBD 主程序调用 ST FB 的 EN/ENO', 'fbd', {'ST.CALL.ENENO', 'FBD.CALL.ENENO'}),
 ])
-def test_language_targets_keep_both_sides_of_a_mixed_language_call(monkeypatch, query, language, expected):
+@pytest.mark.parametrize('qualified', [True, False])
+def test_language_targets_keep_both_sides_of_a_mixed_language_call(monkeypatch, query, language, expected, qualified):
     from knowledge.structured_facts import structured_fact_targets
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
-    monkeypatch.setattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_facts', [
-        {'target': target, 'aliases': ['EN/ENO']} for target in ['ST.CALL.ENENO', 'FBD.CALL.ENENO']])
+    features = {
+        lang + '.CALL.ENENO': dict(target=lang + '.CALL.ENENO', language=lang.lower(),
+                                   aliases=[lang + ' EN/ENO' if qualified else 'EN/ENO'])
+        for lang in ('ST', 'FBD')}
+    monkeypatch.setattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_facts', list(features.values()))
+    monkeypatch.setattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_feature',
+                        lambda target, *, cpu: features.get(target) if cpu == 'FX3U' else None)
     assert set(structured_fact_targets(query, plc_model='FX3U', language=language)['language_features']) == expected
+    assert structured_fact_targets(query, plc_model='FX5U', language=language)['language_features'] == []
+    if qualified:
+        assert structured_fact_targets('EN/ENO', plc_model='FX3U')['language_features'] == []
 
 
 def test_zero_supplementary_slots_keeps_explicit_targets_in_generation():
