@@ -166,8 +166,9 @@ def test_repeated_guard_does_not_guess_beyond_its_local_proof(mode):
     ("FX3U", "T0", "COIL", "NC", True), ("FX3U", "T200", "COIL", "NC", True),
     ("FX3U", "T250", "COIL", "NC", False), ("FX3U", "T0", "PLS", "NC", False),
     ("FX3U", "T0", "COIL", "NO", False), ("FX5U", "T0", "COIL", "NC", True),
-    ("FX3G", "T0", "COIL", "NC", False), ("FX5UC", "T0", "COIL", "NC", False),
-    ("Q03UDV", "T0", "COIL", "NC", False),
+    ("FX3G", "T0", "COIL", "NC", True), ("FX5UC", "T0", "COIL", "NC", True),
+    ("Q03UDV", "T0", "COIL", "NC", True), ("FX1N", "T250", "COIL", "NC", False),
+    ("L02", "T0", "COIL", "NC", True), ("R04CPU", "T0", "COIL", "NC", True),
 ])
 def test_timer_output_feedback_uses_known_disable_behavior_and_explicit_contacts(model, timer_address, output_type, timer_kind, expected):
     data = ladder(rung(1, inputs=[contact(timer_kind, "M10")], outputs=[timer(timer_address, "K20")]),
@@ -186,8 +187,8 @@ def test_timer_feedback_does_not_assume_a_contact_resets_with_another_timer_writ
 
 
 @pytest.mark.parametrize("model,source", [
-    ("FX3U", "JY997D16601-Rev.R:pdf100,101"),
-    ("FX5U", "JY997D55801-Rev.AB:pdf136,137"),
+    ("FX3U", "JY997D16601-Rev.R:pdf100,101,102"),
+    ("FX5U", "JY997D55801-Rev.AC:pdf138,139,140"),
 ])
 def test_timer_feedback_cites_the_exact_cpu_runtime_source(model, source):
     data = ladder(

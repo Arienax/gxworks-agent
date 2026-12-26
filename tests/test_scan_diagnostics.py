@@ -36,7 +36,7 @@ def test_menu_control_facts_and_exact_legacy_reconstruction():
     menu = 'FX3U/FX3UC'
     for key in ('always_on', 'first_scan', 'timers'):
         assert control_runtime_facts(menu)[key] == control_runtime_facts('FX3U')[key]
-    for unknown in ('FX3U/FX1S', 'FX3U/', 'FX3U/FX3UC/FX5U', 'FX2N/FX2NC', 'FX5U/FX5UC', 'UNKNOWN', None):
+    for unknown in ('FX3U/FX1S', 'FX3U/', 'FX3U/FX3UC/FX5U', 'FX2N/FX1NC', 'FX5U/FX5UC', 'UNKNOWN', None):
         assert not control_runtime_facts(unknown)
     token = _scan_revision.set('before_menu_facts')
     try:

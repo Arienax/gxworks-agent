@@ -682,7 +682,7 @@ def diagnose_scan(networks, *, plc_model, devices=None, config=None):
         for device in step.writes:
             writers[device].append(step)
     from plc.runtime_semantics import _scan_revision
-    legacy = _scan_revision.get() != 'current'
+    legacy = _scan_revision.get() in {'before_menu_facts', 'before_decoders'}
     decoded = {} if legacy else _decoded_states(view, writers)
     if not legacy:
         # Source-only plans (including GX3 validation) may carry a rung

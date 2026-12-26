@@ -183,7 +183,7 @@ def test_time_up_survives_a_higher_preset_until_disabled_or_reset(model, page):
     cpu = machine(model, {}, 'LD M0', 'OUT T0 D1', 'LD M1', 'RST T0', 'LD T0', 'OUT M2')
     for drive, reset, preset, elapsed, value, done in [
             (True, False, 2, 200, 2, True), (True, False, 7, 300, 2, True),
-            (True, True, 7, 400, 0, False), (True, False, 7, 200, 2, False),
+            (True, True, 7, 400, 0, False), (True, False, 7, 200, 0 if model in FX else 2, False),
             (True, False, 7, 700, 7, True), (False, False, 7, 800, 0, False)]:
         cpu.scan({'inputs': {'M0': drive, 'M1': reset, 'D1': preset}, 'timer_elapsed_ms': {'T0': elapsed}})
         assert not cpu.gaps and cpu.memory['T0'] == value and cpu.memory['M2'] is done
@@ -342,3 +342,40 @@ def test_scan_pulse_does_not_cross_program_types_or_acquire_a_clock_phase():
     context = normalize_execution_context({**SCAN, 'clock_phases_ms': {'SM412': 0}})
     cpu = machine('R04CPU', {}, 'LD SM412', 'OUT M0', context=context)
     assert [cpu.scan({'timestamp_ms': ms})['after']['M0'] for ms in (499, 500, 999, 1000)] == [False, True, True, False]
+
+
+@pytest.mark.parametrize('model', ['Q00J', 'Q02PH', 'Q12PRH', 'Q03UDV', 'L02', *R, *LH, *MX])
+@pytest.mark.parametrize('reset_first', [True, False])
+def test_reset_clears_the_counter_coil_even_with_the_out_guard_held_on(model, reset_first):
+    # QnU SH080807ENG-AF p375, L SH080889ENG-Z p311, R SH081264ENG-AR
+    # p395, iQ-L SH082170CHN-H p499, MX-R SH082641ENG-E p439.
+    count, reset = ('LD M0', 'OUT C0 K3'), ('LD M1', 'RST C0')
+    lines = reset + count if reset_first else count + reset
+    cpu = machine(model, {'C0': 0, 'C0.contact': False}, *lines)
+    for drive, clear, expected in [(False, False, 0), (True, False, 1),
+                                   (True, True, 1 if reset_first else 0), (True, False, 1)]:
+        cpu.scan({'inputs': {'M0': drive, 'M1': clear}})
+        assert not cpu.gaps and cpu.memory['C0'] == expected
+        assert cpu.memory['C0.contact'] is False
+
+
+@pytest.mark.parametrize('model', FX)
+def test_fx5_reset_image_inhibits_pulses_until_reset_executes_off(model):
+    # JY997D55401-AH p67, including a rising edge while reset remains ON.
+    cpu = machine(model, {'C0': 0, 'C0.contact': False},
+                  'LD M1', 'RST C0', 'LD M0', 'OUT C0 K1')
+    for drive, clear, expected in [(False, False, 0), (True, False, 1), (False, True, 0),
+                                   (True, True, 0), (False, False, 0), (True, False, 1)]:
+        cpu.scan({'inputs': {'M0': drive, 'M1': clear}})
+        assert not cpu.gaps and cpu.memory['C0'] == expected
+        assert cpu.memory['C0.contact'] is bool(expected)
+
+
+@pytest.mark.parametrize('model', ['Q03UDV', 'L02', 'R04CPU', 'L04HCPU', 'MXR300-16'])
+def test_returning_to_a_previous_counter_uses_its_own_coil_state(model):
+    cpu = machine(model, {'C0': 0, 'C1': 0, 'C0.contact': False, 'C1.contact': False},
+                  'LD M0', 'OUT C0Z0 K2')
+    for i, drive, c0, c1 in [(0, False, 0, 0), (1, False, 0, 0), (0, True, 1, 0),
+                             (1, True, 1, 1), (0, True, 1, 1)]:
+        cpu.scan({'inputs': {'M0': drive, 'Z0': i}})
+        assert not cpu.gaps and (cpu.memory['C0'], cpu.memory['C1']) == (c0, c1)

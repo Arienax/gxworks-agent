@@ -103,7 +103,7 @@
         "devices": {"manual_id": "jy997d55401ah", "manual_number": "JY997D55401", "revision": "AH", "pdf_pages": [58, 62, 64, 65, 66, 67, 68, 70, 86, 87]},
         "index_pages": [69, 70],
         "timer": {"device_pages": [62, 63, 64], "units_ms": {"OUT": 100, "OUTH": 10, "OUTHS": 1}, "max_preset": 32767, "zero_preset": "next_cycle", "adjustable": false},
-        "counter": {"device_pages": [65, 66], "max_preset": 65535, "zero_preset": 1},
+        "counter": {"device_pages": [65, 66, 67], "reset": "inhibit_until_off", "max_preset": 65535, "zero_preset": 1},
         "forms": [
           {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [120, 121, 122]},
           {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [123, 124, 125, 126]},
@@ -129,7 +129,7 @@
         "devices": {"manual_id": "sh081264engar", "manual_number": "SH-081264ENG", "revision": "AR", "pdf_pages": [376, 377, 404]},
         "index_pages": [403, 404, 405],
         "timer": {"device_pages": [385, 390], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 32767, "zero_preset": "immediate", "adjustable": true},
-        "counter": {"device_pages": [393], "max_preset": 65535, "zero_preset": 1},
+        "counter": {"device_pages": [393, 394, 395], "reset": "clear_coil", "max_preset": 65535, "zero_preset": 1},
         "forms": [
           {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [156, 157]},
           {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [159, 160]},
@@ -154,7 +154,7 @@
         "devices": {"manual_id": "sh082170chnh", "manual_number": "SH-082170CHN", "revision": "H", "pdf_pages": [484, 508]},
         "index_pages": [507, 508, 509],
         "timer": {"device_pages": [492, 497], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 32767, "zero_preset": "immediate", "adjustable": true},
-        "counter": {"device_pages": [498], "max_preset": 65535, "zero_preset": 1},
+        "counter": {"device_pages": [498, 499], "reset": "clear_coil", "max_preset": 65535, "zero_preset": 1},
         "forms": [
           {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [144, 145]},
           {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [146, 147]},
@@ -179,7 +179,7 @@
         "devices": {"manual_id": "sh082641enge", "manual_number": "SH-082641ENG", "revision": "E", "pdf_pages": [50, 418, 449]},
         "index_pages": [448, 449, 450],
         "timer": {"device_pages": [428, 434], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 65535, "zero_preset": "immediate", "adjustable": true},
-        "counter": {"device_pages": [437], "max_preset": 65535, "zero_preset": null},
+        "counter": {"device_pages": [437, 438, 439], "reset": "clear_coil", "max_preset": 65535, "zero_preset": null},
         "forms": [
           {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [206, 207]},
           {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [208, 209]},
@@ -205,7 +205,7 @@
         "devices": {"manual_id": "sh082634engf", "manual_number": "SH-082634ENG", "revision": "F", "pdf_pages": [57, 480, 510]},
         "index_pages": [509, 510, 511],
         "timer": {"device_pages": [490, 496], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 65535, "zero_preset": "immediate", "adjustable": true},
-        "counter": {"device_pages": [499], "max_preset": 65535, "zero_preset": null},
+        "counter": {"device_pages": [499, 500, 501], "reset": "clear_coil", "max_preset": 65535, "zero_preset": null},
         "forms": [
           {"names": ["LD", "LDI", "AND", "ANI", "OR", "ORI"], "section": "Contacts", "pdf_pages": [212, 213]},
           {"names": ["LDP", "LDF", "ANDP", "ANDF", "ORP", "ORF"], "section": "Edge contacts", "pdf_pages": [214, 215]},
@@ -230,7 +230,7 @@
           "scope": "Standard control only (p.420). Controller names on pp.52, 59 and drive axis counts on p.286 identify MXF100S N32/P32 (no axis), -8 and -16 despite the cover list."},
         "index_pages": [450, 451, 452],
         "timer": {"device_pages": [431, 437], "units_ms": {"OUT": 100, "OUTH": 10}, "max_preset": 65535, "zero_preset": "immediate", "adjustable": true},
-        "counter": {"device_pages": [440], "max_preset": 65535, "zero_preset": null}
+        "counter": {"device_pages": [440, 441, 442], "reset": "clear_coil", "max_preset": 65535, "zero_preset": null}
       }
     ]
   },

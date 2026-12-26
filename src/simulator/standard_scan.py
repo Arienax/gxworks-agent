@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
-"""Execution conditions for the documented GX Works3 standard scan subset."""
+"""Execution conditions for documented ordinary scans."""
 from __future__ import annotations
 
 from decimal import Decimal
@@ -13,8 +13,17 @@ from plc.validation import is_bit_device, parse_device_address
 
 
 def _ordinary_tc(prefix, number, facts):
-    return (prefix == 'T' and number <= facts['timers']['OUT'][0]['last']
+    return (prefix == 'T' and any(t['first'] <= number <= t['last'] for t in facts['timers']['OUT'])
             or prefix == 'C' and number <= facts['counter']['last'])
+
+
+def indexed_tc(operand, facts):
+    """SH080809ENG-X pp.155,158. This limit never applies to the preset."""
+    maximum = facts['control'].get('tc_index_max')
+    if maximum is not None:
+        match = re.fullmatch(r'(?:T|C)\d+Z(\d+)', operand, re.I)
+        if match and int(match[1]) > maximum:
+            raise UnknownInstructionSemantics('contact_index_unverified:' + operand)
 
 
 def _check_allocation(parsed, model, device, words=1):
@@ -32,7 +41,8 @@ def _check_allocation(parsed, model, device, words=1):
 
 def contact(device, model, facts):
     parsed = parse_device_address(device, model)
-    if not parsed or not is_bit_device(device, model):
+    if (not parsed or not is_bit_device(device, model)
+            or parsed[0] in {'TS', 'TC', 'CS', 'CC', 'ST', 'LT', 'LC', 'LST'}):
         raise UnknownInstructionSemantics('contact_device_unverified:' + device)
     if parsed[0] in {'T', 'C'} and not _ordinary_tc(*parsed, facts):
         raise UnknownInstructionSemantics('contact_allocation_unverified:' + device)
@@ -49,7 +59,11 @@ def control_target(op, args, model, facts):
         raise UnknownInstructionSemantics('control_device_unverified:' + device)
     prefix, number = parsed
     _check_allocation(parsed, model, device)
-    if op == 'RST' and (_ordinary_tc(prefix, number, facts) or prefix in {'D', 'W', 'R', 'ZR', 'Z'}):
+    gx2 = facts['control'].get('reviewed_gx2')
+    if op == 'RST' and (_ordinary_tc(prefix, number, facts) or prefix in {'D', 'W', 'R', 'ZR', 'Z'}
+                        or gx2 and prefix == 'V'):
+        return
+    if gx2 and prefix == 'S' and op in {'SET', 'RST', 'OUT'} and is_bit_device(device, model):
         return
     if prefix not in {'M', 'L', 'B', 'Y'} or not is_bit_device(device, model):
         raise UnknownInstructionSemantics('control_device_unverified:' + device)
@@ -84,7 +98,8 @@ def preset_operand(operand, model, fact, device):
         preset_value(int(operand[1:]), fact, device)
         return
     parsed = parse_device_address(operand, model)
-    if not parsed or '.' in operand or parsed[0] not in {'D', 'W', 'SD', 'SW', 'R', 'FD', 'ZR', 'RD'}:
+    devices = fact.get('preset_devices', {'D', 'W', 'SD', 'SW', 'R', 'FD', 'ZR', 'RD'})
+    if not parsed or '.' in operand or parsed[0] not in devices:
         raise UnknownInstructionSemantics('preset_operand_unverified:' + operand)
     _check_allocation(parsed, model, operand)
 
@@ -120,6 +135,8 @@ def count_edge(cpu, device, preset, fact, current, prior, location):
         raise UnknownInstructionSemantics('counter_edge_history_unverified')
     if type(value) is not int or not 0 <= value < (1 << fact['bits']) - 1:
         raise UnknownInstructionSemantics('counter_value_out_of_range')
-    value += 1
+    # FX snaps an excessive written value to the preset on the next input.
+    # An OFF coil alone never recomputes the done contact from a changed preset.
+    value = min(value + 1, preset) if fact.get('clamp_on_count') else value + 1
     cpu.write(device, value, location)
     cpu.memory[contact] = value >= preset

@@ -539,6 +539,7 @@ Owns simulator/workbench execution, verification, reporting and GX Works2 simula
 | `tests/test_simulator_reporting.py` | Version-bound simulation report data and evidence, not dialog layout |
 | `tests/test_simulator_verification.py` | focused coverage for simulator verification |
 | `tests/test_simulator_indexed.py` | execution-time Mitsubishi index addressing, memory aliases, CPU-specific numbering and unknown write destinations |
+| `tests/test_gx2_scan.py` | GX Works2 scan control, FX and Q/L timer ranges, clocks and counter limits |
 | `tests/test_gx3_scan.py` | manual-scoped GX Works3 standard scan rules, indexed transfers, system relays, timers, counters and exclusions |
 | `tests/test_simulator_cpu_catalog.py` | native simulator CPU catalog mappings and run-status device policies |
 | `tests/test_simulator_model_routing.py` | CPU model identity routing through native program inspection and simulator entries |

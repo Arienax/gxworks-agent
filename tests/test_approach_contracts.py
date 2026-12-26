@@ -170,7 +170,7 @@ def test_construction_reference_and_ownership_checks(fault,reason):
 
 def test_construction_unknown_cpu_and_unconfirmed_relation_do_not_inherit_fx3u():
     from plc.construction import compile_constructions
-    spec = _construction_spec('FX3UC')
+    spec = _construction_spec('FX3U/FX1S')
     assert not compile_constructions(spec)['instances']
     spec.pop('plc_model')
     assert not compile_constructions(spec)['instances']
@@ -187,13 +187,19 @@ def test_construction_unknown_cpu_and_unconfirmed_relation_do_not_inherit_fx3u()
 def test_every_supported_ladder_cpu_routes_only_source_scoped_constructions(model):
     from plc.construction import compile_constructions
     from plc.runtime_semantics import control_runtime_facts
-    receipt = compile_constructions(_construction_spec(model))
-    if model in {'FX3U', 'Q03UDV'} or control_runtime_facts(model).get('control', {}).get('standard_scan'):
-        assert len(receipt['instances']) == 3 and not receipt['gaps']
-        assert receipt['target_model'] == model
-        assert control_runtime_facts(model)['first_scan']['source']['manual_number']
-    else:
-        assert not receipt['instances'] and receipt['gaps']
+    spec = _construction_spec(model)
+    if model in {'FX0', 'FX0S', 'FX0S/FX0'}:
+        rejected = compile_constructions(spec)
+        assert not rejected['instances'] and 'D100' in rejected['gaps'][0]['reason']
+        values = spec['behavior_constraints'][0]['values']
+        values['D10'] = values.pop('D100')
+    receipt = compile_constructions(spec)
+    assert len(receipt['instances']) == 3 and not receipt['gaps']
+    assert receipt['target_model'] == model
+    assert control_runtime_facts(model)['first_scan']['source']['manual_number']
+    if not model.startswith('FX'):
+        body = str(receipt['instances'][0]['rungs'])
+        assert 'ZRST' not in body and 'RST M120' in body and 'RST M159' in body
 
 
 def test_behavior_confirmation_provenance_and_positive_projection():
@@ -248,6 +254,7 @@ def test_constructor_reserves_multiword_operands_and_rejects_overlapping_effect_
 def test_inapplicable_known_reference_remains_gap_and_unknown_reference_is_violation():
     from plc.construction import materialize_construction_references, apply_construction_check
     spec = _construction_spec('FX3UC')
+    spec['behavior_constraints'][0]['execution_context']['program_type'] = 'interrupt'
     _,receipt = materialize_construction_references({'r':[{'construct':'init'}]},spec)
     assert receipt['gaps'] and not receipt['reference_violations']
     result = apply_construction_check({'status':'no_violation_found_in_tested_scope','activation_blocked':False},receipt)

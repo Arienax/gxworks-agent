@@ -39,7 +39,8 @@ def gx3_scan_groups():
 
 def standard_scan_issue(facts, context):
     """Do not apply standard scan evidence to a safety, event or initial program."""
-    if not facts.get('control', {}).get('standard_scan'):
+    control = facts.get('control', {})
+    if not (control.get('standard_scan') or control.get('reviewed_gx2')):
         return None
     if context.get('program_type', 'scan') != 'scan':
         return 'non_scan_program_unverified'
@@ -98,6 +99,15 @@ def _standard_scan(model):
     timers['source'] = {**source('OUT_T'), 'device_source': device_source('timer'),
                         'conditions': ['ordinary T', 'one execution per scan', 'explicit elapsed time',
                                        'default timer units unless configured']}
+    if iqf:
+        timers['source']['reset_source'] = {**source('RST'), 'pdf_pages': [149, 150, 468]}
+    counter_source = {**source('OUT_C'), 'device_source': device_source('counter')}
+    if model.endswith('PCPU'):
+        counter_source['reset_source'] = {'manual_number': 'SH-082493ENG', 'revision': 'G',
+                                          'pdf_pages': [479, 480, 481]}
+    elif model.endswith('PSFCPU'):
+        counter_source['reset_source'] = {'manual_number': 'SH-082503ENG', 'revision': 'B',
+                                          'pdf_pages': [304, 305, 306]}
     return {
         'scope': _control_facts()['gx3_standard']['scope'],
         'control': control, 'transfers': {'MOV': 16, 'DMOV': 32},
@@ -111,7 +121,7 @@ def _standard_scan(model):
         'clock_relays': clock, 'clock_relays_source': relay, 'timers': timers,
         'counter': {'first': 0, 'last': last('C'), 'bits': 16, 'trigger': 'rising',
                     'holds_on_disable': True, 'stops_at_preset': True, **group['counter'],
-                    'source': {**source('OUT_C'), 'device_source': device_source('counter')}},
+                    'source': counter_source},
     }
 
 
@@ -122,6 +132,11 @@ def control_runtime_facts(plc_model):
     for group in gx3_scan_groups():
         if model in group['models']:
             return copy.deepcopy(_standard_scan(model))
+    if _scan_revision.get() == 'current':
+        from plc.gx2_scan_facts import gx2_scan
+        return copy.deepcopy(gx2_scan(model))
+    # Rebuild a complete IR from a previous release only. These records
+    # predate the CPU-specific scan review and never drive current execution.
     facts = {}
     for group in data.get('reviewed_groups', []):
         if model in group['models']:
@@ -149,7 +164,7 @@ def first_scan_fact(plc_model, execution_context=None):
             'unverified_conditions': missing}
 
 
-def timer_runtime_fact(plc_model, address, opcode='OUT', *, execution_context=None):
+def timer_runtime_fact(plc_model, address, opcode='OUT', *, execution_context=None, devices=None):
     control = control_runtime_facts(plc_model)
     context = execution_context or {}
     if standard_scan_issue(control, context):
@@ -162,6 +177,23 @@ def timer_runtime_fact(plc_model, address, opcode='OUT', *, execution_context=No
             if interval['first'] <= int(match[1]) <= interval['last']:
                 result = {**interval, 'target_model': plc_model, 'form': form,
                           'device': str(address).upper(), 'source': copy.deepcopy(facts['source'])}
+                if selector := result.get('selector'):
+                    values = devices if devices is not None else context.get('devices', {})
+                    selected = values.get(selector) if isinstance(values, Mapping) else None
+                    if minimum := result.get('selector_since'):
+                        version = str(context.get('cpu_version', ''))
+                        if not re.fullmatch(r'[0-9]+\.[0-9]{2}', version):
+                            if selected is not False:
+                                return None
+                        elif tuple(map(int, version.split('.'))) < tuple(map(int, minimum.split('.'))):
+                            if str(plc_model).upper() != 'FX0' and selected is not False:
+                                return None
+                            selected = False
+                    if type(selected) is not bool:
+                        return None
+                    if selected:
+                        result['unit_ms'] = result['alternate_unit_ms']
+                    result['selector_value'] = selected
                 simulation = context.get('simulation', {})
                 settings = simulation.get('timer_units_ms', {}) if isinstance(simulation, Mapping) else None
                 if not isinstance(settings, Mapping):
@@ -173,7 +205,7 @@ def timer_runtime_fact(plc_model, address, opcode='OUT', *, execution_context=No
                         return None
                     if not result.get('adjustable') and value != result['unit_ms']:
                         return None
-                    step = Decimal('1') if form == 'OUT' else Decimal('0.01')
+                    step = Decimal(str(result.get('unit_step_ms', 1 if form == 'OUT' else 0.01)))
                     if Decimal(str(value)) % step:
                         return None
                     result.update(unit_ms=value, configured=True)

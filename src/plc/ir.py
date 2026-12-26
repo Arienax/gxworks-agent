@@ -372,12 +372,19 @@ def _zero_reset_range(operands: Sequence[Any], plc_model: str) -> Optional[Set[s
     range resets only its first device. Counter widths must not be mixed.
     Address validity and X/Y numbering remain owned by the CPU validator.
     """
-    from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address
+    from plc.validation import SUPPORTED_PLC_MODELS, device_address_radix, parse_device_address
+    from plc.runtime_semantics import _scan_revision, control_runtime_facts
+    from plc.target_identity import SERIES_FX, target_family
 
     model = str(plc_model or "FX3U").strip().upper()
-    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve("ZRST")
-    if (model not in SUPPORTED_PLC_MODELS or len(operands) != 2
-            or spec is None or not spec.supports_cpu(model)):
+    if model not in SUPPORTED_PLC_MODELS or len(operands) != 2:
+        return None
+    legacy = _scan_revision.get() != 'current'
+    if legacy:
+        spec = DEFAULT_INSTRUCTION_REGISTRY.resolve("ZRST")
+        if spec is None or not spec.supports_cpu(model):
+            return None
+    elif 'ZRST' not in control_runtime_facts(model).get('control', {}).get('forms', ()):
         return None
     first = parse_device_address(str(operands[0]).strip(), model)
     last = parse_device_address(str(operands[1]).strip(), model)
@@ -387,13 +394,16 @@ def _zero_reset_range(operands: Sequence[Any], plc_model: str) -> Optional[Set[s
     end = last[1]
     if prefix not in {"Y", "M", "S", "T", "C", "D"}:
         return None
-    # FX5 Y numbering is not corroborated by the current CPU address policy.
-    # Keep endpoint access conservative instead of inventing interior devices.
-    if model == "FX5U" and prefix == "Y":
+    # JY997D34701-M pp.227-230, JY997D16601-R pp.318-321 and
+    # JY997D55801-AC pp.321-323. FX5 uses a distinct LC namespace.
+    if legacy and model == "FX5U" and prefix == "Y":
         return None
-    if model == "FX3U" and prefix == "C" and (start < 200) != (end < 200):
+    classic = model == 'FX3U' if legacy else target_family(model) == SERIES_FX
+    if classic and prefix == "C" and (start < 200) != (end < 200):
         return None
-    radix = "o" if model == "FX3U" and prefix == "Y" else "d"
+    radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, model)]
+    if legacy and model != 'FX3U':
+        radix = 'd'
     addresses = {prefix + format(index, radix) for index in range(start, max(start, end) + 1)}
     # An interior hole in a CPU namespace cannot prove full initialization.
     if any(parse_device_address(address, model) is None for address in addresses):
@@ -1343,10 +1353,14 @@ def _validated_ir(program, *, confirmed_spec=None, validate_ladder=True, require
     rebuilt = build_plc_ir(ladder, **options)
     mismatch = _ir_mismatch(program, rebuilt)
     if mismatch in {'networks', 'timing', 'analysis'}:
-        # M8002 used to be classified as LEVEL under the menu spelling.
-        # Accept a complete previous reconstruction, never a mix of versions.
+        # A previous GX2 IR may use a narrower special-device and timing
+        # table. Accept a complete reconstruction, never a mix of versions.
         from plc.runtime_semantics import _scan_revision
-        revisions = ['before_menu_facts'] if options['plc_model'] == 'FX3U/FX3UC' else []
+        from plc.gx2_scan_facts import gx2_scan
+        revisions = (['before_gx2_review'] if gx2_scan(options['plc_model'])
+                     or options['plc_model'].startswith('FX5') else [])
+        if options['plc_model'] == 'FX3U/FX3UC':
+            revisions.append('before_menu_facts')
         if mismatch == 'analysis':
             revisions.append('before_decoders')
         for revision_name in revisions:

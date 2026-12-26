@@ -115,11 +115,8 @@ def test_reviewed_boolean_control_needs_no_unrelated_startup_fact(language,model
     program=({'st_code':'M20 := M0 AND NOT(M1);'} if language=='st' else _bounded_ladder((['NO M0','NC M1'],['COIL M20'])))
     report=check_bounded_traces(program,spec,[trace])
     assert report['status']=='no_violation_found_in_tested_scope',report
-    if model == 'Q03UDV':
-        assert report['first_scan_fact']['available'] is True
-        assert report['first_scan_fact']['devices'] == ['SM402']
-    else:
-        assert report['first_scan_fact']['available'] is False
+    assert report['first_scan_fact']['available'] is True
+    assert report['first_scan_fact']['devices'] == (['M8002'] if model.startswith('FX') else ['SM402'])
     assert not report['unsupported_or_missing']
     wrong=({'st_code':'IF M1 THEN M20 := FALSE; END_IF; M20 := M0;'} if language=='st' else
            _bounded_ladder((['NO M1'],['RST M20']),(['NO M0'],['COIL M20'])))
@@ -140,10 +137,10 @@ def test_q03udv_first_scan_is_bound_to_scan_context(context, available):
     assert fact['available'] is available
     assert fact['devices'] == ['SM402']
     for model in ('Q03UDE', 'FX1S', 'L02'):
-        assert first_scan_fact(model, context)['available'] is False
+        assert first_scan_fact(model, context)['available'] is available
 
 
-@pytest.mark.parametrize('model',['FX1NC','Q03UD','L02S','FX2N/FX2NC'])
+@pytest.mark.parametrize('model',['QJ72LP25/QJ72BR15(RemoteI/O)', 'Q04UDV/FX3U', 'L04SH', 'R16NCCPU'])
 def test_reviewed_control_groups_never_supply_facts_to_unreviewed_members(model):
     from simulator.bounded import check_bounded_traces
     from plc.runtime_semantics import control_runtime_facts
@@ -157,6 +154,7 @@ def test_reviewed_control_groups_never_supply_facts_to_unreviewed_members(model)
 def test_missing_startup_semantics_still_block_initialization_claims(model):
     from simulator.bounded import check_bounded_traces
     spec=_bounded_spec([_bounded_row('boot','initialize',values={'M20':False})],model)
+    spec['selected_approach']['construction_plan']['execution_context'].pop('program_type')
     report=check_bounded_traces(_bounded_ladder((['NO M0'],['RST M20'])),spec,
         [{'initial':{'M20':True},'frames':[{'inputs':{'M0':True}}]}])
     assert report['status']=='unverified'
@@ -461,7 +459,7 @@ def test_digit_specified_transfer_crosses_octal_boundary_and_preserves_neighbour
 
 
 @pytest.mark.parametrize('enabled_at_reset', [False, True])
-def test_timer_reset_uses_explicit_reset_instant_only_when_already_running(enabled_at_reset):
+def test_fx_timer_reset_is_held_until_the_reset_instruction_executes_off(enabled_at_reset):
     from simulator.bounded import ScanMachine
     machine = ScanMachine(_bounded_ladder((['NO X0'],['OUT T0 K10']),(['NO X1'],['RST T0'])),
         plc_model='FX3U', initial={'T0':0,'T0.contact':False}, execution_context={'program_type':'scan'})
@@ -469,7 +467,11 @@ def test_timer_reset_uses_explicit_reset_instant_only_when_already_running(enabl
     result = machine.scan({'timestamp_ms':500,'inputs':{'X0':enabled_at_reset,'X1':True}})
     assert result['after']['T0'] == 0 and result['after']['T0.contact'] is False
     result = machine.scan({'timestamp_ms':600,'inputs':{'X0':True,'X1':False}})
-    assert result['after']['T0'] == (1 if enabled_at_reset else 0)
+    # JY997D16601-R pp.218,232. OUT precedes RST, so this scan
+    # evaluates the timer while the reset image is still set.
+    assert result['after']['T0'] == 0 and not result['after']['T0.contact']
+    result = machine.scan({'timestamp_ms':700,'inputs':{'X0':True,'X1':False}})
+    assert result['after']['T0'] == 1
     assert not machine.gaps
 
 

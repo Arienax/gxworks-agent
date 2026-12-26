@@ -151,6 +151,8 @@ class ScanMachine:
         self.previous_enables = copy.deepcopy(previous_enables or {})
         self.facts = control_runtime_facts(plc_model)
         self.standard = self.facts.get('control', {}).get('standard_scan', False)
+        self.gx2 = self.facts.get('control', {}).get('reviewed_gx2', False)
+        self.reviewed = self.standard or self.gx2
         self.scope_issue = standard_scan_issue(self.facts, self.execution_context)
         self.has_owner_store = DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store
         self.first = first_scan_fact(plc_model, execution_context)
@@ -191,6 +193,11 @@ class ScanMachine:
         self.applications = applications if applications is not None else {}
         self.timer_starts = copy.deepcopy(timer_started_at_ms or {})
         self._drive_targets = {}
+        # Keep the drive and reset images per physical device. A live index
+        # may select a second device, then come back to the first.
+        self._coil_history = {}
+        self._reset_images = {}
+        self._reset_mode = self.facts.get('counter', {}).get('reset')
         self.timer_held_ms = {}
         self.timestamp_ms = None
         from simulator.st_execution import ExecutionBudget
@@ -212,7 +219,7 @@ class ScanMachine:
 
     def write(self, address, value, location, kind='word', bits=16):
         address = effective_device(address, self.memory, self.model, double=bits == 32)
-        if self.standard and address in self.system_bits:
+        if self.reviewed and address in self.system_bits:
             raise UnknownInstructionSemantics('system_relay_write_unverified:' + address)
         devices = digit_specified_devices(address, self.model)
         if devices is not None:
@@ -442,10 +449,11 @@ class ScanMachine:
                     or self.timestamp_ms is not None and timestamp < self.timestamp_ms):
                 raise ValueError('explicit_clock_not_monotonic')
             self.timestamp_ms = timestamp
-            clocks = self.facts.get('clock_relays', {})
-            for address, phase in self.execution_context.get('clock_phases_ms', {}).items():
-                if fact := clocks.get(address):
-                    self.memory[address] = (timestamp + phase) % (fact['off_ms'] + fact['on_ms']) >= fact['off_ms']
+        clocks = self.facts.get('clock_relays', {})
+        for address, phase in self.execution_context.get('clock_phases_ms', {}).items():
+            if fact := clocks.get(address):
+                self.memory[address] = (None if timestamp is None else
+                                        (timestamp + phase) % (fact['off_ms'] + fact['on_ms']) >= fact['off_ms'])
         before = copy.deepcopy(self.memory)
         if self.scope_issue:
             self.gap(self.scope_issue, {})
@@ -481,14 +489,23 @@ class ScanMachine:
                     if record_kind != 'instruction':
                         raise UnknownInstructionSemantics('source_record_' + record_kind + '_unverified')
                     self._require_bundled_instruction(op)
-                    if (self.standard and op in {'MPS', 'MRD', 'MPP', 'OUTHS', 'ZRST'}
+                    if (self.reviewed and op in {'MPS', 'MRD', 'MPP', 'OUTHS', 'ZRST'}
                             and op not in self.facts['control']['forms']):
                         raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
+                    if self.gx2:
+                        if (op in {'LDP', 'LDF', 'ANDP', 'ANDF', 'ORP', 'ORF', 'OUTH'}
+                                and op not in self.facts['control']['forms']):
+                            raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
+                        if pending_indices and (op in {'OUT', 'OUTH', 'RST', 'ANI', 'ORI'}
+                                                or _CONTACT_FORM.fullmatch(op)):
+                            standard_scan.indexed_tc(args[0], self.facts)
                     if not self.facts.get('control') and not (op.startswith('ST_') or (op in {'PWM', 'DPWM'} and self.pwm.enabled) or op in
                             {'LD','LDI','AND','ANI','OR','ORI','ORB','ANB','MPS','MRD','MPP','END','NOP',*self.facts.get('transfers',{})}):
                         raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
                     if (pending_indices and not op.startswith(('LD', 'AND', 'OR', 'ST_')) and op not in ('ANI', 'ORI')
-                            and (accumulator is not False or op in ('OUT', 'OUTH', 'OUTHS', 'PLS', 'PLF'))):
+                            and (accumulator is not False or op in ('OUT', 'OUTH', 'OUTHS', 'PLS', 'PLF')
+                                 or op == 'RST' and self._reset_mode == 'inhibit_until_off'
+                                 and args[0].startswith(('C', 'T')))):
                         args, access, read_error = self._indexed_arguments(op, args, pending_indices)
                         pending_indices = None
                         if read_error:
@@ -561,7 +578,7 @@ class ScanMachine:
                                      '>=': left >= right, '<=': left <= right, '>': left > right, '<': left < right}[suffix]
                         else:
                             device = effective_device(args[0], self.memory, self.model) if pending_indices else args[0]
-                            if self.standard:
+                            if self.reviewed:
                                 standard_scan.contact(device, self.model, self.facts)
                             value = self.bit(device)
                             if suffix == 'I':
@@ -588,7 +605,7 @@ class ScanMachine:
                         accumulator = (_and if op == 'ANB' else _or)(logic_stack.pop(), accumulator)
                         continue
                     if op == 'MPS':
-                        if self.standard and len(saved) >= self.facts['control']['max_stack_depth']:
+                        if self.reviewed and len(saved) >= self.facts['control']['max_stack_depth']:
                             raise UnknownInstructionSemantics('shared_stack_overflow')
                         saved.append(accumulator)
                         continue
@@ -600,26 +617,32 @@ class ScanMachine:
                     if op in {'END', 'NOP'}:
                         continue
                     prior = self.previous_enables.get(position)
-                    if (self.standard and op in {'OUT', 'OUTH', 'OUTHS'} and args
+                    if (self.reviewed and op in {'OUT', 'OUTH', 'OUTHS'} and args
                             and args[0].startswith(('T', 'C'))):
                         # A changed index must not transfer the previous device's
                         # edge / zero-preset history to another T or C.
                         if self._drive_targets.get(position, args[0]) != args[0]:
                             prior = None
                         self._drive_targets[position] = args[0]
+                        prior = self._coil_history.get(args[0], self.memory.get(args[0]+'.coil', prior))
+                        self._coil_history[args[0]] = accumulator
                     self.previous_enables[position] = accumulator
                     if op in {'OUT', 'OUTH', 'OUTHS'} and args and args[0].startswith('T'):
                         if args[0] in timers_seen:
                             raise UnknownInstructionSemantics('repeated_timer_execution_unverified')
                         timers_seen.add(args[0])
                         timer_drives[args[0]] = accumulator
-                        fact = timer_runtime_fact(self.model, args[0], op, execution_context=self.execution_context)
+                        fact = timer_runtime_fact(self.model, args[0], op, execution_context=self.execution_context,
+                                                  devices=self.memory)
                         if not fact:
                             raise UnknownInstructionSemantics('timer_fact_unavailable')
-                        if self.standard:
+                        if self.reviewed:
                             if len(args) != 2:
                                 raise UnknownInstructionSemantics('timer_preset_required')
                             standard_scan.preset_operand(args[1], self.model, fact, args[0])
+                        if self._reset_images.get(args[0]):
+                            self._coil_history[args[0]] = False
+                            continue
                         if accumulator is False:
                             started = self.timer_starts.pop(args[0], None)
                             if fact['reset_on_disable']:
@@ -638,7 +661,7 @@ class ScanMachine:
                         elif accumulator is True:
                             preset = standard_scan.preset_value(
                                 _leaf(args[1], self.memory, signed=False, plc_model=self.model), fact, args[0])
-                            done = self.standard and self.memory.get(args[0]+'.contact') is True
+                            done = self.reviewed and self.memory.get(args[0]+'.contact') is True
                             if preset == 0 and 'zero_preset' in fact:
                                 if done:
                                     continue
@@ -676,28 +699,19 @@ class ScanMachine:
                             self.write(args[0], None, location)
                             self.memory[args[0]+'.contact'] = None
                         continue
-                    if op == 'OUT' and len(args) == 2 and args[0].startswith('C'):
+                    if op == 'OUT' and len(args) == 2 and re.fullmatch(r'C\d+', args[0]):
                         fact = self.facts.get('counter', {})
                         number = int(args[0][1:])
                         if not fact or not fact['first'] <= number <= fact['last']:
                             raise UnknownInstructionSemantics('counter_fact_unavailable')
-                        if self.standard:
-                            standard_scan.preset_operand(args[1], self.model, fact, args[0])
-                        value = self.memory.get(args[0])
+                        standard_scan.preset_operand(args[1], self.model, fact, args[0])
                         preset = _leaf(args[1], self.memory, signed=False, plc_model=self.model)
-                        if self.standard:
-                            standard_scan.count_edge(self, args[0], standard_scan.preset_value(preset, fact, args[0]),
-                                                     fact, accumulator, prior, location)
+                        if self._reset_images.get(args[0]):
                             continue
-                        if accumulator is True and prior is False and value is not None:
-                            self.write(args[0], min(value+1, preset), location)
-                        elif accumulator is None or accumulator is True and prior is None:
-                            self.write(args[0], None, location)
-                            self.gap('counter_edge_history_unverified', location)
-                        value = self.memory.get(args[0])
-                        self.memory[args[0]+'.contact'] = None if value is None else value >= preset
+                        standard_scan.count_edge(self, args[0], standard_scan.preset_value(preset, fact, args[0]),
+                                                 fact, accumulator, prior, location)
                         continue
-                    if (self.standard and (op in {'OUT', 'OUTH', 'OUTHS', 'PLS', 'PLF'}
+                    if (self.reviewed and (op in {'OUT', 'OUTH', 'OUTHS', 'PLS', 'PLF'}
                                           or op in {'SET', 'RST'} and accumulator is True)):
                         if op in {'OUTH', 'OUTHS'}:
                             raise UnknownInstructionSemantics('timer_device_required')
@@ -718,6 +732,15 @@ class ScanMachine:
                     if op in {'PWM', 'DPWM'} and self.pwm.enabled:
                         self.pwm.execute(op, args, accumulator, location)
                         continue
+                    if (op == 'RST' and self._reset_mode == 'inhibit_until_off'
+                            and len(args) == 1 and re.fullmatch(r'[TC]\d+', args[0])):
+                        # FX RST is held until its OFF execution. If a timer
+                        # has already executed while reset, only subsequent
+                        # time can be credited after the reset is released.
+                        held = self._reset_images.get(args[0])
+                        self._reset_images[args[0]] = accumulator
+                        if held and accumulator is False and timer_drives.get(args[0]) and timestamp is not None:
+                            self.timer_starts[args[0]] = timestamp
                     if accumulator is False:
                         continue
                     if accumulator is None:
@@ -729,22 +752,27 @@ class ScanMachine:
                             self.memory[args[0]+'.contact'] = False
                             self.timer_starts.pop(args[0], None)
                             self.timer_held_ms.pop(args[0], None)
-                            if args[0].startswith('T') and timer_drives.get(args[0]) is True and timestamp is not None:
+                            if (self._reset_mode == 'clear_coil' and args[0].startswith('T')
+                                    and timer_drives.get(args[0]) is True and timestamp is not None):
                                 # RST clears an already executing timer now. Its
                                 # next continuously enabled OUT must not add a
                                 # second scan before starting a fresh interval.
                                 self.timer_starts[args[0]] = timestamp
-                            # A reset establishes the count drive's disabled
-                            # phase only when its OUT is also evaluated false.
+                            if self._reset_mode == 'clear_coil' or args[0].startswith('T'):
+                                self._coil_history[args[0]] = False
                         continue
                     if op == 'ZRST' and op in self.facts.get('control', {}).get('forms', []):
-                        _reads, writes = access
-                        if not writes:
+                        from plc.ir import _zero_reset_range
+                        writes = _zero_reset_range(args, self.model)
+                        if not writes or self.system_bits.intersection(writes):
                             raise UnknownInstructionSemantics('reset_range_unverified')
-                        for address in sorted(writes):
+                        for address in sorted(writes, key=lambda addr: int(addr[1:])):
                             self.write(address, 0, location, 'bit' if address.startswith(('M', 'Y', 'S')) else 'word')
                             if address.startswith(('T', 'C')):
                                 self.memory[address+'.contact'] = False
+                                self._reset_images.pop(address, None)
+                                if self.facts['control'].get('zrst_clears_coil'):
+                                    self._coil_history[address] = False
                                 self.timer_starts.pop(address,None)
                                 self.timer_held_ms.pop(address,None)
                                 if address.startswith('T') and timer_drives.get(address) is True and timestamp is not None:
@@ -781,7 +809,7 @@ class ScanMachine:
                                 'writes': copy.deepcopy(self.writes), 'group_snapshots': group_snapshots, 'peripherals': {'pwm': self.pwm.snapshot()} if self.pwm.enabled else {}}
                     if op.startswith(('LD', 'AND', 'OR')) or op in ('ANI', 'ORI'):
                         accumulator = None
-                    elif pending_indices:
+                    elif pending_indices or op == 'ZRST':
                         # Resolution may not have started (for example, a CPU
                         # control form was rejected). Never write the IR base.
                         self.gap('unknown_instruction_write_scope', location)
@@ -801,11 +829,12 @@ class ScanMachine:
                         if op in {'OUT', 'OUTH', 'OUTHS'} and args and args[0].startswith('T'):
                             writes = sorted(set(writes) | {args[0]})
                         for address in writes:
-                            if self.standard and address in self.system_bits:
+                            if self.reviewed and address in self.system_bits:
                                 continue
                             self.write(address, None, location, 'bit' if address.startswith(('M', 'Y', 'S')) else 'word')
                             if address.startswith(('T', 'C')):
                                 self.memory[address+'.contact'] = None
+                                self._coil_history[address] = None
                         # A known opcode does not prove the write scope of an
                         # unsupported operand form (e.g. digit-specified MOV).
                         # Continuing with unchanged memory cannot establish a
