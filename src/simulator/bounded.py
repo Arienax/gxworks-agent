@@ -160,6 +160,7 @@ class ScanMachine:
         self.system_bits.update(self.first.get('devices', ()))
         self.system_bits.update(self.first.get('inverse_devices', ()))
         self.system_bits.update(self.facts.get('clock_relays', {}))
+        self.system_bits.update(self.facts.get('parameter_clocks', {}))
         self.gaps, self.writes = [], []
         self.constraint_violations = []
         self.scan_index = 0

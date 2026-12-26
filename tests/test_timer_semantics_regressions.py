@@ -286,3 +286,33 @@ def test_counter_and_clock_examples_follow_the_new_schema_and_validate():
     validate_ladder_full(counter, "FX3U")
     validate_ladder_full(timer_clock, "FX3U")
     validate_ladder_full(alarm, "FX3U")
+
+
+@pytest.mark.parametrize('model,relay', [
+    ('FX3UC', 'M8000'), ('FX1S', 'M8000'), ('FX5U', 'SM8000'), ('FX5S', 'SM400'),
+    ('Q03UDV', 'SM400'), ('L02', 'SM400'), ('R04CPU', 'SM400'), ('L04HCPU', 'SM400'),
+    ('MXR300-16', 'SM400'), ('MXF100S-0', 'SM400'),
+])
+def test_oscillator_check_uses_only_the_actual_run_contact(model, relay):
+    data = _ladder(_output_rung(1, {'type': 'TIMER', 'address': 'T3', 'value': 'K5', 'label': '循环闪烁'},
+                                inputs=[{'type': 'NO', 'address': relay}]))
+    with pytest.raises(PLCJsonValidationError, match=relay + ' keeps T3'):
+        validate_ladder_full(data, model)
+    assert any(f.category == 'timer_oscillator' for f in review_ladder(data, plc_model=model))
+    if model in {'Q03UDV', 'L02', 'R04CPU', 'FX5U'}:
+        data['rungs'][0]['branches'][0]['inputs'][0]['address'] = 'M8000'
+        validate_ladder_full(data, model)
+        assert not any(f.category == 'timer_oscillator' for f in review_ladder(data, plc_model=model))
+
+
+def test_cpu_scoped_clock_labels_separate_fixed_and_parameter_clocks():
+    from plc.specification.confirmed import _suggested_io_to_table
+    def label(model, *devices):
+        rows = _suggested_io_to_table({'special_relays': list(devices)}, plc_model=model)
+        return {row['address']: row['label'] for row in rows}
+    fx = label('FX5U', 'SM414', 'SM415', 'SM8014')
+    assert 'SD414' in fx['SM414'] and '1min' not in fx['SM414']
+    assert 'SD415' in fx['SM415'] and '1min' in fx['SM8014']
+    q = label('Q00J', 'M8000', 'SM400', 'SM402', 'SM409', 'SM414')
+    assert not q.get('M8000') and not q.get('SM409')
+    assert 'Q00J' in q['SM400'] and '首扫' in q['SM402'] and 'SD414' in q['SM414']

@@ -117,6 +117,7 @@ def _fx(model):
 
 def _ql(model):
     from plc.device_profiles import SOURCE_DEVICE_PROFILES
+    from plc.runtime_semantics import parameter_clock_facts
     allocation = SOURCE_DEVICE_PROFILES[model]['default_allocations']
     basic = model in _BASIC
     book = 'SH080809ENG-X'
@@ -136,6 +137,7 @@ def _ql(model):
                 'adjustable': True, 'max_preset': 32767, 'preset_devices': ['D', 'W', 'R', 'ZR']}
     return {
         **_relays(False, relay, clock, basic),
+        **parameter_clock_facts(clock, milliseconds=not basic),
         'transfers_source': _source(book, 301, 302),
         'timers': {
             'OUT': [{**settings, 'unit_ms': 100, 'unit_step_ms': 1, 'max_unit_ms': 1000}],

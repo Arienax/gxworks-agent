@@ -52,32 +52,7 @@ _SUGGESTED_IO_SPECIAL_KINDS = {
     "special_registers": {"D", "SD"},
 }
 
-# These are deterministic, CPU-provided read-only contacts that are safe to
-# reference as ladder inputs.  In particular, M8013 does not represent an
-# optional module or a writable allocation, so asking the user to acknowledge
-# a generic hardware/read-write warning is misleading.
-_KNOWN_READ_ONLY_SPECIAL_INPUTS = {
-    "M8000": "RUN监控常开触点（PLC运行时ON，只读）",
-    "M8001": "RUN监控常闭触点（PLC运行时OFF，只读）",
-    "M8002": "进入RUN后的首扫描脉冲（只读）",
-    "M8003": "进入RUN后的首扫描反向脉冲（只读）",
-    "M8011": "10ms周期时钟（只读）",
-    "M8012": "100ms周期时钟（只读）",
-    "M8013": "1s周期时钟（ON 500ms/OFF 500ms，只读）",
-    "M8014": "1min周期时钟（只读）",
-    "SM400": "FX5U常开系统触点（只读）",
-    "SM401": "FX5U常闭系统触点（只读）",
-    "SM402": "FX5U首扫描脉冲（只读）",
-    "SM403": "FX5U首扫描反向脉冲（只读）",
-    "SM409": "FX5U 10ms周期时钟（只读）",
-    "SM410": "FX5U 100ms周期时钟（只读）",
-    "SM411": "FX5U 200ms周期时钟（只读）",
-    "SM412": "FX5U 1s周期时钟（只读）",
-    "SM413": "FX5U 2s周期时钟（只读）",
-    "SM414": "FX5U 1min周期时钟（只读）",
-    "SM8000": "FX5U兼容RUN监控常开触点（只读）",
-    "SM8002": "FX5U兼容首扫描脉冲（只读）",
-}
+from plc.scan_relays import relay_label
 
 _VFD_CONTROL_OPTIONS = (
     "Y输出多段速端子（STF/RH/RM/RL，固定档位优先）",
@@ -242,7 +217,7 @@ def _validate_device_address(address, plc_model):
         if parsed is None:
             return f"{address} 不符合 FX5U 的地址格式或已知范围", None, prefix, None
         warning = None
-        if prefix in {"SM", "SD"} and address not in _KNOWN_READ_ONLY_SPECIAL_INPUTS:
+        if prefix in {"SM", "SD"} and not relay_label(plc_model, address):
             warning = f"{address} 是系统特殊软元件，使用前需核对读写属性和 CPU/硬件条件"
         return None, warning, *parsed
 
@@ -317,7 +292,7 @@ def _validate_device_address(address, plc_model):
         plc_model == "FX3U"
         and prefix in {"M", "D"}
         and number >= 8000
-        and address not in _KNOWN_READ_ONLY_SPECIAL_INPUTS
+        and not relay_label(plc_model, address)
     ):
         warning = f"{address} 是系统特殊软元件，使用前需核对读写属性和 CPU/硬件条件"
     return None, warning, prefix, number
@@ -882,7 +857,7 @@ def io_table_to_raw(io_table):
     return "\n".join(lines)
 
 
-def _suggested_io_to_table(suggested_io):
+def _suggested_io_to_table(suggested_io, *, plc_model="FX3U"):
     """Convert only the documented ``suggested_io`` device shapes to rows.
 
     Analysis models sometimes add descriptive objects such as
@@ -931,7 +906,7 @@ def _suggested_io_to_table(suggested_io):
                 continue
             label_text = str(label or "").strip()
             if not label_text:
-                label_text = _KNOWN_READ_ONLY_SPECIAL_INPUTS.get(address, "")
+                label_text = relay_label(plc_model, address)
             rows.append(
                 {
                     "kind": row_kind,
@@ -1237,7 +1212,7 @@ def build_review_draft(analysis, previous_spec=None):
         analysis.get("plc_model") or previous.get("plc_model") or "FX3U"
     ).strip().upper()
     analysis = ensure_hardware_questions(analysis, plc_model, confirmed_spec=previous)
-    suggested_rows = _suggested_io_to_table(analysis.get("suggested_io", {}))
+    suggested_rows = _suggested_io_to_table(analysis.get("suggested_io", {}), plc_model=plc_model)
     previous_rows = previous.get("io_table") or raw_to_io_table(
         previous.get("io_allocation_raw", "")
     )
@@ -1442,7 +1417,9 @@ def restore_review_choices(draft, analysis):
         by_name.setdefault(item["name"].casefold(), []).append(item)
     io_rows = list(restored.get("io_table") or [])
     if not io_rows:
-        io_rows = _suggested_io_to_table(analysis.get("suggested_io") or analysis.get("io_allocation") or {})
+        model = str(restored.get("plc_model") or analysis.get("plc_model") or "FX3U").strip().upper()
+        io_rows = _suggested_io_to_table(analysis.get("suggested_io") or analysis.get("io_allocation") or {},
+                                         plc_model=model)
     if not io_rows:
         io_rows = raw_to_io_table(restored.get("io_allocation_raw", ""))
     for parameter in restored.get("parameters", []) or []:

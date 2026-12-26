@@ -112,9 +112,15 @@ def resolve_device_definition(device, plc_model, *, context=None):
     base = address.split('.')[0]
     context = device_fact_context(context)
     members, ids = [], set()
+    supplemental = []
     for member in cpu.removesuffix('(RemoteI/O)').split('/'):
         rows = [r for r in _definitions() if member in r['models']
                 and (address in r['canonical_devices'] or base in r['canonical_devices'])]
+        if not rows and base.startswith(('M80', 'SM4', 'SM8')):
+            from plc.scan_relays import relay_definition
+            if relay := relay_definition(member, base):
+                rows = [relay]
+                supplemental.append(relay)
         if not rows:
             members.append({'cpu':member,'status':'unknown','definition_ids':[]})
             continue
@@ -129,7 +135,7 @@ def resolve_device_definition(device, plc_model, *, context=None):
             members.append({'cpu':member,'status':status,'definition_ids':[r['id'] for r in rows]})
         ids.update(r['id'] for r in rows)
     statuses = {m['status'] for m in members}
-    selected = [copy.deepcopy(r) for r in _definitions() if r['id'] in ids]
+    selected = [copy.deepcopy(r) for r in _definitions() if r['id'] in ids] + supplemental
     # A merged option with different meanings/permissions cannot borrow one member.
     meanings = {(r['description'],r['access']) for r in selected}
     status = (next(iter(statuses)) if len(statuses)==1 and len(meanings)<=1 else

@@ -199,3 +199,36 @@ def test_tc_contact_and_coil_restrict_the_index_not_the_preset(model):
     cpu.scan({})
     cpu.scan({'inputs': {'M0': True}})
     assert not cpu.gaps and cpu.memory['C0.contact'] is True
+
+
+@pytest.mark.parametrize('model', FX + QL + ['FX5S', 'FX5U', 'FX5UJ', 'FX5UC', 'R04CPU', 'R16PSFCPU',
+                                             'L16HCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'])
+def test_only_the_selected_cpu_owns_the_fixed_scan_contacts(model):
+    from plc.device_definitions import device_access_finding
+    from plc.validation import _is_read_only_special_device, _validate_writable_device, PLCJsonValidationError
+    reserved = (['M8000', 'M8001', 'M8002', 'M8003', 'M8011', 'M8012', 'M8013', 'M8014']
+                if model in FX else [f'SM{n}' for n in (400, 401, 402, 403, 410, 411, 412, 413, 414)])
+    if model not in FX + BASIC:
+        reserved.extend(['SM409', 'SM415'])
+    if model.startswith('FX5'):
+        reserved.extend(['SM8001', 'SM8002', 'SM8003', 'SM8014'])
+    for address in reserved:
+        assert _is_read_only_special_device(address, model), (model, address)
+        assert device_access_finding(address, model, write=True)['code'] == 'DEVICE_SYSTEM_WRITE'
+        with pytest.raises(PLCJsonValidationError):
+            _validate_writable_device(address, '$.output', model)
+    if model in QL:
+        assert not _is_read_only_special_device('M8000', model)
+        assert not device_access_finding('M8002', model, write=True)
+    if model in BASIC:
+        assert not _is_read_only_special_device('SM409', model)
+        assert not _is_read_only_special_device('SM415', model)
+
+
+@pytest.mark.parametrize('model', ['FX3G', 'FX1N', 'L06', 'Q03UD', 'R04CPU', 'FX5U'])
+def test_attempt_to_write_a_system_relay_never_replaces_the_cpu_value(model):
+    device = 'M8002' if model in FX else 'SM402'
+    cpu = machine(model, 'LD M0', 'RST ' + device, initial={'M0': True},
+                  context={**SCAN, 'initial_execution_program': False})
+    cpu.scan({}, first_scan=True)
+    assert cpu.gaps and cpu.memory[device] is True

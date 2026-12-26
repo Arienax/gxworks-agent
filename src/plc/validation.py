@@ -1808,7 +1808,8 @@ def _validate_instruction_completion_placement(rungs, plc_model="FX3U"):
 def _validate_timer_semantics(data, plc_model="FX3U"):
     """Block the common M8000-as-oscillator mistake without rejecting delays."""
 
-    always_on = "SM8000" if normalize_plc_model(plc_model) == "FX5U" else "M8000"
+    from plc.runtime_semantics import control_runtime_facts
+    monitors = set(control_runtime_facts(normalize_plc_model(plc_model)).get('always_on', ()))
     for rung_idx, rung in enumerate(data.get("rungs", []) or []):
         if rung.get("header_element") is not None:
             continue
@@ -1819,8 +1820,9 @@ def _validate_timer_semantics(data, plc_model="FX3U"):
                     shared_inputs + list(branch.get("inputs", []) or [])
                 )
             )
-            if not always_on_inputs(effective_inputs, {always_on}):
+            if not always_on_inputs(effective_inputs, monitors):
                 continue
+            always_on = effective_inputs[0]['address'].strip().upper()
             for output_idx, output in enumerate(branch.get("outputs", []) or []):
                 if str(output.get("type", "")).upper() != "TIMER":
                     continue

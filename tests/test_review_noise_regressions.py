@@ -492,3 +492,47 @@ def test_ai_explanation_merges_only_a_unique_complete_local_proof(difference, ex
         assert finding["addresses"] == ["M10", "M11"]
         assert finding["evidence"] == ["guard=M10; write=M10=0", "M11 的复位不能执行。"]
         assert finding["fixable"] is False
+
+
+@pytest.mark.parametrize('model,positive,inverse', [('FX2N', 'M8002', 'M8003'), ('FX3UC', 'M8002', 'M8003'),
+                                                    ('Q00J', 'SM402', 'SM403'), ('FX5U', 'SM402', 'SM403'),
+                                                    ('R04CPU', 'SM402', 'SM403')])
+@pytest.mark.parametrize('kind,route,initial', [('NO', 'direct', True), ('NC', 'inverse', True),
+                                               ('NC', 'direct', False), ('NO', 'inverse', False),
+                                               ('NO', 'sibling', False), ('NO', 'bypass', False),
+                                               ('NO', 'all_paths', True)])
+def test_initial_state_requires_a_first_scan_contact_on_the_branch_that_writes_it(model, positive, inverse,
+                                                                                  kind, route, initial):
+    from plc.ir import build_plc_ir
+    from plc.specification.approach import inspect_ladder_features
+    contact = {'type': kind, 'address': inverse if route == 'inverse' else positive}
+    inputs = [contact]
+    if route in {'bypass', 'all_paths'}:
+        other = {'type': 'NC', 'address': inverse} if route == 'all_paths' else {'type': 'NO', 'address': 'X0'}
+        inputs = [{'type': 'parallel_block', 'branches': [[contact], [other]]}]
+    start = rung(1, inputs=inputs, outputs=[instruction('MOV', ['K0', 'D0'])])
+    if route == 'sibling':
+        start['branches'][0]['inputs'] = [{'type': 'NO', 'address': 'X0'}]
+        start['branches'].append({'branch_id': 2, 'inputs': [contact],
+                                  'outputs': [instruction('MOV', ['K0', 'D10'])]})
+    program = ladder(start,
+                     rung(2, header={'type': 'BLOCK_INPUT', 'expression': '= D0 K0'},
+                          outputs=[instruction('MOV', ['K1', 'D0'])]),
+                     rung(3, header={'type': 'BLOCK_INPUT', 'expression': '= D0 K1'},
+                          outputs=[instruction('MOV', ['K2', 'D0'])]),
+                     comments={'D0': '主状态'})
+    assert ('state_initialization' in categories(review_ladder(program, plc_model=model))) != initial
+    assert ('state_initialization' in inspect_ladder_features(program, plc_model=model)['structures']) == initial
+    states = build_plc_ir(program, plc_model=model)['logic']['state_machines']
+    assert bool(states[0]['initialization']) == initial
+
+
+@pytest.mark.parametrize('op,device,active', [('LD', 'SM402', True), ('LDI', 'SM402', False),
+                                              ('LDI', 'SM403', True), ('ANI', 'SM403', True),
+                                              ('ORI', 'SM402', False)])
+def test_ordered_initial_pulse_distinguishes_inverted_contacts(op, device, active):
+    from plc.ir import build_plc_ir
+    prefix = [] if op.startswith('LD') else [{'op': 'LD', 'args': ['X0']}]
+    code = prefix + [{'op': op, 'args': [device]}, {'op': 'OUT', 'args': ['M0']}]
+    ir = build_plc_ir(ladder({'rung_id': 1, 'ordered_instructions': code}), plc_model='Q03UDV')
+    assert bool(ir['timing']['first_scan_networks']) == active

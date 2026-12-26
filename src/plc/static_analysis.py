@@ -531,8 +531,9 @@ def _series_nc_for_output(network: Mapping[str, Any], path: str, other: str) -> 
 
 
 def _initial_reset_owners(writers, by_id, plc_model):
-    from plc.semantics import _first_scan_devices
-    first_scan = _first_scan_devices(plc_model)
+    from plc.ladder_facts import is_first_scan_contact
+    from plc.runtime_semantics import control_runtime_facts
+    first_scan = control_runtime_facts(plc_model).get('first_scan', {})
     owners = set()
     for address, rows in writers.items():
         ordinary = [row for row in rows if row["op"] in {"OUT", "PLS", "PLF"}]
@@ -543,8 +544,7 @@ def _initial_reset_owners(writers, by_id, plc_model):
             row["op"] in {"RST", "ZRST"}
             and row["order"] < owner["order"]
             and any(
-                str(item.get("type") or "").upper() in {"NO", "P", "RISING"}
-                and _device(item.get("address")) in first_scan
+                is_first_scan_contact(item.get('type'), _device(item.get('address')), first_scan)
                 for item in _series_inputs_for_output(by_id[row["network"]], row["path"])
             )
             for row in rows if row is not owner

@@ -50,6 +50,14 @@ def standard_scan_issue(facts, context):
     return None
 
 
+def parameter_clock_facts(source, *, milliseconds=True):
+    """Do not infer any fixed period from the SM414/SM415 numbers."""
+    parameters = {'SM414': {'register': 'SD414', 'unit_ms': 1000}}
+    if milliseconds:
+        parameters['SM415'] = {'register': 'SD415', 'unit_ms': 1}
+    return {'parameter_clocks': parameters, 'parameter_clocks_source': source}
+
+
 @lru_cache(maxsize=64)
 def _standard_scan(model):
     from plc.device_profiles import SOURCE_DEVICE_PROFILES
@@ -77,6 +85,9 @@ def _standard_scan(model):
     if 'MPS' in pages:
         control.update(shared_condition='saved_accumulator', max_stack_depth=16)
     relay = group['system_relays']
+    parameters = {**relay, 'pdf_pages': {'iqf': [150, 843], 'iqr': [941, 942], 'lh': [619],
+                                         'mx_r': [2573, 2574], 'mx_f': [2896, 2897],
+                                         'mx_fs': [2284, 2285]}[group['id']]}
     conditions = {'program_type': 'scan'}
     if iqf:
         conditions['initial_execution_program'] = False
@@ -119,6 +130,7 @@ def _standard_scan(model):
                        'inverse_devices': ['SM403', 'SM8003'] if iqf else ['SM403'],
                        'execution_type': 'scan', 'conditions': conditions, 'source': relay},
         'clock_relays': clock, 'clock_relays_source': relay, 'timers': timers,
+        **parameter_clock_facts(parameters),
         'counter': {'first': 0, 'last': last('C'), 'bits': 16, 'trigger': 'rising',
                     'holds_on_disable': True, 'stops_at_preset': True, **group['counter'],
                     'source': counter_source},

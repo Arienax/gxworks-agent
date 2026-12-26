@@ -15,6 +15,7 @@ import copy
 import hashlib
 import json
 import re
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 
@@ -151,10 +152,15 @@ def timer_resets_when_disabled(address: str, plc_model: str) -> Optional[bool]:
     return fact['reset_on_disable'] if fact else None
 
 
-def _clock_periods(plc_model: str) -> Dict[str, float]:
+@lru_cache(maxsize=256)
+def _signal_rules(plc_model, revision):
+    # The IR validator may rebuild a previous runtime table. Keep its
+    # contact rules apart from ordinary executions of the same CPU.
     from plc.runtime_semantics import control_runtime_facts
-    clocks = control_runtime_facts(plc_model).get("clock_relays", {})
-    return {address: float(clock["off_ms"] + clock["on_ms"]) for address, clock in clocks.items()}
+    runtime = control_runtime_facts(plc_model)
+    clocks = runtime.get("clock_relays", {})
+    return runtime.get('first_scan', {}), {
+        address: float(clock["off_ms"] + clock["on_ms"]) for address, clock in clocks.items()}
 
 
 def normalize_semantic_requirements(value: Any) -> List[Dict[str, Any]]:
@@ -311,11 +317,17 @@ def _rung_inputs(rung: Mapping[str, Any]):
             if instruction.get('kind', 'instruction') != 'instruction':
                 continue
             op, args = instruction['op'], instruction['args']
-            if op in {'MPS', 'MRD', 'MPP', 'ANB', 'ORB'} or not op.startswith(('LD', 'AND', 'OR')):
+            if op in {'MPS', 'MRD', 'MPP', 'ANB', 'ORB'} or not (op.startswith(('LD', 'AND', 'OR')) or op == 'ANI'):
                 continue
             spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op)
             canonical = str(getattr(spec, 'canonical_op', '') or '')
             kind = 'P' if 'RISING_EDGE' in canonical else 'F' if 'FALLING_EDGE' in canonical else 'NO'
+            if op in {'LDI', 'ANI', 'ORI'}:
+                kind = 'NC'
+            elif op in {'LDP', 'ANDP', 'ORP'}:
+                kind = 'P'
+            elif op in {'LDF', 'ANDF', 'ORF'}:
+                kind = 'F'
             yield {'type': kind, 'address': args[0] if len(args) == 1 else '',
                    'expression': ' '.join((op, *args))}, f'ordered_instructions[{index}]'
         return
@@ -337,9 +349,12 @@ def _input_semantic(element: Mapping[str, Any], plc_model: str) -> Tuple[str, Di
     details: Dict[str, Any] = {}
     if address:
         details["device"] = address
-    if address in _first_scan_devices(plc_model):
+    from plc.ladder_facts import is_first_scan_contact
+    from plc.runtime_semantics import _scan_revision
+    first, periods = _signal_rules(plc_model, _scan_revision.get())
+    if is_first_scan_contact(kind, address, first):
         return "FIRST_SCAN", details
-    clock_period = _clock_periods(plc_model).get(address)
+    clock_period = periods.get(address)
     if clock_period is not None:
         details["period_ms"] = clock_period
         return "CYCLIC", details
@@ -548,6 +563,9 @@ def _branch_condition_summary(
 def _build_state_machines(
     networks: Sequence[Mapping[str, Any]], plc_model: str
 ) -> Tuple[List[Dict[str, Any]], Dict[str, List[Dict[str, str]]]]:
+    from plc.ladder_facts import first_scan_branch
+    from plc.runtime_semantics import _scan_revision
+    first, _ = _signal_rules(plc_model, _scan_revision.get())
     by_id = {str(item.get("id")): item for item in networks}
     state_machines = []
     action_regions: Dict[str, List[Dict[str, str]]] = {
@@ -587,7 +605,9 @@ def _build_state_machines(
                     int(ref.get("branch_index", 0)),
                     plc_model,
                 )
-                if "FIRST_SCAN" in (network.get("execution") or {}).get("semantics", []):
+                rung = network.get('ladder') or {}
+                branch = rung['branches'][ref['branch_index']]
+                if first_scan_branch(rung, branch, first):
                     initialization.append(
                         {
                             "target_state": target_value,

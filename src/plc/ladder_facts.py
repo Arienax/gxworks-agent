@@ -124,3 +124,29 @@ def edge_only_inputs(inputs):
 def always_on_inputs(inputs, devices):
     return (len(inputs) == 1 and str(inputs[0].get("type") or "").upper() == "NO"
             and str(inputs[0].get("address") or "").strip().upper() in devices)
+
+
+def is_first_scan_contact(kind, address, first):
+    """Recognize the active pulse and a negated inverse contact, not their complements."""
+    kind = str(kind or '').upper()
+    address = str(address or '').strip().upper()
+    return ((kind in {'NO', 'P', 'RISING'} and address in first.get('devices', ()))
+            or (kind == 'NC' and address in first.get('inverse_devices', ())))
+
+
+def first_scan_branch(rung, branch, first):
+    """A parallel element restricts a branch to startup only if every path does."""
+    def gated(elements):
+        for item in elements:
+            if not isinstance(item, dict):
+                continue
+            if is_first_scan_contact(item.get('type'), item.get('address'), first):
+                return True
+            if str(item.get('type', '')).lower() == 'parallel_block':
+                alternatives = item.get('branches') or ()
+                if alternatives and all(gated(path or ()) for path in alternatives):
+                    return True
+        return False
+
+    return (gated([rung.get('header_element')]) or gated(rung.get('shared_inputs') or ())
+            or gated(branch.get('inputs') or ()))
