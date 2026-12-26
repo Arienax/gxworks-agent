@@ -7,11 +7,14 @@ import json
 
 
 def _source_device_profiles():
+    from plc.gx3_device_tables import apply_gx3_numbering
     from shared.paths import resource_path
     models = json.loads(resource_path("plc_models.json").read_text(encoding="utf-8"))
-    return {cpu: model["validation"] for cpu, model in models.items()
-            if isinstance(model, dict) and model.get("validation", {}).get("status") in {
-                "source_subset", "source_verified"}}
+    profiles = {cpu: model["validation"] for cpu, model in models.items()
+                if isinstance(model, dict) and model.get("validation", {}).get("status") in {
+                    "source_subset", "source_verified"}}
+    apply_gx3_numbering(profiles)
+    return profiles
 
 
 SOURCE_DEVICE_PROFILES = _source_device_profiles()

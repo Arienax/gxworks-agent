@@ -324,6 +324,14 @@ def device_address_status(value, plc_model="FX3U"):
     if not match:
         return 'invalid'
     prefix = match.group(1).upper()
+    profile = SOURCE_DEVICE_PROFILES.get(model, {})
+    allocation = profile.get('allocation_rules', {}).get(prefix, {})
+    if allocation.get('numbering_coverage') in {'subset', 'legacy_windows_and_verified_examples'}:
+        digits = "0123456789ABCDEF"[:device_address_radix(prefix, model)]
+        bit = match.group(3)
+        if (all(char in digits for char in match.group(2)) and
+                (bit is None or prefix in profile.get('word_bit_prefixes', []) and int(bit, 16) <= 15)):
+            return 'unverified'
     if (model in SOURCE_DEVICE_PROFILES and prefix not in DEVICE_LIMITS[model]
             and not SOURCE_DEVICE_PROFILES[model].get('address_families_complete')):
         return "unverified"

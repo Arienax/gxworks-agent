@@ -17,12 +17,26 @@ def _ordinary_tc(prefix, number, facts):
             or prefix == 'C' and number <= facts['counter']['last'])
 
 
+def _check_allocation(parsed, model, device, words=1):
+    """The standard scan has no user memory settings. Stay within the default allocation."""
+    from plc.device_profiles import SOURCE_DEVICE_PROFILES
+    profile = SOURCE_DEVICE_PROFILES[model]
+    prefix, first = parsed
+    count = profile.get('default_allocations', {}).get(prefix)
+    if count is None:
+        return
+    points = 1 if prefix == 'LZ' else words
+    if first + points > count:
+        raise UnknownInstructionSemantics('device_allocation_unverified:' + device)
+
+
 def contact(device, model, facts):
     parsed = parse_device_address(device, model)
     if not parsed or not is_bit_device(device, model):
         raise UnknownInstructionSemantics('contact_device_unverified:' + device)
     if parsed[0] in {'T', 'C'} and not _ordinary_tc(*parsed, facts):
         raise UnknownInstructionSemantics('contact_allocation_unverified:' + device)
+    _check_allocation(parsed, model, device)
 
 
 def control_target(op, args, model, facts):
@@ -34,6 +48,7 @@ def control_target(op, args, model, facts):
     if not parsed or '.' in device:
         raise UnknownInstructionSemantics('control_device_unverified:' + device)
     prefix, number = parsed
+    _check_allocation(parsed, model, device)
     if op == 'RST' and (_ordinary_tc(prefix, number, facts) or prefix in {'D', 'W', 'R', 'ZR', 'Z'}):
         return
     if prefix not in {'M', 'L', 'B', 'Y'} or not is_bit_device(device, model):
@@ -55,6 +70,7 @@ def word_transfer(operands, model, bits):
         if not parsed or '.' in token:
             raise UnknownInstructionSemantics('transfer_device_unverified:' + token)
         prefix, _ = parsed
+        _check_allocation(parsed, model, token, bits // 16)
         if (prefix not in {'D', 'W', 'R', 'ZR', 'Z', 'LZ', 'T', 'C', 'SD', 'SW'}
                 or index and prefix in {'SD', 'SW'}
                 or prefix == 'LZ' and bits != 32
@@ -70,6 +86,7 @@ def preset_operand(operand, model, fact, device):
     parsed = parse_device_address(operand, model)
     if not parsed or '.' in operand or parsed[0] not in {'D', 'W', 'SD', 'SW', 'R', 'FD', 'ZR', 'RD'}:
         raise UnknownInstructionSemantics('preset_operand_unverified:' + operand)
+    _check_allocation(parsed, model, operand)
 
 
 def preset_value(value, fact, device):

@@ -32,6 +32,74 @@ def machine(model, initial, *lines, context=SCAN, **kwargs):
     return ScanMachine(ladder(*lines), plc_model=model, initial=initial, execution_context=context, **kwargs)
 
 
+@pytest.mark.parametrize('models,last_d,last_m,last_t,last_lt,last_lc', [
+    (tuple(m for m in R if not m.endswith(('PCPU', 'PSFCPU'))),
+     10117631, 161882111, 8993439, 2529407, 4761215),
+    (tuple(m for m in R if m.endswith('PCPU')), 5923327, 94773247, 5265151, 1480831, 2787391),
+    (tuple(m for m in R if m.endswith('PSFCPU')), 5917183, 94674943, 5259711, 1479295, 2784543),
+    (LH, 879103, 14065663, 781407, 219775, 413695),
+    (MX[:5], 10484223, 167747583, 9319295, 2621055, 4933727),
+    (MX[5:], 4192767, 67084287, 3726879, 1048191, 1973055),
+])
+def test_standard_device_numbers_separate_parameter_bounds_from_allocations(
+        models, last_d, last_m, last_t, last_lt, last_lc):
+    from plc.device_profiles import device_address_rules, native_word_value_bits
+    from plc.validation import is_bit_device
+
+    for cpu in models:
+        rules = device_address_rules(cpu)
+        defaults = rules['default_allocations']
+        assert defaults['D'] == (12288 if cpu in R[:3] else 65536 if cpu in MX else 18432)
+        assert defaults['LC'] == (0 if cpu in R[:3] else 512)
+        for family, maximum in (('D', last_d), ('SW', last_d), ('W', last_d), ('M', last_m),
+                                ('B', last_m), ('SB', last_m), ('T', last_t), ('ST', last_t),
+                                ('LT', last_lt), ('LST', last_lt), ('LC', last_lc), ('C', last_t),
+                                ('L', 32767), ('V', 32767), ('F', 32767)):
+            spec = rules['families'][family]
+            assert defaults[family] <= maximum and spec['maximum_number'] == maximum, (cpu, family)
+            fmt = 'X' if family in ('B', 'SB', 'W', 'SW') else 'd'
+            assert parse_device_address(family + format(maximum, fmt), cpu) == (family, maximum)
+            assert parse_device_address(family + format(maximum + 1, fmt), cpu) is None
+            assert spec['allocation']['current_project_points_required']
+        assert is_bit_device('D0.A', cpu) and is_bit_device('SWF.F', cpu)
+        assert not is_bit_device('D0.10', cpu)
+        for family in ('LT', 'LST', 'LC'):
+            assert is_bit_device(family + '0', cpu)
+            assert native_word_value_bits(family, 0, cpu) == 32
+        if cpu not in MX:
+            assert parse_device_address('SD4095.F', cpu) == ('SD', 4095)
+            assert parse_device_address('SD4096', cpu) is None
+
+
+@pytest.mark.parametrize('model', FX + R + LH + MX)
+def test_reviewed_system_clock_contacts_are_read_only(model):
+    from plc.validation import _is_read_only_special_device, device_address_status
+
+    for n in (400, 401, 402, 403, 409, 410, 411, 412, 413, 414, 415, 420, 421, 422, 423, 424):
+        assert parse_device_address(f'SM{n}', model) == ('SM', n)
+        assert _is_read_only_special_device(f'SM{n}', model)
+    if model in FX:
+        assert _is_read_only_special_device('SM8013', model)
+    if model in FX + MX:
+        assert device_address_status('SM5000', model) == 'unverified'
+        assert device_address_status('SM50A0', model) == 'invalid'
+        assert device_address_status('SM5000.A', model) == 'invalid'
+
+
+@pytest.mark.parametrize('model,last', [('R01CPU', 12287), ('R04CPU', 18431),
+                                        ('L04HCPU', 18431), ('MXR300-16', 65535)])
+def test_standard_transfer_needs_all_allocated_words(model, last):
+    ok = machine(model, {}, 'LD SM400', f'DMOV K1 D{last - 1}')
+    ok.scan({})
+    assert not ok.gaps and ok.memory[f'D{last}'] == 0
+    for line in (f'DMOV K1 D{last}', f'MOV K1 D{last + 1}', f'RST D{last + 1}', f'OUT T0 D{last + 1}'):
+        cpu = machine(model, {}, 'LD SM400', line)
+        result = cpu.scan({})
+        assert cpu.gaps and cpu.gaps[0]['reason'].startswith('device_allocation_'), line
+        # Unresolved effects invalidate old observations. They never assign a known value.
+        assert all(write['after'] is None for write in result['writes'])
+
+
 @pytest.mark.parametrize('model', FX + R + LH + MX)
 def test_standard_scan_binds_live_index_in_both_modes_and_preserves_high_word(model):
     program = ladder('LD SM400', 'MOV K7 Z0', 'MOV D10 D1000Z0', 'DMOV D1000Z0 D20',
