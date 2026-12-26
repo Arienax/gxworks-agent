@@ -15,7 +15,7 @@ import itertools
 import json
 import re
 
-from plc.device_identity import (canonical_device, canonical_reference_device, decimal_region_address,
+from plc.device_identity import (canonical_device, decimal_region_address,
                                  digit_specified_devices, digit_specified_operand_devices, word_region_addresses)
 from plc.instruction_definition import Expression, UnknownInstructionSemantics, evaluate_expression, select_fact_dependencies
 from plc.instruction_effects import execute_behavior
@@ -23,6 +23,8 @@ from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 from plc.ir import analyze_instruction_access, canonical_sha256, ir_to_ladder, is_plc_ir, lower_rung_instructions
 from plc.runtime_semantics import control_runtime_facts, first_scan_fact, timer_runtime_fact
 from plc.specification.behavior import initialization_values, normalize_behavior_constraints, normalize_execution_context
+from plc.validation import is_bit_device
+from simulator.addressing import effective_device, is_indexed, memory_name, word_targets
 
 MAX_SCANS = 8
 MAX_TRACES = 4096
@@ -51,15 +53,15 @@ def _leaf(value, memory, bits=16, signed=True, plc_model='FX3U'):
         return int(token[1:])
     if re.fullmatch(r'H[0-9A-F]+', token):
         return int(token[1:], 16)
-    devices = digit_specified_devices(token, plc_model)
+    address = effective_device(token, memory, plc_model, double=bits == 32)
+    devices = digit_specified_devices(address, plc_model)
     if devices is not None:
         if any(memory.get(device) is None for device in devices):
             raise UnknownInstructionSemantics('unknown_digit_specified_memory:'+token)
         packed = sum(int(bool(memory[device])) << index for index, device in enumerate(devices))
         return packed-(1 << bits) if signed and packed & (1 << (bits-1)) else packed
-    address = canonical_reference_device(token)
     if '.' in address and address not in memory:
-        from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address, is_bit_device
+        from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address
         from plc.device_definitions import resolve_device_definition
         # Only an established word-bit view may read a bit of a parent word.
         # Missing parent words remain unknown; never manufacture a zero value.
@@ -74,11 +76,13 @@ def _leaf(value, memory, bits=16, signed=True, plc_model='FX3U'):
     value = memory[address]
     if bits > 16:
         value = 0
-        for offset, target in enumerate(word_region_addresses(address, bits//16, plc_model)):
+        targets = word_targets(address, bits, plc_model)
+        unit = bits // len(targets)
+        for offset, target in enumerate(targets):
             word = memory.get(target)
             if word is None:
                 raise UnknownInstructionSemantics('unknown_multiword_memory:'+address)
-            value |= (word & 65535) << (16*offset)
+            value |= (word & ((1 << unit) - 1)) << (unit * offset)
     if signed:
         value &= (1 << bits)-1
         if value & (1 << (bits-1)):
@@ -140,8 +144,8 @@ class ScanMachine:
                  timer_started_at_ms=None, execution_budget=None, static_cache=None):
         self.ladder, self.model = ladder, plc_model
         self.execution_context = copy.deepcopy(execution_context or {})
-        self.memory = {canonical_reference_device(k): copy.deepcopy(v) for k, v in initial.items()}
-        self.previous = {canonical_reference_device(k): v for k, v in (previous_inputs or {}).items()}
+        self.memory = {memory_name(k, self.model): copy.deepcopy(v) for k, v in initial.items()}
+        self.previous = {memory_name(k, self.model): v for k, v in (previous_inputs or {}).items()}
         self.previous_enables = copy.deepcopy(previous_enables or {})
         self.facts = control_runtime_facts(plc_model)
         self.has_owner_store = DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store
@@ -161,6 +165,14 @@ class ScanMachine:
             static_cache['ordered_starts'] = {(rows[0]['_rung_index'], rows[0]['_instruction_index'])
                 for _, rows, _ in ordered_circuit_rows(ladder.get('rungs', [])) if rows}
         self._ordered_starts = static_cache['ordered_starts']
+        if 'indexed_slots' not in static_cache:
+            static_cache['indexed_slots'] = {
+                (rung, step): slots
+                for rung, instructions in enumerate(self.instructions)
+                for step, (item, _) in enumerate(instructions)
+                if (slots := tuple(i for i, arg in enumerate(item.get('args', ())) if is_indexed(arg)))
+            }
+        self._indexed_slots = static_cache['indexed_slots']
         if 'program_accesses' not in self.execution_context:
             if 'program_accesses' not in static_cache:
                 from plc.instruction_constraints import instruction_program_accesses
@@ -180,7 +192,7 @@ class ScanMachine:
         self._pwm_frame_timestamp_missing = True
 
     def bit(self, address):
-        address = canonical_reference_device(address)
+        address = effective_device(address, self.memory, self.model)
         value = self.memory.get(address+'.contact') if address.startswith(('T', 'C')) else self.memory.get(address)
         if value is None and '.' in address:
             try:
@@ -190,19 +202,47 @@ class ScanMachine:
         return None if value is None else bool(value)
 
     def write(self, address, value, location, kind='word', bits=16):
-        address = canonical_reference_device(address)
+        address = effective_device(address, self.memory, self.model, double=bits == 32)
         devices = digit_specified_devices(address, self.model)
         if devices is not None:
             for index, device in enumerate(devices):
                 self.write(device, None if value is None else bool(int(value) & (1 << index)), location, 'bit')
             return
-        targets = word_region_addresses(address, bits//16, self.model) if kind != 'bit' and bits > 16 else (address,)
+        targets = word_targets(address, bits, self.model) if kind != 'bit' and bits > 16 else (address,)
+        unit = bits // len(targets) if bits > 16 else 16
         for offset, target in enumerate(targets):
             prior = self.memory.get(target)
-            new = None if value is None else bool(value) if kind == 'bit' else ((int(value) >> (16*offset)) & 65535)
+            new = None if value is None else bool(value) if kind == 'bit' else ((int(value) >> (unit*offset)) & ((1 << unit)-1))
             self.memory[target] = new
             self.writes.append({'scan': self.scan_index, 'location': location, 'device': target,
                                 'before': prior, 'after': new})
+
+    def _indexed_arguments(self, op, operands, slots):
+        # Bind all operands before the first write. Keep the spelling in the IR
+        # and in the trace, but calculate effects and invalidation on real cells.
+        form, _ = self._instruction_metadata(op)
+        args = list(operands)
+        read_error = None
+        for slot in slots:
+            try:
+                args[slot] = effective_device(operands[slot], self.memory, self.model,
+                                              double=bool(form and form.double))
+            except UnknownInstructionSemantics as error:
+                if form is None or slot in form.spec.write_indexes:
+                    raise
+                # Resolve later destinations even when a source is unknown.
+                read_error = error
+        reads, writes = analyze_instruction_access(op, args, plc_model=self.model)
+        # Static access may describe just the head. Even when an instruction's
+        # behavior is unavailable, invalidate its entire known destination.
+        if op in {'BMOV', 'BMOVP', 'FMOV', 'FMOVP'} and len(args) == 3:
+            count = _leaf(args[2], self.memory, signed=False, plc_model=self.model)
+            if not 1 <= count <= 1024:  # Same bounded span as execute_behavior.
+                raise UnknownInstructionSemantics('indexed_transfer_count_unverified')
+            writes = word_region_addresses(args[1], count, self.model)
+        elif op in {'DMOV', 'DMOVP'} and len(args) == 2 and not args[1].startswith('K'):
+            writes = word_targets(args[1], 32, self.model)
+        return args, (reads, writes), read_error
 
     def gap(self, reason, location, *, error=None):
         row = {'scan': self.scan_index, 'reason': reason if self.has_owner_store else _local_reason(reason),
@@ -239,10 +279,12 @@ class ScanMachine:
             return
         raise LocalSimulatorInstructionNotBundled(op, self.model, language)
 
-    def _check_constraints(self, op, args, *, parameter_values=None, phase='input'):
+    def _check_constraints(self, op, args, *, parameter_values=None, phase='input', source_operands=None):
         from plc.instruction_constraints import require_simulator_constraints
         form, operand_types = self._instruction_metadata(op)
-        values = {**dict(parameter_values or {}), '$OPERANDS': list(args)}
+        # Form restrictions apply to the source spelling. Numeric constraints
+        # read the already bound cells, including after a write changed Zn.
+        values = {**dict(parameter_values or {}), '$OPERANDS': list(source_operands or args)}
         if form:
             for index, name in enumerate(form.spec.native_operand_order):
                 if (index not in form.spec.read_indexes and not (phase == 'result' and index in form.spec.write_indexes)
@@ -283,7 +325,8 @@ class ScanMachine:
         if op in {'PWM', 'DPWM'} and self.pwm.enabled:
             return self.pwm.execute(op, args, enabled, location, parameter_values=parameter_values)
         if enabled is True:
-            self._check_constraints(op, args, parameter_values=parameter_values)
+            self._check_constraints(op, args, parameter_values=parameter_values,
+                                    source_operands=location.get('operands'))
         if parameter_values is not None:
             transfer_bits = self._transfer_bits(op)
             if transfer_bits:
@@ -354,7 +397,8 @@ class ScanMachine:
                     self.write(base if offset == 0 else decimal_region_address(base, offset), value, location, kind, bits or 16)
             if result.get('external_contract'):
                 raise UnknownInstructionSemantics('external_action_not_executed')
-            self._check_constraints(op, args, parameter_values=parameter_values, phase='result')
+            self._check_constraints(op, args, parameter_values=parameter_values, phase='result',
+                                    source_operands=location.get('operands'))
             return
         self.applications[op] = 'effect_fact_unavailable:'+op
         if not self.has_owner_store:
@@ -367,7 +411,7 @@ class ScanMachine:
         self.execution_context['initial_scan'] = bool(first_scan)
         group_snapshots = {}
         self._st_group_snapshots = group_snapshots
-        self.memory.update({canonical_reference_device(k): v for k, v in frame.get('inputs', {}).items()})
+        self.memory.update({memory_name(k, self.model): v for k, v in frame.get('inputs', {}).items()})
         for device in self.facts.get('always_on', []):
             self.memory[device] = True
         if self.first.get('available'):
@@ -407,10 +451,7 @@ class ScanMachine:
                 location = {'rung_id': rung.get('rung_id'), 'rung_index': rung_index,
                             'instruction_index': step, 'path': instruction.get('path'), 'opcode': op, 'operands': args}
                 position = f'{rung_index}.{step}'
-                _reads, possible_writes = access
-                for identity, targets in self.groups.items():
-                    if identity not in group_snapshots and targets.intersection(possible_writes) and (accumulator is not False or op == 'OUT'):
-                        group_snapshots[identity] = copy.deepcopy(self.memory)
+                pending_indices = self._indexed_slots.get((rung_index, step))
                 try:
                     record_kind = instruction.get('kind', 'instruction')
                     if record_kind in {'statement', 'note'}:
@@ -421,6 +462,16 @@ class ScanMachine:
                     if not self.facts.get('control') and not (op.startswith('ST_') or (op in {'PWM', 'DPWM'} and self.pwm.enabled) or op in
                             {'LD','LDI','AND','ANI','OR','ORI','ORB','ANB','MPS','MRD','MPP','END','NOP',*self.facts.get('transfers',{})}):
                         raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
+                    if (pending_indices and not op.startswith(('LD', 'AND', 'OR', 'ST_')) and op not in ('ANI', 'ORI')
+                            and (accumulator is not False or op in ('OUT', 'OUTH', 'OUTHS', 'PLS', 'PLF'))):
+                        args, access, read_error = self._indexed_arguments(op, args, pending_indices)
+                        pending_indices = None
+                        if read_error:
+                            raise read_error
+                    _reads, possible_writes = access
+                    for identity, targets in self.groups.items():
+                        if identity not in group_snapshots and targets.intersection(possible_writes) and (accumulator is not False or op == 'OUT'):
+                            group_snapshots[identity] = copy.deepcopy(self.memory)
                     if op == 'ST_PROGRAM':
                         from simulator.st_execution import STExecution
                         identity = id(instruction)
@@ -484,13 +535,14 @@ class ScanMachine:
                             value = {'=': left == right, '==': left == right, '<>': left != right,
                                      '>=': left >= right, '<=': left <= right, '>': left > right, '<': left < right}[suffix]
                         else:
-                            value = self.bit(args[0])
+                            device = effective_device(args[0], self.memory, self.model) if pending_indices else args[0]
+                            value = self.bit(device)
                             if suffix == 'I':
                                 value = _not(value)
                             elif suffix in {'P', 'F'}:
                                 current = value
-                                previous = self.previous.get(canonical_device(args[0]))
-                                edge_samples[canonical_device(args[0])] = current
+                                previous = self.previous.get(canonical_device(device))
+                                edge_samples[canonical_device(device)] = current
                                 value = None if current is None or previous is None else (
                                     bool(current) and not previous if suffix == 'P' else bool(previous) and not current)
                                 if value is None:
@@ -606,8 +658,8 @@ class ScanMachine:
                     if accumulator is None:
                         raise UnknownInstructionSemantics('enable_depends_on_unknown_memory')
                     if op in {'SET', 'RST'} and op in self.facts.get('control', {}).get('forms', []):
-                        self.write(args[0], op == 'SET' if args[0].startswith(('M', 'Y', 'S')) else 0, location,
-                                   'bit' if args[0].startswith(('M', 'Y', 'S')) else 'word')
+                        bit = not args[0].startswith(('T', 'C')) and is_bit_device(args[0], self.model)
+                        self.write(args[0], (op == 'SET') if bit else 0, location, 'bit' if bit else 'word')
                         if op == 'RST' and args[0].startswith(('T', 'C')):
                             self.memory[args[0]+'.contact'] = False
                             self.timer_starts.pop(args[0], None)
@@ -635,7 +687,7 @@ class ScanMachine:
                         continue
                     transfer_bits = self._transfer_bits(op)
                     if transfer_bits:
-                        self._check_constraints(op, args)
+                        self._check_constraints(op, args, source_operands=location['operands'])
                         bits = transfer_bits
                         # The same formal expression/effect interpreter is used
                         # for the shared source-scoped MOV control subset.
@@ -660,8 +712,12 @@ class ScanMachine:
                         self.scan_index += 1
                         return {'before': before, 'after': copy.deepcopy(self.memory),
                                 'writes': copy.deepcopy(self.writes), 'group_snapshots': group_snapshots, 'peripherals': {'pwm': self.pwm.snapshot()} if self.pwm.enabled else {}}
-                    if op.startswith(('LD', 'AND', 'OR')):
+                    if op.startswith(('LD', 'AND', 'OR')) or op in ('ANI', 'ORI'):
                         accumulator = None
+                    elif pending_indices:
+                        # Resolution may not have started (for example, a CPU
+                        # control form was rejected). Never write the IR base.
+                        self.gap('unknown_instruction_write_scope', location)
                     else:
                         _reads, writes = access
                         if (op in {'MOV', 'MOVP', 'DMOV', 'DMOVP'} and len(args) == 2

@@ -150,8 +150,14 @@ def _condition(condition, values, context):
                 token = operands[index].strip().upper()
                 if re.fullmatch(r'(?:K[+-]?\d+|H[0-9A-F]+)', token):
                     return False
-                from plc.validation import parse_device_address
+                from plc.validation import parse_device_address, parse_indexed_device_address
                 address = parse_device_address(token, context['$PLC_MODEL'])
+                # Indexing changes the device number, never its family. A DnZm
+                # operand cannot select the SFC step-group form of MOV.
+                if address is None:
+                    indexed = parse_indexed_device_address(token, context['$PLC_MODEL'])
+                    if indexed:
+                        address = indexed['base']
                 if address is not None and address[0] != 'S':
                     return False
         raise UnknownInstructionSemantics('sfc_step_group_binding_required')

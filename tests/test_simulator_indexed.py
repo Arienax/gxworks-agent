@@ -1,0 +1,265 @@
+# Copyright 2026 Arienax
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
+"""Independent expected addresses for the offline instruction-order simulator."""
+
+import pytest
+
+from plc.instruction_definition import UnknownInstructionSemantics
+from simulator.bounded import ScanMachine, _leaf, check_bounded_traces
+
+
+def ladder(*lines):
+    return {'rungs': [{'rung_id': 1, 'ordered_instructions': [
+        {'op': line.split()[0], 'args': line.split()[1:]} for line in lines]}]}
+
+
+def machine(model, initial, *lines, **kwargs):
+    return ScanMachine(ladder(*lines), plc_model=model, initial=initial,
+                       execution_context={'program_type': 'scan'}, **kwargs)
+
+
+@pytest.mark.parametrize('model', ['FX3U', 'FX5U', 'Q03UDV', 'L02'])
+def test_indexed_mov_samples_each_instruction_and_never_aliases_the_operand_text(model):
+    cpu = machine(model, {'D1000': 90, 'D1007': 0, 'D1008': 0, 'Z0': 0},
+                  'LD M0', 'MOV D10 Z0', 'MOV D11 D1000Z0', 'MOV D1000Z0 D12')
+    for index, value in [(7, 1), (8, 2)]:
+        state = cpu.scan({'inputs': {'M0': True, 'D10': index, 'D11': value}})
+        assert not cpu.gaps
+        assert state['after']['D12'] == value
+        assert [w['device'] for w in state['writes']] == ['Z0', f'D{1000 + index}', 'D12']
+        assert state['writes'][1]['location']['operands'] == ['D11', 'D1000Z0']
+    assert [cpu.memory[k] for k in ('D1000', 'D1007', 'D1008')] == [90, 1, 2]
+    assert 'D1000Z0' not in cpu.memory
+    assert cpu.instructions[0][2][0]['args'][1] == 'D1000Z0'
+
+
+@pytest.mark.parametrize('model', ['FX3U', 'FX5U', 'Q03UDV', 'L02', 'R04CPU'])
+def test_word_reads_and_writes_resolve_signed_indices_in_the_shared_memory_layer(model):
+    cpu = machine(model, {'Z1': 0xffff, 'D99': 17, 'D100': 88})
+    assert _leaf('D100Z1', cpu.memory, plc_model=model) == 17
+    cpu.write('D100Z1', 42, {})
+    assert cpu.memory['D99'] == 42
+    assert cpu.memory['D100'] == 88
+    assert cpu.writes[-1]['device'] == 'D99'
+    assert 'D100Z1' not in cpu.memory
+
+
+@pytest.mark.parametrize('model,source,destination', [
+    ('FX3U', 'X10', 'Y10'), ('FX5U', 'X10', 'Y10'),
+    ('Q03UDV', 'X8', 'Y8'), ('L02', 'X8', 'Y8'), ('R04CPU', 'X8', 'Y8')])
+def test_indexed_bits_use_the_numbering_of_the_device_family(model, source, destination):
+    cpu = machine(model, {'Z0': 1, source: True, 'X7': False})
+    assert cpu.bit('X7Z0') is True
+    cpu.write('Y7Z0', True, {}, 'bit')
+    assert cpu.memory[destination] is True
+    assert 'Y7Z0' not in cpu.memory
+
+
+def test_fx_v_and_z_can_change_within_one_scan_including_an_indexed_comparison():
+    cpu = machine('FX3U', {'M0': True, 'D24': 35, 'Z0': 3, 'V1': 4},
+                  'LD M0', 'MOV D20V1 D30Z0', 'MOV K4 Z0', 'MOV K36 D30Z0',
+                  'LD= D30V1 K36', 'OUT M5Z0')
+    cpu.scan({})
+    assert not cpu.gaps
+    assert (cpu.memory['D33'], cpu.memory['D34'], cpu.memory['M9']) == (35, 36, True)
+
+
+@pytest.mark.parametrize('model', ['FX5U', 'Q03UDV', 'L02', 'R04CPU'])
+def test_non_fx_index_syntax_cannot_borrow_fx_v_registers(model):
+    cpu = machine(model, {'V0': 3, 'D13': 2})
+    with pytest.raises(UnknownInstructionSemantics):
+        cpu.write('D10V0', 1, {})
+    assert cpu.memory['D13'] == 2 and 'D10V0' not in cpu.memory
+
+
+@pytest.mark.parametrize('model,address,initial', [
+    ('FX3U', 'D10Z0', {}), ('FX3U', 'D10Z0', {'Z0': None}),
+    ('FX3U', 'D10Z8', {'Z8': 1}), ('FX3U', 'D0Z0', {'Z0': 65535}),
+    ('FX5U', 'D7999Z0', {'Z0': 1}), ('Q03UDV', 'D10Z20', {'Z20': 2}),
+    ('L02', 'D0Z0', {'Z0': -1}), ('R04CPU', 'D10Z24', {'Z24': 1})])
+def test_unresolvable_indices_never_use_an_operand_shaped_key_or_fall_back_to_base(model, address, initial):
+    cpu = machine(model, {**initial, address: 123, 'D10': 9})
+    with pytest.raises(UnknownInstructionSemantics):
+        _leaf(address, cpu.memory, plc_model=model)
+    with pytest.raises(UnknownInstructionSemantics):
+        cpu.write(address, 55, {})
+    assert cpu.memory[address] == 123 and cpu.memory['D10'] == 9
+    assert not cpu.writes
+
+
+def test_disabled_transfer_does_not_evaluate_a_missing_index():
+    cpu = machine('FX3U', {'D100': 99}, 'LD M0', 'MOV K1 D100Z0')
+    cpu.scan({'inputs': {'M0': False}})
+    assert cpu.memory['D100'] == 99 and not cpu.writes and not cpu.gaps
+    cpu.scan({'inputs': {'M0': True}})
+    assert cpu.gaps and 'D100Z0' not in cpu.memory
+    assert not any(w['device'] == 'D100' for w in cpu.writes)
+
+
+def test_unknown_source_only_invalidates_the_resolved_destination():
+    cpu = machine('FX3U', {'M0': True, 'Z1': 3, 'D10': 9, 'D13': 5},
+                  'LD M0', 'MOV D20Z0 D10Z1')
+    cpu.scan({})
+    assert cpu.gaps and cpu.memory['D10'] == 9 and cpu.memory['D13'] is None
+    assert [w['device'] for w in cpu.writes] == ['D13']
+
+
+def test_unknown_indexed_destination_cannot_turn_an_expectation_into_a_false_violation():
+    predicate = {'op': 'device', 'type': {'kind': 'bool'}, 'name': 'M13'}
+    trace = {'initial': {'M13': False}, 'frames': [{'inputs': {'M0': True}}],
+             'expectations': [{'scan': 0, 'requirement_id': 'output', 'predicate': predicate}]}
+    report = check_bounded_traces(ladder('LD M0', 'OUT M10Z0'), {'plc_model': 'FX3U'}, [trace])
+    assert not report['checker_exceptions'] and not report['violations']
+    assert report['status'] in {'unverified', 'insufficient_trace_evidence'}
+    assert 'unknown_instruction_write_scope' in {g['reason'] for g in report['unsupported_or_missing']}
+
+
+def test_indexed_reset_uses_current_endpoints_and_snapshots_the_real_targets():
+    cpu = machine('FX3U', {'M0': True, 'Z0': 3, **{f'D{i}': i for i in range(10, 17)}},
+                  'LD M0', 'ZRST D10Z0 D12Z0',
+                  groups=[{'kind': 'event', 'id': 'changed', 'output': 'D14'}])
+    result = cpu.scan({})
+    assert not cpu.gaps
+    assert result['group_snapshots']['changed']['D14'] == 14
+    assert [cpu.memory[f'D{i}'] for i in range(10, 17)] == [10, 11, 12, 0, 0, 0, 16]
+
+
+def test_fx_double_index_uses_paired_v_high_and_z_low_while_word_indices_remain_independent():
+    cpu = machine('FX3U', {'Z2': 0xffff, 'V2': 0xffff, 'D9': 0x5678, 'D10': 0x1234})
+    assert _leaf('D10Z2', cpu.memory, bits=32) == 0x12345678
+    cpu.write('D10Z2', 0x1234abcd, {}, bits=32)
+    assert [cpu.memory['D9'], cpu.memory['D10']] == [0xabcd, 0x1234]
+    cpu.memory['V2'] = 0
+    assert _leaf('D10Z2', cpu.memory, signed=False) == 0xabcd
+    with pytest.raises(UnknownInstructionSemantics):
+        _leaf('D10Z2', cpu.memory, bits=32)
+
+
+@pytest.mark.parametrize('model', ['Q03UDV', 'L02'])
+def test_dmov_uses_a_single_standard_z_index_and_checks_both_words(model):
+    cpu = machine(model, {'M0': True, 'Z0': 2, 'Z1': 5, 'D12': 0x1234, 'D13': 0xabcd},
+                  'LD M0', 'DMOV D10Z0 D20Z1')
+    cpu.scan({})
+    assert not cpu.gaps
+    assert [cpu.memory['D25'], cpu.memory['D26']] == [0x1234, 0xabcd]
+
+
+@pytest.mark.parametrize('model', ['FX5U', 'Q03UDV', 'L02'])
+def test_indexed_latch_uses_the_cpu_bit_family_and_writes_concrete_addresses(model):
+    cpu = machine(model, {'Z1': 2, 'L12': False, 'L10': True},
+                  'LD M0', 'SET L10Z1', 'LD M1', 'RST L10Z1')
+    for start, stop, output in [(True, False, True), (False, False, True), (False, True, False)]:
+        cpu.scan({'inputs': {'M0': start, 'M1': stop}})
+        assert not cpu.gaps
+        assert cpu.memory['L12'] is output and cpu.memory['L10'] is True
+
+
+def test_unreviewed_cpu_control_does_not_invalidate_static_base_of_indexed_operand():
+    cpu = machine('R04CPU', {'M0': True, 'Z0': 3, 'M100': True}, 'LD M0', 'OUT M100Z0')
+    cpu.scan({})
+    assert any(g['reason'].startswith('cpu_control_form_') for g in cpu.gaps)
+    assert cpu.memory['M100'] is True and not cpu.writes
+
+
+def test_unavailable_iqr_mov_never_reports_a_write_to_the_literal_base():
+    cpu = machine('R04CPU', {'M0': True, 'Z0': 3, 'D100': 9}, 'LD M0', 'MOV K5 D100Z0')
+    cpu.scan({})
+    assert cpu.gaps and not cpu.writes
+    if cpu.has_owner_store:
+        assert cpu.memory['D100'] == 9
+        assert cpu.gaps[0]['reason'] == 'cpu_control_form_unverified:MOV'
+    else:
+        assert cpu.gaps[0]['reason'] == 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:MOV'
+        assert all(value is None for value in cpu.memory.values())
+
+
+def test_fx_index_pair_write_preserves_the_next_z_register_and_indexed_group_wraps_octal():
+    cpu = machine('FX3U', {'M0': True, 'Z1': 91, 'V0': 73}, 'LD M0', 'MOV K9 K1Y7Z0')
+    cpu.write('Z0', 1, {}, bits=32)
+    assert (cpu.memory['Z0'], cpu.memory['V0'], cpu.memory['Z1']) == (1, 0, 91)
+    cpu.scan({})
+    assert not cpu.gaps
+    assert [cpu.memory[k] for k in ('Y10', 'Y11', 'Y12', 'Y13')] == [True, False, False, True]
+    assert _leaf('K1Y7Z0', cpu.memory) == 9
+
+
+@pytest.mark.parametrize('model', ['FX3U', 'FX5U'])
+def test_indexed_timer_contact_and_elapsed_value_share_the_active_timer(model):
+    cpu = machine(model, {'M0': True, 'Z0': 2, 'T2': 0, 'T2.contact': False},
+                  'LD M0', 'OUT T0Z0 K1', 'LD T0Z0', 'OUT M1')
+    cpu.scan({'timestamp_ms': 0})
+    cpu.scan({'timestamp_ms': 100})
+    assert not cpu.gaps
+    assert (cpu.memory['T2'], cpu.memory['T2.contact'], cpu.memory['M1']) == (1, True, True)
+    assert not any('T0Z0' in key for key in cpu.memory)
+
+
+@pytest.mark.parametrize('model', ['Q03UDV', 'Q04UDV', 'L02', 'R04CPU'])
+def test_explicit_double_z_address_needs_two_valid_words(model):
+    cpu = machine(model, {'Z1': 2, 'Z2': 1})
+    cpu.write('D10ZZ1', 17, {})
+    assert cpu.memory['D65548'] == 17
+    del cpu.memory['Z2']
+    with pytest.raises(UnknownInstructionSemantics):
+        cpu.write('D10ZZ1', 18, {})
+    assert cpu.memory['D65548'] == 17
+
+
+def test_long_index_uses_the_iqr_32_bit_register_without_enabling_fx5_data_indexing_by_lz():
+    cpu = machine('R04CPU', {'LZ1': 41})
+    cpu.write('LZ0', 100000, {}, bits=32)
+    assert _leaf('LZ0', cpu.memory, bits=32, plc_model='R04CPU') == 100000
+    assert cpu.memory['LZ1'] == 41
+    cpu.write('D0LZ0', 32, {})
+    assert cpu.memory['D100000'] == 32
+    with pytest.raises(UnknownInstructionSemantics):
+        _leaf('D0LZ0', {'LZ0': 1, 'D1': 2}, plc_model='FX5U')
+
+
+def test_rejected_indexed_block_transfer_marks_the_effective_span_not_the_static_base():
+    cpu = machine('FX3U', {'M0': True, 'Z0': 3, 'D10': 2, 'D11': 3, 'D12': 4,
+                           **{f'D{i}': i for i in range(100, 107)}},
+                  'LD M0', 'BMOV D10 D100Z0 K3')
+    cpu.scan({})
+    if not cpu.has_owner_store:
+        assert [g['reason'] for g in cpu.gaps] == ['LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:BMOV']
+        assert not cpu.writes and all(value is None for value in cpu.memory.values())
+        return
+    if cpu.gaps:
+        assert {g['reason'] for g in cpu.gaps} == {'constraint_unverified:BMOV'}
+    written = [None] * 3 if cpu.gaps else [2, 3, 4]
+    assert [cpu.memory[f'D{i}'] for i in range(100, 107)] == [100, 101, 102, *written, 106]
+
+
+def test_fx_bare_register_aliases_use_the_same_memory_as_numbered_registers():
+    cpu = machine('FX3U', {'M0': True, 'V': 4, 'D14': 7},
+                  'LD M0', 'MOV K3 Z', 'MOV D10V D100Z', 'MOV D100Z00 D25')
+    cpu.scan({})
+    assert not cpu.gaps
+    assert [cpu.memory[k] for k in ('Z0', 'V0', 'D103', 'D25')] == [3, 4, 7, 7]
+
+
+@pytest.mark.parametrize('address', ['M7999Z0', 'C199Z0', 'Z1Z0', 'D100ZZ0', 'D100LZ0'])
+def test_invalid_fx_index_form_or_device_class_does_not_change_memory(address):
+    cpu = machine('FX3U', {'Z0': 1, 'Z1': 0, 'LZ0': 1})
+    with pytest.raises(UnknownInstructionSemantics):
+        cpu.write(address, 1, {})
+    assert not cpu.writes and address not in cpu.memory
+
+
+@pytest.mark.parametrize('model,head,limit', [('FX3U', 'D8510Z0', 'D8511'), ('FX5U', 'D7998Z0', 'D7999')])
+def test_double_word_overflow_does_not_partially_commit(model, head, limit):
+    cpu = machine(model, {'Z0': 1, 'V0': 0, limit: 41})
+    with pytest.raises(ValueError):
+        cpu.write(head, 0x12345678, {}, bits=32)
+    assert cpu.memory[limit] == 41 and not cpu.writes
+
+
+def test_rebinding_an_index_does_not_consume_another_contacts_previous_state():
+    cpu = machine('FX3U', {'Z0': 1, 'X1': True, 'X2': True}, 'LDP X0Z0', 'OUT M0',
+                  previous_inputs={'X1': False, 'X2': True})
+    assert cpu.scan({})['after']['M0'] is True
+    assert cpu.scan({'inputs': {'Z0': 2}})['after']['M0'] is False
+    assert not cpu.gaps

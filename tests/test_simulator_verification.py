@@ -647,7 +647,10 @@ def test_fx5u_mov_keeps_sfc_step_group_rules_out_of_ordinary_ladder():
 
     assert sfc_checks('K17') == {'not_applicable'}
     assert sfc_checks('D0') == {'not_applicable'}
+    assert sfc_checks('D0Z0') == {'not_applicable'}
     assert sfc_checks('S0') == {'not_applicable', 'unverified'}
+    assert sfc_checks('S0Z0') == {'not_applicable', 'unverified'}
+    assert sfc_checks('D0Z24') == {'not_applicable', 'unverified'}
 
 
 def test_generated_trace_domain_reports_budget_cutoff_and_checker_exceptions(monkeypatch):
