@@ -109,7 +109,7 @@ def test_missing_target_kind_exposes_all_legal_contracts_without_guessing():
     assert error["actual"] == claim["target"]
     assert error["allowed_types"] == ["category", "device", "instruction_instance", "opcode"]
     assert error["contracts"]["instruction_instance"]["example"] == {
-        "kind": "instruction_instance", "opcode": "SFTL", "operands": ["M10", "M100", "K128", "K1"]}
+        "kind": "instruction_instance", "opcode": "<原文助记符>", "operands": ["<原文操作数1>", "<原文操作数2>"]}
 
 
 @given(prefix=st.sampled_from(["X", "Y", "M", "D", "SM", "SD"]), index=st.integers(0, 127),
@@ -831,6 +831,28 @@ def test_every_reviewed_form_binds_independent_fixed_native_answer(case):
     from plc.instruction_binding import bind_operation_intent, materialize_operation_references, check_operation_intents
     from application.compact_protocol import expand_compact_ladder
     from copy import deepcopy
+    # JY997D16601-R pp.90,95,305. Two archived challenges use the
+    # numbering gap between M7679 and M8000 as an ordinary bit region.
+    # Keep these negatives and move a copy to end exactly at M7679.
+    shifts = {'challenge-sftl-1': (7800, 7643, 37), 'challenge-sftl-2': (7970, 7650, 30)}
+    if case['case_id'] in shifts:
+        import json
+        import re
+        old, end_aligned, length = shifts[case['case_id']]
+        assert case['evaluation']['operands'][1:3] == [f'M{old}', f'K{length}']
+
+        def relocate(start):
+            def move(match):
+                bit = int(match[1])
+                return f'M{bit - old + start}' if old <= bit < old + length else match[0]
+            return json.loads(re.sub(r'M(7\d{3})(?!\d)', move, json.dumps(case, ensure_ascii=False)))
+
+        for invalid, address in [(case, f'M{old}'), (relocate(end_aligned + 1), 'M7680')]:
+            spec = invalid['confirmed_spec']
+            result = bind_operation_intent(spec['operation_intents'][0], target_model='FX3U', confirmed_spec=spec)
+            assert result['status'] == 'unresolved'
+            assert any(address in gap['reason'] for gap in result['gaps'])
+        case = relocate(end_aligned)
     spec = case['confirmed_spec']
     before = deepcopy(spec)
     receipt = bind_operation_intent(spec['operation_intents'][0], target_model=case['plc_model'], confirmed_spec=spec)
