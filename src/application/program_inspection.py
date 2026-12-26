@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
-"""Ephemeral, source-bound program analysis and simulator observation.
+"""Ephemeral, source-bound program analysis and Simulator2 sessions.
 
 No project records, active versions, approvals, native saves or PLC writes are
 created here. Sources/targets are opaque references scoped to one host session.
@@ -117,6 +117,7 @@ class ProgramInspectionService:
         self._gateway = gateway
         self._clock, self.ttl = clock, ttl
         self._sessions, self._sources, self._targets = {}, {}, {}
+        self._prepared_suites = {}
         from application.gx3_inspection import GX3Inspection
         from application.gx3_authoring import GX3Authoring
         self.gx3 = GX3Inspection(clock, ttl)
@@ -429,7 +430,7 @@ class ProgramInspectionService:
             raise ToolPreconditionError("PERMISSION_DENIED", "网关未确认 Simulator2 专用路由。")
         if not health.get("target_binding") or not health.get("connected"):
             return {"targets": [], "available": False,
-                    "reason": "模拟器网关尚未连接，或不支持明确的只读目标绑定。",
+                    "reason": "模拟器网关尚未连接，或不支持明确的目标绑定。",
                     "runtime_verified": False, "next_actions": []}
         try:
             model = native_simulator_model(health)
@@ -515,12 +516,57 @@ class ProgramInspectionService:
             # Validate all names, types and values before allocating a view.
             normalized, suite = normalize_scenario(config)
             views = get_simulation_views()
-            view = views.create_normalized(normalized, source={"kind": "prepared_test_plan",
+            view = views.create_normalized(normalized, allow_headless=True, source={"kind": "prepared_test_plan",
                 "program_correspondence": "unverified", "physical_plc": False})
         except ValueError as error:
             raise ToolPreconditionError("INVALID_ARGUMENTS", str(error)) from error
+        if len(self._prepared_suites) >= 32:
+            self._prepared_suites.pop(next(iter(self._prepared_suites)))
+        self._prepared_suites[view.ref] = copy.deepcopy(suite)
         return {**views.public(view), "suite": suite, "execution_started": False,
-                "next_step": "Save this suite through the existing version-bound simulation plan service; execution uses its existing consent and coordinator."}
+                "next_step": "In local mode call run_simulator_scenario with target_ref and view_ref. "
+                             "Use the Web workbench for version-bound regression records."}
+
+    def write_simulator_devices(self, target_ref, values):
+        return self._simulator_operation(target_ref, values=values)
+
+    def run_simulator_scenario(self, target_ref, *, steps=None, config=None, suite=None, view_ref=None, cancelled=None):
+        if sum(item is not None for item in (steps, config, suite, view_ref)) != 1:
+            raise ToolPreconditionError("INVALID_ARGUMENTS", "请在 steps、config、suite 和 view_ref 中选择一项。")
+        if view_ref is not None:
+            suite = self._prepared_suites.get(view_ref)
+            if suite is None:
+                raise ToolPreconditionError("STALE_SIMULATOR_VIEW", "请提供本会话 prepare_simulator_scenario 返回的 view_ref。")
+        return self._simulator_operation(target_ref, steps=steps, config=config, suite=suite, cancelled=cancelled)
+
+    def _simulator_operation(self, target_ref, *, values=None, steps=None, config=None, suite=None, cancelled=None):
+        from application.simulator_view import get_simulation_views
+        from simulator.connected import ConnectedSimulator, connected_suite
+        from simulator.gateway import GatewayError
+        from simulator.signals import normalize_scenario, suite_view_config
+
+        model = self.simulator_target_model(target_ref)
+        client = ConnectedSimulator(self.gateway, self._target(target_ref), model, cancelled=cancelled)
+        target = dict(target_ref=target_ref, route="GX Simulator2", plc_model=model,
+                      physical_plc=False, program_correspondence="unverified")
+        try:
+            if values is not None:
+                result = client.write_devices(values)
+            elif steps is not None:
+                result = client.run_steps(steps)
+            else:
+                if config is not None:
+                    _, suite = normalize_scenario({"plc_model": model, **config})
+                suite = connected_suite(suite, model)
+                view = get_simulation_views().create_normalized(suite_view_config(suite), allow_headless=True,
+                    source={**target, "kind": "simulator_test_execution"})
+                result = client.run_suite(suite, view)
+        except GatewayError as error:
+            raise ToolPreconditionError(getattr(error, "code", "") or "SIMULATOR_WRITE_FAILED", str(error),
+                next_actions=({"tool": "list_simulator_targets"},)) from error
+        except (ValueError, OverflowError) as error:
+            raise ToolPreconditionError("INVALID_ARGUMENTS", str(error)) from error
+        return {**target, **result}
 
     def start_simulator_trace(self, target_ref, config):
         from application.simulator_view import get_simulation_views

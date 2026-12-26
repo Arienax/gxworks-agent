@@ -26,7 +26,7 @@ class HardwareError(ValueError):
     """Operator-readable hardware rejection, shared by Core and its adapter."""
 
 
-Access = Literal["read", "stimulus", "reset", "feedback"]
+Access = Literal["read", "stimulus", "reset", "feedback", "simulator_write"]
 _NATIVE_PREFIXES = frozenset({"X", "Y", "M", "D", "S", "T", "C"})
 _STIMULUS_PREFIXES = frozenset({"X", "M", "D"})
 
@@ -38,8 +38,10 @@ def device_address(value: Any, plc_model: str = "FX3U", *, access: Access = "rea
     Simulator2's documented common devices use the model's numbering envelope.
     Other native operations retain their separately registered access ranges.
     """
-    if access not in {"read", "stimulus", "reset", "feedback"}:
+    if access not in {"read", "stimulus", "reset", "feedback", "simulator_write"}:
         raise ValueError("Unknown device access policy")
+    if access == "simulator_write" and not (native and simulator):
+        raise DevicePolicyError("Direct device writes require GX Simulator2")
     model = normalize_plc_model(plc_model)
     if native:
         from plc.target_identity import PLATFORM_GXWORKS3, target_platform
@@ -228,6 +230,52 @@ def native_simulator_read_plan(addresses, plc_model="FX3U", *, maximum=256):
         else:
             result.extend(native_read_plan([value], plc_model, simulator=True))
     return result
+
+
+def simulator_address(value, plc_model, *, writing=False):
+    """Canonical device name and value width for interactive Simulator2 I/O."""
+    from plc.device_profiles import native_word_value_bits
+    from plc.validation import device_address_radix
+    address = str(value).strip().upper()
+    monitor = native_simulator_profile(plc_model)["read_devices"].get(address)
+    if monitor and not writing:
+        return address, 1 if monitor == "bit" else 16
+    address = device_address(address, plc_model, native=True, simulator=True,
+                             access="simulator_write" if writing else "read")
+    prefix, index = parse_device_address(address, plc_model)
+    radix = device_address_radix(prefix, plc_model)
+    key = prefix + format(index, {8: "o", 10: "d", 16: "X"}[radix])
+    if prefix in {"X", "Y", "M", "S"}:
+        return key, 1
+    return key, native_word_value_bits(prefix, index, plc_model) or 16
+
+
+def simulator_values(values, plc_model, *, writing=False):
+    """Normalize interactive writes and assertions without changing the test DSL."""
+    if not isinstance(values, Mapping) or len(values) > 64:
+        raise DevicePolicyError("Provide at most 64 simulator device values")
+    result = {}
+    for raw, value in values.items():
+        address, bits = simulator_address(raw, plc_model, writing=writing)
+        if address in result:
+            raise DevicePolicyError("Duplicate simulator device: " + address)
+        if bits == 1 and type(value) in (int, bool) and value in (0, 1):
+            result[address] = int(value)
+        elif bits == 16 and type(value) is int and -32768 <= value <= 65535:
+            result[address] = value & 0xffff
+        elif bits == 32 and type(value) is int and -(2**31) <= value < 2**31:
+            result[address] = value
+        else:
+            raise DevicePolicyError(f"Invalid {bits}-bit value for {address}", code="INVALID_DEVICE_VALUE")
+    return result
+
+
+def native_simulator_write_plan(values, plc_model):
+    normalized = simulator_values(values, plc_model, writing=True)
+    if not normalized:
+        raise DevicePolicyError("Provide at least one simulator device value")
+    return [{"key": key, "device": _native_name(key), "value": value}
+            for key, value in normalized.items()]
 
 
 def native_simulator_model(connection: Mapping[str, Any]) -> str:

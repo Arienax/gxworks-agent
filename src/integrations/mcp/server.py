@@ -17,7 +17,7 @@ from mcp.types import (
 )
 
 from agent_runtime.runtime import ToolRuntime, build_default_tool_runtime
-from agent_runtime.tool_policy import CANCELLABLE_MOTION_TOOLS
+from agent_runtime.tool_policy import CANCELLABLE_LOCAL_TOOLS
 from shared.project_info import PROJECT_URL, MCP_SERVER_INFO
 
 from .context_provider import ToolContextProvider
@@ -64,13 +64,12 @@ SERVICE_SERVER_INSTRUCTIONS = WORKFLOW_INSTRUCTIONS + (
     "The agent cannot approve a pending proposal. Leave it for operator review."
 )
 LOCAL_SERVER_INSTRUCTIONS = (
-    "Local mode runs independently and no Web workbench is required. Skip discovery for an already selected GX2 "
-    "project. On NO_PROJECT_SELECTED use list_projects and select_project. Create GX2 via create_project. "
-    "For new GX3 ST pass the process requirement to get_gx3_st_context before drafting, then validate_gx3_st "
-    "and create_gx3_project. Use Design with human confirmation for open-ended tasks. "
-    "Local edits can save versions. Bind live edits to the actual window and verify readback. Respect startup consent. "
-    "For GX2 versions, simulator results and keyed retries check get_operation_status first. "
-    "Recover GX3 keyed requests with get_gx3_compile_status. "
+    "In local mode no Web workbench is required. Use the selected GX2 project directly. On NO_PROJECT_SELECTED use list_projects "
+    "and select_project. Create GX2 with create_project. Check get_operation_status for GX2 versions, simulator results and retries. "
+    "For Simulator2 use connect_simulator then write_simulator_devices or run_simulator_scenario with target_ref. "
+    "For GX3 ST pass the process requirement to get_gx3_st_context before drafting, then validate_gx3_st and create_gx3_project. "
+    "Recover GX3 requests with get_gx3_compile_status. Use Design and wait for confirmation for open-ended work. "
+    "Respect startup consent. Local edits can save versions. Bind live edits to the actual window and verify readback. "
 ) + WORKFLOW_INSTRUCTIONS
 
 
@@ -100,7 +99,7 @@ def create_local_server(session, *, read_budget_tokens=None, tool_mode="direct")
                                   cam_cancelled=getattr(session, "cam_cancelled", None))
 
 
-async def _run_cam(operation, limiter, cancelled):
+async def _run_cancellable(operation, limiter, cancelled):
     # The worker keeps the serial slot until it observes cancellation. In dev
     # mode the event is shared with the active engineering subprocess.
     done = anyio.Event()
@@ -174,8 +173,8 @@ def _tool_server(adapter, instructions, *, tool_mode, observe_context=None, on_l
         def invoke():
             return adapter.call_tool(params.name, params.arguments, str(ctx.request_id), read_budget_tokens=budget)
 
-        if isinstance(target, str) and target in CANCELLABLE_MOTION_TOOLS and cam_cancelled is not None:
-            return await _run_cam(invoke, limiter, cam_cancelled)
+        if isinstance(target, str) and target in CANCELLABLE_LOCAL_TOOLS and cam_cancelled is not None:
+            return await _run_cancellable(invoke, limiter, cam_cancelled)
         return await anyio.to_thread.run_sync(invoke, limiter=(
             query_limiter if isinstance(target, str) and target in cached_controls else limiter))
 

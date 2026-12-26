@@ -10,7 +10,7 @@ import unicodedata
 
 from agent_runtime.tool_policy import (
     BUS_MOTION_FILE_TOOLS, BUS_MOTION_TOOLS, GX2_REQUEST_TOOLS, GX3_FILE_TOOL_NAMES,
-    GX3_TOOL_NAMES, LIVE_EDITOR_TOOL_NAMES, LIVE_EDITOR_WRITE_TOOL_NAMES, SOURCE_TOOL_NAMES,
+    GX3_TOOL_NAMES, LIVE_EDITOR_TOOL_NAMES, LIVE_EDITOR_WRITE_TOOL_NAMES, SIMULATOR2_WRITE_TOOLS, SOURCE_TOOL_NAMES,
 )
 from agent_runtime.tool_registry import tool_context_requirement
 from plc.target_identity import PLATFORM_GXWORKS2, PLATFORM_GXWORKS3, target_platform
@@ -104,6 +104,8 @@ _TERMS = {
     "edit_st_selection": "替换选区 置換 replace selection",
     "apply_live_ladder_diff": "修改当前梯形图 ラダー変更 apply diff",
     "prepare_simulator_scenario": "测试计划 仿真方案 准备场景 激励 断言 テスト計画 シナリオ 作成 prepare scenario stimulus test plan",
+    "run_simulator_scenario": "执行场景 执行测试 运行测试 多步激励 仿真测试 断言 执行方案 シナリオ 実行シナリオ シナリオ実行 アサーション execute scenario simulate assertions stimuli",
+    "write_simulator_devices": "写入软元件 修改软元件 写软元件 写入仿真 修改仿真值 置位 デバイス書込 書き込み write set devices values",
     "run_gx3_simulator_scenario": "执行场景 仿真测试 激励 断言 シナリオ 実行 アサーション scenario simulate assertions stimuli",
     "read_gx3_simulator_devices": "仿真快照 启动采样 デバイス読出し simulator snapshot devices",
     "list_simulator_targets": "仿真目标 接続先 targets",
@@ -138,7 +140,11 @@ _NEXT = {
     "compile_gx3_project": ("get_gx3_compile_status", "run_gx3_simulator_scenario"),
     "search_plc_manual": ("read_official_manual_pages",),
     "list_simulator_targets": ("get_simulator_status", "read_simulator_devices"),
-    "connect_simulator": ("start_simulator_trace",), "start_simulator_trace": ("get_simulator_trace", "stop_simulator_trace"),
+    "connect_simulator": ("read_simulator_devices", *SIMULATOR2_WRITE_TOOLS, "start_simulator_trace"),
+    "prepare_simulator_scenario": ("connect_simulator", "run_simulator_scenario"),
+    "write_simulator_devices": ("read_simulator_devices", "run_simulator_scenario"),
+    "run_simulator_scenario": ("read_simulator_devices", "get_simulator_trace"),
+    "start_simulator_trace": ("get_simulator_trace", "stop_simulator_trace"),
     "read_live_ladder": ("apply_live_ladder_diff",), "read_active_st": ("replace_active_st",),
     "read_gxworks2_active_st": ("edit_st_selection",),
 }
@@ -195,6 +201,8 @@ def effect(name, read_only, mode):
         return "isolated_simulation_read"
     if name == "run_gx3_simulator_scenario":
         return "isolated_simulation"
+    if name in SIMULATOR2_WRITE_TOOLS:
+        return "connected_simulator_write"
     if name in {"connect_simulator", "start_simulator_trace", "stop_simulator_trace", "prepare_simulator_scenario"}:
         return "simulation_session"
     if read_only:

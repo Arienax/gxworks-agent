@@ -8,9 +8,27 @@ from __future__ import annotations
 from agent_runtime.tool_errors import ToolPreconditionError
 
 
+def _scenario_steps(*, simulator2=False):
+    device = {"type": "string", "minLength": 2, "maxLength": 14}
+    device_values = {"type": "object", "maxProperties": 64, "propertyNames": device,
+                     "additionalProperties": {"oneOf": [{"type": "boolean"},
+                         {"type": "integer", "minimum": -(2**31) if simulator2 else -32768,
+                          "maximum": 2**31 - 1 if simulator2 else 65535}]}}
+    scenario_steps = {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+        "type": "object", "additionalProperties": False, "properties": {
+            "label": {"type": "string", "minLength": 1, "maxLength": 120},
+            "writes": device_values,
+            "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 150},
+            "reads": {"type": "array", "maxItems": 64, "uniqueItems": True, "items": device},
+            "expect": {**device_values, "description": "断言项必须在本步 reads 中。16 位字按位模式比较。"},
+        }}}
+    return scenario_steps
+
+
 def register_inspection_tools(registry):
     from agent_runtime.plc_tools import ToolDefinition
-    from simulator.models import MAX_TRACE_DEVICES
+    from agent_runtime.tool_policy import SIMULATOR2_WRITE_TOOLS
+    from simulator.models import MAX_TRACE_DEVICES, MAX_TESTS_PER_SUITE
     from simulator.signals import SIGNAL_TYPES
     ref = {"type": "string", "minLength": 1, "maxLength": 128}
     gxw2_target = {"session_id": ref, "process_id": {"type": "integer", "minimum": 1, "maximum": 4294967295}}
@@ -47,6 +65,8 @@ def register_inspection_tools(registry):
                            "required": ["value"], "additionalProperties": False}]}}},
             "required": ["at_ms"], "additionalProperties": False}}},
         "required": ["signals"], "additionalProperties": False}
+    steps = _scenario_steps(simulator2=True)
+    values = steps["items"]["properties"]["writes"]
     definitions = (
         ('inspect_gxw_project', '离线读取 Ladder/ST/FBD/SFC GXW：提供 data_base64 或本机 path（二选一），无需打开 GX Works2 或选择 Agent 工程。返回实际 CPU、Program/FB/FUNCTION 清单、声明、注释和各源码读写能力；可分析的所选源码返回 source_ref，多程序用 program 选择。Ladder 的 partial 表示存在未解码记录，按 coverage 区分完整、部分和未解析网络，另看 fb_calls 的实例、引脚与绑定缺项。原文件保持不变。',
          {'data_base64': {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
@@ -73,7 +93,7 @@ def register_inspection_tools(registry):
           "plc_model": {"type": "string", "minLength": 1, "maxLength": 64},
           "program_name": {"type": "string", "minLength": 1, "maxLength": 512}},
          ("plc_model",), "inspect_gxworks2_csv_files"),
-        ("list_simulator_targets", "发现已连接 Simulator2 网关的只读目标；不需要工程，不启动、连接、停止或下载模拟程序。程序对应关系保留未验证。",
+        ("list_simulator_targets", "发现已连接 Simulator2 网关的目标；不需要工程，不启动、连接、停止或下载模拟程序。程序对应关系保留未验证。",
          {}, (), "list_simulator_targets"),
         ("get_simulator_status", "读取明确 target_ref 的型号专用 RUN 监控值；只观察当前模拟器，不推断程序对应关系或真实 PLC 状态。",
          {"target_ref": ref}, ("target_ref",), "get_simulator_status"),
@@ -84,8 +104,19 @@ def register_inspection_tools(registry):
         ("connect_simulator", "按实际 FX/Q/L 型号连接现有 GX Simulator2，必要时启动本机专用网关并返回 target_ref；不启动、下载、编译、修改或停止 PLC 程序。型号必须有已登记的原生连接配置。省略型号时沿用已连接目标，首次连接默认 FX3U。",
          {"plc_model": {"type": "string", "minLength": 1, "maxLength": 64,
                         "description": "实际 CPU 型号，例如 FX3G、Q06UDEH、L06；不能用 FX3U 代替其他型号。"}}, (), "connect_simulator"),
-        ("prepare_simulator_scenario", "按 signals 定义类型化仿真方案，initial/steps 使用信号 id 和类型化数值，expect 支持绝对容差。返回测试 DSL suite、execution_started=false、view_ref 和 Web 时间轴 URL；实际执行通过既有版本绑定测试服务。RAW 信号用于观察。",
+        ("prepare_simulator_scenario", "按 signals 定义类型化仿真方案，initial/steps 使用信号 id 和类型化数值，expect 支持绝对容差。返回测试 DSL suite、execution_started=false、view_ref 和 Web 时间轴 URL；用 run_simulator_scenario 传 target_ref 和 view_ref 执行。RAW 信号用于观察。",
          {"config": config}, ("config",), "prepare_simulator_scenario"),
+        ("write_simulator_devices", "仅 local。向已连接的 GX Simulator2 写入 1–64 个普通 X/Y/M/S 位、D 字或 T/C 当前值，随后回读。"
+         "values 为地址到数值的映射，位用 0/1 或布尔值。扫描程序可覆盖写入。特殊软元件只读，不访问真机。",
+         {"target_ref": ref, "values": {**values, "minProperties": 1}}, ("target_ref", "values"), "write_simulator_devices"),
+        ("run_simulator_scenario", "仅 local。在 connect_simulator 返回的 target_ref 上执行 Simulator2 测试，CPU 需处于 RUN。保留连接和最终状态。"
+         "传 steps 逐步写入、等待、读取和断言（默认 150 ms，累计最多 45000 ms），或传 prepare_simulator_scenario 的 view_ref、suite 或原始 config。"
+         "四选一。steps 可写普通 X/Y/M/S/D 和 T/C 当前值，类型化计划可写 X/M/D。先检查 passed、code、failed_step，再看 steps、results 和 coverage。不复位、不下载、不访问真机。",
+         {"target_ref": ref, "steps": steps, "view_ref": ref, "config": config,
+          "suite": {"type": "object", "required": ["tests"], "properties": {
+              "tests": {"type": "array", "minItems": 1, "maxItems": MAX_TESTS_PER_SUITE, "items": {"type": "object"}}},
+              "description": "prepare_simulator_scenario 返回的完整测试套件，含 initial、at_ms、set 和 expect。"}},
+         ("target_ref",), "run_simulator_scenario"),
         ("start_simulator_trace", "按已连接 Simulator2 target_ref 的实际型号进行有限时长只读采样；按 data_type 解码位值或 D 字值，返回 view_ref、最新数值和 Web 时间轴 URL。sample_ms 默认100，duration_ms 默认10000。initial/steps 表达计划，采样期间不执行写入或断言；无需选择 Agent 工程。",
          {"target_ref": ref, "config": config}, ("target_ref", "config"), "start_simulator_trace"),
         ("get_simulator_trace", "读取本会话视图的 status、latest.values/errors、sample_count、dropped_samples、elapsed_ms 和 URL；完整采样序列在 Web 时间轴查看，工具返回摘要（samples 为空数组）。",
@@ -95,11 +126,17 @@ def register_inspection_tools(registry):
     )
     for name, description, properties, required, method in definitions:
         def handler(context, arguments, method=method):
+            if method in SIMULATOR2_WRITE_TOOLS and not context.allow_simulator2_write:
+                raise ToolPreconditionError("PERMISSION_DENIED", "Simulator2 写入与测试执行需要 MCP --mode local。")
             if context.inspection is None:
                 raise ToolPreconditionError("INSPECTION_UNAVAILABLE", "当前主机未提供原生发现和快照服务。")
+            if method == "run_simulator_scenario":
+                return context.inspection.run_simulator_scenario(**arguments, cancelled=context.cancelled)
             return getattr(context.inspection, method)(**arguments)
         constraints = ({"not": {"required": ["session_id", "process_id"]}}
                        if name in {"inspect_gxworks2_ui", "save_gxworks2_ui_profile"} else {})
+        if name == "run_simulator_scenario":
+            constraints = {"oneOf": [{"required": [option]} for option in ("steps", "config", "view_ref", "suite")]}
         registry.register(ToolDefinition(name, description, {
             "type": "object", "properties": properties, "required": list(required), **constraints,
             "additionalProperties": False}, handler))
@@ -302,18 +339,7 @@ def _register_gx3_authoring_tools(registry):
         return {"type": "boolean", "default": default}
 
     source_choice = {"oneOf": [{"required": ["gx3_ref"]}, {"required": ["path"]}]}
-    device = {"type": "string", "minLength": 2, "maxLength": 14}
-    device_values = {"type": "object", "maxProperties": 64, "propertyNames": device,
-                     "additionalProperties": {"oneOf": [{"type": "boolean"},
-                         {"type": "integer", "minimum": -32768, "maximum": 65535}]}}
-    scenario_steps = {"type": "array", "minItems": 1, "maxItems": 32, "items": {
-        "type": "object", "additionalProperties": False, "properties": {
-            "label": {"type": "string", "minLength": 1, "maxLength": 120},
-            "writes": device_values,
-            "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 150},
-            "reads": {"type": "array", "maxItems": 64, "uniqueItems": True, "items": device},
-            "expect": {**device_values, "description": "断言项必须在本步 reads 中。字值按 16 位模式比较。"},
-        }}}
+    scenario_steps = _scenario_steps()
     scenario_id = {"type": "string", "minLength": 1, "maxLength": 64}
     scenario_timeout = {"type": "integer", "minimum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[0],
                         "maximum": SIMULATOR_SCENARIO_TIMEOUT_RANGE[1], "default": SIMULATOR_SCENARIO_TIMEOUT}
@@ -597,6 +623,17 @@ def output_schema(name):
         "read_simulator_devices": {"target_ref": {"type": "string"}, "values": {"type": "object"},
             "program_correspondence": {"const": "unverified"}},
     }
+    if name in {"write_simulator_devices", "run_simulator_scenario"}:
+        common = {"target_ref": {"type": "string"}, "route": {"const": "GX Simulator2"},
+                  "plc_model": {"type": "string"}, "physical_plc": {"const": False},
+                  "program_correspondence": {"const": "unverified"}}
+        data_properties["write_simulator_devices"] = {
+            **common, "writes": {"type": "object"}, "written": {"type": "integer"}, "values": {"type": "object"}}
+        data_properties["run_simulator_scenario"] = {
+            **common, "status": {"enum": ["passed", "failed", "error", "unavailable"]},
+            "passed": {"type": "boolean"}, "code": {"type": ["string", "null"]},
+            "failed_step": {"type": ["integer", "null"]}, "steps": {"type": "array"},
+            "results": {"type": "array"}, "coverage": {"type": "object"}}
     properties = (_gxw2_ui_properties(name) if name in {"inspect_gxworks2_ui", "save_gxworks2_ui_profile"}
                   else data_properties.get(name, {}))
     from agent_runtime.tool_policy import GX3_TOOL_NAMES

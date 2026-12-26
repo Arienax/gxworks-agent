@@ -107,6 +107,11 @@
 
 Web 工作台为当前启用的 Ladder 版本执行获批测试计划，可分步写入激励、等待响应、检查断言并回放结果。MCP 场景准备和实时采样各有独立入口。
 
-`list_simulator_targets` 发现目标；`connect_simulator` 连接观察通道；`get_simulator_status`、`read_simulator_devices` 查看状态/值；`prepare_simulator_scenario` 准备计划；`start_simulator_trace`、`get_simulator_trace`、`stop_simulator_trace` 管理采样。上述能力不能推导为已下载、RUN 或写入设备。
+`list_simulator_targets` 发现目标，`connect_simulator` 连接，`get_simulator_status`、`read_simulator_devices` 查看状态和值。`prepare_simulator_scenario` 准备计划。`start_simulator_trace`、`get_simulator_trace`、`stop_simulator_trace` 管理只读采样。
+
+| local 工具 | 参数与结果 |
+| --- | --- |
+| `write_simulator_devices` | 传 `target_ref`、`values`，一次写入 1–64 个普通 X/Y/M/S 位、D 字或 T/C 当前值。核对 `writes` 与回读的 `values`。 |
+| `run_simulator_scenario` | 传 `target_ref` 和 `steps`、`config`、`view_ref`、`suite` 中的一项。查看 `passed`、`code`、`failed_step`、`steps`、`results` 和 `coverage`。保持现有连接，不自动复位。 |
 
 [tool-names.txt](tool-names.txt) 是本次维护依据源码注册项整理的名称集合，用于维护比对；它不是运行时工具可用性的承诺。宿主的 `gxworks_generate_ladder` 等包装器不属于此集合。
