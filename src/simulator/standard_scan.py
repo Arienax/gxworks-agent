@@ -62,6 +62,16 @@ def word_transfer(operands, model, bits):
             raise UnknownInstructionSemantics('transfer_device_unverified:' + token)
 
 
+def preset_operand(operand, model, fact, device):
+    """Standard OUT T/C accepts decimal K or a supported word, not a T/C current value."""
+    if re.fullmatch(r'K-?\d+', operand):
+        preset_value(int(operand[1:]), fact, device)
+        return
+    parsed = parse_device_address(operand, model)
+    if not parsed or '.' in operand or parsed[0] not in {'D', 'W', 'SD', 'SW', 'R', 'FD', 'ZR', 'RD'}:
+        raise UnknownInstructionSemantics('preset_operand_unverified:' + operand)
+
+
 def preset_value(value, fact, device):
     if 'max_preset' not in fact:
         return value
@@ -91,8 +101,8 @@ def count_edge(cpu, device, preset, fact, current, prior, location):
         return
     if current is None or prior is None or value is None:
         raise UnknownInstructionSemantics('counter_edge_history_unverified')
-    value += 1
-    if value > 65535:
+    if type(value) is not int or not 0 <= value < (1 << fact['bits']) - 1:
         raise UnknownInstructionSemantics('counter_value_out_of_range')
+    value += 1
     cpu.write(device, value, location)
     cpu.memory[contact] = value >= preset

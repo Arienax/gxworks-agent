@@ -14,6 +14,31 @@ CHINA_CARDS = {
 }
 
 
+def _old_counter_preset(entry):
+    if not any(c.get('device_kind') == ['C'] and c.get('operand') == 'd'
+               for c in entry.get('conditions', ()) if isinstance(c, dict)):
+        return False
+    restrictions = entry.get('semantics', {}).get('constraints.documented_restriction', ())
+    if isinstance(restrictions, dict):
+        restrictions = [restrictions]
+    return any(r.get('subject') == {'operand': 'Set_value'} and r.get('minimum') == 0 and r.get('maximum') == 32767
+               for rule in restrictions if isinstance(rule, dict)
+               for r in rule.get('ranges', ()) if isinstance(r, dict))
+
+
+def counter_revision_notice(model, results):
+    """Flag the old FX5 OUT C table without rewriting a delivered fact or its origin."""
+    if not any(group['id'] == 'iqf' and model in group['models'] for group in gx3_scan_groups()):
+        return ''
+    entries = (entry for result in results if result.get('fact_target') == 'OUT'
+               for unit in result.get('knowledge', ()) if isinstance(unit.get('value'), dict)
+               for entry in unit['value'].get('additional_knowledge', ()) if isinstance(entry, dict))
+    if any(_old_counter_preset(entry) for entry in entries):
+        return ('FX5 普通 OUT C 的预置范围已修订。本次结果含 JY997D55801-AB 第 139 页的旧上限 32767。'
+                '请采用 JY997D55801-AC 第 141 页的 0～65535。普通 OUT T 第 138 页仍为 0～32767。')
+    return ''
+
+
 def _publication(key, number, revision, title, date, models, kind, directory):
     if key in CHINA_CARDS:
         url = ('https://www.mitsubishielectric-fa.cn/site/download?class_name=WFPSourceManualModel&id='
@@ -29,6 +54,14 @@ def _publication(key, number, revision, title, date, models, kind, directory):
 
 def _register(catalog, groups):
     manuals = catalog['manuals']
+    # Keep AB and AG addressable for older facts and chapters outside this subset.
+    # AC corrects the 16-bit OUT C limit and changes the instruction pagination.
+    for role, previous in (('instructions', 'fx5_programming_ab'), ('devices', 'fx5_application_ag')):
+        group = groups['iqf']
+        source, earlier = group[role], manuals[previous]
+        key = source['manual_id']
+        manuals[key] = _publication(key, source['manual_number'], source['revision'], earlier['title'],
+                                    '2026-10', group['models'], earlier['manual_type'], 'plcf')
     models = groups['lh']['models']
     for key, number, rev, title, date, kind in (
         ('sh082160chne', 'SH-082160CHN', 'E', 'CPU模块用户手册(入门篇)', '2024-03', 'cpu_function'),
@@ -63,6 +96,10 @@ def extend_control_catalog(catalog):
     groups = {group['id']: group for group in gx3_scan_groups()}
     _register(catalog, groups)
     existing = {(row['manual_id'], row['opcode']) for row in catalog['instructions']}
+    # Do not return the superseded preset range as a second OUT C result.
+    catalog['chapters'][:] = [row for row in catalog['chapters']
+                              if not (row['manual_id'] == 'fx5_programming_ab' and row['section'] == 'Counter'
+                                      and row['pdf_pages'] == [139, 140])]
     # FX5 p.843 contains two adjacent tables. System clock is the first;
     # the scan-information table starts at SM522.
     catalog['devices'][:] = [row for row in catalog['devices']
@@ -105,7 +142,9 @@ def extend_control_catalog(catalog):
             else:
                 parent = f'{chapter} SEQUENCE INSTRUCTIONS'
             row = location(prog, section, entry['pdf_pages'], parent)
-            if family in {'lh', 'mx_r', 'mx_f'}:
+            if section in {'Timer', 'Counter'}:
+                row['outline_path'].insert(0, f'{chapter} SEQUENCE INSTRUCTIONS')
+            if family in {'iqf', 'lh', 'mx_r', 'mx_f'}:
                 catalog['chapters'].append(row)
             for op in entry['names']:
                 if (prog, op) not in existing and op not in {'OUT_C', 'OUT_T'}:

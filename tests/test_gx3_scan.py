@@ -158,8 +158,44 @@ def test_zero_count_needs_one_rising_edge(model):
         assert not cpu.gaps and cpu.memory['C0.contact'] is done and cpu.memory['C0'] == int(done)
 
 
+@pytest.mark.parametrize('model', FX)
+def test_fx5_ordinary_counter_uses_unsigned_preset_but_timer_stays_at_32767(model):
+    facts = control_runtime_facts(model)
+    source = facts['counter']['source']
+    assert (source['revision'], source['pdf_pages']) == ('AC', [141, 142])
+    assert facts['timers']['OUT'][0]['max_preset'] == 32767
+    for preset, limit in [('K32768', 32768), ('K65535', 65535), ('D1Z0', 65535)]:
+        cpu = machine(model, {'C1': limit - 1, 'C1.contact': False, 'D3': limit, 'Z0': 2},
+                      'LD M0', 'OUT C1 ' + preset)
+        for state in (False, True, False, True):
+            cpu.scan({'inputs': {'M0': state}})
+        assert not cpu.gaps and cpu.memory['C1'] == limit and cpu.memory['C1.contact'] is True
+
+
+@pytest.mark.parametrize('model', ['FX5U', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'])
+@pytest.mark.parametrize('target', ['T0', 'C0'])
+def test_preset_device_rules_apply_even_when_the_source_is_known(model, target):
+    for operand in ('H1', 'T1', 'C1', 'X0', 'D1.0'):
+        cpu = machine(model, {target: 0, target + '.contact': False, operand: 1, 'M0': False},
+                      'LD M0', f'OUT {target} {operand}')
+        cpu.scan({'timer_elapsed_ms': {'T0': 100}})
+        assert [gap['reason'] for gap in cpu.gaps] in (
+            ['preset_operand_unverified:' + operand], ['preset_operand_outside_local_execution_scope:' + operand])
+        assert not any(write['after'] is not None for write in cpu.writes)
+
+
+@pytest.mark.parametrize('value', [-1, 65535, True])
+def test_unfinished_counter_never_wraps_or_increments_a_nonword(value):
+    cpu = machine('FX5UJ', {'C0': value, 'C0.contact': False}, 'LD M0', 'OUT C0 K65535')
+    for active in (False, True):
+        cpu.scan({'inputs': {'M0': active}})
+    assert cpu.gaps[0]['reason'] == 'counter_value_out_of_range'
+    assert cpu.memory['C0'] is None
+
+
 @pytest.mark.parametrize('model,op', [
-    ('FX5UJ', 'OUT T512 K1'), ('FX5UJ', 'OUT C256 K1'), ('FX5U', 'OUT C0 K32768'),
+    ('FX5UJ', 'OUT T512 K1'), ('FX5UJ', 'OUT C256 K1'), ('FX5U', 'OUT C0 K65536'),
+    ('FX5U', 'OUT C0 K-1'), ('FX5U', 'OUT T0 K32768'),
     ('R04CPU', 'OUT T0 K32768'), ('R04CPU', 'OUT C0 K65536'), ('R04CPU', 'OUTHS T0 K1'),
     ('R04CPU', 'OUT SM400'), ('R04CPU', 'MOV K65536 D0'), ('R04CPU', 'MOV K5 X0'),
     ('R04CPU', 'SET D1'), ('R04CPU', 'RST C512'), ('FX5S', 'OUT M999999'),

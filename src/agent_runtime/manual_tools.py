@@ -170,15 +170,21 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
         # A delivered SET record can still lack its requested purpose or effects.
         # Decide whether to attach pages before projecting transport-only fields.
         from plc.target_identity import gx3_target_identity
-        if gx3_target_identity(context.plc_model) and any(
-                row.get('delivery') != 'delivered' or row.get('status') == 'incomplete'
-                for row in coverage.get('targets', ())):
+        if gx3_target_identity(context.plc_model):
+            from knowledge.gx3_control_manuals import counter_revision_notice
             from knowledge.manual_locator import locate_manuals
-            located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
-                                     aspects=arguments.get('aspects'))
-            if located['references']:
-                scope['references'] = located['references']
-                scope['guidance'] = '部分目标或所问条件缺少完整依据，请核对所附官方手册页。' + located['guidance']
+            notice = counter_revision_notice(context.plc_model, results)
+            incomplete = any(row.get('delivery') != 'delivered' or row.get('status') == 'incomplete'
+                             for row in coverage.get('targets', ()))
+            if notice or incomplete:
+                located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
+                                         aspects=arguments.get('aspects'))
+                if notice:
+                    scope['guidance'] = notice
+                if located['references']:
+                    scope['references'] = located['references']
+                    warning = '部分目标或所问条件缺少完整依据，请核对所附官方手册页。' if incomplete else ''
+                    scope['guidance'] = notice + warning + located['guidance']
         coverage = model_knowledge_coverage(coverage)
         if languages:
             coverage['language'] = _language_coverage(rows, languages, explicit_query_langs=explicit_query_langs)

@@ -18,7 +18,8 @@ from knowledge.manual_locator import locate_manuals, manual_read_workflow, offic
     ('R16PCPU', 'out c1 k0', 'sh081266engaf', [180, 181]),
     ('L08HCPU', 'LZ1', 'sh082170chnh', [507, 508, 509]),
     ('R04ENCPU', 'D1000Z0', 'sh081264engar', [403, 404, 405]),
-    ('FX5UJ', 'D1108Z2', 'fx5_application_ag', [69, 70]),
+    ('FX5UJ', 'D1108Z2', 'jy997d55401ah', [69, 70]),
+    ('FX5UC', 'OUT C0 K65535', 'jy997d55801ac', [141, 142]),
     ('L04HCPU', 'MOV', 'sh082172chnc', [496, 497]),
     ('L16HCPU', 'SM412', 'sh082170chnh', [619]),
     ('L32HCPU', 'D1108ZZ0', 'sh082170chnh', [507, 508, 509]),
@@ -42,7 +43,8 @@ def test_control_form_routes_to_specific_manual_and_pages(model, query, manual, 
 
 
 @pytest.mark.parametrize('model,query,instruction,conditions', [
-    ('FX5U', 'OUT T0 K0', [136, 137, 138], [62, 63, 64]),
+    ('FX5U', 'OUT T0 K0', [138, 139, 140], [62, 63, 64]),
+    ('FX5S', 'OUT C0 D2', [141, 142], [65, 66]),
     ('R04CPU', 'OUT T1 D20', [174, 175, 176], [385, 390]),
     ('L04HCPU', 'OUT T2 K1', [161, 162, 163], [492, 497]),
     ('MXR500-128', 'OUT C15 D1', [227, 228], [437]),
@@ -56,7 +58,7 @@ def test_out_selects_its_operands_instruction_and_conditions(model, query, instr
 
 
 @pytest.mark.parametrize('model,page', [
-    ('FX5U', 121), ('R16ENCPU', 159), ('L04HCPU', 146), ('MXR300-16', 208), ('MXF100-8', 214)])
+    ('FX5U', 123), ('R16ENCPU', 159), ('L04HCPU', 146), ('MXR300-16', 208), ('MXF100-8', 214)])
 def test_rising_contacts_are_not_normalized_to_level_instructions(model, page):
     for name in ('LDP', 'ANDP', 'ORP'):
         row, = locate_manuals(name, plc_model=model, language='ladder', top_k=1)['references']
@@ -105,7 +107,46 @@ def test_delivered_identity_does_not_mask_an_unanswered_control_aspect(monkeypat
     assert result['coverage']['targets'][0]['delivery'] == 'delivered'
     assert bool(result.get('references')) is expect_pages
     if expect_pages:
-        assert result['references'][0]['pdf_pages'] == [145, 146]
+        assert result['references'][0]['manual_id'] == 'jy997d55801ac'
+        assert result['references'][0]['pdf_pages'] == [147, 148]
+
+
+def test_counter_revision_does_not_mix_the_old_limit_into_the_read_plan():
+    refs = locate_manuals('OUT C1 K65535', plc_model='FX5U', language='ladder')['references']
+    assert manual_read_workflow(refs)['page_requests'] == [
+        {'manual_id': 'jy997d55801ac', 'pdf_pages': [141, 142]},
+        {'manual_id': 'jy997d55401ah', 'pdf_pages': [65, 66]},
+    ]
+    assert not any(row['manual_id'] == 'fx5_programming_ab' and 139 in row['pdf_pages'] for row in refs)
+    assert official_manual('fx5_programming_ab')['revision'] == 'AB'
+    assert official_manual('fx5_application_ag')['revision'] == 'AG'
+
+
+@pytest.mark.parametrize('model,device,limit,changed', [
+    ('FX5U', 'C', 32767, True), ('FX5UC', 'T', 32767, False),
+    ('FX5S', 'C', 65535, False), ('R04CPU', 'C', 32767, False),
+])
+def test_revised_limit_is_visible_even_if_the_old_fact_was_complete(monkeypatch, model, device, limit, changed):
+    from agent_runtime.manual_tools import _search_plc_manual
+    from agent_runtime.tool_context import build_tool_context
+    condition = {'operand': 'd', 'device_kind': [device]}
+    interval = {'subject': {'operand': 'Set_value'}, 'minimum': 0, 'maximum': limit}
+    restriction = {'constraints.documented_restriction': [{'ranges': [interval]}]}
+    value = {'additional_knowledge': [{'conditions': [condition], 'semantics': restriction}]}
+    existing = [{'fact_target': 'OUT', 'knowledge': [{'kind': 'instruction', 'target': 'OUT', 'value': value}]}]
+    monkeypatch.setattr('knowledge.mode.is_references_only', lambda: False)
+    monkeypatch.setattr('knowledge.retriever.retrieve_fact_aware_knowledge', lambda *a, **kw: [])
+    monkeypatch.setattr('shared.model_context.technical_knowledge_results', lambda *a, **kw: existing)
+    monkeypatch.setattr('knowledge.structured_facts.retrieval_coverage', lambda *a, **kw: {
+        'targets': [{'kind': 'instruction', 'target': 'OUT', 'identity_found': True,
+                     'delivery': 'delivered', 'status': 'complete'}]})
+    result = _search_plc_manual(build_tool_context({'plc_model': model}),
+                                {'query': f'OUT {device}0 D1', 'language': 'ladder'})
+    assert result['results'] == existing and interval['maximum'] == limit
+    assert ('0～65535' in result.get('guidance', '')) is changed
+    if changed:
+        assert result['references'][0]['pdf_pages'] == [141, 142]
+        assert '0～32767' in result['guidance']
 
 
 @pytest.mark.parametrize('compact', [False, True])

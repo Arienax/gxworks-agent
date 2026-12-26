@@ -616,8 +616,10 @@ class ScanMachine:
                         fact = timer_runtime_fact(self.model, args[0], op, execution_context=self.execution_context)
                         if not fact:
                             raise UnknownInstructionSemantics('timer_fact_unavailable')
-                        if self.standard and len(args) != 2:
-                            raise UnknownInstructionSemantics('timer_preset_required')
+                        if self.standard:
+                            if len(args) != 2:
+                                raise UnknownInstructionSemantics('timer_preset_required')
+                            standard_scan.preset_operand(args[1], self.model, fact, args[0])
                         if accumulator is False:
                             started = self.timer_starts.pop(args[0], None)
                             if fact['reset_on_disable']:
@@ -679,6 +681,8 @@ class ScanMachine:
                         number = int(args[0][1:])
                         if not fact or not fact['first'] <= number <= fact['last']:
                             raise UnknownInstructionSemantics('counter_fact_unavailable')
+                        if self.standard:
+                            standard_scan.preset_operand(args[1], self.model, fact, args[0])
                         value = self.memory.get(args[0])
                         preset = _leaf(args[1], self.memory, signed=False, plc_model=self.model)
                         if self.standard:
