@@ -560,7 +560,11 @@ def test_fx_comparison_contacts_select_operand_tables_instead_of_logical_operati
         assert refs[0]['matched_targets'][0] == op
         assert manual_read_workflow(refs)['page_requests'] == [
             {'manual_id': 'fx3_programming_r', 'pdf_pages': [page, page + 1]}]
-    assert 'Logical product' in locate_manuals('AND', plc_model='FX3U')['references'][0]['section']
+    for language in (None, 'ladder'):
+        contact = locate_manuals('AND', plc_model='FX3U', language=language)['references'][0]
+        assert (contact['manual_id'], contact['section_number'], contact['pdf_pages'][0]) == (
+            'fx3_programming_r', '7.3', 190)
+    assert 'Logical product' in locate_manuals('AND', plc_model='FX3U', language='st')['references'][0]['section']
 
 
 def test_fx_double_word_manual_requests_use_base_fnc_sections():

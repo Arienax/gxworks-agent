@@ -54,6 +54,7 @@ _GX3_INDEXED = re.compile(
 _GX3_OUT_OPERAND = re.compile(
     r'(?<![A-Z0-9_])OUT\s+([TC])\d+(?:(?:LZ|ZZ|Z)\d+)?(?![A-Z0-9_.])', re.I)
 _FX_COMPARISON = re.compile(r"(?<![A-Z0-9_])(LD|AND|OR)D?(?:<>|>=|<=|=|>|<)(?![<>=])", re.I)
+_Q_PROCESS_COMPARISON = re.compile(r"(?<![A-Z0-9_.])S\.\s*(>=|<=|=|>|<)(?![<>=])", re.I)
 _FX_COMPARISON_HEADING = re.compile(r"\b(LD|AND|OR)\s*=,.*?/\s*Data Comparison\b", re.I)
 _CHECK_ITEMS = {
     "instruction": ("核对操作数、设备类型和取值范围", "核对执行条件、状态标志和适用 CPU"),
@@ -112,6 +113,8 @@ def _read_catalog(path, modified, size):
         for row in rows:
             if row.get("manual_id") not in catalog["manuals"] or not row.get("pdf_pages"):
                 raise ValueError(f"Invalid manual location in catalog section: {name}")
+    from knowledge.gx2_instruction_sections import bind_gx2_sections
+    bind_gx2_sections(catalog)
     return catalog
 
 
@@ -370,7 +373,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         base = aliases.get(name, name)
         # Rising contacts have dedicated timing diagrams. Only strip a pulse
         # suffix when it denotes a variant such as MOVP, never LDP/ANDP/ORP.
-        edge_contact = gx3 and base in {'LDP', 'ANDP', 'ORP'}
+        edge_contact = base in {'LDP', 'ANDP', 'ORP'}
         if not edge_contact and base.endswith("P") and base[:-1] in instruction_rows:
             base = base[:-1]
         if base in instruction_rows or name in aliases:
@@ -379,6 +382,12 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
 
     reference_query = _PLC_MODEL_REFERENCE.sub(" ", query)
     fx_comparisons = {}
+    process_comparisons = []
+    if not gx3 and model.startswith("Q") and language in {"", "ladder"}:
+        # S.> and S.>= are literal process-control mnemonics. The ordinary
+        # alphanumeric route would otherwise retain just the step-relay prefix.
+        process_comparisons = ["S." + op for op in _Q_PROCESS_COMPARISON.findall(reference_query)]
+        reference_query = _Q_PROCESS_COMPARISON.sub(" ", reference_query)
     if not gx3 and model.startswith("FX") and language in {"", "ladder"}:
         # FX places each contact family in a chapter, not in the individual
         # opcode table. Splitting AND>= into AND and >= selects logical AND.
@@ -400,6 +409,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     query_text = route.query_text.casefold()
     opcodes = {opcode: resolve(opcode).base_mnemonic.upper() for opcode in route.opcodes if opcode in explicit}
     opcodes.update((name, name) for name in fx_comparisons)
+    opcodes.update((name, name) for name in process_comparisons if name in instruction_rows)
     devices = {}
     legacy_devices = {}
     if gx3:

@@ -325,6 +325,7 @@ Owns prompt assembly, token/context budgeting, RAG query construction, retrieval
 | `tests/test_gxw2_skill_ranking.py` | GX Works2 skill routing, candidate expansion and unified RRF boundary |
 | `tests/test_instruction_fact_context.py` | task-directed instruction evidence assembly, source integrity and final-budget receipts; no behavioral certification |
 | `tests/test_manual_locator.py` | official manual catalog, CPU and language scope, and references-only delivery |
+| `tests/test_gx2_instruction_sections.py` | FX mnemonic and FNC sections, Q/L edge contacts and process control aliases |
 | `tests/test_gx3_control_manuals.py` | GX Works3 control pages, CPU scope, local-only publications, full-facts gaps and both MCP routes |
 | `tests/test_official_manual_pages.py` | official PDF page reading, bounds and rendering |
 | Private `tests/review_tools/` | manual excerpt matchers and frozen source-review assertions, run from the private repository with `GXWORKS_AGENT_SOURCE_ROOT`; public owners retain synthetic and runtime tests |
