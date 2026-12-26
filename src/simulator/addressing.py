@@ -9,7 +9,7 @@ from functools import lru_cache
 import re
 
 from plc.device_identity import (INDEXED_BASE_PATTERN, canonical_reference_device,
-                                 digit_specified_devices, word_region_addresses)
+                                 digit_specified_devices, word_value_addresses)
 from plc.instruction_definition import UnknownInstructionSemantics
 from plc.target_identity import SERIES_FX, SERIES_IQR, SERIES_L, SERIES_LH, SERIES_MX, SERIES_Q, target_family
 from plc.validation import device_address_radix, parse_device_address, parse_indexed_device_address
@@ -117,12 +117,5 @@ def effective_device(value, memory, model, *, double=False):
 
 
 def word_targets(address, bits, model):
-    """A double word held in FX Zn occupies Zn (low) and Vn (high), not Zn+1."""
-    if bits == 32 and re.fullmatch(r'LZ\d+', address) and parse_device_address(address, model):
-        return (address,)
-    if bits == 32 and re.fullmatch(r'Z\d+', address) and target_family(model) == SERIES_FX:
-        high = 'V' + address[1:]
-        if parse_device_address(address, model) is None or parse_device_address(high, model) is None:
-            raise UnknownInstructionSemantics('invalid_index_pair:' + address)
-        return address, high
-    return word_region_addresses(address, bits // 16, model)
+    """Use the same numeric units as static access and invalidation."""
+    return word_value_addresses(address, bits, model)

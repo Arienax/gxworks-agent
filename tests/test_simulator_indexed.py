@@ -10,6 +10,56 @@ from plc.instruction_definition import UnknownInstructionSemantics
 from simulator.bounded import ScanMachine, _leaf, check_bounded_traces
 
 
+@pytest.mark.parametrize('cpu,source,destination,reads,writes', [
+    ('FX0', 'D0', 'Z', {'D0', 'D1'}, {'Z', 'V'}),
+    ('FX1', 'Z', 'D10', {'V', 'Z'}, {'D10', 'D11'}),
+    ('FX1N', 'Z1', 'D10', {'V1', 'Z1'}, {'D10', 'D11'}),
+    ('FX2N', 'D10', 'Z7', {'D10', 'D11'}, {'Z7', 'V7'}),
+    ('FX3U', 'D0', 'C200', {'D0', 'D1'}, {'C200'}),
+    ('FX3UC', 'C200', 'D9', {'C200'}, {'D9', 'D10'}),
+    ('FX5U', 'W1F', 'LZ0', {'W1F', 'W20'}, {'LZ0'}),
+    ('Q03UDV', 'D0', 'WFF', {'D0', 'D1'}, {'WFF', 'W100'}),
+    ('Q06UDV', 'WFF', 'Z3', {'WFF', 'W100'}, {'Z3', 'Z4'}),
+    ('L06', 'D100', 'W0F', {'D100', 'D101'}, {'WF', 'W10'}),
+    ('R04CPU', 'LZ1', 'D8', {'LZ1'}, {'D8', 'D9'}),
+    ('L08HCPU', 'D0', 'LZ0', {'D0', 'D1'}, {'LZ0'}),
+    ('MXF100-8', 'D0', 'D1', {'D0', 'D1'}, {'D1', 'D2'}),
+])
+def test_dmov_dependencies_follow_the_numeric_unit_and_cpu(cpu, source, destination, reads, writes):
+    from plc.ir import analyze_instruction_access
+    actual = analyze_instruction_access('DMOV', [source, destination], plc_model=cpu)
+    assert tuple(map(set, actual)) == (reads, writes)
+
+
+@pytest.mark.parametrize('cpu', ['FX5S', 'R04CPU', 'L04HCPU', 'MXF100-16'])
+def test_unknown_source_invalidates_both_dmov_words(cpu):
+    m = machine(cpu, {'M0': True, 'D10': 8, 'D11': 9, 'D12': 10}, 'LD M0', 'DMOV D0 D10')
+    changes = m.scan({})
+    assert m.gaps
+    assert {w['device'] for w in changes['writes']} == {'D10', 'D11'}
+    assert [m.memory[f'D{i}'] for i in (10, 11, 12)] == [None, None, 10]
+
+
+def test_fx_32_bit_counter_uses_one_current_value_without_changing_its_contact():
+    m = machine('FX3U', {'C200.contact': True, 'C201': 52})
+    m.write('C200', 0xCDEF0123, {}, bits=32)
+    assert _leaf('C200', m.memory, bits=32, signed=False) == 0xCDEF0123
+    assert m.memory['C200.contact'] and m.memory['C201'] == 52
+    with pytest.raises((UnknownInstructionSemantics, ValueError)):
+        m.write('C199', 0xABCDEF, {}, bits=32)
+
+
+def test_index_dependencies_keep_the_active_high_word_and_long_register():
+    from plc.ir import analyze_instruction_access
+    for model, operand, registers in [('FX3U', 'D10Z1', ['Z1', 'V1']),
+                                      ('R04CPU', 'D10LZ1', ['LZ1']),
+                                      ('Q03UDV', 'D10ZZ1', ['Z1', 'Z2'])]:
+        reads, writes = analyze_instruction_access('DMOV', ['K1', operand], plc_model=model)
+        assert set(reads) == set(registers)
+        assert writes == ['D10']  # symbolic base, never a concrete 2-word write
+    assert analyze_instruction_access('MOV', ['K1', 'D10Z1'], plc_model='FX3U') == (['Z1'], ['D10'])
+
+
 def ladder(*lines):
     return {'rungs': [{'rung_id': 1, 'ordered_instructions': [
         {'op': line.split()[0], 'args': line.split()[1:]} for line in lines]}]}

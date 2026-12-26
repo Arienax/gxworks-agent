@@ -132,6 +132,32 @@ def word_region_addresses(base, words, plc_model):
     return addresses
 
 
+def word_value_addresses(base, bits, plc_model):
+    """Concrete storage of one numeric operand, low part first.
+
+    JY992D48301-J p.112, JY992D88101-E p.107 and JY997D16601-R
+    pp.151, 165–166 pair Z with V. In other families two Z registers
+    are consecutive. A wide counter or long register has one numeric
+    value of its own, separate from any contact at the same address.
+    """
+    from plc.device_profiles import native_word_value_bits
+    from plc.target_identity import SERIES_FX, target_family
+    from plc.validation import parse_device_address
+
+    parsed = parse_device_address(base, plc_model)
+    if (not parsed or '.' in base or type(bits) is not int or bits <= 0 or bits % 16):
+        raise ValueError('word_device_region_unverified:' + str(base))
+    prefix, number = parsed
+    if bits == 32 and prefix in {'Z', 'V'} and target_family(plc_model) == SERIES_FX:
+        suffix = str(number) if len(base) != 1 else ''
+        if prefix != 'Z' or parse_device_address('V' + suffix, plc_model) is None:
+            raise ValueError('invalid_index_pair:' + base)
+        return 'Z' + suffix, 'V' + suffix
+    if native_word_value_bits(prefix, number, plc_model) == bits and bits > 16:
+        return (prefix + str(number),)
+    return word_region_addresses(base, bits // 16, plc_model)
+
+
 def digit_specified_devices(value, plc_model="FX3U"):
     """Exact FX3U 16-bit digit specification; X/Y use the CPU's octal radix.
 

@@ -39,12 +39,12 @@ _DEVICE_RE = re.compile(
     r"^(?:(ZR|ER|SM|SD|SB|SW|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)([0-9A-F]+)(?:\.([0-9A-F]+))?|([VZ]))$", re.IGNORECASE
 )
 _INDEXED_DEVICE_RE = re.compile(
-    rf"^(?P<base>{INDEXED_BASE_PATTERN})(?P<index>[VZ]\d*)$",
+    rf"^(?P<base>{INDEXED_BASE_PATTERN})(?P<index>LZ\d+|[VZ]\d*)$",
     re.IGNORECASE,
 )
 _DEVICE_TOKEN_RE = re.compile(
     r"(?<![A-Z0-9_])"
-    rf"(?:(?P<base>{INDEXED_BASE_PATTERN})(?P<index>[VZ]\d*)"
+    rf"(?:(?P<base>{INDEXED_BASE_PATTERN})(?P<index>LZ\d+|[VZ]\d*)"
     r"|(?P<simple>(?:ZR|SM|SD|SB|SW|ST|TS|TC|TN|CS|CC|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)[0-9A-F]+(?:\.[0-9A-F]+)?|[VZ]))"
     r"(?![A-Z0-9_])",
     re.IGNORECASE,
@@ -95,6 +95,10 @@ def _device_tokens(value: Any, plc_model: str = 'FX3U') -> List[str]:
     if source_label_reference(value):
         return []
     text = str(value or "").upper()
+    if text.startswith(('L', 'RD', 'DX', 'DY', 'FD', 'FX', 'FY')):
+        from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address
+        if plc_model in SUPPORTED_PLC_MODELS and parse_device_address(text, plc_model):
+            return [text]
     text = re.sub(r'"(?:\$\.|[^"\n])*"|\'(?:\$\.|[^\'\n])*\'', '', text)
     result: List[str] = []
     from plc.device_identity import external_operand_reference
@@ -649,6 +653,28 @@ def _instruction_access(
                         read_write_indexes.add(scoped.native_operand_order.index(parameter))
     for index, operand in enumerate(operands or []):
         text = str(operand or "").strip().upper()
+        if op in {'DMOV', 'DMOVP'} and spec is not None and len(operands) == 2:
+            # FNC 12, SH-080809ENG-X pp.301–302, and the GX3 standard
+            # transfer forms all move 32 bits. An indexed target is symbolic
+            # until the scan resolves the index. Never expand its static base.
+            from plc.device_identity import word_value_addresses
+            from plc.target_identity import SERIES_FX, target_family
+            from plc.validation import SUPPORTED_PLC_MODELS
+            if plc_model in SUPPORTED_PLC_MODELS:
+                index_match = _INDEXED_DEVICE_RE.fullmatch(text)
+                if index_match and target_family(plc_model) == SERIES_FX:
+                    register = index_match['index']
+                    if register.startswith('Z'):
+                        reads.add('V' + register[1:])
+                if (index_match is None and parse_device_address(text, plc_model)
+                        and (index == 1) == (index in write_indexes)):
+                    try:
+                        cells = word_value_addresses(text, 32, plc_model)
+                    except ValueError:
+                        pass  # Preserve the original reference when width is unresolved.
+                    else:
+                        (writes if index else reads).update(cells)
+                        continue
         # A source-qualified metadata selector names a device; its stored
         # numeric/bit value is not a read. Indexed names still depend on Z/V.
         if any(reviewed_remote_device_identity(p) for p in identity_parameters[index]):
