@@ -57,10 +57,11 @@ def bundled_expt_constraints(registry, opcode, model, language):
               if opcode == 'EXPT_E' else [])
     result = []
 
-    def add(identity, sources, dimension='predicate', conditions=(), **value):
+    def add(identity, sources, dimension='predicate', conditions=(), *, requires=(), **value):
         result.append(dict(id=identity, dimension='constraints.' + dimension, value=value,
                            status='source_verified', verification='source_checked', sources=sources,
-                           conditions=[*enable, *conditions], scope=dict(forms=[opcode], languages=['st'], models=[model])))
+                           conditions=[*enable, *conditions], depends_on=list(requires),
+                           scope=dict(forms=[opcode], languages=['st'], models=[model])))
 
     def predicate(identity, sources, phase, code, reason, expression, *conditions):
         add(identity, sources, phase=phase, rule=reason, predicate=expression,
@@ -99,12 +100,14 @@ def bundled_expt_constraints(registry, opcode, model, language):
             engine = dict(context='numeric_engine', equals='gx_simulator2_fx')
             version = dict(context='simulator_version', equals='11.60.0.0')
             add('st:expt_version', witnesses, 'context_domain', [engine], path='simulator_version',
-                allowed=['11.60.0.0'], phase='both', rule='simulator_engine_version_not_reviewed')
+                allowed=['11.60.0.0'], phase='both', rule='simulator_engine_version_not_reviewed',
+                code='ST_NUMERIC_ENGINE')
             predicate('st:expt_exp', witnesses, 'result', 'K6706', 'simulator_EXP_result_outside_observed_range',
                       _op('or', _op('eq', _param('EXP_RESULT'), 0.0),
                           _bounds('EXP_RESULT', 1.1749999727240737e-38, 3.4020000005553803e38, lower='gt')),
                       engine, version)
             add('st:expt_stored', witnesses, conditions=[engine, version], phase='result',
+                requires=['st:expt_exp'], code='ST_NUMERIC_RESULT',
                 rule='simulator_stored_result_differs_from_numeric_pipeline',
                 predicate=_op('eq', _param('RESULT'), _param('EVALUATED_RESULT')))
     else:
