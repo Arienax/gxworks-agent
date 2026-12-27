@@ -455,6 +455,7 @@ def instruction_write_footprint(output, target_model, registry):
 
 def _effect_write_footprint(output, target_model, registry, known):
     from plc.instruction_definition import evaluate_expression
+    from plc.native_storage import bmov_directions
     form = registry.resolve_form(output.get('opcode'), cpu=target_model)
     if form is None or not form.spec.native_operand_order:
         return known, False
@@ -462,6 +463,20 @@ def _effect_write_footprint(output, target_model, registry, known):
     if len(operands) != len(form.spec.native_operand_order):
         return known, False
     parameters = dict(zip(form.spec.native_operand_order, map(canonical_operand, operands)))
+    if bmov_directions(output['opcode'], operands, target_model):
+        # The conservative access set already includes both destinations.
+        # An individual OFF/ON behavior cannot close a symbolic count or
+        # prove which of the two was selected.
+        from plc.device_identity import word_region_addresses
+        count = integer_operand(operands[2])
+        if (count is None or not 1 <= count <= 512 or
+                not all(re.fullmatch(r'D\d+', str(head), re.I) for head in operands[:2])):
+            return known, False
+        try:
+            extent = set().union(*(word_region_addresses(head, count, target_model) for head in operands[:2]))
+        except ValueError:
+            return known, False
+        return known, extent <= known
     constants = {k: int(v[1:], 16 if v.startswith('H') else 10) for k, v in parameters.items()
                  if re.fullmatch(r'K[+-]?\d+|H[0-9A-F]+', v)}
     groups = sorted(form.spec.definition_facts, key=lambda g: g.status != 'source_verified')
@@ -520,7 +535,7 @@ def _point_counts(op, args, model, spec):
     return counts
 
 
-def scan_operand_access(op, args, model):
+def scan_operand_access(op, args, model, *, device_state=None):
     """Combine saved-source roles, closed effects and physical operand spans.
 
     Keep symbolic counts separate. Neither a known head nor a span inferred
@@ -529,16 +544,18 @@ def scan_operand_access(op, args, model):
     from plc.ir import analyze_instruction_access, analyze_instruction_access_regions
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry, condition_connector
 
-    reads, writes = analyze_instruction_access(op, args, plc_model=model)
+    from plc.native_storage import bmov_directions
+    directions = bmov_directions(op, args, model, device_state)
+    reads, writes = analyze_instruction_access(op, args, plc_model=model, device_state=device_state)
     spec = registry.resolve_source_form(op, len(args), cpu=model)
     counts = _point_counts(op, args, model, spec)
     if spec and not condition_connector(op):
-        if spec.definition_facts:
+        if spec.definition_facts and not directions:
             writes, _ = _effect_write_footprint(
                 {'opcode': op, 'operands': args}, model, registry, set(writes))
-        for region in analyze_instruction_access_regions(op, args, plc_model=model):
+        for region in analyze_instruction_access_regions(op, args, plc_model=model, device_state=device_state):
             index = region.get('operand_index')
-            if (type(index) is not int or region.get('condition') or index >= len(spec.operands)
+            if (type(index) is not int or (region.get('condition') and not directions) or index >= len(spec.operands)
                     or region.get('unit') != ('bits' if spec.operands[index].data_type == 'bit' else 'words')):
                 continue
             if region.get('resolved_count') is not None:
@@ -600,6 +617,9 @@ def _binding_write_indexes(form, receipt):
     if behavior.get('result_parameter'):
         names.add(behavior['result_parameter'])
     order = form.spec.native_operand_order
+    if (behavior.get('behavior') == 'range_copy' and behavior.get('destination') in order
+            and 'M8024' in behavior.get('required_state', {})):
+        return {order.index(behavior['destination'])}
     return set(form.spec.write_indexes) | {order.index(name) for name in names if name in order}
 
 

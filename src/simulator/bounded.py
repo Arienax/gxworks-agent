@@ -22,6 +22,7 @@ from plc.instruction_definition import Expression, UnknownInstructionSemantics, 
 from plc.instruction_effects import execute_behavior
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 from plc.ir import analyze_instruction_access, canonical_sha256, ir_to_ladder, is_plc_ir, lower_rung_instructions
+from plc.native_storage import bmov_directions
 from plc.runtime_semantics import control_runtime_facts, first_scan_fact, standard_scan_issue, timer_runtime_fact
 from plc.specification.behavior import initialization_values, normalize_behavior_constraints, normalize_execution_context
 from plc.validation import is_bit_device
@@ -242,26 +243,36 @@ class ScanMachine:
         form, _ = self._instruction_metadata(op)
         args = list(operands)
         read_error = None
+        directions = bmov_directions(op, operands, self.model, self.memory)
+        targets = ({0 if reverse else 1 for reverse in directions} if directions else
+                   set(form.spec.write_indexes) if form else set())
         for slot in slots:
             try:
                 args[slot] = effective_device(operands[slot], self.memory, self.model,
                                               double=bool(form and form.double))
             except UnknownInstructionSemantics as error:
-                if form is None or slot in form.spec.write_indexes:
+                if form is None or slot in targets:
                     raise
                 # Resolve later destinations even when a source is unknown.
                 read_error = error
-        reads, writes = analyze_instruction_access(op, args, plc_model=self.model)
+        access = self._effective_access(op, args)
+        return args, access, read_error
+
+    def _effective_access(self, op, args):
+        reads, writes = analyze_instruction_access(op, args, plc_model=self.model, device_state=self.memory)
         # Static access may describe just the head. Even when an instruction's
         # behavior is unavailable, invalidate its entire known destination.
-        if op in {'BMOV', 'BMOVP', 'FMOV', 'FMOVP'} and len(args) == 3:
+        if op in {'BMOV', 'BMOVP', 'FMOV', 'FMOVP', 'DFMOV', 'DFMOVP'} and len(args) == 3:
             count = _leaf(args[2], self.memory, signed=False, plc_model=self.model)
             if not 1 <= count <= 1024:  # Same bounded span as execute_behavior.
                 raise UnknownInstructionSemantics('indexed_transfer_count_unverified')
-            writes = word_region_addresses(args[1], count, self.model)
+            directions = bmov_directions(op, args, self.model, self.memory) or (False,)
+            words = count * (2 if op.startswith('DFMOV') else 1)
+            writes = sorted({address for reverse in directions
+                             for address in word_region_addresses(args[0 if reverse else 1], words, self.model)})
         elif op in {'DMOV', 'DMOVP'} and len(args) == 2 and not args[1].startswith('K'):
             writes = word_targets(args[1], 32, self.model)
-        return args, (reads, writes), read_error
+        return reads, writes
 
     def gap(self, reason, location, *, error=None):
         row = {'scan': self.scan_index, 'reason': reason if self.has_owner_store else _local_reason(reason),
@@ -364,6 +375,7 @@ class ScanMachine:
         if not form or not form.spec.supports_cpu(self.model):
             self.applications[op] = 'unsupported_instruction:'+op
             raise UnknownInstructionSemantics('unsupported_instruction:'+op)
+        state_mismatch = False
         for group in form.spec.definition_facts:
             if not group.dimension.startswith('effects.') or not group.value.get('behavior'):
                 continue
@@ -372,6 +384,16 @@ class ScanMachine:
                 closure = select_fact_dependencies(form.spec.definition_facts, [group.id], opcode=op, model=self.model)
                 self.applications[(op, group.id)] = closure
             if closure['gaps'] or not closure['source_verification_complete']:
+                continue
+            # A state-dependent alternative is valid for this invocation
+            # only. Never cache the current selector as a property of op.
+            trigger = 'rising' if form.pulse or form.spec.execution_form in {'pulse', 'single', 'pulse_single', 'single_pulse'} else 'level'
+            if enabled is False or (trigger == 'rising' and prior is True):
+                return
+            if trigger == 'rising' and prior is None:
+                raise UnknownInstructionSemantics('pulse_history_unverified')
+            if any(self.memory.get(k) != v for k, v in group.value.get('required_state', {}).items()):
+                state_mismatch = True
                 continue
             parameters = {}
             types = copy.deepcopy(next((g.value.get('operands', {}) for g in form.spec.definition_facts if g.dimension == 'data_types.operands'), {}))
@@ -397,7 +419,10 @@ class ScanMachine:
                 parameters[name] = (parameter_values[name] if parameter_values is not None and name in parameter_values and name not in destinations else
                     value if name in destinations or value_type.get('kind') == 'opaque' else _leaf(
                     value, self.memory, value_type.get('bits', 16), value_type.get('signed', True), plc_model=self.model))
-            trigger = 'rising' if form.pulse or form.spec.execution_form in {'pulse', 'single', 'pulse_single', 'single_pulse'} else 'level'
+            if parameter_values is not None and behavior.get('behavior') == 'range_copy' and any(
+                    c.get('context') == 'project_mode' and c.get('equals') == 'native_ladder_instruction'
+                    for c in group.conditions):
+                raise UnknownInstructionSemantics('native_transfer_scope_required')
             memory = self.memory
             grouped = {name: value for name, value in parameters.items() if name in destinations
                        and isinstance(value, str) and digit_specified_devices(value, self.model) is not None}
@@ -419,6 +444,8 @@ class ScanMachine:
             self._check_constraints(op, args, parameter_values=parameter_values, phase='result',
                                     source_operands=location.get('operands'))
             return
+        if state_mismatch:
+            raise UnknownInstructionSemantics('effect_state_not_established:' + op)
         self.applications[op] = 'effect_fact_unavailable:'+op
         if not self.has_owner_store:
             raise LocalSimulatorInstructionNotBundled(op, self.model, 'st' if parameter_values is not None else 'ladder')
@@ -507,6 +534,11 @@ class ScanMachine:
                     if not self.facts.get('control') and not (op.startswith('ST_') or (op in {'PWM', 'DPWM'} and self.pwm.enabled) or op in
                             {'LD','LDI','AND','ANI','OR','ORI','ORB','ANB','MPS','MRD','MPP','END','NOP',*self.facts.get('transfers',{})}):
                         raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
+                    if (op in ('BMOVP', 'FMOVP', 'DFMOVP') and accumulator is True
+                            and self.previous_enables.get(position) is True):
+                        # A held pulse cannot sample a new index, n or
+                        # direction. Its enable image stays high.
+                        continue
                     if (pending_indices and not op.startswith(('LD', 'AND', 'OR', 'ST_')) and op not in ('ANI', 'ORI')
                             and (accumulator is not False or op in ('OUT', 'OUTH', 'OUTHS', 'PLS', 'PLF')
                                  or op == 'RST' and self._reset_mode == 'inhibit_until_off'
@@ -515,6 +547,12 @@ class ScanMachine:
                         pending_indices = None
                         if read_error:
                             raise read_error
+                    elif (accumulator is not False and len(args) == 3 and
+                          op in ('BMOV', 'BMOVP', 'FMOV', 'FMOVP', 'DFMOV', 'DFMOVP')):
+                        # Even without an index, count and direction can
+                        # change between two instructions in a single scan.
+                        access = ((), ())
+                        access = self._effective_access(op, args)
                     _reads, possible_writes = access
                     for identity, targets in self.groups.items():
                         if identity not in group_snapshots and targets.intersection(possible_writes) and (accumulator is not False or op == 'OUT'):

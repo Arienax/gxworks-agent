@@ -754,7 +754,7 @@ def _native_count_ranges(groups, signature, *, target, model, language, version,
     return result
 
 
-def _count_range_check(group, value_type, values, signature):
+def _count_range_check(group, value_type, values, signature, context):
     """Only a violation shared by disagreeing encodings is conclusive."""
     index = group.value['position'] - 1
     operands = values.get('$OPERANDS')
@@ -764,17 +764,38 @@ def _count_range_check(group, value_type, values, signature):
     details = {'operand_index': index, 'symbol': signature[index], 'operand': token}
     number = values.get('$' + str(index))
     text = token.strip().upper() if isinstance(token, str) else ''
-    if not re.fullmatch(r'K[+-]?[0-9]+|H[0-9A-F]+', text) or type(number) is not int:
-        return 'unverified', 'constraint_input_unknown_or_unrepresentable', details
-    base = 16 if text.startswith('H') else 10
-    details['literal_base'] = base
-    try:
-        literal = int(text[1:], base)
-        if base == 16:
-            literal = value_type.decode_bits(literal)
-    except (DefinitionError, ValueError):
-        return 'unverified', 'constraint_input_unknown_or_unrepresentable', details
-    if literal != number or values.get(signature[index], number) != number:
+    unknown = 'unverified', 'constraint_input_unknown_or_unrepresentable', details
+    if type(number) is not int:
+        return unknown
+    if re.fullmatch(r'K[+-]?[0-9]+|H[0-9A-F]+', text):
+        base = 16 if text.startswith('H') else 10
+        details['literal_base'] = base
+        try:
+            observed = int(text[1:], base)
+            if base == 16:
+                observed = value_type.decode_bits(observed)
+        except (DefinitionError, ValueError):
+            return unknown
+    else:
+        # JY997D16601-R p.258 permits a D word for n. Do not apply this
+        # to FMOV (p.262), to a label or to an unbound device value.
+        from plc.native_storage import register_count_device
+        op, = group.scope['forms']
+        model, = group.scope['models']
+        reader = context.get('memory_reader')
+        if (not callable(reader) or value_type.bits != 16 or not register_count_device(op, model, text)):
+            return unknown
+        try:
+            if context.get('consume_step'):
+                context['consume_step']()
+            observed = reader(text, 0)
+        except (DefinitionError, ValueError, KeyError, TypeError, OverflowError):
+            return unknown
+        if type(observed) is not int or not value_type.bounds[0] <= observed <= value_type.bounds[1]:
+            return unknown
+        base = None
+        details.update(count_device=text, count_value=observed)
+    if observed != number or values.get(signature[index], number) != number:
         return 'unverified', 'numeric_range_operand_binding_conflict', details
 
     rule = group.value['value']
@@ -1048,6 +1069,22 @@ def _documented_operand_relations(rule, values, context, model):
         if index >= len(operands) or not isinstance(operands[index], str):
             raise UnknownInstructionSemantics('operand_device_binding_required:' + key)
         return re.sub(r'\s+', '', operands[index]).upper()
+
+    if (set(rule) == {'operands', 'digit_counts', 'when'} and rule['when'] == 'digit_specified_bit_devices'
+            and rule['digit_counts'] == 'must_match' and isinstance(rule['operands'], list)
+            and len(rule['operands']) == 2):
+        from plc.ordered_source import source_grouped_reference, source_label_reference
+        widths = set()
+        for name in rule['operands']:
+            text = token(name)
+            group = source_grouped_reference(text)
+            if group:
+                widths.add(int(group['digits']))
+            elif source_label_reference(text) or re.match(r'K\d+[A-Z]', text) or not text:
+                raise UnknownInstructionSemantics('operand_device_binding_required:' + name)
+        if len(widths) > 1:
+            return 'failed', 'digit_specification_count_mismatch'
+        return 'passed', ''
 
     if set(rule) == {'ordered_bounds'} and isinstance(rule['ordered_bounds'], list) and rule['ordered_bounds']:
         for bound in rule['ordered_bounds']:
@@ -1654,11 +1691,14 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 bounds = row.get('range') or next(item for item in row['encoded_ranges']
                                                    if item['base'] == row['literal_base'])
                 def limit(number):
+                    if 'count_device' in row:
+                        return str(number)
                     if row['literal_base'] == 16 and number >= 0:
                         return f'H{number:X}'
                     return f'K{number}'
                 limits = ', '.join(f"{key} {limit(bounds[key])}" for key in ('minimum', 'maximum') if key in bounds)
-                row['message'] = f"{reason}: {target} {row['symbol']}={row['operand']} ({limits})"
+                reading = f" ({row['count_value']})" if 'count_device' in row else ''
+                row['message'] = f"{reason}: {target} {row['symbol']}={row['operand']}{reading} ({limits})"
             for key in ('error_code', 'error_domain'):
                 if group.value.get(key):
                     row[key] = group.value[key]
@@ -1746,7 +1786,7 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 if any(other != identity and by_id[other].dimension == group.dimension
                        and by_id[other].value != value for other in count_ranges):
                     return outcome(group, 'unverified', 'source_range_disagreement')
-                return outcome(group, *_count_range_check(group, count_ranges[identity], values, signature))
+                return outcome(group, *_count_range_check(group, count_ranges[identity], values, signature, context))
             if not group.dimension.startswith('constraints.'):
                 return outcome(group, 'passed')
             if 'predicate' in value:
@@ -2066,6 +2106,13 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                       'message': f'{opcode} operand count {len(operands)} is not supported by {plc_model} in native ladder'}
             return {'status': 'failed', 'target': opcode, 'phase': phase,
                     'checks': [detail], 'findings': [detail], 'coverage': 'native_signature_failure'}
+    if native_input and (root_dimensions is None or 'constraints.operand_devices' in root_dimensions):
+        from plc.native_storage import transfer_issue
+        if issue := transfer_issue(opcode, operands, plc_model):
+            detail = {**issue, 'fact_id': 'native:' + issue['code'], 'status': 'failed',
+                      'target': opcode, 'phase': phase, 'cpu': plc_model}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'native_operand_failure'}
     if ((native_input or (phase == 'input' and str(language).lower() == 'ladder'
                           and (context or {}).get('stored_source_review')))
             and (root_dimensions is None or 'constraints.operand_range' in root_dimensions)):

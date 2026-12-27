@@ -636,6 +636,23 @@ def _instruction_operand_access_regions(spec, opcode, operands, plc_model):
 
 
 def _instruction_access(
+    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None
+) -> Tuple[Set[str], Set[str]]:
+    op = str(opcode or '').strip().upper()
+    if op in ('BMOV', 'BMOVP'):
+        from plc.native_storage import bmov_directions
+        if directions := bmov_directions(op, operands, plc_model, device_state):
+            reads, writes = {'M8024'}, set()
+            for reverse in directions:
+                args = [operands[1], operands[0], operands[2]] if reverse else operands
+                src, dst = _ordinary_instruction_access(op, args, plc_model=plc_model)
+                reads.update(src)
+                writes.update(dst)
+            return reads, writes
+    return _ordinary_instruction_access(op, operands, plc_model=plc_model)
+
+
+def _ordinary_instruction_access(
     opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U"
 ) -> Tuple[Set[str], Set[str]]:
     """Return conservative access semantics using the shared instruction registry.
@@ -874,9 +891,9 @@ def _instruction_access(
 
 
 def analyze_instruction_access(
-    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U"
+    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None
 ) -> Tuple[List[str], List[str]]:
-    """Return deterministic device reads/writes for one lowered instruction."""
+    """Return possible device reads/writes. An unknown selector retains both directions."""
     from plc.target_identity import target_identity_state
 
     op = str(opcode or "").strip().upper()
@@ -886,7 +903,7 @@ def analyze_instruction_access(
     members, reason = target_identity_state(plc_model)
     if members and reason is None and len(members) > 1:
         for member in members:
-            member_reads, member_writes = analyze_instruction_access(op, args, plc_model=member)
+            member_reads, member_writes = analyze_instruction_access(op, args, plc_model=member, device_state=device_state)
             reads.update(member_reads)
             writes.update(member_writes)
         return (
@@ -896,17 +913,15 @@ def analyze_instruction_access(
     if op.startswith(("LD", "AND", "OR")):
         for operand in args:
             reads.update(_device_tokens(operand, plc_model))
-    elif op in {"OUT", "SET", "RST", "PLS", "PLF"}:
-        reads, writes = _instruction_access(op, args, plc_model=plc_model)
     elif op not in {"ANB", "ORB", "MPS", "MRD", "MPP", "INV", "NOP"}:
-        reads, writes = _instruction_access(op, args, plc_model=plc_model)
+        reads, writes = _instruction_access(op, args, plc_model=plc_model, device_state=device_state)
     return (
         sorted(reads, key=_device_sort_key),
         sorted(writes, key=_device_sort_key),
     )
 
 
-def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U'):
+def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', device_state=None):
     """Source-defined symbolic storage that cannot be replaced by head addresses."""
     from plc.target_identity import target_identity_state
 
@@ -915,13 +930,16 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U'):
     if members and reason is None and len(members) > 1:
         regions = []
         for member in members:
-            for region in analyze_instruction_access_regions(op, args, plc_model=member):
+            for region in analyze_instruction_access_regions(op, args, plc_model=member, device_state=device_state):
                 if region not in regions:
                     regions.append(region)
         return regions
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
     regions = [region for region in _instruction_operand_access_regions(spec, op, args, plc_model)
                if isinstance(region['count'], Mapping) or region.get('requires')]
+    from plc.native_storage import bmov_directions, bmov_regions
+    if directions := bmov_directions(op, args, plc_model, device_state):
+        regions = list(bmov_regions(regions, directions, plc_model))
     _instruction_state_access(spec, op, args, plc_model, unresolved=regions)
     return regions
 

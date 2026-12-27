@@ -215,10 +215,34 @@ def implies(guard, required, always_on=()):
     return all(any(keys <= {t.key for t in path} for keys in required_keys) for path in guard)
 
 
-def _storage(op, args, model):
+def _transfer_guard(guard, steps, external):
+    """A contact proves M8024 only while the sampled value still holds."""
+    if not guard or 'M8024' in external:
+        return None
+    for relation in ('on', 'off'):
+        samples = [max((t.position for t in path if t.device == 'M8024' and t.relation == relation),
+                       default=-1) for path in guard]
+        earliest = min(samples)
+        if earliest < 0:
+            continue
+        for step in reversed(steps):
+            if step.position <= earliest:
+                return {'M8024': relation == 'on'}
+            if ('M8024' in step.writes or step.unknown
+                    or any(r.access == 'write' and r.space == 'M' and (r.index or r.unknown)
+                           for r in step.regions)):
+                break
+    return None
+
+
+def _storage(op, args, model, *, device_state=None):
     from plc.validation import SUPPORTED_PLC_MODELS
-    reads, writes, counts, spec = scan_operand_access(op, args, model)
+    from plc.native_storage import bmov_directions
+    directions = bmov_directions(op, args, model, device_state)
+    reads, writes, counts, spec = scan_operand_access(op, args, model, device_state=device_state)
     regions, unknown = [], set()
+    if len(directions) > 1:
+        unknown.add('bmov_direction')
     if model not in SUPPORTED_PLC_MODELS:
         return reads, writes, (), spec, {'device_profile'}
     if any(source_label_reference(a) for a in args):
@@ -233,7 +257,11 @@ def _storage(op, args, model):
             head = indexed['base_text'] if indexed else arg
             if head not in heads:
                 continue
-            if spec and i < len(spec.operands):
+            if directions and i < 2:
+                reverse = (i == 0) if access == 'write' else (i == 1)
+                if reverse not in directions:
+                    continue
+            elif spec and i < len(spec.operands):
                 if access == 'write' and i not in spec.write_indexes:
                     continue
                 if access == 'read' and i in spec.write_indexes and i not in spec.read_write_indexes:
@@ -469,7 +497,8 @@ def derive_scan_view(networks, *, plc_model, context):
         if kind != 'instruction':
             unknown.add('opaque_control')
             continue
-        reads, writes, regions, spec, missing = _storage(op, args, plc_model)
+        state = _transfer_guard(guard, steps, external) if op in ('BMOV', 'BMOVP') and not unknown else None
+        reads, writes, regions, spec, missing = _storage(op, args, plc_model, device_state=state)
         connector = condition_connector(op)
         if ((spec and spec.category == InstructionCategory.PROGRAM_CONTROL and op not in {'NOP', 'END'})
                 or (not spec and not connector and op not in {'ANB', 'ORB', 'INV', 'MEP', 'MEF', 'NOP', 'END'})

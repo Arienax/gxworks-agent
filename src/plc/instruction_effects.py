@@ -10,6 +10,7 @@ External actions produce contract observations; they never perform hardware I/O.
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Mapping
 
 from plc.instruction_definition import (
@@ -112,8 +113,20 @@ def effect_signature(raw):
 
 
 def check_point_memory_scope(behavior, parameters):
-    """Enforce declared point-write subsets before claiming a reference result."""
-    if behavior.get('scope_limits', {}).get('memory') != 'disjoint_word_regions':
+    """Enforce the same declared memory subset for binding and execution."""
+    memory = behavior.get('scope_limits', {}).get('memory')
+    if (memory == 'ordinary_D_word_regions_with_in_range_addresses' and behavior.get('behavior') == 'range_copy'
+            and 'M8024' in behavior.get('required_state', {})):
+        # JY997D16601-R pp.260-261. D1000 onward may name file
+        # registers. This subset has no project file-memory allocation.
+        count = evaluate_expression(behavior['count'], parameters)
+        if type(count) is not int or not 1 <= count <= behavior.get('max_count', 1024):
+            raise UnknownInstructionSemantics('transfer_count_unverified')
+        for role in ('source', 'destination'):
+            head = parameters.get(behavior[role])
+            if not isinstance(head, str) or not re.fullmatch(r'D\d+', head, re.I) or int(head[1:]) + count > 1000:
+                raise UnknownInstructionSemantics('ordinary_D_region_required')
+    if memory != 'disjoint_word_regions':
         return
     regions = {}
     for output in behavior.get('outputs', []):
@@ -162,7 +175,7 @@ def execute_behavior(raw, parameters, *, memory=None, state=None, enabled=True, 
 
     def read(base, offset):
         key = memory_key(base, offset)
-        if key not in data:
+        if key not in data or data[key] is None:
             raise UnknownInstructionSemantics("Missing range input")
         return data[key]
 

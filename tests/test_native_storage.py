@@ -61,7 +61,10 @@ def test_floating_selector_keeps_the_first_pair_and_marks_the_conditional_pair(c
 @pytest.mark.parametrize('cpu', ['FX2C', 'FX2N', 'FX3U', 'FX5S', 'Q03UDV', 'L02', 'R04CPU',
                                  'L16HCPU', 'MXR300-16', 'MXF100S-8'])
 def test_transfer_counts_mean_words_or_double_words_as_documented(cpu):
-    assert_access(cpu, 'BMOVP', 'D1 D20 K3', points(1, 3), points(20, 3))
+    reversible = cpu in ('FX3U', 'FX2N')
+    both = points(1, 3) | points(20, 3)
+    assert_access(cpu, 'BMOVP', 'D1 D20 K3', both | {'M8024'} if reversible else points(1, 3),
+                  both if reversible else points(20, 3))
     assert_access(cpu, 'FMOV', 'D1 D20 H3', {'D1'}, points(20, 3))
     assert_access(cpu, 'DFMOVP', 'D1 D20 K3', points(1, 2), points(20, 6))
     assert_access(cpu, 'DFMOV', 'K2 D20 K3', set(), points(20, 6))
@@ -70,7 +73,51 @@ def test_transfer_counts_mean_words_or_double_words_as_documented(cpu):
         spans = analyze_instruction_access_regions(op, args, plc_model=cpu)
         assert any(r['operand_index'] == 1 and not r.get('addresses') and r.get('requires') for r in spans)
         reads, writes = analyze_instruction_access(op, args, plc_model=cpu)
-        assert 'D90' in reads and set(writes) == {'D20'}
+        assert 'D90' in reads
+        assert set(writes) == ({'D1', 'D20'} if reversible and op == 'BMOV' else {'D20'})
+
+
+@pytest.mark.parametrize('cpu', ['FX1NC', 'FX2N', 'FX2NC', 'FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC',
+                                 'FX3U/FX3UC'])
+@pytest.mark.parametrize('op', ['BMOV', 'BMOVP'])
+def test_direction_is_bound_to_this_selector_and_physical_slot(cpu, op):
+    args = ['D5', 'D10', 'K3']
+    for reverse, src, dst in [(False, 5, 10), (True, 10, 5)]:
+        state = {'M8024': reverse}
+        read, write = analyze_instruction_access(op, args, plc_model=cpu, device_state=state)
+        assert set(read) == points(src, 3) | {'M8024'} and set(write) == points(dst, 3)
+        spans = analyze_instruction_access_regions(op, args, plc_model=cpu, device_state=state)
+        assert {r['operand_index'] for r in spans if r['access'] == 'write'} == {0 if reverse else 1}
+        assert all(r['condition'] == {'device': 'M8024', 'equals': reverse} for r in spans)
+    both = points(5, 3) | points(10, 3)
+    assert_access(cpu, op, 'D5 D10 K3', both | {'M8024'}, both)
+    spans = analyze_instruction_access_regions(op, args, plc_model=cpu)
+    assert len(spans) == 4 and all('bmov_direction' in r['requires'] for r in spans)
+
+
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3G', 'FX3U', 'FX3S'])
+def test_fx_fill_count_device_is_not_the_bmov_count_device(cpu):
+    for op in ('FMOV', 'FMOVP', 'DFMOV', 'DFMOVP'):
+        args = ['D1', 'D10', 'D50']
+        spec = registry.resolve(op, cpu=cpu)
+        result = check_instruction_constraints(op, literal_operand_values(spec, args),
+                                               plc_model=cpu, language='ladder')
+        assert result['status'] == 'failed'
+        finding = result['findings'][0]
+        assert (finding['code'], finding['operand_index']) == ('PLC_TRANSFER_COUNT_DEVICE', 2)
+        assert finding['sources'][0]['pdf_pages'] == [
+            262 if cpu.startswith('FX3') else 144 if cpu.startswith('FX2N') else 147]
+    for model in ('FX5U', 'Q03UDV', 'L02', 'R00CPU'):
+        from plc.native_storage import transfer_issue
+        assert not transfer_issue('FMOV', args, model)
+
+
+def test_direction_selector_does_not_cross_cpu_scope_or_resolve_conflicting_editions():
+    for cpu in ('FX1S', 'FX0N', 'FXU', 'FX2C', 'Q03UDV', 'L02', 'FX5U', 'R04CPU', 'L04HCPU', 'MXR300-16'):
+        r, w = analyze_instruction_access('BMOV', ['D1', 'D10', 'K2'], plc_model=cpu, device_state={'M8024': 1})
+        assert set(r) == points(1, 2) and set(w) == points(10, 2)
+    spans = analyze_instruction_access_regions('BMOV', ['D1', 'D10', 'K2'], plc_model='FX1N', device_state={'M8024': 1})
+    assert len(spans) == 4 and all('fx1n_direction_support' in r['requires'] for r in spans)
 
 
 @pytest.mark.parametrize('cpu', ['FX0N', 'FX1', 'FX1N', 'FX3G'])

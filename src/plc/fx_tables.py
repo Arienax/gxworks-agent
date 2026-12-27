@@ -82,9 +82,19 @@ def table_facts(opcode, model, existing=()):
         key, book, rev, page = 'jy992d59101c', 'JY992D59101', 'C', 148
     else:
         return ()
+    extra = ()
+    if block and model in _FX3 and not any(
+            f.dimension == 'constraints.operand_relation' and f.value.get('digit_counts') == 'must_match'
+            and f.value.get('when') == 'digit_specified_bit_devices'
+            and any(c.get('context') == 'project_mode' and c.get('equals') in (_LD, 'native_ladder')
+                    for c in f.conditions) for f in existing):
+        extra = (dict(_scope(opcode, model, key, book, rev, 259),
+                      id=f'native_transfer:{model}:{opcode}:digits', dimension='constraints.operand_relation',
+                      value={'operands': ['S', 'D'], 'digit_counts': 'must_match',
+                             'when': 'digit_specified_bit_devices'}),)
     if any(f.dimension == 'parameters.3.range' and any(c.get('equals') in (_LD, 'native_ladder')
             and c.get('context') == 'project_mode' for c in f.conditions) for f in existing):
-        return ()
+        return extra
     width = 32 if opcode.startswith('D') else 16
     prefix = f'native_transfer:{model}:{opcode}:'
     common = _scope(opcode, model, key, book, rev, page)
@@ -96,7 +106,7 @@ def table_facts(opcode, model, existing=()):
              'type': {'kind': 'int', 'bits': 16, 'signed': True}}]})
     count = dict(common, id=prefix + 'count', dimension='parameters.3.range',
                  value={'position': 3, 'symbol': 'N', 'value': bounds})
-    return table, count
+    return (table, count) + extra
 
 
 def _number(value):

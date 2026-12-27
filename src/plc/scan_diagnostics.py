@@ -272,7 +272,15 @@ def _overlaps(view, writers, config, model, reuse):
             elif 1 < region.length <= 8:
                 multi_reads.update(region.address(i) for i in range(region.start, region.start + region.length))
         if step.op in {'BMOV', 'BMOVP'} and step.reads & step.writes:
-            reuse.append(dict(network=step.network, reason='block_copy_internal_overlap'))
+            # Unknown M8024 puts both buffers in both access sets. Test
+            # one direction, since actual internal overlap is symmetric.
+            reads, writes = step.reads, step.writes
+            if 'bmov_direction' in step.unknown:
+                from plc.ir import analyze_instruction_access
+                reads, writes = analyze_instruction_access(step.op, step.args, plc_model=model,
+                                                            device_state={'M8024': False})
+            if set(reads).intersection(writes):
+                reuse.append(dict(network=step.network, reason='block_copy_internal_overlap'))
     for records, retained, devices in _persistent_groups(view, writers, config, model):
         sample = records[0][1]
         slots = _coalesce(interval for _, region in records for interval in region.intervals)

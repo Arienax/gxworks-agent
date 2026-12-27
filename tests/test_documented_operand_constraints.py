@@ -217,11 +217,44 @@ def test_parameter_range_keeps_conditions_and_dependencies(condition):
     assert result['status'] != 'failed'
 
 
+@pytest.mark.parametrize('opcode', ['BMOV', 'BMOVP'])
+@pytest.mark.parametrize('src,dst,expected', [('K1M10', 'K1Y20', 'passed'), ('K1M10', 'K2Y20', 'failed'),
+                                                ('D0', 'D10', 'passed')])
+def test_fx3_block_transfer_digit_counts(opcode, src, dst, expected):
+    values = {'$OPERANDS': [src, dst, 'K3'], '$2': 3, 'N': 3}
+    result = check_instruction_constraints(opcode, values, plc_model='FX3U', language='ladder',
+                                           context={'project_mode': 'native_ladder_instruction'})
+    assert result['status'] == expected
+    if expected == 'failed':
+        assert any(r.get('reason') == 'digit_specification_count_mismatch' for r in result['checks'])
+
+
+@pytest.mark.parametrize('number,observed,status', [(1, 1, 'passed'), (512, 512, 'passed'),
+    (513, 513, 'failed'), (2, 3, 'unverified'), (2, None, 'unverified'), (2, True, 'unverified')])
+def test_count_device_requires_the_value_of_the_actual_register(number, observed, status):
+    def read(head, offset):
+        assert (head, offset) == ('D50', 0)
+        return observed
+
+    values = {'$OPERANDS': ['D0', 'D100', 'D50'], '$2': number, 'N': number}
+    context = {'project_mode': 'native_ladder_instruction', 'memory_reader': read}
+    result = check_instruction_constraints('BMOV', values, plc_model='FX3U', language='ladder', context=context)
+    count, = [r for r in result['checks'] if r['dimension'] == 'parameters.3.range']
+    assert count['status'] == status and 'literal_base' not in count
+    if status != 'unverified':
+        assert (count['count_device'], count['count_value']) == ('D50', number)
+    if status == 'failed':
+        assert 'D50 (513)' in count['message'] and 'maximum 512' in count['message']
+    context.pop('memory_reader')
+    result = check_instruction_constraints('BMOV', values, plc_model='FX3U', language='ladder', context=context)
+    assert result['status'] == 'unverified'
+
+
 @pytest.mark.parametrize('op,count,expected', [
     ('BMOV', 'K513', 'failed'), ('BMOV', 'K0', 'passed'), ('BMOV', 'D50', 'unverified'),
     ('FMOV', 'K0', 'failed'), ('FMOV', 'K4', 'passed'), ('FMOV', 'K511', 'passed'),
     ('FMOV', 'H1FF', 'passed'), ('FMOV', 'K512', 'unverified'), ('FMOV', 'H200', 'unverified'),
-    ('FMOV', 'K513', 'failed'), ('FMOV', 'D50', 'unverified'), ('FMOV', 'H201', 'failed')])
+    ('FMOV', 'K513', 'failed'), ('FMOV', 'H201', 'failed')])
 def test_fx3u_transfer_count_range_reaches_both_ladder_validators(op, count, expected):
     from plc.instruction_constraints import literal_operand_values
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY

@@ -154,6 +154,82 @@ def _family(model):
     return _families().get(model)
 
 
+def register_count_device(opcode, model, token):
+    if (opcode not in ('BMOV', 'BMOVP') or (_family(model) not in ('fx2n', 'fx3') and model not in ('FX2C', 'FX1NC'))
+            or not re.fullmatch(r'D[0-9]+', token)):
+        return False
+    from plc.validation import parse_device_address
+    return parse_device_address(token, model) is not None
+
+
+def transfer_issue(opcode, args, model):
+    """The n row of FNC 16 is K/H even on FX CPUs supporting BMOV with D."""
+    base = opcode.removesuffix('P')
+    if base not in _TRANSFER or not isinstance(args, (list, tuple)) or len(args) != 3:
+        return None
+    from plc.native_scope import native_exclusion
+    family = _family(model)
+    if (family not in ('fxu', 'fx2n', 'fx3') or native_exclusion(opcode, model)
+            or (base == 'BMOV' and family != 'fx3')):
+        return None
+    n = str(args[2]).strip().upper()
+    if base == 'BMOV' and register_count_device(opcode, model, n):
+        return None
+    from plc.validation import parse_device_address, parse_indexed_device_address
+    if not (parse_device_address(n, model) or parse_indexed_device_address(n, model)
+            or re.fullmatch(r'K\d+[XYMS]\d+(?:[VZ]\d*)?', n)):
+        return None
+    book = _publication(family)
+    page = dict(_page_pairs(family))[base]
+    expected = 'K/H constant or a D register' if base == 'BMOV' else 'K/H constant'
+    return {'severity': 'error', 'code': 'PLC_TRANSFER_COUNT_DEVICE', 'operand_index': 2,
+            'message': f'{opcode} transfer count n requires a {expected}',
+            'dimension': 'constraints.operand_devices', 'operand': args[2],
+            'sources': [{'manual_number': book['manual'], 'revision': book['revision'], 'pdf_pages': [page]}]}
+
+
+def bmov_directions(opcode, args, model, state=None):
+    """Possible M8024 values for native BMOV. Empty means no selector.
+
+    JY997D16601-R pp.259,828 and JY992D62001-S pp.190,388 distinguish
+    the original FX from FX1NC, FX2N(C) and FX3. For FX1N the older
+    JY992D88101-E pp.346,353 explicitly disagrees. Even a high bit
+    cannot prove the reverse transfer there without more CPU evidence.
+    """
+    if opcode not in ('BMOV', 'BMOVP') or not args or len(args) != 3:
+        return ()
+    cpu = str(model).upper()
+    if cpu not in ('FX1N', 'FX1NC') and _family(cpu) not in ('fx2n', 'fx3'):
+        return ()
+    value = state.get('M8024') if hasattr(state, 'get') else None
+    if type(value) in (int, bool) and value in (0, 1):
+        if not value or cpu != 'FX1N':
+            return (bool(value),)
+    return False, True
+
+
+def bmov_regions(regions, directions, model):
+    """Keep operand indexes in the original instruction's coordinate system."""
+    for region in regions:
+        index = region['operand_index']
+        if index not in (0, 1):
+            yield region
+            continue
+        for reverse in directions:
+            destination = 0 if reverse else 1
+            result = dict(region, access='write' if index == destination else 'read',
+                          condition={'device': 'M8024', 'equals': reverse},
+                          dependencies=sorted(set(region.get('dependencies', ())) | {'M8024'}))
+            needs = list(region.get('requires', ()))
+            if len(directions) > 1:
+                needs.append('bmov_direction')
+                if model == 'FX1N':
+                    needs.append('fx1n_direction_support')
+            if needs:
+                result['requires'] = needs
+            yield result
+
+
 def _rotation(opcode, args, model):
     base = opcode.removesuffix('P')
     if base not in _ROTATIONS or not isinstance(args, (tuple, list)) or len(args) != 2:

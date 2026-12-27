@@ -75,6 +75,26 @@ def test_word_bits_radix_and_dynamic_counts_are_distinct():
     assert dest.length is None and not dest.intervals and dest.unknown == 'dynamic_length'
 
 
+@pytest.mark.parametrize('contact,start', [('LD M8024', 1), ('LDI M8024', 10), ('LD M0 | AND M8024', 1),
+                                          ('LD M0 | ANI M8024', 10)])
+def test_block_copy_selector_uses_the_last_unchanged_contact(contact, start):
+    step = build_scan_view(_source(contact + ' | BMOV D1 D10 K3')).steps[-1]
+    assert step.writes == {f'D{i}' for i in range(start, start + 3)}
+    assert 'M8024' in step.reads and 'bmov_direction' not in step.unknown
+    dst, = [r for r in step.regions if r.access == 'write']
+    assert dst.start == start and dst.length == 3
+
+
+@pytest.mark.parametrize('contact,cfg', [
+    ('LD M0', {}), ('LD M8024 | OR M10', {}), ('LD M8024 | RST M8024', {}),
+    ('LD M8024', {'external_writes': ['M8024']})])
+def test_no_false_direction_after_a_write_or_an_alternative_path(contact, cfg):
+    step = build_scan_view(_source(contact + ' | BMOV D1 D10 K3', scan=cfg)).steps[-1]
+    assert 'bmov_direction' in step.unknown
+    assert step.writes == {'D1', 'D2', 'D3', 'D10', 'D11', 'D12'}
+    assert {(r.start, r.length) for r in step.regions if r.access == 'write'} == {(1, 3), (10, 3)}
+
+
 def test_wrapped_pointer_proves_strided_slots_without_filling_the_gaps():
     ir = _source('LD M8002 | LD< D39 K0 | OR>= D39 K16 | ANB | MOV K0 D39',
                  'LD M5 | MUL K4 D39 D100 | MOV D100 Z3',

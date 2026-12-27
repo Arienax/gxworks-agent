@@ -269,7 +269,7 @@ def test_long_index_uses_the_iqr_32_bit_register_without_enabling_fx5_data_index
 
 
 def test_rejected_indexed_block_transfer_marks_the_effective_span_not_the_static_base():
-    cpu = machine('FX3U', {'M0': True, 'Z0': 3, 'D10': 2, 'D11': 3, 'D12': 4,
+    cpu = machine('FX3U', {'M0': True, 'M8024': False, 'Z0': 3, 'D10': 2, 'D11': 3, 'D12': 4,
                            **{f'D{i}': i for i in range(100, 107)}},
                   'LD M0', 'BMOV D10 D100Z0 K3')
     cpu.scan({})
@@ -277,10 +277,23 @@ def test_rejected_indexed_block_transfer_marks_the_effective_span_not_the_static
         assert [g['reason'] for g in cpu.gaps] == ['LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:BMOV']
         assert not cpu.writes and all(value is None for value in cpu.memory.values())
         return
-    if cpu.gaps:
-        assert {g['reason'] for g in cpu.gaps} == {'constraint_unverified:BMOV'}
-    written = [None] * 3 if cpu.gaps else [2, 3, 4]
-    assert [cpu.memory[f'D{i}'] for i in range(100, 107)] == [100, 101, 102, *written, 106]
+    assert not cpu.gaps
+    assert [cpu.memory[f'D{i}'] for i in range(100, 107)] == [100, 101, 102, 2, 3, 4, 106]
+
+
+@pytest.mark.parametrize('head', ['D10', 'D8Z0'])
+def test_unknown_transfer_state_invalidates_both_candidates_and_can_recover(head):
+    cpu = machine('FX3U', {'M0': True, 'Z0': 2, **{f'D{i}': i for i in range(9, 25)}},
+                  'LD M0', f'BMOV {head} D20 K3')
+    cpu.scan({})
+    if not cpu.has_owner_store:
+        assert cpu.gaps[0]['reason'] == 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:BMOV'
+        return
+    assert {g['reason'] for g in cpu.gaps} == {'effect_state_not_established:BMOV'}
+    assert {d for d, v in cpu.memory.items() if v is None} == {'D10', 'D11', 'D12', 'D20', 'D21', 'D22'}
+    cpu.memory.update(M8024=False, D10=8, D11=7, D12=6)
+    cpu.scan({})
+    assert [cpu.memory['D' + str(i)] for i in range(20, 23)] == [8, 7, 6]
 
 
 def test_fx_bare_register_aliases_use_the_same_memory_as_numbered_registers():
@@ -289,6 +302,62 @@ def test_fx_bare_register_aliases_use_the_same_memory_as_numbered_registers():
     cpu.scan({})
     assert not cpu.gaps
     assert [cpu.memory[k] for k in ('Z0', 'V0', 'D103', 'D25')] == [3, 4, 7, 7]
+
+
+def _inverse_transfer_installed(op):
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    form = registry.resolve_form(op, cpu='FX3U')
+    return bool(form and any(g.dimension == 'effects.range_copy' and
+                             g.value.get('required_state') == {'M8024': True}
+                             for g in form.spec.definition_facts))
+
+
+@pytest.mark.parametrize('source', ['D10', 'D8Z0'])
+def test_selector_is_resampled_between_copies_in_one_scan(source):
+    cpu = machine('FX3U', {'M0': True, 'M8024': False, 'Z0': 2, 'D1': 3,
+                           **{f'D{i}': i for i in range(9, 34)}},
+                  'LD M0', 'BMOV D30 D20 K3', 'SET M8024', f'BMOV {source} D20 D1')
+    cpu.scan({})
+    if not cpu.has_owner_store:
+        assert cpu.gaps[0]['reason'] == 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:BMOV'
+        return
+    assert [cpu.memory[f'D{i}'] for i in range(19, 24)] == [19, 30, 31, 32, 23]
+    if not _inverse_transfer_installed('BMOV'):
+        assert {g['reason'] for g in cpu.gaps} == {'effect_state_not_established:BMOV'}
+        assert all(cpu.memory[f'D{i}'] is None for i in range(10, 13))
+        return
+    assert not cpu.gaps
+    assert [cpu.memory[f'D{i}'] for i in range(9, 14)] == [9, 30, 31, 32, 13]
+
+
+def test_inverse_pulse_preserves_overlap_and_holds_the_second_scan():
+    cpu = machine('FX3U', {'M0': True, 'M8024': True, 'D20': 4, 'Z0': 2,
+                           **{f'D{i}': i for i in range(5, 12)}},
+                  'LD M0', 'BMOVP D5Z0 D5 D20', previous_enables={'0.1': False})
+    cpu.scan({})
+    if not cpu.has_owner_store:
+        assert cpu.gaps[0]['reason'] == 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:BMOVP'
+        return
+    if not _inverse_transfer_installed('BMOVP'):
+        assert {g['reason'] for g in cpu.gaps} == {'effect_state_not_established:BMOVP'}
+        assert [cpu.memory[f'D{i}'] for i in range(5, 12)] == [5, 6, None, None, None, None, 11]
+        return
+    assert not cpu.gaps
+    assert [cpu.memory[f'D{i}'] for i in range(5, 12)] == [5, 6, 5, 6, 7, 8, 11]
+    cpu.memory.update(M8024=False, D5=35, D20=None, Z0=None)
+    assert not cpu.scan({})['writes']
+    assert cpu.memory['D5'] == 35 and not cpu.gaps
+
+
+def test_ordinary_word_copy_does_not_claim_file_register_execution():
+    cpu = machine('FX3U', {'M0': True, 'M8024': False, 'D5': 1, 'D6': 2, 'D999': 4, 'D1000': 9},
+                  'LD M0', 'BMOV D5 D999 K2')
+    cpu.scan({})
+    if not cpu.has_owner_store:
+        assert cpu.gaps[0]['reason'] == 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:BMOV'
+        return
+    assert cpu.gaps[0]['reason'] == 'ordinary_D_region_required'
+    assert cpu.memory['D999'] is cpu.memory['D1000'] is None
 
 
 @pytest.mark.parametrize('address', ['M7999Z0', 'C199Z0', 'Z1Z0', 'D100ZZ0', 'D100LZ0'])
