@@ -167,3 +167,54 @@ def test_byte_width_is_narrowed_only_by_an_unchanged_mode_contact(contact, n):
     step = build_scan_view(_source(contact + ' | CCD D0 D20 K5')).steps[-1]
     assert step.reads == {'M8161'} | {'D' + str(i) for i in range(n)}
     assert step.writes == {'D20', 'D21'}
+
+
+@pytest.mark.parametrize('cpu,device,op,extent', [
+    ('FX1N/FX1NC', 'T0', 'MOV', 1), ('FX3U', 'C200', 'DMOV', 1),
+    ('FX3G', 'C0', 'DMOV', 2), ('L02/L02-P', 'ST0', 'MOV', 1),
+    ('Q03UDV', 'ST0', 'DMOV', 2), ('FX5U', 'ST0', 'MOV', 1),
+    ('FX5UC', 'LC0', 'DMOV', 1), ('FX5S', 'C0', 'DMOV', 2),
+    ('R04CPU', 'LST0', 'DMOV', 1), ('L04HCPU', 'LT0', 'DMOV', 1),
+    ('MXR300-16', 'LC0', 'DMOV', 1), ('MXF100-8', 'LT0', 'DMOV', 1)])
+def test_dual_view_uses_numeric_storage_for_transfers_and_one_bit_for_contacts(cpu, device, op, extent):
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    from plc.scan_flow import _storage
+    from plc.validation import _validate_source_operand_types
+
+    spec = registry.resolve(op, cpu=cpu, operand_count=2)
+    assert 'operand_types' in spec.verified_fields
+    if '/' in cpu:
+        assert not spec.st_call
+    for args, role in (([device, 'D8'], 'read'), (['D8', device], 'write')):
+        _validate_source_operand_types(spec, args, '$', cpu)
+        reads, writes, regions, _, _ = _storage(op, args, cpu)
+        points = reads if role == 'read' else writes
+        values = [r for r in regions if r.space == device.rstrip('0123456789')]
+        assert len(points) == extent and device in points
+        assert [(r.unit, r.access, r.length) for r in values] == [('words', role, extent)]
+    contact, = _storage('LD', [device], cpu)[2]
+    assert (contact.unit, contact.length, contact.access) == ('bits', 1, 'read')
+
+
+@pytest.mark.parametrize('cpu,operand', [
+    ('FX5U', 'LC0'), ('R04CPU', 'LST0'), ('MXF100-8', 'LT0'), ('L04HCPU', 'LC0'),
+    ('FX5U', 'M0'), ('Q03UDV', 'STS0'), ('FX3U', 'D0.A')])
+def test_word_move_does_not_narrow_a_long_counter_or_accept_an_ordinary_contact(cpu, operand):
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    from plc.validation import _validate_source_operand_types, PLCJsonValidationError
+
+    spec = registry.resolve('MOV', cpu=cpu, operand_count=2)
+    with pytest.raises(PLCJsonValidationError):
+        _validate_source_operand_types(spec, [operand, 'D10'], '$', cpu)
+
+
+@pytest.mark.parametrize('cpu,head', [
+    ('FX5S', 'LC0'), ('L04HCPU', 'LT0'), ('R04CPU', 'LST0'), ('MXR300-16', 'LC0')])
+def test_long_timer_and_counter_cannot_be_used_as_a_bit_group_or_an_ordinary_coil(cpu, head):
+    from plc.device_identity import digit_specified_operand_devices, digit_specified_operand_reference
+    from plc.validation import _validate_element, PLCJsonValidationError
+    for func in (digit_specified_operand_devices, digit_specified_operand_reference):
+        with pytest.raises(ValueError, match='supported bit device head'):
+            func('K4' + head, cpu, maximum_groups=4)
+    with pytest.raises(PLCJsonValidationError):
+        _validate_element({'type': 'COIL', 'address': head}, '$', ['COIL'], is_output=True, plc_model=cpu)

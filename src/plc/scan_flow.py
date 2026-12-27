@@ -238,6 +238,7 @@ def _transfer_guard(guard, steps, external, selector='M8024'):
 
 def _storage(op, args, model, *, device_state=None):
     from plc.validation import SUPPORTED_PLC_MODELS
+    from plc.device_profiles import has_current_value
     from plc.native_storage import bmov_directions
     directions = bmov_directions(op, args, model, device_state)
     reads, writes, counts, spec = scan_operand_access(op, args, model, device_state=device_state)
@@ -275,10 +276,13 @@ def _storage(op, args, model, *, device_state=None):
                 continue
             space, number, bit = ref['prefix'], ref['number'], ref['bit']
             radix = device_address_radix(space, model)
-            words = bit is None and not is_bit_device(head, model)
+            numeric = (spec and 'operand_types' in spec.verified_fields and i < len(spec.operands)
+                       and spec.operands[i].data_type in {'word', 'dword', 'real', 'lreal'}
+                       and has_current_value(space, model))
+            words = bit is None and (numeric or not is_bit_device(head, model))
             bit_span = (bit is None and not words and spec and i < len(spec.operands)
                         and spec.operands[i].data_type == 'bit')
-            length = counts.get(i, 1) if (words or bit_span) and space not in {'C', 'T', 'ST'} else 1
+            length = counts.get(i, 1) if words or (bit_span and not has_current_value(space, model)) else 1
             index = indexed['index_text'] if indexed else ''
             region = StorageRegion(access, space, radix, number, length, 'words' if words else 'bits',
                                    bit, index, None if index else range(1))

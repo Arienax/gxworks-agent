@@ -20,7 +20,7 @@ from plc.target_identity import target_identity_state
 
 
 from plc.device_profiles import (
-    SOURCE_DEVICE_PROFILES, SUPPORTED_PLC_MODELS, DEVICE_LIMITS,
+    SOURCE_DEVICE_PROFILES, SUPPORTED_PLC_MODELS, DEVICE_LIMITS, has_current_value,
     READ_ONLY_SPECIAL_DEVICE_NUMBERS, READ_ONLY_SPECIAL_DEVICE_RANGES,
     RESERVED_SPECIAL_DEVICE_RANGES,
 )
@@ -1220,7 +1220,9 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 continue
             grouped = source_grouped_reference(value)
             if grouped:
-                _validate_device_address(grouped['base'], operand_path, plc_model)
+                grouped_device = _validate_device_address(grouped['base'], operand_path, plc_model)
+                if has_current_value(grouped_device[0], plc_model):
+                    _fail(operand_path, 'A timer/counter cannot head a digit-specified group')
                 if grouped['index']:
                     model = normalize_plc_model(plc_model)
                     base_match = DEVICE_ADDRESS_RE.fullmatch(grouped['base'])
@@ -1294,7 +1296,8 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             bit = is_bit_device(typed_device, plc_model)
             if definition.data_type == "bit" and not bit:
                 _fail(operand_path, "Expected a bit device")
-            if definition.data_type in {"word", "dword", "real", "lreal"} and bit and parsed[0] not in {"T", "C"}:
+            if (definition.data_type in {"word", "dword", "real", "lreal"} and bit
+                    and not has_current_value(parsed[0], plc_model)):
                 _fail(operand_path, "Expected a word device")
             if definition.device_prefixes and parsed[0] not in definition.device_prefixes:
                 _fail(operand_path, "Unsupported operand device class")
@@ -1435,7 +1438,7 @@ def _validate_element(
             if not is_bit_device(target_address, plc_model) or elem_type in {"COIL", "PLS", "PLF"} and parsed[0] == "X":
                 _fail(f"{path}.address", f"{elem_type} requires a {'writable ' if is_output else ''}bit device")
             if elem_type in {"COIL", "PLS", "PLF"}:
-                if parsed[0] in {'T', 'ST', 'C'}:
+                if has_current_value(parsed[0], plc_model):
                     _fail(f"{path}.address", 'timer/counter outputs require their complete typed instruction')
                 from plc.target_identity import target_family
                 if target_family(plc_model) in {'Q', 'L'}:

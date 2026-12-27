@@ -119,6 +119,11 @@ def program_pointer_domain(plc_model):
     return result
 
 
+def has_current_value(prefix, plc_model):
+    """A timer/counter base has a contact and an independent numeric value."""
+    return prefix in SOURCE_DEVICE_PROFILES.get(plc_model, {}).get('dual_view_prefixes', ())
+
+
 def native_word_value_layout(prefix, number, plc_model):
     """Width of one valid device's numeric value, separate from its contact."""
     from plc.target_identity import target_identity_state

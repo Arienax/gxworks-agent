@@ -163,6 +163,13 @@ def storage_contracts(manuals):
                     op = base + pulse + ending
                     cpus = [m for m in models if not native_exclusion(op, m)]
                     if base in _MOVES:
+                        # Both members share this native ladder form. One also
+                        # has an ST contract with different names and fields.
+                        # Keep that language-specific evidence on its member.
+                        from plc.target_identity import target_members
+                        menu = {'fx1n': 'FX1N/FX1NC', 'ql': 'L02/L02-P'}.get(family)
+                        if menu and len(target_members(menu)) == 2 and set(target_members(menu)) <= set(cpus):
+                            cpus.append(menu)
                         cpus = [m for m in cpus if m not in _STRUCTURED_MOVES]
                     if not cpus:
                         continue

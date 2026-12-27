@@ -532,6 +532,17 @@ def _point_counts(op, args, model, spec):
     fx5 = model in {'FX5U', 'FX5UC', 'FX5UJ', 'FX5S'}
     if (fx3 or fx5) and name in {'DMOV', 'DINC', 'DDEC', 'DADD', 'DSUB'}:
         counts.update(dict.fromkeys(range(len(args)), 2))
+    if counts and spec and 'operand_types' in spec.verified_fields:
+        from plc.device_profiles import has_current_value
+        from plc.device_identity import operand_device_point_count
+        from plc.validation import parse_device_address, parse_indexed_device_address
+        for i, (operand, value) in enumerate(zip(spec.operands, args)):
+            if i not in counts or operand.data_type not in {'word', 'dword', 'real', 'lreal'}:
+                continue
+            indexed = parse_indexed_device_address(value, model)
+            address = parse_device_address(indexed['base_text'] if indexed else value, model)
+            if address and has_current_value(address[0], model):
+                counts[i] = operand_device_point_count(operand, address, model)
     return counts
 
 

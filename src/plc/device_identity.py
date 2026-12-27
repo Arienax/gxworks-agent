@@ -197,7 +197,9 @@ def digit_specified_operand_devices(value, plc_model, *, maximum_groups):
         raise ValueError('Digit-specified operand exceeds the source-verified width')
     from plc.validation import parse_device_address, is_bit_device, device_address_radix
     head = parse_device_address(match[2], plc_model)
-    if head is None or '.' in match[2] or not is_bit_device(match[2], plc_model) or head[0] in {'T', 'C', 'ST'}:
+    from plc.device_profiles import has_current_value
+    if (head is None or '.' in match[2] or not is_bit_device(match[2], plc_model)
+            or has_current_value(head[0], plc_model)):
         raise ValueError('Digit specification needs a supported bit device head')
     prefix, start = head
     radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, plc_model)]
@@ -220,7 +222,9 @@ def digit_specified_operand_reference(value, plc_model, *, maximum_groups):
     indexed = parse_indexed_device_address(match[2], plc_model)
     head = indexed['base_text'] if indexed else match[2]
     address = parse_device_address(head, plc_model)
-    if address is None or '.' in head or not is_bit_device(head, plc_model) or address[0] in {'T', 'C', 'ST'}:
+    from plc.device_profiles import has_current_value
+    if (address is None or '.' in head or not is_bit_device(head, plc_model)
+            or has_current_value(address[0], plc_model)):
         raise ValueError('Digit specification needs a supported bit device head')
     prefix, first = address
     radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, plc_model)]
@@ -383,6 +387,7 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
     """
     from plc.instructions import (reviewed_native_operand_parameters, reviewed_remote_device_identity,
                                   reviewed_direct_access_output_identity, reviewed_module_selector_value)
+    from plc.device_profiles import has_current_value
     from plc.instruction_constraints import literal_operand_values
     from plc.instruction_definition import DefinitionError, Expression, UnknownInstructionSemantics, evaluate_expression
     from plc.validation import parse_device_address, parse_indexed_device_address, is_bit_device, device_address_radix
@@ -565,7 +570,7 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
             if address and unit == 'bits' and resolved is not None:
                 bit_form = (bool(digit) or '.' in head or definition.data_type in {'bit', 'bool'}
                             or is_bit_device(head, plc_model) and (
-                                sequence_known or address[0] not in {'T', 'C', 'ST'}))
+                                sequence_known or not has_current_value(address[0], plc_model)))
                 if not bit_form:
                     from plc.device_profiles import native_word_value_bits
                     bits = native_word_value_bits(address[0], address[1], plc_model)
@@ -649,10 +654,11 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
             if addresses is not None and len(claims) == 1:
                 region['addresses'] = addresses
                 # Only resolved, unindexed storage gets a shared physical view.
-                # T/ST/C coil and current-value storage are different views;
+                # Timer/counter coil and current-value storage are different views;
                 # no physical alias mapping between them is established here.
                 if not requirements and resolved is not None:
-                    if physical is None and address and '.' not in head and address[0] not in {'T', 'ST', 'C'}:
+                    if (physical is None and address and '.' not in head
+                            and not has_current_value(address[0], plc_model)):
                         prefix, first = address
                         bit_device = is_bit_device(head, plc_model)
                         if unit == 'words' and not bit_device or unit == 'bits' and bit_device:
