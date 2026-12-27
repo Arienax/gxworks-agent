@@ -102,15 +102,17 @@ def _fx(model):
         relay, clock = _source(common, 218), _source(common, 221)
     last = (15 if model in {'FX0', 'FX0S', 'FX0S/FX0'} else
             31 if model in {'FX0N', 'FX1S', 'FX3S'} else 135 if model == 'FX1' else 199)
+    # JY997D16601-R pp.187-188, ordinary ladder. Structured instructions differ.
+    presets = ['D', 'R'] if model.startswith(('FX3U', 'FX3G')) else ['D']
     timers = [{'first': start, 'last': end, 'unit_ms': abs(ms), 'reset_on_disable': ms > 0,
                'zero_preset': 'next_cycle', 'adjustable': False, 'max_preset': 32767,
-               'preset_devices': ['D'], **options}
+               'preset_devices': list(presets), **options}
               for start, end, ms, options in _fx_timer_ranges(model)]
     return {
         **_relays(True, relay, clock),
         'transfers_source': transfer,
         'timers': {'OUT': timers, 'source': {**timer, 'reset_source': control}},
-        'counter': {'last': last, 'clamp_on_count': True, 'preset_devices': ['D'],
+        'counter': {'last': last, 'clamp_on_count': True, 'preset_devices': presets,
                     'reset': 'inhibit_until_off', 'source': {**counter, 'reset_source': control}},
     }, control
 

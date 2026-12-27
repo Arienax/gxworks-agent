@@ -1415,7 +1415,9 @@ def _validate_element(
         target_address = indexed_addr["base_text"] if indexed_addr else elem.get("address")
         from plc.scan_operands import tc_finding
         coil = elem_type in {'TIMER', 'COUNTER'} and is_output
-        issue = tc_finding('OUT' if coil else 'LD', [address, elem.get('value')] if coil else [address], plc_model)
+        basic = {'NC': 'LDI', 'P': 'LDP', 'RISING': 'LDP', 'F': 'LDF', 'FALLING': 'LDF',
+                 'COIL': 'OUT', 'PLS': 'PLS', 'PLF': 'PLF'}.get(elem_type, 'LD')
+        issue = tc_finding('OUT' if coil else basic, [address, elem.get('value')] if coil else [address], plc_model)
         if issue:
             _fail(path + ('.value' if issue['operand_index'] else '.address'), issue['message'])
         if coil and elem.get('value'):

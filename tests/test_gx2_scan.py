@@ -290,12 +290,68 @@ def test_native_ladder_literal_preset_rules_do_not_leak_into_other_instructions(
             issue = check_instruction_constraints('OUT', {'$OPERANDS': [target, bad]}, plc_model=model, language='ladder')
             assert issue['status'] == 'failed' and issue['findings'][0]['code'] == 'PLC_TC_PRESET_RANGE'
             assert tc_finding('MOV', [bad, target], model) is None
-        if model not in ('FX1', 'FX3U'):
-            with pytest.raises(PLCJsonValidationError, match='decimal'):
-                validate('H10')
+        with pytest.raises(PLCJsonValidationError, match='decimal'):
+            validate('H10')
     assert tc_finding('OUT', ['Y0'], model) is None
     assert tc_finding('OUT', ['LC0', 'K65536'], model) is None
     assert tc_finding('OUT', ['LT0', 'K65536'], model) is None
     if model == 'FX3U':
         assert tc_finding('OUT', ['C200', 'K-1'], model) is None
-        assert tc_finding('OUT', ['C199Z0', 'K32768'], model) is None
+        assert tc_finding('OUT', ['C199Z0', 'K32768'], model)['code'] == 'PLC_TC_PRESET_RANGE'
+
+
+@pytest.mark.parametrize('model', FX)
+def test_native_fx_basic_index_qualification_is_not_a_global_device_ban(model):
+    from plc.scan_operands import tc_finding
+    from plc.instruction_constraints import check_instruction_constraints
+    from plc.validation import PLCJsonValidationError, _validate_element
+
+    can_index = model.startswith('FX3U')
+    for op, operands in (('LD', ['X0Z0']), ('OUT', ['M10V0']), ('PLS', ['Y0Z1']), ('RST', ['T0Z2']),
+                         ('OUT', ['T0', 'D1Z0']), ('OUT', ['C0V1', 'D0Z2']), ('RST', ['C199Z5'])):
+        issue = tc_finding(op, operands, model)
+        if can_index:
+            assert issue is None
+        else:
+            assert issue['code'] == 'PLC_FX_BASIC_INDEX'
+    assert tc_finding('MOV', ['D1Z1', 'D2'], model) is None
+    if not can_index:
+        return
+    for op, operands in (('LD', ['S0V1']), ('LD', ['M8000Z0']), ('OUT', ['C200', 'D1Z1']),
+                         ('AND', ['C200Z0']), ('RST', ['D0V1']), ('LDP', ['X0Z0']), ('ORF', ['T0Z0'])):
+        issue = tc_finding(op, operands, model)
+        assert issue['code'] == 'PLC_FX_BASIC_INDEX'
+        assert issue['operand_index'] == int(op == 'OUT')
+        result = check_instruction_constraints(op, {'$OPERANDS': operands}, plc_model=model, language='ladder')
+        assert 'PLC_FX_BASIC_INDEX' in [f['code'] for f in result['findings']]
+    for typ in ('P', 'RISING', 'F', 'FALLING'):
+        with pytest.raises(PLCJsonValidationError, match='index modification'):
+            _validate_element({'type': typ, 'address': 'X0Z0'}, '$', {typ}, plc_model=model)
+    _validate_element({'type': 'NO', 'address': 'X0Z0'}, '$', {'NO'}, plc_model=model)
+
+
+@pytest.mark.parametrize('model', ['FX3G', 'FX3GC', 'FX3U', 'FX3UC'])
+def test_fx_extension_register_as_ordinary_ladder_preset(model):
+    cpu = machine(model, 'LD M0', 'OUT T0 R0', 'LD M1', 'OUT C0 R1',
+                  initial={'M0': True, 'M1': False, 'R0': 1, 'R1': 2,
+                           'T0': 0, 'T0.contact': False, 'C0': 0, 'C0.contact': False})
+    cpu.scan({'timestamp_ms': 0})
+    cpu.scan({'timestamp_ms': 100, 'inputs': {'M1': True}})
+    assert not cpu.gaps
+    assert cpu.memory['T0.contact'] is True
+    assert (cpu.memory['C0'], cpu.memory['C0.contact']) == (1, False)
+
+
+@pytest.mark.parametrize('model', ['FX1', 'FXU', 'FX2N', 'FX1N', 'FX3G', 'FX3U'])
+def test_signed_32_bit_fx_preset_limits(model):
+    from plc.scan_operands import tc_finding
+    from plc.validation import parse_device_address
+    counter = 'C235' if model == 'FX1' else 'C200'
+    assert parse_device_address(counter, model) is not None
+    if model == 'FX1':
+        assert parse_device_address('C200', model) is None
+    for preset in ('K-2147483648', 'K2147483647', 'K0', 'D10'):
+        assert tc_finding('OUT', [counter, preset], model) is None
+    for preset in ('K-2147483649', 'K2147483648'):
+        issue = tc_finding('OUT', [counter, preset], model)
+        assert issue['code'] == 'PLC_TC_PRESET_RANGE' and issue['operand_index'] == 1

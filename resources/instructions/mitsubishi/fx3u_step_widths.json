@@ -2341,10 +2341,10 @@
           "RST"
         ],
         "arity": 1,
-        "operands": "T[0-9]+|C(?:[0-9]{1,2}|1[0-9]{2})",
+        "operands": "T[0-9]+|C(?:[0-9]{1,2}|[01][0-9]{2}|2[0-4][0-9]|25[0-5])",
         "steps": 2,
         "scope": "family",
-        "evidence": "native encoding observation"
+        "evidence": "RST clears both 16- and 32-bit counters in two steps. JY992D48301-J p.44, JY992D59101-C p.75, JY992D88101-E p.42 and JY997D16601-R p.221. Device availability is a separate CPU check."
       },
       {
         "opcodes": [
@@ -2355,6 +2355,14 @@
         "steps": 3,
         "evidence": "native encoding observation",
         "scope": "family"
+      },
+      {
+        "opcodes": ["RST"],
+        "arity": 1,
+        "operands": "R[0-9]+",
+        "steps": 3,
+        "evidence": "JY997D16601-R pp.216,221. Direct extension register reset.",
+        "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"]
       },
       {
         "opcodes": [
@@ -2371,10 +2379,18 @@
           "OUT"
         ],
         "arity": 2,
-        "operands": "T10Z0 K10",
+        "operands": "(?:T[0-9]+|C(?:[0-9]{1,2}|[01][0-9]{2}))[ZV][0-7] (?:K[+]?[0-9]+|[DR][0-9]+(?:[VZ][0-7])?)",
         "steps": 4,
-        "evidence": "native encoding observation",
-        "scope": "family"
+        "evidence": "JY997D16601-R pp.164,187,189,221. Indexed ordinary timer or 16-bit counter coil.",
+        "models": ["FX3U", "FX3UC"]
+      },
+      {
+        "opcodes": ["OUT"],
+        "arity": 2,
+        "operands": "(?:T[0-9]+|C(?:[0-9]{1,2}|[01][0-9]{2})) [DR][0-9]+[VZ][0-7]",
+        "steps": 3,
+        "evidence": "JY997D16601-R pp.164,187,188,221. Only the preset of an ordinary coil is indexed.",
+        "models": ["FX3U", "FX3UC"]
       }
     ],
     "variable_forms": [

@@ -494,6 +494,10 @@ class ScanMachine:
                             and op not in self.facts['control']['forms']):
                         raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
                     if self.gx2:
+                        if pending_indices:
+                            from plc.scan_operands import fx_basic_index_issue
+                            if issue := fx_basic_index_issue(op, args, self.model):
+                                raise UnknownInstructionSemantics('unsupported_basic_index:' + args[issue['operand_index']])
                         if (op in {'LDP', 'LDF', 'ANDP', 'ANDF', 'ORP', 'ORF', 'OUTH'}
                                 and op not in self.facts['control']['forms']):
                             raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)

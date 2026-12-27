@@ -308,8 +308,16 @@ def test_double_word_overflow_does_not_partially_commit(model, head, limit):
 
 
 def test_rebinding_an_index_does_not_consume_another_contacts_previous_state():
-    cpu = machine('FX3U', {'Z0': 1, 'X1': True, 'X2': True}, 'LDP X0Z0', 'OUT M0',
+    cpu = machine('Q03UDV', {'Z0': 1, 'X1': True, 'X2': True}, 'LDP X0Z0', 'OUT M0',
                   previous_inputs={'X1': False, 'X2': True})
     assert cpu.scan({})['after']['M0'] is True
     assert cpu.scan({'inputs': {'Z0': 2}})['after']['M0'] is False
     assert not cpu.gaps
+
+
+@pytest.mark.parametrize('model,op', [('FX3U', 'LDP'), ('FX3UC', 'LDF'), ('FX3G', 'LD'), ('FX2N', 'LD')])
+def test_ineligible_basic_index_does_not_simulate_an_accepted_edge(model, op):
+    cpu = machine(model, {'Z0': 1, 'X1': True}, op + ' X0Z0', 'OUT M0', previous_inputs={'X1': False})
+    cpu.scan({})
+    assert cpu.gaps[0]['reason'] == 'unsupported_basic_index:X0Z0'
+    assert cpu.memory.get('M0') is not True
