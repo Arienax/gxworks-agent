@@ -242,6 +242,7 @@ def test_instruction_capability_contract_owns_sftl_zrn_and_completion_rules():
 
 
 def test_target_usage_reuses_existing_rules_without_cross_certifying_purpose_or_cpu():
+    from knowledge.mode import is_references_only
     from plc.instruction_resolution import resolve_instruction_lanes
     sftl = resolve_instruction_lanes("SFTL", plc_model="FX3U")
     source, destination, length, count = sftl["operand_slots"]
@@ -251,7 +252,15 @@ def test_target_usage_reuses_existing_rules_without_cross_certifying_purpose_or_
         "same_device_prefix_only": True, "error_code": "K6710",
     }
     assert next(fact for fact in destination["usage_facts"] if fact["facet"] == "range")["value"]["length_position"] == 3
-    assert length["purpose_status"] == count["purpose_status"] == "candidate_evidence"
+    if is_references_only():
+        # The standalone capability describes lengths and units only. A
+        # candidate purpose comes from an external definition owner.
+        assert length["purpose_status"] == count["purpose_status"] == "unresolved"
+        assert not any(f["facet"] == "purpose" for slot in (length, count) for f in slot["usage_facts"])
+    else:
+        assert length["purpose_status"] == count["purpose_status"] == "candidate_evidence"
+        assert all(any(f["facet"] == "purpose" and f["sources"] for f in slot["usage_facts"])
+                   for slot in (length, count))
     assert source_range["status"] == "source_verified"
     assert source_range["sources"][0]["target_model"] == "FX3U"
     assert not any(slot["usage_facts"] for slot in resolve_instruction_lanes("SFTL", plc_model="FX5U")["operand_slots"])

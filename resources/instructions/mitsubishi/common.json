@@ -5233,6 +5233,20 @@
       }
     }
   },
+  "native_storage_manuals": {
+    "fx0": {"manual_id": "jy992d59101c", "manual": "JY992D59101", "revision": "C", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d59101/jy992d59101c.pdf"},
+    "fx1": {"manual_id": "jy992d59101c", "manual": "JY992D59101", "revision": "C", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d59101/jy992d59101c.pdf"},
+    "fxu": {"manual_id": "jy992d48301j", "manual": "JY992D48301", "revision": "J", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d48301/jy992d48301j.pdf"},
+    "fx1n": {"manual_id": "jy992d88101e", "manual": "JY992D88101", "revision": "E", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d88101/jy992d88101e.pdf"},
+    "fx2n": {"manual_id": "jy992d88101e", "manual": "JY992D88101", "revision": "E", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d88101/jy992d88101e.pdf"},
+    "fx3": {"manual_id": "fx3_programming_r", "manual": "JY997D16601", "revision": "R", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"},
+    "ql": {"manual_id": "sh080809engx", "manual": "SH080809ENG", "revision": "X", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh080809eng/sh080809engx.pdf"},
+    "iqf": {"manual_id": "jy997d55801ac", "manual": "JY997D55801", "revision": "AC", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ac.pdf"},
+    "iqr": {"manual_id": "sh081266engaf", "manual": "SH081266ENG", "revision": "AF", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh081266eng/sh081266engaf.pdf"},
+    "lh": {"manual_id": "sh082172chnc", "manual": "SH082172CHN", "revision": "C", "url": "https://www.mitsubishielectric-fa.cn/site/download?class_name=WFPSourceManualModel&id=1201"},
+    "mx_r": {"manual_id": "sh082644enge", "manual": "SH082644ENG", "revision": "E", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/mxc/sh082644eng/sh082644enge.pdf"},
+    "mx_f": {"manual_id": "sh082691engf", "manual": "SH082691ENG", "revision": "F", "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/mxc/sh082691eng/sh082691engf.pdf"}
+  },
   "word_logic_contracts": [
     {
       "cpus": [

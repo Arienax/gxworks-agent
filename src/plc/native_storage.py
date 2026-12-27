@@ -1,0 +1,247 @@
+# Copyright 2026 Arienax
+# SPDX-License-Identifier: AGPL-3.0-only
+# GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+
+
+"""Device spans for the ordinary native ladder forms in the cited manuals.
+
+Keep the physical device count separate from a scalar value's type. In
+particular DIV has two results, a block length counts elements and a word
+shift reads n2 source words while updating the n1-word destination.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+
+
+_SHIFTS = ('SFTR', 'SFTL', 'WSFR', 'WSFL')
+_ROTATIONS = ('ROR', 'ROL', 'RCR', 'RCL', 'DROR', 'DROL', 'DRCR', 'DRCL')
+_TRANSFER = ('BMOV', 'FMOV', 'DFMOV')
+_FX_ARITH = ('MUL', 'DIV', 'DMUL', 'DDIV')
+_BINARY = ('*', '/', 'D*', 'D/')
+# Explicit PDF page numbers. Zero means that this table supplies no
+# evidence for the corresponding form, including its pulse spelling.
+_PAGES = {
+    #            shifts               rotation R/L, carry R/L, 32-bit likewise
+    'fx0':    ((167, 167, 0, 0),      (),                                       (148, 0, 0)),
+    'fx1':    ((167, 167, 0, 0),      (),                                       (0, 0, 0)),
+    'fxu':    ((163, 163, 164, 164),  (161, 161, 162, 162) * 2,                 (146, 147, 147)),
+    'fx1n':   ((167, 168, 0, 0),      (),                                       (143, 0, 0)),
+    'fx2n':   ((167, 168, 169, 170),  (163, 164, 165, 166) * 2,                 (143, 144, 144)),
+    'fx3':    ((303, 305, 308, 310),  (295, 297, 299, 301) * 2,                 (258, 262, 262)),
+    'ql':     ((408, 410, 412, 414),  (385, 388, 385, 388, 391, 393, 391, 393), (0, 0, 0)),
+    'iqf':    ((177, 179, 181, 183),  (432, 435, 432, 435, 438, 440, 438, 440), (413, 415, 417)),
+    'iqr':    ((377, 381, 385, 389),  (621, 624, 621, 624, 627, 629, 627, 629), (541, 546, 550)),
+    'lh':     ((350, 354, 358, 362),  (583, 586, 583, 586, 589, 591, 589, 591), (508, 512, 516)),
+    'mx_r':   ((),                    (591, 594, 591, 594, 597, 599, 597, 599), (511, 515, 519)),
+    'mx_f':   ((),                    (597, 600, 597, 600, 603, 605, 603, 605), (519, 523, 527)),
+}
+_ARITH_PAGES = {
+    'fx0': (157, 158, 157, 158), 'fx1': (157, 158, 157, 158),
+    'fxu': (153, 154, 153, 154), 'fx1n': (152, 153, 152, 153), 'fx2n': (152, 153, 152, 153),
+    'fx3': (277, 280, 277, 280), 'iqf': (240, 244, 248, 252),
+}
+_SYMBOL_PAGES = {
+    'iqf': (238, 242, 246, 250), 'iqr': (253, 255, 257, 259), 'lh': (233, 235, 237, 239),
+    'mx_r': (284, 286, 288, 290), 'mx_f': (290, 292, 294, 296),
+}
+_GX3 = {'iqf', 'iqr', 'lh', 'mx_r', 'mx_f'}
+
+
+@lru_cache(maxsize=1)
+def _families():
+    from plc.gx2_scan_facts import _QL
+    from plc.runtime_semantics import gx3_scan_groups
+    groups = {'fx0': ('FX0', 'FX0S', 'FX0N'), 'fx1': ('FX1',), 'fxu': ('FXU', 'FX2C'),
+              'fx1n': ('FX1S', 'FX1N', 'FX1NC'), 'fx2n': ('FX2N', 'FX2NC'),
+              'fx3': ('FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'),
+              'ql': tuple(sorted(m for m in _QL if '/' not in m))}
+    for group in gx3_scan_groups():
+        key = group.get('instruction_group', group['id'])
+        groups[key] = groups.get(key, ()) + tuple(group['models'])
+    return {cpu: family for family, cpus in groups.items() for cpu in cpus}
+
+
+@lru_cache(maxsize=1)
+def _sources():
+    from shared.paths import resource_path
+    import json
+    table = json.loads(resource_path('instructions/mitsubishi/common.json').read_text(encoding='utf-8'))
+    return table['native_storage_manuals']
+
+
+def _publication(family):
+    return _sources()[family]
+
+
+def _page_pairs(family):
+    for names, pages in zip((_SHIFTS, _ROTATIONS, _TRANSFER), _PAGES[family]):
+        yield from ((op, page) for op, page in zip(names, pages) if page)
+    yield from zip(_FX_ARITH, _ARITH_PAGES.get(family, ()))
+    yield from zip(_BINARY, _SYMBOL_PAGES.get(family, ()))
+
+
+def _role(name, direction, width):
+    return dict(name=name, role=direction, data_type={1: 'bit', 16: 'word', 32: 'dword', 64: 'dword'}[width],
+                word_count=max(1, width // 16), optional=False, digit_groups_max=min(8, width // 4))
+
+
+def _signature(op, family):
+    def read(name, width=16):
+        return _role(name, 'read', width)
+
+    if op in _SHIFTS:
+        width = 16 if op.startswith('W') else 1
+        return op, 16, [read('S', width), _role('D', 'read_write', width), read('N1'), read('N2')]
+    width = 32 if op in ('DMUL', 'DDIV', 'D*', 'D/', 'DFMOV', 'DROR', 'DROL', 'DRCR', 'DRCL') else 16
+    if op in _ROTATIONS:
+        return op, width, [_role('D', 'read_write', width), read('N')]
+    if op in _TRANSFER:
+        return ('BLOCK_MOVE' if op == 'BMOV' else 'FILL_MOVE'), width, [
+            read('S', width), _role('D', 'write', width), read('N')]
+    # FXU and FX2C can switch to floating-point arithmetic with M8023.
+    # Only two destination words are unconditional in the double form.
+    result = width if family == 'fxu' and width == 32 else width * 2
+    kind = 'MUL' if op.endswith(('MUL', '*')) else 'DIV'
+    return kind, width, [read('S1', width), read('S2', width), _role('D', 'write', result)]
+
+
+def storage_contracts(manuals):
+    """Expand reviewed groups once at catalogue load. No ST or execution admission."""
+    from plc.native_scope import native_exclusion
+    if not isinstance(manuals, dict) or set(manuals) != set(_PAGES):
+        raise ValueError('Expected the exact native storage publications')
+    for family, source in manuals.items():
+        models = [cpu for cpu, key in _families().items() if key == family]
+        for base, page in _page_pairs(family):
+            canonical, width, operands = _signature(base, family)
+            size = len(operands)
+            pages = [page]
+            if family in _GX3 or family in ('fx3', 'ql'):
+                pages.append(page + 1)
+            if family == 'fx3' and base in _FX_ARITH:
+                pages.append(page + 2)
+            if family == 'fxu' and base in ('DMUL', 'DDIV'):
+                pages.append(88)
+            unsigned = family in _GX3 and base in _FX_ARITH + _BINARY
+            for ending in (('', '_U') if unsigned else ('',)):
+                for pulse in (('',) if family == 'fx0' else ('', 'P')):
+                    op = base + pulse + ending
+                    cpus = [m for m in models if not native_exclusion(op, m)]
+                    if not cpus:
+                        continue
+                    yield dict(method='reviewed-manual-contract-v1', cpus=cpus,
+                               instruction=dict(mnemonic=op, category='action', semantic_kind='function',
+                                                canonical_op=canonical, cpu_support=cpus, contract_level='signature',
+                                                arity=dict(min=size, max=size), operands=operands),
+                               native_order=[item['name'] for item in operands],
+                               execution_form='pulse' if pulse else 'continuous', instruction_width=width,
+                               verified_fields=['arity', 'operand_order', 'operand_roles', 'operand_types',
+                                                'form_identity', 'execution_form', 'instruction_width'],
+                               sources=[dict(source, pdf_page=p, models=cpus) for p in pages])
+
+
+def _family(model):
+    if '/' in model:
+        from plc.target_identity import target_members
+        models = target_members(model)
+        families = {_families().get(m) for m in models}
+        return next(iter(families)) if len(families) == 1 else None
+    return _families().get(model)
+
+
+def shift_issue(opcode, args, model):
+    """Check direct native operands. Do not resolve indexed or dynamic ranges here."""
+    base = opcode.removesuffix('P')
+    if (base not in _SHIFTS or not isinstance(args, (tuple, list)) or len(args) != 4
+            or not (family := _family(model))):
+        return None
+    from plc.fx_tables import _number
+    from plc.native_scope import native_exclusion
+    page = dict(_page_pairs(family)).get(base)
+    if not page or native_exclusion(opcode, model):
+        return None
+    word = base.startswith('W')
+    extended = family in _GX3
+    maximum = 65535 if extended else 512 if word or family == 'fx0' else 1024
+    length, shifts = map(_number, args[2:])
+
+    def issue(i, message):
+        book = _publication(family)
+        pages = [page, page + 1] if family in _GX3 | {'fx3', 'ql'} else [page]
+        return {'severity': 'error', 'code': 'PLC_SHIFT_RANGE', 'operand_index': i,
+                'message': f'{opcode} {message}', 'dimension': 'constraints.operand_range',
+                'source': {'manual_number': book['manual'], 'revision': book['revision'], 'pdf_pages': pages}}
+
+    if length is not None and not 0 <= length <= maximum:
+        return issue(2, f'length n1 must be in 0..{maximum}')
+    if shifts is not None and (not 0 <= shifts <= maximum or length is not None and shifts > length):
+        return issue(3, f'expects source, destination, length n1, shift n2. Require 0 <= n2 <= n1 <= {maximum}.')
+    if extended and not word and _number(args[0]) not in (None, 0, 1):
+        return issue(0, 'bit source constant must be 0 or 1')
+    if not (extended or family == 'ql') or not length or not shifts:
+        return None
+    from plc.validation import parse_device_address, SUPPORTED_PLC_MODELS
+    if model not in SUPPORTED_PLC_MODELS or any('.' in str(item) for item in args[:2]):
+        return None
+    src, dst = (parse_device_address(item, model) for item in args[:2])
+    if (src and dst and src[0] == dst[0] and src[1] < dst[1] + length and dst[1] < src[1] + shifts):
+        return issue(1, 'the n2 source points overlap the n1 shifted points')
+    return None
+
+
+def add_native_spans(spec, opcode, model, descriptions):
+    """Join only an exact ordered slot list. Preserve richer existing spans."""
+    base = opcode.removesuffix('P')
+    if (base not in _SHIFTS + _TRANSFER or 'operand_types' not in spec.verified_fields
+            or not spec.contract_sources or not model or not spec.supports_cpu(model)):
+        return
+    order = tuple(s.upper() for s in spec.native_operand_order)
+    bit = base in ('SFTR', 'SFTL')
+    if base in _SHIFTS and order == ('S', 'D', 'N1', 'N2'):
+        spans = ((0, 'N2'), (1, 'N1'))
+    elif base in _TRANSFER and order == ('S', 'D', 'N'):
+        spans = ((0, 'N'), (1, 'N')) if base == 'BMOV' else ((1, '2*N' if base == 'DFMOV' else 'N'),)
+    else:
+        return
+    family = _family(model)
+    if not family or (family != 'ql' and base not in dict(_page_pairs(family))):
+        return
+    for index, count in spans:
+        slot = descriptions[index]
+        # Some older declarations only identify the first word. Once the
+        # independent block/shift count is known, that placeholder cannot
+        # make the full payload ambiguous. Keep any actual transfer rule.
+        for desc in slot:
+            layout = desc.get('word_device_layout') or {}
+            if bit and desc.get('occupied_bit_count') == 1:
+                # A bit address names the first point of a variable-length
+                # queue, even if the head itself occupies a single bit.
+                desc['occupied_bit_count'] = count
+            if (layout.get('head_storage_only') and 'transfer_layout' not in desc
+                    and set(layout) <= {'applies_to', 'device_unit_bits', 'head_storage_only'}):
+                desc.pop('word_device_layout')
+        if any('region_span' in desc or 'occupied_bit_count' in desc
+               or isinstance((desc.get('word_device_layout') or {}).get('word_count'), (str, dict))
+               for desc in slot):
+            continue
+        parameter = {'name': order[index], 'direction': 'input' if index == 0 else 'in_out' if base in _SHIFTS
+                     else 'output'}
+        if bit:
+            parameter['occupied_bit_count'] = count
+        else:
+            parameter['word_device_layout'] = {
+                'element_bits': 32 if base == 'DFMOV' else 16,
+                'device_unit_bits': 16, 'word_count': count, 'single_scalar': False}
+        slot.append(parameter)
+
+
+def conditional_result(spec, opcode, model, operands):
+    """Locate the potentially present second register pair on FXU/FX2C."""
+    if (opcode not in {'DMUL', 'DMULP', 'DDIV', 'DDIVP'} or len(operands) != 3 or not model
+            or _family(model) != 'fxu' or tuple(spec.native_operand_order) != ('S1', 'S2', 'D')):
+        return None
+    return {'operand_index': 2, 'head': str(operands[2]).upper(), 'access': 'write',
+            'unit': 'words', 'offset': 2, 'count': 2, 'dependencies': ['M8023'],
+            'condition': {'device': 'M8023', 'equals': False},
+            'requires': ['integer_or_floating_point_mode']}

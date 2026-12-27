@@ -593,13 +593,6 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
             if lower is not None and upper is not None and lower > upper:
                 _fail(f"{path}.operands[1]", f"{op} expects lower bound, upper bound, value, result. "
                       f"Upper bound {upper} is below lower bound {lower}.")
-        if op in {'SFTL', 'SFTLP', 'SFTR', 'SFTRP', 'WSFL', 'WSFLP', 'WSFR', 'WSFRP'}:
-            length, shift = map(_parse_decimal_k_constant, operands[2:])
-            if length is not None and length < 0:
-                _fail(f"{path}.operands[2]", f"{op} length n1 cannot be negative.")
-            if shift is not None and (shift < 0 or length is not None and shift > length):
-                _fail(f"{path}.operands[3]", f"{op} expects source, destination, length n1, shift n2. "
-                      "Require 0 <= n2 <= n1.")
     coverage = spec.contract_coverage()
     if coverage.get("numeric_and_memory_boundaries") != "source_verified":
         return _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source)

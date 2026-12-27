@@ -500,6 +500,10 @@ def _instruction_operand_access_regions(spec, opcode, operands, plc_model):
 
     parameters = reviewed_native_operand_parameters(spec, opcode, operands, plc_model)
     regions = instruction_operand_regions(spec, opcode, operands, plc_model, parameters=parameters)
+    if spec is not None:
+        from plc.native_storage import conditional_result
+        if extra := conditional_result(spec, opcode, plc_model, operands):
+            regions.append(extra)
     if not regions or not any(isinstance(component, Mapping) and 'semantic_access' in component
                               for descriptions in parameters for parameter in descriptions
                               for component in parameter.get('components', [])):
@@ -826,7 +830,8 @@ def _instruction_access(
         tokens = set(grouped if grouped is not None else _device_tokens(operand, plc_model))
         # Only source-verified operand extents authorize consecutive-device
         # dependencies. Preserve ordinary imported catalog behavior otherwise.
-        if (not local_regions and spec is not None and "operand_types" in spec.verified_fields
+        if (not any(not r.get('condition') for r in local_regions)
+                and spec is not None and "operand_types" in spec.verified_fields
                 and index < len(spec.operands)):
             from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address, device_address_radix
             definition = spec.operands[index]

@@ -121,3 +121,21 @@ def test_no_total_order_across_interrupts_multiple_tasks_jumps_or_non_ladder_sou
     for payload in ({'st_text': 'A := TRUE;'}, {'connections': []}):
         with pytest.raises(PLCIRValidationError):
             build_scan_view(payload)
+
+
+@pytest.mark.parametrize('cpu,op,kind,unit', [
+    ('FX1', 'SFTL', 'M', 'bits'), ('FX3U', 'WSFRP', 'D', 'words'),
+    ('FX5U', 'SFTL', 'M', 'bits'), ('Q03UDV', 'WSFL', 'D', 'words'),
+    ('R04CPU', 'WSFR', 'D', 'words')])
+def test_shift_regions_use_two_point_counts(cpu, op, kind, unit):
+    source = _source(f'LD M9 | {op} {kind}1 {kind}20 K5 K2', cpu=cpu)
+    step = build_scan_view(source).steps[-1]
+    actual = {(r.start, r.access, r.unit, r.length) for r in step.regions if r.space == kind}
+    assert {(1, 'read', unit, 2), (20, 'read', unit, 5), (20, 'write', unit, 5)} <= actual
+
+
+def test_dynamic_fill_length_does_not_collapse_to_the_size_of_one_double_word():
+    step = build_scan_view(_source('LD M9 | DFMOV D1 D20 D7', cpu='FX5U')).steps[-1]
+    dest = next(r for r in step.regions if r.access == 'write' and r.start == 20)
+    assert dest.length is None and dest.unknown == 'dynamic_length'
+    assert {'D1', 'D2', 'D7'} <= step.reads

@@ -506,15 +506,8 @@ def integer_operand(value):
     return None
 
 
-def _word_counts(op, args, model, spec):
-    """Physical 16-bit word extents, independent of operand admission.
-
-    JY997D16601R PDF 258–263, 277–285; JY997D55801AB 236–251,
-    279–283, 401–416; SH080809ENG-X 301–302, 311–317. These widths
-    do not describe packed bits, counters, or write permissions.
-    """
-    from plc.target_identity import target_family
-
+def _point_counts(op, args, model, spec):
+    """Read scalar sizes and then bind dynamic counts from the same native contract as IR."""
     counts = {}
     if spec and 'operand_types' in spec.verified_fields:
         counts.update((i, p.device_point_count) for i, p in enumerate(spec.operands)
@@ -522,20 +515,8 @@ def _word_counts(op, args, model, spec):
     name = op.removesuffix('P')
     fx3 = model in {'FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'}
     fx5 = model in {'FX5U', 'FX5UC', 'FX5UJ', 'FX5S'}
-    if not (fx3 or fx5 or target_family(model) in {'Q', 'L'}):
-        return counts
-    if name in {'BMOV', 'FMOV', 'DFMOV'} and len(args) == 3:
-        n = integer_operand(args[2])
-        if n is not None and not 1 <= n <= (512 if fx3 else 65535):
-            n = None
-        words = 2 if name == 'DFMOV' else 1
-        counts.update({0: n if name == 'BMOV' else words, 1: n * words if n else None})
-    elif fx3 or fx5:
-        if name in {'MUL', 'DIV', 'DMUL', 'DDIV', '*', '/', 'D*', 'D/'} and len(args) == 3:
-            words = 2 if name in {'DMUL', 'DDIV', 'D*', 'D/'} else 1
-            counts.update({0: words, 1: words, 2: 2 * words})
-        elif name in {'DMOV', 'DINC', 'DDEC', 'DADD', 'DSUB'}:
-            counts.update(dict.fromkeys(range(len(args)), 2))
+    if (fx3 or fx5) and name in {'DMOV', 'DINC', 'DDEC', 'DADD', 'DSUB'}:
+        counts.update(dict.fromkeys(range(len(args)), 2))
     return counts
 
 
@@ -550,17 +531,20 @@ def scan_operand_access(op, args, model):
 
     reads, writes = analyze_instruction_access(op, args, plc_model=model)
     spec = registry.resolve_source_form(op, len(args), cpu=model)
-    counts = _word_counts(op, args, model, spec)
-    if spec and spec.definition_facts and not condition_connector(op):
-        writes, _ = _effect_write_footprint(
-            {'opcode': op, 'operands': args}, model, registry, set(writes))
+    counts = _point_counts(op, args, model, spec)
+    if spec and not condition_connector(op):
+        if spec.definition_facts:
+            writes, _ = _effect_write_footprint(
+                {'opcode': op, 'operands': args}, model, registry, set(writes))
         for region in analyze_instruction_access_regions(op, args, plc_model=model):
-            if region.get('unit') == 'words' and 'operand_index' in region:
-                index = region['operand_index']
-                if region.get('resolved_count') is not None:
-                    counts[index] = region['resolved_count']
-                elif isinstance(region.get('count'), Mapping):
-                    counts.setdefault(index, None)
+            index = region.get('operand_index')
+            if (type(index) is not int or region.get('condition') or index >= len(spec.operands)
+                    or region.get('unit') != ('bits' if spec.operands[index].data_type == 'bit' else 'words')):
+                continue
+            if region.get('resolved_count') is not None:
+                counts[index] = region['resolved_count']
+            elif isinstance(region.get('count'), Mapping):
+                counts[index] = None
     return set(reads), set(writes), counts, spec
 
 

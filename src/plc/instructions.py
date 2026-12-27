@@ -631,6 +631,8 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
         for index, parameter in enumerate(parameters):
             if parameter not in result[index]:
                 result[index].append(copy.deepcopy(parameter))
+    from plc.native_storage import add_native_spans
+    add_native_spans(spec, opcode, plc_model, result)
     if opcode in {'SORT', 'SORT2', 'DSORT2'}:
         from plc.fx_tables import table_layout
         if layout := table_layout(order, opcode, plc_model):
@@ -2712,6 +2714,9 @@ class InstructionRegistry:
                 raise ValueError(f"{path}: cpu_contracts must be an array")
             target_contracts.extend(contracts)
             target_contracts.extend(_word_logic_contracts(payload.get("word_logic_contracts", [])))
+            if "native_storage_manuals" in payload:
+                from plc.native_storage import storage_contracts
+                target_contracts.extend(storage_contracts(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

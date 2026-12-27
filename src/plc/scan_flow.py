@@ -244,7 +244,9 @@ def _storage(op, args, model):
             space, number, bit = ref['prefix'], ref['number'], ref['bit']
             radix = device_address_radix(space, model)
             words = bit is None and not is_bit_device(head, model)
-            length = counts.get(i, 1) if words and space not in {'C', 'T', 'ST'} else 1
+            bit_span = (bit is None and not words and spec and i < len(spec.operands)
+                        and spec.operands[i].data_type == 'bit')
+            length = counts.get(i, 1) if (words or bit_span) and space not in {'C', 'T', 'ST'} else 1
             index = indexed['index_text'] if indexed else ''
             region = StorageRegion(access, space, radix, number, length, 'words' if words else 'bits',
                                    bit, index, None if index else range(1))

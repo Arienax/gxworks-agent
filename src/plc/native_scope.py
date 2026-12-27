@@ -126,6 +126,7 @@ _SMALL_U = {'Q00UJ', 'Q00U', 'Q01U'}
 # These FX spellings cannot be selected from the general Q/L native instruction
 # list. A nearby Q instruction can have different operands and preconditions.
 _OTHER_SERIES = {
+    **_p((232, 'MUL DIV'), (234, 'DMUL DDIV')),
     **_fixed((471, 'SRET'), (510, 'DFROM DFROMP'), (216, 'DECMP DECMPP'),
              (220, 'DEZCP DEZCPP'), (248, 'EADD EADDP DEADD DEADDP ESUB ESUBP DESUB DESUBP'),
              (256, 'EMUL EMULP DEMUL DEMULP EDIV EDIVP DEDIV DEDIVP'),
