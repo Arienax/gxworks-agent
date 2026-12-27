@@ -700,7 +700,10 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             add(hit.row, "search", target, (query, hit.row["section"]),
                 relevance=score, legacy=legacy)
 
-    for target in sorted(native_opcodes):
+    from knowledge.gx2_instruction_sections import select_transfer_pages
+    transfers = select_transfer_pages(candidates, opcodes, route.query_text, model, language)
+    # The only sibling in section 7.8 transfers data in the opposite direction.
+    for target in sorted(native_opcodes - transfers):
         _, row, _, _ = max(candidates["instruction", target], key=lambda match: match[0])
         parent = row["outline_path"][:-1]
         if not parent:

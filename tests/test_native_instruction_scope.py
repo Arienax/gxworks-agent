@@ -24,6 +24,7 @@ def check(cpu, op, **context):
     ('FX3U', 'ABS', 555), ('FX3UC', 'MODBUS', 699),
     ('Q00J', 'SFTL', 410), ('Q02H', 'MEAN', 454), ('Q12PRH', 'STMR', 344),
     ('Q00J', 'RSET', 681), ('Q00UJ', 'RSETP', 681), ('Q00J', 'SP.TO', 857),
+    ('Q00UJ', 'SP.TO', 855), ('Q00UJ', 'S.TO', 857),
     ('Q01', 'S.RTREAD', 834), ('Q01', 'SP.DATE-', 723),
     ('Q03UDE', 'CMP', 209), ('Q04UDH', 'WSFR', 412), ('Q00U', 'PID', 737),
     ('L02', 'DATE2SEC', 699), ('L26-BT', 'QDRSET', 683),
@@ -45,6 +46,7 @@ def test_unavailable_native_forms_are_not_offered_even_with_a_catalogue_entry(cp
     ('FX5UJ', 'FROM'), ('FX5U', 'WBFM'), ('Q03UDV', 'WSFR'), ('L02', 'CMP'),
     ('Q03UD', 'MEAN'), ('Q12H', 'STMR'), ('Q03UDV', 'DATE2SEC'),
     ('L02', 'RSETP'), ('Q00', 'RSET'), ('Q01U', 'RSETP'), ('Q00J', 'FROM'),
+    ('Q00U', 'S.TO'), ('Q00UJ', 'TO'), ('Q00UJ', 'DFRO'),
     ('Q02H', 'S.RTREAD'), ('Q00U', 'SCL'), ('Q03UDV', 'DMEAN'),
 ])
 def test_hardware_exclusion_does_not_extend_to_adjacent_model_or_form(cpu, opcode):
@@ -126,10 +128,11 @@ def test_fx_version_is_distinct_from_serial_and_checked_only_when_requested():
     ('FX1NC', 'VRSC', ['K0', 'D1'], 'SOURCE_INSTRUCTION_INEFFECTIVE', 'warning'),
     ('FX3GC', 'VRRD', ['K0', 'D0'], 'SOURCE_INSTRUCTION_INEFFECTIVE', 'warning'),
     ('Q03UD', 'CMP', ['D0', 'D1', 'M0'], 'SOURCE_INSTRUCTION_UNAVAILABLE', 'error'),
+    ('Q00UJ', 'FROM', ['H3E1', 'K0', 'D20', 'K1'], 'SOURCE_INSTRUCTION_UNAVAILABLE', 'error'),
 ])
 def test_stored_source_remains_readable_and_separates_no_effect_from_unavailable(cpu, op, args, code, severity):
     rung = {'rung_id': 1, 'ordered_instructions': [{'op': 'LD', 'args': ['X0']}, {'op': op, 'args': args}]}
-    with pytest.raises(ValueError, match='not supported|has no effect'):
+    with pytest.raises(ValueError, match='not supported|has no effect|cannot use CPU shared memory'):
         validate_ordered_rung(rung, plc_model=cpu)
     validate_ordered_rung(rung, plc_model=cpu, require_catalogued=False)
     reports = source_coverage_findings([{'rung_id': 1, 'id': 'n1', 'ladder': rung}], plc_model=cpu)
@@ -267,3 +270,50 @@ def test_exact_review_overrides_a_shared_family_only_with_an_exact_source():
     assert bind(dict(checked, sources=[dict(source, target_model='FX0')])) == family
     assert bind(dict(checked, conditions=[])) == family
     assert bind(dict(checked, scope=dict(checked['scope'], languages=['st']))) == family
+
+
+@pytest.mark.parametrize('cpu,op,head', [
+    ('Q00J', 'FROM', 'H3E0'), ('Q00UJ', 'DFROP', 'K993'), ('Q00UJ', 'TO', 'H03e2'),
+    ('Q00', 'FROMP', 'K995'), ('Q01', 'DTO', 'H3E1'), ('Q02H', 'TOP', 'K+992'),
+    ('Q12PH', 'DTOP', 'H3E0'), ('Q12PRH', 'DFRO', 'H3E3'), ('L02/L02-P', 'FROM', 'H3E1'),
+])
+def test_unavailable_cpu_shared_memory_is_not_a_module_buffer_exclusion(cpu, op, head):
+    for address in (head, 'H0', 'D1', 'H3E0Z1', 'K2M992'):
+        args = [address, 'K0', 'D20', 'K1']
+        issue = native_exclusion(op, cpu, operands=args)
+        assert bool(issue) == (address == head)
+        if issue:
+            assert issue['operand_index'] == 0 and issue['code'] == 'PLC_CPU_SHARED_MEMORY_TARGET'
+            assert head in issue['message']
+        report = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder',
+                                               root_dimensions=['constraints.cpu_availability'])
+        assert any(f.get('code') == 'PLC_CPU_SHARED_MEMORY_TARGET'
+                   for f in report['findings']) == (address == head)
+
+
+def test_ordered_operand_failure_preserves_error_class_path_and_observed_opcode():
+    rung = {'rung_id': 1, 'ordered_instructions': [
+        {'op': 'LD', 'args': ['M0']}, {'op': 'OUT', 'args': ['M8000Z0']}]}
+    with pytest.raises(PLCJsonValidationError) as exc:
+        validate_ordered_rung(rung, plc_model='FX3U')
+    assert exc.value.path == 'ordered_instructions[1].args[0]'
+    assert exc.value.observed_opcode == 'OUT'
+
+
+def test_transfer_limits_apply_to_the_selected_address_only():
+    assert native_limit('TO', 'Q00', operands=['K992']).serial == 4122
+    assert native_limit('FROM', 'Q00', operands=['H3E2']).serial == 4122
+    assert native_limit('FROM', 'Q03UDV', operands=['H3E3']) is None
+    assert native_limit('FROM', 'FX3U', operands=['H3E0']) is None
+    assert native_limit('TO', 'Q00', operands=['H0002']) is None
+    for op, args in [('FROM', ['H3E1']), ('S.TO', ['H3E0'])]:
+        def details(cpu, **ctx):
+            return [q for q in check_instruction_constraints(
+                op, {'$OPERANDS': args}, plc_model=cpu, language='ladder', context=ctx,
+                root_dimensions=['constraints.cpu_availability'])['findings']
+                if q.get('code') == 'CPU_FUNCTION_VERSION_MINIMUM']
+        assert details('Q06H', cpu_serial_first_five=99999)[0]['status'] == 'unverified'
+        assert details('Q02H', cpu_function_version_rank=1)[0]['status'] == 'failed'
+        assert details('Q02H', cpu_function_version_rank=2) == []
+        assert details('Q12PH') == []
+    assert native_limit('FROM', 'Q02', operands=['H20']) is None

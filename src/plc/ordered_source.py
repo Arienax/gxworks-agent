@@ -379,7 +379,7 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory, source_instruction_arities
     from plc.device_profiles import SOURCE_DEVICE_PROFILES, DEVICE_LIMITS
     from plc.validation import (DEVICE_ADDRESS_RE, INDEXED_DEVICE_ADDRESS_RE,
-        _validate_operand_token, _validate_instruction_boundaries,
+        _fail, _validate_operand_token, _validate_instruction_boundaries,
         _validate_source_operand_types, _validate_app_instruction_write_targets,
         _validate_device_address, _validate_indexed_device_address, _validate_reviewed_program_pointer,
         _validate_program_pointer_number_domain, _validate_reviewed_remote_operand)
@@ -421,9 +421,11 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
             from plc.native_scope import native_exclusion
             from plc.scan_operands import tc_finding
             from plc.fx_tables import table_issue
-            if issue := (native_exclusion(op, plc_model) or tc_finding(op, args, plc_model)
+            if issue := (native_exclusion(op, plc_model, operands=args) or tc_finding(op, args, plc_model)
                          or table_issue(op, args, plc_model)):
-                raise ValueError(path + ': ' + issue['message'])
+                index = issue.get('operand_index')
+                location = f'{path}.args[{index}]' if type(index) is int and 0 <= index < len(args) else path
+                _fail(location, issue['message'], observed_opcode=op)
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
         if require_catalogued and spec is None:
             # AND also names an ST function. Its interface filter must not
@@ -454,7 +456,6 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 uncovered.add(operand)
         for operand_index, operand in enumerate(args):
             from plc.device_identity import INDEXED_BASE_PATTERN, external_operand_reference
-            from plc.validation import _fail
             external = (external_operand_reference(operand, plc_model)
                         if not str(plc_model).upper().startswith('FX') else None)
             if not (buffer_memory_reference(operand) or external or source_label_reference(operand) or source_extended_reference(operand)):
@@ -620,7 +621,8 @@ def source_coverage_findings(networks, *, plc_model):
                 if contact is not None and contact.base_spec.supports_cpu(plc_model):
                     unresolved = False
             from plc.native_scope import native_exclusion
-            scope = native_exclusion(row['op'], plc_model, stored=True) if kind == 'instruction' else None
+            scope = (native_exclusion(row['op'], plc_model, stored=True, operands=row['args'])
+                     if kind == 'instruction' else None)
             if scope and scope['severity'] == 'warning':
                 result.append({**_finding('SOURCE_INSTRUCTION_INEFFECTIVE', 'warning', scope['message'],
                     'Check the external input hardware before relying on this stored instruction.',

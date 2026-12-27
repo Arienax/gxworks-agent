@@ -24,6 +24,7 @@ class Limit(NamedTuple):
     version: str | None = None
     before: str | None = None
     earlier: tuple[str, str, tuple[int, ...]] | None = None
+    function_version: str | None = None
 
     @property
     def source(self):
@@ -196,10 +197,12 @@ def _ql(op, model):
     if op in ('IX', 'IXEND', 'IXSET', 'IXDEV') and (u or line):
         return Limit(_X, (497 if op in ('IX', 'IXEND') else 500,), unavailable=True)
     if op in ('S.TO', 'SP.TO'):
-        if redundant or line or model == 'Q00J':
-            return Limit(_X, (857,), unavailable=True)
+        if redundant or line or model in ('Q00J', 'Q00UJ'):
+            return Limit(_X, (855, 857), unavailable=True)
         if basic:
             return Limit(_X, (857,), serial=4122)
+        if qh and not model.endswith('PH'):
+            return Limit(_X, (857,), function_version='B')
     if op == 'SP.CONTSW' and not redundant:
         return Limit(_X, (889,), unavailable=True)
     if op in ('D.DDWR', 'DP.DDWR', 'D.DDRD', 'DP.DDRD'):
@@ -241,31 +244,78 @@ def _limit(op, model):
     return _ql(op, model)
 
 
-def native_limit(opcode, model):
+_READ = {'FROM', 'FROMP', 'DFRO', 'DFROP'}
+_WRITE = {'TO', 'TOP', 'DTO', 'DTOP'}
+
+
+def shared_memory_target(op, model, operands):
+    """Decode the upper three hex digits of the I/O number, never a device's contents."""
+    if (op not in _READ and op not in _WRITE) or not isinstance(operands, (list, tuple)) or not operands:
+        return None
+    from plc.gx2_scan_facts import _QL
+    if model not in _QL or not isinstance(operands[0], str):
+        return None
+    token = operands[0].strip().upper()
+    if re.fullmatch(r'H[0-9A-F]{1,8}', token):
+        head = int(token[1:], 16)
+    elif re.fullmatch(r'K\+?[0-9]{1,10}', token):
+        head = int(token[1:])
+    else:
+        return None
+    return head
+
+
+def _transfer_limit(op, model, operands):
+    head = shared_memory_target(op, model, operands)
+    if head is None or not 0x3E0 <= head <= 0x3E3:
+        return None
+    from plc.gx2_scan_facts import _BASIC, _L, _QH
+    writing = op in _WRITE
+    pages = (855, 860) if writing else (864, 865, 868)
+    if model in ('Q00J', 'Q00UJ'):
+        return Limit('SH080485ENG-V', (17, 34, 162), unavailable=True)
+    if model in _L or model.endswith('PRH'):
+        return Limit(_X, pages, unavailable=True)
+    if model in _BASIC:
+        if head > (0x3E0 if writing else 0x3E2):
+            return Limit(_X, pages, unavailable=True)
+        return Limit(_X, pages, serial=4122)
+    if model in _QH:
+        if writing:
+            return Limit(_X, pages, unavailable=True)
+        if not model.endswith('PH'):
+            return Limit(_X, pages, function_version='B')
+    return None
+
+
+def native_limit(opcode, model, *, operands=None):
     """Get the strictest documented limit across a selected menu's members."""
     if not isinstance(model, str) or not isinstance(opcode, str):
         return None
     op, cpu = opcode.upper().strip(), model.upper().strip()
     if '/' not in cpu:
-        return _limit(op, cpu)
+        return _limit(op, cpu) or _transfer_limit(op, cpu, operands)
     from plc.target_identity import target_identity_state
     members, reason = target_identity_state(cpu)
     if not members or reason:
         return None
-    limits = (item for m in members if (item := _limit(op, m)))
+    limits = (item for m in members if (item := native_limit(op, m, operands=operands)))
     from plc.instruction_constraints import documented_version_parts
     return max(limits, key=lambda r: (r.unavailable, r.ineffective, r.serial or 0,
                                       documented_version_parts(r.version) if r.version else ()), default=None)
 
 
-def native_exclusion(opcode, model, *, stored=False):
-    rule = native_limit(opcode, model)
+def native_exclusion(opcode, model, *, stored=False, operands=None):
+    rule = native_limit(opcode, model, operands=operands)
     if not rule or not (rule.unavailable or rule.ineffective):
         return None
     issue = {'target': opcode, 'cpu': model, 'dimension': 'constraints.cpu_availability',
              'fact_id': 'native_ld:' + str(opcode), 'source': rule.source, 'status': 'failed',
              'code': 'PLC_NATIVE_CPU_UNAVAILABLE', 'severity': 'error',
              'message': f'{opcode} is not supported by {model} in native ladder'}
+    if operands and rule.manual in {_X, 'SH080485ENG-V'} and opcode.upper() in _READ | _WRITE:
+        issue.update(operand_index=0, code='PLC_CPU_SHARED_MEMORY_TARGET',
+                     message=f'{opcode} cannot use CPU shared memory target {operands[0]} on {model}')
     if rule.manual == 'SH082452ENG-M':
         from plc.fx5_modules import module_requirements
         if required := module_requirements(opcode, model):
@@ -278,13 +328,23 @@ def native_exclusion(opcode, model, *, stored=False):
     return issue
 
 
-def native_requirement(opcode, model, context):
+def native_requirement(opcode, model, context, *, operands=None):
     """Evaluate a documented hardware limit separately from mechanical binding."""
-    rule = native_limit(opcode, model)
+    rule = native_limit(opcode, model, operands=operands)
     if not rule:
         return None
     bounds = {}
-    if rule.serial is not None:
+    if rule.function_version:
+        # SH080809ENG-X pp.857,865. Function version is not CPU serial
+        # or firmware. Use the existing A=1, B=2, C=3, D=4 encoding.
+        rank = context.get('cpu_function_version_rank')
+        known = type(rank) is int and 1 <= rank <= 4
+        if known and rank >= 2:
+            return None
+        bounds, code = {'minimum': rule.function_version}, 'CPU_FUNCTION_VERSION_MINIMUM'
+        message = f'{opcode} requires {model} CPU function version {rule.function_version} or later'
+        reason = 'cpu_function_version_below_minimum' if known else 'cpu_function_version_required'
+    elif rule.serial is not None:
         observed = context.get('cpu_serial_first_five')
         if isinstance(observed, str) and re.fullmatch('[0-9]{5}', observed):
             observed = int(observed)

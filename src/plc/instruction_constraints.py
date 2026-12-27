@@ -1983,10 +1983,15 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                     and not (context or {}).get('stored_source_review')
                     and (context or {}).get('project_mode', 'native_ladder')
                     in ('native_ladder', 'native_ladder_instruction'))
+    operands = values.get('$OPERANDS') if isinstance(values, Mapping) else None
     requirement = None
     if native_input and (root_dimensions is None or 'constraints.cpu_availability' in root_dimensions):
-        from plc.native_scope import native_exclusion, native_requirement
-        requirement = native_exclusion(opcode, plc_model) or native_requirement(opcode, plc_model, context or {})
+        from plc.native_scope import native_exclusion, native_requirement, shared_memory_target
+        head = shared_memory_target(opcode, plc_model, operands)
+        if head is not None:
+            context = {**(context or {}), 'selected_cpu_shared_memory_target': 0x3E0 <= head <= 0x3E3}
+        requirement = (native_exclusion(opcode, plc_model, operands=operands)
+                       or native_requirement(opcode, plc_model, context or {}, operands=operands))
         if requirement and requirement['status'] == 'failed':
             detail = {**requirement, 'phase': phase}
             return {'status': 'failed', 'target': opcode, 'phase': phase,
@@ -2002,7 +2007,6 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             report['status'] = 'unverified'
         return report
 
-    operands = values.get('$OPERANDS') if isinstance(values, Mapping) else None
     if (native_input and isinstance(operands, (list, tuple))
             and (root_dimensions is None or 'parameters.arity' in root_dimensions)
             and hasattr(registry, 'resolve_catalog_form')):

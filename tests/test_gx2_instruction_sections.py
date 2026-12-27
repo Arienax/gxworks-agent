@@ -102,3 +102,20 @@ def test_legacy_model_revision_pages_stay_separate_from_the_fx1_section_and_simu
         rows = locate_manuals(op, plc_model=cpu, language='ladder', top_k=10)['references']
         assert any(r['manual_id'] == 'jy992d59101c' and page in r['pdf_pages'] for r in rows)
         assert not any(r['manual_id'] == 'jy992d58801b' for r in rows)
+
+
+@pytest.mark.parametrize('cpu,query,first_page', [
+    ('Q03UDV', 'FROM H3E1 K0 D10 K1', 865), ('Q00', 'TO K992 K0 D20 K3', 860),
+    ('Q02H', 'FROM H003E2 K0 D10 K1', 865), ('Q12PH', 'FROMP H3E2 K0 D0 K1', 865),
+    ('Q00UJ', 'FROM H0 K0 D10 K1', 510), ('Q00J', 'TOP K0 K0 D20 K3', 513),
+    ('Q03UD', 'FROM H3E1Z1 K0 D20 K1', 510), ('Q00UJ', 'FROM H3E1 K0 D10 K1', 865),
+])
+def test_buffer_module_and_cpu_shared_memory_have_separate_read_and_write_chapters(cpu, query, first_page):
+    refs = locate_manuals(query, plc_model=cpu, language='ladder', top_k=7)['references']
+    assert refs[0]['manual_id'] == 'sh080809engx' and refs[0]['pdf_pages'][0] == first_page
+    other = (513, 860) if 'FROM' in query else (510, 865)
+    assert not any(r['pdf_pages'][0] in other for r in refs if r['manual_id'] == 'sh080809engx')
+    if cpu in ('Q02H', 'Q12PH'):
+        assert refs[0]['pdf_pages'] == [865, 868, 869]
+    if cpu == 'Q00UJ' and first_page == 865:
+        assert any(r['manual_id'] == 'sh080485engv' and r['pdf_pages'] == [17] for r in refs[:3])
