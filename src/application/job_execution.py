@@ -152,7 +152,11 @@ class JobExecution:
                     acceptance_cases=project.get("_acceptance_cases"))
                 metadata = GenerationWorkflow(request, out_dir, ctx.emit, GenerationDependencies(
                     provider=provider, check_cancelled=ctx.checkpoint, preserve_rejected_candidate=True,
-                    native_delivery=mode == "ladder",
+                    # Native conversion replaces the staged graphical networks
+                    # with the GXW instruction sequence. For bounded edits keep
+                    # the source until the proposal has checked the same form
+                    # against its parent. complete_version then delivers once.
+                    native_delivery=mode == "ladder" and not snapshot.get("change_scope"),
                 )).run()
             ctx.checkpoint()
             output = {"generation": metadata}
