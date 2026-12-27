@@ -18,6 +18,14 @@ def st_interfaces(labels):
         if group["scope"] not in {"function", "function_block"}:
             continue
         params = {row["name"].upper(): row["class"] for row in group["rows"] if row["class"]}
+        # GX Works3 stores EN and ENO in the two negative rows, with no
+        # class. A non-enabled function may contain the same hidden rows.
+        pins = {row["RowID"]: row["name"].upper() for row in group["rows"]
+                if row["RowID"] in {-1, -2, -3} and row.get("name")}
+        if (group["scope"] == "function" and pins.get(-1) in {"SHL_E", "SHR_E"}
+                and pins.get(-2) == "EN" and pins.get(-3) == "ENO"
+                and params == {"IN": "VAR_INPUT", "N": "VAR_INPUT"}):
+            params = {"EN": "VAR_INPUT", "ENO": "VAR_OUTPUT", **params}
         for row in group["rows"]:
             if row["RowID"] == -1 and row["name"]:
                 interfaces[row["name"].upper()] = params

@@ -7,6 +7,7 @@ from functools import cached_property
 import re
 
 from plc.identifiers import GX2_NAME, GX2_NAME_PART
+from plc.gx3_st_devices import TYPES, shift_accesses, typed_words
 from plc.st_frontend import GX3_TYPED_DEVICE, Node, Parser, STUncovered, parse_source
 from plc.st_semantics import (Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable,
                               gx3_input_signature, literal_value)
@@ -51,6 +52,7 @@ class STReferences:
             device = self.gx3 and GX3_TYPED_DEVICE.fullmatch(symbol)
             if device:
                 self.add(node, device[1], access)
+                self.references[-1]["device_suffix"] = device[2].upper()
             elif _SYMBOL.fullmatch(symbol):
                 try:
                     if literal_value(symbol) is None:
@@ -74,11 +76,19 @@ class STReferences:
             inputs = tuple(dict.fromkeys(ref["symbol"] for ref in self.references[start:]
                                        if ref["access"] in {"read", "read_write"}))
             indexed = tuple(ref["symbol"] for ref in self.references[start:] if ref.get("indexed"))
+            input_types = {}
+            for ref in self.references[start:]:
+                if ref["access"] in {"read", "read_write"} and (suffix := ref.get("device_suffix")):
+                    previous = input_types.get(ref["symbol"])
+                    if not previous or TYPES[suffix][1] > TYPES[previous][1]:
+                        input_types[ref["symbol"]] = suffix
             start = len(self.references)
             self.visit(fields[0], "write")
             for ref in self.references[start:]:
                 if ref["access"] == "write":
                     ref["inputs"] = inputs
+                    if input_types:
+                        ref["input_device_types"] = input_types
                     ref["statement_end"] = node.span.end
                     if indexed:
                         ref["indexed_inputs"] = indexed
@@ -112,6 +122,12 @@ class STReferences:
 
     def call(self, node, name, args):
         parameters = self.interfaces.get(name)
+        shift = shift_accesses(self.cpu, name) if self.gx3 and parameters is None else None
+        if (self.gx3 and name in {'SHL_E', 'SHR_E'} and parameters ==
+                {'EN': 'VAR_INPUT', 'ENO': 'VAR_OUTPUT', 'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}):
+            shift = ('read', 'write', 'read', 'read')
+        if shift and (len(args) != len(shift) or any(arg.kind == "named" for arg in args)):
+            shift = None
         signature = gx3_input_signature(self.cpu, name) if self.gx3 and parameters is None else None
         if signature and len(args) == len(signature[0]) and all(arg.kind != "named" for arg in args):
             parameters = dict.fromkeys(range(len(args)), "VAR_INPUT")
@@ -125,6 +141,7 @@ class STReferences:
                 symbols = self.scope_for(self.unit)
                 definition, instance = symbols.callable(name)
                 if instance or definition:
+                    shift = None
                     parameters = None  # A flattened name map cannot disambiguate scoped FB instances.
                 if definition and (instance or definition.kind == 'function'):
                     roles = {id(value): outputs.get(formal.class_name)
@@ -141,7 +158,9 @@ class STReferences:
                     role = "read"
             else:
                 value = arg
-                if self.gx3 and name == "OUT_T":  # FX5U sample includes explicit TC coil destination.
+                if shift:
+                    role = shift[index]
+                elif self.gx3 and name == "OUT_T":  # FX5U sample includes explicit TC coil destination.
                     role = "write" if index == len(args) - 2 else "read"
                 elif parameters is not None and all(cls == "VAR_INPUT" for cls in parameters.values()):
                     role = "read"
@@ -234,6 +253,13 @@ class STAnalysis:
         if address and state == 'bound' and device_address_status(address, self.cpu) == 'valid':
             if declaration is None:
                 origin['scope'] = 'device'
+                suffix = ref.get('device_suffix') if symbol is None else ref.get('input_device_types', {}).get(name)
+                if suffix and self.gx3:
+                    words = typed_words(self.cpu, address, suffix)
+                    if not words:
+                        return dict(origin, status='unverified', address_status='unverified')
+                    origin.update(occupied_devices=list(words), device_suffix=suffix)
+                    address = words[0]
             return dict(origin, status=state, device=address, address_status='bound')
         if declaration is None:
             state = 'unverified'
@@ -261,8 +287,10 @@ def reference_impact(before, after, *, limit=6):
                 continue
             owner = {key: binding[key] for key in ('scope', 'unit', 'table', 'row_id', 'device') if key in binding}
             for access in ('read', 'write') if ref['access'] == 'read_write' else (ref['access'],):
-                key = (access, ref['symbol'], *owner.items())
-                result[key] = dict(owner, symbol=ref['symbol'], access=access)
+                for name in binding.get('occupied_devices', [ref['symbol']]):
+                    item = dict(owner, device=name) if 'occupied_devices' in binding else owner
+                    key = (access, name, *item.items())
+                    result[key] = dict(item, symbol=name, access=access)
         return result, uncertain
 
     try:

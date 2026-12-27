@@ -10,6 +10,7 @@ from copy import copy
 import re
 from plc.identifiers import GX2_NAME, GX3_NAME
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+from plc.gx3_st_devices import TYPES as _GX3_SUFFIX_TYPES, shift_accesses, typed_words
 from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members, target_series
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
     SUPPORTED_PLC_MODELS, parse_device_address, device_address_status, _validate_device_address,
@@ -2357,13 +2358,11 @@ _GX3_TON = Unit('TON', 'function_block', declarations=[
     Declaration('IN', 'BOOL', 'VAR_INPUT'), Declaration('PT', 'TIME', 'VAR_INPUT'),
     Declaration('Q', 'BOOL', 'VAR_OUTPUT'), Declaration('ET', 'TIME', 'VAR_OUTPUT'),
 ])
-_GX3_SUFFIX_TYPES = {'E': 'REAL', 'D': 'DINT', 'U': 'WORD'}
 _GX3_CONVERSIONS = {'WORD_TO_INT': 'INT', 'INT_TO_DINT': 'DINT', 'INT_TO_REAL': 'REAL'}
 # GX Works3 1.128.0.1, FX5U and R04CPU. Keep other overloads open for verification.
 _GX3_INPUT_FUNCTIONS = {
     'MIN': (('INT', 'INT'), 'INT'), 'MAX': (('INT', 'INT'), 'INT'),
     'LIMIT': (('INT', 'INT', 'INT'), 'INT'), 'SEL': (('BOOL', 'INT', 'INT'), 'INT'),
-    'SHL': (('WORD', 'count'), 'WORD'), 'SHR': (('WORD', 'count'), 'WORD'),
 }
 # Native GX Works3 1.128.0.1 witnesses for one typed positional input.
 _GX3_TYPED_CONVERSIONS = {
@@ -2389,6 +2388,8 @@ def gx3_input_signature(cpu, name):
 
 def gx3_call_form(cpu, name, arity, positional):
     """Classify the instruction form, separately from operand validation."""
+    if roles := shift_accesses(cpu, name):
+        return 'bound' if positional and len(roles) == arity else 'unverified'
     if cpu == 'R04CPU' and name == 'OUTHS':
         return 'unavailable'
     signature = gx3_input_signature(cpu, name)
@@ -2471,7 +2472,13 @@ class GX3Inspector(Inspector):
             if finding:
                 self.findings.append({**finding, 'offset': offset})
         if suffix:
-            return _GX3_SUFFIX_TYPES[suffix]
+            words = typed_words(self.model, base, suffix)
+            if not words:
+                self.finding('GX3_TYPED_DEVICE_RANGE', f'{address} requires an available {suffix} form and '
+                             f'{_GX3_SUFFIX_TYPES[suffix][1]} contiguous word(s) on {self.model}',
+                             severity='error' if words == () else 'unverified', offset=offset, device=address)
+                return None
+            return _GX3_SUFFIX_TYPES[suffix][0]
         if bit is not None or is_bit_device(base, self.model):
             return 'BOOL'
         # A raw word device can be read as INT, but a destination has its own
@@ -2612,7 +2619,7 @@ class GX3Inspector(Inspector):
         if left == 'REAL' and right == 'INT':
             self.finding('GX3_IMPLICIT_INT_REAL', 'Implicit INT to REAL conversion', offset=value[-1],
                          severity='warning', suggested_fix='Convert the expression with INT_TO_REAL(...).')
-        elif (left, right) in {('WORD', 'INT'), ('INT', 'WORD'), ('INT', 'DINT')}:
+        elif (left, right) in {('WORD', 'INT'), ('INT', 'WORD'), ('INT', 'DINT'), ('WORD', 'DWORD')}:
             self.finding('GX3_ASSIGNMENT_TYPE', f'Cannot implicitly assign {right} to {left}', offset=value[-1],
                          suggested_fix=f'Convert the expression with {right}_TO_{left}(...).')
 
@@ -2650,6 +2657,9 @@ class GX3Inspector(Inspector):
             return (definition.return_type or '').upper() or None
 
         values = [arg[3] if arg[0] == 'named' else arg for arg in args]
+        positional = all(arg[0] != 'named' for arg in args)
+        shift = shift_accesses(self.model, name) if instance is None and not definition else None
+        shape = bool(shift and positional and len(shift) == len(values))
         types = []
         for index, value in enumerate(values):
             if (instance is None and self.model == 'R04CPU' and name in _GX3_TIMER_CALLS
@@ -2657,11 +2667,36 @@ class GX3Inspector(Inspector):
                 self.devices.add('TC0')
                 types.append(None)
             else:
-                types.append(self.expression_type(value))
+                types.append(self.expression_type(value, write=shape and shift[index] == 'write'))
         self.calls.append(dict(name=name, kind='unbound' if instance or definition else 'instruction',
                                operands=[_literal(v) for v in values], offset=offset))
-        form = gx3_call_form(self.model, name, len(args), all(arg[0] != 'named' for arg in args))
-        if instance is None and form == 'unavailable':
+        form = gx3_call_form(self.model, name, len(args), positional)
+        if shift:
+            if shape and len(shift) == 4:
+                eno = values[1]
+                try:
+                    constant = eno[0] == 'atom' and literal_value(eno[1]) is not None
+                except ValueError:
+                    return None  # expression_type already reported the malformed literal
+                if eno[0] not in {'atom', 'index', 'member'} or constant:
+                    self.finding('ST_WRITE_TARGET', f'{name} ENO requires a writable BOOL', offset=eno[-1])
+                    return None
+            if shape and (len(shift) == 2 or types[:2] == ['BOOL', 'BOOL']):
+                source, count = values[-2:]
+                width = {'WORD': 16, 'DWORD': 32}.get(types[-2])
+                # The low four or five bits of n select the effective shift.
+                # Preserve the original argument. Typed literals and other
+                # overloads require a separate native check.
+                if (width and source[0] in {'atom', 'member', 'index', 'call'}
+                        and (source[0] != 'atom' or '#' not in source[1])
+                        and count[0] == 'atom' and re.fullmatch(r'[0-9]{1,5}', count[1])
+                        and int(count[1]) <= 32767):
+                    self.calls[-1].update(source_bits=width, effective_count=int(count[1]) % width)
+                    return types[-2]
+            example = f'{name}(M0, M1, D0:U, 1)' if len(shift) == 4 else f'{name}(D0:U, 1)'
+            self.finding('GX3_CALL_COVERAGE', f'{name} call form or operand types need native verification',
+                         offset=offset, severity='unverified', suggested_fix=f'Checked positional form: {example}')
+        elif instance is None and form == 'unavailable':
             self.finding('GX3_OUTHS_UNAVAILABLE', 'OUTHS is unavailable on R04CPU', offset=offset,
                          suggested_fix='Use OUT_T or OUTH with the appropriate timer time base.')
         elif (instance is None and self.model in {'FX5U', 'R04CPU'} and name in _GX3_TYPED_CONVERSIONS
@@ -2676,8 +2711,6 @@ class GX3Inspector(Inspector):
             inputs, result = signature
             def matches(expected, actual, value):
                 decimal = value[0] == 'atom' and value[1].isdecimal() and len(value[1]) <= 5
-                if expected == 'count':
-                    return decimal and int(value[1]) < 16
                 return (actual == expected or (expected == 'INT' and actual is None and
                         (self.raw_d(value) or decimal and int(value[1]) <= 32767)))
             if form == 'bound' and all(matches(*arg) for arg in zip(inputs, types, values)):

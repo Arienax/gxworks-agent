@@ -44,14 +44,21 @@ def _st_entries(context, source, scope, block):
         device = canonical_device(context.cpu, binding["device"]) if binding.get("device") else None
         inputs, unresolved = [], []
         for name in ref.get("inputs", ()):
-            address = analysis.resolve(ref, name).get("device") if analysis else None
+            source_binding = analysis.resolve(ref, name) if analysis else {}
+            address = source_binding.get("device")
             address = canonical_device(context.cpu, address) if address else None
             if address:
-                inputs.append(address)
+                for word in source_binding.get("occupied_devices", (address,)):
+                    if word not in inputs:
+                        inputs.append(word)
             else:
                 unresolved.append(name)
-        yield dict(ref, **scope, block=block["id"], device=device, binding=binding, input_devices=inputs,
+        row = dict(ref, **scope, block=block["id"], device=device, binding=binding, input_devices=inputs,
                    unresolved_inputs=unresolved)
+        yield row
+        for offset, word in enumerate(binding.get("occupied_devices", ())[1:], 1):
+            yield dict(row, symbol=word, device=word, word_offset=offset, base_device=device,
+                       binding=dict(binding, device=word))
 
 
 def _long_preset_high_word(cell, cpu):

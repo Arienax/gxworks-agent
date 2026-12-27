@@ -543,3 +543,66 @@ def test_r04_nonzero_lst_allocation_does_not_cover_the_next_timer():
                                 project_context={'device_points': {'LST': 32}})
     assert report['status'] == 'failed'
     assert report['findings'][0]['code'] == 'PLC_TC_ALLOCATION'
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'])
+def test_st_direct_word_views_and_shift_pin_access(cpu):
+    from gx3.analysis import build_gx3_xref
+    from plc.st_references import STAnalysis, reference_impact
+
+    source = ('/* 保留行列 */ W1F:UD := SHL(W0F:UD, 22); '
+              'D20:U := SHR(D2:U, 22); D32:U := SHL_E(M0, M1, D22:U, 8); '
+              'D50:UD := SHR_E(M0, M2, D32:UD, 6);')
+    report = inspect_st_program(source, plc_model=cpu)
+    assert report['status'] == 'passed', report['findings']
+    assert [r['effective_count'] for r in report['calls']] == [22, 6, 8, 6]
+    devices = build_gx3_xref(_scope_project(cpu=cpu, text=source))['devices']
+    for word in ('W10', 'D33'):
+        assert devices[word][0]['access'] == 'read'
+    for word in ('W20', 'D51', 'M1', 'M2'):
+        assert {r['access'] for r in devices[word]} == {'write'}
+    assert devices['W20'][0]['input_devices'] == ['WF', 'W10']
+    assert devices['D51'][0]['input_devices'] == ['M0', 'D32', 'D33']
+    assert 'D3' not in devices and 'W21' not in devices
+    ref = devices['W20'][0]
+    assert source[ref['offset']:ref['end_offset']] == 'W1F:UD'
+    impact = reference_impact(STAnalysis('D8:U := D0:U;', cpu), STAnalysis('D8:UD := D0:UD;', cpu))
+    assert {row['device'] for row in impact['added']} == {'D1', 'D9'}
+
+
+def test_st_double_precision_and_terminal_range_are_cpu_specific():
+    from gx3.analysis import build_gx3_xref
+
+    source = 'D8:ED := D0:ED;'
+    devices = build_gx3_xref(_scope_project(cpu='R04CPU', text=source))['devices']
+    assert devices['D11'][0]['input_devices'] == ['D0', 'D1', 'D2', 'D3']
+    assert 'D4' not in devices and 'D12' not in devices
+    for cpu in ('R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8'):
+        assert inspect_st_program(source, plc_model=cpu)['status'] == 'passed'
+    assert inspect_st_program('D7998:UD := D0:UD;', plc_model='FX5U')['status'] == 'passed'
+    for code in (source, 'D7999:UD := D2:UD;', 'D8:U := D0:UD;', 'D8:U := SHR_E(M0, TRUE, D0:U, 1);'):
+        report = inspect_st_program(code, plc_model='FX5U')
+        assert report['status'] == 'failed', report['findings']
+    assert inspect_st_program('D0:UD := D2:UD;', plc_model='FX3U')['syntax'] == 'failed'
+    bad = inspect_st_program('D0:U := SHL_E(M0, BOOL#7, D2:U, 8);', plc_model='FX5U')
+    assert bad['status'] == 'failed' and bad['findings'][0]['code'] == 'ST_LITERAL'
+    for cpu in ('FX5U', 'R04CPU'):
+        report = inspect_st_program('D0:U := SHL(INT_TO_WORD(D2), 8);', plc_model=cpu)
+        assert report['status'] == 'passed' and report['calls'][-1]['effective_count'] == 8
+
+
+def test_resaved_enabled_shift_keeps_hidden_eno_output():
+    from gx3.stdb import st_interfaces
+
+    def group(name):
+        return dict(scope='function', LabelID=3,
+                    rows=[{'RowID': i, 'name': field, 'class': 'VAR_INPUT' if i > 0 else '',
+                           'related_labels': [], 'type': 'BOOL' if i < -1 else 'unknown_type:218'}
+                          for i, field in [(-1, name), (1, 'IN'), (2, 'N'), (-2, 'EN'), (-3, 'ENO')]])
+
+    for name in ('SHL_E', 'SHR_E'):
+        signatures = st_interfaces({'groups': {3: group(name)}})
+        parsed = parse_st(f'D10:UD := {name}(M0,M1,D0:UD,6);', signatures)
+        assert [(i['symbol'], i['access']) for i in parsed['references'] if i['access'] != 'call'] == [
+            ('M0', 'read'), ('M1', 'write'), ('D0', 'read'), ('D10', 'write')]
+    assert st_interfaces({'groups': {3: group('SHR')}})['SHR'] == {'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}
