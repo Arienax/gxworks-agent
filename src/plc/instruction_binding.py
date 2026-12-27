@@ -566,6 +566,12 @@ def scan_operand_access(op, args, model, *, device_state=None):
         counts = {s.position: s.size for s in areas if s.size != 1}
         return set(reads), set(writes), counts, spec
     counts = _point_counts(op, args, model, spec)
+    from plc.native_counters import regions as counter_regions
+    if areas := counter_regions(spec, op, args, model, device_state):
+        for region in areas:
+            i = region['operand_index']
+            counts[i] = region.get('resolved_count')
+        return set(reads), set(writes), counts, spec
     if spec and not condition_connector(op):
         if any(i in counts for i in spec.read_write_indexes):
             # A resolved mixed region already contributes each cell to

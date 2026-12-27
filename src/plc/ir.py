@@ -452,6 +452,12 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     decimal_access(spec, opcode, operands, plc_model, reads)
     from plc.gx3_conversion import flag_writes
     writes.update(flag_writes(spec, opcode, operands, plc_model))
+    if opcode == 'DHSCT' and len(operands) == 5:
+        from plc.native_counters import matches as counter_form
+        if counter_form(spec, opcode, plc_model):
+            # FNC 280 advances and resets its table index, then signals completion.
+            reads.add('D8138')
+            writes.update(('D8138', 'M8138'))
     if opcode in ('SORT', 'DSORT') and len(operands) == 5:
         from plc.ql_data import matching
         if matching(spec, opcode, plc_model):
@@ -537,6 +543,9 @@ def _instruction_operand_access_regions(spec, opcode, operands, plc_model, *, de
     from plc.instruction_constraints import _condition, literal_operand_values
     from plc.instruction_definition import UnknownInstructionSemantics, select_fact_dependencies
 
+    from plc.native_counters import regions as counter_regions
+    if found := counter_regions(spec, opcode, operands, plc_model, device_state):
+        return found
     if opcode == 'PID' and spec is not None:
         from plc.native_pid import regions as pid_regions
         if found := pid_regions(opcode, operands, plc_model, device_state):

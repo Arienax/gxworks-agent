@@ -77,7 +77,10 @@ class STReferences:
                                        if ref["access"] in {"read", "read_write"}))
             indexed = tuple(ref["symbol"] for ref in self.references[start:] if ref.get("indexed"))
             input_types = {}
+            counter_inputs = []
             for ref in self.references[start:]:
+                if ref.get("counter_inputs"):
+                    counter_inputs.append(ref["symbol"])
                 if ref["access"] in {"read", "read_write"} and (suffix := ref.get("device_suffix")):
                     previous = input_types.get(ref["symbol"])
                     if not previous or TYPES[suffix][1] > TYPES[previous][1]:
@@ -89,6 +92,8 @@ class STReferences:
                     ref["inputs"] = inputs
                     if input_types:
                         ref["input_device_types"] = input_types
+                    if counter_inputs:
+                        ref["input_pairs"] = counter_inputs
                     ref["statement_end"] = node.span.end
                     if indexed:
                         ref["indexed_inputs"] = indexed
@@ -121,6 +126,7 @@ class STReferences:
         self.guards = outer
 
     def call(self, node, name, args):
+        from plc.native_counters import MOVE, UP_DOWN, may_clear
         parameters = self.interfaces.get(name)
         builtin = positional_accesses(self.cpu, name, parameters, len(args)) if self.gx3 else None
         if (builtin and name in TC_FUNCTIONS and len(args) == 2 and args[0].kind == 'atom'
@@ -168,10 +174,16 @@ class STReferences:
                 else:
                     role = None
             role = roles.get(id(value), role)
+            if (builtin and name in MOVE and index == len(args) - 3 and value.kind == 'atom'
+                    and may_clear(self.cpu, value[1], args[-2][1] if args[-2].kind == 'atom' else None)):
+                role = 'read_write'
             if role is None:
                 self.reasons.append(f"ST call parameter direction is unresolved for {name}")
             start = len(self.references)
             self.visit(value, role or "unknown")
+            if (builtin and name in UP_DOWN and index == len(args) - 3
+                    and value.kind == 'atom' and len(self.references) == start + 1):
+                self.references[start]['counter_inputs'] = True
             if (builtin and name == 'PID' and index == len(args) - 2 and value.kind == 'atom'
                     and len(self.references) == start + 1):
                 self.references[start]['pid_parameters'] = True
@@ -269,6 +281,12 @@ class STAnalysis:
                     from plc.native_pid import storage
                     if block := storage(self.cpu, address):
                         origin['control_area'] = block
+            if self.gx3 and (ref.get('counter_inputs') if symbol is None else name in ref.get('input_pairs', ())):
+                from plc.native_counters import input_pair
+                if not (pair := input_pair(self.cpu, address)):
+                    return dict(origin, status='unverified', address_status='unverified')
+                origin.update(occupied_devices=pair, device_unit='bit')
+                address = pair[0]
             return dict(origin, status=state, device=address, address_status='bound')
         if declaration is None:
             state = 'unverified'

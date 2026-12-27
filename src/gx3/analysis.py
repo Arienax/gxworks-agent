@@ -57,8 +57,9 @@ def _st_entries(context, source, scope, block):
                    unresolved_inputs=unresolved)
         yield row
         for offset, word in enumerate(binding.get("occupied_devices", ())[1:], 1):
-            yield dict(row, symbol=word, device=word, word_offset=offset, base_device=device,
-                       binding=dict(binding, device=word))
+            key = 'bit_offset' if binding.get('device_unit') == 'bit' else 'word_offset'
+            yield dict(row, symbol=word, device=word, base_device=device,
+                       binding=dict(binding, device=word), **{key: offset})
 
 
 def _long_preset_high_word(cell, cpu):

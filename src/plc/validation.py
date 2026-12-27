@@ -977,6 +977,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     from plc.fx_registers import operand_issue as file_issue
     from plc.fx_drum_keys import operand_issue as drum_issue
     from plc.native_bcd import operand_issue as decimal_issue
+    from plc.native_counters import operand_issue as counter_issue
     if spec.mnemonic == 'PID':
         from plc.native_pid import operand_findings
         for problem in operand_findings(spec.mnemonic, operands, plc_model):
@@ -986,6 +987,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                    or file_issue(spec.mnemonic, operands, plc_model)
                    or drum_issue(spec.mnemonic, operands, plc_model)
                    or decimal_issue(spec.mnemonic, operands, plc_model)
+                   or counter_issue(spec.mnemonic, operands, plc_model)
                    or compare_issue(spec.mnemonic, operands, plc_model)):
         _fail(f'{path}.operands[{problem["operand_index"]}]', problem['message'])
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=spec.mnemonic)

@@ -788,3 +788,36 @@ def test_implicit_en_software_condition_and_function_distinction():
         assert report['counts'] == {'warning': warnings, 'error': 0, 'unverified': 0}
     assert inspect_st_program('D1:U := SHL_E(M0,D0:U,2);', plc_model='FX5U',
                               project_context=context)['status'] == 'unverified'
+
+
+@pytest.mark.parametrize('cpu', ['R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8'])
+def test_special_counter_st_order_input_pair_and_current_value(cpu):
+    from plc.st_references import STAnalysis
+    code = 'M1 := UDCNT1(M0,XF,5,C0); M2 := UDCNT2(M0,X2,D0,C1);'
+    report = inspect_st_program(code, plc_model=cpu)
+    assert report['status'] == 'passed', report['findings']
+    assert report['calls'][0]['count_inputs'] == ['XF', 'X10']
+    iface = {n: {'S1': 'VAR_INPUT', 'S2': 'VAR_INPUT', 'D': 'VAR_OUTPUT'} for n in ('UDCNT1', 'UDCNT2')}
+    for saved in (None, iface):
+        analysis = STAnalysis(code, cpu, interfaces=saved)
+        refs = {r['symbol']: r for r in analysis.references}
+        assert refs['C0']['access'] == refs['C1']['access'] == 'read_write'
+        assert refs['D0']['access'] == 'read'
+        assert analysis.resolve(refs['XF'])['occupied_devices'] == ['XF', 'X10']
+        assert analysis.resolve(refs['M2'], 'X2')['occupied_devices'] == ['X2', 'X3']
+    assert inspect_st_program('UDCNT1(M0,X0,C0,D0);', plc_model=cpu)['status'] == 'failed'
+
+
+def test_high_speed_transfer_st_distinguishes_n_and_destination():
+    from plc.st_references import STAnalysis
+    code = 'M5 := DHCMOVP(M1,D4:D,D30:U,D12:D);'
+    for cpu in ('FX5U', 'MXF100-8'):
+        assert inspect_st_program(code, plc_model=cpu)['status'] == 'passed'
+        analysis = STAnalysis(code, cpu)
+        refs = {r['symbol']: r for r in analysis.references}
+        assert refs['D30']['access'] == 'read'
+        assert refs['D4']['access'] == ('read' if cpu == 'FX5U' else 'read_write')
+        assert refs['D12']['access'] == 'write'
+        assert analysis.resolve(refs['D12'])['occupied_devices'] == ['D12', 'D13']
+        invalid = inspect_st_program(code.replace('D30:U', '2'), plc_model=cpu)
+        assert any(f.get('operand_index') == 2 for f in invalid['findings'])

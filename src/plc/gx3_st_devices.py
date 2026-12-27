@@ -96,6 +96,9 @@ def instruction_accesses(cpu, name, parameters=None):
     from plc.gx3_conversion import qualified as conversion
     if roles := sequence_accesses(cpu, name, parameters):
         return roles
+    from plc.native_counters import st_roles
+    if roles := st_roles(cpu, name, parameters):
+        return roles
     if (conversion(name, cpu) or name == 'MOV' and cpu in _members()) and parameters in (
             None, {'S': 'VAR_INPUT', 'D': 'VAR_OUTPUT'}):
         return ('read', 'read', 'write')

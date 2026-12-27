@@ -651,3 +651,53 @@ def test_conversion_contracts_do_not_extrapolate_to_gx2_or_fx5_double():
     assert not qualified('DBL2INT', 'FX5U')
     assert not qualified('INT2INT', 'R04CPU')
     assert not qualified('INT2FLTPP', 'R04CPU')
+
+
+@pytest.mark.parametrize('cpu', ['Q03UD', 'L02', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8'])
+def test_up_down_both_phases_and_counter_storage(cpu):
+    for op in ('UDCNT1', 'UDCNT2'):
+        verify(cpu, f'{op} XF C4 D24', 'XF X10 C4 D24', 'C4')
+        verify(cpu, f'{op} X0 C5 K-32768', 'X0 X1 C5', 'C5')
+
+
+def test_measurement_current_value_and_ring_counter_are_not_one_layout():
+    from plc.native_scope import native_requirement
+    for op in ('ICPLSRD1', 'ICPLSRD1P', 'ICPLSRD2', 'ICPLSRD2P'):
+        verify('L02', f'{op} D20', '', 'D20 D21')
+    for cpu in ('FX3U', 'FX3UC'):
+        verify(cpu, 'DHCMOV C235 D10 K1', 'C235', 'C235 D10 D11')
+        verify(cpu, 'DHCMOV C255 R10 K0', 'C255', 'R10 R11')
+        verify(cpu, 'DHCMOV D8099 D40 H1', 'D8099', 'D8099 D40 D41')
+        verify(cpu, 'DHCMOV D8398 D50 K1', 'D8398 D8399', 'D8398 D8399 D50 D51')
+        verify(cpu, 'DHSCT D20 K2 C235 Y10 K3', 'D20 D21 D22 D23 D24 D25 C235 D8138',
+               'Y10 Y11 Y12 D8138 M8138')
+        verify(cpu, 'DHSCT R0 K1 C236 M20 K2', 'R0 R1 R2 C236 D8138', 'M20 M21 D8138 M8138')
+    for device in ('C235', 'D8099', 'D8398'):
+        args = [device, 'D20', 'K1']
+        assert not native_requirement('DHCMOV', 'FX3UC', {}, operands=args)
+        for version in ('2.10', '2.20'):
+            issue = native_requirement('DHCMOV', 'FX3UC', {'cpu_version': version}, operands=args)
+            assert bool(issue) == (device != 'C235' and version == '2.10')
+
+
+def test_high_speed_move_selector_has_a_model_specific_clear_scope():
+    verify('FX5U', 'DHCMOV D0 D10 K1', 'D0 D1', 'D10 D11')
+    verify('MXF100-8', 'DHCMOVP D0 D10 K1', 'D0 D1', 'D0 D1 D10 D11')
+    for cpu in ('FX5UC', 'MXF100-8'):
+        verify(cpu, 'DHCMOVP M0 M3 K0', 'M0', 'M3')
+        verify(cpu, 'DHCMOV D0 D2 K0', 'D0 D1', 'D2 D3')
+    parts = analyze_instruction_access_regions('DHCMOV', ['SD4500', 'D0', 'D20'], plc_model='FX5U')
+    assert set(parts[0]['requires']) == {'high_speed_counter_current_value', 'clear_flag'}
+
+
+@pytest.mark.parametrize('cpu,line,slot', [
+    ('FX3U', 'DHSCT D0 K129 C235 Y10 K2', 1), ('FX3UC', 'DHSCT D0 K2 C234 M10 K2', 2),
+    ('FX3U', 'DHSCT D0 K2 C255 Y13 K2', 3), ('FX3U', 'DHSCT R32767 K2 C255 Y10 K2', 0),
+    ('FX3U', 'DHCMOV D0 D20 K0', 0), ('FX3UC', 'DHCMOV D8099 D20 D1', 2),
+    ('Q03UD', 'UDCNT1 M0 C0 D0', 0), ('L04HCPU', 'UDCNT1 X0 D1 K0', 1),
+    ('R04CPU', 'UDCNT2 X0 C1 K32768', 2), ('MXF100-8', 'DHCMOV D4 D2 K2', 2)])
+def test_counter_operands_and_table_extent(cpu, line, slot):
+    op, *args = line.split()
+    result = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+    assert result['status'] == 'failed'
+    assert any(f['operand_index'] == slot for f in result['findings'] if 'operand_index' in f)

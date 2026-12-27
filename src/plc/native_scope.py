@@ -353,6 +353,11 @@ def native_limit(opcode, model, *, operands=None):
     if not isinstance(model, str) or not isinstance(opcode, str):
         return None
     op, cpu = opcode.upper().strip(), model.upper().strip()
+    if (op == 'DHCMOV' and cpu == 'FX3UC' and isinstance(operands, (list, tuple))
+            and operands and str(operands[0]).upper().strip() in ('D8099', 'D8398')):
+        # FNC 189 already exists with C235..C255. Only the two ring
+        # counters have this later minimum (JY997D16601-R pp.75,82,598).
+        return Limit('JY997D16601-R', (75, 82, 598), version='2.20')
     if '/' not in cpu:
         return _limit(op, cpu) or _transfer_limit(op, cpu, operands)
     from plc.target_identity import target_identity_state

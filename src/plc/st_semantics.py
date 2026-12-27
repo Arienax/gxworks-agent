@@ -2667,6 +2667,51 @@ class GX3Inspector(Inspector):
                 self.finding('GX3_CALL_COVERAGE', message, severity='unverified', offset=value[-1])
         return 'BOOL'
 
+    def counter_call(self, name, values, types, offset):
+        from plc.native_counters import UP_DOWN, input_pair, operand_issue
+        from plc.native_scope import native_requirement
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+
+        def check(message, i):
+            self.finding('GX3_CALL_COVERAGE', f'{name} {message}', offset=values[i][-1], severity='unverified')
+
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            check('needs a verified standard program context', 0)
+            return None
+        if need := native_requirement(name, self.model, context):
+            self.findings.append(dict(need, offset=offset))
+        if types[0] != 'BOOL':
+            check('requires a BOOL execution condition', 0)
+        if values[3][0] not in {'atom', 'member', 'index'} or (
+                values[3][0] == 'atom' and re.fullmatch(r'(?:TRUE|FALSE|[KH]?[0-9]+)', values[3][1])):
+            self.finding('ST_WRITE_TARGET', f'{name} requires a writable result', offset=values[3][-1])
+            return None
+        head, setting, dest = (_literal(value) or '' for value in values[1:])
+        if name in UP_DOWN:
+            if self.symbols.lookup(head) or self.symbols.lookup(dest):
+                check('needs labels assigned to physical X and C devices', 1)
+                return 'BOOL'
+            if not (pair := input_pair(self.model, head)):
+                check('needs two adjacent assigned X inputs', 1)
+            else:
+                self.calls[-1]['count_inputs'] = pair
+            if not re.fullmatch(r'C[0-9]+', dest):
+                check('needs an assigned C device', 3)
+            if not (re.fullmatch(r'K[+-]?[0-9]+', setting) or self.raw_d(values[2])
+                    or types[2] in ('INT', 'UINT', 'WORD')):
+                check('needs a signed 16-bit preset', 2)
+        else:
+            if not ((types[1] == types[3] and types[1] in ('BOOL', 'DINT', 'DWORD'))):
+                check('needs a bit or signed 32-bit transfer', 1)
+            if not (re.fullmatch(r'K[+-]?[0-9]+', setting) or types[2] in ('WORD', 'UINT')):
+                check('needs a 16-bit clear flag', 2)
+        if issue := operand_issue(name, [head, dest, setting], self.model):
+            index = (1, 3, 2)[issue['operand_index']]
+            self.findings.append(dict(issue, offset=values[index][-1],
+                                      operand_index=index - int(self.calls[-1].get('implicit_en', False))))
+        return 'BOOL'
+
     def pid_call(self, values, types, offset):
         from plc.native_pid import storage, operand_findings
         from plc.native_scope import native_requirement
@@ -2856,6 +2901,8 @@ class GX3Inspector(Inspector):
             types.insert(0, 'BOOL')
         if roles is not None and (sequence := sequence_accesses(self.model, name)):
             return self.sequence_call(name, sequence, values, types, offset)
+        if roles and name in {'UDCNT1', 'UDCNT2', 'DHCMOV', 'DHCMOVP'}:
+            return self.counter_call(name, values, types, offset)
         if roles and name == 'MOV':
             try:
                 constant = values[2][0] == 'atom' and literal_value(values[2][1]) is not None
