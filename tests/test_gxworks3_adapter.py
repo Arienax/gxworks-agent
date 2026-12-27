@@ -436,6 +436,29 @@ def test_ladder_import_program_check_is_explicit_and_reported(fake_adapter, tmp_
     assert source.read_bytes() == b"uncompiled"
 
 
+@pytest.mark.parametrize("model, error", [("FX5UC", None), ("FX5UJ", "ladder_export_failed"),
+                                         ("UnknownCPU", "invalid_ladder_import")])
+def test_ladder_import_matches_native_menu_without_merging_iqf_owners(fake_adapter, tmp_path, monkeypatch,
+                                                                    model, error):
+    from gx3.ld_mld import LadderMld
+    from plc.target_identity import target_members
+
+    controller, requests = fake_adapter
+    monkeypatch.setenv("GX3_FAKE_MODE", "import_ok")
+    source, output = tmp_path / "source.gx3", tmp_path / "out.gx3"
+    source.write_bytes(b"uncompiled")
+    ladder = LadderMld(("LD M0", "OUT Y0"), ())
+    if error:
+        with pytest.raises(adapter.GxWorks3Error) as failure:
+            controller.import_ladder_and_reopen(source, output, ladder, plc_model=model)
+        assert failure.value.code == error and not output.exists()
+        assert not any(row["operation"] == "compile_and_verify" for row in requests())
+    else:
+        result = controller.import_ladder_and_reopen(source, output, ladder, plc_model=model)
+        assert result.status == "passed" and result.cold_reopen.cpu == "FX5U"
+        assert target_members(model) == ("FX5UC",)
+
+
 def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, tmp_path, monkeypatch):
     from gx3.ld_mld import LadderMld
 

@@ -732,6 +732,12 @@ def _menu_items(worker: WorkerReceipt, method: str, key: int | None = None) -> t
     raise GxWorks3Error("invalid_catalog", f"Invalid {method} result for {key}.", worker)
 
 
+def _native_project_identity(model):
+    """The project header names the native menu. Manual lookup keeps the requested CPU."""
+    alias = gx3_native_menu_alias(model)
+    return gx3_target_identity(alias.name if alias else model)
+
+
 def _native_cpu(catalog: NativeCatalog, cpu: str) -> NativeCpu:
     alias = gx3_native_menu_alias(cpu)
     if alias:
@@ -1108,9 +1114,7 @@ class GxWorks3Adapter:
         from gx3.offline_project import read_gx3_project
         from .project_xml import declaration_import_xml
 
-        identity = gx3_target_identity(plc_model)
-        if alias := gx3_native_menu_alias(plc_model):
-            identity = gx3_target_identity(alias.name)
+        identity = _native_project_identity(plc_model)
         if identity is not None and is_parameter_only(identity[1]):
             raise GxWorks3Error("parameter_only_target", f"{identity[1]} is a parameter-only remote head.")
         if identity is not None and identity[1] in PROTECTED_DEFAULT_CPUS:
@@ -1303,6 +1307,9 @@ class GxWorks3Adapter:
         """
         if type(check_program) is not bool:
             raise GxWorks3Error("invalid_check_program", "check_program must be a boolean.")
+        identity = _native_project_identity(plc_model)
+        if identity is None:
+            raise GxWorks3Error("invalid_ladder_import", f"Unknown GX Works3 CPU: {plc_model}.")
         from gx3.ld_mld import LadderFbCall, LadderFunCall
         from gx3.fb_files import FBFileEdit
         from gx3.models import GX3FormatError
@@ -1341,7 +1348,7 @@ class GxWorks3Adapter:
                     return replace(prepared, status="failed", code="ladder_append_source_compile_failed",
                                    import_version=version)
                 export = prepared_dir / "cold" / "compiled.xml"
-                if gx3_target_identity(prepared.cold_reopen.cpu) != gx3_target_identity(plc_model):
+                if gx3_target_identity(prepared.cold_reopen.cpu) != identity:
                     raise GxWorks3Error("ladder_export_failed", "Exported LD Program uses a different CPU.",
                                         prepared.cold_reopen.worker)
             else:
@@ -1353,7 +1360,7 @@ class GxWorks3Adapter:
                                      project_path=_windows_path(copied), xml_path=_windows_path(export))
                 actual, _ = _describe(readback)
                 if (readback.code or not _passed(readback.call("CloseProject"))
-                        or gx3_target_identity(actual) != gx3_target_identity(plc_model)
+                        or gx3_target_identity(actual) != identity
                         or _xml_receipt(readback, export, keep=False).status != "passed"):
                     raise GxWorks3Error("ladder_export_failed", "Could not export the current LD Program for this CPU.", readback)
             try:
