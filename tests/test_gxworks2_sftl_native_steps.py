@@ -65,6 +65,24 @@ def test_catalogue_independent_width_regressions(opcode, operands, expected):
     assert result.known and result.evidence
 
 
+@pytest.mark.parametrize('cpu', ['FX3U', 'FX2N', 'FXU', 'FX1S'])
+def test_watchdog_zero_operand_pulse_preserves_one_step_without_changing_cpu_scope(cpu):
+    from gxw.token_encoder import encode_instruction
+    from gxw.token_profiles import source_token_profile
+    from plc.native_scope import native_limit
+
+    # JY997D16601-R p.241, JY992D88101-E p.133, JY992D48301-J p.138.
+    for op, expected in [('WDT', '0561010005'), ('WDTP', '066101000206')]:
+        code = encode_instruction(op, [], profile=source_token_profile(cpu),
+                                  plc_model=cpu, text_encoding='cp932')
+        assert code.hex() == expected
+        assert native_token_encodings()[expected] == (op, 0)
+        assert instruction_step_width(op, [], plc_model=cpu).steps == 1
+        assert native_limit(op, cpu) is None
+    assert native_limit('WDTP', 'FX0N').unavailable
+    assert native_limit('WDT', 'FX0N') is None
+
+
 def test_catalogue_every_observed_native_form_and_every_variant_is_resolved():
     catalogue = default_step_width_catalog()
     forms = catalogue.observed_forms()
