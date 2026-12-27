@@ -688,8 +688,10 @@ def bind_arguments(definition, args):
             named = True
             name, direction, value = argument[1:4]
         else:
-            if named or positional >= len(inputs):
-                raise ValueError('Positional arguments must precede named arguments and match the interface')
+            if named:
+                raise ValueError(f'{definition.name}: Positional arguments must precede named arguments')
+            if positional >= len(inputs):
+                raise ValueError(f'{definition.name} accepts at most {len(inputs)} positional argument(s)')
             name, direction, value = inputs[positional].name.upper(), ':=', argument
             positional += 1
         if name not in by_name:
