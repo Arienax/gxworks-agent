@@ -418,9 +418,11 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
         if not op or op != op.strip().upper() or any(not isinstance(arg, str) for arg in args):
             raise ValueError(path + ' has invalid opcode or operands')
         if require_catalogued and not syntax_only:
+            from plc.native_scope import native_exclusion
             from plc.scan_operands import tc_finding
             from plc.fx_tables import table_issue
-            if issue := (tc_finding(op, args, plc_model) or table_issue(op, args, plc_model)):
+            if issue := (native_exclusion(op, plc_model) or tc_finding(op, args, plc_model)
+                         or table_issue(op, args, plc_model)):
                 raise ValueError(path + ': ' + issue['message'])
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
         if require_catalogued and spec is None:
@@ -617,8 +619,18 @@ def source_coverage_findings(networks, *, plc_model):
                 contact = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(row['op'], cpu=plc_model)
                 if contact is not None and contact.base_spec.supports_cpu(plc_model):
                     unresolved = False
-            unavailable = []
-            if unresolved:
+            from plc.native_scope import native_exclusion
+            scope = native_exclusion(row['op'], plc_model, stored=True) if kind == 'instruction' else None
+            if scope and scope['severity'] == 'warning':
+                result.append({**_finding('SOURCE_INSTRUCTION_INEFFECTIVE', 'warning', scope['message'],
+                    'Check the external input hardware before relying on this stored instruction.',
+                    rung_ids=[network['rung_id']], networks=[network['id']]),
+                    'category': 'source_applicability', 'opcode': row['op'],
+                    'record_index': row.get('record_index'), 'source_offset': row.get('source_offset'),
+                    'constraint_findings': [scope], 'kind': kind})
+                continue
+            unavailable = [scope] if scope else []
+            if unresolved and not unavailable:
                 report = check_instruction_constraints(row['op'], {}, plc_model=plc_model,
                     language='ladder', context={'project_mode': 'native_ladder_instruction'})
                 unavailable = [finding for finding in report.get('findings', [])

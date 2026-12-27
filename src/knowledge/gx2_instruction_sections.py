@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 
+from plc.fx_native import fx1_fnc_forms
+
 
 # The older FX manuals use descriptive English headings instead of mnemonics.
 # Their two section 2.5 leaves describe one OUT instruction.
@@ -21,40 +23,6 @@ _REVISIONS = {
     'jy992d48301j': ('JY992D48301', 'J'), 'jy992d88101e': ('JY992D88101', 'E'),
     'fx3_programming_r': ('JY997D16601', 'R'), 'sh080316ei': ('SH080316E', 'I'),
 }
-
-
-# JY992D59101-C p.5 has an FX1 column. The English book's "FX" column
-# refers to a different controller.
-_FX1_FNC = (
-    ('CJ', 0, 131), ('CALL', 1, 134), ('SRET', 2, 134), ('IRET', 3, 135),
-    ('EI', 4, 135), ('DI', 5, 135), ('FEND', 6, 139), ('WDT', 7, 140),
-    ('FOR', 8, 141), ('NEXT', 9, 141), ('CMP', 10, 143), ('ZCP', 11, 144),
-    ('MOV', 12, 145), ('BCD', 18, 152), ('BIN', 19, 153), ('ADD', 20, 155),
-    ('SUB', 21, 156), ('MUL', 22, 157), ('DIV', 23, 158), ('INC', 24, 159),
-    ('DEC', 25, 159), ('WAND', 26, 160), ('WOR', 27, 160), ('WXOR', 28, 160),
-    ('SFTR', 34, 167), ('SFTL', 35, 167), ('ZRST', 40, 175), ('DECO', 41, 176),
-    ('ENCO', 42, 177), ('REF', 50, 187), ('REFF', 51, 188), ('HSCS', 53, 191),
-    ('HSCR', 54, 193), ('IST', 60, 205), ('VRRD', 85, 255),
-)
-
-
-def fx1_fnc_forms():
-    """Mnemonic, FNC, programming page and independent FX1 reference card."""
-    # JY992D58801-B pp.88–96. The D in DAND replaces W. HSCS/HSCR have
-    # only a 32-bit form, and controller operations such as SRET have neither suffix.
-    for i, (op, fnc, page) in enumerate(_FX1_FNC):
-        if fnc in {53, 54}:
-            forms = ['D' + op]
-        elif fnc in {10, 11, 12} or 18 <= fnc <= 28:
-            double = 'D' + op.removeprefix('W')
-            forms = [op, op + 'P', double, double + 'P']
-        elif fnc in {0, 1, 7, 34, 35, 40, 41, 42, 50, 51, 85}:
-            forms = [op, op + 'P']
-        else:
-            forms = [op]
-        for form in forms:
-            # Page 95 ends after FNC 51. The next four sections share p.96.
-            yield form, fnc, page, 96 if fnc >= 53 else 88 + i // 4
 
 
 def _fx1_sections(catalog):

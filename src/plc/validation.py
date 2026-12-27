@@ -564,7 +564,16 @@ def _check_operand_constraints(spec, operands, path, plc_model, language, opcode
         context={'project_mode': 'native_ladder' if language == 'ladder' else language,
                  'program_context': language, 'stored_source_review': stored_source})
     if report['status'] == 'failed':
-        finding = next(f for f in report['findings'] if f['severity'] == 'error')
+        failures = [f for f in report['findings'] if f['severity'] == 'error']
+        if stored_source and language == 'ladder':
+            # Keep CPU incompatibility in source_coverage_findings. A valid
+            # archived record can still name an unavailable device function.
+            from plc.native_scope import native_exclusion
+            if native_exclusion(opcode or spec.mnemonic, plc_model, stored=True):
+                failures = [f for f in failures if f.get('dimension') != 'constraints.cpu_availability']
+        if not failures:
+            return
+        finding = failures[0]
         index = finding.get('operand_index')
         if type(index) is int and 0 <= index < len(operands):
             path = f"{path}.operands[{index}]"
@@ -1417,6 +1426,10 @@ def _validate_element(
         coil = elem_type in {'TIMER', 'COUNTER'} and is_output
         basic = {'NC': 'LDI', 'P': 'LDP', 'RISING': 'LDP', 'F': 'LDF', 'FALLING': 'LDF',
                  'COIL': 'OUT', 'PLS': 'PLS', 'PLF': 'PLF'}.get(elem_type, 'LD')
+        if require_catalogued_instructions and not syntax_only:
+            from plc.native_scope import native_exclusion
+            if issue := native_exclusion(basic, plc_model):
+                _fail(path + '.type', issue['message'])
         issue = tc_finding('OUT' if coil else basic, [address, elem.get('value')] if coil else [address], plc_model)
         if issue:
             _fail(path + ('.value' if issue['operand_index'] else '.address'), issue['message'])
@@ -1507,6 +1520,14 @@ def _validate_element(
             )
 
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu=plc_model, operand_count=len(operands))
+        if require_catalogued_instructions and not syntax_only:
+            from plc.native_scope import native_exclusion
+            if issue := native_exclusion(opcode, plc_model):
+                # A structured-only owner (e.g. ST ABS) can mask a catalogue
+                # hint for the related native instruction.
+                catalog = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(opcode, cpu=plc_model)
+                replacement = catalog and catalog.spec.replacement_for_cpu(plc_model)
+                fail_opcode(issue['message'] + (f'; use {replacement}' if replacement else ''))
         if spec is None:
             if require_catalogued_instructions:
                 fail_opcode(
@@ -1543,7 +1564,8 @@ def _validate_element(
             return
 
         model = normalize_plc_model(plc_model)
-        _validate_instruction_boundaries(spec, operands, path, plc_model, opcode=opcode)
+        _validate_instruction_boundaries(spec, operands, path, plc_model, opcode=opcode,
+                                         stored_source=not require_catalogued_instructions)
         _validate_source_operand_types(spec, operands, path, plc_model)
         for operand_idx, operand in enumerate(operands):
             if not isinstance(operand, str):

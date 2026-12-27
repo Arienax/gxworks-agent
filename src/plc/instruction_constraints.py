@@ -791,6 +791,8 @@ def _count_range_check(group, value_type, values, signature):
 
     if valid(rule):
         details['range'] = dict(rule)
+        if number < 0 and 'minimum' not in rule:
+            return 'unverified', 'count_lower_bound_not_documented', details
         return (*evaluate(rule), details)
     encoded = rule.get('encoded_ranges')
     if (not isinstance(encoded, list) or not encoded or set(rule) - {'encoded_ranges', 'source_range_disagreement'}
@@ -1977,10 +1979,31 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             for model in members], target=opcode, model=plc_model)
     if not registry.fact_bundle_current():
         return _stale_report(opcode)
+    native_input = (str(language).lower() == 'ladder' and phase == 'input'
+                    and not (context or {}).get('stored_source_review')
+                    and (context or {}).get('project_mode', 'native_ladder')
+                    in ('native_ladder', 'native_ladder_instruction'))
+    requirement = None
+    if native_input and (root_dimensions is None or 'constraints.cpu_availability' in root_dimensions):
+        from plc.native_scope import native_exclusion, native_requirement
+        requirement = native_exclusion(opcode, plc_model) or native_requirement(opcode, plc_model, context or {})
+        if requirement and requirement['status'] == 'failed':
+            detail = {**requirement, 'phase': phase}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'native_cpu_failure'}
+
+    def with_requirement(report):
+        if not requirement or any(r.get('code') == requirement['code'] and r.get('minimum') == requirement.get('minimum')
+                                  for r in report['checks']):
+            return report
+        report['checks'].append(requirement)
+        report['findings'].append(requirement)
+        if report['status'] == 'passed':
+            report['status'] = 'unverified'
+        return report
+
     operands = values.get('$OPERANDS') if isinstance(values, Mapping) else None
-    if (language == 'ladder' and phase == 'input' and isinstance(operands, (list, tuple))
-            and not (context or {}).get('stored_source_review')
-            and (context or {}).get('project_mode', 'native_ladder') in ('native_ladder', 'native_ladder_instruction')
+    if (native_input and isinstance(operands, (list, tuple))
             and (root_dimensions is None or 'parameters.arity' in root_dimensions)
             and hasattr(registry, 'resolve_catalog_form')):
         # An empty set of active fact constraints cannot legitimize an
@@ -1997,14 +2020,10 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                       'message': f'{opcode} operand count {len(operands)} is not supported by {plc_model} in native ladder'}
             return {'status': 'failed', 'target': opcode, 'phase': phase,
                     'checks': [detail], 'findings': [detail], 'coverage': 'native_signature_failure'}
-    if (language == 'ladder' and phase == 'input' and isinstance(values, Mapping)
-            and not (context or {}).get('stored_source_review')
-            and (root_dimensions is None or 'constraints.operand_range' in root_dimensions)
-            and (context or {}).get('project_mode', 'native_ladder') in ('native_ladder', 'native_ladder_instruction')):
+    if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
         from plc.scan_operands import tc_finding
         from plc.fx_tables import table_issue
-        if issue := (tc_finding(opcode, values.get('$OPERANDS'), plc_model)
-                     or table_issue(opcode, values.get('$OPERANDS'), plc_model)):
+        if issue := (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)):
             detail = {**issue, 'fact_id': 'scan:' + issue['code'], 'status': 'failed',
                       'target': opcode, 'phase': phase, 'cpu': plc_model}
             return {'status': 'failed', 'target': opcode, 'phase': phase,
@@ -2030,27 +2049,34 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             guards = bundled_expt_constraints(registry, opcode, plc_model, language)
             if guards:
                 entry = {'facts': guards}
-        if entry is None:
-            return {'status': 'unverified', 'target': opcode, 'checks': [], 'findings': [
-                {'code': 'PLC_RULE_COVERAGE', 'severity': 'unverified', 'message': 'instruction_facts_missing:' + opcode}]}
-        facts = entry.get('facts', [])
-        if getattr(registry, '_family_knowledge', ()):
+        from plc.fx_tables import table_facts
+        supplemental = entry is None and native_input and table_facts(opcode, plc_model)
+        if entry is None and not supplemental:
+            return with_requirement({'status': 'unverified', 'target': opcode, 'checks': [], 'findings': [
+                {'code': 'PLC_RULE_COVERAGE', 'severity': 'unverified', 'message': 'instruction_facts_missing:' + opcode}]})
+        facts = entry.get('facts', []) if entry is not None else supplemental
+        if entry is not None and getattr(registry, '_family_knowledge', ()):
             from plc.instruction_knowledge import compose_programming_facts
             facts, _ = compose_programming_facts(registry, opcode, cpu=plc_model, existing=facts)
         facts = tuple(fact if isinstance(fact, InstructionFactGroup) else InstructionFactGroup.from_mapping(fact)
                       for fact in facts)
-        if cache is not None:
+        if cache is not None and entry is not None:
             cache[3][key] = facts
     roots = None
+    if native_input:
+        from plc.fx_tables import table_facts
+        extra = table_facts(opcode, plc_model, facts)
+        if extra:
+            facts += tuple(InstructionFactGroup.from_mapping(f) for f in extra)
     if root_dimensions is not None:
         roots = [f.id for f in facts if f.dimension in root_dimensions
                  and f.value.get('phase', 'input') in {phase, 'both'}]
         if not roots:
-            return {'status': 'passed', 'target': opcode, 'checks': [], 'findings': []}
-    return check_fact_constraints(facts, values, target=opcode, plc_model=plc_model,
-                                  language=language, version=version, context=context, phase=phase,
-                                  registry=registry, root_ids=roots,
-                                  signature_cache=signature_cache if cache is not None else None)
+            return with_requirement({'status': 'passed', 'target': opcode, 'checks': [], 'findings': []})
+    return with_requirement(check_fact_constraints(
+        facts, values, target=opcode, plc_model=plc_model, language=language, version=version,
+        context=context, phase=phase, registry=registry, root_ids=roots,
+        signature_cache=signature_cache if cache is not None else None))
 
 
 def check_language_constraints(target, values, *, plc_model, version=None, context=None,

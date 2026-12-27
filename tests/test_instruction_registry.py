@@ -607,7 +607,9 @@ def test_operand_usage_cannot_claim_evidence_without_its_own_source(fact):
 ])
 def test_source_reviewed_family_icon_is_not_an_FX3U_literal_call(family):
     from plc.instructions import generation_app_instr_mnemonics
-    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(family, cpu='FX3U')
+    # A reviewed ST function may own the non-D spelling. Its presence
+    # must not remove the catalogue's native LD replacement hint.
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(family, cpu='FX3U').spec
     assert not spec.supports_cpu('FX3U') and spec.replacement_for_cpu('FX3U') == 'D' + family
     assert family not in generation_app_instr_mnemonics('FX3U')
     source = next(s for s in spec.contract_sources if s.get('review', {}).get('method') ==
@@ -627,8 +629,25 @@ class _StubOwnerRegistry:
         return self._owners.get((vendor, str(opcode).upper(), str(cpu).upper()))
 
 
+@pytest.fixture
+def withdrawn_add(monkeypatch):
+    """Exercise a withdrawal without requiring an old gap in the installed revision."""
+    from plc import target_capabilities
+
+    lookup = target_capabilities.owner_admission
+
+    def withdrawn(opcode, model, *, registry=None):
+        entry = lookup(opcode, model, registry=registry)
+        if (opcode, model) == ('ADD', 'FX2N'):
+            assert entry and entry['opcode'] == opcode and entry['target_model'] == model
+            return dict(entry, call_available=False, gaps=['native_call_withdrawn'])
+        return entry
+
+    monkeypatch.setattr(target_capabilities, 'owner_admission', withdrawn)
+
+
 @requires_instruction_definitions
-def test_the_exact_owner_admission_reaches_both_availability_layers():
+def test_the_exact_owner_admission_reaches_both_availability_layers(withdrawn_add):
     """One admission record answers the direct query, the lane and the definition.
 
     A form the compiled build did not admit must read unavailable everywhere, and the
@@ -648,8 +667,7 @@ def test_the_exact_owner_admission_reaches_both_availability_layers():
         assert layer["support_status"] == "definition_only"
         assert layer["owner_admission"]["reasons"] == admission["reasons"]
     # The admission state is now recorded inside the applicability answer, so the
-    # caller can see that the shared spec alone would have said available: this pair
-    # is one of the 769 where the generic answer reported a shared-catalog match.
+    # caller can see that the shared spec alone would have said available.
     assert admission["generic_definition_available"] is True
 
 
@@ -699,7 +717,7 @@ def test_an_owner_that_admits_a_missing_form_reports_the_disagreement():
 
 
 @requires_instruction_definitions
-def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form():
+def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form(withdrawn_add):
     """Another CPU or another literal form must not carry the record over."""
     from plc.target_capabilities import resolve_target_applicability
 
@@ -711,7 +729,7 @@ def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form():
     assert fx3u["owner_admission"]["reasons"] == []
 
 @requires_instruction_definitions
-def test_the_materializer_revalidates_a_lane_carrying_an_older_projection():
+def test_the_materializer_revalidates_a_lane_carrying_an_older_projection(withdrawn_add):
     """A stale projection must not survive a call made with the current registry."""
     from plc.instruction_definition import materialize_instruction_definition
     from plc.instruction_resolution import resolve_instruction_lanes

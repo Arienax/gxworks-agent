@@ -71,6 +71,11 @@ def test_verified_opcode_identity_does_not_harden_partial_signature():
         if opcode == "ABS":
             assert opcode not in generation_app_instr_mnemonics("FX3U")
             assert DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(opcode, cpu="FX3U").spec.replacement_for_cpu("FX3U") == "DABS"
+        elif opcode == "MODBUS":
+            # JY997D16601-R pp.686, 699: MODBUS is the protocol. The
+            # instruction diagram for FNC 276 names the call ADPRW.
+            assert opcode not in generation_app_instr_mnemonics("FX3U")
+            assert "ADPRW" in generation_app_instr_mnemonics("FX3U")
         else:
             assert opcode in generation_app_instr_mnemonics("FX3U")
 

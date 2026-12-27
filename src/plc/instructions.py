@@ -2898,6 +2898,7 @@ GENERATION_FORBIDDEN_APP_INSTR_CATEGORIES = frozenset(
 
 def generation_app_instr_mnemonics(cpu=None):
     """Opcodes the model may emit as APP_INSTR for the selected CPU."""
+    from plc.native_scope import native_exclusion
     registry = _default_registry()
     model = str(cpu or "").strip().upper() or None
     availability = {}
@@ -2924,7 +2925,7 @@ def generation_app_instr_mnemonics(cpu=None):
             continue
         if spec.category in GENERATION_FORBIDDEN_APP_INSTR_CATEGORIES:
             continue
-        if model and not spec.supports_cpu(model):
+        if model and (not spec.supports_cpu(model) or native_exclusion(mnemonic, model)):
             continue
         if model:
             # A form the compiled build did not admit as a call must not be offered

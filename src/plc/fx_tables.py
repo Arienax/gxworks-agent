@@ -3,7 +3,7 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
-"""JY997D16601-R pp.420–422, 545–548. Native table sorts on FX3U/FX3UC."""
+"""Source-bound checks for native FX block transfers, shifts and table sorts."""
 from __future__ import annotations
 
 import re
@@ -11,6 +11,88 @@ import re
 
 _MODELS = {'FX3U', 'FX3UC', 'FX3U/FX3UC'}
 _FORMS = {'SORT', 'SORT2', 'DSORT2'}
+_TRANSFERS = {'BMOV', 'BMOVP', 'FMOV', 'FMOVP', 'DFMOV', 'DFMOVP'}
+_FX3 = ('FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC')
+_SHIFT_PAGES = {'SFTR': 303, 'SFTL': 305, 'WSFR': 308, 'WSFL': 310}
+_LD = 'native_ladder_instruction'
+
+
+def _scope(opcode, model, key, book, rev, *pages):
+    return {'scope': {'forms': [opcode], 'models': [model], 'languages': ['ladder']},
+            'status': 'source_verified', 'verification': 'source_checked',
+            'sources': [{'manual_id': key, 'manual_number': book, 'revision': rev, 'pdf_pages': list(pages)}],
+            'conditions': [{'context': 'project_mode', 'equals': _LD}]}
+
+
+def _shift_relations(opcode, model, page):
+    word = opcode.startswith('WS')
+    common = _scope(opcode, model, 'fx3_programming_r', 'JY997D16601', 'R', page, page + 1)
+    prefix = f'native_shift:{model}:{opcode}:'
+    pins = [{'name': name, 'direction': direction} for name, direction in
+            [('S', 'input'), ('D', 'in_out'), ('N1', 'input'), ('N2', 'input')]]
+    yield dict(common, id=prefix + 'pins', dimension='parameters.typed_operands',
+               value={'representation': _LD, 'operand_count': len(pins), 'operands': pins})
+    yield dict(common, id=prefix + 'counts', dimension='constraints.operand_relation', value={'ordered_bounds': [
+        {'parameter': 'N2', 'minimum': 0, 'maximum_operand': 'N1'},
+        {'parameter': 'N1', 'maximum': 512 if word else 1024}]})
+    if word:
+        yield dict(common, id=prefix + 'alias', dimension='constraints.operand_alias', value={
+            'operands': ['S', 'D'], 'digit_specification_requires_same_digit_count': True,
+            'when_same_head': {'kind': 'operation_error', 'error_code': 6710}})
+        for device, cpus in [('R', _FX3[1:]), ('U_G', _FX3[-2:])]:
+            yield dict(common, id=prefix + device, dimension='constraints.device_models', value={
+                'device_kinds': [device], 'allowed_models': list(cpus), 'code': 'PLC_DEVICE_CPU',
+                'rule': 'device_class_requires_CPU'})
+    else:
+        yield dict(common, id=prefix + 'heads', dimension='constraints.documented_restriction', value={'rules': [
+            {'kind': 'same_head', 'operands': ['S', 'D'], 'models': ['FX3U', 'FX3UC'],
+             'result': 'operation_error', 'code': 6710},
+            {'kind': 'same_head', 'operands': ['S', 'D'], 'models': ['FX3S', 'FX3G', 'FX3GC'],
+             'operation_error': False}]})
+        yield dict(common, id=prefix + 'bits', dimension='constraints.documented_restriction', value={'rules': [
+            {'kind': 'word_bit_operand', 'operand': 'S', 'index_modification': False, 'models': ['FX3U', 'FX3UC']}]})
+
+
+def table_facts(opcode, model, existing=()):
+    """Keep the count and its operand witness together even with no owner store."""
+    if not existing and model in _FX3 and (page := _SHIFT_PAGES.get(opcode.removesuffix('P'))):
+        return tuple(_shift_relations(opcode, model, page))
+    if opcode not in _TRANSFERS:
+        return ()
+    from plc.native_scope import native_exclusion
+    if native_exclusion(opcode, model):
+        return ()
+    block = opcode.startswith('B')
+    bounds = {'maximum': 512}
+    if model in _FX3:
+        key, book, rev, page = 'fx3_programming_r', 'JY997D16601', 'R', 258 if block else 262
+        if not block:
+            bounds = {'encoded_ranges': [{'base': 10, 'minimum': 1, 'maximum': 512},
+                                         {'base': 16, 'minimum': 1, 'maximum': 511}],
+                      'source_range_disagreement': 'preserved'}
+    elif model in ('FX1S', 'FX1N', 'FX1NC', 'FX2N', 'FX2NC'):
+        key, book, rev, page = 'jy992d88101e', 'JY992D88101', 'E', 143 if block else 144
+    elif model in ('FXU', 'FX2C'):
+        key, book, rev, page = 'jy992d48301j', 'JY992D48301', 'J', 146 if block else 147
+    elif model == 'FX0N' and block:
+        key, book, rev, page = 'jy992d59101c', 'JY992D59101', 'C', 148
+    else:
+        return ()
+    if any(f.dimension == 'parameters.3.range' and any(c.get('equals') in (_LD, 'native_ladder')
+            and c.get('context') == 'project_mode' for c in f.conditions) for f in existing):
+        return ()
+    width = 32 if opcode.startswith('D') else 16
+    prefix = f'native_transfer:{model}:{opcode}:'
+    common = _scope(opcode, model, key, book, rev, page)
+    table = dict(common, id=prefix + 'pins', dimension='parameters.typed_operands', value={
+        'representation': _LD, 'operand_count': 3, 'operands': [
+            {'name': 'S', 'direction': 'input', 'type': {'kind': 'int', 'bits': width, 'signed': False}},
+            {'name': 'D', 'direction': 'output', 'type': {'kind': 'int', 'bits': width, 'signed': False}},
+            {'name': 'N', 'direction': 'input', 'role': 'transfer_count' if block else 'element_count',
+             'type': {'kind': 'int', 'bits': 16, 'signed': True}}]})
+    count = dict(common, id=prefix + 'count', dimension='parameters.3.range',
+                 value={'position': 3, 'symbol': 'N', 'value': bounds})
+    return table, count
 
 
 def _number(value):

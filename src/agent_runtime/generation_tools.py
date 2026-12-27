@@ -573,12 +573,22 @@ def _compact_edit_context(context, arguments, current_ladder, confirmed_spec, ca
                             'Do not repeat selection records. Read additional saved networks with read_network.'}}
 
 
-def _serial_error(opcode, applicability):
+_HARDWARE_REASONS = {'cpu_serial_below_minimum', 'cpu_version_below_minimum', 'cpu_version_retired'}
+
+
+def _hardware_error(opcode, applicability):
     from agent_runtime.tool_errors import ToolPreconditionError
 
-    minimum = applicability['cpu_serial_first_five_minimum']
-    return ToolPreconditionError('CPU_SERIAL_BELOW_MINIMUM',
-        f'{opcode} 要求 CPU 序列号前五位至少为 {minimum:05d}，当前已确认值低于要求。'
+    if 'cpu_version_maximum_exclusive' in applicability:
+        code = 'CPU_VERSION_RETIRED'
+        detail = f'{opcode} 从 CPU 版本 {applicability["cpu_version_maximum_exclusive"]} 起已取消。'
+    elif 'cpu_version_minimum' in applicability:
+        code = 'CPU_VERSION_BELOW_MINIMUM'
+        detail = f'{opcode} 要求 CPU 版本至少为 {applicability["cpu_version_minimum"]}。'
+    else:
+        code = 'CPU_SERIAL_BELOW_MINIMUM'
+        detail = f'{opcode} 要求 CPU 序列号前五位至少为 {applicability["cpu_serial_first_five_minimum"]:05d}，当前已确认值低于要求。'
+    return ToolPreconditionError(code, detail +
         '请核对硬件或确认替代方案，不要重复提交同一指令。',
         details={'opcode': opcode, 'applicability': applicability, 'retryable': False})
 
@@ -683,8 +693,8 @@ def _create_program_candidate(
                                                    generation_handoff.get('raw_requirement')))
         applicability = bindings.applicability
         for issue in issues:
-            if issue['reason'] == 'cpu_serial_below_minimum':
-                raise _serial_error(issue['opcode'], applicability[issue['opcode']])
+            if issue['reason'] in _HARDWARE_REASONS:
+                raise _hardware_error(issue['opcode'], applicability[issue['opcode']])
         if issues:
             missing = list(dict.fromkeys(row['opcode'] for row in issues
                                          if row['reason'] == 'instruction_form_unresolved'))
@@ -929,8 +939,8 @@ class GenerationToolHandlers:
         except CompactProtocolError as error:
             diagnostic = getattr(error, 'binding_diagnostic', None)
             if diagnostic:
-                if diagnostic.get('reason') == 'cpu_serial_below_minimum':
-                    raise _serial_error(diagnostic['opcode'], diagnostic['expected']) from error
+                if diagnostic.get('reason') in _HARDWARE_REASONS:
+                    raise _hardware_error(diagnostic['opcode'], diagnostic['expected']) from error
                 actions = []
                 if diagnostic.get('opcode') and diagnostic.get('reason') == 'instruction_form_unresolved':
                     actions.append({'tool': 'search_plc_manual', 'arguments': {

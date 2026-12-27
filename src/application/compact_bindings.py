@@ -31,7 +31,8 @@ class CompactBindings:
         from plc.validation import _confirmed_instruction_versions
 
         self.plc_model = str(plc_model).strip().upper()
-        self.serial = _confirmed_instruction_versions(confirmed_spec).get("cpu_serial_first_five")
+        self.versions = _confirmed_instruction_versions(confirmed_spec)
+        self.serial = self.versions.get("cpu_serial_first_five")
         self.applicability = {}
         bindings = (confirmed_spec or {}).get("io_bindings")
         self.conditions = generation_input_conditions(bindings, plc_model=self.plc_model)
@@ -84,6 +85,9 @@ class CompactBindings:
         return value
 
     def _form(self, opcode, count=None):
+        from plc.native_scope import native_exclusion
+        if native_exclusion(opcode, self.plc_model):
+            return None
         from plc.instructions import (
             DEFAULT_INSTRUCTION_REGISTRY, GENERATION_FORBIDDEN_APP_INSTR_CATEGORIES,
             GENERATION_TYPED_OUTPUT_OPCODES,
@@ -111,7 +115,8 @@ class CompactBindings:
                 return None
             if "applicability" in signature:
                 key = "cpu_serial_first_five_minimum"
-                requirements[key] = max(requirements.get(key, 0), signature["applicability"][key])
+                if key in signature["applicability"]:
+                    requirements[key] = max(requirements.get(key, 0), signature["applicability"][key])
             params = [{**param, "name": param["name"].upper()} for param in signature["parameters"]]
             if len({param["name"] for param in params}) != count or (common is not None and params != common):
                 return None
@@ -124,6 +129,26 @@ class CompactBindings:
         return bind_operand_signature(spec.definition_facts, target=opcode, plc_model=self.plc_model,
             language="ladder", context={"project_mode": "native_ladder_instruction"},
             structural_requirements=requirements)
+
+    def _applicability(self, opcode, requirements):
+        from plc.native_scope import native_limit, native_requirement
+        limit = native_limit(opcode, self.plc_model)
+        minimum = max(requirements.get("cpu_serial_first_five_minimum", 0), limit.serial or 0 if limit else 0)
+        if minimum:
+            return {"cpu_serial_first_five_minimum": minimum,
+                    "status": "unverified" if self.serial is None else "passed" if self.serial >= minimum else "failed",
+                    **({"cpu_serial_check_required": True} if self.serial is None else {})}
+        if limit and (limit.version or limit.before) and self.versions.get("check_cpu_version"):
+            issue = native_requirement(opcode, self.plc_model, self.versions)
+            bounds = ({"cpu_version_maximum_exclusive": limit.before} if limit.before else
+                      {"cpu_version_minimum": limit.version})
+            if limit.earlier:
+                bounds.update(cpu_version_minimum=limit.earlier[0], other_minimum=limit.version,
+                              source=limit.source)
+            if issue and issue["status"] == "unverified":
+                bounds.update(cpu_version_check_required=True, reason=issue["reason"])
+            return {**bounds, "status": issue["status"] if issue else "passed"}
+        return None
 
     def _signature(self, opcode, count):
         key = opcode, count
@@ -158,14 +183,8 @@ class CompactBindings:
                         item["words"] = operand.word_count
                 params.append(item)
         result = {"form_ref": f"{self.plc_model}:{opcode}:{count}", "opcode": opcode, "parameters": params}
-        if requirements:
-            minimum = requirements["cpu_serial_first_five_minimum"]
-            result["applicability"] = {**requirements, "status": (
-                "unverified" if self.serial is None else "passed" if self.serial >= minimum else "failed")}
-            if self.serial is None:
-                # The public knowledge projection omits review labels. Keep
-                # the outstanding hardware check visible on the call itself.
-                result["applicability"]["cpu_serial_check_required"] = True
+        if condition := self._applicability(opcode, requirements):
+            result["applicability"] = condition
         self._forms[key] = result
         return result
 
@@ -204,11 +223,11 @@ class CompactBindings:
         # entry with no arity does not authorize arbitrary operands.
         bounded = spec.min_operands is not None and spec.max_operands is not None
         if bounded and not spec.definition_facts:
-            return spec.accepts_arity(count), None
+            return spec.accepts_arity(count), self._applicability(opcode, {})
         signature = self._signature(opcode, count)
         if signature:
             return True, signature.get("applicability")
-        return bounded and spec.accepts_arity(count), None
+        return bounded and spec.accepts_arity(count), self._applicability(opcode, {})
 
     def accepts_positional(self, opcode, count):
         accepted, condition = self.positional_binding(opcode, count)
@@ -248,6 +267,12 @@ class CompactBindings:
             raise CompactBindingError(path, "instruction_form_unresolved", actual=ref,
                                       expected={"plc_model": self.plc_model, "language": "ladder"}, opcode=opcode)
         if signature.get("applicability", {}).get("status") == "failed":
+            if "cpu_version_maximum_exclusive" in signature["applicability"]:
+                raise CompactBindingError(path, "cpu_version_retired", actual=self.versions["cpu_version"],
+                                          expected=signature["applicability"], opcode=opcode)
+            if "cpu_version_minimum" in signature["applicability"]:
+                raise CompactBindingError(path, "cpu_version_below_minimum", actual=self.versions["cpu_version"],
+                                          expected=signature["applicability"], opcode=opcode)
             raise CompactBindingError(path, "cpu_serial_below_minimum", actual=self.serial,
                                       expected=signature["applicability"], opcode=opcode)
         names = [item["name"] for item in signature["parameters"]]
@@ -333,7 +358,13 @@ def positional_form_issues(ladder, spec, bindings, *, previous=None):
                 if condition:
                     bindings.applicability[opcode] = condition
                     if condition["status"] == "failed":
-                        reason, actual, accepted = "cpu_serial_below_minimum", bindings.serial, False
+                        accepted = False
+                        if "cpu_version_maximum_exclusive" in condition:
+                            reason, actual = "cpu_version_retired", bindings.versions["cpu_version"]
+                        elif "cpu_version_minimum" in condition:
+                            reason, actual = "cpu_version_below_minimum", bindings.versions["cpu_version"]
+                        else:
+                            reason, actual = "cpu_serial_below_minimum", bindings.serial
                 elif not accepted and bindings.matches_stored_arity(opcode, len(operands)):
                     accepted = True
                     bindings.applicability[opcode] = {"status": "unverified", "basis": "stored_arity"}

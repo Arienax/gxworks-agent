@@ -406,6 +406,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_instruction_contract_alignment.py` | instruction registry/manual evidence/validator/schema/prompt alignment, including model-specific analog and zone-reset contracts |
 | `tests/test_instruction_expression_refresh.py` | independent ladder, ST and FBD interfaces when an ST expression is reviewed or withdrawn |
 | `tests/test_instruction_registry.py` | focused coverage for instruction registry |
+| `tests/test_native_instruction_scope.py` | Native LD forms, CPU/serial exclusions, version conditions and stored-source review |
 | `tests/test_cam_curves.py` | QD77MS and RD77GF4 coordinate CSV round trips, point-count convergence, continuity, synchronization and motor limits |
 | `tests/test_cam_sampling.py` | Flying-shear sampling, quantization, cyclic motion limits and minimum point counts against exhaustive subsets |
 | `tests/test_motion_control_regressions.py` | focused coverage for motion control regressions |
