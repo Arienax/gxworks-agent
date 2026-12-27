@@ -614,6 +614,9 @@ def reviewed_native_fact_groups(spec, opcode, operands, plc_model, *, dimensions
 
 def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     """Return independently qualified native parameter descriptions per slot."""
+    from plc.fx5_positioning import parameters as positioning_parameters
+    if motion := positioning_parameters(spec, opcode, operands, plc_model):
+        return motion
     result = [[] for _ in operands]
     if spec is None or len(spec.native_operand_order) != len(operands):
         return result
@@ -2717,6 +2720,8 @@ class InstructionRegistry:
             if "native_storage_manuals" in payload:
                 from plc.native_storage import storage_contracts
                 target_contracts.extend(storage_contracts(payload["native_storage_manuals"]))
+                from plc.fx5_positioning import positioning_contracts
+                target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

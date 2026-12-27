@@ -249,15 +249,21 @@
     {
       "cpu": "FX5U",
       "forms": [
-        "DRVTBL",
-        "DRVMUL"
+        "DRVTBL"
       ],
       "completion": {
         "device": "SM8029",
         "placement": "same_rung_parallel_branch"
       },
       "sources": [
-        {}
+        {
+          "manual_id": "jy997d55401ah",
+          "manual": "JY997D55401",
+          "revision": "AH",
+          "target_model": "FX5U",
+          "pdf_page": 482,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55401/jy997d55401ah.pdf"
+        }
       ]
     },
     {

@@ -389,6 +389,8 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
     from plc.ordered_source import buffer_memory_reference
     if spec is None:
         return []
+    from plc.fx5_positioning import specialize
+    spec = specialize(spec, opcode, operands, plc_model)
     if parameters is None:
         parameters = reviewed_native_operand_parameters(spec, opcode, operands, plc_model)
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode)

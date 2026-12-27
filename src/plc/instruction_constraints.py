@@ -126,6 +126,9 @@ def _device_kind_matches(condition, roles, tokens, model):
         raise UnknownInstructionSemantics('operand_device_binding_required')
     raw = tokens[roles.index(name.upper())]
     base = raw.strip().upper() if isinstance(raw, str) else ''
+    if len(kinds) == 1 and kinds[0] in {'Y', 'axis_number_word_or_literal'} and re.fullmatch(
+            r'K[+-]?[0-9]{1,10}|H[0-9A-F]{1,8}', base):
+        return kinds[0] == 'axis_number_word_or_literal'
     address = parse_device_address(base, model) if base else None
     if address is None:
         indexed = parse_indexed_device_address(base, model) if base else None
@@ -137,6 +140,10 @@ def _device_kind_matches(condition, roles, tokens, model):
     if set(kinds) <= special:
         return prefix in kinds
     if len(kinds) == 1:
+        if kinds[0] == 'Y':
+            return prefix == 'Y'
+        if kinds[0] == 'axis_number_word_or_literal':
+            return prefix != 'Y' and '.' not in base and not is_bit_device(base, model)
         if kinds[0] == 'ordinary_bit_excluding_F_T_ST_C_LC':
             return prefix not in special and is_bit_device(base, model)
         if kinds[0] == 'bit_excluding_F':
@@ -2078,6 +2085,15 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             detail = {**requirement, 'phase': phase}
             return {'status': 'failed', 'target': opcode, 'phase': phase,
                     'checks': [detail], 'findings': [detail], 'coverage': 'native_cpu_failure'}
+
+    if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
+        from plc.fx5_positioning import positioning_issue
+        if motion := positioning_issue(opcode, operands, plc_model, context or {}):
+            motion['phase'] = phase
+            if motion['status'] == 'failed':
+                return {'status': 'failed', 'target': opcode, 'phase': phase,
+                        'checks': [motion], 'findings': [motion], 'coverage': 'native_operand_failure'}
+            requirement = requirement or motion
 
     def with_requirement(report):
         if not requirement or any(r.get('code') == requirement['code'] and r.get('minimum') == requirement.get('minimum')

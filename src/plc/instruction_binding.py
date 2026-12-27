@@ -548,6 +548,8 @@ def scan_operand_access(op, args, model, *, device_state=None):
     directions = bmov_directions(op, args, model, device_state)
     reads, writes = analyze_instruction_access(op, args, plc_model=model, device_state=device_state)
     spec = registry.resolve_source_form(op, len(args), cpu=model)
+    from plc.fx5_positioning import specialize
+    spec = specialize(spec, op, args, model)
     counts = _point_counts(op, args, model, spec)
     if spec and not condition_connector(op):
         if spec.definition_facts and not directions:
