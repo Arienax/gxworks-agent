@@ -229,6 +229,11 @@ def parse_device_address(value, plc_model="FX3U"):
     maximum = limits[prefix]
     if maximum is not None and index > maximum:
         return None
+    if prefix in ('SM', 'SD') and (model.startswith('R') or bit is not None):
+        from plc.gx3_special import special_access
+        access = special_access(model, prefix, index, bit=int(bit, 16) if bit else None)
+        if access and access.get('access') == 'not_applicable':
+            return None
     regions = profile.get("device_regions", {}).get(prefix)
     if regions and not any(lo <= index <= hi for lo, hi in regions):
         return None
@@ -333,7 +338,8 @@ def device_address_status(value, plc_model="FX3U"):
                 (bit is None or prefix in profile.get('word_bit_prefixes', []) and int(bit, 16) <= 15)):
             if prefix in ('SM', 'SD'):
                 from plc.gx3_special import special_access
-                rule = special_access(model, prefix, int(match.group(2), device_address_radix(prefix, model)))
+                rule = special_access(model, prefix, int(match.group(2), device_address_radix(prefix, model)),
+                                      bit=int(bit, 16) if bit else None)
                 if rule and rule['access'] == 'not_applicable':
                     return 'invalid'
             return 'unverified'
@@ -470,6 +476,8 @@ def _validate_writable_device(value, path, plc_model="FX3U", *, opcode=None, all
     access = _source_access(writable_address, model)
     if access and opcode in access.get("instruction_writers", []):
         return
+    if access and access.get('access') == 'not_applicable':
+        _fail(path, f"{address} is not available on {model}")
     # Address-dependent latch and STL permissions are checked in the full
     # instruction traversal, where the confirmed project context is available.
     parsed = parse_device_address(writable_address, model)

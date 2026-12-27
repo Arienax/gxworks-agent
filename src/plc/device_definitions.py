@@ -172,25 +172,26 @@ def device_definition_targets(query, plc_model):
 
 def _permission_finding(device, cpu, write, context, opcode):
     from plc.gx3_special import special_access
-    match = re.fullmatch(r'(SM|SD)([0-9]+)(?:\.[0-9A-F])?', device)
+    match = re.fullmatch(r'(SM|SD)([0-9]+)(?:\.([0-9A-F]))?', device)
     if not match:
         return None
-    rule = special_access(cpu, match[1], int(match[2]), context=context)
+    rule = special_access(cpu, match[1], int(match[2]), context=context,
+                          bit=int(match[3], 16) if match[3] else None)
     if not rule:
         return None
     mode = rule['access']
     if mode == 'not_applicable':
         code, detail = 'DEVICE_NOT_APPLICABLE', 'not applicable to the selected CPU or configuration'
-    elif mode == 'conditional':
-        code, detail = 'DEVICE_CONDITIONS_MISSING', 'requires ' + ', '.join(rule['requires'])
     elif mode == 'read' and write and opcode not in rule.get('instruction_writers', ()):
         code, detail = 'DEVICE_SYSTEM_WRITE', 'read-only special device'
     elif mode == 'write' and not write:
         code, detail = 'DEVICE_WRITE_ONLY_READ', 'write-only special device'
+    elif rule.get('requires'):
+        code, detail = 'DEVICE_CONDITIONS_MISSING', 'requires ' + ', '.join(rule['requires'])
     else:
         return None
     return dict(code=code, device=device, cpu=cpu, write=write, permission=rule, definitions=[],
-                severity='unverified' if mode == 'conditional' else 'error',
+                severity='unverified' if code == 'DEVICE_CONDITIONS_MISSING' else 'error',
                 definition_status='unknown', message=f'{cpu} {device}: {code}: {detail}')
 
 

@@ -90,12 +90,11 @@ def _standard(cpu, profile, group):
     constraints = profile.setdefault('allocation_constraints', {})
     constraints.update(program_context='standard', parameter_ranges_independent=False)
     if mx:
+        from plc.gx3_special import add_mx_ranges
         basis = 'before_global_label_allocation'
         constraints['requires'] = ['device_settings', 'global_label_usage']
-        limits['SM'] = 424
-        for field in ('special_regions', 'device_regions'):
-            profile.setdefault(field, {})['SM'] = list(map(list, _CLOCKS))
-        allocation['SM'] = {'kind': 'system_device', 'numbering_coverage': 'subset'}
+        add_mx_ranges(profile)
+        _append(profile, 'word_bit_prefixes', 'SD')
     else:
         basis = 'series_outer_bound' if iqr else 'parameter_setting_range'
         constraints['requires'] = ['device_settings', 'available_device_memory']

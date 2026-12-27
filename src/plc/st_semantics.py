@@ -2393,9 +2393,9 @@ def gx3_call_form(cpu, name, arity, positional):
 def gx3_device_unavailable(cpu, base):
     # JY997D55401-AG pp. 58–67 / SH-082488ENG-J pp. 422–439.
     word = base.split('.')[0]
-    if match := re.fullmatch(r'(SM|SD)([0-9]+)', word):
+    if match := re.fullmatch(r'(SM|SD)([0-9]+)(?:\.([0-9A-F]))?', base):
         from plc.gx3_special import special_access
-        access = special_access(cpu, match[1], int(match[2]))
+        access = special_access(cpu, match[1], int(match[2]), bit=int(match[3], 16) if match[3] else None)
         if access and access['access'] == 'not_applicable':
             return True
     if gx3_target_identity(cpu)[0] == SERIES_IQF:

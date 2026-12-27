@@ -455,3 +455,80 @@ def test_fx5_access_in_structured_text_matches_device_table():
     for model in FX:
         report = inspect_st_program('SM8161 := TRUE;', plc_model=model)
         assert not [f for f in report['findings'] if f['severity'] == 'error']
+
+
+@pytest.mark.parametrize('model', R + LH + MX)
+def test_gx3_system_and_user_setting_sides(model):
+    from plc.gx3_special import special_access
+    from plc.validation import _is_read_only_special_device
+    assert parse_device_address('SD414.F', model) == ('SD', 414)
+    assert special_access(model, 'SD', 414)['access'] == 'read_write'
+    assert special_access(model, 'SM', 50)['access'] == 'read_write'
+    assert _is_read_only_special_device('SD0', model)
+    assert _is_read_only_special_device('SM700', model)
+    assert special_access(model, 'SM', 420)['instruction_writers'] == ['DUTY']
+
+
+def test_r_special_relay_requires_specific_cpu_and_firmware():
+    from plc.gx3_special import special_access
+    from plc.device_definitions import device_access_finding
+    assert special_access('R00CPU', 'SM', 772)['access'] == 'read_write'
+    assert special_access('R08SFCPU', 'SM', 772)['access'] == 'not_applicable'
+    for model in ('R04CPU', 'R04ENCPU'):
+        assert special_access(model, 'SM', 772)['access'] == 'conditional'
+        for version, tool, expected in [(16, '1.020W', 'not_applicable'), (17, '1.020W', 'read_write'),
+                                        (17, '1.019Z', 'not_applicable')]:
+            context = {'hardware': {'firmware_version': version}, 'software_version': tool}
+            assert special_access(model, 'SM', 772, context=context)['access'] == expected
+    for cpu, fw in [('R00CPU', 24), ('R04CPU', 57)]:
+        for v, status in [(fw - 1, 'not_applicable'), (fw, 'read_write')]:
+            access = special_access(cpu, 'SM', 1184, context={'firmware_version': v})
+            assert access['access'] == status and access['firmware_minimum'] == fw
+    assert device_access_finding('SM1184', 'R08SFCPU')['code'] == 'DEVICE_NOT_APPLICABLE'
+
+
+@pytest.mark.parametrize('model', [c for c in MX if c.startswith('MXF')])
+def test_mx_axis_speed_in_the_parameter_table_overrides_the_inconsistent_appendix(model):
+    from plc.gx3_special import special_access
+    from plc.validation import device_address_status
+    for axis in range(12):
+        for offset in range(7):
+            n = 5500 + 40 * axis + offset
+            assert parse_device_address('SD' + str(n), model) == ('SD', n)
+            access = special_access(model, 'SD', n)
+            assert access['access'] == ('read_write' if offset < 4 else 'read')
+            if offset in (4, 5):
+                expected = [1330, 2388] if model.startswith('MXF100S') else [1654, 3002]
+                assert access['source']['pdf_pages'] == expected
+    assert device_address_status('SD5587', model) == 'unverified'
+    assert device_address_status('SD5745', 'MXR300-16') == 'unverified'
+
+
+@pytest.mark.parametrize('model', ['MXF100-8', 'MXF100-16-EC', 'MXF100S-0'])
+def test_mx_adapter_setting_side_is_per_slot_and_signal(model):
+    from plc.gx3_special import special_access
+    from plc.device_definitions import device_access_finding
+    inputs = {'analog_adapter_1': 'FX5-4AD-ADP'}
+    outputs = {'analog_adapter_1': 'FX5-4DA-ADP'}
+    assert device_access_finding('SM6300', model, write=True)['severity'] == 'unverified'
+    assert device_access_finding('SM6300', model, write=True, context=inputs)['severity'] == 'error'
+    assert device_access_finding('SM6300', model, write=True, context=outputs) is None
+    assert special_access(model, 'SM', 6660, context=outputs)['requires'] == ['analog_adapter_2']
+    for num in (6338, 6339):
+        assert special_access(model, 'SM', num, context=inputs)['access'] == 'read'
+        assert special_access(model, 'SM', num, context=outputs)['access'] == 'read_write'
+    assert special_access(model, 'SD', 6300, context=inputs)['access'] == 'read_write'
+    assert special_access(model, 'SD', 6300, context={'analog_adapter_1': 'FX5-4AD-TC-ADP'})['access'] == 'read'
+    assert special_access(model, 'SD', 8861)['requires'] == ['SD8861_latch_enabled']
+
+
+def test_fx5uj_error_word_does_not_grant_all_module_positions():
+    from plc.validation import device_address_status
+    for token in ['SD8166', 'SD8166.9']:
+        assert device_address_status(token, 'FX5UJ') == 'valid'
+    for bit in 'ABCDEF':
+        token = 'SD8166.' + bit
+        assert device_address_status(token, 'FX5UJ') == 'invalid'
+        assert device_address_status(token, 'FX5S') == 'invalid'
+        assert device_address_status(token, 'FX5U') == 'valid'
+        assert device_address_status(token, 'FX5UC') == 'valid'
