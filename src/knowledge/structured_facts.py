@@ -737,6 +737,30 @@ def generation_aspects(query, *, language):
     return list(dict.fromkeys(['programming_semantics', *requested_aspects(query, language=language)]))
 
 
+def _execution_modes(facts, opcode):
+    """Compare active instruction drive conditions, not operand edges or mnemonic suffixes."""
+    names = {'pulse': 'pulse', 'continuous': 'continuous', 'rising_edge': 'pulse',
+             'execution_condition_rising_edge': 'pulse', 'while_on': 'continuous',
+             'each_scan_when_execution_condition_true': 'continuous',
+             'each_evaluation_when_execution_condition_true': 'continuous'}
+    modes = set()
+    for f in facts:
+        forms = f.get('scope', {}).get('forms')
+        if (f.get('status') != 'source_verified' or (forms and opcode and opcode not in forms)
+                or f.get('selection_applicability') == 'not_applicable'
+                or f.get('conditions') and f.get('selection_applicability') != 'applicable'):
+            continue
+        dim, value = f.get('dimension'), f.get('value') or {}
+        if dim in ('execution.form', 'execution.source_form'):
+            labels = (value.get('form'),)
+        elif dim in ('execution.trigger', 'execution.disabled_state'):
+            labels = (value.get('trigger'), value.get('trigger_mode'))
+        else:
+            continue
+        modes.update(names[label] for label in labels if isinstance(label, str) and label in names)
+    return modes
+
+
 def instruction_aspect_gap_reasons(packet, aspect, *, state, model, language):
     """Keep reviewed source limits apart from unfinished extraction.
 
@@ -760,6 +784,8 @@ def instruction_aspect_gap_reasons(packet, aspect, *, state, model, language):
     by_id = {fact['id']: fact for fact in facts}
     pending = [fact['id'] for fact in facts if str(fact.get('dimension', '')).startswith(family)]
     visited, reasons = set(), set()
+    if aspect == 'execution' and len(_execution_modes(facts, packet.get('target') or packet['value'].get('opcode'))) > 1:
+        reasons.add('source_conflict')
     if aspect == 'disabled' and state == 'unresolved':
         _disabled_call_output_coverage(facts, opcode=packet.get('target') or packet['value'].get('opcode'),
                                        model=model, language=language, gaps=reasons)
@@ -1318,6 +1344,8 @@ def _aspect_state(packet, aspect, *, model, language, query):
             selected = [fact for fact in selected if substantive_effect(fact) or _unresolved_programming_content(fact)
                         or fact.get('status') == 'conflict']
         if aspect == 'execution':
+            if len(_execution_modes(selected, packet.get('target') or value.get('opcode'))) > 1:
+                return 'unresolved'
             verified_forms = {fact.get('value', {}).get('form') for fact in selected
                               if fact.get('dimension') == 'execution.form' and fact.get('status') == 'source_verified'
                               and (not fact.get('conditions') or fact.get('selection_applicability') == 'applicable')}

@@ -412,3 +412,32 @@ def test_documented_effect_requires_result_and_bindings(kind, data, missing):
     assert not accepts(dict(data, full_source_relation_complete=False))
     assert not accepts(dict(data, unresolved_items=['result']))
     assert not accepts({**data, missing: 'unknown'})
+
+
+@pytest.mark.parametrize('other,details', [
+    ('execution.trigger', {'trigger': 'execution_condition_rising_edge'}),
+    ('execution.form', {'form': 'pulse'}),
+    ('execution.disabled_state', {'trigger': 'rising_edge'}),
+])
+def test_active_drive_modes_cannot_contradict_the_declared_execution_form(other, details):
+    from knowledge.structured_facts import _aspect_state, instruction_aspect_gap_reasons
+
+    base = dict(id='base', dimension='execution.form', value={'form': 'continuous'},
+                status='source_verified', verification='source_checked',
+                sources=[{'manual_id': 'fx3_programming_r', 'pdf_page': 565}],
+                scope={'models': ['FX3U'], 'languages': ['ladder'], 'forms': ['TCMP']})
+    second = dict(base, id='other', dimension=other, value=details)
+    packet = dict(target='TCMP', value=dict(facts=[base, second]))
+    scope = dict(model='FX3U', language='ladder')
+    state = _aspect_state(packet, 'execution', query='TCMP', **scope)
+    assert state == 'unresolved'
+    assert instruction_aspect_gap_reasons(packet, 'execution', state=state, **scope) == ['source_conflict']
+    second['scope'] = dict(base['scope'], languages=['st'])
+    assert _aspect_state(packet, 'execution', query='TCMP', **scope) == 'answered'
+    second['scope'] = base['scope']
+    second['conditions'] = [{'context': 'project_mode', 'equals': 'structured_ladder_block'}]
+    second['selection_applicability'] = 'unverified'
+    assert 'source_conflict' not in instruction_aspect_gap_reasons(packet, 'execution', state=state, **scope)
+    second.update(selection_applicability='applicable', value={'trigger': 'each_evaluation_when_execution_condition_true'},
+                  dimension='execution.trigger')
+    assert _aspect_state(packet, 'execution', query='TCMP', **scope) == 'answered'
