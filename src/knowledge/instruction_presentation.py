@@ -226,6 +226,37 @@ def _documented_relation(dimension, rule):
             return word and rule.get('remainder') == 'discard'
         return (op == 'sum' and isinstance(rule.get('signed'), bool) and equals(reads_destination_before_write=False)
                 and (rule.get('source_width_bits'), rule.get('result_width_bits')) in ((16, 32), (32, 64)))
+    if kind == 'counted_table':
+        # Copying a word is insufficient. The count and shifts are also
+        # observable, and a read can write back into the formal input.
+        if (not binds('table') or not equals(element_bits=16, count_at_offset=0, first_data_offset=1,
+                apply_delta='successful_operation_only', table_access='read_write')):
+            return False
+        if op in ('append', 'insert'):
+            if not binds('value') or not equals(pointer_delta=1) or rule['value'] == rule['table']:
+                return False
+        elif not binds('transfer_to') or not equals(pointer_delta=-1) or rule['transfer_to'] == rule['table']:
+            return False
+        if op == 'append':
+            return equals(write_offset='previous_count_plus_one')
+        if op == 'read_oldest':
+            return equals(read_offset=1, remaining='compact_forward_one_word')
+        if op == 'read_newest':
+            return equals(read_offset='previous_count')
+        return (binds('position') and equals(position_origin=1) and (
+            op == 'insert' and equals(following='move_back_one_word', upper_bound='previous_count_plus_one')
+            or op == 'delete' and equals(following='compact_forward_one_word', upper_bound='previous_count')))
+    if (kind == 'documented_processing' and rule.get('declaration_kind') == 'standard_function'
+            and binds('source', 'destination') and equals(output_type='same_as_data_input')):
+        if op in ('left_shift', 'right_shift', 'left_rotate', 'right_rotate'):
+            return (binds('count') and rule.get('low_bits') == {'WORD': 4, 'DWORD': 5}
+                    and rule.get('data_types') == ['WORD', 'DWORD']
+                    and (op.endswith('_rotate') or equals(vacant_bits=0)))
+        if op in ('bitwise_and', 'bitwise_or', 'bitwise_xor', 'bitwise_not'):
+            return (rule.get('data_types') == ['BOOL', 'WORD', 'DWORD'] and (
+                op == 'bitwise_not' or binds('inputs') and equals(minimum=2)
+                and (equals(maximum=2, inputs='s1..s2') or equals(maximum=28, inputs='s1..sN'))
+                and (op != 'bitwise_xor' or equals(set_bit_when='odd_count_of_set_input_bits'))))
     if kind == 'queue' and binds('source', 'target', 'span_including_pointer'):
         if op == 'read_oldest':
             return equals(order='FIFO', pointer=rule['source'], read_offset=1, pointer_delta=-1,
@@ -272,7 +303,7 @@ def substantive_effect(fact):
     dimension = fact.get('dimension') or ''
     if _documented_relation(dimension, value):
         return True
-    if dimension == 'effects.queue':
+    if dimension in ('effects.queue', 'effects.counted_table'):
         # A queue operation also updates the pointer. The generic copy
         # relation below cannot establish that side effect.
         return False
