@@ -821,3 +821,46 @@ def test_high_speed_transfer_st_distinguishes_n_and_destination():
         assert analysis.resolve(refs['D12'])['occupied_devices'] == ['D12', 'D13']
         invalid = inspect_st_program(code.replace('D30:U', '2'), plc_model=cpu)
         assert any(f.get('operand_index') == 2 for f in invalid['findings'])
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'FX5UC', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8'])
+def test_standard_bit_functions_have_an_explicit_eno_and_result_width(cpu):
+    from gx3.analysis import build_gx3_xref
+
+    source = ('D40:UD := ROL_E(M0,M1,D0:UD,33); D50:U := ROR(D2:U,22); '
+              'D52:U := SHL_E(M0,M2,D4:U,D6:U); D54:UD := NOT_E(M0,M3,D8:UD); '
+              'D56:U := AND_E(M0,M4,D10:U,D11:U); M60 := OR_E(M0,M5,M10,M11,M12); '
+              'M61 := XOR_E(M0,M6,' + ','.join(f'M{i}' for i in range(20, 48)) + ');')
+    report = inspect_st_program(source, plc_model=cpu)
+    assert report['status'] == 'passed', report['findings']
+    assert [r.get('effective_count') for r in report['calls'][:3]] == [1, 6, None]
+    devices = build_gx3_xref(_scope_project(cpu=cpu, text=source))['devices']
+    for n in range(1, 7):
+        assert [r['access'] for r in devices[f'M{n}']] == ['write'] * 4  # three POUs and one inline block
+    assert devices['D41'][0]['input_devices'] == ['M0', 'D0', 'D1']
+    assert devices['D55'][0]['input_devices'] == ['M0', 'D8', 'D9']
+    assert devices['M61'][0]['input_devices'] == ['M0'] + [f'M{i}' for i in range(20, 48)]
+    assert devices['D52'][0]['input_devices'] == ['M0', 'D4', 'D6']
+
+
+def test_bit_function_arity_and_hidden_pins_do_not_cross_other_interfaces():
+    from gx3.stdb import st_interfaces
+    from plc.gx3_st_devices import positional_accesses
+
+    for call in ('AND_E(M0,M1,M2)', 'OR_E(M0,M1,' + ','.join(['M3'] * 29) + ')',
+                 'XOR_E(M0,M1,D2:UD,D3:U)', 'NOT_E(M0,M1,M2,M3)', 'ROR_E(M0,D0:U,1)',
+                 'AND(M0,M1)', 'XOR(M0,M1,M2)'):
+        result = inspect_st_program(f'M40 := {call};', plc_model='FX5U')
+        assert result['status'] != 'passed', call
+    assert inspect_st_program('M40 := AND_E(M0,TRUE,M2,M3);', plc_model='FX5U')['status'] == 'failed'
+    pins = [(-1, 'AND_E'), (-2, 'EN'), (-3, 'ENO')] + [(i, f'IN{i}') for i in range(1, 29)]
+    rows = [dict(RowID=i, name=n, related_labels=[], **{'class': 'VAR_INPUT' if i > 0 else ''}) for i, n in pins]
+    group = dict(scope='function', LabelID=1, rows=rows)
+    interface = st_interfaces({'groups': {1: group}})['AND_E']
+    assert interface['ENO'] == 'VAR_OUTPUT'
+    assert positional_accesses('R04CPU', 'AND_E', interface, 4) == ('read', 'write', 'read', 'read')
+    assert positional_accesses('R04CPU', 'AND_E', interface, 31) == ()
+    rows[-1]['name'] = 'EXTERNAL'
+    foreign = st_interfaces({'groups': {1: group}})['AND_E']
+    assert 'ENO' not in foreign and positional_accesses('R04CPU', 'AND_E', foreign, 4) is None
+    assert positional_accesses('FX3U', 'AND_E', None, 4) is None

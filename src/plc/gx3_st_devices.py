@@ -40,13 +40,42 @@ def typed_words(model, base, suffix):
     return words
 
 
-# SHL/SHR: JY997D55801-AC pp.1324-1327, SH-081266ENG-AF pp.1483-1486,
-# SH-082172CHN-C pp.1377-1380, SH-082644ENG-E pp.1331-1334,
-# SH-082691ENG-F pp.1394-1397. These are functions, not ladder shift coils.
-def shift_accesses(cpu, name):
-    if name not in {'SHL', 'SHR', 'SHL_E', 'SHR_E'} or cpu not in _members():
+# Bit shifts, rotations and Boolean functions: JY997D55801-AC 1324–1334,
+# SH-081266ENG-AF 1483–1494, SH-082172CHN-C 1377–1388,
+# SH-082644ENG-E 1331–1342, SH-082691ENG-F 1394–1405.
+# ROL/ROR as functions return a value. Their LD names also denote instructions.
+SHIFTS = frozenset({'SHL', 'SHR', 'ROL', 'ROR'})
+BOOLEAN_EN = frozenset({'AND_E', 'OR_E', 'XOR_E', 'NOT_E'})
+
+
+def bit_function_pins(name):
+    """The saved declaration holds all 28 inputs even for a binary call."""
+    if name.removesuffix('_E') in SHIFTS:
+        return ('IN', 'N')
+    if name in BOOLEAN_EN:
+        return ('IN',) if name == 'NOT_E' else tuple(f'IN{k}' for k in range(1, 29))
+    return ()
+
+
+def bit_function_accesses(cpu, name, arity, parameters=None):
+    pins = bit_function_pins(name)
+    if not pins:
         return None
-    return ('read', 'write', 'read', 'read') if name.endswith('_E') else ('read', 'read')
+    enabled = name.endswith('_E')
+    if parameters is None:
+        if cpu not in _members():
+            return None
+    else:
+        signature = {'EN': 'VAR_INPUT', 'ENO': 'VAR_OUTPUT'} if enabled else {}
+        signature.update(dict.fromkeys(pins, 'VAR_INPUT'))
+        if tuple(parameters.items()) != tuple(signature.items()):
+            return None
+    prefix = ('read', 'write') if enabled else ()
+    n = len(pins) if arity is None else arity - len(prefix)
+    minimum = 2 if len(pins) == 28 else len(pins)
+    if minimum <= n <= len(pins):
+        return prefix + ('read',) * n
+    return ()
 
 
 # OUT_T, OUTH, OUT_C in the five programming manuals. Only the FX5
@@ -118,9 +147,4 @@ def positional_accesses(cpu, name, parameters, arity=None):
         # GX Works3 1.105K, new ST editor functions, entry 35. EN omission
         # applies only to instructions, never to standard functions with EN.
         return roles[1:] if arity == len(roles) - 1 else roles
-    if parameters is None:
-        return shift_accesses(cpu, name)
-    if name in {'SHL_E', 'SHR_E'} and parameters == {
-            'EN': 'VAR_INPUT', 'ENO': 'VAR_OUTPUT', 'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}:
-        return ('read', 'write', 'read', 'read')
-    return None
+    return bit_function_accesses(cpu, name, arity, parameters)

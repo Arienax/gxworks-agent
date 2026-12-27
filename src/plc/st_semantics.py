@@ -10,8 +10,8 @@ from copy import copy
 import re
 from plc.identifiers import GX2_NAME, GX3_NAME
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
-from plc.gx3_st_devices import (START_EDGES, TYPES as _GX3_SUFFIX_TYPES, instruction_accesses, sequence_accesses,
-                                shift_accesses, tc_base, tc_support, typed_words)
+from plc.gx3_st_devices import (BOOLEAN_EN, START_EDGES, TYPES as _GX3_SUFFIX_TYPES, bit_function_accesses,
+                                instruction_accesses, sequence_accesses, tc_base, tc_support, typed_words)
 from plc.gx3_conversion import qualified as gx3_conversion
 from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members, target_series
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
@@ -2396,8 +2396,8 @@ def gx3_call_form(cpu, name, arity, positional):
     if name == 'PID':
         from plc.native_pid import st_support
         return 'unavailable' if st_support(cpu) is False else 'unverified'
-    if roles := shift_accesses(cpu, name):
-        return 'bound' if positional and len(roles) == arity else 'unverified'
+    if (accesses := bit_function_accesses(cpu, name, arity)) is not None:
+        return 'bound' if positional and accesses else 'unverified'
     if tc_support(cpu, name) is False:
         return 'unavailable'
     signature = gx3_input_signature(cpu, name)
@@ -2833,6 +2833,46 @@ class GX3Inspector(Inspector):
         self.calls[-1].update(coil=coil, base_device=base, preset_bits=32 if kind.startswith('L') else 16)
         return 'BOOL'
 
+    def bit_function_call(self, name, values, types, offset):
+        enabled = name.endswith('_E')
+        if enabled:
+            eno = values[1]
+            try:
+                constant = eno[0] == 'atom' and literal_value(eno[1]) is not None
+            except ValueError:
+                return None  # expression_type has reported the malformed literal
+            if eno[0] not in {'atom', 'index', 'member'} or constant:
+                self.finding('ST_WRITE_TARGET', f'{name} ENO requires a writable BOOL', offset=eno[-1])
+                return None
+            if types[:2] != ['BOOL', 'BOOL']:
+                self.finding('GX3_CALL_COVERAGE', f'{name} requires BOOL for EN and ENO',
+                             offset=offset, severity='unverified')
+                return None
+            values, types = values[2:], types[2:]
+        if name in BOOLEAN_EN:
+            if types[0] in {'BOOL', 'WORD', 'DWORD'} and len(set(types)) == 1:
+                return types[0]
+        else:
+            source, count = values
+            width = {'WORD': 16, 'DWORD': 32}.get(types[0])
+            if (width and source[0] in {'atom', 'member', 'index', 'call'}
+                    and (source[0] != 'atom' or '#' not in source[1])):
+                # Only the low four or five bits select the shift or rotation.
+                # Never fold a run-time count to a literal.
+                if count[0] == 'atom' and re.fullmatch(r'[0-9]{1,5}', count[1]) and int(count[1]) <= 32767:
+                    self.calls[-1].update(source_bits=width, effective_count=int(count[1]) % width)
+                    return types[0]
+                if types[1] == 'WORD' and count[0] in {'atom', 'member', 'index'}:
+                    self.calls[-1].update(source_bits=width)
+                    return types[0]
+        example = ('M2' if name == 'NOT_E' else 'M2, M3') if name in BOOLEAN_EN else 'D0:U, 1'
+        if enabled:
+            example = 'M0, M1, ' + example
+        self.finding('GX3_CALL_COVERAGE', f'{name} operand types need native verification',
+                     offset=offset, severity='unverified',
+                     suggested_fix=f'Checked positional form: {name}({example})')
+        return None
+
     def call(self, node, *, statement_context=False):
         _, name, args, offset = node
         try:
@@ -2868,8 +2908,8 @@ class GX3Inspector(Inspector):
 
         values = [arg[3] if arg[0] == 'named' else arg for arg in args]
         positional = all(arg[0] != 'named' for arg in args)
-        shift = shift_accesses(self.model, name) if instance is None and not definition else None
-        shape = bool(shift and positional and len(shift) == len(values))
+        bit_roles = (bit_function_accesses(self.model, name, len(values))
+                     if instance is None and not definition and positional else None)
         types = []
         tc = tc_support(self.model, name) if instance is None and not definition else None
         conversion = gx3_conversion(name, self.model) if instance is None and not definition else None
@@ -2882,7 +2922,7 @@ class GX3Inspector(Inspector):
             roles = None
         pid = name == 'PID' and instance is None and not definition
         for index, value in enumerate(values):
-            write = (roles and roles[index] in {'write', 'read_write'} or shape and shift[index] == 'write')
+            write = (roles and roles[index] in {'write', 'read_write'} or bit_roles and bit_roles[index] == 'write')
             types.append(self.expression_type(value, write=bool(write)))
         self.calls.append(dict(name=name, kind='unbound' if instance or definition else 'instruction',
                                operands=[_literal(v) for v in values], offset=offset))
@@ -2915,31 +2955,8 @@ class GX3Inspector(Inspector):
                 self.finding('GX3_CALL_COVERAGE', 'Check the MOV enable and word operands',
                              offset=offset, severity='unverified')
             return 'BOOL'
-        if shift:
-            if shape and len(shift) == 4:
-                eno = values[1]
-                try:
-                    constant = eno[0] == 'atom' and literal_value(eno[1]) is not None
-                except ValueError:
-                    return None  # expression_type already reported the malformed literal
-                if eno[0] not in {'atom', 'index', 'member'} or constant:
-                    self.finding('ST_WRITE_TARGET', f'{name} ENO requires a writable BOOL', offset=eno[-1])
-                    return None
-            if shape and (len(shift) == 2 or types[:2] == ['BOOL', 'BOOL']):
-                source, count = values[-2:]
-                width = {'WORD': 16, 'DWORD': 32}.get(types[-2])
-                # The low four or five bits of n select the effective shift.
-                # Preserve the original argument. Typed literals and other
-                # overloads require a separate native check.
-                if (width and source[0] in {'atom', 'member', 'index', 'call'}
-                        and (source[0] != 'atom' or '#' not in source[1])
-                        and count[0] == 'atom' and re.fullmatch(r'[0-9]{1,5}', count[1])
-                        and int(count[1]) <= 32767):
-                    self.calls[-1].update(source_bits=width, effective_count=int(count[1]) % width)
-                    return types[-2]
-            example = f'{name}(M0, M1, D0:U, 1)' if len(shift) == 4 else f'{name}(D0:U, 1)'
-            self.finding('GX3_CALL_COVERAGE', f'{name} call form or operand types need native verification',
-                         offset=offset, severity='unverified', suggested_fix=f'Checked positional form: {example}')
+        if bit_roles:
+            return self.bit_function_call(name, values, types, offset)
         elif conversion and form == 'bound':
             return self.conversion_call(name, conversion, values, types, offset)
         elif conversion and positional:

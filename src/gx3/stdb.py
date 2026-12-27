@@ -3,6 +3,7 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Decode ST bodies using the shared tree-sitter frontend."""
+from plc.gx3_st_devices import bit_function_pins
 from plc.st_frontend import BACKEND, STParseError, parse_source
 from plc.st_references import STReferences
 
@@ -22,9 +23,11 @@ def st_interfaces(labels):
         # class. A non-enabled function may contain the same hidden rows.
         pins = {row["RowID"]: row["name"].upper() for row in group["rows"]
                 if row["RowID"] in {-1, -2, -3} and row.get("name")}
-        if (group["scope"] == "function" and pins.get(-1) in {"SHL_E", "SHR_E"}
+        function = pins.get(-1, "")
+        if (group["scope"] == "function" and function.endswith("_E")
                 and pins.get(-2) == "EN" and pins.get(-3) == "ENO"
-                and params == {"IN": "VAR_INPUT", "N": "VAR_INPUT"}):
+                and (inputs := bit_function_pins(function)) and tuple(params) == inputs
+                and all(cls == "VAR_INPUT" for cls in params.values())):
             params = {"EN": "VAR_INPUT", "ENO": "VAR_OUTPUT", **params}
         for row in group["rows"]:
             if row["RowID"] == -1 and row["name"]:
