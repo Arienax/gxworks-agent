@@ -1422,7 +1422,8 @@ def test_native_warning_review_keeps_candidate_static_fields_consistent(code, so
     from application.native_st import bind_verification
     from tests.test_plc_core_boundary import native_warning_receipt
     snapshot = {'cpu': 'FX3U/FX3UC', 'project': {},
-        'selected_program': {'program': 'MAIN.Program.pou', 'name': 'MAIN', 'task_bindings': [], 'st_text': source}}
+        'selected_program': {'program': 'MAIN.Program.pou', 'name': 'MAIN', 'kind': 'program',
+                             'task_bindings': [], 'st_text': source}}
     metadata = {'plc_model': 'FX3U', 'validation': {}}
     inspection = bind_verification(metadata, snapshot, compile_status='passed',
         native_receipt=native_warning_receipt(code))

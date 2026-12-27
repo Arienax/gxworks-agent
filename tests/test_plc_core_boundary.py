@@ -65,6 +65,31 @@ def test_warning_review_never_closes_without_current_native_evidence(damage):
     assert report['status'] == 'unverified'
 
 
+@pytest.mark.parametrize('target,menu,code,expected', [
+    ('FX3UC', 'FX3U/FX3UC', 'C9215', 'passed'),
+    ('L02', 'L02/L02-P', 'C9215', 'passed'),
+    ('Q03UDV', 'Q03UDV', 'C9215', 'passed'),
+    ('Q03UDV', 'FX3U/FX3UC', 'C9215', 'unverified'),
+    ('FX3U', 'Q03UDV', 'F0207', 'unverified'),
+    ('FX3U', 'FX3UC', 'C9215', 'unverified'),
+    ('FX3U/FX3UC', 'FX3U', 'F0207', 'unverified'),
+    ('FX3U', None, 'C9215', 'unverified'),
+    ('Q03UDV', 'Q03UDV', 'F0207', 'unverified'),
+    ('L02', 'L02/L02-P', 'F0207', 'unverified'),
+])
+def test_native_warning_identity_and_reset_device_must_belong_to_reviewed_target(target, menu, code, expected):
+    from plc.st_validation import inspect_st_program, review_native_warnings
+
+    receipt = native_warning_receipt(code)
+    receipt['identity']['cpu_menu'] = menu
+    source = 'IF D0 < 0 THEN D10:=1; END_IF;'
+    receipt_before = dict(receipt['identity'])
+    report = review_native_warnings(source, inspect_st_program(source, plc_model=target), receipt,
+                                    owner='MAIN', plc_model=target)
+    assert report['status'] == expected
+    assert receipt['identity'] == receipt_before
+
+
 @pytest.mark.parametrize('cpu', ['Q00U', 'Q03UDV', 'Q06UDEH', 'L02', 'L06', 'L26'])
 @pytest.mark.parametrize('bits,result,expected', [
     (32, 0.0, 'passed'), (32, 2**-127, 'passed'), (32, 2**128, 'failed'),
