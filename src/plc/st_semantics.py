@@ -586,6 +586,10 @@ class _DeviceInspector:
                 (f'{name} has no direct ST call form for {self.model}' if wrong_form else
                  f'ST call form for {name} is unverified for {self.model}'), offset=offset,
                 severity='error' if wrong_form else 'unverified', suggested_fix=call_hint(self.model, name))
+            if native and not wrong_form:
+                # A known native spelling can identify a missing ST executor.
+                # It cannot supply the ST parameter binding.
+                self.findings[-1]['opcode'] = native.opcode
             for arg in args:
                 self.value_type(arg[3] if arg[0] == 'named' else arg)
             return 'unknown'
