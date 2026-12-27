@@ -11,6 +11,10 @@ import re
 
 _MODELS = {'FX3U', 'FX3UC', 'FX3U/FX3UC'}
 _FORMS = {'SORT', 'SORT2', 'DSORT2'}
+_OLDER_SORT = {
+    **dict.fromkeys(('FXU', 'FX2C', 'FXU/FX2C'), ('JY992D48301', 'J', (21, 203))),
+    **dict.fromkeys(('FX2N', 'FX2NC', 'FX2N/FX2NC'), ('JY992D88101', 'E', (217,))),
+}
 _TRANSFERS = {'BMOV', 'BMOVP', 'FMOV', 'FMOVP', 'DFMOV', 'DFMOVP'}
 _FX3 = ('FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC')
 _SHIFT_PAGES = {'SFTR': 303, 'SFTL': 305, 'WSFR': 308, 'WSFL': 310}
@@ -104,16 +108,22 @@ def _number(value):
     return None
 
 
+def has_table(opcode, model):
+    return ((opcode == 'SORT' and model in _OLDER_SORT)
+            or (model in _MODELS and opcode in _FORMS))
+
+
 def table_issue(opcode, args, model):
-    if model not in _MODELS or opcode not in _FORMS or not isinstance(args, (tuple, list)) or len(args) != 5:
+    if not has_table(opcode, model) or not isinstance(args, (tuple, list)) or len(args) != 5:
         return None
     rows, cols, key = map(_number, (args[1], args[2], args[4]))
 
     def issue(i, message):
-        pages = [420, 421, 422] if opcode == 'SORT' else [545, 546, 548]
+        book, revision, pages = _OLDER_SORT.get(model, (
+            'JY997D16601', 'R', (420, 421, 422) if opcode == 'SORT' else (545, 546, 548)))
         return {'severity': 'error', 'code': 'PLC_SORT_TABLE_RANGE', 'operand_index': i,
                 'message': f'{opcode} {message}', 'dimension': 'constraints.operand_range',
-                'source': {'manual_number': 'JY997D16601', 'revision': 'R', 'pdf_pages': pages}}
+                'source': {'manual_number': book, 'revision': revision, 'pdf_pages': list(pages)}}
 
     if opcode == 'SORT' and re.fullmatch('[DR][0-9]+', str(args[1]), re.I):
         return issue(1, 'row count requires a K or H constant')
@@ -135,19 +145,22 @@ def table_issue(opcode, args, model):
             last = first + count - 1
             if parse_device_address(f'{family}{last}', model) is None:
                 return issue(i, f'table occupies {count} words ending outside {model} at {family}{last}')
-            if opcode != 'SORT' and spans and spans[0][0] == family and 0 < abs(first - spans[0][1]) < count:
+            if ((model in _OLDER_SORT or opcode != 'SORT') and spans and spans[0][0] == family
+                    and 0 < abs(first - spans[0][1]) < count):
                 return issue(i, 'source and result tables must not partially overlap')
             spans.append((family, first))
     return None
 
 
 def table_layout(operand_order, opcode, model):
-    if (model not in _MODELS or opcode not in _FORMS or operand_order != ('S', 'M1', 'M2', 'D', 'N')):
+    if not has_table(opcode, model) or operand_order != ('S', 'M1', 'M2', 'D', 'N'):
         return None
     width = 32 if opcode == 'DSORT2' else 16
-    integer = {'kind': 'int', 'bits': 32, 'signed': True}
+    # Use the same symbols as the typed FNC69 record. A valid table is
+    # at most 32 * 6 * 2 words and both dimensions are strictly positive.
+    integer = {'kind': 'int', 'bits': 16, 'signed': False}
     count = {'op': 'mul', 'type': integer, 'args': [
-        {'op': 'parameter', 'name': key, 'type': integer} for key in ('M1', 'M2')]}
+        {'op': 'parameter', 'name': key, 'type': integer} for key in ('m1', 'm2')]}
     if width == 32:
         count = {'op': 'mul', 'type': integer, 'args': [count, {'op': 'constant', 'value': 2, 'type': integer}]}
     return {'word_count': count, 'element_bits': width, 'device_unit_bits': 16, 'single_scalar': False}

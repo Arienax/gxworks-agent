@@ -1095,9 +1095,23 @@ def test_fnc149_table_sort_has_distinct_storage_and_limits(cpu, op, bits):
     assert table_issue('SORT', ['D0', 'K33', 'K2', 'D30', 'K3'], 'Q03UDV') is None
 
 
-@pytest.mark.parametrize('cpu', ['FX3U', 'FX3UC'])
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2C', 'FXU/FX2C', 'FX2N', 'FX2NC', 'FX2N/FX2NC', 'FX3U', 'FX3UC'])
 def test_fnc69_does_not_lose_a_table_to_two_equivalent_length_expressions(cpu):
     from plc.ir import analyze_instruction_access
     reads, writes = analyze_instruction_access('SORT', ['D0', 'K3', 'K2', 'D30', 'K1'], plc_model=cpu)
     assert set(reads) == {f'D{i}' for i in range(6)}
     assert set(writes) == {'M8029', *(f'D{i}' for i in range(30, 36))}
+
+
+@pytest.mark.parametrize('cpu,revision', [('FXU', 'J'), ('FX2C', 'J'), ('FX2N', 'E'), ('FX2NC', 'E')])
+def test_older_table_sort_allows_in_place_but_rejects_partial_overlap(cpu, revision):
+    from plc.fx_tables import table_issue
+    from plc.ir import analyze_instruction_access
+    assert table_issue('SORT', ['D10', 'K3', 'H2', 'D10', 'D25'], cpu) is None
+    issue = table_issue('SORT', ['D10', 'K3', 'H2', 'D15', 'D25'], cpu)
+    assert issue['source']['revision'] == revision and issue['operand_index'] == 3
+    assert table_issue('SORT', ['D10', 'K3', 'H2', 'D16', 'D25'], cpu) is None
+    assert table_issue('SORT2', ['D10', 'K3', 'H2', 'D15', 'D25'], cpu) is None
+    reads, writes = analyze_instruction_access('SORT', ['D10', 'K3', 'H2', 'D10', 'D25'], plc_model=cpu)
+    assert set(reads) == {'D25', *(f'D{i}' for i in range(10, 16))}
+    assert set(writes) == {'M8029', *(f'D{i}' for i in range(10, 16))}

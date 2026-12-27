@@ -429,9 +429,10 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
         return reads, writes
     if plc_model not in SUPPORTED_PLC_MODELS:
         return reads, writes
-    if (plc_model in {'FX3U', 'FX3UC'} and opcode in {'SORT', 'SORT2', 'DSORT2'}
-            and len(operands) == 5):
-        # JY997D16601-R pp.421,546,548. Only FNC149 selects descending order.
+    from plc.fx_tables import has_table
+    if len(operands) == 5 and has_table(opcode, plc_model):
+        # JY992D48301-J p.203, JY992D88101-E p.217, JY997D16601-R pp.421,546,548.
+        # Only FNC149 selects descending order.
         writes.add('M8029')
         if opcode != 'SORT':
             reads.add('M8165')

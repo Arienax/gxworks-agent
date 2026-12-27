@@ -635,6 +635,12 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
         from plc.fx_tables import table_layout
         if layout := table_layout(order, opcode, plc_model):
             for index in (0, 3):
+                for item in result[index]:
+                    region = item.get('word_device_layout') or {}
+                    text = region.get('word_count')
+                    expected = '2*m1*m2' if opcode == 'DSORT2' else 'm1*m2'
+                    if isinstance(text, str) and ''.join(text.split()).lower() == expected:
+                        region.update(copy.deepcopy(layout))
                 if not any('word_count' in item.get('word_device_layout', {}) for item in result[index]):
                     result[index].append({'name': order[index], 'word_device_layout': copy.deepcopy(layout)})
     return result
