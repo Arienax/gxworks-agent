@@ -389,6 +389,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
     from plc.ordered_source import buffer_memory_reference
     if spec is None:
         return []
+    from plc.fx_registers import areas as file_areas
+    if areas := file_areas(spec, opcode, operands, plc_model):
+        return [area.region(expand=True) for area in areas]
     from plc.fx5_positioning import specialize
     spec = specialize(spec, opcode, operands, plc_model)
     if parameters is None:

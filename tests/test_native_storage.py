@@ -211,3 +211,73 @@ def test_native_move_always_needs_source_and_destination(cpu):
             assert f'requires exactly 2 operands; received {len(values)}' in item['message']
         n = 2 if op.startswith('D') else 1
         assert_access(cpu, op, 'D0 D10', points(0, n), points(10, n))
+
+
+@pytest.mark.parametrize('cpu', ('FX3G', 'FX3GC', 'FX3U', 'FX3UC'))
+def test_extension_file_transfer_has_an_implicit_same_numbered_operand(cpu):
+    from plc.scan_flow import _storage
+    for op, directions in [('LOADR', ('ER', 'R')), ('RWER', ('R', 'ER'))]:
+        expected = tuple(points(17, 3, prefix) for prefix in directions)
+        for token in (op, op + 'P'):
+            assert_access(cpu, token, 'R17 H3', *expected)
+            reads, writes, regions, _, _ = _storage(token, ('R17', 'K3'), cpu)
+            assert (reads, writes) == expected
+            assert {(r.space, r.access, r.start, r.length) for r in regions} == {
+                (directions[0], 'read', 17, 3), (directions[1], 'write', 17, 3)}
+        dynamic = analyze_instruction_access_regions(op, ['R17Z0', 'D4'], plc_model=cpu)
+        assert {r['head'] for r in dynamic} == {'R17Z0', 'ER17Z0'}
+        assert all(set(r['dependencies']) == {'D4', 'Z0'} and 'resolved_count' not in r for r in dynamic)
+
+
+@pytest.mark.parametrize('cpu', ('FX3U', 'FX3UC'))
+def test_saver_budget_never_shrinks_the_sector_and_initer_does_not_read_ram(cpu):
+    from plc.scan_flow import _storage
+
+    ram = points(2048, 2048, 'R')
+    flash = points(2048, 2048, 'ER')
+    for count in ('K0', 'K1', 'K128', 'H800'):
+        assert_access(cpu, 'SAVER', 'R2048 ' + count + ' D0', ram, flash | {'D0', 'M8029'})
+    assert_access(cpu, 'INITERP', 'R2048 K1', set(), flash)
+    assert_access(cpu, 'INITRP', 'R2048 K1', set(), flash | ram)
+    conditional = analyze_instruction_access_regions('INITR', ['R2048', 'K1'], plc_model=cpu)
+    assert [(r['head'], r['resolved_count'], r['condition']['equals']) for r in conditional] == [
+        ('ER2048', 2048, 'present')]
+    reads, writes, regions, _, _ = _storage('INITER', ('R2048Z1', 'K2'), cpu)
+    assert reads == {'Z1'} and writes == {'ER2048Z1'}
+    assert any(r.space == 'ER' and r.index == 'Z1' and r.length == 4096 for r in regions)
+
+
+def test_logr_payload_and_position_words_have_distinct_access():
+    # JY997D16601-R p.734 gives R2048 to R6143, position bits from R5900.
+    writes = points(2048, 4096, 'R') | points(2048, 4096, 'ER') | {'D100'}
+    controls = points(5900, 244, 'R')
+    assert_access('FX3U', 'LOGRP', 'D1 K2 R2048 K2 D100', controls | {'D1', 'D2'}, writes)
+    dynamic = analyze_instruction_access_regions('LOGR', 'D1 D4 R2048 K2 D100'.split(), plc_model='FX3UC')
+    source, = [r for r in dynamic if r['head'] == 'D1']
+    assert source['dependencies'] == ['D4'] and 'resolved_count' not in source
+
+
+def test_extension_word_count_zero_and_partial_transfer_boundaries():
+    from plc.scan_flow import _storage
+    reads, writes, regions, _, _ = _storage('LOADR', ('R0', 'K0'), 'FX3U')
+    assert len(reads) == len(writes) == 32768
+    assert 'R32767' in writes and 'ER32767' in reads
+    assert all(r.length == 32768 for r in regions)
+    assert_access('FX3G', 'RWER', 'R23998 K4', {'R23998', 'R23999'}, {'ER23998', 'ER23999'})
+    assert not analyze_instruction_access('LOADR', ['R0', 'K0'], plc_model='FX3S')[1]
+    assert not analyze_instruction_access('INITER', ['R0', 'K1'], plc_model='FX3G')[1]
+
+
+@pytest.mark.parametrize('cpu,line,index', [
+    ('FX3G', 'LOADRP R0 K0', 1), ('FX3GC', 'RWER R23999 K2', 0),
+    ('FX3U', 'SAVER R2049 K1 D0', 0), ('FX3UC', 'SAVER R2048 D0 D1', 1),
+    ('FX3U', 'SAVER R0 K2049 D0', 1), ('FX3U', 'SAVER R0 K10 K1', 2),
+    ('FX3U', 'LOADR R1 K0', 0), ('FX3U', 'INITER R30720 K2', 0),
+    ('FX3U', 'LOGR C199 K2 R2048 K1 D10', 0), ('FX3UC', 'LOGR D1 K2 R0Z0 K1 D100', 2),
+    ('FX3UC', 'LOGRP D1 K2 R0 K0 D100', 3), ('FX3U', 'INITR D0 K1', 0)])
+def test_extension_register_storage_and_per_cycle_limits(cpu, line, index):
+    token, *args = line.split()
+    check = check_instruction_constraints(token, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+    first = check['findings'][0]
+    assert check['status'] == 'failed' and first['code'] == 'FX_EXTENSION_REGISTER_OPERAND'
+    assert first['operand_index'] == index and first['sources'][0]['manual_number'] == 'JY997D16601'

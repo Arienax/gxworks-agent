@@ -2842,6 +2842,8 @@ class InstructionRegistry:
                 target_contracts.extend(timing(payload["native_storage_manuals"]))
                 from plc.native_bytes import contracts as byte_contracts
                 target_contracts.extend(byte_contracts(payload["native_storage_manuals"]))
+                from plc.fx_registers import contracts as file_contracts
+                target_contracts.extend(file_contracts(payload["native_storage_manuals"]["fx3"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

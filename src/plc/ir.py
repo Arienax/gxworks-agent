@@ -430,6 +430,10 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     if plc_model not in SUPPORTED_PLC_MODELS:
         return reads, writes
     from plc.fx_tables import has_table
+    if opcode == 'SAVER' and len(operands) == 3:
+        from plc.fx_registers import matches
+        if matches(spec, opcode, plc_model):
+            writes.add('M8029')
     from plc.native_storage import rotation_carry
     carry_read, carry_written = rotation_carry(opcode, operands, plc_model)
     reads.update(carry_read)
@@ -686,6 +690,22 @@ def _ordinary_instruction_access(
         if reset_range is not None:
             return reads, reset_range
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(operands or []), cpu=plc_model)
+    from plc.fx_registers import areas as file_areas
+    if areas := file_areas(spec, op, operands, plc_model):
+        for area in areas:
+            reads.update(area.dependencies)
+            points = reads if area.access == 'read' else writes
+            # An indexed or runtime-sized range supplies its head only.
+            # The unresolved expression accompanies it in the region view.
+            if area.index or area.size is None:
+                points.add(area.head)
+            else:
+                points.update(area.space + str(area.first + i) for i in range(area.size))
+        if include_state:
+            state_reads, state_writes = _instruction_state_access(spec, op, operands, plc_model)
+            reads.update(state_reads)
+            writes.update(state_writes)
+        return reads, writes
     from plc.device_identity import external_operand_reference, digit_specified_operand_reference
     from plc.instructions import (reviewed_native_operand_parameters, reviewed_comment_device_identity,
                                   reviewed_remote_device_identity, reviewed_direct_access_output_identity)

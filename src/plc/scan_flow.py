@@ -241,6 +241,9 @@ def _storage(op, args, model, *, device_state=None):
     from plc.native_storage import bmov_directions
     directions = bmov_directions(op, args, model, device_state)
     reads, writes, counts, spec = scan_operand_access(op, args, model, device_state=device_state)
+    from plc.fx_registers import areas as file_areas, scan_regions
+    if areas := file_areas(spec, op, args, model):
+        return reads, writes, scan_regions(areas, reads, writes), spec, set()
     regions, unknown = [], set()
     if len(directions) > 1:
         unknown.add('bmov_direction')

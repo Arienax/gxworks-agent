@@ -2063,6 +2063,17 @@
     ]
   },
   "supplemental_encodings": {
+    "0563052605": ["LOADR", 2],
+    "066305260206": ["LOADRP", 2],
+    "0563072705": ["SAVER", 3],
+    "0563052805": ["INITR", 2],
+    "066305280206": ["INITRP", 2],
+    "05630b2905": ["LOGR", 5],
+    "06630b290206": ["LOGRP", 5],
+    "0563052c05": ["RWER", 2],
+    "0663052c0206": ["RWERP", 2],
+    "0563052d05": ["INITER", 2],
+    "0663052d0206": ["INITERP", 2],
     "0553072105": [
       "ANR",
       0
@@ -2742,6 +2753,50 @@
         "evidence": "native encoding observation: the stored headers were read from the FX3 native compiler (FX3U/FX3UC programme headers), and the FX applied instruction header is one format across the FX series. A per-series re-measurement of the stored width on FX0/FX1/FX2 is still outstanding"
       },
       "overrides": {
+        "LOADR": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 717 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "LOADRP": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 717 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "SAVER": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 720 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "INITR": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 728 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "INITRP": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 728 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "LOGR": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 731 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "LOGRP": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 731 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "RWER": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 735 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "RWERP": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 735 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "INITER": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 741 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "INITERP": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 741 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
         "DDEG": {
           "models": [
             "FX3U"

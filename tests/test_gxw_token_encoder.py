@@ -1573,3 +1573,37 @@ def test_one_storage_selection_answers_the_width_and_the_header():
     assert "source" not in inspect.signature(q_encoder.encode_q_header).parameters
     assert "source" in inspect.signature(token_q_encoder.encode_q_header).parameters
     assert "select_q_storage_form" in q_encoder.__all__
+
+
+# GX Works2 FX menus 520, 521. Store the actual operand encoding as
+# well as the function header so a correct step count alone cannot pass.
+_EXTENSION_MOVES = [
+    ('LOADR R0Z0 K2', '056305260504f0000404af000404e80204'),
+    ('LOADRP R20 D10', '06630526020604af140404a80a04'),
+    ('RWER R10 H10', '0563052c0504af0a0404ea1004'),
+    ('RWERP R0 K1', '0663052c020604af000404e80104'),
+]
+_EXTENSION_SECTORS = [
+    ('SAVER R0 K128 D40', '056307270504af000404e8800404a82804'),
+    ('INITER R4096 K1', '0563052d0505af00100504e80104'),
+    ('INITERP R8192 H2', '0663052d020605af00200504ea0204'),
+    ('INITR R16384 K3', '056305280505af00400504e80304'),
+    ('INITRP R0 H1', '06630528020604af000404ea0104'),
+    ('LOGR C10 D30 R2048 K2 D100Z1', '05630b290504c50a0404a81e0405af00080504e8020404f0010404a86404'),
+    ('LOGRP D1 K2 R2048 K1 D100', '06630b29020604a8010404e8020405af00080504e8010404a86404'),
+]
+
+
+@pytest.mark.parametrize('cpu', ('FX3U', 'FX3UC', 'FX3U/FX3UC', 'FX3G', 'FX3GC', 'FX3G/FX3GC'))
+def test_extension_register_exact_native_round_trip(cpu):
+    profile = 'fx3g' if cpu.startswith('FX3G') else 'fx3u'
+    for line, encoded in _EXTENSION_MOVES + _EXTENSION_SECTORS:
+        token, *args = line.split()
+        if profile == 'fx3g' and (line, encoded) in _EXTENSION_SECTORS:
+            with pytest.raises(GXWFormatError):
+                encode_instruction(token, args, profile=profile, plc_model=cpu, text_encoding='cp936')
+            continue
+        decoded = instruction(encoded, profile)
+        assert (decoded.mnemonic, decoded.args) == (token, tuple(args))
+        assert encode_instruction(token, args, profile=profile, plc_model=cpu,
+                                  text_encoding='cp936').hex() == encoded

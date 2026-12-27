@@ -550,6 +550,10 @@ def scan_operand_access(op, args, model, *, device_state=None):
     spec = registry.resolve_source_form(op, len(args), cpu=model)
     from plc.fx5_positioning import specialize
     spec = specialize(spec, op, args, model)
+    from plc.fx_registers import areas as file_areas
+    if areas := file_areas(spec, op, args, model):
+        counts = {s.position: s.size for s in areas if s.size != 1}
+        return set(reads), set(writes), counts, spec
     counts = _point_counts(op, args, model, spec)
     if spec and not condition_connector(op):
         if any(i in counts for i in spec.read_write_indexes):

@@ -969,7 +969,9 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     parameters = reviewed_native_operand_parameters(spec, spec.mnemonic, operands, plc_model)
     from plc.native_arithmetic import operand_issue as arithmetic_issue
     from plc.native_comparison import operand_issue as compare_issue
+    from plc.fx_registers import operand_issue as file_issue
     if problem := (arithmetic_issue(spec, operands, plc_model)
+                   or file_issue(spec.mnemonic, operands, plc_model)
                    or compare_issue(spec.mnemonic, operands, plc_model)):
         _fail(f'{path}.operands[{problem["operand_index"]}]', problem['message'])
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=spec.mnemonic)
