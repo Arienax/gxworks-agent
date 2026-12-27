@@ -40,7 +40,7 @@ from plc.st_renderer import (
     render_optional_plc_ir_to_st,
     validate_st_traceability,
 )
-from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, trace_upstream
+from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, dependency_edge_count, trace_upstream
 from plc.timing import TIMING_ANALYSIS_SCHEMA_VERSION
 from plc.semantics import SEMANTICS_SCHEMA_VERSION
 from simulator.models import normalize_test_suite
@@ -269,7 +269,7 @@ def _related_networks(
         traced_devices.update(traced.get("devices") or [])
         network_ids.update(
             str(edge.get("network") or "")
-            for edge in traced.get("edges", []) or []
+            for edge in traced["edges"] + traced.get("edge_groups", [])
             if isinstance(edge, Mapping)
         )
     for address in traced_devices:
@@ -660,7 +660,7 @@ def _version_metadata(
             "counts": copy.deepcopy(analysis.get("counts") or {}),
             "rules_checked": list(analysis.get("rules_checked") or []),
             "dependency_nodes": len((analysis.get("dependency_graph") or {}).get("nodes") or []),
-            "dependency_edges": len((analysis.get("dependency_graph") or {}).get("device_edges") or []),
+            "dependency_edges": dependency_edge_count(analysis),
         },
         "timing_analysis_schema_version": TIMING_ANALYSIS_SCHEMA_VERSION,
         "timing_summary": {

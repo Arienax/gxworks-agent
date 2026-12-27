@@ -1473,14 +1473,19 @@ def _ir_mismatch(program, rebuilt):
         if program.get(field) == rebuilt.get(field):
             continue
         if field == 'analysis':
-            from plc.static_analysis import previous_scan_analysis
+            from plc.static_analysis import previous_explicit_graph, previous_scan_analysis
+            saved = program.get(field)
+            if previous_explicit_graph(saved, rebuilt[field]):
+                saved = {**saved, 'dependency_graph': rebuilt[field]['dependency_graph']}
+                if saved == rebuilt[field]:
+                    continue
             previous = previous_scan_analysis(rebuilt[field])
-            if program.get(field) == previous:
+            if saved == previous:
                 continue
             if program['source'].get('format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
                 from plc.ordered_source import source_analysis_equivalent
-                if (source_analysis_equivalent(program.get(field), rebuilt[field])
-                        or source_analysis_equivalent(program.get(field), previous)):
+                if (source_analysis_equivalent(saved, rebuilt[field])
+                        or source_analysis_equivalent(saved, previous)):
                     continue
         return field
     return None

@@ -138,6 +138,7 @@ def _get_current_program_info(
     program_ir = context.program_ir
     if isinstance(program_ir, Mapping):
         from plc.ir import canonical_sha256
+        from plc.static_analysis import dependency_edge_count
         result['ir_sha256'] = canonical_sha256(program_ir)
         networks = [
             {
@@ -169,11 +170,7 @@ def _get_current_program_info(
                         .get("dependency_graph", {})
                         .get("nodes", [])
                     ),
-                    "dependency_edge_count": len(
-                        (program_ir.get("analysis") or {})
-                        .get("dependency_graph", {})
-                        .get("device_edges", [])
-                    ),
+                    "dependency_edge_count": dependency_edge_count(program_ir.get("analysis")),
                     "findings": copy.deepcopy(
                         ((program_ir.get("analysis") or {}).get("findings") or [])[:30]
                     ),
