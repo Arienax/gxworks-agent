@@ -181,10 +181,22 @@ def test_real_wsfl_keeps_bounds_operands_and_cpu_restrictions(full_registry):
     assert sem['effects.bound_relation']['inputs'] == ['S', 'D', 'N1', 'N2']
 
 
+def _range_copies(semantics):
+    # The original FX3U store formalized only the forward copy. Multiple
+    # qualified claims in a single group share the same dimension as a list.
+    copies = semantics.get('effects.range_copy', [])
+    return copies if isinstance(copies, list) else [copies]
+
+
 def test_real_bmov_direction_overlap_and_count(full_registry):
     value = _manual(full_registry, 'BMOV')
     sem = next(g['semantics'] for g in value['additional_knowledge'] if 'effects.range_copy' in g['semantics'])
-    assert sem['effects.range_copy']['max_count'] == 512
+    copies = _range_copies(sem)
+    assert len(copies) in (1, 2)
+    assert all(c['max_count'] == 512 and c['read_mode'] == 'snapshot' for c in copies)
+    expected = [(False, 'S', 'D'), (True, 'D', 'S')]
+    assert sorted((c['required_state']['M8024'], c['source'], c['destination'])
+                  for c in copies) == expected[:len(copies)]
     rule = next(rule for entry in sem['effects.documented_processing'] for rule in entry['rules']
                 if rule['kind'] == 'range_copy')
     assert rule['overlap'] == 'preserve_source_data_by_automatic_transfer_order'
@@ -331,8 +343,8 @@ def test_bulk_copy_keeps_instruction_dependency_without_special_module_noise(ful
     units = _knowledge(full_registry, '如何批量复制连续寄存器？', 'get_generation_context')
     assert not {'M8168', 'M8318', 'M8394'} & {u.get('target') for u in units}
     bmov = next(u for u in units if u.get('target') == 'BMOV' and u['kind'] == 'instruction')
-    assert any(g['semantics'].get('effects.range_copy', {}).get('required_state') == {'M8024': False}
-               for g in bmov['value']['additional_knowledge'])
+    assert any(c['required_state'] == {'M8024': False}
+               for g in bmov['value']['additional_knowledge'] for c in _range_copies(g['semantics']))
     for u in units:
         if u.get('target') == 'M8024':
             assert u['value']['semantic_facts']['function'] == 'bmov_direction_reverse'
