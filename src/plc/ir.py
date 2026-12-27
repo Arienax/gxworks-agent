@@ -438,6 +438,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     state_access(spec, opcode, operands, plc_model, reads, writes, unresolved)
     from plc.native_data import state_access as data_access
     data_access(spec, opcode, operands, plc_model, writes)
+    from plc.native_timing import state_access as timing_access
+    timing_access(spec, opcode, operands, plc_model, reads, writes)
     if opcode in ('SORT', 'DSORT') and len(operands) == 5:
         from plc.ql_data import matching
         if matching(spec, opcode, plc_model):

@@ -92,3 +92,60 @@ def test_documented_count_limits_do_not_depend_on_runtime_database(cpu, line):
     assert result['status'] == 'failed'
     assert result['findings'][0]['code'] == 'NATIVE_DATA_COUNT'
     assert result['findings'][0]['operand_index'] == len(args) - 1
+
+
+@pytest.mark.parametrize('cpu', ('FXU', 'FX2C', 'FX2N', 'FX3U', 'FX3UC', 'FX5S', 'FX5U', 'R04CPU', 'L04HCPU'))
+def test_turntable_counts_and_drive_contacts_are_not_all_outputs(cpu):
+    verify(cpu, 'ROTC D0 K8 K2 M10', 'D0 D1 D2 M10 M11 M12', 'D0 M13 M14 M15 M16 M17')
+    verify(cpu, 'STMR T0 K8 M10', 'T0', 'T0 M10 M11 M12 M13')
+
+
+@pytest.mark.parametrize('cpu', ('FX0', 'FX0S', 'FX0N', 'FXU', 'FX2C', 'FX1S', 'FX1N', 'FX1NC', 'FX2N', 'FX2NC',
+                                 'FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC', 'FX5UJ', 'FX5UC'))
+def test_ramp_mode_and_scan_memory(cpu):
+    newer = cpu.startswith('FX5')
+    flag = ' SM8026' if newer else ' M8026' if cpu in ('FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3U', 'FX3UC') else ''
+    verify(cpu, ('RAMPF' if newer else 'RAMP') + ' D1 D2 D10 K7',
+           'D1 D2 D10 D11' + flag, 'D10 D11 ' + ('SM8029' if newer else 'M8029'))
+
+
+@pytest.mark.parametrize('cpu', ('R04CPU', 'L04HCPU'))
+def test_rampq_control_and_completion_share_an_operand(cpu):
+    verify(cpu, 'RAMPQ D0 K9 D10 K3 M10', 'D0 D10 D11 M11', 'D10 D11 M10')
+    verify(cpu, 'MTR X1 Y0 M0 K2', '', '')
+    verify(cpu, 'STMR T0 K0 M2', 'T0', 'T0 M2 M3 M4 M5')
+
+
+@pytest.mark.parametrize('cpu', ('FX2C', 'FX1N', 'FX2NC', 'FX3S', 'FX3UC', 'FX5UJ', 'R04CPU', 'L16HCPU'))
+def test_input_matrix_reuses_physical_inputs_and_writes_all_columns(cpu):
+    width = 8 if cpu.startswith('FX') else 16
+    flags = ('SM8029' if cpu.startswith('FX5') else 'M8029') if width == 8 else ''
+    verify(cpu, 'MTR X0 Y0 M0 K3', ' '.join('X' + format(i, 'o' if width == 8 else 'X') for i in range(width)),
+           'Y0 Y1 Y2 ' + ' '.join('M' + str(i) for i in range(3 * width)) + ' ' + flags)
+
+
+@pytest.mark.parametrize('cpu', ('FX1N', 'FX1S', 'FX2N', 'FX3G', 'FX3UC'))
+def test_hour_meter_has_a_separate_seconds_word(cpu):
+    verify(cpu, 'HOUR D1 D10 M6', 'D1 D10 D11', 'D10 D11 M6')
+    verify(cpu, 'DHOUR D1 D10 M6', 'D1 D2 D10 D11 D12', 'D10 D11 D12 M6')
+
+
+def test_clock_aliases_and_annunciators():
+    verify('FX3U', 'DUTY K1 K3 M8334', 'D8334', 'M8334 D8334')
+    verify('FX5S', 'DUTY K1 K3 SM421', 'SD8331', 'SM421 SM8331 SD8331')
+    verify('FX5UC', 'DUTY K1 K3 SM8332', 'SD8332', 'SM422 SM8332 SD8332')
+    verify('MXF100-8', 'DUTY K1 K3 SM420', '', 'SM420')
+    verify('FX3UC', 'ANS T1 K3 S900', 'T1', 'T1 S900')
+    verify('FX5U', 'ANS T1 K3 F90', 'T1', 'T1 F90')
+
+
+@pytest.mark.parametrize('cpu,line,slot', [
+    ('FX5U', 'ANS T10 K5 S900', 2), ('FX3U', 'ANS T0 K3 S810', 2), ('FX2C', 'STMR T200 K3 M2', 0),
+    ('FX5U', 'STMR T10 K0 M0', 1), ('FX2N', 'RAMP D0 D1 D10 K0', 3), ('R04CPU', 'ROTC D0 K2 K2 M0', 2),
+    ('L04HCPU', 'ROTC D0 K1 K1 M0', 1), ('FX5S', 'MTR X0 Y0 M1 K3', 2), ('FX3G', 'MTR X0 Y0 Y0 K4', 2),
+    ('FX3UC', 'DUTY K1 K3 M8335', 2), ('MXR300-16', 'DUTY K1 K3 SM430', 2)])
+def test_timing_operand_validation(cpu, line, slot):
+    op, *args = line.split()
+    result = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+    assert result['status'] == 'failed'
+    assert result['findings'][0]['operand_index'] == slot

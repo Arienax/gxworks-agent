@@ -81458,7 +81458,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [
@@ -81555,7 +81555,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [
@@ -82212,7 +82212,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [
@@ -82307,7 +82307,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [
@@ -82402,7 +82402,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [
@@ -82497,7 +82497,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [
@@ -82964,7 +82964,7 @@
           },
           {
             "name": "D",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 2,
             "device_prefixes": [
@@ -83070,7 +83070,7 @@
           },
           {
             "name": "D",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 2,
             "device_prefixes": [
@@ -83178,7 +83178,7 @@
           },
           {
             "name": "D",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 2,
             "device_prefixes": [
@@ -83286,7 +83286,7 @@
           },
           {
             "name": "D",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 2,
             "device_prefixes": [
@@ -83394,7 +83394,7 @@
           },
           {
             "name": "D",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 2,
             "device_prefixes": [
@@ -83744,7 +83744,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "device_prefixes": [
@@ -83779,7 +83779,7 @@
           },
           {
             "name": "D",
-            "role": "write",
+            "role": "read_write",
             "data_type": "bit",
             "word_count": 1,
             "device_prefixes": [
@@ -83862,7 +83862,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "device_prefixes": [
@@ -83897,7 +83897,7 @@
           },
           {
             "name": "D",
-            "role": "write",
+            "role": "read_write",
             "data_type": "bit",
             "word_count": 1,
             "device_prefixes": [
@@ -181634,7 +181634,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -181728,7 +181728,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -181822,7 +181822,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -181916,7 +181916,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -182010,7 +182010,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -182104,7 +182104,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -182198,7 +182198,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -182292,7 +182292,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -182386,7 +182386,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false
@@ -182480,7 +182480,7 @@
           },
           {
             "name": "D1",
-            "role": "write",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 3,
             "optional": false

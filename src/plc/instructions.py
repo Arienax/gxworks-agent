@@ -637,6 +637,9 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     from plc.ql_data import parameters as ql_parameters
     if data := ql_parameters(spec, opcode, operands, plc_model):
         return data
+    from plc.native_timing import parameters as timing_parameters
+    if timing := timing_parameters(spec, opcode, operands, plc_model):
+        return timing
     result = [[] for _ in operands]
     if spec is None or len(spec.native_operand_order) != len(operands):
         return result
@@ -1222,8 +1225,9 @@ class InstructionRegistry:
         if source is not None and operand_count in source_instruction_arities(token, cpu):
             if token in ('STMR', 'TO', 'TOP', 'DTO', 'DTOP'):
                 from plc.ql_data import matching
+                from plc.native_timing import matches as timing_matches
                 scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
-                if matching(scoped, token, cpu):
+                if matching(scoped, token, cpu) or timing_matches(scoped, token, cpu):
                     return scoped
             if token in ('SFL', 'SFR', 'SFLP', 'SFRP'):
                 from plc.ql_operations import matches
@@ -2785,6 +2789,8 @@ class InstructionRegistry:
                 target_contracts.extend(ql_operations(payload["native_storage_manuals"]["ql"]))
                 from plc.native_data import contracts as native_data
                 target_contracts.extend(native_data(payload["native_storage_manuals"]))
+                from plc.native_timing import contracts as timing
+                target_contracts.extend(timing(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

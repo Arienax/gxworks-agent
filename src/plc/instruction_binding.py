@@ -552,6 +552,15 @@ def scan_operand_access(op, args, model, *, device_state=None):
     spec = specialize(spec, op, args, model)
     counts = _point_counts(op, args, model, spec)
     if spec and not condition_connector(op):
+        if any(i in counts for i in spec.read_write_indexes):
+            # A resolved mixed region already contributes each cell to
+            # the correct set. Re-expanding its head as an ordinary scalar
+            # in scan_flow would apply the head role to every neighbour.
+            # Unresolved (e.g. indexed) regions keep their enclosing span.
+            from plc.ir import _instruction_operand_access_regions
+            for region in _instruction_operand_access_regions(spec, op, args, model):
+                if 'offset' in region and 'addresses' in region and not region.get('requires'):
+                    counts.pop(region['operand_index'], None)
         if spec.definition_facts and not directions:
             writes, _ = _effect_write_footprint(
                 {'opcode': op, 'operands': args}, model, registry, set(writes))

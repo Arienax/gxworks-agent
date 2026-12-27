@@ -166,7 +166,8 @@ def state_access(spec, op, args, model, writes):
 
 def no_operation(op, args, model):
     from plc.ql_data import no_operation as ql_inactive
-    if ql_inactive(op, args, model):
+    from plc.native_timing import no_operation as timer_inactive
+    if ql_inactive(op, args, model) or timer_inactive(op, args, model):
         return True
     if not isinstance(args, (list, tuple)) or len(args) != 3 or not (found := qualified(op, model)):
         return False

@@ -358,7 +358,7 @@ def _bind_point_counts(descriptions, spec):
         text = raw.strip()
         if not bits and text in ('2*n words or a constant', '2 * n for a device block'):
             text = '2*n'
-        match = re.fullmatch(r'(?:(1|2|3|4|16|2048)\s*\*\s*)?([mn][123]?)', text, re.I)
+        match = re.fullmatch(r'(?:(1|2|3|4|8|16|2048)\s*\*\s*)?([mn][123]?)', text, re.I)
         name = names.get(match[2].upper()) if match else None
         if not name or name.upper() == str(parameter.get('name', '')).upper():
             yield parameter
