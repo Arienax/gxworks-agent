@@ -76,6 +76,18 @@ def test_process_control_forms_resolve_the_same_cpu_specific_body(mnemonic, lang
     assert all(r['manual_id'] != 'sh080316ei' for r in other)
 
 
+def test_ipd_serial_breakpoint_supplement_is_limited_to_its_cpu_families():
+    from knowledge.manual_locator import official_manual
+
+    book = official_manual('sh080449chnb')
+    assert book['cache_only'] and book['official_url'].endswith('&id=969')
+    for cpu in ('Q02PH', 'Q06PH', 'Q12PH', 'Q25PH', 'Q12PRH', 'Q25PRH', 'Q04UDPV', 'Q26UDPV'):
+        rows = locate_manuals('S.IPD', plc_model=cpu, language='ladder', top_k=5)['references']
+        assert rows[0]['manual_id'] == 'sh080316ei' and 131 in rows[0]['pdf_pages']
+        assert any(r['manual_id'] == 'sh080449chnb' and 127 in r['pdf_pages']
+                   for r in rows) == (not cpu.endswith('UDPV'))
+
+
 def test_legacy_fx_coil_bookmarks_cover_variants_and_double_coils():
     row = first('FX1S', 'OUT')
     assert row['manual_id'] == 'jy992d88101e'

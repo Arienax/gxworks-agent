@@ -94,6 +94,24 @@ def _fx1_sections(catalog):
                                        family=family))
 
 
+def _ipd_serial_table(catalog):
+    # The older heading on the left in SH080316E-I p.131 ends in "or".
+    # The corresponding Chinese edition finishes that comparison, but
+    # predates QnUDPV. Do not apply the earlier range to those CPUs.
+    from knowledge.gx3_control_manuals import _publication
+    key = 'sh080449chnb'
+    models = ['Q02PH', 'Q06PH', 'Q12PH', 'Q25PH', 'Q12PRH', 'Q25PRH']
+    manual = _publication(key, 'SH-080449CHN', 'B', 'QnPHCPU/QnPRHCPU 编程手册(过程控制指令篇)',
+                          '2008-05', models, 'process_instruction', None)
+    manual['priority'] = 80
+    catalog['manuals'][key] = manual
+    title = '9.5 I-PD 控制 (S.IPD)'
+    row = dict(manual_id=key, pdf_pages=list(range(121, 129)), section=title, section_number='9.5',
+               outline_path=['9 控制运算指令', title])
+    catalog['chapters'].append(row)
+    catalog['instructions'].append(dict(row, opcode='S.IPD', title=title, fnc_number=''))
+
+
 def bind_gx2_sections(catalog):
     """Use same-edition bookmarks. A location identifies where to check a CPU, not its availability."""
     editions = {key for key, manual in catalog['manuals'].items()
@@ -138,3 +156,5 @@ def bind_gx2_sections(catalog):
         catalog['instructions'].append(dict(row, opcode=opcode, fnc_number='', title=row['section']))
     if 'jy992d48301j' in editions and 'FX1' in catalog['manuals']['jy992d48301j'].get('plc_models', []):
         _fx1_sections(catalog)
+    if 'sh080316ei' in editions:
+        _ipd_serial_table(catalog)
