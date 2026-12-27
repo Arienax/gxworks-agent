@@ -2143,6 +2143,8 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         from plc.native_pid import operand_findings as pid_findings
         from plc.native_queue import cautions as queue_cautions
         from plc.native_inplace import span_cautions
+        from plc.ql_network import cautions as network_cautions
+        cautions.extend(network_cautions(opcode, operands, plc_model, context or {}))
         cautions.extend(span_cautions(opcode, operands, plc_model))
         from plc.scan_operands import tc_allocations
         cautions.extend(queue_cautions(opcode, operands, plc_model))
@@ -2210,6 +2212,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         from plc.native_block_compare import operand_issue as block_issue
         from plc.native_inplace import operand_issue as inplace_issue
         from plc.fx_strings import operand_issue as string_issue
+        from plc.ql_network import operand_issue as network_issue
         issue = shift_issue(opcode, operands, plc_model)
         if native_input and not issue:
             issue = (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)
@@ -2225,6 +2228,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                      or block_issue(opcode, operands, plc_model)
                      or inplace_issue(opcode, operands, plc_model)
                      or string_issue(opcode, operands, plc_model)
+                     or network_issue(opcode, operands, plc_model)
                      or compare_issue(opcode, operands, plc_model)
                      or byte_issue(opcode, operands, plc_model))
         if (native_input and not issue and isinstance(operands, (list, tuple))

@@ -232,8 +232,11 @@ def normalize_execution_context(raw):
             raise DefinitionError('Clock phase requires a relay and a finite offset in milliseconds')
     if 'hardware' in raw:
         hardware = raw['hardware']
-        if not isinstance(hardware, Mapping) or set(hardware) - {'module_type', 'output_type'}:
+        if not isinstance(hardware, Mapping) or set(hardware) - {'module_type', 'output_type', 'system_configuration'}:
             raise DefinitionError('Unknown execution hardware fields')
+        if ('system_configuration' in hardware
+                and hardware['system_configuration'] not in ('redundant_system', 'single_cpu_debug')):
+            raise DefinitionError('Invalid redundant CPU configuration')
         if any(not isinstance(v, str) or not v or len(v) > 128 for v in hardware.values()):
             raise DefinitionError('Execution hardware values must be bounded names')
     if 'pwm' in raw:

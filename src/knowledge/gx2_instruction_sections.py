@@ -119,6 +119,22 @@ def _fx1nc_sections(catalog):
             outline_path=['Special relays'], family='M', plc_models=models, device=device))
 
 
+def _redundant_refresh(catalog):
+    key = 'sh080486engaa'
+    models = ['Q12PRH', 'Q25PRH']
+    catalog['manuals'][key] = dict(
+        manual_number='SH080486ENG', revision='AA', title="QnPRHCPU User's Manual (Redundant System)",
+        published='2024-06', language='en', manual_type='cpu_function', plc_models=models, priority=50,
+        official_url='https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh080486eng/sh080486engaa.pdf')
+    title = 'Restrictions on Use of COM and ZCOM Instructions'
+    row = dict(manual_id=key, pdf_pages=[308, 309], section=title, section_number='7.1 (7)',
+               outline_path=['Programming cautions', title], plc_models=models)
+    catalog['chapters'].append(row)
+    for opcode in ('COM', 'S.ZCOM', 'SP.ZCOM', 'S_ZCOM_J', 'S_ZCOM_U', 'SP_ZCOM_J', 'SP_ZCOM_U'):
+        catalog['instructions'].append(dict(row, opcode=opcode, fnc_number='', title=title))
+
+
+
 def _shared_memory(catalog):
     from plc.gx2_scan_facts import _BASIC, _QH, _QU
     key = 'sh080485engv'
@@ -209,6 +225,8 @@ def bind_gx2_sections(catalog):
         _ipd_serial_table(catalog)
     if catalog['manuals'].get('sh080809engx', {}).get('revision') == 'X':
         _shared_memory(catalog)
+        if 'sh080486engaa' not in catalog['manuals']:
+            _redundant_refresh(catalog)
 
 
 def select_transfer_pages(candidates, opcodes, query, model, language):

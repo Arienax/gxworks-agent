@@ -353,6 +353,11 @@ def native_limit(opcode, model, *, operands=None):
     if not isinstance(model, str) or not isinstance(opcode, str):
         return None
     op, cpu = opcode.upper().strip(), model.upper().strip()
+    if (op in ('S.ZCOM', 'SP.ZCOM') and isinstance(operands, (list, tuple)) and len(operands) == 1
+            and re.fullmatch(r'J[0-9]+', str(operands[0]).strip().upper())):
+        from plc.gx2_scan_facts import _L
+        if cpu in _L:
+            return Limit(_X, (829, 830, 833), serial=13012)
     if (op == 'DHCMOV' and cpu == 'FX3UC' and isinstance(operands, (list, tuple))
             and operands and str(operands[0]).upper().strip() in ('D8099', 'D8398')):
         # FNC 189 already exists with C235..C255. Only the two ring

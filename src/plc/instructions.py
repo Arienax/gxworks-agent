@@ -656,6 +656,9 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     from plc.fx_strings import parameters as string_parameters
     if payload := string_parameters(spec, opcode, operands, plc_model):
         return payload
+    from plc.ql_network import parameters as network_parameters
+    if payload := network_parameters(spec, opcode, operands, plc_model):
+        return payload
     from plc.native_bcd import parameters as decimal_parameters
     if payload := decimal_parameters(spec, opcode, operands, plc_model):
         return payload
@@ -2887,6 +2890,8 @@ class InstructionRegistry:
                 target_contracts.extend(inplace_contracts(payload["native_storage_manuals"]))
                 from plc.fx_strings import contracts as fx_string_contracts
                 target_contracts.extend(fx_string_contracts(payload["native_storage_manuals"]["fx3"]))
+                from plc.ql_network import contracts as network_contracts
+                target_contracts.extend(network_contracts(payload["native_storage_manuals"]["ql"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")
