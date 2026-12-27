@@ -154,6 +154,7 @@ class OperandSpec:
     integer_literal_widths: Tuple[Tuple[str, int], ...] = ()
     address_forms: Tuple[str, ...] = ()
     address_form_limits: Tuple[Tuple[str, Tuple[Tuple[str, int | Tuple[str, ...]], ...]], ...] = ()
+    integer_signed: Optional[bool] = None
 
     @property
     def device_point_count(self) -> int:
@@ -190,6 +191,9 @@ class OperandSpec:
                 or bit_count != 1 and data_type not in {'bit', 'bool'}):
             raise ValueError('Invalid operand bit extent')
         literal_widths = payload.get('integer_literal_widths', {})
+        signed = payload.get('integer_signed')
+        if signed is not None and (type(signed) is not bool or data_type not in ('word', 'dword')):
+            raise ValueError('Invalid integer operand signedness')
         if (not isinstance(literal_widths, Mapping) or set(literal_widths) - {'K', 'H'}
                 or any(type(width) is not int or width not in {16, 32} for width in literal_widths.values())
                 or literal_widths and (data_type not in {'any', 'word', 'dword'} or role != OperandRole.READ)):
@@ -235,6 +239,7 @@ class OperandSpec:
             digit_groups_max=digits,
             bit_count=bit_count,
             integer_literal_widths=tuple(sorted(literal_widths.items())),
+            integer_signed=signed,
             address_forms=tuple(address_forms),
             address_form_limits=tuple(sorted((form, tuple(sorted((key, tuple(value) if isinstance(value, list) else value)
                                                                for key, value in limits.items())))
@@ -2567,6 +2572,7 @@ class InstructionRegistry:
                        **({"word_count": operand.word_count} if operand.word_count != 1 else {}),
                        **({"bit_count": operand.bit_count} if operand.bit_count != 1 else {}),
                        **({"integer_literal_widths": dict(operand.integer_literal_widths)} if operand.integer_literal_widths else {}),
+                       **({"integer_signed": operand.integer_signed} if operand.integer_signed is not None else {}),
                        **({"address_forms": list(operand.address_forms)} if operand.address_forms else {}),
                        **({"address_form_limits": {form: dict(limits) for form, limits in operand.address_form_limits}}
                           if operand.address_form_limits else {}),
@@ -2705,6 +2711,7 @@ class InstructionRegistry:
                     **({"word_count": o.word_count} if o.word_count != 1 else {}),
                     **({"bit_count": o.bit_count} if o.bit_count != 1 else {}),
                     **({"integer_literal_widths": dict(o.integer_literal_widths)} if o.integer_literal_widths else {}),
+                    **({"integer_signed": o.integer_signed} if o.integer_signed is not None else {}),
                     **({"address_forms": list(o.address_forms)} if o.address_forms else {}),
                     **({"address_form_limits": {form: dict(limits) for form, limits in o.address_form_limits}}
                        if o.address_form_limits else {}),
@@ -2803,6 +2810,8 @@ class InstructionRegistry:
                 from plc.native_storage import add_move_widths, storage_contracts
                 add_move_widths(contracts, payload["native_storage_manuals"])
                 target_contracts.extend(storage_contracts(payload["native_storage_manuals"]))
+                from plc.native_arithmetic import contracts as arithmetic
+                target_contracts.extend(arithmetic(payload["native_storage_manuals"]))
                 from plc.fx5_positioning import positioning_contracts
                 target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))
                 from plc.ql_data import data_contracts

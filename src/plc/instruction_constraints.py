@@ -2152,7 +2152,10 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             form = registry.resolve_catalog_form(opcode, cpu=plc_model)
             if (form and form.spec.contract_sources and form.spec.supports_cpu(plc_model)
                     and form.spec.accepts_arity(len(operands))):
-                issue = numeric_boundary_finding(form.spec.for_operand_count(len(operands)), operands)
+                from plc.native_arithmetic import operand_issue as arithmetic_issue
+                exact = form.spec.for_operand_count(len(operands))
+                issue = (numeric_boundary_finding(exact, operands)
+                         or arithmetic_issue(exact, operands, plc_model))
         if issue:
             detail = {**issue, 'fact_id': 'scan:' + issue['code'], 'status': 'failed',
                       'target': opcode, 'phase': phase, 'cpu': plc_model}
@@ -2347,6 +2350,11 @@ def evaluate_language_numeric(target, left, right, *, plc_model, precision, vers
 
 
 def numeric_operand_type(spec, index):
+    if 'operand_types' in spec.verified_fields and 0 <= index < len(spec.operands):
+        operand = spec.operands[index]
+        if operand.integer_signed is not None:
+            bits = 32 if operand.data_type == 'dword' else 16
+            return ValueType.from_mapping({'kind': 'int', 'bits': bits, 'signed': operand.integer_signed})
     # A reviewed record's storage extent is not one wide scalar value.
     integer_layouts = []
     for group in spec.definition_facts:
@@ -2420,17 +2428,23 @@ def literal_operand_values(spec, operands, *, plc_model=None, opcode=None):
                     or 'operand_roles' not in spec.verified_fields or index >= len(spec.operands)
                     or spec.operands[index].role.value not in {'read', 'read_write'}):
                 continue
-            try:
-                from plc.storage.tables import storage_profile
-                if storage_profile(plc_model) in {'fx', 'fx1s', 'fx3g', 'fx3u'} and value_type.bits == 32:
-                    from plc.storage.operands_fx import real_literal_value as fx_real_literal_value
-                    number = fx_real_literal_value(text)
-                else:
-                    from plc.storage.q_encoder import real_literal_value
-                    number = value_type.decode_bits(real_literal_value(
-                        text, op=opcode or spec.mnemonic, index=index, cpu=plc_model))
-            except (StorageRuleError, DefinitionError):
-                continue
+            from plc.native_arithmetic import gx3_real_input, gx3_real_value
+            if gx3_real_input(plc_model, value_type.bits):
+                number = gx3_real_value(text, plc_model, value_type.bits)
+                if number is None:
+                    continue
+            else:
+                try:
+                    from plc.storage.tables import storage_profile
+                    if storage_profile(plc_model) in {'fx', 'fx1s', 'fx3g', 'fx3u'} and value_type.bits == 32:
+                        from plc.storage.operands_fx import real_literal_value as fx_real_literal_value
+                        number = fx_real_literal_value(text)
+                    else:
+                        from plc.storage.q_encoder import real_literal_value
+                        number = value_type.decode_bits(real_literal_value(
+                            text, op=opcode or spec.mnemonic, index=index, cpu=plc_model))
+                except (StorageRuleError, DefinitionError):
+                    continue
         else:
             continue
         values['$' + str(index)] = number

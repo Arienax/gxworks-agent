@@ -18692,7 +18692,7 @@
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -18869,7 +18869,7 @@
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -19046,7 +19046,7 @@
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -19223,7 +19223,7 @@
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -20268,7 +20268,7 @@
           {
             "name": "S",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -20445,7 +20445,7 @@
           {
             "name": "S",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -20622,7 +20622,7 @@
           {
             "name": "S",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -20799,7 +20799,7 @@
           {
             "name": "S",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -24127,14 +24127,14 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -24251,14 +24251,14 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -24639,21 +24639,21 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S3",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -24771,21 +24771,21 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S3",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
@@ -26205,14 +26205,14 @@
               {
                 "name": "S",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "read_write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -26228,21 +26228,21 @@
               {
                 "name": "S1",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "S2",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -26463,14 +26463,14 @@
               {
                 "name": "S",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "read_write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -26486,21 +26486,21 @@
               {
                 "name": "S1",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "S2",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -26721,14 +26721,14 @@
               {
                 "name": "S",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "read_write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -26744,21 +26744,21 @@
               {
                 "name": "S1",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "S2",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -26979,14 +26979,14 @@
               {
                 "name": "S",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "read_write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -27002,21 +27002,21 @@
               {
                 "name": "S1",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "S2",
                 "role": "read",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               },
               {
                 "name": "D",
                 "role": "write",
-                "data_type": "real",
+                "data_type": "lreal",
                 "word_count": 4,
                 "optional": false
               }
@@ -28131,21 +28131,21 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -28314,21 +28314,21 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -28497,21 +28497,21 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -28680,21 +28680,21 @@
           {
             "name": "S1",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "S2",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -29281,7 +29281,7 @@
           {
             "name": "D",
             "role": "read_write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -29448,7 +29448,7 @@
           {
             "name": "D",
             "role": "read_write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -30049,14 +30049,14 @@
           {
             "name": "S",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }
@@ -30224,14 +30224,14 @@
           {
             "name": "S",
             "role": "read",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           },
           {
             "name": "D",
             "role": "write",
-            "data_type": "real",
+            "data_type": "lreal",
             "word_count": 4,
             "optional": false
           }

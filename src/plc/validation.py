@@ -968,6 +968,9 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     from plc.ordered_source import indexed_literal_register
     from plc.instruction_constraints import literal_operand_values
     parameters = reviewed_native_operand_parameters(spec, spec.mnemonic, operands, plc_model)
+    from plc.native_arithmetic import operand_issue as arithmetic_issue
+    if problem := arithmetic_issue(spec, operands, plc_model):
+        _fail(f'{path}.operands[{problem["operand_index"]}]', problem['message'])
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=spec.mnemonic)
     for index in range(len(operands)):
         _validate_program_pointer_number_domain(spec, operands, index, f'{path}.operands[{index}]', plc_model)
@@ -1103,7 +1106,11 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 number = (int(value[1:], 10 if value[0] == 'K' else 16) if literal
                           else values.get('$' + str(index)))
                 layout = parameter.get('word_device_layout')
+                scalar = parameter.get('value_type')
                 source_signed = (parameter.get('signed') is True
+                                 or limits.get('signed') is True
+                                 or isinstance(scalar, Mapping) and scalar.get('kind') == 'int'
+                                 and scalar.get('signed') is True
                                  or isinstance(layout, Mapping) and layout.get('signed') is True)
                 stored = values.get('$' + str(index))
                 if literal and value.startswith('H') and source_signed and type(stored) is int:

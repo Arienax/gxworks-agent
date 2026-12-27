@@ -283,3 +283,113 @@ def test_ql_source_refinement_preserves_control_and_rotation_order():
     for cpu in ('Q00J', 'Q03UDV', 'L02'):
         assert registry.resolve_source_form('CJ', 1, cpu=cpu).operands[0].role.value == 'control'
         assert registry.resolve_source_form('RORP', 2, cpu=cpu).native_operand_order == ('D', 'N')
+
+
+@pytest.mark.parametrize('cpu', ('FX0', 'FX0N', 'FX1', 'FXU', 'FX2C', 'FX1N', 'FX2N', 'FX3S', 'FX3U', 'FX3UC'))
+def test_classic_add_subtract_reads_the_mode_only_where_documented(cpu):
+    flags = ' M8020 M8021 M8022'
+    mode = ' M8023' if cpu in ('FXU', 'FX2C') else ''
+    for op in ('ADD', 'SUB'):
+        verify(cpu, op + ' D10 D20 D30', 'D10 D20', 'D30' + flags)
+        verify(cpu, 'D' + op + ' D10 D20 D30', 'D10 D11 D20 D21' + mode, 'D30 D31' + flags)
+
+
+@pytest.mark.parametrize('cpu', GX3)
+def test_gx3_integer_and_real_storage_by_form(cpu):
+    from plc.instruction_constraints import numeric_operand_type
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    fx = cpu.startswith('FX5')
+    flags = ' SM700 SM8020 SM8021 SM8022' if fx else ''
+    verify(cpu, '+ D10 D20', 'D10 D20', 'D20')
+    verify(cpu, 'D-P_U D10 D20 D30', 'D10 D11 D20 D21', 'D30 D31')
+    verify(cpu, 'E+P D10 D20', 'D10 D11 D20 D21', 'D20 D21' + flags)
+    verify(cpu, 'E/ D10 D20 D30', 'D10 D11 D20 D21', 'D30 D31' + flags)
+    verify(cpu, 'EMOVP D10 D20', 'D10 D11', 'D20 D21')
+    if fx:
+        verify(cpu, 'DEMOV D10 D20', 'D10 D11', 'D20 D21')
+        verify(cpu, 'DESUBP D10 D20 D30', 'D10 D11 D20 D21', 'D30 D31' + flags)
+        verify(cpu, 'ADD D10 D20 D30', 'D10 D20', 'D30' + flags)
+    else:
+        verify(cpu, 'EDMOVP D10 D20', 'D10 D11 D12 D13', 'D20 D21 D22 D23')
+        verify(cpu, 'ED- D10 D20', 'D10 D11 D12 D13 D20 D21 D22 D23', 'D20 D21 D22 D23')
+        verify(cpu, 'ED*P D10 D20 D30', 'D10 D11 D12 D13 D20 D21 D22 D23', 'D30 D31 D32 D33')
+    for op, bits in [('+_U', 16), ('D-P_U', 32)]:
+        for n in (2, 3):
+            scalar = numeric_operand_type(registry.resolve(op, cpu=cpu, operand_count=n), 0)
+            assert scalar.bounds == (0, 2 ** bits - 1)
+
+
+@pytest.mark.parametrize('cpu', ('FX2N', 'FX2NC', 'FX3G', 'FX3U'))
+def test_classic_real_operands_and_result_are_register_pairs(cpu):
+    for op in ('DEADD', 'DESUBP', 'DEMUL', 'DEDIVP'):
+        flags = '' if cpu.startswith('FX2') and op in ('DEMUL', 'DEDIVP') else ' M8020 M8021 M8022'
+        verify(cpu, op + ' D10 D20 D30', 'D10 D11 D20 D21', 'D30 D31' + flags)
+
+
+@pytest.mark.parametrize('cpu', ('L02', 'Q03UDV', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100S-8'))
+def test_native_real_numeric_type_and_access_width_agree(cpu):
+    from plc.instruction_constraints import numeric_operand_type
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    for form in ('E+', 'E-P', 'E*P', 'E/', 'EMOV'):
+        for op, bits in [(form, 32), ('ED' + form[1:], 64)]:
+            spec = registry.resolve(op, cpu=cpu, operand_count=2 if 'MOV' in op else 3)
+            for i, p in enumerate(spec.operands):
+                scalar = numeric_operand_type(spec, i)
+                assert scalar.kind == 'real' and scalar.bits == p.word_count * 16 == bits
+
+
+@pytest.mark.parametrize('cpu', GX3)
+def test_gx3_literals_and_unsigned_limits_are_native_and_model_scoped(cpu):
+    from plc.instruction_constraints import literal_operand_values
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    from plc.ordered_source import build_instruction_ir
+    from plc.core import PLCCore
+
+    def check(line, reason=None):
+        op, *args = line.split()
+        result = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+        if reason:
+            assert result['status'] == 'failed' and result['findings'][0]['code'] == reason, result
+            assert result['findings'][0]['operand_index'] == 0
+        else:
+            assert result['status'] != 'failed', result
+        ir = build_instruction_ir([dict(instructions=[dict(op=op, args=args)])], plc_model=cpu)
+        valid = PLCCore().validate_project(ir)
+        assert valid['valid'] is (reason is None), (line, valid)
+
+    check('+_U K65535 D10')
+    check('D+P_U K4294967295 D0 D10')
+    check('+_U K-1 D10', 'NATIVE_INTEGER_RANGE')
+    check('D+P_U K4294967296 D0 D10', 'NATIVE_INTEGER_RANGE')
+    check('+ HFFFF D10')
+    check('+ K32768 D10', 'NATIVE_INTEGER_RANGE')
+    check('E+ E1.5 D10 D20')
+    check('E+ K1 D10 D20', 'NATIVE_REAL_FORM')
+    check('EMOV H10 D0', 'NATIVE_REAL_FORM')
+    check('EMOV E1.5+60 D0', 'NATIVE_REAL_RANGE')
+    check('EMOV E-0 D0', 'NATIVE_REAL_RANGE')
+    spec = registry.resolve('EMOV', cpu=cpu)
+    # The manual rounds the input to 2147484000, then it is represented in binary32.
+    from struct import pack, unpack
+    expected, = unpack('<f', pack('<f', 2147484000))
+    assert literal_operand_values(spec, ['E2147483647', 'D0'], plc_model=cpu)['$0'] == expected
+    if cpu.startswith('FX5'):
+        check('DEADD K1 D0 D10')
+        check('DEMOV K1 D0', 'NATIVE_REAL_FORM')
+    else:
+        check('EDMOV E1.5+60 D0')
+        check('EDMOV E1.0+309 D0', 'NATIVE_REAL_RANGE')
+        check('EDMOV E1000000000000000000000 D0', 'NATIVE_REAL_RANGE')
+        check('EDMOV E1.0+21 D0')
+
+
+@pytest.mark.parametrize('cpu', ('L02', 'Q03UDV'))
+def test_ql_decimal_exponent_selection_and_real_only_operands(cpu):
+    from plc.core import PLCCore
+    from plc.ordered_source import build_instruction_ir
+    for op, value, ok in [('EMOV', 'E1.5', True), ('EMOV', 'E1.5+60', False), ('E+', 'K1', False),
+                          ('EDMOV', 'E1.5+60', True), ('ED*', 'HFFFF', False)]:
+        args = [value, 'D0'] if op.endswith('MOV') else [value, 'D0', 'D10']
+        project = build_instruction_ir([dict(instructions=[dict(op=op, args=args)])], plc_model=cpu)
+        result = PLCCore().validate_project(project)
+        assert result['valid'] is ok, (op, value, result)
