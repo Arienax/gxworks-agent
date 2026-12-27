@@ -687,7 +687,10 @@ def test_gx3_numeric_conversion_enable_width_and_saved_interface(cpu):
         assert [r['access'] for r in refs if r['symbol'] == 'D20'] == ['write', 'read']
         assert {r['symbol'] for r in refs if r['access'] == 'read'} >= {'M0', 'D0', 'D20', 'D30'}
         assert {r['symbol'] for r in refs if r['access'] == 'write'} >= {'M1', 'D20', 'D30', 'D40'}
-    incomplete = STAnalysis('UINT2FLT(D0:U,D20:E);', cpu, interfaces=interface)
+    short = STAnalysis('UINT2FLT(D0:U,D20:E);', cpu, interfaces=interface)
+    assert [(r['symbol'], r['access']) for r in short.references if r['symbol'].startswith('D')] == [
+        ('D0', 'read'), ('D20', 'write')]
+    incomplete = STAnalysis('UINT2FLT(D0:U);', cpu, interfaces=interface)
     assert all(r['access'] == 'unknown' for r in incomplete.references if r['symbol'].startswith('D'))
 
 
@@ -700,6 +703,88 @@ def test_gx3_conversion_version_and_explicit_operand_width():
         assert review(source, '1.034L')['status'] == 'failed'
         assert review(source, '')['status'] == 'unverified'
         for call, code in [('M0,D0:UD,D20:E', 'GX3_CONVERSION_TYPE'), ('M0,D0:U,123', 'ST_WRITE_TARGET'),
-                           ('M0,D0:U', 'GX3_CONVERSION_ARITY')]:
+                           ('M0,D0:U', 'GX3_CONVERSION_TYPE'), ('D0:U', 'GX3_CONVERSION_ARITY')]:
             result = review(f'M1 := UINT2FLT({call});')
             assert result['status'] == 'failed' and code in {f['code'] for f in result['findings']}
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'FX5S', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'])
+def test_gx3_sequence_builtin_destinations_after_save(cpu):
+    from plc.st_references import STAnalysis
+    edges = 'LDP LDF LDPI LDFI ANDP ANDF ANDPI ANDFI ORP ORF ORPI ORFI'.split()
+    writes = 'OUT SET RST PLS PLF'.split()
+    operations = 'INV MEP MEF'.split()
+    if not cpu.startswith('MX'):
+        operations.extend(('MPS', 'MRD', 'MPP'))
+    code = [f'M{100+i} := {op}({"TRUE" if i < 4 else "M0"},M{i+1});' for i, op in enumerate(edges)]
+    code += [f'M{130+i} := {op}(M0,M{31+i});' for i, op in enumerate(writes)]
+    code += [f'M{150+i} := {op}(M0);' for i, op in enumerate(operations)]
+    code += ['M190 := LDP(M41);', 'SET(M42);']
+    source = '\n'.join(code)
+    report = inspect_st_program(source, plc_model=cpu, project_context={'software_version': '1.105K'})
+    assert report['status'] == 'passed', report['findings']
+    saved = {o: {'S': 'VAR_INPUT'} for o in edges}
+    saved.update({o: {'D': 'VAR_OUTPUT'} for o in writes})
+    saved.update({o: {} for o in operations})
+    for declarations in (None, saved):
+        analysis = STAnalysis(source, cpu, interfaces=declarations)
+        refs = analysis.references
+        assert all(analysis.resolve(r)['status'] == 'bound' for r in refs if r['access'] == 'call')
+        assert not any(r['access'] == 'unknown' for r in refs)
+        assert {r['symbol'] for r in refs if r['access'] == 'write'} >= {'M31', 'M32', 'M33', 'M34', 'M35', 'M42'}
+        assert {r['symbol'] for r in refs if r['access'] == 'read'} == {
+            'M0', 'M41', *('M' + str(i) for i in range(1, 13))}
+    mismatch = STAnalysis('SET(M0,M1);', cpu, interfaces={'SET': {'S': 'VAR_INPUT', 'T': 'VAR_INPUT'}})
+    assert {r['access'] for r in mismatch.references if r['symbol'] == 'M1'} == {'read'}
+
+
+def test_gx3_edge_start_enable_and_writable_coils():
+    for cpu in ('FX5U', 'R04CPU', 'L04HCPU'):
+        for op in ('LDP', 'LDF', 'LDPI', 'LDFI'):
+            check = inspect_st_program(f'M10 := {op}(M0,M1);', plc_model=cpu)
+            assert any(r['code'] == 'GX3_EDGE_START_ENABLE' and r['severity'] == 'error'
+                       for r in check['findings'])
+        for source in ('SET(M0,X0);', 'RST(TRUE);', 'M9 := OUT(M0, M1 AND M2);'):
+            check = inspect_st_program(source, plc_model=cpu)
+            assert 'ST_WRITE_TARGET' in {r['code'] for r in check['findings']}
+    for cpu in ('MXR300-16', 'MXF100-8'):
+        assert inspect_st_program('M0 := MPS(M1);', plc_model=cpu)['status'] == 'unverified'
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8'])
+def test_instruction_only_optional_enable_and_physical_positions(cpu):
+    from plc.st_references import STAnalysis
+    source = ('M101 := UINT2FLT(D0:U,D20:E); M102 := FLT2INTP(D20:E,D30); '
+              'M103 := OUT_C(CC1,65535); M104 := OUT_T(TC0,32767); '
+              'M105 := PID(D0,D1,D50,D100); M106 := MOV(D0,D2); '
+              'M107 := INV(); M108 := MEP(); M109 := MEF();')
+    context = {'software_version': '1.105K', 'cpu_version': '17'}
+    report = inspect_st_program(source, plc_model=cpu, project_context=context)
+    assert report['status'] == 'passed', report['findings']
+    assert len(report['calls']) == 9 and all(r['implicit_en'] for r in report['calls'])
+    assert report['calls'][-1]['operands'] == []
+    analysis = STAnalysis(source, cpu, project_context=context)
+    refs = {r['symbol']: r for r in analysis.references}
+    assert analysis.resolve(refs['D50'])['control_area']['internal'][0] == 'D57'
+    assert refs['D100']['access'] == 'read_write'
+    assert all(refs[d]['access'] == 'write' for d in ('D30', 'CC1', 'TC0', 'D2'))
+    assert all(analysis.resolve(r)['status'] == 'bound' for r in refs.values() if r['access'] == 'call')
+    issue = inspect_st_program('OUT_C(CC1,65536);', plc_model=cpu, project_context=context)
+    assert issue['status'] == 'failed'
+    assert any(r.get('operand_index') == 1 for r in issue['findings'])
+
+
+def test_implicit_en_software_condition_and_function_distinction():
+    for version, expected in [('1.100E', 'failed'), ('', 'unverified'), ('1.105K', 'passed'), ('1.130', 'passed')]:
+        context = {'software_version': version}
+        result = inspect_st_program('M10 := LDF(M2);', plc_model='FX5U', project_context=context)
+        assert result['status'] == expected, result
+        assert inspect_st_program('M10 := LDF(TRUE,M2);', plc_model='FX5U', project_context=context)['status'] == 'passed'
+    assert inspect_st_program('M1 := LDP(SM400,M2);', plc_model='FX5U')['status'] == 'passed'
+    assert inspect_st_program('M1 := LDP(SM401,M2);', plc_model='FX5U')['status'] == 'failed'
+    for head, warnings in [('OR', 4), ('AND', 0)]:
+        code = ' '.join(f'M{i} := {head}{suffix}(M15);' for i, suffix in enumerate(('P', 'F', 'PI', 'FI')))
+        report = inspect_st_program(code, plc_model='FX5U', project_context=context)
+        assert report['counts'] == {'warning': warnings, 'error': 0, 'unverified': 0}
+    assert inspect_st_program('D1:U := SHL_E(M0,D0:U,2);', plc_model='FX5U',
+                              project_context=context)['status'] == 'unverified'

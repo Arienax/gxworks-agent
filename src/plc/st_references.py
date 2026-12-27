@@ -7,7 +7,7 @@ from functools import cached_property
 import re
 
 from plc.identifiers import GX2_NAME, GX2_NAME_PART
-from plc.gx3_st_devices import TYPES, positional_accesses, typed_words
+from plc.gx3_st_devices import TC_FUNCTIONS, TYPES, positional_accesses, tc_base, typed_words
 from plc.st_frontend import GX3_TYPED_DEVICE, Node, Parser, STUncovered, parse_source
 from plc.st_semantics import (Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable,
                               gx3_input_signature, literal_value)
@@ -122,7 +122,11 @@ class STReferences:
 
     def call(self, node, name, args):
         parameters = self.interfaces.get(name)
-        builtin = positional_accesses(self.cpu, name, parameters) if self.gx3 else None
+        builtin = positional_accesses(self.cpu, name, parameters, len(args)) if self.gx3 else None
+        if (builtin and name in TC_FUNCTIONS and len(args) == 2 and args[0].kind == 'atom'
+                and DEVICE_ADDRESS_RE.fullmatch(args[0][1]) and not tc_base(args[0][1])):
+            # A truncated (EN, Coil) call does not write its enabling relay.
+            builtin = parameters = None
         if builtin and (len(args) != len(builtin) or any(arg.kind == "named" for arg in args)):
             builtin = None
             parameters = None
@@ -145,6 +149,7 @@ class STReferences:
                     roles = {id(value): outputs.get(formal.class_name)
                              for formal, value, _ in bind_arguments(definition, args).values()}
             except ValueError:
+                builtin = None
                 parameters = None
         for index, arg in enumerate(args):
             if arg.kind == "named":
@@ -167,7 +172,7 @@ class STReferences:
                 self.reasons.append(f"ST call parameter direction is unresolved for {name}")
             start = len(self.references)
             self.visit(value, role or "unknown")
-            if (builtin and name == 'PID' and index == 3 and value.kind == 'atom'
+            if (builtin and name == 'PID' and index == len(args) - 2 and value.kind == 'atom'
                     and len(self.references) == start + 1):
                 self.references[start]['pid_parameters'] = True
 

@@ -69,23 +69,55 @@ def tc_support(cpu, name):
     return name != 'OUTHS' or _members()[cpu] == 'iqf'
 
 
-def positional_accesses(cpu, name, parameters):
-    """Use only built-in positions or matching, re-saved builtin declarations."""
+# The EN pin is absent from the re-saved builtin declarations. See the
+# sequence diagrams in the per-model control groups, GX Works3 1.130 and
+# SH-082644ENG-E / SH-082691ENG-F p.98 for the implicit TRUE form.
+START_EDGES = frozenset(('LDP', 'LDF', 'LDPI', 'LDFI'))
+_EDGES = START_EDGES | {'ANDP', 'ANDF', 'ANDPI', 'ANDFI', 'ORP', 'ORF', 'ORPI', 'ORFI'}
+_BIT_OUTPUT = frozenset(('OUT', 'SET', 'RST', 'PLS', 'PLF'))
+_STACK = frozenset(('MPS', 'MRD', 'MPP'))
+
+
+def sequence_accesses(cpu, name, parameters=None):
+    if cpu not in _members():
+        return None
+    if name in _EDGES and parameters in (None, {'S': 'VAR_INPUT'}):
+        return ('read', 'read')
+    if name in _BIT_OUTPUT and parameters in (None, {'D': 'VAR_OUTPUT'}):
+        return ('read', 'write')
+    stack = name in _STACK and _members()[cpu] in {'iqf', 'iqr', 'lh'}
+    if (stack or name in {'INV', 'MEP', 'MEF'}) and parameters in (None, {}):
+        return ('read',)
+    return None
+
+
+def instruction_accesses(cpu, name, parameters=None):
+    """Full positional instruction roles, with EN, without the ENO result."""
     from plc.gx3_conversion import qualified as conversion
-    if conversion(name, cpu) and parameters in (None, {'S': 'VAR_INPUT', 'D': 'VAR_OUTPUT'}):
+    if roles := sequence_accesses(cpu, name, parameters):
+        return roles
+    if (conversion(name, cpu) or name == 'MOV' and cpu in _members()) and parameters in (
+            None, {'S': 'VAR_INPUT', 'D': 'VAR_OUTPUT'}):
         return ('read', 'read', 'write')
-    if parameters is None:
-        if roles := shift_accesses(cpu, name):
-            return roles
-    elif name in {'SHL_E', 'SHR_E'} and parameters == {
-            'EN': 'VAR_INPUT', 'ENO': 'VAR_OUTPUT', 'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}:
-        return ('read', 'write', 'read', 'read')
-    if (name in TC_FUNCTIONS and tc_support(cpu, name) is not False
-            and parameters in (None, {'COIL': 'VAR_INPUT', 'VALUE': 'VAR_INPUT'})):
+    if (tc_support(cpu, name) and parameters in (None, {'COIL': 'VAR_INPUT', 'VALUE': 'VAR_INPUT'})):
         return ('read', 'write', 'read')
     if name == 'PID':
         from plc.native_pid import st_support
-        if (st_support(cpu) is not False and parameters in
-                (None, {'S1': 'VAR_INPUT', 'S2': 'VAR_INPUT', 'S3': 'VAR_INPUT', 'D': 'VAR_OUTPUT'})):
+        if st_support(cpu) and parameters in (
+                None, {'S1': 'VAR_INPUT', 'S2': 'VAR_INPUT', 'S3': 'VAR_INPUT', 'D': 'VAR_OUTPUT'}):
             return ('read', 'read', 'read', 'read', 'read_write')
+    return None
+
+
+def positional_accesses(cpu, name, parameters, arity=None):
+    """Use only built-in positions or matching, re-saved builtin declarations."""
+    if roles := instruction_accesses(cpu, name, parameters):
+        # GX Works3 1.105K, new ST editor functions, entry 35. EN omission
+        # applies only to instructions, never to standard functions with EN.
+        return roles[1:] if arity == len(roles) - 1 else roles
+    if parameters is None:
+        return shift_accesses(cpu, name)
+    if name in {'SHL_E', 'SHR_E'} and parameters == {
+            'EN': 'VAR_INPUT', 'ENO': 'VAR_OUTPUT', 'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}:
+        return ('read', 'write', 'read', 'read')
     return None
