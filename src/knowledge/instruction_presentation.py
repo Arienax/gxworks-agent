@@ -226,6 +226,24 @@ def _documented_relation(dimension, rule):
             return word and rule.get('remainder') == 'discard'
         return (op == 'sum' and isinstance(rule.get('signed'), bool) and equals(reads_destination_before_write=False)
                 and (rule.get('source_width_bits'), rule.get('result_width_bits')) in ((16, 32), (32, 64)))
+    if kind == 'in_place':
+        if not word or rule.get('trigger') not in ('pulse', 'continuous'):
+            return False
+        keys = ['D1', 'D2'] if op == 'exchange' else ['D']
+        if not equals(operands=keys, reads=keys, writes=keys):
+            return False
+        if op == 'exchange':
+            if not equals(normal_operation='exchange_original_values'):
+                return False
+            if 'byte_mode' not in rule:
+                return True
+            mode = rule['byte_mode']
+            return (isinstance(mode, Mapping) and mode.get('when_device') == 'M8160'
+                    and mode.get('when_equals') is True and mode.get('requires_same_device') is True
+                    and mode.get('operation') == 'swap_bytes_separately_in_each_word'
+                    and mode.get('on_different_devices') == dict(error_flag='M8067', error_register='D8067'))
+        return (op in ('increment', 'decrement') and equals(delta=1 if op == 'increment' else -1)
+                and isinstance(rule.get('unsigned'), bool))
     if kind == 'counted_table':
         # Copying a word is insufficient. The count and shifts are also
         # observable, and a read can write back into the formal input.
@@ -303,9 +321,9 @@ def substantive_effect(fact):
     dimension = fact.get('dimension') or ''
     if _documented_relation(dimension, value):
         return True
-    if dimension in ('effects.queue', 'effects.counted_table'):
-        # A queue operation also updates the pointer. The generic copy
-        # relation below cannot establish that side effect.
+    if dimension in ('effects.queue', 'effects.counted_table', 'effects.in_place'):
+        # Generic copy patterns cannot establish pointer updates,
+        # in-place changes or the two directions of an exchange.
         return False
     # These are source-authored relation structures, not mnemonic heuristics.
     # Each needs both its input/state binding and a concrete result relation.

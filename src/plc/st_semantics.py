@@ -2667,6 +2667,39 @@ class GX3Inspector(Inspector):
                 self.finding('GX3_CALL_COVERAGE', message, severity='unverified', offset=value[-1])
         return 'BOOL'
 
+    def inplace_call(self, name, values, types, offset):
+        from plc.native_inplace import bits, operand_issue, ROOTS, EXCHANGE
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+        if standard_scan_issue(control_runtime_facts(self.model), self.symbols.context or {}):
+            self.finding('GX3_CALL_COVERAGE', f'{name} requires a standard program context',
+                         severity='unverified', offset=offset)
+            return None
+        if types[0] != 'BOOL':
+            self.finding('GX3_CALL_COVERAGE', f'{name} requires a BOOL enable',
+                         severity='unverified', offset=values[0][-1])
+        operands = [_literal(v) or '' for v in values[1:]]
+        if issue := operand_issue(name, operands, self.model):
+            idx = issue['operand_index'] + 1
+            self.findings.append(dict(issue, offset=values[idx][-1],
+                                      operand_index=idx - int(self.calls[-1].get('implicit_en', False))))
+            return None
+        size = bits(name)
+        valid = ('INT','UINT','WORD') if size == 16 else ('DINT','UDINT','DWORD')
+        if ROOTS[name] not in EXCHANGE:
+            valid = (valid[1 if name.endswith('_U') else 0], valid[2])
+        for node, kind in zip(values[1:], types[1:]):
+            try:
+                if node[0] not in ('atom','member','index') or node[0] == 'atom' and literal_value(node[1]):
+                    self.finding('ST_WRITE_TARGET', f'{name} requires writable storage', offset=node[-1])
+                    return None
+            except ValueError:
+                return None
+            if not self.raw_d(node) and kind not in valid:
+                self.finding('GX3_CALL_COVERAGE', f'Check {name} storage type and {size}-bit extent',
+                             severity='unverified', offset=node[-1])
+        self.calls[-1]['in_place'] = dict(width_bits=size, access='read_write')
+        return 'BOOL'
+
     def block_comparison_call(self, name, values, types, offset):
         from plc.native_block_compare import ST_NAMES, qualified, operand_issue
         from plc.native_scope import _tool_release
@@ -3060,6 +3093,9 @@ class GX3Inspector(Inspector):
             from plc.native_block_compare import ST_NAMES
             if name in ST_NAMES:
                 return self.block_comparison_call(name, values, types, offset)
+            from plc.native_inplace import ROOTS as updates
+            if name in updates:
+                return self.inplace_call(name, values, types, offset)
         if roles and name == 'MOV':
             try:
                 constant = values[2][0] == 'atom' and literal_value(values[2][1]) is not None

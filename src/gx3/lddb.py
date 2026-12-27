@@ -309,6 +309,7 @@ def parse_ladder(raw, cpu, *, labels=None):
     """Decode V1 grid source, in original cell and operand order."""
     from plc.native_queue import ladder_roles
     from plc.native_block_compare import ladder_roles as comparison_roles
+    from plc.native_inplace import ladder_roles as inplace_roles
     if not isinstance(raw, str):
         raise GX3FormatError("LD block source is not SQLite text")
     prefix, sep, grid_text = raw.partition("cb{")
@@ -413,6 +414,8 @@ def parse_ladder(raw, cpu, *, labels=None):
             elif category == "cl" and (form := _LD_OUTPUT_DECODERS.get(cpu, {}).get((op, flag, tuple(argtypes)))):
                 info.update(kind="instruction", operator=op, width=form.width)
                 access = form.directions
+            elif category == "cl" and (access := inplace_roles(cpu, op, flag, argtypes)):
+                info.update(kind="instruction", operator=op, width=len(args) + 1)
             elif category == "cl" and (access := comparison_roles(cpu, op, flag, argtypes)):
                 info.update(kind="instruction", operator=op, width=len(args) + 1)
                 reasons.append(f"LD {op} compares device ranges and updates comparison flags")

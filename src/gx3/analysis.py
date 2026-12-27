@@ -77,8 +77,21 @@ def _long_preset_high_word(cell, cpu):
 
 
 def _block_references(cell, cpu, index, reference):
-    """Return extra direct xrefs only for a decoded block comparison."""
+    """Return extra direct xrefs for verified multiword and bit spans."""
     from plc.native_block_compare import NAMES, comparison_addresses
+    from plc.native_inplace import ROOTS, bits, double_words
+    if (cell.get('kind') == 'instruction' and cell.get('operator') in ROOTS
+            and bits(cell['operator']) == 32):
+        base = reference['device']
+        cells = None if reference.get('address_uncertain') else double_words(cell['operator'], cpu, base)
+        if not cells:
+            reference['block_extent'] = 'unresolved'
+        elif len(cells) == 2:
+            row = dict(reference, symbol=cells[1], device=cells[1], base_device=base, word_offset=1)
+            if 'raw_address' in row:
+                row['raw_address'] += 1
+            yield row
+        return
     if (index > 2 or cell.get('kind') != 'instruction' or cell.get('operator') not in NAMES
             or len(cell['operands']) != 4):
         return
@@ -175,7 +188,7 @@ def build_gx3_xref(project, *, st_context=None):
         coverage = project_coverage([coverage, AnalysisState("partial", ("ST references have unresolved bindings",))])
     if any(ref.get("block_extent") == "unresolved" or ref.get("binding", {}).get("block_extent") == "unresolved"
            for ref in references):
-        coverage = project_coverage([coverage, AnalysisState("partial", ("Unresolved block comparison extent",))])
+        coverage = project_coverage([coverage, AnalysisState("partial", ("Unresolved operand extent",))])
     return dict(analysis_state=coverage, references=references, devices=dict(devices))
 
 

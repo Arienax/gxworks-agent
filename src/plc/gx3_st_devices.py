@@ -134,6 +134,9 @@ def instruction_accesses(cpu, name, parameters=None):
     from plc.native_block_compare import st_roles as block_roles
     if roles := block_roles(cpu, name, parameters):
         return roles
+    from plc.native_inplace import st_roles as update_roles
+    if roles := update_roles(cpu, name, parameters):
+        return roles
     if (conversion(name, cpu) or name == 'MOV' and cpu in _members()) and parameters in (
             None, {'S': 'VAR_INPUT', 'D': 'VAR_OUTPUT'}):
         return ('read', 'read', 'write')

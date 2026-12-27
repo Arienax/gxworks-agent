@@ -2880,6 +2880,8 @@ class InstructionRegistry:
                 target_contracts.extend(queue_contracts(payload["native_storage_manuals"]))
                 from plc.native_block_compare import contracts as block_comparisons
                 target_contracts.extend(block_comparisons(payload["native_storage_manuals"]))
+                from plc.native_inplace import contracts as inplace_contracts
+                target_contracts.extend(inplace_contracts(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

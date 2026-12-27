@@ -133,6 +133,7 @@ class STReferences:
     def call(self, node, name, args):
         from plc.native_counters import MOVE, UP_DOWN, may_clear
         from plc.native_block_compare import block_operand
+        from plc.native_inplace import ROOTS as updates, bits
         parameters = self.interfaces.get(name)
         builtin = positional_accesses(self.cpu, name, parameters, len(args)) if self.gx3 else None
         if (builtin and name in TC_FUNCTIONS and len(args) == 2 and args[0].kind == 'atom'
@@ -187,6 +188,9 @@ class STReferences:
                 self.reasons.append(f"ST call parameter direction is unresolved for {name}")
             start = len(self.references)
             self.visit(value, role or "unknown")
+            if (builtin and role == 'read_write' and value.kind == 'atom' and name in updates
+                    and bits(name) == 32 and len(self.references) == start + 1):
+                self.references[start]['update_operation'] = name
             if (builtin and value.kind == 'atom' and len(self.references) == start + 1
                     and (area := block_operand(name, args, index))):
                 self.references[start]['comparison_operand'] = area
@@ -293,6 +297,12 @@ class STAnalysis:
                     if block := storage(self.cpu, address):
                         origin['control_area'] = block
             if self.gx3:
+                if symbol is None and (operation := ref.get('update_operation')):
+                    from plc.native_inplace import double_words
+                    if words := double_words(operation, self.cpu, address):
+                        origin.update(occupied_devices=list(words), device_unit='word')
+                    else:
+                        origin['block_extent'] = 'unresolved'
                 areas = ([ref['comparison_operand']] if symbol is None and 'comparison_operand' in ref
                          else ref.get('comparison_inputs', {}).get(name, ()) if symbol is not None else ())
                 if areas:

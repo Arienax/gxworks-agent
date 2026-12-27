@@ -316,6 +316,14 @@ def _command(node, cpu, path, inline):
         if issue := comparison_issue(op, operands, cpu):
             raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
                                "请检查比较源、结果位和点数。")
+    from plc.native_inplace import ROOTS as updates, order, operand_issue as update_issue
+    if op in updates:
+        count = len(order(op))
+        _require(len(operands) == count, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要 {count} 个操作数。", "请填写可同时读写的软元件或标签。")
+        if issue := update_issue(op, operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
+                               "请检查可读写的设备及位宽。")
     from plc.native_arithmetic import FORMS, operand_issue
     if (op, "iqf" if cpu in IQF_LD_CPUS else "iqr") in FORMS:
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
