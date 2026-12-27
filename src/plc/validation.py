@@ -2399,6 +2399,18 @@ def _confirmed_instruction_versions(confirmed_spec):
                 invalid = True
     if not invalid and serials and all(value == serials[0] for value in serials):
         result['cpu_serial_first_five'] = serials[0]
+    # iQ-R has independent mode and production conditions. Project
+    # identifiers, module serials and the CPU first-five field are unrelated.
+    for key in ('process_mode', 'firmware_version', 'production_digits_3_4'):
+        values = [s[key] for s in [*common, *hardware] if isinstance(s, Mapping)
+                  and s.get(key) not in (None, '')]
+        if (not values or any(type(v) not in (int, str) for v in values)
+                or len({str(v) for v in values}) != 1):
+            continue
+        if key == 'process_mode':
+            result[key] = values[0]
+        else:
+            result.setdefault('hardware', {})[key] = values[0]
     return result
 
 

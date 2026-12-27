@@ -133,6 +133,10 @@ class CompactBindings:
     def _applicability(self, opcode, requirements):
         from plc.native_scope import native_limit, native_requirement
         limit = native_limit(opcode, self.plc_model)
+        if limit and limit.environment:
+            issue = native_requirement(opcode, self.plc_model, self.versions)
+            return ({k: issue[k] for k in ("status", "reason", "requirements", "source")} if issue
+                    else {"status": "passed", "source": limit.source})
         minimum = max(requirements.get("cpu_serial_first_five_minimum", 0), limit.serial or 0 if limit else 0)
         if minimum:
             return {"cpu_serial_first_five_minimum": minimum,

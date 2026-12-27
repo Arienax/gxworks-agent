@@ -426,6 +426,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_plc_timing.py` | focused coverage for plc timing |
 | `tests/test_compiled_instruction_catalog.py` | compiled instruction catalog build, validation and reload lifecycle |
 | `tests/test_cpu_version_check_policy.py` | opt-in CPU version applicability checks alongside ordinary operand constraints |
+| `tests/test_iqr_native_scope.py` | iQ-R CPU marks, process versus redundant control, firmware, production and GX Works3 release constraints |
 | `tests/test_cpu_version_domain.py` | CPU first-release version domain bindings and manual metadata |
 | `tests/test_documented_operand_constraints.py` | source-shaped operand relations and native execution binding checks |
 | `tests/test_timer_semantics_regressions.py` | focused coverage for timer semantics regressions |

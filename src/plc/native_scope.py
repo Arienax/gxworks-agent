@@ -10,9 +10,17 @@ Page numbers refer to the indicated PDF editions.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import lru_cache
 import re
 from typing import NamedTuple
+
+
+class Environment(NamedTuple):
+    firmware: int | None = None
+    software: str | None = None
+    process_mode: str | None = None
+    production_digits_3_4: int | None = None
 
 
 class Limit(NamedTuple):
@@ -25,6 +33,7 @@ class Limit(NamedTuple):
     before: str | None = None
     earlier: tuple[str, str, tuple[int, ...]] | None = None
     function_version: str | None = None
+    environment: Environment | None = None
 
     @property
     def source(self):
@@ -32,6 +41,8 @@ class Limit(NamedTuple):
         if self.earlier:
             threshold, book, pages = self.earlier
             result['alternative'] = dict(_source(book, *pages), minimum=threshold)
+        if self.environment and self.environment.production_digits_3_4 is not None:
+            result['production'] = _source('SH081264ENG-AR', 1147, 1149)
         return result
 
 
@@ -241,6 +252,9 @@ def _limit(op, model):
         return fx_limit(op, model)
     if model.startswith('FX5'):
         return _fx5(op, model)
+    if model.startswith('R'):
+        from plc.iqr_scope import iqr_limit
+        return iqr_limit(op, model)
     return _ql(op, model)
 
 
@@ -328,11 +342,69 @@ def native_exclusion(opcode, model, *, stored=False, operands=None):
     return issue
 
 
+def _tool_release(value, minimum):
+    """Compare GX Works3 release numbers, leaving an ambiguous suffix unresolved."""
+    pattern = r'([0-9]{1,2})\.([0-9]{3})([A-Z]?)'
+    observed = re.fullmatch(pattern, str(value).strip().upper())
+    expected = re.fullmatch(pattern, minimum)
+    if not observed or not expected:
+        return None
+    current = int(observed[1]), int(observed[2])
+    required = int(expected[1]), int(expected[2])
+    if current != required:
+        return current > required
+    return True if observed[3] == expected[3] else None
+
+
+def _check_environment(opcode, model, rule, context):
+    """No family default or guessed version can satisfy a missing condition."""
+    need = rule.environment
+    hardware = context.get('hardware')
+    if not isinstance(hardware, Mapping):
+        hardware = {}
+    checks = []
+
+    def check(key, expected, valid, relation='minimum'):
+        status = 'unverified' if valid is None else 'passed' if valid else 'failed'
+        checks.append({'field': key, relation: expected, 'status': status})
+
+    if need.firmware is not None:
+        values = [v for v in (hardware.get('firmware_version'), context.get('cpu_version'))
+                  if v is not None and v != '']
+        actual = {int(str(v)) for v in values if re.fullmatch('[0-9]{1,3}', str(v))}
+        known = len(actual) == 1 and all(re.fullmatch('[0-9]{1,3}', str(v)) for v in values)
+        check('cpu_firmware', need.firmware, next(iter(actual)) >= need.firmware if known else None)
+    if need.software is not None:
+        check('gx_works3', need.software, _tool_release(context.get('software_version'), need.software))
+    if need.process_mode:
+        mode = context.get('process_mode')
+        check('process_mode', need.process_mode,
+              mode == need.process_mode if mode in ('process', 'redundant') else None, 'equals')
+    if need.production_digits_3_4 is not None:
+        digits = hardware.get('production_digits_3_4')
+        check('production_digits_3_4', need.production_digits_3_4,
+              int(digits) >= need.production_digits_3_4 if re.fullmatch('[0-9]{2}', str(digits)) else None)
+    failures = [c for c in checks if c['status'] == 'failed']
+    unknown = [c for c in checks if c['status'] == 'unverified']
+    if not failures and not unknown:
+        return None
+    reason = (failures or unknown)[0]['field'] + ('_incompatible' if failures else '_required')
+    needed = ', '.join(c['field'] + (' >= ' + str(c['minimum']) if 'minimum' in c else ' = ' + c['equals'])
+                       for c in failures + unknown)
+    return {'target': opcode, 'cpu': model, 'dimension': 'constraints.cpu_availability',
+            'source': rule.source, 'fact_id': 'native_ld:' + opcode, 'phase': 'input',
+            'code': 'PLC_NATIVE_ENVIRONMENT', 'requirements': checks, 'reason': reason,
+            'message': f'{opcode} on {model} requires {needed}',
+            'status': 'failed' if failures else 'unverified', 'severity': 'error' if failures else 'unverified'}
+
+
 def native_requirement(opcode, model, context, *, operands=None):
     """Evaluate a documented hardware limit separately from mechanical binding."""
     rule = native_limit(opcode, model, operands=operands)
     if not rule:
         return None
+    if rule.environment:
+        return _check_environment(opcode, model, rule, context)
     bounds = {}
     if rule.function_version:
         # SH080809ENG-X pp.857,865. Function version is not CPU serial
