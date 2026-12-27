@@ -47,3 +47,37 @@ def shift_accesses(cpu, name):
     if name not in {'SHL', 'SHR', 'SHL_E', 'SHR_E'} or cpu not in _members():
         return None
     return ('read', 'write', 'read', 'read') if name.endswith('_E') else ('read', 'read')
+
+
+# OUT_T, OUTH, OUT_C in the five programming manuals. Only the FX5
+# table also lists OUTHS. In the native interface the Coil is passed
+# as a VAR_INPUT, but the instruction operates on that coil.
+# JY997D55801-AC 138–144, SH-081266ENG-AF 174–183, SH-082172CHN-C
+# 161–170, SH-082644ENG-E 221–230, SH-082691ENG-F 227–236.
+TC_FUNCTIONS = frozenset(('OUT_T', 'OUTH', 'OUTHS', 'OUT_C'))
+_COIL_VIEW = re.compile(r'(L?ST|L?T|L?C)(C?)([0-9]+)', re.ASCII)
+
+
+def tc_base(token):
+    match = _COIL_VIEW.fullmatch(token)
+    return match[1] + match[3] if match else None
+
+
+def tc_support(cpu, name):
+    if name not in TC_FUNCTIONS or cpu not in _members():
+        return None
+    return name != 'OUTHS' or _members()[cpu] == 'iqf'
+
+
+def positional_accesses(cpu, name, parameters):
+    """Use only built-in positions or matching, re-saved builtin declarations."""
+    if parameters is None:
+        if roles := shift_accesses(cpu, name):
+            return roles
+    elif name in {'SHL_E', 'SHR_E'} and parameters == {
+            'EN': 'VAR_INPUT', 'ENO': 'VAR_OUTPUT', 'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}:
+        return ('read', 'write', 'read', 'read')
+    if (name in TC_FUNCTIONS and tc_support(cpu, name) is not False
+            and parameters in (None, {'COIL': 'VAR_INPUT', 'VALUE': 'VAR_INPUT'})):
+        return ('read', 'write', 'read')
+    return None

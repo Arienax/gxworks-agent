@@ -7,7 +7,7 @@ from functools import cached_property
 import re
 
 from plc.identifiers import GX2_NAME, GX2_NAME_PART
-from plc.gx3_st_devices import TYPES, shift_accesses, typed_words
+from plc.gx3_st_devices import TYPES, positional_accesses, typed_words
 from plc.st_frontend import GX3_TYPED_DEVICE, Node, Parser, STUncovered, parse_source
 from plc.st_semantics import (Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable,
                               gx3_input_signature, literal_value)
@@ -122,12 +122,10 @@ class STReferences:
 
     def call(self, node, name, args):
         parameters = self.interfaces.get(name)
-        shift = shift_accesses(self.cpu, name) if self.gx3 and parameters is None else None
-        if (self.gx3 and name in {'SHL_E', 'SHR_E'} and parameters ==
-                {'EN': 'VAR_INPUT', 'ENO': 'VAR_OUTPUT', 'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}):
-            shift = ('read', 'write', 'read', 'read')
-        if shift and (len(args) != len(shift) or any(arg.kind == "named" for arg in args)):
-            shift = None
+        builtin = positional_accesses(self.cpu, name, parameters) if self.gx3 else None
+        if builtin and (len(args) != len(builtin) or any(arg.kind == "named" for arg in args)):
+            builtin = None
+            parameters = None
         signature = gx3_input_signature(self.cpu, name) if self.gx3 and parameters is None else None
         if signature and len(args) == len(signature[0]) and all(arg.kind != "named" for arg in args):
             parameters = dict.fromkeys(range(len(args)), "VAR_INPUT")
@@ -141,7 +139,7 @@ class STReferences:
                 symbols = self.scope_for(self.unit)
                 definition, instance = symbols.callable(name)
                 if instance or definition:
-                    shift = None
+                    builtin = None
                     parameters = None  # A flattened name map cannot disambiguate scoped FB instances.
                 if definition and (instance or definition.kind == 'function'):
                     roles = {id(value): outputs.get(formal.class_name)
@@ -158,10 +156,8 @@ class STReferences:
                     role = "read"
             else:
                 value = arg
-                if shift:
-                    role = shift[index]
-                elif self.gx3 and name == "OUT_T":  # FX5U sample includes explicit TC coil destination.
-                    role = "write" if index == len(args) - 2 else "read"
+                if builtin:
+                    role = builtin[index]
                 elif parameters is not None and all(cls == "VAR_INPUT" for cls in parameters.values()):
                     role = "read"
                 else:

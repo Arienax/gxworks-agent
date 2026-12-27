@@ -10,7 +10,7 @@ from copy import copy
 import re
 from plc.identifiers import GX2_NAME, GX3_NAME
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
-from plc.gx3_st_devices import TYPES as _GX3_SUFFIX_TYPES, shift_accesses, typed_words
+from plc.gx3_st_devices import TYPES as _GX3_SUFFIX_TYPES, shift_accesses, tc_base, tc_support, typed_words
 from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members, target_series
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
     SUPPORTED_PLC_MODELS, parse_device_address, device_address_status, _validate_device_address,
@@ -475,7 +475,7 @@ def constant_expression(node, symbols=None, seen=(), *, numeric_evaluator=None):
 def _literal(node):
     if node[0] == 'atom':
         text = node[1]
-        if re.fullmatch(r'\d+', text):
+        if re.fullmatch(r'[+-]?[0-9]+', text):
             return 'K' + text
         base = re.fullmatch(r'(2|8|16)\#([0-9A-F_]+)', text, re.I)
         if base:
@@ -2374,10 +2374,9 @@ _GX3_TYPED_CONVERSIONS = {
 }
 _GX3_COMPARISONS = {'=', '<>', '<', '>', '<=', '>='}
 _GX3_COUNTER_FBS = {'CTU', 'CTD', 'CTUD'}
-_GX3_TIMER_CALLS = {'OUT_T', 'OUTH', 'OUTHS'}
 _GX3_LONG_TIMER_CONTACT = re.compile(r'(LTS|LSTS)\d+', re.ASCII)
 _GX3_ST_CALLS = {
-    'OUT_T': {3}, 'OUTH': {3}, 'OUTHS': {3}, 'MOV': {3},
+    'MOV': {3},
     'ADD': {2, 3}, 'ADD_E': {4}, 'MOVE_E': {3}, 'ABS': {1},
     **dict.fromkeys(_GX3_CONVERSIONS, {1}),
 }
@@ -2392,13 +2391,14 @@ def gx3_call_form(cpu, name, arity, positional):
     """Classify the instruction form, separately from operand validation."""
     if roles := shift_accesses(cpu, name):
         return 'bound' if positional and len(roles) == arity else 'unverified'
-    if cpu == 'R04CPU' and name == 'OUTHS':
-        return 'unavailable'
+    if (supported := tc_support(cpu, name)) is not None:
+        if not supported:
+            return 'unavailable'
+        return 'bound' if positional and arity == 3 else 'unverified'
     signature = gx3_input_signature(cpu, name)
     if positional and signature and arity == len(signature[0]):
         return 'bound'
-    if (positional and arity in _GX3_ST_CALLS.get(name, ())
-            and (name != 'OUTHS' or gx3_target_identity(cpu)[0] == SERIES_IQF)):
+    if positional and arity in _GX3_ST_CALLS.get(name, ()):
         return 'bound'
     return 'unverified'
 
@@ -2625,6 +2625,53 @@ class GX3Inspector(Inspector):
             self.finding('GX3_ASSIGNMENT_TYPE', f'Cannot implicitly assign {right} to {left}', offset=value[-1],
                          suggested_fix=f'Convert the expression with {right}_TO_{left}(...).')
 
+    def timer_counter_call(self, name, values, types, offset):
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+        from plc.scan_operands import tc_finding
+
+        def uncovered(message, where):
+            self.finding('GX3_CALL_COVERAGE', message, offset=where, severity='unverified')
+
+        if standard_scan_issue(control_runtime_facts(self.model), self.symbols.context or {}):
+            uncovered(f'{name} in this program context needs verification', offset)
+            return None
+        enable, target, preset = values
+        if types[0] != 'BOOL':
+            uncovered(f'Check the BOOL execution condition of {name}', enable[-1])
+        coil = target[1] if target[0] == 'atom' else ''
+        if not coil or self.symbols.lookup(coil):
+            uncovered(f'{name} needs a bound timer or counter coil', target[-1])
+            return None
+        base = tc_base(coil)
+        if not base:
+            if DEVICE_ADDRESS_RE.fullmatch(coil) or coil.isdecimal() or types[1] == 'BOOL':
+                self.finding('PLC_TC_COIL_FORM', f'{name} cannot use {coil} as its coil', offset=target[-1])
+            else:
+                uncovered(f'Check the coil of {name}', target[-1])
+            return None
+        kind = base.rstrip('0123456789')
+        if (kind in {'C', 'LC'}) != (name == 'OUT_C') or self.fx5 and kind in {'LT', 'LST'}:
+            self.finding('PLC_TC_COIL_FORM', f'{name} cannot use {coil} on {self.model}', offset=target[-1])
+            return None
+        # Check decimal presets against the common instruction table, not
+        # the maximum signed literal width inferred by the ST parser. ANY_INT
+        # arguments can be expressions. A raw ST argument does not prove the
+        # consecutive-device layout of a ladder word pair.
+        op = 'OUT' if name in {'OUT_T', 'OUT_C'} else name
+        token = _literal(preset) or ''
+        literal = re.fullmatch(r'K[+-]?[0-9]+', token)
+        data = re.fullmatch(r'(?:(?:D|SD|R|ZR|RD)[0-9]+|W[0-9A-F]+)(?::D)?', token)
+        if issue := tc_finding(op, [base, token if literal else ''], self.model):
+            self.findings.append(dict(issue, operand_index=issue['operand_index'] + 1,
+                                      offset=values[issue['operand_index'] + 1][-1]))
+        elif not literal and not data and types[2] not in {'INT', 'UINT', 'DINT', 'UDINT'}:
+            if types[2] in {'BOOL', 'REAL', 'LREAL', 'STRING', 'TIME'}:
+                self.finding('PLC_TC_PRESET_DEVICE', f'{name} requires an integer preset', offset=preset[-1])
+            else:
+                uncovered(f'Check the integer preset of {name}', preset[-1])
+        self.calls[-1].update(coil=coil, base_device=base, preset_bits=32 if kind.startswith('L') else 16)
+        return 'BOOL'
+
     def call(self, node, *, statement_context=False):
         _, name, args, offset = node
         try:
@@ -2663,13 +2710,11 @@ class GX3Inspector(Inspector):
         shift = shift_accesses(self.model, name) if instance is None and not definition else None
         shape = bool(shift and positional and len(shift) == len(values))
         types = []
+        tc = tc_support(self.model, name) if instance is None and not definition else None
         for index, value in enumerate(values):
-            if (instance is None and self.model == 'R04CPU' and name in _GX3_TIMER_CALLS
-                    and index == 1 and value[:2] == ('atom', 'TC0')):
-                self.devices.add('TC0')
-                types.append(None)
-            else:
-                types.append(self.expression_type(value, write=shape and shift[index] == 'write'))
+            write = (shape and shift[index] == 'write' or
+                     tc and positional and len(values) == 3 and index == 1)
+            types.append(self.expression_type(value, write=bool(write)))
         self.calls.append(dict(name=name, kind='unbound' if instance or definition else 'instruction',
                                operands=[_literal(v) for v in values], offset=offset))
         form = gx3_call_form(self.model, name, len(args), positional)
@@ -2698,8 +2743,10 @@ class GX3Inspector(Inspector):
             example = f'{name}(M0, M1, D0:U, 1)' if len(shift) == 4 else f'{name}(D0:U, 1)'
             self.finding('GX3_CALL_COVERAGE', f'{name} call form or operand types need native verification',
                          offset=offset, severity='unverified', suggested_fix=f'Checked positional form: {example}')
+        elif tc and form == 'bound':
+            return self.timer_counter_call(name, values, types, offset)
         elif instance is None and form == 'unavailable':
-            self.finding('GX3_OUTHS_UNAVAILABLE', 'OUTHS is unavailable on R04CPU', offset=offset,
+            self.finding('GX3_OUTHS_UNAVAILABLE', f'OUTHS is unavailable on {self.model}', offset=offset,
                          suggested_fix='Use OUT_T or OUTH with the appropriate timer time base.')
         elif (instance is None and self.model in {'FX5U', 'R04CPU'} and name in _GX3_TYPED_CONVERSIONS
               and len(args) == 1 and args[0][0] != 'named'):

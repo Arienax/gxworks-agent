@@ -344,7 +344,7 @@ def test_verified_gx3_instruction_calls(body, cpu):
 
 
 @pytest.mark.parametrize('target, status', [('FX5U', 'passed'), ('FX5UC', 'passed'), ('R04CPU', 'failed'),
-                                             ('R08CPU', 'unverified')])
+                                             ('R08CPU', 'failed'), ('L04HCPU', 'failed'), ('MXF100S-8', 'failed')])
 def test_ouths_does_not_borrow_evidence_across_cpus(target, status):
     report = inspect_st_program('OUTHS(X1, TC0, K10);', plc_model=target)
     assert report['status'] == status, report['findings']
@@ -491,7 +491,7 @@ def test_uncertain_label_never_inherits_a_global_device(problem):
         assert finding['code'] == 'GX3_DEVICE_UNAVAILABLE'
 
 
-@pytest.mark.parametrize('cpu, form', [('FX5U', 'bound'), ('R04CPU', 'unavailable'), ('R08CPU', 'unverified')])
+@pytest.mark.parametrize('cpu, form', [('FX5U', 'bound'), ('R04CPU', 'unavailable'), ('R08CPU', 'unavailable')])
 def test_xref_uses_the_same_cpu_for_ouths(cpu, form):
     from gx3.analysis import build_gx3_xref
     project = _scope_project(cpu=cpu, text='OUTHS(X1, TC0, K10);')
@@ -606,3 +606,32 @@ def test_resaved_enabled_shift_keeps_hidden_eno_output():
         assert [(i['symbol'], i['access']) for i in parsed['references'] if i['access'] != 'call'] == [
             ('M0', 'read'), ('M1', 'write'), ('D0', 'read'), ('D10', 'write')]
     assert st_interfaces({'groups': {3: group('SHR')}})['SHR'] == {'IN': 'VAR_INPUT', 'N': 'VAR_INPUT'}
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'R04CPU', 'R08CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'])
+def test_gx3_timer_counter_st_eno_coil_and_preset(cpu):
+    from plc.st_references import STAnalysis
+    source = ('M10 := OUT_T(M0,TC1,32767); M11 := OUTH(M1,TC2,D30); '
+              'M12 := OUT_C(M2,CC1,65535); M13 := OUT_C(M3,LCC2,D40:D);')
+    if cpu != 'FX5U':
+        source += ' M14 := OUT_T(M4,LTC3,D50:D);'
+    report = inspect_st_program(source, plc_model=cpu)
+    assert report['status'] == 'passed', report['findings']
+    assert [c['preset_bits'] for c in report['calls']][:4] == [16, 16, 16, 32]
+    saved = {name: {'COIL': 'VAR_INPUT', 'VALUE': 'VAR_INPUT'} for name in ('OUT_T', 'OUTH', 'OUT_C')}
+    for labels in (None, saved):
+        refs = STAnalysis(source, cpu, interfaces=labels).references
+        roles = {r['symbol']: r['access'] for r in refs}
+        assert all(roles[k] == 'write' for k in ('M10', 'TC1', 'TC2', 'CC1', 'LCC2'))
+        assert all(roles[k] == 'read' for k in ('M0', 'D30', 'D40'))
+    for body in ('OUT_T(M0,CC0,1)', 'OUT_C(M0,TC0,1)', 'OUT_T(M0,M1,1)', 'OUT_C(M0,CC0,65536)',
+                 'OUT_C(M0,LCC0,4294967296)', 'OUT_C(M0,CC0,-1)', 'OUT_C(M0,CC0,- 1)', 'OUTH(M0,TC0,65536)',
+                 'OUT_T(M0,TC0,M2)', 'OUT_C(M0,CS0,1)'):
+        report = inspect_st_program(body + ';', plc_model=cpu)
+        assert report['status'] == 'failed', (body, report['findings'])
+    middle = inspect_st_program('OUTH(M0,TC0,32768);', plc_model=cpu)
+    assert middle['status'] == ('passed' if cpu.startswith('MX') else 'failed')
+    bound = inspect_st_program('OUT_T(M0,TC5,1);', plc_model=cpu, project_context={'device_points': {'T': 5}})
+    assert any(f['code'] == 'PLC_TC_ALLOCATION' and f['severity'] == 'error' for f in bound['findings'])
+    incomplete = STAnalysis('OUT_T(M0,TC1);', cpu, interfaces=saved)
+    assert all(r['access'] == 'unknown' for r in incomplete.references if r['symbol'] in ('M0','TC1'))
