@@ -454,6 +454,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     writes.update(flag_writes(spec, opcode, operands, plc_model))
     from plc.native_queue import flag_writes as queue_flags
     writes.update(queue_flags(spec, opcode, operands, plc_model))
+    from plc.native_block_compare import state_access as block_access
+    block_access(spec, opcode, operands, plc_model, writes, unresolved)
     if opcode == 'DHSCT' and len(operands) == 5:
         from plc.native_counters import matches as counter_form
         if counter_form(spec, opcode, plc_model):

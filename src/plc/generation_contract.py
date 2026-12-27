@@ -21,7 +21,7 @@ from plc.specification.decision_basis import DECISION_BASIS_FIELDS
 
 
 MAX_LABEL_LEN = 64
-APP_INSTR_OPCODE_PATTERN = rf"^(?:[A-Z0-9_.$@+\-]+|{LITERAL_ARITHMETIC_MNEMONIC_PATTERN}|D?BKCMP(?:<>|<=|>=|=|<|>)P?)$"
+APP_INSTR_OPCODE_PATTERN = rf"^(?:[A-Z0-9_.$@+\-]+|{LITERAL_ARITHMETIC_MNEMONIC_PATTERN}|D?BKCMP(?:<>|<=|>=|=|<|>)P?(?:_U)?)$"
 
 
 # Shared execution semantics; wire representations add only their own syntax.

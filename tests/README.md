@@ -432,6 +432,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_fx5_positioning.py` | FX5 terminal and axis variants, motion status flags, table selectors and model limits |
 | `tests/test_native_data.py` | FX and GX Works3 native searches, reductions, packed data and implicit devices |
 | `tests/test_native_queue.py` | FIFO and last-out pointers, data-table edits, ST argument order and live storage |
+| `tests/test_native_block_compare.py` | Signed and unsigned block comparisons, count widths, result bits and GX3 instruction calls |
 | `tests/test_ql_data.py` | Q/L mixed-access tables, transfer lengths, matrix input, string and byte data, clocks and index stacks |
 | `tests/test_cpu_version_domain.py` | CPU first-release version domain bindings and manual metadata |
 | `tests/test_documented_operand_constraints.py` | source-shaped operand relations and native execution binding checks |

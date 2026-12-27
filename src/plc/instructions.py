@@ -678,7 +678,10 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
                 result[index].append(copy.deepcopy(parameter))
     from plc.ql_operations import parameters as operation_parameters
     from plc.native_data import parameters as native_parameters
+    from plc.native_block_compare import parameters as block_parameters
+    comparison = block_parameters(spec, opcode, operands, plc_model)
     if operations := (operation_parameters(spec, opcode, operands, plc_model)
+                      or comparison
                       or native_parameters(spec, opcode, operands, plc_model)):
         for slot, qualified in zip(result, operations):
             if not slot:
@@ -689,7 +692,11 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
             for item in slot:
                 for claim in qualified:
                     for field, value in claim.items():
-                        if field == 'word_device_layout':
+                        if field == 'region_span' and operations is comparison:
+                            # Use the physical unit of the actual source. This also
+                            # unifies n*2 and 2*n from two independent diagrams.
+                            item[field] = value
+                        elif field == 'word_device_layout':
                             item[field] = {**item.get(field, {}), **value}
                             # A BIN64 sum in D..D+3 has two equivalent
                             # size descriptions. Keep the reviewed unit so
@@ -2871,6 +2878,8 @@ class InstructionRegistry:
                 target_contracts.extend(counter_contracts(payload["native_storage_manuals"]))
                 from plc.native_queue import contracts as queue_contracts
                 target_contracts.extend(queue_contracts(payload["native_storage_manuals"]))
+                from plc.native_block_compare import contracts as block_comparisons
+                target_contracts.extend(block_comparisons(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

@@ -41,8 +41,8 @@ def st_interfaces(labels):
     return interfaces
 
 
-def parse_st(source, interfaces=None):
-    refs = STReferences(interfaces, gx3=True)
+def parse_st(source, interfaces=None, *, cpu=None):
+    refs = STReferences(interfaces, gx3=True, cpu=cpu)
     parsed = None
     units = []
     try:
@@ -77,7 +77,8 @@ def read_stdb(data, member, metadata, interfaces):
             if not isinstance(source, str):
                 raise GX3FormatError(f"{member}: ST block {key} source is not SQLite text")
             guid = normalize_guid(key)
-            blocks.append(dict(id=guid, row_id=key, pos=pos, source=source, **parse_st(source, interfaces)))
+            blocks.append(dict(id=guid, row_id=key, pos=pos, source=source,
+                               **parse_st(source, interfaces, cpu=metadata.get('cpu'))))
     names = pou_names(metadata, [block["id"] for block in blocks])
     name = names[0] if len(names) == 1 else member
     units = [unit for block in blocks for unit in block["units"]]

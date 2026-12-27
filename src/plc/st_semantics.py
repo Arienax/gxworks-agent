@@ -2667,6 +2667,77 @@ class GX3Inspector(Inspector):
                 self.finding('GX3_CALL_COVERAGE', message, severity='unverified', offset=value[-1])
         return 'BOOL'
 
+    def block_comparison_call(self, name, values, types, offset):
+        from plc.native_block_compare import ST_NAMES, qualified, operand_issue
+        from plc.native_scope import _tool_release
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+
+        op = ST_NAMES[name]
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            self.finding('GX3_CALL_COVERAGE', f'{name} needs a verified standard program context',
+                         severity='unverified', offset=offset)
+            return None
+        if qualified(op, self.model) in ('iqf', 'iqr'):
+            version = _tool_release(context.get('software_version'), '1.035M')
+            if version is not True:
+                self.finding('GX3_BLOCK_COMPARE_VERSION', f'{name} requires GX Works3 1.035M or later',
+                             severity='unverified' if version is None else 'error', offset=offset)
+        double, unsigned = op.startswith('D'), op.endswith('_U')
+        width = 32 if double else 16
+        kinds = ('DWORD', 'UDINT' if unsigned else 'DINT') if double else ('WORD', 'UINT' if unsigned else 'INT')
+        order = (1, 2, 4, 3)
+        tokens = [_literal(values[i]) or '' for i in order]
+        for pos in (0, 1, 3):
+            node = values[order[pos]]
+            if node[0] != 'atom':
+                continue
+            try:
+                literal = literal_value(node[1])
+            except ValueError:
+                return None
+            if literal is not None:
+                if pos == 1:
+                    self.finding('GX3_BLOCK_COMPARE_SOURCE', f'{name} requires a device or label for s2',
+                                 offset=node[-1])
+                    return None
+                if type(literal[0]) is int and '#' in node[1]:
+                    tokens[pos] = 'K' + str(literal[0])
+        if problem := operand_issue(op, tokens, self.model):
+            idx = order[problem['operand_index']]
+            self.findings.append(dict(problem, offset=values[idx][-1],
+                                      operand_index=idx - int(self.calls[-1].get('implicit_en', False))))
+            return None
+        if types[0] != 'BOOL':
+            self.finding('GX3_CALL_COVERAGE', f'{name} expects a BOOL execution condition',
+                         severity='unverified', offset=values[0][-1])
+        for idx, valid in enumerate((kinds, kinds, ('WORD', 'INT', 'UINT'), ('BOOL',)), 1):
+            node = values[idx]
+            text = _literal(node) or ''
+            try:
+                constant_target = idx == 4 and node[0] == 'atom' and literal_value(node[1]) is not None
+            except ValueError:
+                return None
+            if idx == 4 and (node[0] not in ('atom', 'member', 'index') or constant_target):
+                self.finding('ST_WRITE_TARGET', f'{name} requires a writable bit', offset=node[-1])
+                return None
+            if idx in (1, 3) and re.fullmatch(r'K[+-]?[0-9]{1,16}', text):
+                if idx == 1:
+                    n = int(text[1:])
+                    lower = 0 if unsigned else -(1 << (width - 1))
+                    if not lower <= n < lower + (1 << width):
+                        self.finding('GX3_BLOCK_COMPARE_RANGE', f'{name} comparison value exceeds its numeric range',
+                                     offset=node[-1])
+                continue
+            if idx != 4 and self.raw_d(node):
+                continue
+            if types[idx] not in valid:
+                self.finding('GX3_CALL_COVERAGE', f'Check the {name} operand type for {("EN","s1","s2","n","d")[idx]}',
+                             severity='unverified', offset=node[-1])
+        self.calls[-1]['block_comparison'] = dict(native_opcode=op, element_bits=width,
+                                                  count=tokens[3], destination_unit='bits')
+        return 'BOOL'
+
     def queue_call(self, name, values, types, offset):
         from plc.native_queue import cautions, operand_issue, st_roles
         from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
@@ -2986,6 +3057,9 @@ class GX3Inspector(Inspector):
             from plc.native_queue import ROOTS
             if name in ROOTS:
                 return self.queue_call(name, values, types, offset)
+            from plc.native_block_compare import ST_NAMES
+            if name in ST_NAMES:
+                return self.block_comparison_call(name, values, types, offset)
         if roles and name == 'MOV':
             try:
                 constant = values[2][0] == 'atom' and literal_value(values[2][1]) is not None

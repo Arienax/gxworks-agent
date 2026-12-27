@@ -308,6 +308,7 @@ def _operand(raw, offset, take, cpu, access, labels=None, comparison_type=None):
 def parse_ladder(raw, cpu, *, labels=None):
     """Decode V1 grid source, in original cell and operand order."""
     from plc.native_queue import ladder_roles
+    from plc.native_block_compare import ladder_roles as comparison_roles
     if not isinstance(raw, str):
         raise GX3FormatError("LD block source is not SQLite text")
     prefix, sep, grid_text = raw.partition("cb{")
@@ -412,6 +413,9 @@ def parse_ladder(raw, cpu, *, labels=None):
             elif category == "cl" and (form := _LD_OUTPUT_DECODERS.get(cpu, {}).get((op, flag, tuple(argtypes)))):
                 info.update(kind="instruction", operator=op, width=form.width)
                 access = form.directions
+            elif category == "cl" and (access := comparison_roles(cpu, op, flag, argtypes)):
+                info.update(kind="instruction", operator=op, width=len(args) + 1)
+                reasons.append(f"LD {op} compares device ranges and updates comparison flags")
             elif category == "cl" and (access := ladder_roles(cpu, op, flag, argtypes)):
                 info.update(kind="instruction", operator=op, width=len(args) + 1)
                 reasons.append(f"LD {op} table access depends on its stored count")
@@ -578,7 +582,8 @@ def read_lddb(data, member, cpu, metadata, interfaces, container, *, labels=None
                 if not isinstance(source, str):
                     raise GX3FormatError(f"{member}: Inline ST block {key} source is not SQLite text")
                 guid = normalize_guid(key)
-                inline[guid] = dict(id=guid, row_id=key, pos=pos, source=source, **parse_st(source, interfaces))
+                inline[guid] = dict(id=guid, row_id=key, pos=pos, source=source,
+                                    **parse_st(source, interfaces, cpu=cpu))
         for row in db.execute("SELECT id, pos, blocktype, data, rowsize, translated, ConvTarget "
                               "FROM LadderBlocks ORDER BY pos, id"):
             block = dict(row)

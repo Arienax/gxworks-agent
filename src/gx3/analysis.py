@@ -76,6 +76,28 @@ def _long_preset_high_word(cell, cpu):
         return word
 
 
+def _block_references(cell, cpu, index, reference):
+    """Return extra direct xrefs only for a decoded block comparison."""
+    from plc.native_block_compare import NAMES, comparison_addresses
+    if (index > 2 or cell.get('kind') != 'instruction' or cell.get('operator') not in NAMES
+            or len(cell['operands']) != 4):
+        return
+    n = cell['operands'][3]
+    count = n.get('value') if n['kind'] == 'constant' and not n.get('literal_uncertain') else None
+    base = reference['device']
+    cells = None if reference.get('address_uncertain') else comparison_addresses(
+        cpu, cell['operator'], index, base, count)
+    if not cells:
+        reference['block_extent'] = 'unresolved'
+        return
+    offset_key = 'bit_offset' if index == 2 else 'word_offset'
+    for offset, address in enumerate(cells[1:], 1):
+        row = dict(reference, symbol=address, device=address, base_device=base, **{offset_key: offset})
+        if 'raw_address' in row and '.' not in base:
+            row['raw_address'] += offset
+        yield row
+
+
 def build_gx3_xref(project, *, st_context=None):
     """Return references with their source, direction, storage origin and comment."""
     from .st_context import GX3STContext
@@ -89,13 +111,14 @@ def build_gx3_xref(project, *, st_context=None):
         if pou["language"] == "LD":
             for rung in pou.get("blocks", ()):
                 for cell in rung["cells"]:
-                    for operand in cell["operands"]:
+                    for index_in_cell, operand in enumerate(cell["operands"]):
                         if operand["kind"] == "device":
                             references.append(dict(scope, block=rung["id"], pos=cell["pos"],
                                                    symbol=operand["device"], device=operand["device"],
                                                    access=operand["access"], operator=cell["operator"],
                                                    address_uncertain=operand["address_uncertain"],
                                                    raw_address=operand["raw_address"]))
+                            references.extend(_block_references(cell, project["cpu"], index_in_cell, references[-1]))
                             if index := operand.get("index_device"):
                                 references.append(dict(scope, block=rung["id"], pos=cell["pos"],
                                                        symbol=index, device=index, access="read", operator=cell["operator"]))
@@ -109,6 +132,7 @@ def build_gx3_xref(project, *, st_context=None):
                                                    symbol=operand["symbol"], device=operand["device"],
                                                    access=operand["access"], operator=cell["operator"],
                                                    address_uncertain=operand["address_uncertain"]))
+                            references.extend(_block_references(cell, project["cpu"], index_in_cell, references[-1]))
             scope["language"] = "Inline ST"
             for block in pou.get("inline_st", {}).values():
                 if block["rung_ids"]:
@@ -149,6 +173,9 @@ def build_gx3_xref(project, *, st_context=None):
     if any(ref["access"] != "call" and "binding" in ref and ref["binding"]["status"] != "bound"
            for ref in references):
         coverage = project_coverage([coverage, AnalysisState("partial", ("ST references have unresolved bindings",))])
+    if any(ref.get("block_extent") == "unresolved" or ref.get("binding", {}).get("block_extent") == "unresolved"
+           for ref in references):
+        coverage = project_coverage([coverage, AnalysisState("partial", ("Unresolved block comparison extent",))])
     return dict(analysis_state=coverage, references=references, devices=dict(devices))
 
 

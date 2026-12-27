@@ -78,7 +78,10 @@ class STReferences:
             indexed = tuple(ref["symbol"] for ref in self.references[start:] if ref.get("indexed"))
             input_types = {}
             counter_inputs = []
+            block_inputs = {}
             for ref in self.references[start:]:
+                if ref['access'] == 'read' and (area := ref.get('comparison_operand')):
+                    block_inputs.setdefault(ref['symbol'], []).append(area)
                 if ref.get("counter_inputs"):
                     counter_inputs.append(ref["symbol"])
                 if ref["access"] in {"read", "read_write"} and (suffix := ref.get("device_suffix")):
@@ -94,6 +97,8 @@ class STReferences:
                         ref["input_device_types"] = input_types
                     if counter_inputs:
                         ref["input_pairs"] = counter_inputs
+                    if block_inputs:
+                        ref["comparison_inputs"] = block_inputs
                     ref["statement_end"] = node.span.end
                     if indexed:
                         ref["indexed_inputs"] = indexed
@@ -127,6 +132,7 @@ class STReferences:
 
     def call(self, node, name, args):
         from plc.native_counters import MOVE, UP_DOWN, may_clear
+        from plc.native_block_compare import block_operand
         parameters = self.interfaces.get(name)
         builtin = positional_accesses(self.cpu, name, parameters, len(args)) if self.gx3 else None
         if (builtin and name in TC_FUNCTIONS and len(args) == 2 and args[0].kind == 'atom'
@@ -181,6 +187,11 @@ class STReferences:
                 self.reasons.append(f"ST call parameter direction is unresolved for {name}")
             start = len(self.references)
             self.visit(value, role or "unknown")
+            if (builtin and value.kind == 'atom' and len(self.references) == start + 1
+                    and (area := block_operand(name, args, index))):
+                self.references[start]['comparison_operand'] = area
+                if area['count'] is None:
+                    self.reasons.append(f"ST {name} block length depends on the count operand")
             if (builtin and name in UP_DOWN and index == len(args) - 3
                     and value.kind == 'atom' and len(self.references) == start + 1):
                 self.references[start]['counter_inputs'] = True
@@ -281,6 +292,18 @@ class STAnalysis:
                     from plc.native_pid import storage
                     if block := storage(self.cpu, address):
                         origin['control_area'] = block
+            if self.gx3:
+                areas = ([ref['comparison_operand']] if symbol is None and 'comparison_operand' in ref
+                         else ref.get('comparison_inputs', {}).get(name, ()) if symbol is not None else ())
+                if areas:
+                    from plc.native_block_compare import comparison_addresses
+                    for area in areas:
+                        span = comparison_addresses(self.cpu, address=address, **area)
+                        if span is None:
+                            origin['block_extent'] = 'unresolved'
+                        elif len(span) >= len(origin.get('occupied_devices', ())):
+                            origin.update(occupied_devices=list(span),
+                                          device_unit='bit' if area['position'] == 2 else 'word')
             if self.gx3 and (ref.get('counter_inputs') if symbol is None else name in ref.get('input_pairs', ())):
                 from plc.native_counters import input_pair
                 if not (pair := input_pair(self.cpu, address)):

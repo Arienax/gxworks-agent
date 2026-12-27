@@ -309,6 +309,13 @@ def _command(node, cpu, path, inline):
         if issue := drum_issue(op, operands, cpu):
             raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
                                "请检查表区、计数器和输出范围。")
+    from plc.native_block_compare import NAMES as comparisons, operand_issue as comparison_issue
+    if op in comparisons:
+        _require(len(operands) == 4, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要 4 个操作数。", "请依次填写两个比较源、结果位和比较点数。")
+        if issue := comparison_issue(op, operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
+                               "请检查比较源、结果位和点数。")
     from plc.native_arithmetic import FORMS, operand_issue
     if (op, "iqf" if cpu in IQF_LD_CPUS else "iqr") in FORMS:
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY

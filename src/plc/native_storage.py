@@ -185,6 +185,8 @@ def storage_contracts(manuals):
 
 
 def _family(model):
+    if not isinstance(model, str):
+        return None  # GX3 reads stored ST references before binding a CPU.
     if '/' in model:
         from plc.target_identity import target_members
         models = target_members(model)
