@@ -390,3 +390,65 @@ def test_ineligible_basic_index_does_not_simulate_an_accepted_edge(model, op):
     cpu.scan({})
     assert cpu.gaps[0]['reason'] == 'unsupported_basic_index:X0Z0'
     assert cpu.memory.get('M0') is not True
+
+
+@pytest.mark.parametrize('model', ['FX5U', 'FX5S', 'Q03UDV', 'L02', 'L04HCPU', 'R04CPU',
+                                   'R08PSFCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'])
+@pytest.mark.parametrize('op', ['LDPI', 'LDFI', 'ANDPI', 'ANDFI', 'ORPI', 'ORFI'])
+def test_inverted_edge_negates_the_event_before_combining_with_left_contact(model, op):
+    prefix = [] if op.startswith('LD') else ['LD X1']
+    cpu = machine(model, {'X1': op.startswith('AND')}, *prefix, op + ' X0', 'OUT M0',
+                  previous_inputs={'X0': False})
+    values = [cpu.scan({'inputs': {'X0': v}})['after']['M0'] for v in (False, True, True, False)]
+    assert not cpu.gaps, cpu.gaps
+    assert values == ([True, False, True, True] if op.endswith('PI') else [True, True, True, False])
+    if prefix:
+        assert cpu.scan({'inputs': {'X1': op.startswith('OR')}})['after']['M0'] is op.startswith('OR')
+
+
+@pytest.mark.parametrize('op', ['LDP', 'LDF', 'LDPI', 'LDFI'])
+def test_edge_history_is_local_to_each_contact_when_a_coil_changes_between_reads(op):
+    cpu = machine('R04CPU', {'M0': False, 'X0': True}, op + ' M0', 'OUT M1',
+                  'LD X0', 'OUT M0', op + ' M0', 'OUT M2', previous_inputs={'M0': False})
+    cpu.scan({})
+    actual = cpu.scan({'inputs': {'X0': False}})['after']
+    assert not cpu.gaps
+    assert actual['M1'] is (op in ('LDP', 'LDFI'))
+    assert actual['M2'] is (op in ('LDF', 'LDPI'))
+
+
+@pytest.mark.parametrize('model', ['FX3S', 'FX3G', 'FX3U', 'FX3UC', 'Q00J', 'Q03UDV', 'L02',
+                                   'FX5U', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8'])
+@pytest.mark.parametrize('op', ['MEP', 'MEF'])
+def test_result_pulse_tracks_the_combined_result_at_its_own_position(model, op):
+    cpu = machine(model, {}, 'LD X0', 'AND X1', op, 'OUT M0', 'LD X1', 'INV', 'OUT M1',
+                  previous_enables={'0.2': False})
+    sequence = [(False, True), (True, True), (True, True), (True, False)]
+    result = [cpu.scan({'inputs': {'X0': x, 'X1': y}})['after'] for x, y in sequence]
+    assert not cpu.gaps, cpu.gaps
+    assert [row['M0'] for row in result] == ([False, True, False, False] if op == 'MEP'
+                                            else [False, False, False, True])
+    assert [row['M1'] for row in result] == [False, False, False, True]
+
+
+def test_edge_prerequisites_do_not_implicitly_complete_missing_evidence():
+    for op in ('LDPI', 'LDFI'):
+        cpu = machine('FX5U', {'X0': True}, op + ' X0', 'OUT M0')
+        assert cpu.scan({})['after']['M0'] is None and cpu.gaps
+    for op in ('MEP', 'MEF'):
+        cpu = machine('FX3G', {'X0': True}, 'LD X0', op, 'OUT M0')
+        assert cpu.scan({})['after']['M0'] is None and cpu.gaps
+    for model, operation in [('FX3U', 'LDPI X0'), ('Q00', 'LDPI X0'), ('FX2N', 'MEP'), ('FX1S', 'MEF')]:
+        cpu = machine(model, {'X0': True}, 'LD X0', operation, 'OUT M0',
+                      previous_inputs={'X0': True}, previous_enables={'0.1': False})
+        assert cpu.scan({})['after']['M0'] is None and cpu.gaps
+    for settings, expected in (({}, True), ({'check_cpu_version': True}, None),
+                               ({'cpu_version': '2.20'}, None), ({'cpu_version': '2.30'}, True)):
+        cpu = machine('FX3U', {'X0': True}, 'LD X0', 'MEP', 'OUT M0', previous_enables={'0.1': False})
+        cpu.execution_context.update(settings)
+        assert cpu.scan({})['after']['M0'] is expected
+        assert bool(cpu.constraint_violations) == (settings.get('cpu_version') == '2.20')
+    for serial, expected in ((None, None), ('10101', None), ('10102', True)):
+        cpu = machine('Q03UD', {'X0': True}, 'LDPI X0', 'OUT M0', previous_inputs={'X0': True})
+        cpu.execution_context['cpu_serial_first_five'] = serial
+        assert cpu.scan({})['after']['M0'] is expected

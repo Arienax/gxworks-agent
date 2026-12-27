@@ -87,14 +87,14 @@ def _fx(model):
         counter = _source(legacy, 43, 44)
         relay, clock = _source(legacy, 285), _source(legacy, 287, 308)
     elif model.startswith('FX3'):
-        control = _source(fx3, 185, 187, 188, 190, 193, 196, 197, 202, 203, 204, 205, 213, 214,
+        control = _source(fx3, 73, 185, 187, 188, 190, 193, 196, 197, 202, 203, 204, 205, 210, 211, 212, 213, 214,
                           216, 217, 218, 228, 232, 233, 251, 252, 318, 319, 321)
         transfer = _source(fx3, 251, 252, 253)
         timer = _source(fx3, 100, 101, 102)
         counter = _source(fx3, 105, 106)
         relay, clock = _source(fx3, 867), _source(fx3, 869)
     else:
-        control = _source(basic, 55, 57, 59, 62, 65, 66, 71, 72, 75, 76, 85, 86, 87, 88, 111, 116,
+        control = _source(basic, 55, 57, 59, 62, 65, 66, 71, 72, 75, 76, 79, 80, 85, 86, 87, 88, 111, 116,
                           117, 141, 142, 227, 228, 229, 230)
         transfer = _source(basic, 141, 142, 143)
         timer = _source(common, 51, 52, 54, 55)
@@ -148,7 +148,8 @@ def _ql(model):
         'counter': {'last': allocation['C'] - 1, 'reset': 'clear_coil',
                     'preset_devices': settings['preset_devices'],
                     'source': {**_source(book, 158, 159), 'device_source': counter}},
-    }, _source(book, 4, 96, 134, 135, 136, 137, 138, 143, 144, 145, 152, 154, 155, 158, 162, 164, 168, 301, 302)
+    }, _source(book, 4, 96, 134, 135, 136, 137, 138, 139, 140, 143, 144, 145, 146, 147, 148, 149,
+               152, 154, 155, 158, 162, 164, 168, 301, 302)
 
 
 @lru_cache(maxsize=96)
@@ -162,6 +163,12 @@ def gx2_scan(model):
              'OUT', 'SET', 'RST', 'PLS', 'PLF', 'MOV', 'DMOV']
     if model not in _EARLY:
         forms.extend(_EDGE)
+        forms.append('INV')
+    if not fx or model.startswith('FX3'):
+        forms.extend(['MEP', 'MEF'])
+    if model in _QU or model in _L:
+        from plc.native_sequence import INVERTED
+        forms.extend(sorted(INVERTED))
     forms.append('ZRST' if fx else 'OUTH')
     facts.update(
         scope=('Ordinary scan, explicit state and elapsed time, fixed or default device allocation. '

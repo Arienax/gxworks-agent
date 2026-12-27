@@ -2865,6 +2865,8 @@ class InstructionRegistry:
                 target_contracts.extend(decimals(payload["native_storage_manuals"], target_contracts))
                 from plc.gx3_conversion import contracts as gx3_conversions
                 target_contracts.extend(gx3_conversions(payload["native_storage_manuals"]))
+                from plc.native_sequence import contracts as sequence_contracts
+                target_contracts.extend(sequence_contracts(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

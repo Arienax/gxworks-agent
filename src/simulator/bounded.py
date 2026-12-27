@@ -26,6 +26,7 @@ from plc.native_storage import bmov_directions
 from plc.runtime_semantics import control_runtime_facts, first_scan_fact, standard_scan_issue, timer_runtime_fact
 from plc.specification.behavior import initialization_values, normalize_behavior_constraints, normalize_execution_context
 from plc.validation import is_bit_device
+from plc.native_sequence import INVERTED, RESULT
 from simulator.addressing import effective_device, is_indexed, memory_name, word_targets
 from simulator import standard_scan
 
@@ -48,6 +49,12 @@ def _or(a, b):
 
 def _not(value):
     return None if value is None else not value
+
+
+def _edge(previous, current, *, falling=False):
+    if previous is None or current is None:
+        return None
+    return (bool(previous) and not current) if falling else (bool(current) and not previous)
 
 
 def _leaf(value, memory, bits=16, signed=True, plc_model='FX3U'):
@@ -97,7 +104,7 @@ _CORE_FORMS = frozenset({
     'LD', 'LDI', 'AND', 'ANI', 'OR', 'ORI', 'ORB', 'ANB', 'MPS', 'MRD', 'MPP', 'END', 'NOP',
     'OUT', 'SET', 'RST', 'PLS', 'PLF',
 })
-_CONTACT_FORM = re.compile(r'(LD|AND|OR)(I|P|F|=|==|<>|>=|<=|>|<)?')
+_CONTACT_FORM = re.compile(r'(LD|AND|OR)(I|PI?|FI?|=|==|<>|>=|<=|>|<)?')
 
 
 class LocalSimulatorInstructionNotBundled(UnknownInstructionSemantics):
@@ -149,6 +156,7 @@ class ScanMachine:
         self.execution_context = copy.deepcopy(execution_context or {})
         self.memory = {memory_name(k, self.model): copy.deepcopy(v) for k, v in initial.items()}
         self.previous = {memory_name(k, self.model): v for k, v in (previous_inputs or {}).items()}
+        self._contact_samples = {}
         self.previous_enables = copy.deepcopy(previous_enables or {})
         self.facts = control_runtime_facts(plc_model)
         self.standard = self.facts.get('control', {}).get('standard_scan', False)
@@ -293,6 +301,18 @@ class ScanMachine:
     def _transfer_bits(self, op):
         return (self.facts.get('transfers', {}).get(op)
                 or (16 if op == 'MOV' and op in self.facts.get('control', {}).get('forms', ()) else None))
+
+    def _sequence_form(self, op, args, at_start):
+        from plc.native_scope import native_requirement
+        if op not in self.facts.get('control', {}).get('forms', ()):
+            raise UnknownInstructionSemantics('cpu_control_form_unverified:' + op)
+        if (op in RESULT and (args or at_start)) or (op in INVERTED and len(args) != 1):
+            raise UnknownInstructionSemantics('invalid_sequence_form:' + op)
+        requirement = native_requirement(op, self.model, self.execution_context)
+        if requirement:
+            error = UnknownInstructionSemantics(requirement['reason'] + ':' + op)
+            error.constraint_report = requirement
+            raise error
 
     def _require_bundled_instruction(self, op, *, language='ladder'):
         if self.has_owner_store:
@@ -470,6 +490,7 @@ class ScanMachine:
         timers_seen = set()
         timer_drives = {}
         edge_samples = {}
+        contact_samples = {}
         timestamp = frame.get('timestamp_ms')
         self._pwm_frame_timestamp_missing = timestamp is None
         if timestamp is not None:
@@ -516,6 +537,8 @@ class ScanMachine:
                         continue
                     if record_kind != 'instruction':
                         raise UnknownInstructionSemantics('source_record_' + record_kind + '_unverified')
+                    if op in INVERTED or op in RESULT:
+                        self._sequence_form(op, args, step == 0 or (rung_index, step) in self._ordered_starts)
                     self._require_bundled_instruction(op)
                     if (self.reviewed and op in {'MPS', 'MRD', 'MPP', 'OUTHS', 'ZRST'}
                             and op not in self.facts['control']['forms']):
@@ -626,12 +649,17 @@ class ScanMachine:
                             value = self.bit(device)
                             if suffix == 'I':
                                 value = _not(value)
-                            elif suffix in {'P', 'F'}:
-                                current = value
-                                previous = self.previous.get(canonical_device(device))
-                                edge_samples[canonical_device(device)] = current
-                                value = None if current is None or previous is None else (
-                                    bool(current) and not previous if suffix == 'P' else bool(previous) and not current)
+                            elif suffix in {'P', 'F', 'PI', 'FI'}:
+                                key = memory_name(device, self.model)
+                                # Each occurrence samples at its own point in the scan.
+                                # A write between two contacts can give different images.
+                                site = position, key
+                                previous = self._contact_samples.get(site, self.previous.get(key))
+                                contact_samples[site] = value
+                                edge_samples[key] = value if edge_samples.get(key, value) == value else None
+                                value = _edge(previous, value, falling=suffix.startswith('F'))
+                                if suffix.endswith('I'):
+                                    value = _not(value)
                                 if value is None:
                                     self.gap('source_edge_history_unverified', location)
                         if connector == 'LD':
@@ -641,6 +669,16 @@ class ScanMachine:
                             accumulator = _and(accumulator, value)
                         else:
                             accumulator = _or(accumulator, value)
+                        continue
+                    if op in RESULT:
+                        if op == 'INV':
+                            accumulator = _not(accumulator)
+                        else:
+                            prior = self.previous_enables.get(position)
+                            self.previous_enables[position] = accumulator
+                            accumulator = _edge(prior, accumulator, falling=op == 'MEF')
+                            if accumulator is None:
+                                self.gap('pulse_history_unverified', location)
                         continue
                     if op in {'ANB', 'ORB'}:
                         if not logic_stack:
@@ -850,7 +888,7 @@ class ScanMachine:
                         self.scan_index += 1
                         return {'before': before, 'after': copy.deepcopy(self.memory),
                                 'writes': copy.deepcopy(self.writes), 'group_snapshots': group_snapshots, 'peripherals': {'pwm': self.pwm.snapshot()} if self.pwm.enabled else {}}
-                    if op.startswith(('LD', 'AND', 'OR')) or op in ('ANI', 'ORI'):
+                    if op.startswith(('LD', 'AND', 'OR')) or op in ('ANI', 'ORI') or op in RESULT:
                         accumulator = None
                     elif pending_indices or op == 'ZRST':
                         # Resolution may not have started (for example, a CPU
@@ -885,6 +923,7 @@ class ScanMachine:
                         if not writes:
                             self.gap('unknown_instruction_write_scope', location)
         self.previous.update(edge_samples)
+        self._contact_samples = contact_samples
         self.scan_index += 1
         return {'before': before, 'after': copy.deepcopy(self.memory), 'writes': copy.deepcopy(self.writes), 'group_snapshots': group_snapshots, 'peripherals': {'pwm': self.pwm.snapshot()} if self.pwm.enabled else {}}
 

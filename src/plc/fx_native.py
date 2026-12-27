@@ -188,6 +188,14 @@ def fx3_form_since_release(op, model):
 
 def fx_limit(op, model):
     from plc.native_scope import Limit
+    if op in ('MEP', 'MEF'):
+        # JY997D16601-R p.73 distinguishes the five FX3 models from
+        # FX1S/1N(C) and FX2N(C). The FX3U(C) minimum is not common.
+        if model in ('FX3U', 'FX3UC'):
+            return Limit('JY997D16601-R', (73, 211, 212), version='2.30')
+        if model in ('FX1N', 'FX1NC', 'FX1S', 'FX2N', 'FX2NC'):
+            return Limit('JY997D16601-R', (73,), unavailable=True)
+        return None
     if model in ('FXU', 'FX2C') and op.removesuffix('P') in _RETIRED:
         return Limit(_C, (_RETIRED[op.removesuffix('P')], 326), before='3.30')
     if op not in _REVIEWED:
