@@ -965,6 +965,13 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             string_branches.add(0)
 
     for index, descriptions in enumerate(parameters):
+        if allow_buffer_references:
+            from plc.ordered_source import source_label_reference
+            # A stored reference such as 'Station.Data[1] has no closing
+            # quote. Defer its type to the declaration binder in both modes.
+            # Closed character literals still go through the checks below.
+            if source_label_reference(operands[index]):
+                continue
         if _validate_reviewed_direct_access_output(spec, operands, index, f'{path}.operands[{index}]',
                                                    plc_model, parameters=parameters):
             metadata_selectors.add(index)

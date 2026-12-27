@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from hypothesis import example, given, settings, strategies as st
+from knowledge.mode import is_references_only
 from plc.target_identity import Q_CPUS, PARAMETER_ONLY
 
 
@@ -61,17 +62,24 @@ def test_all_q_ordered_buffer_bits_keep_qualified_access_and_remain_source_unver
 def test_ordered_nonlocal_and_symbolic_destinations_do_not_become_local_devices(operand, reads, writes):
     from plc.ordered_source import build_instruction_ir, source_label_reference
     from plc.ir import analyze_instruction_access, validate_plc_ir
-    from plc.validation import PLCJsonValidationError
     actual_reads, actual_writes = analyze_instruction_access('MOV', ['K1', operand], plc_model='Q03UDV')
     assert set(actual_reads) == set(reads) and set(actual_writes) == set(writes)
     ir = build_instruction_ir([{'instructions': [{'op': 'MOV', 'args': ['K1', operand]}]}], plc_model='Q03UDV')
+    validate_plc_ir(ir, require_catalogued_instructions=False)
     if source_label_reference(operand):
-        with pytest.raises(PLCJsonValidationError, match='Expected a storage device reference'):
-            validate_plc_ir(ir, require_catalogued_instructions=False)
         assert ir['networks'][0]['instructions'][0]['args'][1] == operand
-    else:
-        validate_plc_ir(ir, require_catalogued_instructions=False)
+        assert any(row['code'] == 'SOURCE_LABEL_BINDING_UNVERIFIED' and row['operands'] == [operand]
+                   for row in ir['analysis']['findings'])
     assert any(row['severity'] == 'unverified' for row in ir['analysis']['findings'])
+
+
+@pytest.mark.parametrize('literal', ["'DInput'", '"DInput"'])
+def test_closed_literals_are_not_saved_label_destinations(literal):
+    from plc.ordered_source import validate_ordered_rung, source_label_reference
+    assert not source_label_reference(literal)
+    with pytest.raises(ValueError, match='operand|storage|literal'):
+        validate_ordered_rung({'rung_id': 1, 'ordered_instructions': [{'op': 'MOV', 'args': ['K1', literal]}]},
+                              plc_model='Q03UDV', require_catalogued=False)
 
 
 @pytest.mark.parametrize('unary', ['MEP', 'MEF', 'INV', 'ANDE>', 'ANDD='])
@@ -147,12 +155,12 @@ def test_q_saved_source_forms_use_manual_operand_directions_for_each_cpu(cpu, op
     from plc.ir import analyze_instruction_access
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, source_instruction_arities
     if (cpu, opcode) == ('Q02/Q02H', 'STRDEL'):
-        # This menu's original lexical catalogue omits the instruction; source
-        # roles for other Q CPUs must not invent a form for the older menu.
+        # SH080809ENG-X p.592 excludes High Performance Q. Both members
+        # must reject this form even without an installed owner catalogue.
         from plc.ordered_source import validate_ordered_rung
         assert not source_instruction_arities(opcode, cpu)
         assert DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(opcode, len(args), cpu=cpu) is None
-        with pytest.raises(ValueError, match='not catalogued'):
+        with pytest.raises(ValueError, match='STRDEL is not supported by Q02/Q02H'):
             validate_ordered_rung({'rung_id': 1, 'ordered_instructions': [dict(op=opcode, args=args)]},
                                   plc_model=cpu, require_catalogued=True)
         return
@@ -374,7 +382,9 @@ def test_partial_source_keeps_all_records_and_stops_bounded_execution_at_unknown
     assert [row['raw_hex'] for row in rows] == [row['raw_hex'] for row in records]
     engine = ScanMachine(ir_to_ladder(program), plc_model='FX3U', initial={'M0': False, 'M1': False}, execution_context={})
     result = engine.scan({'inputs': {}}, first_scan=True)
-    assert any(gap['reason'] == 'source_record_' + kind + '_unverified' for gap in engine.gaps)
+    suffix = '_outside_local_execution_scope' if is_references_only() else '_unverified'
+    assert any(gap['reason'] == 'source_record_' + kind + suffix
+               and gap['location']['instruction_index'] == 1 for gap in engine.gaps)
     assert result['after']['M1'] is None
     assert not any(write['device'] == 'M1' and write['after'] is True for write in result['writes'])
     legacy = copy.deepcopy(program)
@@ -625,6 +635,14 @@ def test_source_io_address_spelling_matches_independent_manual_allocation(case, 
     assert result == (('X', index) if index <= ceiling else None)
 
 
+def _check_unbound_socket_call(report):
+    finding, = report['findings']
+    expected = (('PLC_RULE_COVERAGE', 'instruction_facts_missing:S.SOCRCVS') if is_references_only()
+                else ('PLC_CONSTRAINT', 'condition_not_resolved'))
+    assert finding['severity'] == 'unverified'
+    assert (finding['code'], finding['message']) == expected
+
+
 @settings(max_examples=80, deadline=None)
 @given(padding=st.integers(0, 4), comment=st.text(alphabet='abcXYZ0123456789 \n', max_size=80))
 def test_st_comments_and_device_zero_padding_preserve_static_call_identity(padding, comment):
@@ -632,10 +650,7 @@ def test_st_comments_and_device_zero_padding_preserve_static_call_identity(paddi
     source = f'(* {comment} *)\nIF M{str(5000).zfill(padding)} AND SD1282.0 THEN\n S_SOCRCVS(TRUE,"U0",1,D5000);\nEND_IF;'
     report = inspect_st_program(source, plc_model='Q03UDV')
     assert report['status'] == 'unverified' and report['statement_count'] == 1
-    finding, = report['findings']
-    assert (finding['code'], finding['severity'], finding['message']) == (
-        'PLC_CONSTRAINT', 'unverified', 'condition_not_resolved',
-    )
+    _check_unbound_socket_call(report)
     assert report['coverage']['ast_statement_count'] == 2  # IF plus its invocation.
     assert report['calls'] == [{'name': 'S_SOCRCVS', 'opcode': 'S.SOCRCVS',
                                 'operands': ['"U0"', 'K1', 'D5000']}]
@@ -658,10 +673,7 @@ def test_q03udv_ladder_st_export_uses_source_bit_addresses_and_language_call_for
     assert report['status'] == 'unverified'
     assert report['calls'] == [{'name': 'S_SOCRCVS', 'opcode': 'S.SOCRCVS',
                                 'operands': ['"U0"', 'K1', 'D5000']}]
-    finding, = report['findings']
-    assert (finding['code'], finding['severity'], finding['message']) == (
-        'PLC_CONSTRAINT', 'unverified', 'condition_not_resolved',
-    )
+    _check_unbound_socket_call(report)
 
 
 def input_element(kind, address, label=""):
