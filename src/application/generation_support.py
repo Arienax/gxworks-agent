@@ -161,12 +161,17 @@ def _build_model_context(model: str, confirmed_context=None, compact=False) -> s
         profile["confirmed_hardware_profile"] = confirmed_hardware
     if confirmed_hardware_context:
         profile["confirmed_hardware_context"] = confirmed_hardware_context
+    profile = technical_value(profile)
+    addresses = profile.pop("device_address_rules")
     result = (
-        "\n# Selected PLC model profile (authoritative for this request)\n"
+        f"\n# Selected PLC model profile — {model} (authoritative for this request)\n"
         "Use the per-Y capability and output-type notes below. A global "
         "maximum is not permission to use every Y at that frequency. Do not "
         "invent module registers, buffer addresses, or unsupported aliases.\n"
-        + json.dumps(technical_value(profile), ensure_ascii=False, indent=2)
+        + json.dumps(profile, ensure_ascii=False)
+        + f"\n# {model} device addresses and allocation conditions\n"
+        + json.dumps({"model": model, "device_address_rules": addresses},
+                     ensure_ascii=False, separators=(",", ":"))
         + "\n"
     )
     audit_section("model_profile", result, reason="canonical_full_profile" if m else "target_identity_only",

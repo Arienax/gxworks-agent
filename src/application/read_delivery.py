@@ -334,6 +334,7 @@ def manual_binding(context, language=None):
 
 
 _INSTRUCTION_SECTIONS = {'analysis_instructions', 'generation_instructions'}
+_PROFILE_PATH = ('generation_input', 'target_profile')
 _KNOWLEDGE_LISTS = {('results',), ('knowledge',), ('generation_input', 'knowledge'),
                     ('instruction_research', 'manual', 'knowledge')}
 GROUP_PAGE = 'additional_knowledge_page'
@@ -426,20 +427,21 @@ def _join_instruction_section(previous, item):
     return True
 
 
-def merge_read_documents(left, right, *, in_place=False):
+def merge_read_documents(left, right, *, in_place=False, _path=()):
     """Application consumers join readable sections; models simply read them."""
     result = left if in_place else copy.deepcopy(left)
     for key, value in right.items():
         if key not in result:
             result[key] = copy.deepcopy(value)
         elif isinstance(result[key], dict) and isinstance(value, dict):
-            result[key] = merge_read_documents(result[key], value, in_place=True)
+            result[key] = merge_read_documents(result[key], value, in_place=True, _path=(*_path, key))
         elif isinstance(result[key], list) and isinstance(value, list):
             if (key in {'knowledge', 'results'} and result[key] and value
                     and _join_instruction_section(result[key][-1], value[0])):
                 value = value[1:]
             result[key].extend(copy.deepcopy(value))
-        elif key in _INSTRUCTION_SECTIONS and isinstance(result[key], str) and isinstance(value, str):
+        elif ((key in _INSTRUCTION_SECTIONS or (*_path, key) == _PROFILE_PATH)
+              and isinstance(result[key], str) and isinstance(value, str)):
             result[key] += value
         elif result[key] != value:
             raise ValueError('Conflicting resolved document sections')
@@ -895,10 +897,11 @@ class ReadDeliveryStore:
                 yield part
                 return
             key = str(path[-1]) if path else ''
-            if len(path) == 1 and key in _INSTRUCTION_SECTIONS and isinstance(value, str):
+            if ((len(path) == 1 and key in _INSTRUCTION_SECTIONS or path == _PROFILE_PATH)
+                    and isinstance(value, str)):
                 # Long host-authored instructions are independent titled sections.
                 # Keep paragraphs, JSON examples, evidence and source bodies intact.
-                for section in re.split(r'(?<=\n)(?=# )', value):
+                for section in re.split(r'(?s)(?<=.\n)(?=# )', value):
                     part = wrap(path, section)
                     if not _fits(page(part, 99999), tokens, byte_limit):
                         raise ToolPreconditionError('READ_OBJECT_TOO_LARGE', '完整说明章节超过单页上限。',

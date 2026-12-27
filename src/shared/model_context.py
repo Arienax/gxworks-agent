@@ -139,6 +139,7 @@ _MANUAL_REFERENCE_FIELDS = frozenset({
     "source_ref", "manual_id", "manual_number", "revision", "manual_title", "official_url",
     "section", "section_number", "outline_path", "pdf_pages", "matched_targets",
     "search_terms", "check_items", "lookup_state", "legacy_fallback_from", "reference_kind",
+    "control_device", "cache_only",
 })
 
 
@@ -600,6 +601,10 @@ def technical_knowledge_results(records, *, origins=None, plc_model=None):
 def technical_knowledge_coverage(context):
     """Keep a retrieval failure visible without exposing its local diagnostics."""
     manifest = getattr(context, 'manifest', {})
+    if manifest.get('mode') == 'references_only' and manifest.get('fact_corpus'):
+        return {'status': 'references_only', 'reason': 'no_facts_for_model', 'targets': [],
+                'fact_corpus': copy.deepcopy(manifest['fact_corpus']),
+                'delivery': 'located' if manifest.get('manual_references') else 'no_locations'}
     if isinstance(manifest.get('retrieval_coverage'), Mapping):
         return model_knowledge_coverage(manifest['retrieval_coverage'])
     status = manifest.get('status')

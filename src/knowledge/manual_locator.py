@@ -749,12 +749,17 @@ def manual_read_workflow(references):
 
 def manual_reference_context(query, *, plc_model, language=None, top_k=5, aspects=None):
     from knowledge.evidence import KnowledgeContext
+    from knowledge.mode import manual_fact_gap
 
     located = locate_manuals(query, plc_model=plc_model, language=language, top_k=top_k, aspects=aspects)
     references = located["references"]
     text = "# Official manual lookup scope\n" + located["guidance"]
+    gap = manual_fact_gap(plc_model)
+    if gap:
+        text += f"\n{plc_model} 没有对应的完整库指令事实。仅提供手册定位，需按原页核对。"
     if references:
         text += "\n" + json.dumps({"manual_references": references}, ensure_ascii=False)
     return KnowledgeContext(text, {"status": "located" if references else "no_locations",
                                    "mode": "references_only", "plc_model": plc_model,
-                                   "records": [], "manual_references": references})
+                                   "records": [], "manual_references": references,
+                                   **({"fact_corpus": gap} if gap else {})})

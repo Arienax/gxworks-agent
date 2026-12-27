@@ -44,10 +44,10 @@ def test_control_form_routes_to_specific_manual_and_pages(model, query, manual, 
 
 @pytest.mark.parametrize('model,query,instruction,conditions', [
     ('FX5U', 'OUT T0 K0', [138, 139, 140], [62, 63, 64]),
-    ('FX5S', 'OUT C0 D2', [141, 142], [65, 66]),
+    ('FX5S', 'OUT C0 D2', [141, 142], [65, 66, 67]),
     ('R04CPU', 'OUT T1 D20', [174, 175, 176], [385, 390]),
     ('L04HCPU', 'OUT T2 K1', [161, 162, 163], [492, 497]),
-    ('MXR500-128', 'OUT C15 D1', [227, 228], [437]),
+    ('MXR500-128', 'OUT C15 D1', [227, 228], [437, 438, 439]),
     ('MXF100-16', 'OUT T1Z0 K2', [227, 228, 229], [509, 510, 511, 490, 496]),
 ])
 def test_out_selects_its_operands_instruction_and_conditions(model, query, instruction, conditions):
@@ -115,7 +115,7 @@ def test_counter_revision_does_not_mix_the_old_limit_into_the_read_plan():
     refs = locate_manuals('OUT C1 K65535', plc_model='FX5U', language='ladder')['references']
     assert manual_read_workflow(refs)['page_requests'] == [
         {'manual_id': 'jy997d55801ac', 'pdf_pages': [141, 142]},
-        {'manual_id': 'jy997d55401ah', 'pdf_pages': [65, 66]},
+        {'manual_id': 'jy997d55401ah', 'pdf_pages': [65, 66, 67]},
     ]
     assert not any(row['manual_id'] == 'fx5_programming_ab' and 139 in row['pdf_pages'] for row in refs)
     assert official_manual('fx5_programming_ab')['revision'] == 'AB'
@@ -184,3 +184,39 @@ def test_absent_owner_falls_back_to_both_manual_pages_end_to_end(tmp_path, monke
         assert call()['error']['code'] == 'KNOWLEDGE_INDEX_UNAVAILABLE'
     finally:
         session.close()
+
+
+@pytest.mark.parametrize('mode,model,query,manual,pages', [
+    ('full_facts', 'R04CPU', 'MOV D0 D1000Z0', 'sh081264engar', [403, 404, 405]),
+    ('references_only', 'R04CPU', 'MOV D0 D1000Z0', 'sh081264engar', [403, 404, 405]),
+    ('references_only', 'FX5U', 'OUT C0 K65535', 'jy997d55401ah', [65, 66, 67]),
+    ('full_facts', 'L04HCPU', 'OUT T2 K1', 'sh082170chnh', [492, 497]),
+])
+def test_generation_keeps_manual_device_conditions_when_no_owner_is_available(
+        monkeypatch, mode, model, query, manual, pages):
+    from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
+    from application.read_delivery import assemble_read_pages
+    monkeypatch.setattr('knowledge.mode.is_references_only', lambda: mode == 'references_only')
+    monkeypatch.setattr('knowledge.fact_corpus.model_corpus_status', lambda cpu: {
+        'plc_model': cpu, 'status': 'no_facts_for_model', 'missing_members': [cpu]})
+    context = build_tool_context({'id': 'manual-generation', 'plc_model': model, 'target_mode': 'ladder'})
+    registry = build_default_tool_registry()
+    args, answers = {'user_requirement': query}, []
+    while True:
+        result = registry.call('get_generation_context', args, context)
+        assert result['ok'], result
+        answers.append(result)
+        follow = result['data']['delivery']['next']
+        if not follow:
+            break
+        args = follow['arguments']
+    doc = assemble_read_pages(answers)
+    flow = doc['manual_workflow']
+    assert {'manual_id': manual, 'pdf_pages': pages} in flow['page_requests']
+    if mode == 'full_facts':
+        assert flow['fact_corpus']['missing_members'] == [model]
+        coverage = doc.get('knowledge_coverage') or doc['generation_input']['knowledge_coverage']
+        assert coverage['reason'] == 'no_facts_for_model'
+        assert coverage['status'] == 'references_only'
+    else:
+        assert 'fact_corpus' not in flow

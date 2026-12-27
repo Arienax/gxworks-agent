@@ -180,7 +180,7 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
                              confirmed_context=None, evidence=None,
                              include_design=False, design_query=None):
     from knowledge.evidence import KnowledgeContext, context_manifest, text_sha256
-    from knowledge.mode import is_references_only
+    from knowledge.mode import is_references_only, manual_fact_gap
     from plc.specification.provenance import retrieval_projection
 
     normalized_task = str(task_type or "generate").strip().casefold()
@@ -248,7 +248,7 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
     if not should_lookup:
         return absent("excluded", lookup_reason)
 
-    if is_references_only():
+    if is_references_only() or manual_fact_gap(plc_model):
         from knowledge.manual_locator import manual_reference_context
         locator_query = _build_knowledge_query(primary_query, metadata.get("capability_requirement"),
                                                engineering, evidence)

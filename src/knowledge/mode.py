@@ -63,5 +63,19 @@ def is_references_only():
     return current_knowledge_mode() == KNOWLEDGE_MODE_REFERENCES_ONLY
 
 
+def manual_fact_gap(plc_model):
+    """An installed corpus can lack a particular programmable GX3 CPU.
+
+    A missing or unreadable index is a different failure. Never switch the
+    process-wide configuration or borrow another CPU's generation facts.
+    """
+    from plc.target_identity import gx3_target_identity, is_parameter_only
+    if not gx3_target_identity(plc_model) or is_parameter_only(plc_model) or is_references_only():
+        return None
+    from knowledge.fact_corpus import model_corpus_status
+    status = model_corpus_status(plc_model)
+    return status if status['status'] == 'no_facts_for_model' else None
+
+
 def runtime_corpus_label(mode=None):
     return MANUAL_LOCATOR_CORPUS if (mode or current_knowledge_mode()) == KNOWLEDGE_MODE_REFERENCES_ONLY else FULL_FACTS_CORPUS

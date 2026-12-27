@@ -323,8 +323,12 @@ def test_mcp_generation_continues_the_same_read_after_restarting(tmp_path, monke
         while follow := pages[-1]['data']['delivery']['next']:
             pages.append(invoke(session, follow['tool'], follow['arguments']))
     assert {page['data']['delivery']['document_id'] for page in pages} == {first['data']['delivery']['document_id']}
-    assert_cited_document(assemble_read_pages(pages), {'plc_model': 'FX3U', 'target_mode': 'ladder', 'knowledge': knowledge},
-                          first['data']['delivery']['fact_version'])
+    expected = {'plc_model': 'FX3U', 'target_mode': 'ladder', 'knowledge': knowledge}
+    from knowledge.mode import is_references_only
+    if is_references_only():
+        from knowledge.manual_locator import manual_read_workflow
+        expected['manual_workflow'] = manual_read_workflow([])
+    assert_cited_document(assemble_read_pages(pages), expected, first['data']['delivery']['fact_version'])
 
 
 def test_host_budget_is_checked_after_reusing_delivered_facts():

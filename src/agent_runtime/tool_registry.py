@@ -307,8 +307,10 @@ class ToolRegistry:
                 except ValueError as error:
                     raise ToolPreconditionError('INVALID_TOOL_RESULT', '工具业务结果结构无效。') from error
                 public = _model_tool_value(definition.name, envelope)
-                from knowledge.mode import is_references_only
-                if ((name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only())
+                from knowledge.mode import is_references_only, manual_fact_gap
+                gap = (manual_fact_gap(context.plc_model)
+                       if name in {'get_generation_context', 'get_design_context'} else None)
+                if (gap or (name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only())
                         or (name == 'search_plc_manual' and public['data'].get('references'))):
                     from knowledge.manual_locator import manual_read_workflow
                     document = public['data']
@@ -327,6 +329,8 @@ class ToolRegistry:
                     refs = (document.get('references') if name == 'search_plc_manual' else
                             document.get('manual_references') or inputs.get('manual_references'))
                     document['manual_workflow'] = manual_read_workflow(refs or [])
+                    if gap:
+                        document['manual_workflow']['fact_corpus'] = gap
                 elif (name == 'get_generation_context' and not context.version_id
                         and (decoded.get('user_requirement') or data.get('has_confirmed_spec'))
                         and data.get('output_contract', {}).get('tool') in CANDIDATE_TOOLS):
