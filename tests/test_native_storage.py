@@ -281,3 +281,19 @@ def test_extension_register_storage_and_per_cycle_limits(cpu, line, index):
     first = check['findings'][0]
     assert check['status'] == 'failed' and first['code'] == 'FX_EXTENSION_REGISTER_OPERAND'
     assert first['operand_index'] == index and first['sources'][0]['manual_number'] == 'JY997D16601'
+
+
+@pytest.mark.parametrize("cpu,lines", [
+    ("FX3G", ("LOADR R10 K3", "RWERP R20 D23")),
+    ("FX3U", ("LOADRP R0Z0 K2", "SAVER R0 K128 D40", "INITR R0 K1", "INITERP R2048 H1",
+              "LOGR C10 D30 R2048 K2 D100Z1", "LOGRP D1 H2 R0 H1 D100")),
+])
+def test_extension_register_device_classes_are_not_literal_whitelists(cpu, lines):
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    from plc.validation import _validate_source_operand_types
+
+    for line in lines:
+        op, *args = line.split()
+        spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(args), cpu=cpu)
+        assert spec and spec.contract_sources
+        _validate_source_operand_types(spec, args, '$', cpu)

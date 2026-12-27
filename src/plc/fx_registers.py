@@ -53,7 +53,7 @@ def contracts(source):
         slots = []
         for name, role, allowed, _ in layout(base):
             slot = _slot(name, role, count=SECTOR if base == 'SAVER' and name == 'S' else 1)
-            slot['allowed_devices'] = list(allowed)
+            slot['device_prefixes'] = [p for p in allowed if p not in 'KH']
             if 'K' in allowed:
                 slot['integer_literal_widths'] = dict(K=16, H=16)
             slots.append(slot)
