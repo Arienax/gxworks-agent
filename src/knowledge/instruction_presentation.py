@@ -226,6 +226,14 @@ def _documented_relation(dimension, rule):
             return word and rule.get('remainder') == 'discard'
         return (op == 'sum' and isinstance(rule.get('signed'), bool) and equals(reads_destination_before_write=False)
                 and (rule.get('source_width_bits'), rule.get('result_width_bits')) in ((16, 32), (32, 64)))
+    if kind == 'character_string':
+        if not equals(destination='D', terminator_byte=0, first_byte='low',
+                      transfer_through='first_nul', zero_unused_high_byte=True):
+            return False
+        if op == 'copy_string':
+            return equals(sources=['S'], overlap_allowed=True)
+        return op == 'concatenate' and equals(sources=['S1', 'S2'], remove_first_terminator=True,
+                                               when_both_empty='write_zero_word')
     if kind == 'in_place':
         if not word or rule.get('trigger') not in ('pulse', 'continuous'):
             return False

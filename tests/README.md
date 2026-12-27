@@ -434,6 +434,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_native_queue.py` | FIFO and last-out pointers, data-table edits, ST argument order and live storage |
 | `tests/test_native_block_compare.py` | Signed and unsigned block comparisons, count widths, result bits and GX3 instruction calls |
 | `tests/test_native_inplace.py` | In-place word exchange, increment and decrement, saved ST and LD operands |
+| `tests/test_fx_strings.py` | FX3U(C) character storage, termination, overlap and encoded instruction steps |
 | `tests/test_ql_data.py` | Q/L mixed-access tables, transfer lengths, matrix input, string and byte data, clocks and index stacks |
 | `tests/test_cpu_version_domain.py` | CPU first-release version domain bindings and manual metadata |
 | `tests/test_documented_operand_constraints.py` | source-shaped operand relations and native execution binding checks |

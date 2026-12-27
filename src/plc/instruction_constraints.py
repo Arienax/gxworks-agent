@@ -2209,6 +2209,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         from plc.native_queue import operand_issue as queue_issue
         from plc.native_block_compare import operand_issue as block_issue
         from plc.native_inplace import operand_issue as inplace_issue
+        from plc.fx_strings import operand_issue as string_issue
         issue = shift_issue(opcode, operands, plc_model)
         if native_input and not issue:
             issue = (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)
@@ -2223,6 +2224,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                      or queue_issue(opcode, operands, plc_model)
                      or block_issue(opcode, operands, plc_model)
                      or inplace_issue(opcode, operands, plc_model)
+                     or string_issue(opcode, operands, plc_model)
                      or compare_issue(opcode, operands, plc_model)
                      or byte_issue(opcode, operands, plc_model))
         if (native_input and not issue and isinstance(operands, (list, tuple))

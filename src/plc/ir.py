@@ -553,6 +553,9 @@ def _instruction_operand_access_regions(spec, opcode, operands, plc_model, *, de
     from plc.native_counters import regions as counter_regions
     if found := counter_regions(spec, opcode, operands, plc_model, device_state):
         return found
+    from plc.fx_strings import regions as string_regions
+    if strings := string_regions(spec, opcode, operands, plc_model, device_state):
+        return strings
     from plc.native_queue import matches as queue_form
     if queue_form(spec, opcode, operands, plc_model):
         # Capacity describes reserved storage, not an unconditional read
