@@ -43,7 +43,7 @@ python -m scripts.build_instruction_effect_index --manifest $manifest --output $
 $env:GXW2_INSTRUCTION_EFFECT_INDEX = $index
 ```
 
-Set the index variable in the process that starts the application. Omit `--model` to build all members. Omitting both the output option and the environment override selects `<database-stem>.effects.sqlite` beside the database. The runtime opens a matching index read-only on demand. It checks the selected bundle version and database identity from the manifest. The file limit is 32 MiB. The cache holds up to 128 member/operation lookups with at most 24 small rows each. No full owner packet is stored there.
+Set the index variable in the process that starts the application. Omit `--model` to build all members. Omitting both the output option and the environment override selects `<database-stem>.effects.sqlite` beside the database. The runtime opens a matching index read-only on demand. It checks the selected bundle version and database identity from the manifest. The file limit is 32 MiB. The cache holds up to 128 member/operation lookups with at most 32 small rows each. Ranking retains the separate limit of 24 distinct forms. No full owner packet is stored there.
 
 A missing, stale or unreadable index falls back to scoped aliases and bounded full-text search. Both paths recheck candidates against the current source owners. The index does not need its own vector model. `recall_lanes` distinguishes `selected_owner`, `effect_index` and `scoped_lexical`. The existing exact lookup, ST and FBD contracts, and validation rules still apply.
 

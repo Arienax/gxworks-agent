@@ -9,10 +9,15 @@ from collections import defaultdict
 from dataclasses import replace
 import sqlite3
 
-from knowledge.effect_index import MAX_ROWS, indexed_effects
+from knowledge.effect_index import indexed_effects
 from knowledge.instruction_effects import verified_effects
 from knowledge.query_vocabulary import ProcessIntent, ROLE_ALIASES, ROLE_TERMS, process_intents
 from plc.target_identity import reference_target_identity, target_members
+
+
+# A hint index can have several port orders per opcode. Keep the limit
+# on distinct catalogue and publication lookups separate from that count.
+_MAX_FORMS = 24
 
 
 def _profiles(records, members):
@@ -63,6 +68,7 @@ def _rank(effect, intent, model):
     return (effect.encoding == (intent.encoding or "binary"),
             effect.bits == (intent.bits or intent.preferred), trigger == (intent.trigger or "level"),
             bool(effect.direction) if intent.direction else False,
+            effect.role == intent.role,
             len(effect.ports) == 3 if effect.role in {"addition", "subtraction"} else False)
 
 
@@ -115,7 +121,7 @@ def _lexical_hints(intent, model):
                         if token:
                             aliases[token] = None
     if aliases:
-        return tuple(aliases)[:MAX_ROWS]
+        return tuple(aliases)[:_MAX_FORMS]
     return owner_lexical_forms(ROLE_TERMS[intent.role], model)
 
 
@@ -187,7 +193,7 @@ class OperationRecall:
         tried = self.excluded | {e.opcode for e in effects}
 
         def resolve(names, batch):
-            missing = [op for op in names if op not in tried][:min(batch, MAX_ROWS)]
+            missing = [op for op in names if op not in tried][:min(batch, _MAX_FORMS)]
             if not missing:
                 return
             tried.update(missing)
@@ -203,7 +209,7 @@ class OperationRecall:
             resolve(preferred, 2)
             accepted = _ordered(effects, intent, self.model, self.excluded)
             if len(accepted.keys() & hints.keys()) < min(2, len(preferred)):
-                resolve(hints, MAX_ROWS - 2)
+                resolve(hints, _MAX_FORMS - 2)
         ordered = _ordered(effects, intent, self.model, self.excluded)
         if ordered.keys() & hints.keys():
             self.lanes[name] = "effect_index"

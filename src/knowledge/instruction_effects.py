@@ -67,9 +67,11 @@ def _bits(operand):
 def _encoding(operand):
     if "BCD" in str(operand.get("encoding")).upper():
         return "bcd"
-    cls = operand.get("type")
-    if isinstance(cls, Mapping) and cls.get("kind") in {"float", "real"} or isinstance(cls, str) and "REAL" in cls:
-        return "real"
+    for cls in (operand.get("value_type"), operand.get("type")):
+        if isinstance(cls, Mapping) and cls.get("kind") in {"int", "float", "real"}:
+            return "binary" if cls["kind"] == "int" else "real"
+        if isinstance(cls, str) and "REAL" in cls:
+            return "real"
     return "binary" if _bits(operand) else ""
 
 
@@ -109,6 +111,13 @@ def _effect_roles(dim, value):
     elif dim == "effects.expression_write":
         yield _expression_role(value)
     elif dim == "effects.documented_processing":
+        # Ladder arithmetic and three-coil comparisons use a different
+        # interface from contacts, clock comparisons and IEC functions.
+        if ((value.get("basis") == "native_compare_diagram"
+             and operation in ("comparison", "interval_comparison"))
+                or (value.get("basis") == "native_instruction_diagram"
+                    and operation in ("transfer", "addition", "subtraction"))):
+            yield _OPERATIONS[operation]
         if operation == "block_shift_with_source_insertion":
             yield "range_shift"
         # Some device tables distinguish broadcast from sequential copy by
@@ -139,6 +148,20 @@ def _relation_context(relation, table):
     from plc.instruction_relations import fact_context_intersection, same_relation_interface
     if not same_relation_interface(relation, table):
         return None
+    value = relation["value"]
+    if value.get("basis") in ("native_compare_diagram", "native_instruction_diagram"):
+        reads, writes = value.get("reads"), value.get("writes")
+        if not isinstance(reads, (list, tuple)) or not isinstance(writes, (list, tuple)):
+            return None
+        for fields, directions in ((reads, ("input", "in_out")), (writes, ("output", "in_out"))):
+            declared = [str(v.get("operand") if isinstance(v, Mapping) else v).upper() for v in fields]
+            actual = [str(p.get("name", "")).upper() for p in table["value"]["operands"]
+                      if p.get("direction") in directions]
+            if not declared or declared != actual:
+                return None
+        width = value.get("operand_bits") or value.get("source_bits") or value.get("precision_bits")
+        if width and _bits(table["value"]["operands"][0]) != width:
+            return None
     context = fact_context_intersection(_context(relation), _context(table))
     if context is None:
         return None

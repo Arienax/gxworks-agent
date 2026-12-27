@@ -201,6 +201,48 @@ def test_verified_effects_need_scoped_native_ordered_tables():
         assert not verified_effects({"facts": [owner["facts"][0], table]}, "FX3U", "COPY")
 
 
+@pytest.mark.parametrize("operation,role,names,ports,basis", [
+    ("comparison", "compare", ("S1", "S2", "D"), "IIO", "native_compare_diagram"),
+    ("interval_comparison", "zone_compare", ("S1", "S2", "S3", "D"), "IIIO", "native_compare_diagram"),
+    ("addition", "addition", ("S1", "S2", "D"), "IIO", "native_instruction_diagram"),
+    ("subtraction", "subtraction", ("S", "D"), "IB", "native_instruction_diagram"),
+    ("transfer", "move", ("S", "D"), "IO", "native_instruction_diagram"),
+])
+def test_recall_joins_diagrams_only_to_their_native_operand_order(operation, role, names, ports, basis):
+    table = _table(*[dict(I="input", O="output", B="in_out")[p] for p in ports], bits=32)
+    operands = table["value"]["operands"]
+    for p, name in zip(operands, names):
+        p.update(name=name.lower(), value_type={"kind": "real", "bits": 32})
+    reads = list(names[:len(ports.rstrip("O"))])
+    writes = ["D"]
+    if basis == "native_compare_diagram":
+        reads = [{"operand": symbol, "words": 2} for symbol in reads]
+        writes = [{"operand": "D", "unit": "bit", "count": 3}]
+    relation = _fact("effects.documented_processing", dict(
+        operation=operation, basis=basis, reads=reads, writes=writes, operand_bits=32))
+    owner = {"facts": [table, relation]}
+    assert verified_effects(owner, "Q03UDV", "TEST") == (Effect("TEST", role, 32, ports, "", "", "real"),)
+    relation["value"]["operand_bits"] = 16
+    assert not verified_effects(owner, "Q03UDV", "TEST")
+    relation["value"]["operand_bits"] = 32
+    operands[0]["name"] = "OTHER"
+    assert not verified_effects(owner, "Q03UDV", "TEST")
+    operands[0]["name"] = names[0]
+    relation["value"]["basis"] = "other"
+    assert not verified_effects(owner, "Q03UDV", "TEST")
+
+
+def test_simple_word_shift_beats_an_equal_width_register_chain():
+    from knowledge.operation_recall import _rank
+    from knowledge.query_vocabulary import ProcessIntent
+
+    word = Effect("SFL", "shift", 16, "BI", "level", "left", "binary")
+    chain = Effect("WSFL", "range_shift", 16, "IBII", "level", "left", "binary")
+    intent = ProcessIntent("shift", direction="left")
+    assert _rank(word, intent, "FX3U") > _rank(chain, intent, "FX3U")
+    assert _rank(word, ProcessIntent("range_shift"), "FX3U") is None
+
+
 def test_region_and_expression_evidence_describe_distinct_operations():
     operation = _fact("effects.range_shift", {"relation": {"direction": "right"}})
     table = _table("input", "in_out", "input", "input")
@@ -247,6 +289,28 @@ def test_index_is_bounded_versioned_read_only_and_optional(tmp_path, monkeypatch
     assert not idx.indexed_effects("FX3U", {"move"})
     side.write_bytes(b"broken")
     assert not idx.indexed_effects("FX3U", {"move"})
+
+
+def test_ql_addition_index_keeps_the_last_pulsed_double_precision_alternative(tmp_path):
+    from knowledge.effect_index import FORMAT, _lookup
+
+    side = tmp_path / "ql.sqlite"
+    with closing(sqlite3.connect(side)) as db:
+        db.execute("CREATE TABLE publication(format, bundle, source)")
+        db.execute("INSERT INTO publication VALUES (?, 'revision', 'source')", (FORMAT,))
+        db.execute("CREATE TABLE effects(member, role, opcode, bits, ports, trigger, direction, encoding)")
+        for prefix, bits, encoding in (("", 16, "binary"), ("D", 32, "binary"), ("B", 16, "bcd"),
+                                       ("DB", 32, "bcd"), ("E", 32, "real"), ("ED", 64, "real")):
+            for ports in (("BI", "IB", "IIO") if prefix == "D" else ("IB", "IIO")):
+                for suffix, trigger in (("+", "level"), ("+P", "pulse")):
+                    db.execute("INSERT INTO effects VALUES ('L02','addition',?,?,?,?,'',?)",
+                               (prefix + suffix, bits, ports, trigger, encoding))
+        db.commit()
+    # Historical D+ had two conflicting 2-operand descriptions. Both fit
+    # under the lookup bound until the owner itself can be corrected.
+    rows = _lookup(side, (1,), ("revision", "source"), "L02", "addition")
+    assert len(rows) == 26
+    assert {e.ports for e in rows if e.opcode == "ED+P"} == {"IB", "IIO"}
 
 
 def test_pooled_owner_queries_seek_bindings_before_entity_and_fts_limits(monkeypatch):

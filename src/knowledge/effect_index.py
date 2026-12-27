@@ -16,12 +16,13 @@ from plc.target_identity import reference_target_identity, target_members
 
 FORMAT = "native-ladder-effects-v1"
 MAX_BYTES = 32 * 1024 * 1024
-MAX_ROWS = 24
+# The Q/L addition index alone has 26 port and encoding alternatives.
+MAX_ROWS = 32
 
 
 @lru_cache(maxsize=128)
 def _lookup(path, identity, signature, member, role):
-    # At most 128 x 24 fixed-shape keys. Never cache facts or DB handles.
+    # Cache bounded, fixed-shape keys. Never cache facts or DB handles.
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
@@ -31,7 +32,7 @@ def _lookup(path, identity, signature, member, role):
             return ()
         rows = db.execute(
             "SELECT opcode,role,bits,ports,trigger,direction,encoding FROM effects WHERE member=? AND role=? "
-            "ORDER BY opcode,bits,ports LIMIT ?", (member, role, MAX_ROWS))
+            "ORDER BY opcode,bits,ports,trigger,direction,encoding LIMIT ?", (member, role, MAX_ROWS))
         result = []
         for opcode, kind, bits, ports, trigger, direction, encoding in rows:
             if (isinstance(opcode, str) and 0 < len(opcode) <= 48 and kind == role
