@@ -1293,8 +1293,16 @@ class GxWorks3Adapter:
 
     def import_ladder_and_reopen(self, source_path, save_output_path, ladder, *, plc_model, pou_name=None,
                                  mode="replace", local_labels=(), expected_comments=None, comment_context="MAIN",
-                                 timeout=DEFAULT_TIMEOUT, target=None, verify_fbs=()):
-        """Import LD source into a copy, then rebuild and verify its native round trip."""
+                                 timeout=DEFAULT_TIMEOUT, target=None, verify_fbs=(), check_program: bool = True):
+        """Import LD into a copy, rebuild and verify the native round trip.
+
+        As in compile_and_reopen_gx3, program checking is on by default.
+        Some MX projects reject that option even for empty LD. Only an
+        explicit False requests a build without the additional check.
+        Never silently retry a failed check with different settings.
+        """
+        if type(check_program) is not bool:
+            raise GxWorks3Error("invalid_check_program", "check_program must be a boolean.")
         from gx3.ld_mld import LadderFbCall, LadderFunCall
         from gx3.fb_files import FBFileEdit
         from gx3.models import GX3FormatError
@@ -1327,7 +1335,8 @@ class GxWorks3Adapter:
                 # ExportProjectXml can emit only END instead of the unconverted grids.
                 # Rebuild a copy to materialize current LD edits before merging bodyMLD.
                 prepared_dir = directory / "append-source"
-                prepared, source = self._compile_ladder_export(installation, prepared_dir, source, timeout)
+                prepared, source = self._compile_ladder_export(installation, prepared_dir, source, timeout,
+                                                               check_program=check_program)
                 if not self._ladder_export_available(prepared):
                     return replace(prepared, status="failed", code="ladder_append_source_compile_failed",
                                    import_version=version)
@@ -1379,7 +1388,7 @@ class GxWorks3Adapter:
                 stage = directory / "referenced"
                 stage.mkdir()
                 built, intermediate = self._compile_copy(
-                    installation, stage, source, timeout, export_xml=True, check_program=True,
+                    installation, stage, source, timeout, export_xml=True, check_program=check_program,
                     expected_comments={}, comment_context=comment_context, keep_diagnostics=False,
                     project_import=(temporary, refreshed), include_pou_download_metadata=False)
                 if built.status != "passed":
@@ -1404,7 +1413,7 @@ class GxWorks3Adapter:
                                                           check_warnings=built.compile.check_warnings,
                                                           cold_reopen=built.cold_reopen.status))
             result, saved = self._compile_copy(
-                installation, directory, source, timeout, export_xml=True, check_program=True,
+                installation, directory, source, timeout, export_xml=True, check_program=check_program,
                 expected_comments=expected_comments or {}, comment_context=comment_context, keep_diagnostics=False,
                 project_import=(final_payload, () if staging else refreshed), incremental=bool(staging),
                 verify_warm_download=any(isinstance(line, (LadderFbCall, LadderFunCall)) for line in ladder.instructions),
@@ -1469,9 +1478,9 @@ class GxWorks3Adapter:
             publish_new_gx3(saved, output)
             return replace(result, save=replace(result.save, artifact=replace(result.save.artifact, path=output)))
 
-    def _compile_ladder_export(self, installation, directory, source, timeout):
+    def _compile_ladder_export(self, installation, directory, source, timeout, *, check_program=True):
         directory.mkdir()
-        return self._compile_copy(installation, directory, source, timeout, export_xml=True, check_program=True,
+        return self._compile_copy(installation, directory, source, timeout, export_xml=True, check_program=check_program,
                                   expected_comments={}, comment_context="MAIN", keep_diagnostics=False)
 
     @staticmethod
