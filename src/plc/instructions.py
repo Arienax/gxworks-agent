@@ -631,6 +631,12 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
         for index, parameter in enumerate(parameters):
             if parameter not in result[index]:
                 result[index].append(copy.deepcopy(parameter))
+    if opcode in {'SORT', 'SORT2', 'DSORT2'}:
+        from plc.fx_tables import table_layout
+        if layout := table_layout(order, opcode, plc_model):
+            for index in (0, 3):
+                if not any('word_count' in item.get('word_device_layout', {}) for item in result[index]):
+                    result[index].append({'name': order[index], 'word_device_layout': copy.deepcopy(layout)})
     return result
 
 
@@ -1154,6 +1160,10 @@ class InstructionRegistry:
                     or spec.min_operands != len(order) or spec.max_operands != len(order)):
                 raise ValueError("Target contract needs an exact native signature")
             execution = row.get("execution_form")
+            width = row.get('instruction_width')
+            if ('instruction_width' in fields) != (width is not None) or (
+                    width is not None and (type(width) is not int or width not in (16, 32, 64))):
+                raise ValueError('Target contract needs a verified native instruction width')
             if execution not in {"continuous", "pulse"}:
                 raise ValueError("Invalid source execution form")
             call = row.get("st_call")
@@ -1168,7 +1178,7 @@ class InstructionRegistry:
                 raise ValueError("Invalid target operand boundary")
             evidence = tuple({**copy.deepcopy(s), "verified_fields": list(fields)} for s in sources)
             spec = replace(spec, verified_fields=tuple(fields), native_operand_order=tuple(order),
-                           execution_form=execution, contract_sources=evidence,
+                           execution_form=execution, instruction_width=width, contract_sources=evidence,
                            numeric_operand_boundaries=boundaries, st_call=copy.deepcopy(dict(call)) if call else None)
             pending[key] = spec
             default_key = (spec.vendor, spec.mnemonic)

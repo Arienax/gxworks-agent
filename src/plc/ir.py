@@ -429,6 +429,12 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
         return reads, writes
     if plc_model not in SUPPORTED_PLC_MODELS:
         return reads, writes
+    if (plc_model in {'FX3U', 'FX3UC'} and opcode in {'SORT', 'SORT2', 'DSORT2'}
+            and len(operands) == 5):
+        # JY997D16601-R pp.421,546,548. Only FNC149 selects descending order.
+        writes.add('M8029')
+        if opcode != 'SORT':
+            reads.add('M8165')
     dimensions = {group.dimension for group in spec.definition_facts
                   if group.dimension.startswith('effects.') and group.value.get('state_accesses')
                   and group.value.get('state_bindings')} if spec else set()

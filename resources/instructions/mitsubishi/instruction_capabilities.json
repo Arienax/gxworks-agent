@@ -884,29 +884,6 @@
     {
       "cpu": "FX3U",
       "forms": [
-        "SORT2"
-      ],
-      "unsupported_replacement": "DSORT2",
-      "verified_fields": [
-        "cpu_applicability"
-      ],
-      "sources": [
-        {
-          "manual_id": "fx3_programming_r",
-          "manual": "JY997D16601",
-          "revision": "R",
-          "pdf_page": 545,
-          "section": "19.7 FNC149 – SORT2 / Sort Tabulated Data 2",
-          "review": {
-            "method": "local_official_instruction_format_column_review",
-            "scope": "literal_form_identity_only_FX3U; no effect_or_other_CPU_promotion"
-          }
-        }
-      ]
-    },
-    {
-      "cpu": "FX3U",
-      "forms": [
         "TBL"
       ],
       "unsupported_replacement": "DTBL",

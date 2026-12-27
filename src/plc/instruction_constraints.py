@@ -1982,7 +1982,9 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             and (root_dimensions is None or 'constraints.operand_range' in root_dimensions)
             and (context or {}).get('project_mode', 'native_ladder') in ('native_ladder', 'native_ladder_instruction')):
         from plc.scan_operands import tc_finding
-        if issue := tc_finding(opcode, values.get('$OPERANDS'), plc_model):
+        from plc.fx_tables import table_issue
+        if issue := (tc_finding(opcode, values.get('$OPERANDS'), plc_model)
+                     or table_issue(opcode, values.get('$OPERANDS'), plc_model)):
             detail = {**issue, 'fact_id': 'scan:' + issue['code'], 'status': 'failed',
                       'target': opcode, 'phase': phase, 'cpu': plc_model}
             return {'status': 'failed', 'target': opcode, 'phase': phase,

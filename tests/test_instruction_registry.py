@@ -557,7 +557,7 @@ def test_operand_usage_cannot_claim_evidence_without_its_own_source(fact):
 @pytest.mark.parametrize('family', [
     'HSCS', 'HSCR', 'HSZ', 'ECMP', 'EZCP', 'EMOV', 'ESTR', 'EVAL', 'EBCD', 'EBIN',
     'EADD', 'ESUB', 'EMUL', 'EDIV', 'EXP', 'LOGE', 'LOG10', 'ESQR', 'ENEG',
-    'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'RAD', 'DEG', 'SORT2', 'TBL', 'ABS', 'HCMOV', 'HSCT',
+    'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'RAD', 'DEG', 'TBL', 'ABS', 'HCMOV', 'HSCT',
 ])
 def test_source_reviewed_family_icon_is_not_an_FX3U_literal_call(family):
     from plc.instructions import generation_app_instr_mnemonics
@@ -971,3 +971,44 @@ def test_reviewed_native_fact_groups_evaluates_member_conditions_and_dependencie
     )
     selected = [g.id for g in reviewed_native_fact_groups(synthetic, 'SYNTH', [], 'FX3U/FX3UC')]
     assert selected == ['synth:dep:fx3uc', 'synth:effect:fx3uc']
+
+
+@pytest.mark.parametrize('cpu', ['FX3U', 'FX3UC', 'FX3U/FX3UC'])
+@pytest.mark.parametrize('op,bits', [('SORT2', 16), ('DSORT2', 32)])
+def test_fnc149_table_sort_has_distinct_storage_and_limits(cpu, op, bits):
+    from plc.instruction_constraints import check_instruction_constraints
+    from plc.ir import analyze_instruction_access, analyze_instruction_access_regions
+    from plc.ordered_source import validate_ordered_rung
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=cpu)
+    assert spec.supports_cpu(cpu) and not spec.replacement_for_cpu(cpu)
+    assert spec.instruction_width == bits
+    assert spec.native_operand_order == ('S', 'm1', 'm2', 'D', 'n')
+    args = ['D0', 'K3', 'K2', 'D30', 'K2']
+    reads, writes = analyze_instruction_access(op, args, plc_model=cpu)
+    count = bits // 16 * 6
+    assert set(reads) == {'M8165', *(f'D{i}' for i in range(count))}
+    assert set(writes) == {'M8029', *(f'D{30+i}' for i in range(count))}
+    regions = analyze_instruction_access_regions(op, ['D0', 'D20', 'K2', 'D30', 'D40'], plc_model=cpu)
+    assert {r['operand_index'] for r in regions if r.get('requires')} == {0, 3}
+    for i, value in [(1, 'K0'), (1, 'K33'), (2, 'H7'), (2, 'D0'), (3, 'D5'), (4, 'K3')]:
+        bad = list(args)
+        bad[i] = value
+        r = check_instruction_constraints(op, {'$OPERANDS': bad}, plc_model=cpu, language='ladder')
+        assert r['status'] == 'failed' and r['findings'][0]['code'] == 'PLC_SORT_TABLE_RANGE'
+        with pytest.raises(ValueError, match=op):
+            validate_ordered_rung({'rung_id': 1, 'ordered_instructions': [
+                {'op': 'LD', 'args': ['M0']}, {'op': op, 'args': bad}]}, plc_model=cpu)
+    from plc.fx_tables import table_issue
+    assert table_issue(op, ['D0', 'K3', 'K2', 'D0', 'K1'], cpu) is None
+    limit = 32768 - count
+    assert table_issue(op, ['D0', 'K3', 'K2', f'R{limit}', 'K1'], cpu) is None
+    assert table_issue(op, ['D0', 'K3', 'K2', f'R{limit+1}', 'K1'], cpu)['operand_index'] == 3
+    assert table_issue('SORT', ['D0', 'K33', 'K2', 'D30', 'K3'], 'Q03UDV') is None
+
+
+@pytest.mark.parametrize('cpu', ['FX3U', 'FX3UC'])
+def test_fnc69_does_not_lose_a_table_to_two_equivalent_length_expressions(cpu):
+    from plc.ir import analyze_instruction_access
+    reads, writes = analyze_instruction_access('SORT', ['D0', 'K3', 'K2', 'D30', 'K1'], plc_model=cpu)
+    assert set(reads) == {f'D{i}' for i in range(6)}
+    assert set(writes) == {'M8029', *(f'D{i}' for i in range(30, 36))}

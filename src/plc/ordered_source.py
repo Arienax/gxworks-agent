@@ -419,7 +419,8 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
             raise ValueError(path + ' has invalid opcode or operands')
         if require_catalogued and not syntax_only:
             from plc.scan_operands import tc_finding
-            if issue := tc_finding(op, args, plc_model):
+            from plc.fx_tables import table_issue
+            if issue := (tc_finding(op, args, plc_model) or table_issue(op, args, plc_model)):
                 raise ValueError(path + ': ' + issue['message'])
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
         if require_catalogued and spec is None:
@@ -570,6 +571,7 @@ def source_coverage_findings(networks, *, plc_model):
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     from plc.instruction_constraints import fx_out_preset_error, check_instruction_constraints
     from plc.scan_operands import tc_finding
+    from plc.fx_tables import table_issue
     from plc.static_analysis import _finding
     for network in networks:
         for region in network.get('access_regions', ()):
@@ -591,9 +593,11 @@ def source_coverage_findings(networks, *, plc_model):
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_syntax', 'record_index': row.get('record_index'),
                     'kind': kind, 'operands': list(row['args'])})
-            if kind == 'instruction' and not error and (issue := tc_finding(row.get('op'), row.get('args'), plc_model)):
+            if kind == 'instruction' and not error and (issue := (
+                    tc_finding(row.get('op'), row.get('args'), plc_model)
+                    or table_issue(row.get('op'), row.get('args'), plc_model))):
                 result.append({**_finding(issue['code'], 'error', issue['message'],
-                    'Check contact/coil indexing and preset separately against the selected CPU manual.',
+                    'Check the instruction operands against the selected CPU manual.',
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_syntax', 'record_index': row.get('record_index'),
                     'kind': kind, 'operands': list(row['args']), 'source': issue['source']})

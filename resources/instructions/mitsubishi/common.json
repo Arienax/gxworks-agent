@@ -5236,6 +5236,336 @@
   "cpu_contracts": [
     {
       "method": "reviewed-manual-contract-v1",
+      "cpus": [
+        "FX3U",
+        "FX3UC"
+      ],
+      "instruction": {
+        "mnemonic": "SORT2",
+        "category": "action",
+        "semantic_kind": "vendor",
+        "cpu_support": [
+          "FX3U",
+          "FX3UC"
+        ],
+        "contract_level": "signature",
+        "arity": {
+          "min": 5,
+          "max": 5
+        },
+        "operands": [
+          {
+            "name": "S",
+            "role": "read",
+            "data_type": "word",
+            "word_count": 1,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false
+          },
+          {
+            "name": "m1",
+            "role": "read",
+            "data_type": "word",
+            "word_count": 1,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false,
+            "integer_literal_widths": {
+              "K": 16,
+              "H": 16
+            }
+          },
+          {
+            "name": "m2",
+            "role": "read",
+            "data_type": "word",
+            "word_count": 1,
+            "device_prefixes": [],
+            "optional": false,
+            "integer_literal_widths": {
+              "K": 16,
+              "H": 16
+            }
+          },
+          {
+            "name": "D",
+            "role": "write",
+            "data_type": "word",
+            "word_count": 1,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false
+          },
+          {
+            "name": "n",
+            "role": "read",
+            "data_type": "word",
+            "word_count": 1,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false,
+            "integer_literal_widths": {
+              "K": 16,
+              "H": 16
+            }
+          }
+        ],
+        "notes": "FNC 149. Independent 16-bit and 32-bit table sorts. FX3UC requires version 2.20 or later."
+      },
+      "native_order": [
+        "S",
+        "m1",
+        "m2",
+        "D",
+        "n"
+      ],
+      "execution_form": "continuous",
+      "verified_fields": [
+        "arity",
+        "operand_order",
+        "operand_roles",
+        "operand_types",
+        "device_classes",
+        "form_identity",
+        "cpu_applicability",
+        "execution_form",
+        "instruction_width"
+      ],
+      "sources": [
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 75,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 81,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 545,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 546,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 548,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        }
+      ],
+      "instruction_width": 16
+    },
+    {
+      "method": "reviewed-manual-contract-v1",
+      "cpus": [
+        "FX3U",
+        "FX3UC"
+      ],
+      "instruction": {
+        "mnemonic": "DSORT2",
+        "category": "action",
+        "semantic_kind": "vendor",
+        "cpu_support": [
+          "FX3U",
+          "FX3UC"
+        ],
+        "contract_level": "signature",
+        "arity": {
+          "min": 5,
+          "max": 5
+        },
+        "operands": [
+          {
+            "name": "S",
+            "role": "read",
+            "data_type": "dword",
+            "word_count": 2,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false
+          },
+          {
+            "name": "m1",
+            "role": "read",
+            "data_type": "dword",
+            "word_count": 2,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false,
+            "integer_literal_widths": {
+              "K": 32,
+              "H": 32
+            }
+          },
+          {
+            "name": "m2",
+            "role": "read",
+            "data_type": "dword",
+            "word_count": 2,
+            "device_prefixes": [],
+            "optional": false,
+            "integer_literal_widths": {
+              "K": 32,
+              "H": 32
+            }
+          },
+          {
+            "name": "D",
+            "role": "write",
+            "data_type": "dword",
+            "word_count": 2,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false
+          },
+          {
+            "name": "n",
+            "role": "read",
+            "data_type": "dword",
+            "word_count": 2,
+            "device_prefixes": [
+              "D",
+              "R"
+            ],
+            "optional": false,
+            "integer_literal_widths": {
+              "K": 32,
+              "H": 32
+            }
+          }
+        ],
+        "notes": "FNC 149. Independent 16-bit and 32-bit table sorts. FX3UC requires version 2.20 or later."
+      },
+      "native_order": [
+        "S",
+        "m1",
+        "m2",
+        "D",
+        "n"
+      ],
+      "execution_form": "continuous",
+      "verified_fields": [
+        "arity",
+        "operand_order",
+        "operand_roles",
+        "operand_types",
+        "device_classes",
+        "form_identity",
+        "cpu_applicability",
+        "execution_form",
+        "instruction_width"
+      ],
+      "sources": [
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 75,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 81,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 545,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 546,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        },
+        {
+          "models": [
+            "FX3U",
+            "FX3UC"
+          ],
+          "manual_id": "fx3_programming_r",
+          "manual": "JY997D16601",
+          "revision": "R",
+          "pdf_page": 548,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+        }
+      ],
+      "instruction_width": 32
+    },
+    {
+      "method": "reviewed-manual-contract-v1",
       "cpu": "FX1S",
       "instruction": {
         "mnemonic": "ALTP",
