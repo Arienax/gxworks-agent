@@ -345,8 +345,10 @@ def _bind_operation_intent(raw, *, target_model, registry=None, confirmed_spec=N
                     if known_violation:
                         continue
                     from plc.instruction_effects import check_point_memory_scope
-                    check_point_memory_scope(behavior, {name: value.name if value.op == 'device' else value.value
-                                                       for name, value in state.items()})
+                    plan = ((confirmed_spec or {}).get('selected_approach') or {}).get('construction_plan') or {}
+                    storage = check_point_memory_scope(
+                        behavior, {name: value.name if value.op == 'device' else value.value for name, value in state.items()},
+                        plc_model=target_model, execution_context=plan.get('execution_context'))
                     if behavior.get('scope_limits', {}).get('destination') == 'ordinary_D_word_region':
                         from plc.device_policy import device_address
                         for output in behavior.get('outputs', []):
@@ -407,6 +409,7 @@ def _bind_operation_intent(raw, *, target_model, registry=None, confirmed_spec=N
                                 "fact_group": group.id, "dependencies": closure["bundles"][0]["fact_ids"],
                                 "source_verification": "source_checked" if closure["source_verification_complete"] else "candidate_evidence",
                                 "_all_point_effects": whole_effects,
+                                **({'storage_context': storage} if storage else {}),
                                 "scope_limits": copy.deepcopy(behavior.get('scope_limits', {}))})
     unique = {}
     for match in matches:

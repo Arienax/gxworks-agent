@@ -1215,7 +1215,10 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     from plc.device_identity import instruction_operand_regions
     for region in instruction_operand_regions(spec, spec.mnemonic, operands, plc_model, parameters=parameters):
         if 'storage_region_exceeds_device_range' in region.get('requires', ()):
-            _fail(f"{path}.operands[{region['operand_index']}]", 'Operand memory extent exceeds the verified device allocation')
+            invalid = region.get('first_invalid_address')
+            detail = f' at {invalid}' if invalid else ''
+            _fail(f"{path}.operands[{region['operand_index']}]",
+                  'Operand memory extent exceeds the verified device allocation' + detail)
     for index, (definition, value) in enumerate(zip(spec.operands, operands)):
         operand_path = f"{path}.operands[{index}]"
         if not isinstance(value, str):
@@ -1336,7 +1339,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                     _fail(operand_path, "Operand memory extent exceeds the verified device allocation")
         else:
             if definition.role in {"write", "read_write"}:
-                _fail(operand_path, "Expected a writable device operand")
+                _fail(operand_path, f"Expected a writable device operand, got {value!r}")
             if definition.data_type in {'real', 'lreal'}:
                 from plc.ordered_source import native_real_literal
                 if native_real_literal(value):

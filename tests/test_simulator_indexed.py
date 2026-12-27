@@ -452,3 +452,52 @@ def test_edge_prerequisites_do_not_implicitly_complete_missing_evidence():
         cpu = machine('Q03UD', {'X0': True}, 'LDPI X0', 'OUT M0', previous_inputs={'X0': True})
         cpu.execution_context['cpu_serial_first_five'] = serial
         assert cpu.scan({})['after']['M0'] is expected
+
+
+@pytest.mark.parametrize('cpu,last,capacity', [
+    ('FX3S', 2999, 4), ('FX3G', 7999, 14), ('FX3GC', 7999, 14),
+    ('FX3U', 7999, 14), ('FX3UC', 7999, 14),
+])
+def test_bmov_checks_the_configured_file_area_only_for_the_effective_destination(cpu, last, capacity):
+    from plc.instruction_effects import check_point_memory_scope
+
+    def scope(src, dst, blocks, count=1, inverse=False):
+        op = {'scope_limits': {'memory': 'ordinary_D_word_regions_with_in_range_addresses'},
+              'behavior': 'range_copy', 'source': 'D' if inverse else 'S', 'destination': 'S' if inverse else 'D',
+              'required_state': {'M8024': inverse},
+              'count': {'name': 'N', 'op': 'parameter', 'type': {'bits': 16, 'kind': 'int', 'signed': False}}}
+        return check_point_memory_scope(op, {'S': f'D{src}', 'D': f'D{dst}', 'N': count}, plc_model=cpu,
+                                        execution_context={'file_register_blocks': blocks})
+
+    assert scope(1, last, 0) == {'file_register_blocks': 0}
+    assert scope(1000, 0, None, count=3) is None
+    assert scope(0, 1000, capacity, count=3, inverse=True) is None
+    assert scope(1, 1500, 1) == {'file_register_blocks': 1}
+    for source, target, n in ((1, 1000, 1), (1, 1499, 2), (1, 999, 2), (1000, 1000, 1)):
+        with pytest.raises(UnknownInstructionSemantics, match='file_register_transfer_not_formalized'):
+            scope(source, target, 1, count=n)
+    with pytest.raises(UnknownInstructionSemantics, match='file_register_transfer_not_formalized'):
+        scope(1000, 0, 1, inverse=True)
+    for bad in (capacity + 1, False, None, -1, '0'):
+        with pytest.raises(UnknownInstructionSemantics, match='ordinary_D_region_required'):
+            scope(0, last, bad)
+    with pytest.raises(UnknownInstructionSemantics, match='ordinary_D_region_required'):
+        scope(0, last, 0, count=2)
+
+
+def test_bmov_scan_uses_the_declared_ram_image_when_the_file_area_is_smaller():
+    from plc.specification.behavior import normalize_execution_context
+    from plc.instruction_definition import DefinitionError
+    for bad in (-1, 15, True, '0', 0.0):
+        with pytest.raises(DefinitionError):
+            normalize_execution_context({'file_register_blocks': bad})
+    for blocks in (0, 1):
+        cpu = machine('FX3U', {'M0': True, 'M8024': False, 'D1000': 42, 'D1001': 45,
+                               'D1500': 0, 'D1501': 0}, 'LD M0', 'BMOV D1000 D1500 K2')
+        cpu.execution_context.update(normalize_execution_context({'file_register_blocks': blocks}))
+        cpu.scan({})
+        if not cpu.has_owner_store:
+            assert cpu.gaps[0]['reason'] == 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:BMOV'
+            continue
+        assert not cpu.gaps
+        assert [cpu.memory[x] for x in ('D1500', 'D1501')] == [42, 45]

@@ -208,7 +208,7 @@ def normalize_execution_context(raw):
     inferred from a model name or from a scan number.
     """
     allowed = {'program_type', 'initial_execution_program', 'cpu_version', 'software_version',
-               'pwm', 'hardware', 'program_context', 'simulation', 'clock_phases_ms'}
+               'pwm', 'hardware', 'program_context', 'simulation', 'clock_phases_ms', 'file_register_blocks'}
     if not isinstance(raw, Mapping) or set(raw) - allowed:
         raise DefinitionError('Invalid construction execution context')
     result = copy.deepcopy(dict(raw))
@@ -218,6 +218,11 @@ def normalize_execution_context(raw):
             raise DefinitionError('Execution context text needs an explicit bounded value')
     if 'initial_execution_program' in raw and type(raw['initial_execution_program']) is not bool:
         raise DefinitionError('Initial execution program must be Boolean')
+    # FX3S has a smaller per-model limit. The instruction also checks the
+    # actual model before applying this allocation to a D range.
+    if 'file_register_blocks' in raw and (type(raw['file_register_blocks']) is not int
+                                          or not 0 <= raw['file_register_blocks'] <= 14):
+        raise DefinitionError('File register allocation requires 0..14 blocks of 500 words')
     if 'clock_phases_ms' in raw:
         phases = raw['clock_phases_ms']
         if (not isinstance(phases, Mapping) or len(phases) > 32 or

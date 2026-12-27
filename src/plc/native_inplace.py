@@ -115,7 +115,7 @@ def operand_issue(op, args, cpu):
                 or (group_ref and (group_ref[2] in ('X', 'DX') or not 1 <= int(group_ref[1]) <= bits(op) // 4))):
             book = _publication(group)
             return dict(code='PLC_IN_PLACE_OPERAND', severity='error', operand_index=i, operand=text,
-                        message=f'{op} requires a readable and writable {bits(op)}-bit operand',
+                        message=f'{op} requires a readable and writable device for a {bits(op)}-bit value, got {text!r}',
                         dimension='constraints.operand_range', sources=[dict(manual_number=book['manual'],
                         revision=book['revision'], pdf_pages=list(pages(op, group)))])
     return None

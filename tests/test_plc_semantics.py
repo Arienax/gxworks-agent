@@ -831,6 +831,19 @@ def test_every_reviewed_form_binds_independent_fixed_native_answer(case):
     from plc.instruction_binding import bind_operation_intent, materialize_operation_references, check_operation_intents
     from application.compact_protocol import expand_compact_ladder
     from copy import deepcopy
+    # The two high-D destinations may be file registers (JY997D16601-R
+    # pp.133,137–140,260–261). Test the archive without an allocation and
+    # the same calls with a confirmed all-RAM application.
+    if case['case_id'] in ('challenge-bmov-1', 'challenge-bmov-2'):
+        case = deepcopy(case)
+        spec = case['confirmed_spec']
+        for blocks, reason in ((None, 'ordinary_D_region_required'), (14, 'file_register_transfer_not_formalized')):
+            if blocks is not None:
+                spec['selected_approach']['construction_plan'] = {'execution_context': {'file_register_blocks': blocks}}
+            result = bind_operation_intent(spec['operation_intents'][0], target_model='FX3U', confirmed_spec=spec)
+            assert result['status'] == 'unresolved'
+            assert any(g['reason'] == reason for g in result['gaps'])
+        spec['selected_approach']['construction_plan']['execution_context']['file_register_blocks'] = 0
     # JY997D16601-R pp.90,95,305. Two archived challenges use the
     # numbering gap between M7679 and M8000 as an ordinary bit region.
     # Keep these negatives and move a copy to end exactly at M7679.
@@ -858,6 +871,8 @@ def test_every_reviewed_form_binds_independent_fixed_native_answer(case):
     receipt = bind_operation_intent(spec['operation_intents'][0], target_model=case['plc_model'], confirmed_spec=spec)
     assert receipt['status'] == 'bound', receipt
     assert receipt['opcode'] == case['evaluation']['opcode']
+    if case['case_id'] in ('challenge-bmov-1', 'challenge-bmov-2'):
+        assert receipt['storage_context'] == {'file_register_blocks': 0}
     assert receipt['operands'] == case['evaluation']['operands']
     assert receipt['source_verification'] == 'source_checked' and receipt['hardware_effect'] == 'not_tested'
     gate = case['evaluation']['gate']

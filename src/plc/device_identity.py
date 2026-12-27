@@ -581,6 +581,7 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
             if external and unit == 'bits' and resolved is not None:
                 bit_form = definition.data_type in {'bit', 'bool'} or external.get('bit_device', False)
                 points = resolved if bit_form else (resolved + 15) // 16
+            first_invalid = None
             if resolved == 0 and not plain_word_unknown:
                 addresses, points = [], 0
                 requirements = []
@@ -600,7 +601,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                             candidate = [prefix + format(first + (bit + offset) // 16, radix)
                                          + '.' + format((bit + offset) % 16, 'X')
                                          for offset in range(resolved)]
-                            if all(parse_device_address(device, plc_model) is not None for device in candidate):
+                            first_invalid = next((device for device in candidate
+                                                  if parse_device_address(device, plc_model) is None), None)
+                            if first_invalid is None:
                                 addresses = candidate
                                 physical = {'address_space': prefix, 'start_bit': first * 16 + bit,
                                             'bit_count': resolved}
@@ -612,7 +615,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                     prefix, first = address
                     radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, plc_model)]
                     candidate = [prefix + format(first + offset, radix) for offset in range(points)]
-                    if all(parse_device_address(device, plc_model) is not None for device in candidate):
+                    first_invalid = next((device for device in candidate
+                                          if parse_device_address(device, plc_model) is None), None)
+                    if first_invalid is None:
                         for layout in matching_word_layouts:
                             if any(native_word_value_bits(*parse_device_address(device, plc_model), plc_model)
                                    != layout['device_unit_bits'] for device in candidate):
@@ -634,7 +639,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                         candidate = [external['prefix'] + '\\' + external['device_prefix']
                                      + format(external['address'] + offset, 'X' if external['radix'] == 16 else 'd')
                                      for offset in range(points)]
-                        if all(external_operand_reference(device, plc_model) is not None for device in candidate):
+                        first_invalid = next((device for device in candidate
+                                              if external_operand_reference(device, plc_model) is None), None)
+                        if first_invalid is None:
                             addresses = candidate
                         else:
                             requirements.append('storage_region_exceeds_device_range')
@@ -650,6 +657,8 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                       'access': 'read' if definition.role.value == 'control' else definition.role.value,
                       'unit': unit, 'count': copy.deepcopy(count),
                       'dependencies': sorted(dependencies)}
+            if first_invalid is not None:
+                region['first_invalid_address'] = first_invalid
             if unmatched_word_layout is not None:
                 region['source_layout'] = copy.deepcopy(unmatched_word_layout)
             if resolved is not None and not plain_word_unknown:

@@ -112,20 +112,43 @@ def effect_signature(raw):
             o['target']['kind'], canonical_expression(o['expression'])) for o in value['outputs'])))
 
 
-def check_point_memory_scope(behavior, parameters):
+def _bmov_ram(behavior, parameters, model, context):
+    """JY997D16601-R pp.133,137–140,258–261. Check the effective destination."""
+    count = evaluate_expression(behavior['count'], parameters)
+    if type(count) is not int or not 1 <= count <= behavior.get('max_count', 1024):
+        raise UnknownInstructionSemantics('transfer_count_unverified')
+    starts = {}
+    for role in ('source', 'destination'):
+        head = parameters.get(behavior[role])
+        if not isinstance(head, str) or not re.fullmatch(r'D[0-9]{1,9}', head, re.I):
+            raise UnknownInstructionSemantics('ordinary_D_region_required')
+        starts[role] = int(head[1:])
+    if max(starts.values()) + count <= 1000:
+        return
+    limits = {'FX3S': 4, 'FX3G': 14, 'FX3GC': 14, 'FX3U': 14, 'FX3UC': 14}
+    maximum = limits.get(model)
+    if not maximum or max(starts.values()) + count > 1000 + maximum * 500:
+        raise UnknownInstructionSemantics('ordinary_D_region_required')
+    # Even when the source number has a file copy, a transfer to ordinary
+    # data registers reads RAM [B]. Same-number update and writes to [A]
+    # require a separate memory model. Never default an unknown allocation to zero.
+    destination = starts['destination']
+    if destination + count <= 1000:
+        return
+    blocks = context.get('file_register_blocks') if isinstance(context, Mapping) else None
+    if type(blocks) is not int or not 0 <= blocks <= maximum:
+        raise UnknownInstructionSemantics('ordinary_D_region_required')
+    if blocks and destination < 1000 + blocks * 500:
+        raise UnknownInstructionSemantics('file_register_transfer_not_formalized')
+    return {'file_register_blocks': blocks}
+
+
+def check_point_memory_scope(behavior, parameters, *, plc_model=None, execution_context=None):
     """Enforce the same declared memory subset for binding and execution."""
     memory = behavior.get('scope_limits', {}).get('memory')
     if (memory == 'ordinary_D_word_regions_with_in_range_addresses' and behavior.get('behavior') == 'range_copy'
             and 'M8024' in behavior.get('required_state', {})):
-        # JY997D16601-R pp.260-261. D1000 onward may name file
-        # registers. This subset has no project file-memory allocation.
-        count = evaluate_expression(behavior['count'], parameters)
-        if type(count) is not int or not 1 <= count <= behavior.get('max_count', 1024):
-            raise UnknownInstructionSemantics('transfer_count_unverified')
-        for role in ('source', 'destination'):
-            head = parameters.get(behavior[role])
-            if not isinstance(head, str) or not re.fullmatch(r'D\d+', head, re.I) or int(head[1:]) + count > 1000:
-                raise UnknownInstructionSemantics('ordinary_D_region_required')
+        return _bmov_ram(behavior, parameters, plc_model, execution_context)
     if memory != 'disjoint_word_regions':
         return
     regions = {}
@@ -148,7 +171,7 @@ def check_point_memory_scope(behavior, parameters):
 
 
 def execute_behavior(raw, parameters, *, memory=None, state=None, enabled=True, previous_enabled=False,
-                     trigger="level", disabled="unknown"):
+                     trigger="level", disabled="unknown", plc_model=None, execution_context=None):
     """Return observations/writes for one bounded scan; never mutate inputs."""
     behavior = validate_behavior(raw)
     if trigger not in {"level", "rising", "falling"}:
@@ -163,7 +186,7 @@ def execute_behavior(raw, parameters, *, memory=None, state=None, enabled=True, 
         raise UnknownInstructionSemantics('Required instruction state is not established')
     if any(not evaluate_expression(condition, parameters, state=state) for condition in behavior.get('preconditions', [])):
         raise DefinitionError('Instruction precondition is violated')
-    check_point_memory_scope(behavior, parameters)
+    check_point_memory_scope(behavior, parameters, plc_model=plc_model, execution_context=execution_context)
     def memory_key(base, offset):
         try:
             return decimal_region_address(base, offset)

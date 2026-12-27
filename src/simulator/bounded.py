@@ -450,6 +450,7 @@ class ScanMachine:
                 memory = {**self.memory, **{(value, 0): _leaf(value, self.memory, signed=False, plc_model=self.model)
                                             for value in grouped.values()}}
             result = execute_behavior(behavior, parameters, memory=memory, state=self.memory,
+                                      plc_model=self.model, execution_context=self.execution_context,
                                       enabled=enabled, previous_enabled=prior, trigger=trigger, disabled='retain')
             for (base, offset), value in result['writes'].items():
                 definition = next((o for o in behavior.get('outputs', []) if parameters.get(o['target']['parameter']) == base and o['target'].get('offset', 0) == offset), None)
