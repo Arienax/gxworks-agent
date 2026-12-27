@@ -101,10 +101,16 @@ def test_locator_checks_cpu_scope_before_ranking_and_prefers_language():
     ("SET", "JY997D55801", [147, 148], {"SET"}),
     ("RST", "JY997D55801", [149, 150], {"RST"}),
     ("FMOV", "JY997D55801", [413, 414], {"FMOV"}),
-    ("+", "JY997D55801", list(range(212, 218)), {"+"}),
-    ("-", "JY997D55801", list(range(218, 224)), {"-"}),
-    ("*", "JY997D55801", list(range(236, 240)), {"*"}),
-    ("/", "JY997D55801", list(range(240, 244)), {"/"}),
+    # AC separates the symbol's two- and three-operand entries from
+    # the named operation. Do not return the whole AB chapter for both.
+    ("+", "JY997D55801", list(range(214, 218)), {"+"}),
+    ("-", "JY997D55801", list(range(220, 224)), {"-"}),
+    ("*", "JY997D55801", [238, 239], {"*"}),
+    ("/", "JY997D55801", [242, 243], {"/"}),
+    ("ADD", "JY997D55801", [218, 219], {"ADD"}),
+    ("SUB", "JY997D55801", [224, 225], {"SUB"}),
+    ("MUL", "JY997D55801", [240, 241], {"MUL"}),
+    ("DIV", "JY997D55801", [244, 245], {"DIV"}),
 ])
 def test_fx5u_manual_pages(query, manual, pages, targets):
     reference, = locate_manuals(query, plc_model="FX5U", language="ladder", top_k=1)["references"]
@@ -179,8 +185,6 @@ def test_legacy_special_devices(model, query, legacy, device, pages):
 
 
 @pytest.mark.parametrize(("query", "legacy", "pages"), [
-    ("SFTL", "SFTL", [379, 380, 381, 382]),
-    ("WSFL", "WSFL", [387, 388, 389, 390]),
     ("ALT", "ALT", [197, 198]),
     ("block move", "BMOV", [541, 542, 543]),
 ])
@@ -193,6 +197,49 @@ def test_iqr_cross_series_concept(query, legacy, pages):
     assert ref["lookup_state"] == "legacy_concept_read_manual_to_verify"
     assert ref["legacy_fallback_from"] == [legacy]
     assert technical_value({"mode": "references_only", "references": [ref]})["references"] == [ref]
+
+
+@pytest.mark.parametrize("cpu,language,query,edition,start", [
+    ("R04CPU", "ladder", "SFTL", "sh081266engaf", 381),
+    ("R04CPU", "ladder", "WSFL", "sh081266engaf", 389),
+    ("R04CPU", "ladder", "DBKCMP>=P_U", "sh081266engaf", 234),
+    ("R04CPU", "ladder", "WAND", "sh081266engaf", 301),
+    ("R04CPU", "st", "WAND", "sh081266engaf", 303),
+    ("R04CPU", "sfc", "BMOV", "sh081266engaf", 1317),
+    ("L04HCPU", "ladder", "BMOV", "sh082172chnc", 508),
+    ("L04HCPU", "ladder", "LD<>_U", "sh082172chnc", 200),
+    ("MXR300-16", "ladder", "WANDP", "sh082644enge", 326),
+    ("MXR300-16", "fbd", "M+MX-SQ_ConnectionClose", "sh082644enge", 1806),
+    ("MXR500-128", "st", "S_DATEMINUS", "sh082644enge", 1025),
+    ("MXF100-8", "ladder", "D*P_U", "sh082691engf", 294),
+    ("MXF100-16", "fbd", "M+MXF-SQ_ConnectionClose", "sh082691engf", 2130),
+    ("FX5U", "ladder", "G.ABRST1", "jy997d55801ac", 1196),
+    ("FX3U", "ladder", "DBKCMP>=P", "fx3_programming_r", 609),
+    ("FX3U", "st", "DHSCS_I", "fxcpu_basic_applied_m", 269),
+    ("FX3U", "st", "NOT_E", "fxcpu_application_k", 189),
+    ("FX3U", "structured_ladder", "AND(...)", "fxcpu_basic_applied_m", 73),
+    ("FX3U", "structured_ladder", "DRVI", "fxcpu_basic_applied_m", 536),
+    ("Q03UDV", "fbd", "AND", "sh080784engn", 215),
+    ("Q03UDV", "ladder", "S.ZCOM", "sh080809engx", 829),
+    ("Q03UDV", "ladder", "WSFL", "sh080809engx", 414),
+    ("L02", "ladder", "WAND", "sh080809engx", 360),
+    ("L02", "st", "WAND", "sh080783engp", 321),
+])
+def test_exact_instruction_page_precedes_related_chapters(cpu, language, query, edition, start):
+    row, = locate_manuals(query, plc_model=cpu, language=language, top_k=1)["references"]
+    assert row["manual_id"] == edition
+    assert row["pdf_pages"][0] == start
+    assert row["matched_targets"] == [query.upper()]
+    assert row["lookup_state"] == "located_read_manual_to_verify"
+
+
+def test_symbolic_names_do_not_rewrite_program_expressions():
+    from knowledge.manual_instruction_tables import take_symbols
+
+    text = "IF a>=b THEN D1:=D0+1; END_IF; D-1 X+Y LD<>_UNKNOWN"
+    books = {"example": {"D+": [], "D-": [], "A>=": [], "LD<>_U": []}}
+    assert take_symbols(text, books) == (text, {})
+    assert take_symbols("LD<>_U D0 K1", {}) == ("LD<>_U D0 K1", {})
 
 
 def test_model_names_do_not_route_to_file_register_or_annunciator():

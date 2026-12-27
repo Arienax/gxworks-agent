@@ -15,6 +15,7 @@ from zlib import error as ZlibError
 
 from knowledge.analysis_router import instruction_reference_tokens, instruction_reference_text, route_analysis_request
 from knowledge.fact_corpus import public_source_ref
+from knowledge.manual_instruction_tables import index_tables, page_candidates, take_symbols
 from knowledge.manual_vocabulary import query_vocabulary, words
 from knowledge.mode import MANUAL_LOCATOR_CORPUS
 from knowledge.scope import query_is_out_of_scope, scope_matches
@@ -136,6 +137,7 @@ def _read_catalog(path, modified, size):
     from knowledge.gx2_instruction_sections import bind_gx2_sections
     bind_gx2_sections(catalog)
     _bind_device_views(catalog)
+    catalog['page_index'] = index_tables(catalog)
     return catalog
 
 
@@ -373,8 +375,10 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     gx3 = gx3_target_identity(model)
     series, model = gx3 or (None, model)
     aliases = {}
-    if series in {SERIES_IQF, SERIES_IQR}:
-        aliases = {**_GX3_OPCODE_ALIASES, **(_IQF_ARITHMETIC if series == SERIES_IQF else _IQR_ARITHMETIC)}
+    if gx3:
+        aliases = dict(_GX3_OPCODE_ALIASES)
+        if series != SERIES_IQF:
+            aliases.update(_IQR_ARITHMETIC)
     language = str(language or "").casefold()
     trace = {"plc_model": model, "language": language, "authority_rules": [], "route_tokens": {},
              "manual_filters": {}}
@@ -388,6 +392,9 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
 
     query = normalize_text(query)
     instruction_rows = _instruction_rows(catalog_key)
+    books = {key: rows for key, rows in catalog['page_index'].items()
+             if scope_matches(catalog['manuals'][key]['plc_models'], model)}
+    sfc = language == 'sfc' or bool(re.search(r'(?<![A-Z0-9_])SFC(?![A-Z0-9_])|步进顺控', query, re.I))
 
     def resolve(token):
         name = token.upper()
@@ -397,7 +404,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         edge_contact = base in {'LDP', 'ANDP', 'ORP'}
         if not edge_contact and base.endswith("P") and base[:-1] in instruction_rows:
             base = base[:-1]
-        if base in instruction_rows or name in aliases:
+        if base in instruction_rows or name in aliases or any(name in book for book in books.values()):
             return SimpleNamespace(base_mnemonic=base)
         return None
 
@@ -414,6 +421,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         # opcode table. Splitting AND>= into AND and >= selects logical AND.
         fx_comparisons = {match[0].upper(): match[1].upper() for match in _FX_COMPARISON.finditer(reference_query)}
         reference_query = _FX_COMPARISON.sub(" ", reference_query)
+    reference_query, symbolic = take_symbols(reference_query, books)
     route = route_analysis_request(reference_query, resolve_opcode=resolve)
     explicit = set()
     opcode_text = instruction_reference_text(route.query_text)
@@ -431,6 +439,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     opcodes = {opcode: resolve(opcode).base_mnemonic.upper() for opcode in route.opcodes if opcode in explicit}
     opcodes.update((name, name) for name in fx_comparisons)
     opcodes.update((name, name) for name in process_comparisons if name in instruction_rows)
+    opcodes.update(symbolic)
     devices = {}
     legacy_devices = {}
     if gx3:
@@ -501,7 +510,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     authority = {}
     for rule in _authority_rules():
         applicable = set(rule["opcodes"]).intersection(opcodes.values())
-        if applicable and scope_matches(rule["plc_models"], model):
+        if applicable and scope_matches(rule["plc_models"], model) and language in {"", "ladder"}:
             for opcode in applicable:
                 authority[opcode] = rule["manual_id"]
             trace["authority_rules"].append({**rule, "matched_opcodes": sorted(applicable)})
@@ -530,6 +539,32 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
                     detail=2 * ladder_detail + (base == normalized))
         if fnc and fnc in fnc_numbers:
             add(row, "instruction", f"FNC {fnc}", (f"FNC {fnc}", base, row["title"]))
+    for target, base in opcodes.items():
+        for row, weight, exact in page_candidates(books, target, base, language, sfc=sfc):
+            key = row['manual_id']
+            pages = row['pdf_pages']
+            # Preserve richer matching chapters and their sibling references.
+            # FX5 AB already covers many of the same instructions two pages
+            # earlier. Prefer the revised AC table for C presets and any
+            # overload where the AB record conflates two different mnemonics.
+            detail = weight + int(exact)
+            group = candidates['instruction', target]
+            for i, (rank, other, terms, legacy) in enumerate(group):
+                if (other.get('table_role') or other.get('opcode') != row['opcode']
+                        or row['table_role'] in {'sfc', 'st'}):
+                    continue
+                same = other['manual_id'] == key
+                earlier = (key == 'jy997d55801ac' and other['manual_id'] == 'fx5_programming_ab'
+                           and not any(entry[1]['manual_id'] == key for entry in group)
+                           and target != 'OUT_C' and other['pdf_pages'] == [n - 2 for n in pages])
+                if earlier or (same and other['pdf_pages'] == pages):
+                    if rank[1] < detail:
+                        group[i] = (
+                            (rank[0], detail, *rank[2:]), other, terms, legacy)
+                    break
+            else:
+                add(row, 'instruction', target, (target, row['opcode'], row['section']),
+                    preferred=key == authority.get(base), detail=detail)
     for row in catalog["devices"]:
         for target, family in devices.items():
             if row["family"] == family:
