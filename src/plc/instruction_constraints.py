@@ -1610,6 +1610,38 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
     return names
 
 
+def _fx_shift_count(group, values, target, model, language):
+    """JY997D34801-K pp.178-181. The constraint describes the ANY_BIT input only."""
+    page = {'SHL': 178, 'SHL_E': 178, 'SHR': 180, 'SHR_E': 180}.get(target)
+    if (not page or not model.startswith('FX') or model.startswith('FX5')
+            or language not in ('st', 'fbd', 'ladder')
+            or group.value != {'selector': 'n', 'data_type': 'ANY_BIT'}
+            or not any(source.get('manual_number') == 'JY997D34801' and source.get('revision') == 'K'
+                       and page in (source.get('pdf_pages') or [source.get('pdf_page')])
+                       for source in group.sources)):
+        return 'unverified', 'shift_count_contract_unknown'
+    # The plain SHR diagram uses _K. All other FX forms, including SHR_E,
+    # use _N. The lower-case n is the manual's operand marker.
+    name = '_K' if target == 'SHR' else '_N'
+    supplied = [values[key] for key in (name, 'N') if key in values]
+    if not supplied:
+        return 'unverified', 'shift_count_value_required:' + name
+    count = supplied[0]
+    if len(supplied) > 1 and (type(count) is not type(supplied[1]) or count != supplied[1]):
+        return 'unverified', 'shift_count_bindings_disagree'
+    if type(count) is int:
+        if count < 0 or count > 0xFFFFFFFF:
+            return 'failed', 'shift_count_outside_unsigned_bit_string'
+        # K does not document saturation or masking for shifts wider than
+        # the source. Only the representability check is established here.
+        return 'passed', ''
+    if type(count) is bool:
+        return 'passed', ''
+    if type(count) is float:
+        return 'failed', 'shift_count_requires_any_bit'
+    return 'unverified', 'shift_count_type_unknown'
+
+
 def check_fact_constraints(groups, values, *, target, plc_model, language=None, version=None,
                            context=None, phase='input', root_ids=None, registry=None,
                            signature_cache=None):
@@ -1932,6 +1964,8 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 except PLCJsonValidationError as error:
                     return outcome(group, 'failed', str(error))
                 return outcome(group, 'passed')
+            if group.dimension == 'constraints.shift_count':
+                return outcome(group, *_fx_shift_count(group, values, target, plc_model, language))
             if group.dimension == 'constraints.shift_lengths':
                 length = values.get('$' + str(value['length_position']), UNKNOWN)
                 shift = values.get('$' + str(value['shift_position']), UNKNOWN)

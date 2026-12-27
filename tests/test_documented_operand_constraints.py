@@ -433,3 +433,25 @@ def test_word_shift_alias_and_group_width_are_not_waived(op, source, destination
         {'$OPERANDS':[source,destination,'K8','K1'], 'N1':8, 'N2':1, '$2':8,'$3':1},
         plc_model='FX3U', language='ladder', context={'project_mode':'native_ladder_instruction'})
     assert result['status'] == status, result['findings']
+
+
+@pytest.mark.parametrize(('op', 'pin', 'page'), [
+    ('SHL', '_N', 178), ('SHL_E', '_N', 178), ('SHR', '_K', 180), ('SHR_E', '_N', 180),
+])
+def test_fx_any_bit_shift_count_uses_the_exact_plain_or_enabled_pin(op, pin, page):
+    limit = dict(id='shift', dimension='constraints.shift_count',
+                 status='source_verified', verification='source_checked',
+                 scope={'forms': [op], 'languages': ['st', 'fbd'], 'models': ['FX1N']},
+                 sources=[dict(manual_id='fxcpu_application_k', manual_number='JY997D34801',
+                               revision='K', pdf_pages=[page])],
+                 value=dict(data_type='ANY_BIT', selector='n'))
+
+    def status(values):
+        return check_fact_constraints([limit], values, target=op, plc_model='FX1N', language='st')['status']
+
+    assert status({pin: 8}) == status({'n': 1}) == 'passed'
+    assert status({pin: 1.5}) == status({pin: -1}) == status({pin: 1 << 32}) == 'failed'
+    assert status({'_N' if pin == '_K' else '_K': 8}) == 'unverified'
+    assert status({pin: 8, 'n': 6}) == status({pin: 'D0'}) == 'unverified'
+    limit['sources'][0]['pdf_pages'] = [177]
+    assert status({pin: 8}) == 'unverified'
