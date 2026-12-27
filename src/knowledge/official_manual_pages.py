@@ -49,7 +49,11 @@ def _registered_publication(manual_id):
     if manual is None:
         raise ManualReadError("UNKNOWN_MANUAL_ID", f"Manual ID {manual_id!r} is absent from the official manual catalog.")
     url = urlsplit(manual["official_url"])
-    if manual.get("cache_only"):
+    from knowledge.cited_publications import bulletin_url
+    if expected := bulletin_url(manual_id):
+        if manual["official_url"] != expected:
+            raise ManualReadError("INVALID_MANUAL_URL", "Unknown Mitsubishi bulletin.")
+    elif manual.get("cache_only"):
         from knowledge.gx3_control_manuals import CHINA_CARDS
         card = CHINA_CARDS.get(manual_id)
         if not card or manual["official_url"] != (

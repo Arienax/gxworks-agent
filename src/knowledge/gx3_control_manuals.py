@@ -10,6 +10,7 @@ from plc.runtime_semantics import gx3_scan_groups
 # The China portal uses publication cards, not the direct PDF download service.
 # These entries can be read from an existing official PDF, never via a redirect.
 CHINA_CARDS = {
+    'fx3_programming_zh_p': 800,
     'sh080449chnb': 969,
     'sh082160chne': 1196, 'sh082170chnh': 1199, 'sh082171chnc': 1200, 'sh082172chnc': 1201,
 }

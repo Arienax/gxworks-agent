@@ -155,7 +155,9 @@ def _catalog():
 
 def official_manual(manual_id):
     """Resolve a registered ID without accepting caller-supplied paths or URLs."""
-    return _catalog()["manuals"].get(manual_id)
+    from knowledge.cited_publications import cited_publication
+    manuals = _catalog()["manuals"]
+    return manuals.get(manual_id) or cited_publication(manual_id, manuals)
 
 
 @lru_cache(maxsize=2)
