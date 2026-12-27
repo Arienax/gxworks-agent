@@ -307,6 +307,7 @@ def _operand(raw, offset, take, cpu, access, labels=None, comparison_type=None):
 
 def parse_ladder(raw, cpu, *, labels=None):
     """Decode V1 grid source, in original cell and operand order."""
+    from plc.native_queue import ladder_roles
     if not isinstance(raw, str):
         raise GX3FormatError("LD block source is not SQLite text")
     prefix, sep, grid_text = raw.partition("cb{")
@@ -411,6 +412,9 @@ def parse_ladder(raw, cpu, *, labels=None):
             elif category == "cl" and (form := _LD_OUTPUT_DECODERS.get(cpu, {}).get((op, flag, tuple(argtypes)))):
                 info.update(kind="instruction", operator=op, width=form.width)
                 access = form.directions
+            elif category == "cl" and (access := ladder_roles(cpu, op, flag, argtypes)):
+                info.update(kind="instruction", operator=op, width=len(args) + 1)
+                reasons.append(f"LD {op} table access depends on its stored count")
             elif category == "cl" and (directions := _APP_OPERANDS.get(op)) is not None and len(args) == len(directions):
                 info.update(kind="instruction", operator=op, width=len(args) + 1)
                 access = directions

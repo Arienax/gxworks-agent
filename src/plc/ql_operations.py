@@ -207,9 +207,6 @@ def state_access(spec, op, args, model, reads, writes, unresolved):
         width = 2 if base.startswith('D') else 1
         tail(1, 'read', ['coordinate_count_at_head'], header_words=width, words_per_pair=2 * width,
              coordinate_order='all_x_then_all_y' if base.endswith('2') else 'paired_xy')
-    elif base in ('FINS', 'FDEL'):
-        tail(1, 'read_write', ['table_count_at_head', 'position_in_table'], position=args[2],
-             size_delta=1 if base == 'FINS' else -1)
     elif base == 'EVAL' and not str(args[0]).startswith(('"', "'")):
         tail(0, 'read', ['string_length'])
 

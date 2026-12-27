@@ -452,6 +452,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     decimal_access(spec, opcode, operands, plc_model, reads)
     from plc.gx3_conversion import flag_writes
     writes.update(flag_writes(spec, opcode, operands, plc_model))
+    from plc.native_queue import flag_writes as queue_flags
+    writes.update(queue_flags(spec, opcode, operands, plc_model))
     if opcode == 'DHSCT' and len(operands) == 5:
         from plc.native_counters import matches as counter_form
         if counter_form(spec, opcode, plc_model):
@@ -546,6 +548,12 @@ def _instruction_operand_access_regions(spec, opcode, operands, plc_model, *, de
     from plc.native_counters import regions as counter_regions
     if found := counter_regions(spec, opcode, operands, plc_model, device_state):
         return found
+    from plc.native_queue import matches as queue_form
+    if queue_form(spec, opcode, operands, plc_model):
+        # Capacity describes reserved storage, not an unconditional read
+        # or write of the entire buffer. table_access handles the payload
+        # after the ordinary operands, including the read/write count.
+        return []
     if opcode == 'PID' and spec is not None:
         from plc.native_pid import regions as pid_regions
         if found := pid_regions(opcode, operands, plc_model, device_state):
@@ -942,6 +950,8 @@ def _ordinary_instruction_access(
                 reads.update(tokens)
         else:
             reads.update(tokens)
+    from plc.native_queue import table_access
+    table_access(spec, op, operands or [], plc_model, device_state, reads, writes)
     if include_state:
         state_reads, state_writes = _instruction_state_access(spec, op, operands or [], plc_model)
         reads.update(state_reads)
@@ -1014,6 +1024,8 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', de
     from plc.native_storage import bmov_directions, bmov_regions
     if directions := bmov_directions(op, args, plc_model, device_state):
         regions = list(bmov_regions(regions, directions, plc_model))
+    from plc.native_queue import table_access
+    table_access(spec, op, args, plc_model, device_state, set(), set(), unresolved=regions)
     _instruction_state_access(spec, op, args, plc_model, unresolved=regions)
     return regions
 

@@ -2667,6 +2667,45 @@ class GX3Inspector(Inspector):
                 self.finding('GX3_CALL_COVERAGE', message, severity='unverified', offset=value[-1])
         return 'BOOL'
 
+    def queue_call(self, name, values, types, offset):
+        from plc.native_queue import cautions, operand_issue, st_roles
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+
+        def check(i, message):
+            self.finding('GX3_CALL_COVERAGE', f'{name} {message}', severity='unverified', offset=values[i][-1])
+
+        if standard_scan_issue(control_runtime_facts(self.model), self.symbols.context or {}):
+            check(0, 'needs a verified standard program context')
+            return None
+        if types[0] != 'BOOL':
+            check(0, 'requires a BOOL execution condition')
+        accesses = st_roles(self.model, name)
+        for i, role in enumerate(accesses[1:], 1):
+            value = values[i]
+            try:
+                literal = value[0] == 'atom' and literal_value(value[1]) is not None
+            except ValueError:
+                return None
+            if role != 'read' and (literal or value[0] not in {'atom', 'member', 'index'}):
+                self.finding('ST_WRITE_TARGET', f'{name} requires a writable word', offset=value[-1])
+                return None
+            if role == 'read' and literal and re.fullmatch(r'[0-9]{1,5}', value[1]):
+                continue
+            if not self.raw_d(value) and types[i] not in ('WORD', 'INT', 'UINT'):
+                check(i, 'requires a 16-bit word')
+        # Native diagram S,D,n. ST returns ENO and takes [EN,] S,n,D.
+        order = (1, 3, 2) if len(values) == 4 else (1, 2)
+        tokens = [_literal(values[i]) or '' for i in order]
+        findings = cautions(name, tokens, self.model)
+        if issue := operand_issue(name, tokens, self.model):
+            findings.append(issue)
+        for issue in findings:
+            index = order[issue['operand_index']]
+            self.findings.append(dict(issue, offset=values[index][-1],
+                                      operand_index=index - int(self.calls[-1].get('implicit_en', False))))
+        self.calls[-1]['table_extent'] = 'depends_on_stored_count'
+        return 'BOOL'
+
     def counter_call(self, name, values, types, offset):
         from plc.native_counters import UP_DOWN, input_pair, operand_issue
         from plc.native_scope import native_requirement
@@ -2943,6 +2982,10 @@ class GX3Inspector(Inspector):
             return self.sequence_call(name, sequence, values, types, offset)
         if roles and name in {'UDCNT1', 'UDCNT2', 'DHCMOV', 'DHCMOVP'}:
             return self.counter_call(name, values, types, offset)
+        if roles:
+            from plc.native_queue import ROOTS
+            if name in ROOTS:
+                return self.queue_call(name, values, types, offset)
         if roles and name == 'MOV':
             try:
                 constant = values[2][0] == 'atom' and literal_value(values[2][1]) is not None
