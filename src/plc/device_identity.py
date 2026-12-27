@@ -486,6 +486,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
         if digit:
             from plc.native_data import grouped_bit_count
             group_bits = grouped_bit_count(spec, opcode, plc_model, index, digit['digit_groups'])
+            if group_bits is None:
+                from plc.fx_drum_keys import grouped_bits
+                group_bits = grouped_bits(spec, opcode, plc_model, index, digit['digit_groups'])
             if group_bits is not None:
                 claims = [('bits', group_bits)]
                 group_sequence_unknown = False

@@ -446,6 +446,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     arithmetic_access(opcode, plc_model, operands, reads, writes)
     from plc.native_timing import state_access as timing_access
     timing_access(spec, opcode, operands, plc_model, reads, writes)
+    from plc.fx_drum_keys import state_access as drum_access
+    drum_access(spec, opcode, operands, plc_model, reads, writes)
     if opcode in ('SORT', 'DSORT') and len(operands) == 5:
         from plc.ql_data import matching
         if matching(spec, opcode, plc_model):

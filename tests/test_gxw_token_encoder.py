@@ -1607,3 +1607,22 @@ def test_extension_register_exact_native_round_trip(cpu):
         assert (decoded.mnemonic, decoded.args) == (token, tuple(args))
         assert encode_instruction(token, args, profile=profile, plc_model=cpu,
                                   text_encoding='cp936').hex() == encoded
+
+
+@pytest.mark.parametrize('cpu', ('FXU', 'FX2C', 'FXU/FX2C', 'FX2N', 'FX2NC', 'FX2N/FX2NC',
+                                 'FX1S', 'FX1N', 'FX1NC', 'FX1N/FX1NC', 'FX3S',
+                                 'FX3G', 'FX3GC', 'FX3G/FX3GC', 'FX3U', 'FX3UC', 'FX3U/FX3UC'))
+def test_fx_drum_count_has_its_own_native_hex_and_decimal_storage_width(cpu):
+    from gxw.token_profiles import source_token_profile
+    profile = source_token_profile(cpu)
+    for op, header, count, width in (
+            ('ABSD', '0563090c05', '00', 16),
+            ('INCD', '0563090e05', '00', 16),
+            ('DABSD', '0563110d05', 'eb', 32)):
+        for literal, token in [('H40', 'eb' if width == 32 else 'ea'), ('K64', 'e9' if width == 32 else 'e8')]:
+            native = header + '04a8100404c5' + count + '040490000404' + token + '4004'
+            args = ('D16', 'C235' if width == 32 else 'C0', 'M0', literal)
+            encoded = encode_instruction(op, args, profile=profile, plc_model=cpu, text_encoding='cp936')
+            assert encoded.hex() == native
+            decoded = instruction(native, profile)
+            assert (decoded.mnemonic, decoded.args) == (op, args)

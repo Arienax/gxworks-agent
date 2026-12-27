@@ -2095,14 +2095,24 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                         'checks': [motion], 'findings': [motion], 'coverage': 'native_operand_failure'}
             requirement = requirement or motion
 
+    cautions = []
+    if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
+        from plc.fx_drum_keys import drum_cautions
+        cautions.extend(drum_cautions(opcode, operands, plc_model))
+
     def with_requirement(report):
-        if not requirement or any(r.get('code') == requirement['code'] and r.get('minimum') == requirement.get('minimum')
-                                  for r in report['checks']):
-            return report
-        report['checks'].append(requirement)
-        report['findings'].append(requirement)
-        if report['status'] == 'passed':
-            report['status'] = 'unverified'
+        if requirement and not any(r.get('code') == requirement['code'] and r.get('minimum') == requirement.get('minimum')
+                                   for r in report['checks']):
+            report['checks'].append(requirement)
+            report['findings'].append(requirement)
+            if report['status'] == 'passed':
+                report['status'] = 'unverified'
+        for item in cautions:
+            detail = {**item, 'phase': phase}
+            report['checks'].append(detail)
+            report['findings'].append(detail)
+            if report['status'] == 'passed':
+                report['status'] = 'unverified'
         return report
 
     if (native_input and isinstance(operands, (list, tuple))
@@ -2141,6 +2151,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         from plc.native_bytes import operand_issue as byte_issue
         from plc.native_comparison import operand_issue as compare_issue
         from plc.fx_registers import operand_issue as file_issue
+        from plc.fx_drum_keys import operand_issue as drum_issue
         issue = shift_issue(opcode, operands, plc_model)
         if native_input and not issue:
             issue = (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)
@@ -2149,6 +2160,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                      or native_data_issue(opcode, operands, plc_model)
                      or timing_issue(opcode, operands, plc_model)
                      or file_issue(opcode, operands, plc_model)
+                     or drum_issue(opcode, operands, plc_model)
                      or compare_issue(opcode, operands, plc_model)
                      or byte_issue(opcode, operands, plc_model))
         if (native_input and not issue and isinstance(operands, (list, tuple))

@@ -646,6 +646,9 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     from plc.native_timing import parameters as timing_parameters
     if timing := timing_parameters(spec, opcode, operands, plc_model):
         return timing
+    from plc.fx_drum_keys import parameters as drum_parameters
+    if payload := drum_parameters(spec, opcode, operands, plc_model):
+        return payload
     from plc.native_bytes import parameters as byte_parameters
     if payload := byte_parameters(spec, opcode, operands, plc_model):
         return payload
@@ -2844,6 +2847,8 @@ class InstructionRegistry:
                 target_contracts.extend(byte_contracts(payload["native_storage_manuals"]))
                 from plc.fx_registers import contracts as file_contracts
                 target_contracts.extend(file_contracts(payload["native_storage_manuals"]["fx3"]))
+                from plc.fx_drum_keys import contracts as drum_keys
+                target_contracts.extend(drum_keys(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

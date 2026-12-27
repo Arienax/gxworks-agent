@@ -137879,10 +137879,11 @@
             "semantic_name": "drum_line_and_output_count",
             "role": "read",
             "data_type": "word",
+            "integer_literal_widths": {"K": 32, "H": 32},
             "optional": false
           }
         ],
-        "notes": "Own R 32-bit DABSD only. Table occupies4n words and outputs n bits, independently of scalar heads; old eight CPUs have no complete Native n width proof and receive no proposed contract."
+        "notes": "FX3 DABSD table occupies 4n words and outputs n bits. Logical n is a 16-bit row count. GX Works2 stores its K/H literals with the 32-bit token codes E9/EB."
       },
       "native_order": [
         "S1",

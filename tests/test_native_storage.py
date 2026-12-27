@@ -297,3 +297,98 @@ def test_extension_register_device_classes_are_not_literal_whitelists(cpu, lines
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(args), cpu=cpu)
         assert spec and spec.contract_sources
         _validate_source_operand_types(spec, args, '$', cpu)
+
+
+_KEY_MODELS = ('FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3U', 'FX3UC')
+_DRUM_MODELS = _KEY_MODELS + ('FX1S', 'FX1N', 'FX1NC', 'FX3S', 'FX3G', 'FX3GC',
+                             'FX5S', 'FX5UJ', 'FX5U', 'FX5UC')
+
+
+@pytest.mark.parametrize('cpu', _KEY_MODELS)
+def test_numeric_keyboard_includes_retained_number_key_states_and_scan_output(cpu):
+    # Start at X6 to cross the octal digit boundary.
+    keys = {'X' + format(i, 'o') for i in range(6, 16)}
+    strobes = {'Y' + format(i, 'o') for i in range(6, 10)}
+    for prefix, width in [('', 1), ('D', 2)]:
+        number = points(32, width)
+        assert_access(cpu, prefix + 'TKY', 'X6 D32 M20', keys | number, number | points(20, 11, 'M'))
+        assert_access(cpu, prefix + 'HKY', 'X6 Y6 D32 M20',
+                      {'X6', 'X7', 'X10', 'X11', 'M8167'} | number,
+                      strobes | number | points(20, 8, 'M') | {'M8029'})
+
+
+@pytest.mark.parametrize('cpu', _DRUM_MODELS)
+def test_drum_address_extents_include_rows_and_both_counter_values(cpu):
+    fx5 = cpu.startswith('FX5')
+    outputs = {'Y6', 'Y7', 'Y10'}
+    assert_access(cpu, 'ABSD', 'D10 C0 Y6 K3', points(10, 6) | {'C0'}, outputs)
+    counter = 'LC0' if fx5 else 'C235' if cpu == 'FX1S' else 'C200'
+    assert_access(cpu, 'DABSD', 'D10 ' + counter + ' Y6 H3', points(10, 12) | {counter}, outputs)
+    assert_access(cpu, 'INCD', 'D10 C0 Y6 K3', points(10, 3) | {'C0', 'C1'},
+                  outputs | {'C0', 'C1', 'SM8029' if fx5 else 'M8029'})
+
+
+def test_drum_table_digit_groups_and_runtime_length_do_not_share_widths():
+    assert_access('FX3U', 'DABSD', 'K8M16 C200 M500 K2', points(16, 128, 'M') | {'C200'}, {'M500', 'M501'})
+    assert_access('FX5U', 'ABSD', 'K4M16 C1 M500 K2', points(16, 64, 'M') | {'C1'}, {'M500', 'M501'})
+    regions = analyze_instruction_access_regions('INCD', ['D100', 'C0', 'M200', 'D800'], plc_model='FX5U')
+    assert {r['head'] for r in regions} == {'D100', 'M200'}
+    assert all('resolved_count' not in r for r in regions)
+    assert_access('FX5U', 'INCD', 'D100 C0 M200 D800', {'D100', 'C0', 'C1', 'D800'},
+                  {'M200', 'C0', 'C1', 'SM8029'})
+
+
+@pytest.mark.parametrize('cpu,line,slot', [
+    ('FX2N', 'HKY M0 Y0 D0 M0', 0), ('FX3U', 'DHKY X0 M0 D10 M50', 1),
+    ('FX3U', 'TKY T1 D0 M20', 0), ('FX2N', 'DHKY X0 Y0 K8M16 M20', 2),
+    ('FX3U', 'ABSD D0 C0 K1M0 K3', 2), ('FX5S', 'ABSD D0 C0 LC0 K1', 2),
+    ('FX3G', 'ABSD M0 C0 M20 K2', 0), ('FX3U', 'ABSD D0 D0Z0 M0 K2', 1),
+    ('FX3U', 'DTKY X0 D10 X20', 2), ('FX3U', 'ABSD D0 C0 Y0 K0', 3),
+    ('FX3G', 'INCD D10 C199 M0 K16', 1), ('FX5U', 'INCD D0 C0 M0 K65', 3),
+    ('FX5UC', 'DABSD K4M0 LC0 Y0 K5', 0), ('FX3U', 'DABSD K8M17 C200 M0 K2', 0),
+    ('FX2C', 'INCD D0 D100 M0 K2', 1), ('FX5U', 'INCD D0 C0 T0 H4', 2)])
+def test_drum_and_key_operand_rules_apply_only_to_native_form(cpu, line, slot):
+    op, *args = line.split()
+    result = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+    issue = result['findings'][0]
+    assert result['status'] == 'failed' and issue['code'] == 'FX_DRUM_KEY_OPERAND'
+    assert issue['operand_index'] == slot and issue['sources'][0]['pdf_pages']
+    structured = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='st')
+    assert all(i.get('code') != 'FX_DRUM_KEY_OPERAND' for i in structured['findings'])
+
+
+def test_drum_indices_and_key_bits_respect_their_storage_views():
+    from plc.scan_flow import _storage
+    from plc.validation import _validate_source_operand_types
+    index = _storage('INCD', ['D0Z0', 'C0Z1', 'M10Z2', 'K4'], 'FX3U')
+    counters = [s for s in index[2] if s.space == 'C']
+    assert {(s.access, s.unit, s.length, s.index) for s in counters} == {
+        (role, 'words', 2, 'Z1') for role in ('read', 'write')}
+    for cpu in ('FX5U', 'FX5S'):
+        spec = registry.resolve('DABSD', cpu=cpu, operand_count=4)
+        _validate_source_operand_types(spec, ['D0', 'LC0', 'M0', 'K8'], '$', cpu)
+    assert_access('FX3U', 'TKY', 'D1.0 D12 D13.0', {f'D1.{i:X}' for i in range(10)} | {'D12'},
+                  {f'D13.{i:X}' for i in range(11)} | {'D12'})
+    assert_access('FX3U', 'INCD', 'D4 C0 D20.A H3', points(4, 3) | {'C0', 'C1'},
+                  {'D20.A', 'D20.B', 'D20.C', 'C0', 'C1', 'M8029'})
+    partial = analyze_instruction_access_regions('INCD', ['D4', 'C0', 'D20.F', 'K3'], plc_model='FX3U')
+    assert any('word_bit_cross_word_layout_not_established' in p.get('requires', ()) for p in partial)
+
+
+def test_drum_table_edition_disputes_do_not_become_global_sixteen_point_rejections():
+    def findings(cpu, table, counter):
+        result = check_instruction_constraints(
+            'DABSD', {'$OPERANDS': [table, counter, 'M200', 'K2']}, plc_model=cpu, language='ladder')
+        return {x['code']: x for x in result['findings'] if x.get('code', '').startswith(('PLC_DRUM_', 'FX_DRUM_'))}
+
+    assert not findings('FX2C', 'K8M8', 'C200')
+    assert not findings('FX2N', 'K8M16', 'C200')
+    assert not findings('FX3U', 'K8M16', 'C235')
+    for cpu in ('FX1S', 'FX1N', 'FX1NC', 'FX2N', 'FX2NC'):
+        rows = findings(cpu, 'K8M8', 'C235')
+        assert set(rows) == {'PLC_DRUM_TABLE_ALIGNMENT', 'PLC_DRUM_COUNTER_EDITION'}
+        for row in rows.values():
+            assert row['severity'] == row['status'] == 'unverified'
+            assert [s['revision'] for s in row['sources']] == ['E', 'S']
+    for cpu in ('FX3S', 'FX3U', 'FX5U'):
+        assert findings(cpu, 'K8M8', 'LC0' if cpu == 'FX5U' else 'C200')['FX_DRUM_KEY_OPERAND']['status'] == 'failed'
