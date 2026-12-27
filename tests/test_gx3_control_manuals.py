@@ -220,3 +220,24 @@ def test_generation_keeps_manual_device_conditions_when_no_owner_is_available(
         assert coverage['status'] == 'references_only'
     else:
         assert 'fact_corpus' not in flow
+
+
+@pytest.mark.parametrize('question,mode', [
+    ('ANDP', 'native_ladder_instruction'), ('ANDP 结构化梯形图', 'structured_ladder_block'),
+    ('ANDP structured ladder', 'structured_ladder_block'),
+])
+def test_manual_scope_is_evaluated_in_the_same_interface_that_is_shown(monkeypatch, question, mode):
+    from agent_runtime.manual_tools import _search_plc_manual
+    from agent_runtime.tool_context import build_tool_context
+    from application.compact_bindings import CompactBindings
+
+    observed = []
+    monkeypatch.setattr('knowledge.mode.is_references_only', lambda: False)
+    monkeypatch.setattr('knowledge.retriever.retrieve_fact_aware_knowledge',
+                        lambda *a, **kw: observed.append(kw) or [])
+    monkeypatch.setattr('knowledge.structured_facts.retrieval_coverage', lambda *a, **kw: {'targets': []})
+    monkeypatch.setattr(CompactBindings, 'instruction_forms', lambda *a: [{'opcode': 'ANDP'}])
+    context = build_tool_context({'plc_model': 'FX5U'})
+    result = _search_plc_manual(context, {'query': question, 'language': 'ladder'})
+    assert result['project_mode'] == mode == observed[0]['project_mode']
+    assert ('instruction_forms' in result) == (mode == 'native_ladder_instruction')

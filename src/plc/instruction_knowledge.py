@@ -616,6 +616,23 @@ def _modifier_knowledge(registry, mnemonic, *, cpu, language=None, facts=None, c
 
 def _bind_owner_cpu_source(fact, existing, *, opcode, cpu):
     """Link a repeated family CPU claim to its exact, same-source owner claim."""
+    if (fact.get('dimension') == 'constraints.cpu_availability'
+            and fact.get('scope') == {'models': [cpu], 'forms': [opcode], 'languages': ['ladder']}):
+        # A table covering multiple CPU generations can have different entries
+        # in the same row. A checked, exact correction must survive rebinding
+        # of that family, including a later edition and its version guard.
+        for own in existing:
+            if (own.get('id') == fact['id'] and own.get('scope') == fact['scope']
+                    and own.get('dimension') == fact['dimension']
+                    and own.get('status') == 'source_verified' and own.get('verification') == 'source_checked'
+                    and own.get('value', {}).get('basis') == 'native_instruction_format_table'
+                    and set(own['value'].get('model_states', {})) == {cpu}
+                    and {'context': 'project_mode', 'equals': 'native_ladder_instruction'}
+                    in own.get('conditions', [])
+                    and any(s.get('opcode') == opcode and s.get('target_model') == cpu
+                            and s.get('manual_id') and s.get('revision') and s.get('source_ref')
+                            and s.get('pdf_pages') for s in own.get('sources', []))):
+                return copy.deepcopy(own)
     if (fact.get('dimension') != 'constraints.cpu_availability'
             or fact.get('status') != 'source_verified'
             or fact.get('verification') != 'source_checked'):

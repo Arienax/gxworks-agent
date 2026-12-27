@@ -215,3 +215,29 @@ def test_supported_model_keeps_the_serial_requirement_and_ordinary_add():
     assert resolve_target_applicability('ADD', 'FX2N')['available']
     cmp = resolve_target_applicability('CMP', 'Q03UDV')['native_ladder']
     assert cmp['status'] == 'unverified' and cmp['minimum'] == 16043
+
+
+def test_exact_review_overrides_a_shared_family_only_with_an_exact_source():
+    from copy import deepcopy
+    from plc.instruction_knowledge import _bind_owner_cpu_source
+
+    common = dict(id='family:BMOV:availability', dimension='constraints.cpu_availability',
+                  status='source_verified', verification='source_checked',
+                  conditions=[{'context': 'project_mode', 'equals': 'native_ladder_instruction'}],
+                  scope={'models': ['FX0N'], 'forms': ['BMOV'], 'languages': ['ladder']})
+    family = dict(common, value={'available': False, 'model_states': {'FX0N': 'unsupported'}})
+    key = 'JY992D59101'
+    source = dict(manual_id='jy992d59101c', revision='C', manual_number=key, pdf_pages=[5, 148],
+                  opcode='BMOV', target_model='FX0N', source_ref='jy992d59101c:C:pages=5,148')
+    checked = dict(common, sources=[source], value={'basis': 'native_instruction_format_table',
+                   'available': True, 'model_states': {'FX0N': 'supported'}})
+
+    def bind(owner):
+        return _bind_owner_cpu_source(deepcopy(family), [owner], opcode='BMOV', cpu='FX0N')
+
+    assert bind(checked) == checked
+    assert bind(dict(checked, verification='not_performed')) == family
+    assert bind(dict(checked, sources=[dict(source, opcode='BMOVP')])) == family
+    assert bind(dict(checked, sources=[dict(source, target_model='FX0')])) == family
+    assert bind(dict(checked, conditions=[])) == family
+    assert bind(dict(checked, scope=dict(checked['scope'], languages=['st']))) == family

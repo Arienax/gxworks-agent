@@ -39,6 +39,24 @@ def _fx1_sections(catalog):
                             plc_models=['FX1'], priority=100, official_url=(
                                 'https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/'
                                 + number.lower() + '/' + key + '.pdf'))
+    manuals['jy992d59101c']['plc_models'].extend(['FX0', 'FX0S', 'FX0N', 'FXU', 'FX2C'])
+    # Appendix 2.3 also lists the CPU capability columns. Its last column
+    # describes the simulator and must never stand in for CPU support.
+    manuals['sh080468engp'] = dict(
+        manual_number='SH080468ENG', revision='P', title='GX Simulator Version 7 Operating Manual',
+        published='2021-10', language='en', manual_type='simulation',
+        plc_models=['FX0', 'FX0S', 'FX0N', 'FX1', 'FXU', 'FX2C', 'FX1S', 'FX1N',
+                    'FX1NC', 'FX2N', 'FX2NC', 'FX3G', 'FX3U', 'FX3UC'],
+        priority=30, official_url='https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/'
+                                  'sh080468eng/sh080468engp.pdf')
+    for opcode, page, models in (
+            ('BMOV', 148, ['FX0N']), ('PID', 257, ['FXU', 'FX2C']),
+            ('RS', 239, ['FX0N', 'FXU']), ('ASCI', 249, ['FX0N', 'FXU']),
+            ('HEX', 251, ['FX0N', 'FXU']), ('CCD', 253, ['FX0N', 'FXU'])):
+        title = f'{opcode} / CPU versions'
+        catalog['instructions'].append(dict(
+            manual_id='jy992d59101c', section=title, section_number='6', title=title,
+            outline_path=[title], pdf_pages=[page], plc_models=models, opcode=opcode, fnc_number=''))
 
     def row(title, number, pages, key='jy992d59101c'):
         return dict(manual_id=key, section=title, section_number=number,

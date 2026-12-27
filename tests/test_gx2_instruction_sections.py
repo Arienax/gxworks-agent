@@ -80,3 +80,13 @@ def test_legacy_fx_coil_bookmarks_cover_variants_and_double_coils():
     row = first('FX1S', 'OUT')
     assert row['manual_id'] == 'jy992d88101e'
     assert row['section_number'] == '2.5' and row['pdf_pages'] == [28, 29]
+
+
+def test_legacy_model_revision_pages_stay_separate_from_the_fx1_section_and_simulator_column():
+    from knowledge.manual_locator import official_manual
+
+    assert official_manual('sh080468engp')['revision'] == 'P'
+    for cpu, op, page in [('FXU', 'PID', 257), ('FX0N', 'BMOV', 148), ('FX0N', 'ASCI', 249)]:
+        rows = locate_manuals(op, plc_model=cpu, language='ladder', top_k=10)['references']
+        assert any(r['manual_id'] == 'jy992d59101c' and page in r['pdf_pages'] for r in rows)
+        assert not any(r['manual_id'] == 'jy992d58801b' for r in rows)
