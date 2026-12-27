@@ -642,36 +642,9 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
                 f"{error_suffix} Use non-overlapping bit ranges.",
             )
 
-    for rule in spec.numeric_operand_boundaries:
-        if rule.operand_index >= len(operands):
-            continue
-        value = operands[rule.operand_index]
-        if not isinstance(value, str):
-            continue
-        match = re.fullmatch(r"K([+-]?\d+)", value.strip(), re.IGNORECASE)
-        if match is None:
-            continue
-        number = int(match.group(1))
-        checked = abs(number) if rule.absolute else number
-        if rule.minimum is not None and checked < rule.minimum:
-            invalid = True
-        elif rule.maximum is not None and checked > rule.maximum:
-            invalid = True
-        else:
-            invalid = False
-        if not invalid:
-            continue
-        if rule.minimum is not None and rule.maximum is not None:
-            limit = f"between {rule.minimum} and {rule.maximum}"
-        elif rule.minimum is not None:
-            limit = f">= {rule.minimum}"
-        else:
-            limit = f"<= {rule.maximum}"
-        unit = f" {rule.unit}" if rule.unit else ""
-        _fail(
-            f"{path}.operands[{rule.operand_index}]",
-            f"{spec.mnemonic} {rule.label} constant must be {limit}{unit}",
-        )
+    from plc.instruction_constraints import numeric_boundary_finding
+    if issue := numeric_boundary_finding(spec, operands):
+        _fail(f"{path}.operands[{issue['operand_index']}]", issue['message'])
     _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source)
 
 def _validate_comments(comments, path, plc_model="FX3U"):

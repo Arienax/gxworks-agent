@@ -1964,6 +1964,48 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
             'cpu_version_check': 'enabled' if context['$CHECK_CPU_VERSION'] else 'not_requested'}
 
 
+def numeric_boundary_finding(spec, operands):
+    """Apply a reviewed literal bound to its native operand position."""
+    if not spec.numeric_operand_boundaries or (
+            spec.contract_coverage().get('numeric_and_memory_boundaries') != 'source_verified'):
+        return None
+    for rule in spec.numeric_operand_boundaries:
+        index = rule.operand_index
+        if index >= len(operands) or not isinstance(operands[index], str):
+            continue
+        value = operands[index].strip().upper()
+        if re.fullmatch(r'K[+-]?\d+', value):
+            number = int(value[1:])
+        elif re.fullmatch(r'H[0-9A-F]+', value):
+            # A device address or an untyped signed bit pattern cannot be
+            # treated as a positive decimal constant. Use the slot width.
+            number = int(value[1:], 16)
+            kind = numeric_operand_type(spec, index)
+            if kind is not None and kind.kind == 'int' and number < 1 << kind.bits:
+                number = kind.decode_bits(number)
+            elif number >= 32768:
+                continue
+        else:
+            continue
+        checked = abs(number) if rule.absolute else number
+        if ((rule.minimum is None or checked >= rule.minimum)
+                and (rule.maximum is None or checked <= rule.maximum)):
+            continue
+        if rule.minimum is not None and rule.maximum is not None:
+            limit = f"between {rule.minimum} and {rule.maximum}"
+        elif rule.minimum is not None:
+            limit = f">= {rule.minimum}"
+        else:
+            limit = f"<= {rule.maximum}"
+        unit = f" {rule.unit}" if rule.unit else ""
+        return {'severity': 'error', 'code': 'PLC_NATIVE_OPERAND_RANGE',
+                'operand_index': index, 'dimension': 'constraints.operand_range',
+                'minimum': rule.minimum, 'maximum': rule.maximum, 'actual': number,
+                'sources': list(spec.contract_sources),
+                'message': f"{spec.mnemonic} {rule.label} constant must be {limit}{unit}"}
+    return None
+
+
 def check_instruction_constraints(opcode, values, *, plc_model, language=None, version=None,
                                   context=None, phase='input', registry=None, root_dimensions=None,
                                   signature_cache=None):
@@ -2027,7 +2069,13 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
     if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
         from plc.scan_operands import tc_finding
         from plc.fx_tables import table_issue
-        if issue := (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)):
+        issue = tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)
+        if (not issue and isinstance(operands, (list, tuple)) and hasattr(registry, 'resolve_catalog_form')):
+            form = registry.resolve_catalog_form(opcode, cpu=plc_model)
+            if (form and form.spec.contract_sources and form.spec.supports_cpu(plc_model)
+                    and form.spec.accepts_arity(len(operands))):
+                issue = numeric_boundary_finding(form.spec.for_operand_count(len(operands)), operands)
+        if issue:
             detail = {**issue, 'fact_id': 'scan:' + issue['code'], 'status': 'failed',
                       'target': opcode, 'phase': phase, 'cpu': plc_model}
             return {'status': 'failed', 'target': opcode, 'phase': phase,

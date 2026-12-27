@@ -1117,6 +1117,37 @@ def test_older_table_sort_allows_in_place_but_rejects_partial_overlap(cpu, revis
     assert set(writes) == {'M8029', *(f'D{i}' for i in range(10, 16))}
 
 
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3S', 'FX3G', 'FX3GC', 'FX3U',
+                                 'FX3UC', 'FX5S', 'FX5UJ', 'FX5U', 'FX5UC'])
+@pytest.mark.parametrize('op,high', [('BON', 15), ('BONP', 15), ('DBON', 31), ('DBONP', 31)])
+def test_bon_native_bit_destination_precedes_selector(cpu, op, high):
+    from plc.instruction_constraints import check_instruction_constraints
+    from plc.ordered_source import validate_ordered_rung
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(op, cpu=cpu).spec
+    assert spec.native_operand_order == ('S', 'D', 'N')
+    assert spec.operands[2].word_count == (1 if high == 15 or cpu.startswith('FX5') else 2)
+    args = ['D10', 'M20', f'K{high}']
+    reads, writes = analyze_instruction_access(op, args, plc_model=cpu)
+    assert set(reads) == ({'D10'} if high == 15 else {'D10', 'D11'})
+    assert writes == ['M20']
+    def check(values):
+        return check_instruction_constraints(op, {'$OPERANDS': values}, plc_model=cpu, language='ladder',
+                                             root_dimensions=['constraints.operand_range'])
+    def ordered(values):
+        validate_ordered_rung({'rung_id': 1, 'ordered_instructions': [
+            {'op': 'LD', 'args': ['M1']}, {'op': op, 'args': values}]}, plc_model=cpu)
+    assert check(args)['status'] != 'failed'
+    ordered(args)
+    for token in ('K-1', f'K{high+1}', f'H{high+1:X}'):
+        bad = [*args[:2], token]
+        result = check(bad)
+        assert result['status'] == 'failed' and result['findings'][0]['operand_index'] == 2
+        with pytest.raises(ValueError, match='bit position'):
+            ordered(bad)
+    with pytest.raises(ValueError, match='writable'):
+        ordered(['D10', 'K0', 'M20'])
+
+
 def test_bind_literal_table_counts_keeps_unbound_inputs_and_conditions_symbolic():
     from plc.device_identity import instruction_operand_regions
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form("DBK+", cpu="Q03UDV").spec

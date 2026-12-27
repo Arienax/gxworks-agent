@@ -180860,1874 +180860,404 @@
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3U",
+      "cpus": ["FXU", "FX2C"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3U"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FXU", "FX2C"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX3U; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FXU", "FX2C"], "manual_id": "jy992d48301j",
+         "manual": "JY992D48301", "revision": "J", "pdf_page": 171,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d48301/jy992d48301j.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3UC",
+      "cpus": ["FXU", "FX2C"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3UC"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FXU", "FX2C"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX3UC; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FXU", "FX2C"], "manual_id": "jy992d48301j",
+         "manual": "JY992D48301", "revision": "J", "pdf_page": 171,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d48301/jy992d48301j.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3G",
+      "cpus": ["FXU", "FX2C"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3G"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FXU", "FX2C"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX3G; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FXU", "FX2C"], "manual_id": "jy992d48301j",
+         "manual": "JY992D48301", "revision": "J", "pdf_page": 171,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d48301/jy992d48301j.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3GC",
+      "cpus": ["FXU", "FX2C"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3GC"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FXU", "FX2C"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX3GC; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FXU", "FX2C"], "manual_id": "jy992d48301j",
+         "manual": "JY992D48301", "revision": "J", "pdf_page": 171,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d48301/jy992d48301j.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3S",
+      "cpus": ["FX2N", "FX2NC"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3S"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX2N", "FX2NC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX3S; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX2N", "FX2NC"], "manual_id": "jy992d88101e",
+         "manual": "JY992D88101", "revision": "E", "pdf_page": 179,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d88101/jy992d88101e.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX2N",
+      "cpus": ["FX2N", "FX2NC"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX2N"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX2N", "FX2NC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX2N; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX2N", "FX2NC"], "manual_id": "jy992d88101e",
+         "manual": "JY992D88101", "revision": "E", "pdf_page": 179,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d88101/jy992d88101e.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX2NC",
+      "cpus": ["FX2N", "FX2NC"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX2NC"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX2N", "FX2NC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX2NC; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX2N", "FX2NC"], "manual_id": "jy992d88101e",
+         "manual": "JY992D88101", "revision": "E", "pdf_page": 179,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d88101/jy992d88101e.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FXU",
+      "cpus": ["FX2N", "FX2NC"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FXU"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX2N", "FX2NC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FXU; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX2N", "FX2NC"], "manual_id": "jy992d88101e",
+         "manual": "JY992D88101", "revision": "E", "pdf_page": 179,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d88101/jy992d88101e.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX2C",
+      "cpus": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"],
       "instruction": {
-        "mnemonic": "DBON",
-        "canonical_op": "DBON",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX2C"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBON 32-bit form for FX2C; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}, "device_prefixes": ["D", "R"]}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "continuous",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "manual_id": "fx3_programming_r",
+         "manual": "JY997D16601", "revision": "R", "pdf_page": 330,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3U",
+      "cpus": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"],
       "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3U"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX3U; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}, "device_prefixes": ["D", "R"]}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3U",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "manual_id": "fx3_programming_r",
+         "manual": "JY997D16601", "revision": "R", "pdf_page": 330,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3UC",
+      "cpus": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"],
       "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3UC"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX3UC; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}, "device_prefixes": ["D", "R"]}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3UC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "manual_id": "fx3_programming_r",
+         "manual": "JY997D16601", "revision": "R", "pdf_page": 330,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"},
+        {"models": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "manual_id": "fx3_programming_r",
+         "manual": "JY997D16601", "revision": "R", "pdf_page": 331,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3G",
+      "cpus": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"],
       "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3G"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX3G; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}, "device_prefixes": ["D", "R"]}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3G",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "manual_id": "fx3_programming_r",
+         "manual": "JY997D16601", "revision": "R", "pdf_page": 330,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"},
+        {"models": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"], "manual_id": "fx3_programming_r",
+         "manual": "JY997D16601", "revision": "R", "pdf_page": 331,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3GC",
+      "cpus": ["FX5S", "FX5UJ", "FX5U", "FX5UC"],
       "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3GC"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX3GC; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3GC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "jy997d55801ac",
+         "manual": "JY997D55801", "revision": "AC", "pdf_page": 861,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ac.pdf"},
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "fx5_programming_ab",
+         "manual": "JY997D55801", "revision": "AB", "pdf_page": 859,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ab.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX3S",
+      "cpus": ["FX5S", "FX5UJ", "FX5U", "FX5UC"],
       "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX3S"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "BONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX3S; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 16,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 15, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX3S",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "jy997d55801ac",
+         "manual": "JY997D55801", "revision": "AC", "pdf_page": 861,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ac.pdf"},
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "fx5_programming_ab",
+         "manual": "JY997D55801", "revision": "AB", "pdf_page": 859,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ab.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX2N",
+      "cpus": ["FX5S", "FX5UJ", "FX5U", "FX5UC"],
       "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX2N"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBON", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX2N; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "continuous", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2N",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "jy997d55801ac",
+         "manual": "JY997D55801", "revision": "AC", "pdf_page": 863,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ac.pdf"},
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "fx5_programming_ab",
+         "manual": "JY997D55801", "revision": "AB", "pdf_page": 861,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ab.pdf"}
       ]
     },
     {
       "method": "reviewed-manual-contract-v1",
-      "cpu": "FX2NC",
+      "cpus": ["FX5S", "FX5UJ", "FX5U", "FX5UC"],
       "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX2NC"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
+        "mnemonic": "DBONP", "category": "action", "semantic_kind": "vendor",
+        "cpu_support": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "contract_level": "signature",
+        "arity": {"min": 3, "max": 3},
         "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX2NC; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
+          {"name": "S", "role": "read", "data_type": "dword", "word_count": 2, "optional": false, "integer_literal_widths": {"K": 32, "H": 32}},
+          {"name": "D", "role": "write", "data_type": "bit", "bit_count": 1, "optional": false},
+          {"name": "N", "role": "read", "data_type": "word", "word_count": 1, "optional": false, "integer_literal_widths": {"K": 16, "H": 16}}
+        ]
       },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
+      "native_order": ["S", "D", "N"],
+      "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity",
+                          "cpu_applicability", "execution_form", "instruction_width", "numeric_and_memory_boundaries"],
+      "execution_form": "pulse", "instruction_width": 32,
+      "numeric_boundaries": [{"operand_index": 2, "minimum": 0, "maximum": 31, "unit": "bit position", "label": "bit position"}],
       "sources": [
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2NC",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
-      ]
-    },
-    {
-      "method": "reviewed-manual-contract-v1",
-      "cpu": "FXU",
-      "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FXU"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
-        "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FXU; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
-      },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
-      "sources": [
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FXU",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
-      ]
-    },
-    {
-      "method": "reviewed-manual-contract-v1",
-      "cpu": "FX2C",
-      "instruction": {
-        "mnemonic": "DBONP",
-        "canonical_op": "DBONP",
-        "category": "action",
-        "semantic_kind": "vendor",
-        "cpu_support": [
-          "FX2C"
-        ],
-        "arity": {
-          "min": 3,
-          "max": 3
-        },
-        "operands": [
-          {
-            "name": "S",
-            "role": "read",
-            "data_type": "dword",
-            "word_count": 2,
-            "optional": false
-          },
-          {
-            "name": "N",
-            "role": "read",
-            "data_type": "word",
-            "word_count": 1,
-            "integer_literal_widths": {
-              "K": 16
-            },
-            "optional": false
-          },
-          {
-            "name": "D",
-            "role": "write",
-            "data_type": "bit",
-            "bit_count": 1,
-            "optional": false
-          }
-        ],
-        "notes": "Own JY997D34701 M exact DBONP 32-bit form for FX2C; CPU applicability is the instruction-list row p.34; the operation and ordered parameter form are on p.241, 242, 243. This source contract covers signature, form and CPU applicability only; it does not assert PLC execution semantics.",
-        "contract_level": "signature"
-      },
-      "native_order": [
-        "S",
-        "N",
-        "D"
-      ],
-      "verified_fields": [
-        "arity",
-        "operand_order",
-        "operand_roles",
-        "operand_types",
-        "form_identity",
-        "cpu_applicability",
-        "execution_form",
-        "numeric_and_memory_boundaries"
-      ],
-      "execution_form": "pulse",
-      "sources": [
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 34,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 241,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 242,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        },
-        {
-          "target_model": "FX2C",
-          "manual_id": "fxcpu_basic_applied_m",
-          "manual": "JY997D34701",
-          "revision": "M",
-          "pdf_page": 243,
-          "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d34701/jy997d34701m.pdf"
-        }
-      ],
-      "numeric_boundaries": [
-        {
-          "operand_index": 1,
-          "minimum": 0,
-          "maximum": 31,
-          "unit": "bit position",
-          "label": "bit position"
-        }
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "jy997d55801ac",
+         "manual": "JY997D55801", "revision": "AC", "pdf_page": 863,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ac.pdf"},
+        {"models": ["FX5S", "FX5UJ", "FX5U", "FX5UC"], "manual_id": "fx5_programming_ab",
+         "manual": "JY997D55801", "revision": "AB", "pdf_page": 861,
+         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ab.pdf"}
       ]
     },
     {
