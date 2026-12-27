@@ -220,6 +220,8 @@ def fx_limit(op, model):
     if old:
         if base not in _FXU:
             return Limit(_LEGACY, (249, 250, 251, 252, 253, 254, 255), unavailable=True)
+        if op == 'DSPD':
+            return Limit(_J, (186,), unavailable=True)
         if base == 'PID':
             # Regional manuals disagree. Neither edition supports <3.11.
             return Limit(_C, (257, 326), version='3.30', earlier=('3.11', _J, (21, 228)))
@@ -234,6 +236,13 @@ def fx_limit(op, model):
     one_n = model in ('FX1S', 'FX1N', 'FX1NC')
     two_n = model in ('FX2N', 'FX2NC')
     u = model in ('FX3U', 'FX3UC')
+    # FNC 56 names the family. The 32-bit form has a separate version
+    # table. Its input counter occupies six words, not the three of SPD.
+    if op == 'DSPD':
+        if one_n or two_n:
+            return Limit('JY997D34701-M', (34, 296), unavailable=True)
+        if model == 'FX3UC':
+            return Limit(_R, (373, 375, 376), version='2.20')
     if ((base in _NO_FX1N and one_n)
             or (base in _U_OR_2N and not (two_n or u))
             or (base in _U_ONLY and not u)

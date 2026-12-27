@@ -75,6 +75,22 @@ def test_cpu_condition_survives_an_unconditional_arity_in_the_compact_registry()
             assert exc.value.binding_diagnostic['reason'] == 'cpu_serial_below_minimum'
 
 
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2C', 'FX1S', 'FX1N', 'FX1NC', 'FX2N', 'FX2NC'])
+def test_speed_detection_width_is_a_separate_capability(cpu):
+    assert native_limit('SPD', cpu) is None
+    assert native_limit('DSPD', cpu).unavailable
+    assert check(cpu, 'DSPD')['status'] == 'failed'
+
+
+def test_speed_detection_does_not_borrow_the_header_minimum():
+    assert native_limit('SPD', 'FX3UC') is None
+    assert native_limit('DSPD', 'FX3UC').version == '2.20'
+    assert 376 in native_limit('DSPD', 'FX3UC').pages
+    assert native_limit('DSPD', 'FX3U') is None
+    assert check('FX3UC', 'DSPD', cpu_version='2.19')['status'] == 'failed'
+    assert check('FX3UC', 'DSPD', cpu_version='2.20')['status'] != 'failed'
+
+
 def test_fx_version_is_distinct_from_serial_and_checked_only_when_requested():
     op, cpu = 'SORT2', 'FX3UC'
     assert native_limit(op, cpu).version == '2.20'
