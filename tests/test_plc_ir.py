@@ -510,16 +510,19 @@ def test_ordered_indexed_literal_and_digit_group_are_distinct(cpu, source):
     assert indexed_literal_register('K4M0Z0', cpu) is None
     if cpu not in ('FX1N', 'FX2N', 'FX3G', 'FX3U'):
         assert indexed_literal_register('K1V0', cpu) is None
+    def circuit(op, args):
+        instructions = [dict(op='LD', args=['M40']), dict(op=op, args=args)]
+        return build_instruction_ir([dict(instructions=instructions)], plc_model=cpu)
     for args in ([source, 'D0'], ['D0', source], ['K5M0', 'D0']):
-        program = build_instruction_ir([{'instructions': [{'op': 'MOV', 'args': args}]}], plc_model=cpu)
+        program = circuit('MOV', args)
         report = PLCCore().validate_project(program)
         if args[0] == source:
             assert report['status'] == 'unverified'
-            assert program['networks'][0]['reads'] == [source[-2:]]
+            assert set(program['networks'][0]['reads']) == {'M40', source[-2:]}
         else:
             assert report['counts']['error'], (cpu, args, report)
     for op, group in [('MOV', 'K4M0'), ('DMOVP', 'K8M0')]:
-        program = build_instruction_ir([{'instructions': [{'op': op, 'args': [group, 'D0']}]}], plc_model=cpu)
+        program = circuit(op, [group, 'D0'])
         assert not PLCCore().validate_project(program)['counts']['error']
 
 
