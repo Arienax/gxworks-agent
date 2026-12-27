@@ -191,6 +191,11 @@ _FX5_NO_S = {
 
 def _fx5(op, model):
     model = model.removesuffix('CPU')
+    if model == 'FX5S' and op.startswith(('G.', 'GP.')):
+        from plc.fx5_modules import module_requirements
+        requirements = module_requirements(op, model)
+        if requirements and not requirements['module_possible']:
+            return Limit('SH082452ENG-M', tuple(requirements['hardware_pages']), unavailable=True)
     if model == 'FX5S' and op in _FX5_NO_S:
         return Limit('JY997D55801-AB', (_FX5_NO_S[op],), unavailable=True)
     if model in ('FX5S', 'FX5UJ') and op in ('RBFM', 'WBFM'):
@@ -234,6 +239,12 @@ def native_exclusion(opcode, model, *, stored=False):
              'fact_id': 'native_ld:' + str(opcode), 'source': rule.source, 'status': 'failed',
              'code': 'PLC_NATIVE_CPU_UNAVAILABLE', 'severity': 'error',
              'message': f'{opcode} is not supported by {model} in native ladder'}
+    if rule.manual == 'SH082452ENG-M':
+        from plc.fx5_modules import module_requirements
+        if required := module_requirements(opcode, model):
+            issue['source']['instruction'] = _source('JY997D55801-AC', 101,
+                                                       *(b['pdf_page'] for b in required['branches']))
+            issue['message'] = f'{model} cannot connect the intelligent module required by {opcode}'
     if rule.ineffective:
         issue.update(code='PLC_NATIVE_DEVICE_INEFFECTIVE', severity='warning' if stored else 'error',
                      message=f'{opcode} has no effect on {model} because the variable resistor is absent')

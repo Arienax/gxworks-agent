@@ -551,7 +551,7 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             group = candidates['instruction', target]
             for i, (rank, other, terms, legacy) in enumerate(group):
                 if (other.get('table_role') or other.get('opcode') != row['opcode']
-                        or row['table_role'] in {'sfc', 'st'}):
+                        or row['table_role'] in {'sfc', 'st', 'module'}):
                     continue
                 same = other['manual_id'] == key
                 earlier = (key == 'jy997d55801ac' and other['manual_id'] == 'fx5_programming_ab'
@@ -741,6 +741,15 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             elif len(references) < limit:
                 references[ref["source_ref"]] = ref
     result["references"] = list(references.values())
+    if series == SERIES_IQF:
+        from plc.fx5_modules import module_guidance, module_requirements
+        for ref in result['references']:
+            if ref['reference_kind'] != 'instruction':
+                continue
+            for target in ref['matched_targets']:
+                if req := module_requirements(target, model):
+                    ref.setdefault('module_requirements', {})[target] = req
+                    ref['check_items'].append(module_guidance(req))
     if references:
         result["guidance"] = GUIDANCE
         if any(row.get('cache_only') for row in result['references']):
@@ -772,6 +781,14 @@ def manual_read_workflow(references):
         for number in row["pdf_pages"][:MAX_PAGES]:
             if number not in batch:
                 batch.append(number)
+        for req in row.get('module_requirements', {}).values():
+            # A single lookup for UINI covers both TSN and Field. Include
+            # both bodies even when the caller takes just one search result.
+            body = [req['module_table'], *(b['pdf_page'] for b in req['branches'])]
+            for key, extra in ((req['instruction_manual'], body),
+                               (req['hardware_manual'], req['hardware_pages'])):
+                collected = pages.setdefault(key, [])
+                collected.extend(page for page in extra if page not in collected)
     return {
         "mode": "references_only",
         "instructions": "按需选取 page_requests 中的参数调用 read_official_manual_pages。先读适用章节，核对 CPU、"

@@ -62,6 +62,9 @@ def _register(catalog, groups):
         key = source['manual_id']
         manuals[key] = _publication(key, source['manual_number'], source['revision'], earlier['title'],
                                     '2026-10', group['models'], earlier['manual_type'], 'plcf')
+    manuals['sh082452engm'] = _publication(
+        'sh082452engm', 'SH-082452ENG', 'M', "FX5S/FX5UJ/FX5U/FX5UC User's Manual (Hardware)",
+        '2025-10', groups['iqf']['models'], 'hardware', 'plcf')
     models = groups['lh']['models']
     for key, number, rev, title, date, kind in (
         ('sh082160chne', 'SH-082160CHN', 'E', 'CPU模块用户手册(入门篇)', '2024-03', 'cpu_function'),

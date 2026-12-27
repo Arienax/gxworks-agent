@@ -241,3 +241,69 @@ def test_manual_scope_is_evaluated_in_the_same_interface_that_is_shown(monkeypat
     result = _search_plc_manual(context, {'query': question, 'language': 'ladder'})
     assert result['project_mode'] == mode == observed[0]['project_mode']
     assert ('instruction_forms' in result) == (mode == 'native_ladder_instruction')
+
+
+# JY997D55801-AC p.101 has 26 module rows for 24 spellings. The two
+# duplicate UINI pairs have different module and parameter tables.
+@pytest.mark.parametrize("cpu", ["FX5S", "FX5UJ", "FX5U", "FX5UC"])
+def test_fx5_module_compatibility_is_not_a_builtin_cpu_feature(cpu):
+    from plc.fx5_modules import module_requirements
+    from plc.native_scope import native_exclusion
+
+    tsn, field = "FX5-CCLGN-MS", "FX5-CCLIEF"
+    groups = [
+        ("GP.READ GP.SREAD GP.WRITE GP.SWRITE GP.SEND GP.RECV G.UINI GP.UINI", {tsn, field}),
+        ("G.CCPASET GP.CCPASET", {field}),
+        ("GP.OPEN GP.CLOSE GP.SOCRCV GP.SOCSND", {"FX5-ENET", "FX5-ENET/IP", "FX5-EIP"}),
+        ("G.SLMPSND GP.SLMPSND", {tsn, "FX5-EIP", "FX5-40SSC-G", "FX5-80SSC-G"}),
+        ("G.ABRST1 G.ABRST2 GP.PSTRT1 GP.PSTRT2 GP.TEACH1 GP.TEACH2 GP.PFWRT GP.PINIT",
+         {"FX5-20PG-P", "FX5-20PG-D"}),
+    ]
+    for names, modules in groups:
+        for op in names.split():
+            info = module_requirements(op, cpu)
+            assert info == module_requirements(op.replace(".", "_"), cpu)
+            options = {part for b in info["branches"] for part in b["compatible_modules"]}
+            excluded = {part for b in info["branches"] for part in b["excluded_modules"]}
+            assert not excluded.intersection(options) and options | excluded == modules
+            assert info["module_possible"] is (cpu != "FX5S")
+            if cpu == "FX5S":
+                issue = native_exclusion(op, cpu)
+                assert issue["code"] == "PLC_NATIVE_CPU_UNAVAILABLE"
+                assert issue["source"]["instruction"]["pdf_pages"][0] == 101
+                assert issue["source"]["manual_number"] == "SH082452ENG"
+                assert not options
+            else:
+                assert native_exclusion(op, cpu) is None
+                assert options == (modules - {"FX5-40SSC-G", "FX5-80SSC-G"} if cpu == "FX5UJ" else modules)
+    for other in ("SP.SOCOPEN", "SP.SOCCLOSE", "SP.SOCSND", "S.SOCRCV", "GP.PSTRT3"):
+        assert module_requirements(other, cpu) is None
+        assert native_exclusion(other, cpu) is None
+    assert module_requirements("GP.READ", "MXR300-16") is None
+
+
+def test_fx5_module_manual_workflow_exposes_each_uini_branch_and_its_conditions():
+    ref, = locate_manuals("G.UINI", plc_model="FX5UJ", language="ladder", top_k=1)["references"]
+    info = ref["module_requirements"]["G.UINI"]
+    tsn, field = info["branches"]
+    assert tsn['pdf_page'] == 1186 and field['pdf_page'] == 1192
+    assert tsn['compatible_modules'] == {"FX5-CCLGN-MS": {
+        "cpu_firmware_minimum": "1.040", "gx_works3_minimum": "1.090U"}}
+    assert field['compatible_modules'] == {"FX5-CCLIEF": {
+        "cpu_firmware_minimum": "first_release", "gx_works3_minimum": "1.060N"}}
+    assert field['module_position']['maximum'] == 8
+    pages = manual_read_workflow([ref])['page_requests']
+    assert all(1 <= len(row["pdf_pages"]) <= 6 for row in pages)
+    assert {101, 1186, 1192} <= {p for row in pages if row['manual_id'] == 'jy997d55801ac'
+                               for p in row['pdf_pages']}
+    assert {"manual_id": "sh082452engm", "pdf_pages": [297, 299]} in pages
+    assert official_manual("sh082452engm")["official_url"].endswith("/plcf/sh082452eng/sh082452engm.pdf")
+
+
+def test_fx5s_module_documentation_still_explains_exclusion():
+    for op, language in (("GP.OPEN", "ladder"), ("GP_OPEN", "st")):
+        ref, = locate_manuals(op, plc_model="FX5S", language=language, top_k=1)["references"]
+        assert ref["manual_id"] == "jy997d55801ac"
+        assert not ref["module_requirements"][op]["module_possible"]
+        assert any("无法连接" in text for text in ref["check_items"])
+        assert {"manual_id": "sh082452engm", "pdf_pages": [297, 298]} in manual_read_workflow([ref])["page_requests"]
