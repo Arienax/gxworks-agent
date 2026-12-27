@@ -653,6 +653,9 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     from plc.fx_drum_keys import parameters as drum_parameters
     if payload := drum_parameters(spec, opcode, operands, plc_model):
         return payload
+    from plc.native_bcd import parameters as decimal_parameters
+    if payload := decimal_parameters(spec, opcode, operands, plc_model):
+        return payload
     from plc.native_bytes import parameters as byte_parameters
     if payload := byte_parameters(spec, opcode, operands, plc_model):
         return payload
@@ -1271,14 +1274,19 @@ class InstructionRegistry:
                     return scoped
             return source
         resolved = self.resolve(token, cpu=cpu, operand_count=operand_count)
-        if resolved is None and operand_count == 2 and condition_connector(token):
-            # Some owners admit only FBD calls. Independent, literal LD
-            # contact tables still govern the storage of a saved program.
+        if resolved is None:
+            # A declaration may admit ST or FBD calls only. That policy
+            # cannot remove the physical layout of an exact native diagram
+            # when reading saved LD. Do not admit any additional calls.
             scoped = self._target_contract("mitsubishi", token, cpu)
-            if (scoped and scoped.semantic_kind == SemanticKind.COMPARISON and scoped.contract_sources
+            if (scoped and scoped.contract_sources
                     and scoped.supports_cpu(cpu) and scoped.accepts_arity(operand_count)
-                    and {"operand_order", "operand_roles", "operand_types"}.issubset(scoped.verified_fields)):
-                return scoped.for_operand_count(operand_count)
+                    and {"arity", "operand_order", "operand_roles", "operand_types"}.issubset(scoped.verified_fields)):
+                from plc.native_scope import native_exclusion
+                exact = scoped.for_operand_count(operand_count)
+                if (len(exact.native_operand_order) == len(exact.operands) == operand_count
+                        and not native_exclusion(token, cpu, stored=True)):
+                    return exact
         # A first registered CPU owner can provide the default catalogue
         # spelling. It must never supply another model's storage contract.
         if resolved and resolved.contract_sources and cpu and not resolved.supports_cpu(cpu):
@@ -2853,6 +2861,8 @@ class InstructionRegistry:
                 target_contracts.extend(file_contracts(payload["native_storage_manuals"]["fx3"]))
                 from plc.fx_drum_keys import contracts as drum_keys
                 target_contracts.extend(drum_keys(payload["native_storage_manuals"]))
+                from plc.native_bcd import contracts as decimals
+                target_contracts.extend(decimals(payload["native_storage_manuals"], target_contracts))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

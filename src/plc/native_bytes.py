@@ -133,7 +133,8 @@ def selected_regions(regions, op, model, state):
                 required = [key for key in region['requires'] if key != 'serial_data_bits:' + channel]
                 result.append(dict(region, requires=required))
         return result
-    if not (flag := selector(op, model)):
+    from plc.native_bcd import selector as string_selector
+    if not (flag := selector(op, model) or string_selector(op, model)):
         return regions
     value = state.get(flag)
     if type(value) not in (bool, int) or value not in (0, 1):
@@ -144,7 +145,7 @@ def selected_regions(regions, op, model, state):
         if cond.get('context') != 'device_state' or cond.get('device') != flag:
             result.append(region)
         elif bool(value) == cond['equals']:
-            result.append(dict(region, requires=[k for k in region['requires'] if k != 'device_value:' + flag]))
+            result.append(dict(region, requires=[k for k in region.get('requires', ()) if k != 'device_value:' + flag]))
     return result
 
 

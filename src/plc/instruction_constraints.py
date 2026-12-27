@@ -2192,6 +2192,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         from plc.native_comparison import operand_issue as compare_issue
         from plc.fx_registers import operand_issue as file_issue
         from plc.fx_drum_keys import operand_issue as drum_issue
+        from plc.native_bcd import operand_issue as decimal_issue
         issue = shift_issue(opcode, operands, plc_model)
         if native_input and not issue:
             issue = (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)
@@ -2201,6 +2202,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                      or timing_issue(opcode, operands, plc_model)
                      or file_issue(opcode, operands, plc_model)
                      or drum_issue(opcode, operands, plc_model)
+                     or decimal_issue(opcode, operands, plc_model)
                      or compare_issue(opcode, operands, plc_model)
                      or byte_issue(opcode, operands, plc_model))
         if (native_input and not issue and isinstance(operands, (list, tuple))

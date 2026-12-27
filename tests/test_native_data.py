@@ -527,3 +527,104 @@ def test_inverted_zcp_does_not_reorder_saved_limits_or_approve_new_source(cpu, c
     assert reversed_integer_band('ZCP', ['HFFFF', 'K0', 'D4', 'M0'], cpu) is None
     if cpu in ('FX5U', 'R04CPU', 'L04HCPU'):
         assert reversed_integer_band('ZCP_U', ['HFFFF', 'K0', 'D4', 'M0'], cpu)['lower'] == 65535
+
+
+@pytest.mark.parametrize('cpu', ('FX0N', 'FX1', 'FX1S', 'FXU', 'FX2C', 'FX2N', 'FX3U', 'Q03UDV', 'L02', *GX3))
+def test_packed_decimal_conversion_read_and_write_two_words_per_double(cpu):
+    mode = ' M8023' if cpu in ('FXU', 'FX2C') else ''
+    status = ' SM754' if cpu in GX3 and not cpu.startswith('FX5') else ''
+    verify(cpu, 'DBCD D10 D20', 'D10 D11' + mode, 'D20 D21')
+    verify(cpu, 'DBIN D10 D20', 'D10 D11' + mode + status, 'D20 D21')
+    verify(cpu, 'BIN D10 D20', 'D10' + status, 'D20')
+
+
+@pytest.mark.parametrize('cpu', GX3)
+def test_gx3_bcd_arithmetic_coincident_result_and_wide_result(cpu):
+    verify(cpu, 'DB+P D10 D20', 'D10 D11 D20 D21', 'D20 D21')
+    verify(cpu, 'DB- D10 D20 D30', 'D10 D11 D20 D21', 'D30 D31')
+    verify(cpu, 'B*P D10 D20 D30', 'D10 D20', 'D30 D31')
+    verify(cpu, 'DB/ D10 D20 D30', 'D10 D11 D20 D21', 'D30 D31 D32 D33')
+
+
+@pytest.mark.parametrize('cpu', ('Q03UDV', 'L02', *GX3[2:]))
+def test_bcd_ascii_does_not_drop_last_characters_or_terminator(cpu):
+    mode = '' if cpu in ('Q03UDV', 'L02') else ' SM705'
+    verify(cpu, 'DDABCD D0 D20', 'D0 D1 D2 D3' + mode, 'D20 D21')
+    verify(cpu, 'DHABINP D0 D20', 'D0 D1 D2 D3' + mode, 'D20 D21')
+    verify(cpu, 'BCDDA D0 D20', 'D0 SM701' + mode, 'D20 D21 D22')
+    verify(cpu, 'DBCDDAP D0 D20', 'D0 D1 SM701' + mode, 'D20 D21 D22 D23 D24')
+    for state in (True, False):
+        args = dict(plc_model=cpu, device_state={'SM705': False, 'SM701': state})
+        _, writes = analyze_instruction_access('DBCDDA', ['D0', 'D20'], **args)
+        assert set(writes) == {'D20', 'D21', 'D22', 'D23'} | (set() if state else {'D24'})
+        assert scan_operand_access('DBCDDA', ['D0', 'D20'], cpu, device_state=args['device_state'])[1] == set(writes)
+
+
+@pytest.mark.parametrize('cpu', ('FX3U', 'FX3UC', 'Q03UDV', 'L02', *GX3))
+def test_decimal_ascii_sign_digits_and_last_high_byte(cpu):
+    flag = 'M8091' if cpu.startswith('FX3') else 'SM701'
+    variable = ' SM705' if cpu in GX3 else ''
+    verify(cpu, 'DDABIN D0 D20', 'D0 D1 D2 D3 D4 D5' + variable, 'D20 D21')
+    verify(cpu, 'DBINDA D0 D20', 'D0 D1 ' + flag + variable, 'D20 D21 D22 D23 D24 D25')
+    verify(cpu, 'BINDA D0 D20', 'D0 ' + flag + variable, 'D20 D21 D22 D23')
+    args = dict(plc_model=cpu, device_state={'SM705': False, flag: True})
+    assert set(analyze_instruction_access('BINDA', ['D0', 'D20'], **args)[1]) == {'D20', 'D21', 'D22'}
+    # The symbolic view contains just the unresolved branches.
+    regions = analyze_instruction_access_regions('DBINDA', ['D0', 'D20'], plc_model=cpu,
+                                                 device_state={'SM705': False})
+    assert {(r['condition']['equals'], r['offset'], r['value_when_condition'])
+            for r in regions if r.get('bit_offset') == 8} == {(True, 5, 32), (False, 5, 0)}
+    assert not any(r.get('bit_offset') == 8 for r in
+                   analyze_instruction_access_regions('DBINDA', ['D0', 'D20'], **args))
+    if cpu in GX3:
+        result = analyze_instruction_access_regions(
+            'BINDA_U', ['D0', 'D20'], plc_model=cpu, device_state={'SM705': True})
+        assert any(r.get('maximum_extent_only') and 'effective_ASCII_digits' in r['requires'] for r in result)
+
+
+def test_ql_ascii_hex_conflicting_tail_stays_separate_from_decimal_tail():
+    rows = analyze_instruction_access_regions('DBINHA', ['W0', 'W1F'], plc_model='L02')
+    tails = [r for r in rows if r.get('candidate')]
+    assert {r['offset'] for r in tails} == {2, 4}
+    assert all('source_tail_offset_conflict' in r['requires'] for r in tails)
+    assert {a for r in tails for a in r['addresses']} == {'W21', 'W23'}
+    _, writes = analyze_instruction_access('DBINHA', ['W0', 'W1F'], plc_model='L02', device_state={'SM701': 1})
+    assert set(writes) == {'W1F', 'W20', 'W21', 'W22'}
+
+
+@pytest.mark.parametrize('cpu', ('Q03UDV', 'L02', *GX3[2:]))
+def test_block_bcd_sizing_and_overlaps(cpu):
+    verify(cpu, 'BKBIN D10 D20 K3', 'D10 D11 D12', 'D20 D21 D22')
+    from plc.native_bcd import operand_issue
+    assert operand_issue('BKBCDP', ['D10', 'D13', 'K3'], cpu) is None
+    assert operand_issue('BKBCD', ['D10', 'D20', 'D50'], cpu) is None
+    same = ['D10', 'D10', 'K3']
+    result = check_instruction_constraints('BKBCD', {'$OPERANDS': same}, plc_model=cpu, language='ladder')
+    assert result['status'] == 'failed' and 'NATIVE_BCD_BLOCK' in str(result)
+    if cpu in GX3:
+        assert operand_issue('BKBIN', ['D10', 'D12', 'K3'], cpu)['operand_index'] == 1
+        assert operand_issue('BKBIN', ['D10', 'D12', 'K65536'], cpu)['operand_index'] == 2
+        verify(cpu, 'BDSQRT D2 D4', 'D2 D3', 'D4 D5')
+
+
+@pytest.mark.parametrize('cpu,op', [('FX1', 'BCDP'), ('FXU', 'BCDP'), ('Q03UDV', 'BCDDA'), ('L02', 'BCDDAP')])
+def test_ld_call_visibility_does_not_strip_saved_physical_access(monkeypatch, cpu, op):
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    original = registry.definition_header
+
+    def header(mnemonic, **kwargs):
+        if mnemonic == op and kwargs.get('cpu') == cpu:
+            return {'call_admission_details': {'interfaces': ['st', 'fbd']}}
+        return original(mnemonic, **kwargs)
+
+    monkeypatch.setattr(registry, 'definition_header', header)
+    assert registry.resolve(op, cpu=cpu, operand_count=2) is None
+    assert registry.resolve_source_form(op, 3, cpu=cpu) is None
+    assert registry.resolve_source_form(op, 2, cpu=cpu).write_indexes == (1,)
+    if cpu.startswith('FX'):
+        verify(cpu, op + ' D10 D20', 'D10', 'D20')
+    else:
+        verify(cpu, op + ' D10 D20', 'D10 SM701', 'D20 D21 D22')
+        regions = analyze_instruction_access_regions(op, ['D10', 'D20'], plc_model=cpu)
+        assert any(r.get('addresses') == ['D22'] and r['condition']['device'] == 'SM701' for r in regions)
+    assert registry.resolve(op, cpu=cpu, operand_count=2) is None

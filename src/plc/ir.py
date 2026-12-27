@@ -448,6 +448,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     timing_access(spec, opcode, operands, plc_model, reads, writes)
     from plc.fx_drum_keys import state_access as drum_access
     drum_access(spec, opcode, operands, plc_model, reads, writes)
+    from plc.native_bcd import state_access as decimal_access
+    decimal_access(spec, opcode, operands, plc_model, reads)
     if opcode in ('SORT', 'DSORT') and len(operands) == 5:
         from plc.ql_data import matching
         if matching(spec, opcode, plc_model):
@@ -539,6 +541,8 @@ def _instruction_operand_access_regions(spec, opcode, operands, plc_model, *, de
             return found
     parameters = reviewed_native_operand_parameters(spec, opcode, operands, plc_model)
     regions = instruction_operand_regions(spec, opcode, operands, plc_model, parameters=parameters)
+    from plc.native_bcd import variable_regions
+    regions = variable_regions(regions, opcode, plc_model, device_state)
     if spec is not None:
         from plc.native_storage import conditional_result
         if extra := conditional_result(spec, opcode, plc_model, operands):
@@ -991,7 +995,7 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', de
     from plc.native_data import no_operation
     if no_operation(op, args, plc_model):
         return []
-    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(args), cpu=plc_model)
     from plc.native_bytes import selected_regions
     available = _instruction_operand_access_regions(spec, op, args, plc_model, device_state=device_state)
     regions = [region for region in selected_regions(available, op, plc_model, device_state)
