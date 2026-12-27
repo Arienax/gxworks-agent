@@ -268,3 +268,18 @@ def test_serial_port_control_and_illegal_operands():
         reads, writes = analyze_instruction_access('RS2', args, plc_model='FX5U', device_state=state)
         assert len(reads) == count and len(writes) == (2 if count == 3 else 3)
         assert _storage('RS2', args, 'FX5U', device_state=state)[:2] == (set(reads), set(writes))
+
+
+@pytest.mark.parametrize('cpu', ('Q00J', 'Q02H', 'Q03UDV', 'L02'))
+@pytest.mark.parametrize('op', ('E+', 'E-', 'E*', 'E/', 'E+P', 'E-P', 'E*P', 'E/P'))
+def test_ql_saved_float_arithmetic_includes_high_words(cpu, op):
+    verify(cpu, op + ' D10 D20 D30', 'D10 D11 D20 D21', 'D30 D31')
+    if op[1] in '+-':
+        verify(cpu, op + ' D10 D20', 'D10 D11 D20 D21', 'D20 D21')
+
+
+def test_ql_source_refinement_preserves_control_and_rotation_order():
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    for cpu in ('Q00J', 'Q03UDV', 'L02'):
+        assert registry.resolve_source_form('CJ', 1, cpu=cpu).operands[0].role.value == 'control'
+        assert registry.resolve_source_form('RORP', 2, cpu=cpu).native_operand_order == ('D', 'N')

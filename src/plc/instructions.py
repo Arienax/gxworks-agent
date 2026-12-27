@@ -1243,6 +1243,19 @@ class InstructionRegistry:
                 scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
                 if matches(scoped, token, cpu) or native_matches(scoped, token, cpu):
                     return scoped
+            # A lexical row can identify the tokens but omit storage widths
+            # (e.g. Q/L E+ uses three REALs). Only refine the same roles
+            # from an exact reviewed form. Keep control operands as control,
+            # and never weaken a known type to the generic 'any' category.
+            scoped = self._target_contract("mitsubishi", token, cpu)
+            if (scoped is not None and scoped.contract_sources and scoped.supports_cpu(cpu)
+                    and scoped.accepts_arity(operand_count) and not source.native_operand_order
+                    and {"arity", "operand_order", "operand_roles", "operand_types"}.issubset(scoped.verified_fields)):
+                scoped = scoped.for_operand_count(operand_count)
+                if (len(scoped.native_operand_order) == len(scoped.operands) == operand_count
+                        and all(a.role == b.role and (a.data_type == "any" or b.data_type != "any")
+                                for a, b in zip(source.operands, scoped.operands))):
+                    return scoped
             return source
         return self.resolve(token, cpu=cpu, operand_count=operand_count)
 

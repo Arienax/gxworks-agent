@@ -125,7 +125,8 @@ def test_saved_ordered_source_uses_shared_default_policy_and_still_checks_arity(
     ('FF', ['M0'], ['M0'], ['M0']),
     ('SFTP', ['M0'], ['M0'], ['M0']),
     ('OUTH', ['T0', 'K100'], [], ['T0']),
-    ('TTMR', ['D0', 'K1'], ['D0', 'D1'], ['D0', 'D1']),
+    # SH-080809ENG-X p.342. D0 is the result, D1 holds the timer's working state.
+    ('TTMR', ['D0', 'K1'], ['D1'], ['D0', 'D1']),
     ('STMR', ['T0', 'K10', 'M0'], ['T0'], ['T0', 'M0', 'M1', 'M2', 'M3']),
     ('LEN', ['D0', 'D2'], ['D0'], ['D2']),
     ('RIGHT', ['D0', 'D2', 'D4'], ['D0', 'D4'], ['D2']),
