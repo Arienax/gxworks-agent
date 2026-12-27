@@ -532,3 +532,21 @@ def test_fx5uj_error_word_does_not_grant_all_module_positions():
         assert device_address_status(token, 'FX5S') == 'invalid'
         assert device_address_status(token, 'FX5U') == 'valid'
         assert device_address_status(token, 'FX5UC') == 'valid'
+
+
+@pytest.mark.parametrize('model', FX + R + LH + MX)
+def test_native_long_coil_preset_width_across_cpu_families(model):
+    from plc.ir import analyze_instruction_access
+    from plc.scan_operands import tc_finding
+    for prefix in (('LC',) if model in FX else ('LC', 'LT', 'LST')):
+        target = prefix + '0'
+        for value in ('K0', 'K+2147483648', 'K4294967295', 'D8'):
+            assert not tc_finding('OUT', [target, value], model)
+        for value in ('K-1', 'K4294967296', 'H1', 'E1.0', 'T0', 'C0', 'M0', 'D0.1'):
+            finding = tc_finding('OUT', [target, value], model)
+            assert finding and finding['operand_index'] == 1 and finding['source']['pdf_pages']
+        assert tc_finding('OUT', [target], model)['code'] == 'PLC_TC_PRESET_REQUIRED'
+        reads, writes = analyze_instruction_access('OUT', [target, 'D8'], plc_model=model)
+        assert set(reads) == {'D8', 'D9'} and set(writes) == {target}
+    reads, writes = analyze_instruction_access('OUT', ['C1', 'D8'], plc_model=model)
+    assert set(reads) == {'D8'} and set(writes) == {'C1'}

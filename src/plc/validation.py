@@ -1410,10 +1410,9 @@ def _validate_element(
             expected = {"Y", "M"}
             if normalize_plc_model(plc_model) == "FX5U":
                 expected.add("SM")
-        elif elem_type == "TIMER":
-            expected = {"T"}
-        elif elem_type == "COUNTER":
-            expected = {"C"}
+        elif elem_type in {"TIMER", "COUNTER"}:
+            families = SOURCE_DEVICE_PROFILES.get(plc_model, {}).get('dual_view_prefixes', ('T', 'C'))
+            expected = set(families) & ({'T', 'ST', 'LT', 'LST'} if elem_type == 'TIMER' else {'C', 'LC'})
         else:
             expected = {"X", "Y", "M", "SM", "S", "T", "C"}
         indexed_addr = (

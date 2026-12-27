@@ -355,3 +355,19 @@ def test_signed_32_bit_fx_preset_limits(model):
     for preset in ('K-2147483649', 'K2147483648'):
         issue = tc_finding('OUT', [counter, preset], model)
         assert issue['code'] == 'PLC_TC_PRESET_RANGE' and issue['operand_index'] == 1
+
+
+@pytest.mark.parametrize('model', ['FX0', 'FX0S', 'FX0N', 'FX1', 'FXU', 'FX2C', 'FX1S', 'FX1N',
+                                   'FX1NC', 'FX2N', 'FX2NC', 'FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'])
+def test_fx_long_preset_keeps_coil_single_and_reads_two_words(model):
+    from plc.ir import analyze_instruction_access
+    from plc.scan_operands import tc_finding
+    from plc.validation import parse_device_address
+
+    target = 'C200' if parse_device_address('C200', model) else 'C235'
+    assert parse_device_address(target, model)
+    for coil, expected in ((target, {'D10', 'D11'}), ('C0', {'D10'})):
+        reads, writes = analyze_instruction_access('OUT', [coil, 'D10'], plc_model=model)
+        assert set(reads) == expected and set(writes) == {coil}
+    assert not tc_finding('OUT', [target, 'K-2147483648'], model)
+    assert tc_finding('OUT', [target, 'K2147483648'], model)['source']['pdf_pages']

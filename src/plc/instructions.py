@@ -637,6 +637,10 @@ def reviewed_native_fact_groups(spec, opcode, operands, plc_model, *, dimensions
 
 def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     """Return independently qualified native parameter descriptions per slot."""
+    if opcode == 'OUT' and spec is not None and len(spec.operands) == 2:
+        from plc.scan_operands import preset_parameters
+        if preset := preset_parameters(operands, plc_model):
+            return preset
     from plc.fx5_positioning import parameters as positioning_parameters
     if motion := positioning_parameters(spec, opcode, operands, plc_model):
         return motion
