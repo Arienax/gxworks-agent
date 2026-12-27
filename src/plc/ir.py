@@ -434,6 +434,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     carry_read, carry_written = rotation_carry(opcode, operands, plc_model)
     reads.update(carry_read)
     writes.update(carry_written)
+    from plc.ql_operations import state_access
+    state_access(spec, opcode, operands, plc_model, reads, writes, unresolved)
     if opcode in ('SORT', 'DSORT') and len(operands) == 5:
         from plc.ql_data import matching
         if matching(spec, opcode, plc_model):

@@ -577,10 +577,15 @@ class _DeviceInspector:
         form = DEFAULT_INSTRUCTION_REGISTRY.resolve_st_call(name, cpu=self.model)
         if form is None:
             native = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(name, cpu=self.model)
-            self.finding('ST_CALL_FORM' if native else 'ST_CALL_COVERAGE',
-                (f'{name} has no direct ST call form for {self.model}' if native else
+            # A native-only declaration says nothing about the ST pin order.
+            # Inspect nested expressions and devices without designating a
+            # positional LD output (e.g. SFL d,n vs SFL(EN,n,d)).
+            wrong_form = native and not (native.spec.supports_cpu(self.model)
+                                         and native.spec.native_signature_only)
+            self.finding('ST_CALL_FORM' if wrong_form else 'ST_CALL_COVERAGE',
+                (f'{name} has no direct ST call form for {self.model}' if wrong_form else
                  f'ST call form for {name} is unverified for {self.model}'), offset=offset,
-                severity='error' if native else 'unverified', suggested_fix=call_hint(self.model, name))
+                severity='error' if wrong_form else 'unverified', suggested_fix=call_hint(self.model, name))
             for arg in args:
                 self.value_type(arg[3] if arg[0] == 'named' else arg)
             return 'unknown'

@@ -429,7 +429,7 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_iqr_native_scope.py` | iQ-R CPU marks, process versus redundant control, firmware, production and GX Works3 release constraints |
 | `tests/test_native_storage.py` | Native arithmetic results, transfer counts, shift limits, rotations and conditional FX storage |
 | `tests/test_fx5_positioning.py` | FX5 terminal and axis variants, motion status flags, table selectors and model limits |
-| `tests/test_ql_data.py` | Q/L in-place sort, averages, mixed offset access and module transfer counts |
+| `tests/test_ql_data.py` | Q/L mixed-access tables, transfer lengths, matrix input, string and byte data, clocks and index stacks |
 | `tests/test_cpu_version_domain.py` | CPU first-release version domain bindings and manual metadata |
 | `tests/test_documented_operand_constraints.py` | source-shaped operand relations and native execution binding checks |
 | `tests/test_timer_semantics_regressions.py` | focused coverage for timer semantics regressions |

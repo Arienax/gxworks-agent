@@ -99,7 +99,15 @@ def test_reviewed_manual_contracts_align_schema_and_exact_cpu(cpu, opcode, arity
     assert registry.resolve_st_call(st_name, cpu=cpu).opcode == opcode
     assert spec.contract_sources and all(s['target_model'] == cpu for s in spec.contract_sources)
     other = 'Q00J' if cpu != 'Q00J' else 'L02'
-    assert opcode not in generation_app_instr_mnemonics(other)
+    if opcode == 'DUTY':
+        # SH080809ENG-X p.762 explicitly includes LCPU. The Q00J ST
+        # contract still cannot authorize a call for L02.
+        ld = registry.resolve(opcode, cpu=other)
+        assert opcode in generation_app_instr_mnemonics(other)
+        assert all(s['target_model'] == other for s in ld.contract_sources)
+        assert 'st_call' not in ld.verified_fields
+    else:
+        assert opcode not in generation_app_instr_mnemonics(other)
     assert registry.resolve_st_call(st_name, cpu=other) is None
 
 

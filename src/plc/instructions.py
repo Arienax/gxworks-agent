@@ -332,6 +332,11 @@ class InstructionSpec:
     st_call: Optional[Mapping[str, Any]] = None
     modifier_cpu_support: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
 
+    @property
+    def native_signature_only(self) -> bool:
+        """A reviewed LD parameter list cannot supply the ST argument order."""
+        return bool(self.contract_sources and not self.st_call and 'operand_order' in self.verified_fields)
+
     def contract_coverage(self) -> Dict[str, str]:
         declared = {
             "arity": self.min_operands is not None or self.max_operands is not None,
@@ -637,6 +642,21 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
         for index, parameter in enumerate(parameters):
             if parameter not in result[index]:
                 result[index].append(copy.deepcopy(parameter))
+    from plc.ql_operations import parameters as operation_parameters
+    if operations := operation_parameters(spec, opcode, operands, plc_model):
+        for slot, qualified in zip(result, operations):
+            if not slot:
+                slot.extend(qualified)
+                continue
+            # Preserve setting tables, types and terminal annotations. A
+            # scalar head cannot override a reviewed block count.
+            for item in slot:
+                for claim in qualified:
+                    for field, value in claim.items():
+                        if field == 'word_device_layout':
+                            item[field] = {**item.get(field, {}), **value}
+                        else:
+                            item.setdefault(field, value)
     from plc.native_storage import add_native_spans
     add_native_spans(spec, opcode, plc_model, result)
     if opcode in {'SORT', 'SORT2', 'DSORT2'}:
@@ -1183,6 +1203,11 @@ class InstructionRegistry:
                 scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
                 if matching(scoped, token, cpu):
                     return scoped
+            if token in ('SFL', 'SFR', 'SFLP', 'SFRP'):
+                from plc.ql_operations import matches
+                scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
+                if matches(scoped, token, cpu):
+                    return scoped
             return source
         return self.resolve(token, cpu=cpu, operand_count=operand_count)
 
@@ -1298,7 +1323,8 @@ class InstructionRegistry:
             if form and form.spec.supports_cpu(cpu):
                 return form
         form = self.resolve_form(token, cpu=cpu)
-        if form is None or not form.spec.supports_cpu(cpu) or form.spec.st_call and form.spec.st_call["name"] != token:
+        if (form is None or not form.spec.supports_cpu(cpu) or form.spec.native_signature_only
+                or form.spec.st_call and form.spec.st_call["name"] != token):
             return None
         return form
 
@@ -2732,6 +2758,8 @@ class InstructionRegistry:
                 target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))
                 from plc.ql_data import data_contracts
                 target_contracts.extend(data_contracts(payload["native_storage_manuals"]["ql"]))
+                from plc.ql_operations import contracts as ql_operations
+                target_contracts.extend(ql_operations(payload["native_storage_manuals"]["ql"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

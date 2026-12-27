@@ -53,17 +53,21 @@ def data_contracts(source):
         if op in ('DFRO', 'DFROP'):
             continue  # Already declared with device classes and selector limits.
         cpus = sorted(cpu for cpu in _QL if '/' not in cpu and not native_exclusion(op, cpu))
-        slots = layout(op)
-        size = len(slots)
-        yield dict(method='reviewed-manual-contract-v1', cpus=cpus,
-                   instruction=dict(mnemonic=op, category='action', semantic_kind='vendor',
-                                    canonical_op=op, cpu_support=cpus, contract_level='signature',
-                                    arity=dict(min=size, max=size), operands=slots),
-                   native_order=[p['name'] for p in slots],
-                   execution_form='pulse' if op in _MEAN + _READ + _WRITE and op.endswith('P') else 'continuous',
-                   verified_fields=['arity', 'operand_order', 'form_identity', 'execution_form',
-                                    'operand_types', 'operand_roles'],
-                   sources=[dict(source, pdf_page=page, models=cpus) for page in pages])
+        pulse = op in _MEAN + _READ + _WRITE and op.endswith('P')
+        yield native_contract(op, layout(op), cpus, pulse, source, pages)
+
+
+def native_contract(op, slots, cpus, pulse, source, pages, extra=()):
+    size = len(slots)
+    return dict(method='reviewed-manual-contract-v1', cpus=cpus,
+                instruction=dict(mnemonic=op, category='action', semantic_kind='vendor',
+                                 canonical_op=op, cpu_support=cpus, contract_level='signature',
+                                 arity=dict(min=size, max=size), operands=slots),
+                native_order=[p['name'] for p in slots],
+                execution_form='pulse' if pulse else 'continuous',
+                verified_fields=['arity', 'operand_order', 'form_identity', 'execution_form',
+                                 'operand_types', 'operand_roles', *extra],
+                sources=[dict(source, pdf_page=page, models=cpus) for page in pages])
 
 
 def matching(spec, op, model):
@@ -122,7 +126,10 @@ def parameters(spec, op, args, model):
 
 
 def no_operation(op, args, model):
-    """The n=0 average and out-of-range ramp have no active data transfer."""
+    """Inactive counts and matrix conditions perform no data transfer."""
+    from plc.ql_operations import no_operation as inactive
+    if inactive(op, args, model):
+        return True
     if op not in _MEAN + ('RAMP',) or not isinstance(args, (list, tuple)):
         return False
     from plc.gx2_scan_facts import _QL
@@ -138,6 +145,9 @@ def no_operation(op, args, model):
 
 def data_issue(op, args, model):
     from plc.gx2_scan_facts import _QL
+    from plc.ql_operations import operand_issue
+    if finding := operand_issue(op, args, model):
+        return finding
     if (op not in PAGES or model not in _QL or not isinstance(args, (list, tuple))
             or len(args) != len(layout(op))):
         return None
