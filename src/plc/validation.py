@@ -1319,18 +1319,6 @@ def _with_reviewed_app_instr_arity(spec, plc_model):
     return spec
 
 
-def _app_instr_arity_error(spec, actual_count):
-    minimum = spec.min_operands
-    maximum = spec.max_operands
-    if minimum is not None and maximum is not None and minimum == maximum:
-        return f"{spec.mnemonic} requires exactly {minimum} operands; received {actual_count}"
-    if minimum is not None and actual_count < minimum:
-        return f"{spec.mnemonic} requires at least {minimum} operands; received {actual_count}"
-    if maximum is not None and actual_count > maximum:
-        return f"{spec.mnemonic} accepts at most {maximum} operands; received {actual_count}"
-    return f"{spec.mnemonic} operand count {actual_count} is not supported"
-
-
 def _validate_element(
     elem,
     path,
@@ -1526,7 +1514,7 @@ def _validate_element(
                 )
             spec = _with_reviewed_app_instr_arity(spec, model)
             if not spec.accepts_arity(len(operands)):
-                _fail(f"{path}.operands", _app_instr_arity_error(spec, len(operands)))
+                _fail(f"{path}.operands", spec.arity_error(len(operands), opcode=opcode))
 
         for operand_idx, operand in enumerate(operands):
             operand_path = f'{path}.operands[{operand_idx}]'

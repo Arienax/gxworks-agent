@@ -191,3 +191,23 @@ def test_q_and_gx3_overlap_intersection_and_excluded_spellings():
             assert native_exclusion(op, cpu)
         assert not native_exclusion('D*P', cpu)
     assert not native_exclusion('DMULP', 'FX5U')
+
+
+@pytest.mark.parametrize('cpu', [
+    'FX0', 'FX0N', 'FX1', 'FXU', 'FX2C', 'FX1S', 'FX1N/FX1NC', 'FX2NC',
+    'FX3S', 'FX3G', 'FX3U', 'FX3UC', 'FX5U', 'Q00J', 'Q02H', 'Q03UDV',
+    'L02', 'L06', 'R04CPU', 'R16PCPU', 'L04HCPU', 'MXR500-128', 'MXF100S-8',
+])
+def test_native_move_always_needs_source_and_destination(cpu):
+    for op in ('MOV', 'DMOV', 'MOVP', 'DMOVP'):
+        if cpu in ('FX0', 'FX0N') and op.endswith('P'):
+            assert native_exclusion(op, cpu)
+            continue
+        for values in (['D0'], ['D0', 'D10', 'K1']):
+            result = check_instruction_constraints(op, {'$OPERANDS': values}, plc_model=cpu, language='ladder')
+            assert result['status'] == 'failed', (cpu, op)
+            item = result['findings'][0]
+            assert item['code'] == 'PLC_NATIVE_ARITY' and item['sources']
+            assert f'requires exactly 2 operands; received {len(values)}' in item['message']
+        n = 2 if op.startswith('D') else 1
+        assert_access(cpu, op, 'D0 D10', points(0, n), points(10, n))

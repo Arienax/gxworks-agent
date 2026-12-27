@@ -515,6 +515,18 @@ class InstructionSpec:
             return False
         return True
 
+    def arity_error(self, actual_count: int, *, opcode: str = "") -> str:
+        mnemonic = opcode or self.mnemonic
+        minimum = self.min_operands
+        maximum = self.max_operands
+        if minimum is not None and maximum is not None and minimum == maximum:
+            return f"{mnemonic} requires exactly {minimum} operands; received {actual_count}"
+        if minimum is not None and actual_count < minimum:
+            return f"{mnemonic} requires at least {minimum} operands; received {actual_count}"
+        if maximum is not None and actual_count > maximum:
+            return f"{mnemonic} accepts at most {maximum} operands; received {actual_count}"
+        return f"{mnemonic} operand count {actual_count} is not supported"
+
     def for_operand_count(self, count: Optional[int]) -> "InstructionSpec":
         if count is not None:
             for signature in self.native_overloads:

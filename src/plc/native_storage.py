@@ -20,6 +20,15 @@ _ROTATIONS = ('ROR', 'ROL', 'RCR', 'RCL', 'DROR', 'DROL', 'DRCR', 'DRCL')
 _TRANSFER = ('BMOV', 'FMOV', 'DFMOV')
 _FX_ARITH = ('MUL', 'DIV', 'DMUL', 'DDIV')
 _BINARY = ('*', '/', 'D*', 'D/')
+_MOVES = ('MOV', 'DMOV')
+# The source and destination are separate in all these LD forms. An
+# independently reviewed ST declaration may already exist for a member.
+_MOVE_PAGES = {
+    'fx0': (145, 145), 'fx1': (145, 145), 'fxu': (144, 144),
+    'fx1n': (140, 140), 'fx2n': (140, 140), 'fx3': (251, 251), 'ql': (301, 301),
+    'iqf': (403, 405), 'iqr': (528, 530), 'lh': (496, 498),
+    'mx_r': (501, 503), 'mx_f': (509, 511),
+}
 # Explicit PDF page numbers. Zero means that this table supplies no
 # evidence for the corresponding form, including its pulse spelling.
 _PAGES = {
@@ -76,6 +85,7 @@ def _publication(family):
 
 
 def _page_pairs(family):
+    yield from zip(_MOVES, _MOVE_PAGES[family])
     for names, pages in zip((_SHIFTS, _ROTATIONS, _TRANSFER), _PAGES[family]):
         yield from ((op, page) for op, page in zip(names, pages) if page)
     yield from zip(_FX_ARITH, _ARITH_PAGES.get(family, ()))
@@ -94,6 +104,9 @@ def _signature(op, family):
     if op in _SHIFTS:
         width = 16 if op.startswith('W') else 1
         return op, 16, [read('S', width), _role('D', 'read_write', width), read('N1'), read('N2')]
+    if op in _MOVES:
+        width = 32 if op == 'DMOV' else 16
+        return 'MOVE', width, [read('S', width), _role('D', 'write', width)]
     width = 32 if op in ('DMUL', 'DDIV', 'D*', 'D/', 'DFMOV', 'DROR', 'DROL', 'DRCR', 'DRCL') else 16
     if op in _ROTATIONS:
         # In native FX3 ladder, a register supplying n in DROR through
@@ -132,6 +145,8 @@ def storage_contracts(manuals):
                 for pulse in (('',) if family == 'fx0' else ('', 'P')):
                     op = base + pulse + ending
                     cpus = [m for m in models if not native_exclusion(op, m)]
+                    if base in _MOVES:
+                        cpus = [m for m in cpus if m not in ('FX1N', 'Q00J', 'Q03UDV', 'L02')]
                     if not cpus:
                         continue
                     yield dict(method='reviewed-manual-contract-v1', cpus=cpus,

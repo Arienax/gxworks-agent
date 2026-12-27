@@ -2119,7 +2119,7 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
                       'code': 'PLC_NATIVE_ARITY', 'actual': len(operands),
                       'minimum': spec.min_operands, 'maximum': spec.max_operands,
                       'sources': list(spec.contract_sources),
-                      'message': f'{opcode} operand count {len(operands)} is not supported by {plc_model} in native ladder'}
+                      'message': spec.arity_error(len(operands), opcode=opcode)}
             return {'status': 'failed', 'target': opcode, 'phase': phase,
                     'checks': [detail], 'findings': [detail], 'coverage': 'native_signature_failure'}
     if native_input and (root_dimensions is None or 'constraints.operand_devices' in root_dimensions):
