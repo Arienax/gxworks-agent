@@ -833,6 +833,29 @@ class _DefinitionOwnerView(Mapping):
 
 
 
+def _standard_cpu_pages(item):
+    """Require the same CPU roster and edition as the programming manual."""
+    if 'standard_cpu_groups' not in item:
+        return []
+    from plc.runtime_semantics import gx3_scan_groups
+    groups = item['standard_cpu_groups']
+    publications = {g['id']: g for g in gx3_scan_groups()}
+    if (not isinstance(groups, list) or not groups or not all(isinstance(g, str) for g in groups)
+            or len(set(groups)) != len(groups) or not set(groups) <= publications.keys()):
+        raise ValueError('Unknown or duplicate standard-control CPU group')
+    cpus = [cpu for name in groups for cpu in publications[name]['models']]
+    if sorted(cpus) != sorted(item['cpus']):
+        raise ValueError('Word logic CPU scope differs from the reviewed standard program')
+    pages = []
+    for name in groups:
+        book = publications[name]['instructions']
+        if (book['manual_id'] != item['source']['manual_id'] or book['revision'] != item['source']['revision']
+                or not book['pdf_pages'] or any(type(p) is not int or p < 1 for p in book['pdf_pages'])):
+            raise ValueError('Expected the exact programming manual and CPU reference pages')
+        pages.extend(book['pdf_pages'])
+    return list(dict.fromkeys(pages))
+
+
 def _word_logic_contracts(rows):
     """Expand only the named native forms and their reviewed page pairs.
 
@@ -845,6 +868,14 @@ def _word_logic_contracts(rows):
         source = item['source']
         if not isinstance(item['pulse'], bool):
             raise ValueError('Word logic pulse support must be explicit')
+        cpu_pages = _standard_cpu_pages(item)
+        # Per-form widths and interfaces are also useful on models with
+        # serial restrictions. Only the reviewed standard-control groups
+        # below supply the additional model evidence for native admission.
+        fields = ['form_identity', 'arity', 'operand_order', 'operand_roles',
+                  'operand_types', 'instruction_width', 'execution_form']
+        if cpu_pages:
+            fields.append('cpu_applicability')
         for op, pages in item['pages'].items():
             if (op not in {'WAND', 'DAND', 'WOR', 'DOR', 'WXOR', 'DXOR'}
                     or not isinstance(pages, list) or len(pages) not in (1, 2)):
@@ -869,9 +900,10 @@ def _word_logic_contracts(rows):
                                             arity=dict(min=4 - len(pages), max=3), **signature),
                            native_order=three['native_order'] if len(pages) == 1 else [],
                            execution_form='pulse' if suffix else 'continuous', instruction_width=16 * words,
-                           verified_fields=['form_identity', 'arity', 'operand_order', 'operand_roles',
-                                            'operand_types', 'instruction_width', 'execution_form'],
-                           sources=[dict(source, pdf_page=p, models=cpus) for p in pages])
+                           verified_fields=list(fields),
+                           sources=[dict(source, pdf_page=p, models=cpus) for p in pages] +
+                                   [dict(source, pdf_page=p, models=cpus, program_scope='standard_control')
+                                    for p in cpu_pages])
 
 
 class InstructionRegistry:

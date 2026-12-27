@@ -5320,6 +5320,7 @@
         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh081266eng/sh081266engaf.pdf"
       },
       "pulse": true,
+      "standard_cpu_groups": ["iqr"],
       "pages": {"WAND": [301, 303], "DAND": [305, 307], "WOR": [311, 313], "DOR": [315, 317], "WXOR": [321, 323], "DXOR": [325, 327]}
     },
     {
@@ -5331,6 +5332,7 @@
         "url": "https://www.mitsubishielectric-fa.cn/site/download?class_name=WFPSourceManualModel&id=1201"
       },
       "pulse": true,
+      "standard_cpu_groups": ["lh"],
       "pages": {"WAND": [277, 279], "DAND": [281, 283], "WOR": [287, 288], "DOR": [290, 292], "WXOR": [296, 297], "DXOR": [299, 301]}
     },
     {
@@ -5342,6 +5344,7 @@
         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/mxc/sh082644eng/sh082644enge.pdf"
       },
       "pulse": true,
+      "standard_cpu_groups": ["mx_r"],
       "pages": {"WAND": [326, 327], "DAND": [329, 331], "WOR": [335, 336], "DOR": [338, 340], "WXOR": [344, 345], "DXOR": [347, 349]}
     },
     {
@@ -5353,6 +5356,7 @@
         "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/mxc/sh082691eng/sh082691engf.pdf"
       },
       "pulse": true,
+      "standard_cpu_groups": ["mx_f", "mx_fs"],
       "pages": {"WAND": [333, 335], "DAND": [337, 339], "WOR": [343, 344], "DOR": [346, 348], "WXOR": [352, 353], "DXOR": [355, 357]}
     }
   ],

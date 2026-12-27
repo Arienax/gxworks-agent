@@ -535,6 +535,31 @@ def test_native_word_logic_width_and_accumulating_destination(cpu, name):
                     sorted(source + destination), destination)
 
 
+def test_word_logic_only_accepts_reviewed_standard_control_members_and_edition():
+    from plc.instructions import _standard_cpu_pages
+    from plc.runtime_semantics import gx3_scan_groups
+
+    groups = {g['id']: g for g in gx3_scan_groups()}
+    for key in ('iqr', 'lh', 'mx_r', 'mx_f', 'mx_fs'):
+        group = groups[key]
+        book = group['instructions']
+        for cpu in group['models']:
+            spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form('DANDP', cpu=cpu).spec
+            assert 'cpu_applicability' in spec.verified_fields
+            sources = [s for s in spec.contract_sources if s.get('program_scope') == 'standard_control']
+            assert [s['pdf_page'] for s in sources] == book['pdf_pages']
+            assert all(s['target_model'] == cpu and s['manual_id'] == book['manual_id']
+                       and s['revision'] == book['revision'] for s in sources)
+            assert 'st_call' not in spec.verified_fields
+
+    row = dict(cpus=groups['iqr']['models'], standard_cpu_groups=['iqr'], source=groups['iqr']['instructions'])
+    for change in (dict(cpus=row['cpus'] + ['R16NCCPU']), dict(standard_cpu_groups=['mx_r']),
+                   dict(source=dict(row['source'], revision='older'))):
+        with pytest.raises(ValueError):
+            _standard_cpu_pages({**row, **change})
+    assert _standard_cpu_pages({}) == []
+
+
 def test_word_logic_checks_terminal_word_and_preserves_digit_groups():
     for operands in (["R32767", "K1", "D0"], ["D0", "K1", "R32767"]):
         validate_ladder_full(_ladder_with_app_instruction("WAND", operands), plc_model="FX3U")
