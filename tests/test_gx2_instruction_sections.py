@@ -119,3 +119,17 @@ def test_buffer_module_and_cpu_shared_memory_have_separate_read_and_write_chapte
         assert refs[0]['pdf_pages'] == [865, 868, 869]
     if cpu == 'Q00UJ' and first_page == 865:
         assert any(r['manual_id'] == 'sh080485engv' and r['pdf_pages'] == [17] for r in refs[:3])
+
+
+def test_fx1nc_table_references_have_a_registered_manual_and_select_the_exact_relay():
+    from knowledge.official_manual_pages import _registered_publication
+
+    key = 'jy992d62001s'
+    manual = _registered_publication(key)
+    assert (manual['manual_number'], manual['revision'], manual['language']) == ('JY992D62001', 'S', 'ja')
+    for query, page in [('SFRD', 212), ('SFWR', 212), ('BMOV', 190), ('M8024', 388), ('M8022', 388)]:
+        rows = locate_manuals(query, plc_model='FX1NC', language='ladder', top_k=10)['references']
+        assert any(r['manual_id'] == key and page in r['pdf_pages'] for r in rows)
+    for cpu, query in [('FX1NC', 'M30'), ('FX3U', 'SFRD'), ('FX1', 'BMOV')]:
+        rows = locate_manuals(query, plc_model=cpu, language='ladder', top_k=10)['references']
+        assert all(r['manual_id'] != key for r in rows)

@@ -94,6 +94,31 @@ def _fx1_sections(catalog):
                                        family=family))
 
 
+def _fx1nc_sections(catalog):
+    # JY992D62001-S explicitly names FX1NC. The English E-edition
+    # summary for the other FX CPUs does not resolve every FX1NC limit.
+    models = ['FX1S', 'FX1N', 'FX2N', 'FX1NC', 'FX2NC']
+    key = 'jy992d62001s'
+    catalog['manuals'][key] = dict(
+        manual_number='JY992D62001', revision='S', published='2015-04', language='ja',
+        title='FX1S, FX1N, FX2N, FX1NC, FX2NC Programming Manual', manual_type='programming',
+        plc_models=models, priority=91, official_url='https://dl.mitsubishielectric.com/dl/fa/document/'
+                                                   'manual/plc_fx/jy992d62001/jy992d62001s.pdf')
+    # Page numbers locate the relevant comparison table, including
+    # unavailable forms. They do not by themselves admit any instruction.
+    for fnc, op, pages in (
+            (15, 'BMOV', [189, 190]), (16, 'FMOV', [191]), (38, 'SFWR', [212, 213]),
+            (39, 'SFRD', [212, 213]), (88, 'PID', [296, 297]), (169, 'HOUR', [371, 372])):
+        title = f'FNC {fnc} {op}'
+        catalog['instructions'].append(dict(
+            manual_id=key, section=title, section_number='6', title=title, outline_path=[title],
+            pdf_pages=pages, plc_models=models, opcode=op, fnc_number=str(fnc)))
+    for device in ('M8020', 'M8021', 'M8022', 'M8024', 'M8025', 'M8026', 'M8027', 'M8028', 'M8029'):
+        catalog['devices'].append(dict(
+            manual_id=key, pdf_pages=[388], section='Special relays', section_number='7',
+            outline_path=['Special relays'], family='M', plc_models=models, device=device))
+
+
 def _shared_memory(catalog):
     from plc.gx2_scan_facts import _BASIC, _QH, _QU
     key = 'sh080485engv'
@@ -178,6 +203,8 @@ def bind_gx2_sections(catalog):
         catalog['instructions'].append(dict(row, opcode=opcode, fnc_number='', title=row['section']))
     if 'jy992d48301j' in editions and 'FX1' in catalog['manuals']['jy992d48301j'].get('plc_models', []):
         _fx1_sections(catalog)
+    if 'jy992d88101e' in editions and 'jy992d62001s' not in catalog['manuals']:
+        _fx1nc_sections(catalog)
     if 'sh080316ei' in editions:
         _ipd_serial_table(catalog)
     if catalog['manuals'].get('sh080809engx', {}).get('revision') == 'X':
