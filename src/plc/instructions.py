@@ -64,7 +64,8 @@ def condition_connector(opcode):
     name = str(opcode or '').strip().upper()
     if name in {'ANI', 'ORI'}:
         return 'AND' if name == 'ANI' else 'OR'
-    match = re.fullmatch(r'(LD|AND|OR)(?:I|P|F|PI|FI|PCHK|(?:ED|DT|TM|D|E|\$)?(?:<>|>=|<=|=|>|<))?', name)
+    match = re.fullmatch(r'(LD|AND|OR)(?:I|P|F|PI|FI|PCHK|(?:ED|DT|TM|D|E|\$)?(?:<>|>=|<=|=|>|<)'
+                         r'|D?(?:<>|>=|<=|=|>|<)_U)?', name)
     return match[1] if match else None
 
 
@@ -1262,7 +1263,20 @@ class InstructionRegistry:
                                 for a, b in zip(source.operands, scoped.operands))):
                     return scoped
             return source
-        return self.resolve(token, cpu=cpu, operand_count=operand_count)
+        resolved = self.resolve(token, cpu=cpu, operand_count=operand_count)
+        if resolved is None and operand_count == 2 and condition_connector(token):
+            # Some owners admit only FBD calls. Independent, literal LD
+            # contact tables still govern the storage of a saved program.
+            scoped = self._target_contract("mitsubishi", token, cpu)
+            if (scoped and scoped.semantic_kind == SemanticKind.COMPARISON and scoped.contract_sources
+                    and scoped.supports_cpu(cpu) and scoped.accepts_arity(operand_count)
+                    and {"operand_order", "operand_roles", "operand_types"}.issubset(scoped.verified_fields)):
+                return scoped.for_operand_count(operand_count)
+        # A first registered CPU owner can provide the default catalogue
+        # spelling. It must never supply another model's storage contract.
+        if resolved and resolved.contract_sources and cpu and not resolved.supports_cpu(cpu):
+            return None
+        return resolved
 
     def load_target_contracts(self, entries) -> None:
         """Build-time reviewed manual contracts, scoped to a literal CPU/form.
@@ -2812,6 +2826,8 @@ class InstructionRegistry:
                 target_contracts.extend(storage_contracts(payload["native_storage_manuals"]))
                 from plc.native_arithmetic import contracts as arithmetic
                 target_contracts.extend(arithmetic(payload["native_storage_manuals"]))
+                from plc.native_contacts import contracts as contacts
+                target_contracts.extend(contacts(payload["native_storage_manuals"], target_contracts))
                 from plc.fx5_positioning import positioning_contracts
                 target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))
                 from plc.ql_data import data_contracts

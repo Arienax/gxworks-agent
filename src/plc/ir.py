@@ -938,7 +938,7 @@ def analyze_instruction_access(
             sorted(reads, key=_device_sort_key),
             sorted(writes, key=_device_sort_key),
         )
-    if op.startswith(("LD", "AND", "OR")):
+    if op.startswith(("LD", "AND", "OR")) and not (len(args) == 2 and re.search(r'[<=>]', op)):
         for operand in args:
             reads.update(_device_tokens(operand, plc_model))
     elif op not in {"ANB", "ORB", "MPS", "MRD", "MPP", "INV", "NOP"}:

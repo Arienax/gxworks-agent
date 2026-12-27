@@ -393,3 +393,37 @@ def test_ql_decimal_exponent_selection_and_real_only_operands(cpu):
         project = build_instruction_ir([dict(instructions=[dict(op=op, args=args)])], plc_model=cpu)
         result = PLCCore().validate_project(project)
         assert result['valid'] is ok, (op, value, result)
+
+
+
+@pytest.mark.parametrize('cpu', ('FX1N', 'FX2N', 'FX3U', 'Q00J', 'Q03UDV', 'L02', *GX3))
+@pytest.mark.parametrize('prefix', ('LD', 'AND', 'OR'))
+def test_contact_storage_has_no_output_and_preserves_all_digits(cpu, prefix):
+    verify(cpu, prefix + '<> D10 D20', 'D10 D20', '')
+    verify(cpu, prefix + 'D>= D10 D20', 'D10 D11 D20 D21', '')
+    verify(cpu, prefix + 'D= K2M0 D20', 'M0 M1 M2 M3 M4 M5 M6 M7 D20 D21', '')
+    if cpu in GX3:
+        verify(cpu, prefix + 'D<=_U D10 D20', 'D10 D11 D20 D21', '')
+        from plc.instructions import condition_connector
+        assert condition_connector(prefix + 'D<=_U') == prefix
+        assert condition_connector(prefix + 'ED=_U') is None
+    if cpu not in ('FX1N', 'FX2N', 'FX3U'):
+        verify(cpu, prefix + 'E< D10 D20', 'D10 D11 D20 D21', '')
+        if cpu != 'Q00J' and not cpu.startswith('FX5'):
+            verify(cpu, prefix + 'ED= D10 D20', 'D10 D11 D12 D13 D20 D21 D22 D23', '')
+
+
+def test_inapplicable_comparison_does_not_inherit_a_different_cpu_storage_contract():
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    for cpu, op in [('FX3U', 'LDED='), ('Q00J', 'ORED>'), ('FX5U', 'ANDED<>'), ('L02', 'LD>=_U')]:
+        assert registry.resolve_source_form(op, 2, cpu=cpu) is None
+
+
+def test_reading_a_saved_comparison_does_not_grant_a_call_in_a_new_language():
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    cpu, op = 'Q03UDV', 'ANDED='
+    owner = registry.definition_header(op, cpu=cpu) or {}
+    saved = registry.resolve_source_form(op, 2, cpu=cpu)
+    assert [a.word_count for a in saved.operands] == [4, 4]
+    if owner.get('call_admission_details', {}).get('interfaces') == ['fbd']:
+        assert registry.resolve(op, cpu=cpu, operand_count=2) is None
