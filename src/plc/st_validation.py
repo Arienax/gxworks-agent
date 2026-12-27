@@ -16,7 +16,7 @@ def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_sp
                        project_context=None, callable_sources=None, language='st'):
     """Inspect an ST body or Inline ST row without modifying source.
 
-    GX3 LST allocation can be supplied as project_context['device_points']['LST'].
+    Timer/counter allocations can be supplied by family in project_context['device_points'].
     """
     analysis = STAnalysis(source, plc_model, language=language, project_context=project_context,
                           callable_sources=callable_sources)

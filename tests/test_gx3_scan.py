@@ -550,3 +550,37 @@ def test_native_long_coil_preset_width_across_cpu_families(model):
         assert set(reads) == {'D8', 'D9'} and set(writes) == {target}
     reads, writes = analyze_instruction_access('OUT', ['C1', 'D8'], plc_model=model)
     assert set(reads) == {'D8'} and set(writes) == {'C1'}
+
+
+@pytest.mark.parametrize('model,family', [
+    ('Q03UDV', 'ST'), ('L02', 'ST'), ('R00CPU', 'LC'), ('R04CPU', 'ST'),
+    ('L04HCPU', 'ST'), ('MXR300-16', 'ST'), ('MXF100-8', 'ST'), ('MXF100S-8', 'ST'),
+])
+def test_default_allocation_and_current_points_are_distinct(model, family):
+    from plc.instruction_constraints import check_instruction_constraints
+    from plc.device_profiles import timer_counter_allocation
+
+    for points, state in ((None, 'unverified'), (0, 'failed'), (32, None)):
+        context = {} if points is None else {'device_points': {family: points}}
+        for address in (family + '0', family + 'S0', family + 'N0'):
+            issue = timer_counter_allocation(address, model, context=context)
+            assert (issue and issue['status']) == state
+            if issue:
+                assert issue['required_points'] == 1 and issue['sources'][0]['pdf_pages']
+        result = check_instruction_constraints('OUT', {'$OPERANDS': [family + '0', 'K1']},
+                                               plc_model=model, language='ladder', context=context)
+        found = [f['status'] for f in result['findings'] if f.get('code') == 'PLC_TC_ALLOCATION']
+        assert found == ([state] if state else [])
+        if state:
+            assert result['status'] == state
+
+
+def test_default_allocation_counts_adjacent_words_without_expanding_long_devices():
+    from plc.scan_operands import tc_allocations
+
+    issue, = tc_allocations('DMOV', ['C511', 'LC511'], 'R04CPU')
+    assert issue['operand'] == 'C511' and issue['required_points'] == 513
+    assert not tc_allocations('MOV', ['C511', 'D0'], 'R04CPU')
+    assert not tc_allocations('MOV', ['C0', 'D0'], 'FX3U', context={'device_points': {'C': 0}})
+    assert not tc_allocations('MOV', ['C0', 'D0'], 'FX5UJ', context={'device_points': {'C': 0}})
+    assert not tc_allocations('MOV', ['C0Z0', 'D0'], 'R04CPU', context={'device_points': {'C': 0}})

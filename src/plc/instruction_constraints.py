@@ -2098,7 +2098,9 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
     cautions = []
     if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
         from plc.fx_drum_keys import drum_cautions
+        from plc.scan_operands import tc_allocations
         cautions.extend(drum_cautions(opcode, operands, plc_model))
+        cautions.extend(tc_allocations(opcode, operands, plc_model, context=context))
 
     def with_requirement(report):
         if requirement and not any(r.get('code') == requirement['code'] and r.get('minimum') == requirement.get('minimum')
@@ -2111,7 +2113,9 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             detail = {**item, 'phase': phase}
             report['checks'].append(detail)
             report['findings'].append(detail)
-            if report['status'] == 'passed':
+            if detail.get('status') == 'failed':
+                report['status'] = 'failed'
+            elif report['status'] == 'passed':
                 report['status'] = 'unverified'
         return report
 

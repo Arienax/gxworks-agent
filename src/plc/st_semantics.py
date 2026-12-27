@@ -506,9 +506,15 @@ class _DeviceInspector:
 
     def device_fact(self, text, *, write=False):
         from plc.device_definitions import device_access_finding
+        from plc.device_profiles import timer_counter_allocation
         key = (text,write)
         if key not in self.device_fact_seen:
             self.device_fact_seen.add(key)
+            context = getattr(getattr(self, 'symbols', None), 'context', None)
+            if issue := timer_counter_allocation(text, self.model, context=context):
+                detail = dict(issue, offset=0, device=text)
+                if detail not in self.findings:
+                    self.findings.append(detail)
             finding = device_access_finding(text,self.model,write=write,context=self.context)
             if finding:
                 self.findings.append({**finding,'offset':0})
@@ -2427,16 +2433,25 @@ class GX3Inspector(Inspector):
         if gx3_device_unavailable(self.model, base):
             self.finding('GX3_DEVICE_UNAVAILABLE', f'{base} is unavailable on {self.model}', offset=offset, device=base)
             return None
+        from plc.device_profiles import timer_counter_allocation
+        context = self.symbols.context
+        points_by_device = context.get('device_points')
         if r04 and prefix in {'LST', 'LSTS'}:
-            context = self.symbols.context
-            points = (context.get('device_points') or {}).get('LST', context.get('lst_points', 0))
+            points = (points_by_device.get('LST', context.get('lst_points', 0)) if isinstance(points_by_device, dict)
+                      else context.get('lst_points', 0))
             if type(points) is int and points == 0:
                 self.finding('GX3_LST_UNALLOCATED', f'{base} requires LST points. The project allocation is 0 (the default).',
                              offset=offset, suggested_fix='Configure the project LST point allocation and verify the address in GX Works3.')
+            elif allocation := timer_counter_allocation(base, self.model, context={'device_points': {'LST': points}}):
+                self.findings.append(dict(allocation, offset=offset, device=base))
             else:
                 self.finding('GX3_LST_ALLOCATION_COVERAGE', f'{base} with a nondefault LST allocation needs native verification',
                              offset=offset, severity='unverified')
             return None
+        if allocation := timer_counter_allocation(base, self.model, context=context):
+            detail = dict(allocation, offset=offset, device=base)
+            if detail not in self.findings:
+                self.findings.append(detail)
         # These spellings represent contacts in the tested ST read contexts.
         if ((self.fx5 or r04) and base == 'LC0') or (r04 and base in {'LT0', 'LTS0'}):
             if not write:

@@ -217,3 +217,24 @@ def preset_parameters(args, model):
         return None
     return [[], [dict(name='preset', word_device_layout={
         'word_count': 2, 'device_unit_bits': 16, 'single_scalar': False})]]
+
+
+def tc_allocations(opcode, operands, model, *, context=None):
+    """Check bound numeric heads. An index needs runtime evaluation."""
+    from plc.device_profiles import has_current_value, native_word_value_bits, timer_counter_allocation
+    from plc.validation import parse_device_address
+    if not isinstance(operands, (list, tuple)):
+        return []
+    results = []
+    for index, value in enumerate(operands):
+        if not isinstance(value, str) or not value.strip().upper().startswith(('T', 'C', 'ST', 'LC', 'LT', 'LST')):
+            continue
+        count = 1
+        if opcode in ('DMOV', 'DMOVP'):
+            address = parse_device_address(value.upper().strip(), model)
+            if address and has_current_value(address[0], model) and native_word_value_bits(*address, model) == 16:
+                count = 2
+        if issue := timer_counter_allocation(value, model, context=context, count=count):
+            results.append(dict(issue, fact_id='allocation:' + issue['device_family'], operand_index=index,
+                                cpu=model, target=opcode))
+    return results

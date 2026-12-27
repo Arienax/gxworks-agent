@@ -634,3 +634,18 @@ def test_extended_ld_preserves_preset_labels_and_long_decimal_range():
     report, body = plan_ladder_rungs(rows, plc_model="FX5U", force_mld=True)
     assert not report["error_count"]
     assert body.instructions[1::2] == ("OUT LC0 K4294967295", "OUT Timer_A Goal")
+
+
+def test_extended_ld_explains_default_point_shortage_without_changing_admission():
+    from gx3.ld_mld import plan_ladder_rungs
+
+    rows = [rung([], output("OUT", f"ST{i}", 1)) for i in range(20)]
+    report, body = plan_ladder_rungs(rows, plc_model="R04CPU")
+    assert body and not report["error_count"] and report["warning_count"] == len(rows)
+    assert report["truncated"] and report["diagnostics"][0]["code"] == "PLC_TC_ALLOCATION"
+    assert report["diagnostics"][0]["addresses"] == ["ST0"]
+    mixed, body = plan_ladder_rungs([*rows[:1], rung([], output("FOR", 2)), rung([], output("NEXT"))],
+                                     plc_model="R04CPU")
+    assert body and mixed["warning_count"] == 1
+    fx, body = plan_ladder_rungs(rows[:1], plc_model="FX5U")
+    assert body and not fx["warning_count"]

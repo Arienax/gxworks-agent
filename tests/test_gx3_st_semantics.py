@@ -523,3 +523,23 @@ def test_embedded_st_declarations_do_not_leak_between_units_or_hide_the_whole_bl
     refs = [ref for ref in build_gx3_xref(project)['references'] if ref['pou'] == 'Other']
     assert [(ref['binding']['unit'], ref['binding']['scope'], ref['device']) for ref in refs] == [
         ('A', 'local', None), ('B', 'global', 'D100')]
+
+
+@pytest.mark.parametrize('cpu,family', [
+    ('R04CPU', 'ST'), ('R00CPU', 'LC'), ('L04HCPU', 'ST'),
+    ('MXF100-8', 'ST'), ('MXF100S-8', 'ST'), ('MXR300-16', 'ST'),
+])
+def test_structured_device_views_track_current_allocation(cpu, family):
+    for supplied, expected in (({}, 'unverified'), ({family: 0}, 'failed'), ({family: 32}, 'passed')):
+        report = inspect_st_program(f'M0 := {family}S0;', plc_model=cpu,
+                                    project_context={'device_points': supplied})
+        assert report['status'] == expected, report['findings']
+        if expected != 'passed':
+            assert report['findings'][0]['code'] == 'PLC_TC_ALLOCATION'
+
+
+def test_r04_nonzero_lst_allocation_does_not_cover_the_next_timer():
+    report = inspect_st_program('M0 := LSTS32;', plc_model='R04CPU',
+                                project_context={'device_points': {'LST': 32}})
+    assert report['status'] == 'failed'
+    assert report['findings'][0]['code'] == 'PLC_TC_ALLOCATION'

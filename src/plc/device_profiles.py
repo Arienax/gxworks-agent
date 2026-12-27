@@ -249,6 +249,47 @@ READ_ONLY_SPECIAL_DEVICE_RANGES = {
     "FX5U": {},
 }
 
+
+def timer_counter_allocation(value, plc_model, *, context=None, count=1):
+    """Report a numeric point outside known/default allocation. Never shrink numbering."""
+    from collections.abc import Mapping
+    from plc.validation import parse_device_address
+    profile = SOURCE_DEVICE_PROFILES.get(plc_model)
+    if not profile or not isinstance(value, str):
+        return None
+    token = value.strip().upper()
+    if not token.startswith(('T', 'C', 'ST', 'LT', 'LST', 'LC')):
+        return None
+    address = parse_device_address(token, plc_model)
+    if not address:
+        return None
+    kind, number = address
+    allocation = profile.get('allocation_rules', {}).get(kind, {})
+    prefix = allocation.get('base_prefix', kind)
+    rule = profile.get('allocation_rules', {}).get(prefix, {})
+    if not has_current_value(prefix, plc_model) or not rule.get('current_project_points_required'):
+        return None
+    points = context.get('device_points') if isinstance(context, Mapping) else None
+    explicit = isinstance(points, Mapping) and type(points.get(prefix)) is int and points[prefix] >= 0
+    limit = points[prefix] if explicit else profile.get('default_allocations', {}).get(prefix)
+    if type(limit) is not int or limit < 0 or type(count) is not int or count < 1 or number + count <= limit:
+        return None
+    origin = 'project' if explicit else 'default'
+    sources = profile.get('sources', ())
+    evidence = []
+    if sources:
+        source = sources[0]
+        evidence.append(dict(manual_number=source['manual'], revision=source['revision'],
+                             pdf_pages=[source['pdf_page'], *source.get('related_pdf_pages', ())]))
+    if view := allocation.get('source'):
+        evidence.append(dict(manual_id=view['manual_id'], revision=view['revision'], pdf_pages=[view['pdf_page']]))
+    return dict(code='PLC_TC_ALLOCATION', dimension='constraints.operand_range',
+                severity='error' if explicit else 'unverified', status='failed' if explicit else 'unverified',
+                operand=token, device_family=prefix, required_points=number+count, allocation_points=limit,
+                allocation_source=origin, sources=evidence,
+                message=f'{token} 需要 {prefix} 至少分配 {number + count} 点。'
+                        f'{"给定工程" if explicit else "默认"}分配为 {limit} 点，请核对当前工程的软元件设置。')
+
 # FX3U M8000-M8511 is a CPU-owned special-device area.  Numbers that the
 # bundled Mitsubishi reference marks as reserved/unavailable are invalid for
 # both reads and writes, not merely read-only.  Keep this aligned with the

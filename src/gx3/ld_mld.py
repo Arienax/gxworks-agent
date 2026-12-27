@@ -436,16 +436,34 @@ def review_ld_plan(report, rungs, ordered=None, *, device_comments=None):
             ordered = [_lower(rung, cpu, f"rungs[{i}]", [])[2] for i, rung in enumerate(rungs)]
         except _InvalidRung:
             return  # A grid-only spelling has no verified instruction sequence.
-    if not all(ordered):
-        return  # Calls and non-cyclic control cannot be flattened into this task.
-    networks = [dict(id=f"N{i+1:04d}", rung_id=i+1, order=i, instructions=rows,
-                     comment=rungs[i].get("comment", "")) for i, rows in enumerate(ordered)]
-    devices = {d: {'comment': text} for d, text in (device_comments or {}).items()
-               if isinstance(text, str)} if isinstance(device_comments, dict) else {}
-    findings, _, _ = diagnose_scan(networks, plc_model=cpu, devices=devices)
+    from plc.scan_operands import tc_allocations
+    findings = []
+    # Calls and control flow cannot be flattened. Allocation checks still
+    # apply to the rungs with independently decoded device operands.
+    if all(ordered):
+        networks = [dict(id=f"N{i+1:04d}", rung_id=i+1, order=i, instructions=rows,
+                         comment=rungs[i].get("comment", "")) for i, rows in enumerate(ordered)]
+        devices = {d: {'comment': text} for d, text in (device_comments or {}).items()
+                   if isinstance(text, str)} if isinstance(device_comments, dict) else {}
+        findings, _, _ = diagnose_scan(networks, plc_model=cpu, devices=devices)
     warnings = []
+    allocation_count = 0
+    for index, rows in enumerate(ordered):
+        seen = set()
+        for row in rows or ():
+            for issue in tc_allocations(row["op"], row["args"], cpu):
+                identifier = issue["operand"], issue["required_points"]
+                if identifier in seen:
+                    continue
+                seen.add(identifier)
+                allocation_count += 1
+                if len(warnings) < 12:
+                    warnings.append(dict(code=issue["code"], severity="warning", rung_index=index,
+                                         path=f"rungs[{index}]", message=issue["message"],
+                                         suggestion="核对工程分配点数后再编译。", addresses=[issue["operand"]],
+                                         evidence=issue["sources"][:1]))
     projected = scan_warnings(findings)
-    truncated = report["truncated"] or projected["truncated"]
+    truncated = report["truncated"] or projected["truncated"] or allocation_count > len(warnings)
     for finding in projected["items"]:
         index = finding["rung_ids"][0] - 1
         warnings.append(dict(code=finding["code"], severity="warning", rung_index=index,
@@ -453,7 +471,7 @@ def review_ld_plan(report, rungs, ordered=None, *, device_comments=None):
                              addresses=finding["addresses"][:12], network_refs=finding["network_refs"][:12],
                              evidence=finding["evidence"]))
     visible = _visible_diagnostics(warnings)
-    report.update(warning_count=projected["total_count"], diagnostics=visible,
+    report.update(warning_count=allocation_count + projected["total_count"], diagnostics=visible,
                   truncated=truncated or len(visible) < len(warnings))
     # Preserve the diagnostic ahead of optional comments on large UTF-8 batches.
     while visible and report["rung_summaries"] and len(json.dumps(report, ensure_ascii=False).encode("utf-8")) > 6800:
