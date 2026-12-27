@@ -124,6 +124,18 @@ def test_effect_index_does_not_turn_packed_digits_into_binary_arithmetic():
     assert conflict.encoding == ""
 
 
+def test_relation_interface_separates_axis_numbers_from_pulse_outputs():
+    from plc.instruction_relations import same_relation_interface
+
+    axis = {'value': {'operand_specification': 'fx5_axis_number'}}
+    output = {'value': {'operand_specification': 'fx3_compatible_Y'}}
+    assert not same_relation_interface(axis, output)
+    assert not same_relation_interface(output, axis)
+    assert same_relation_interface(output, output)
+    assert same_relation_interface(axis, {'value': {}})
+    assert not same_relation_interface(axis, {'value': {'instruction_variant': 'pulse'}})
+
+
 def test_relation_intersection_separates_device_identity_from_state():
     from plc.instruction_relations import fact_context_intersection
 

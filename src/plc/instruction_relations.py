@@ -118,8 +118,11 @@ def same_relation_interface(effect, signature):
     left, right = effect.get('value', {}), signature.get('value', {})
     if left.get('instruction_variant') != right.get('instruction_variant'):
         return False
-    a, b = left.get('declaration_kind'), right.get('declaration_kind')
-    return not (a and b and a != b)
+    for key in ('declaration_kind', 'operand_specification'):
+        a, b = left.get(key), right.get(key)
+        if a and b and a != b:
+            return False
+    return True
 
 
 def _source_related(a, b):
