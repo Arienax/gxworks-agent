@@ -617,6 +617,9 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     from plc.fx5_positioning import parameters as positioning_parameters
     if motion := positioning_parameters(spec, opcode, operands, plc_model):
         return motion
+    from plc.ql_data import parameters as ql_parameters
+    if data := ql_parameters(spec, opcode, operands, plc_model):
+        return data
     result = [[] for _ in operands]
     if spec is None or len(spec.native_operand_order) != len(operands):
         return result
@@ -1175,6 +1178,11 @@ class InstructionRegistry:
         token = str(mnemonic or '').strip().upper()
         source = self._source_forms.get((target_family(cpu), token, operand_count))
         if source is not None and operand_count in source_instruction_arities(token, cpu):
+            if token in ('STMR', 'TO', 'TOP', 'DTO', 'DTOP'):
+                from plc.ql_data import matching
+                scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
+                if matching(scoped, token, cpu):
+                    return scoped
             return source
         return self.resolve(token, cpu=cpu, operand_count=operand_count)
 
@@ -2722,6 +2730,8 @@ class InstructionRegistry:
                 target_contracts.extend(storage_contracts(payload["native_storage_manuals"]))
                 from plc.fx5_positioning import positioning_contracts
                 target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))
+                from plc.ql_data import data_contracts
+                target_contracts.extend(data_contracts(payload["native_storage_manuals"]["ql"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

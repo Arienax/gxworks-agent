@@ -276,6 +276,7 @@ def test_exact_review_overrides_a_shared_family_only_with_an_exact_source():
     ('Q00J', 'FROM', 'H3E0'), ('Q00UJ', 'DFROP', 'K993'), ('Q00UJ', 'TO', 'H03e2'),
     ('Q00', 'FROMP', 'K995'), ('Q01', 'DTO', 'H3E1'), ('Q02H', 'TOP', 'K+992'),
     ('Q12PH', 'DTOP', 'H3E0'), ('Q12PRH', 'DFRO', 'H3E3'), ('L02/L02-P', 'FROM', 'H3E1'),
+    ('Q12PH', 'DFRO', 'H3E1'), ('Q02H', 'DFROP', 'H3E0'), ('Q02', 'DFRO', 'K993'),
 ])
 def test_unavailable_cpu_shared_memory_is_not_a_module_buffer_exclusion(cpu, op, head):
     for address in (head, 'H0', 'D1', 'H3E0Z1', 'K2M992'):

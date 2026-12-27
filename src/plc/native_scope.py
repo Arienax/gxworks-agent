@@ -296,7 +296,9 @@ def _transfer_limit(op, model, operands):
             return Limit(_X, pages, unavailable=True)
         return Limit(_X, pages, serial=4122)
     if model in _QH:
-        if writing:
+        if writing or op in ('DFRO', 'DFROP'):
+            # SH080809ENG-X pp.865/868 and SH080783ENG-P pp.841/845.
+            # Only FROM(P) is listed for this shared CPU memory panel.
             return Limit(_X, pages, unavailable=True)
         if not model.endswith('PH'):
             return Limit(_X, pages, function_version='B')

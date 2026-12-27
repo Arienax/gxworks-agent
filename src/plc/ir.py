@@ -434,6 +434,10 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     carry_read, carry_written = rotation_carry(opcode, operands, plc_model)
     reads.update(carry_read)
     writes.update(carry_written)
+    if opcode in ('SORT', 'DSORT') and len(operands) == 5:
+        from plc.ql_data import matching
+        if matching(spec, opcode, plc_model):
+            reads.add('SM703')
     if opcode in ('ANR', 'ANRP') and not operands:
         # JY992D48301-J pp.83,173, JY992D88101-E pp.81,182 and
         # JY997D16601-R pp.77,336. Possible targets, never a bulk reset.
@@ -639,6 +643,9 @@ def _instruction_access(
     opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None
 ) -> Tuple[Set[str], Set[str]]:
     op = str(opcode or '').strip().upper()
+    from plc.ql_data import no_operation
+    if no_operation(op, operands, plc_model):
+        return set(), set()
     if op in ('BMOV', 'BMOVP'):
         from plc.native_storage import bmov_directions
         if directions := bmov_directions(op, operands, plc_model, device_state):
@@ -934,6 +941,9 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', de
                 if region not in regions:
                     regions.append(region)
         return regions
+    from plc.ql_data import no_operation
+    if no_operation(op, args, plc_model):
+        return []
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
     regions = [region for region in _instruction_operand_access_regions(spec, op, args, plc_model)
                if isinstance(region['count'], Mapping) or region.get('requires')]

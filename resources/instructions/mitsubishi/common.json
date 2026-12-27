@@ -75742,7 +75742,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [
@@ -76143,7 +76143,7 @@
         "operands": [
           {
             "name": "S",
-            "role": "read",
+            "role": "read_write",
             "data_type": "word",
             "word_count": 1,
             "device_prefixes": [

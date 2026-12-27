@@ -2135,10 +2135,12 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         from plc.scan_operands import tc_finding
         from plc.fx_tables import table_issue
         from plc.native_storage import rotation_issue, shift_issue
+        from plc.ql_data import data_issue
         issue = shift_issue(opcode, operands, plc_model)
         if native_input and not issue:
             issue = (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)
-                     or rotation_issue(opcode, operands, plc_model))
+                     or rotation_issue(opcode, operands, plc_model)
+                     or data_issue(opcode, operands, plc_model))
         if (native_input and not issue and isinstance(operands, (list, tuple))
                 and hasattr(registry, 'resolve_catalog_form')):
             form = registry.resolve_catalog_form(opcode, cpu=plc_model)
