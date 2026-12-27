@@ -23,6 +23,8 @@ def check(cpu, op, **context):
     ('FX2N', 'DDRVA', 81), ('FX2NC', 'DDRVI', 81), ('FX3G', 'EADD', 507),
     ('FX3U', 'ABS', 555), ('FX3UC', 'MODBUS', 699),
     ('Q00J', 'SFTL', 410), ('Q02H', 'MEAN', 454), ('Q12PRH', 'STMR', 344),
+    ('Q00J', 'RSET', 681), ('Q00UJ', 'RSETP', 681), ('Q00J', 'SP.TO', 857),
+    ('Q01', 'S.RTREAD', 834), ('Q01', 'SP.DATE-', 723),
     ('Q03UDE', 'CMP', 209), ('Q04UDH', 'WSFR', 412), ('Q00U', 'PID', 737),
     ('L02', 'DATE2SEC', 699), ('L26-BT', 'QDRSET', 683),
     ('FX5S', 'FROM', 936), ('FX5S', 'DTODP', 946), ('FX5UJ', 'WBFM', 953),
@@ -42,6 +44,8 @@ def test_unavailable_native_forms_are_not_offered_even_with_a_catalogue_entry(cp
     ('FX3U', 'DEADDP'), ('FX3UC', 'DABS'), ('FX3U', 'SORT2'), ('FX3U/FX3UC', 'DSORT2'),
     ('FX5UJ', 'FROM'), ('FX5U', 'WBFM'), ('Q03UDV', 'WSFR'), ('L02', 'CMP'),
     ('Q03UD', 'MEAN'), ('Q12H', 'STMR'), ('Q03UDV', 'DATE2SEC'),
+    ('L02', 'RSETP'), ('Q00', 'RSET'), ('Q01U', 'RSETP'), ('Q00J', 'FROM'),
+    ('Q02H', 'S.RTREAD'), ('Q00U', 'SCL'), ('Q03UDV', 'DMEAN'),
 ])
 def test_hardware_exclusion_does_not_extend_to_adjacent_model_or_form(cpu, opcode):
     assert native_exclusion(opcode, cpu) is None
@@ -51,6 +55,12 @@ def test_hardware_exclusion_does_not_extend_to_adjacent_model_or_form(cpu, opcod
     ('Q03UDV', 'CMP', 16043), ('L02/L02-P', 'CMP', 16042),
     ('Q04UDPV', 'WSFR', 16112), ('L26', 'PID', 16112), ('Q03UD', 'MEAN', 10102),
     ('Q06UDEH', 'TYPERD', 11043), ('Q03UDV', 'DATE2SEC', 19042),
+    ('Q00', 'E+P', 4122), ('Q00J', 'SIN', 4122), ('Q01', 'ORE>=', 4122),
+    ('Q01', 'SRNDP', 4122), ('Q00', 'SP.TO', 4122), ('Q00J', 'EMOV', 4122),
+    ('L02', 'S.RTREAD', 13012), ('L26', 'SP.RTWRITE', 13012),
+    ('Q02H', 'S.DATE+', 7032), ('Q25PRH', 'SP.DATERD', 7032),
+    ('Q12PH', 'SP.DATE-', 7032), ('Q06UDEH', 'S.REFDVWRB', 14072),
+    ('Q06UDPV', 'SP.REFDVRDW', 16043),
 ])
 def test_serial_limits_apply_to_native_ladder_only(cpu, op, minimum):
     assert native_limit(op, cpu).serial == minimum

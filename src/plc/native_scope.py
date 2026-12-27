@@ -91,10 +91,22 @@ _BASIC_ONLY_EXCLUSIONS = {
          (594, 'EMOD'), (596, 'EREXP'), (610, 'ASIN'), (614, 'ACOS'), (618, 'ATAN'), (651, 'BSQR BDSQR'), (654, 'BSIN'), (656, 'BCOS'),
          (658, 'BTAN'), (660, 'BASIN'), (662, 'BACOS'), (664, 'BATAN'), (685, 'QCDSET'),
          (727, 'PSTOP'), (728, 'POFF'), (730, 'PSCAN')),
-    **_fixed((522, 'LEDR'), (717, 'S.DATERD SP.DATERD'), (720, 'S.DATE+ SP.DATE+'),
-             (723, 'S.DATE- SP.DATE-')),
+    **_fixed((522, 'LEDR')),
 }
 _X_FILE = _fixed((787, 'SP.FWRITE'), (797, 'SP.FREAD'))
+_BASIC_04122 = {
+    **_p((248, 'E+ E-'), (256, 'E* E/'), (277, 'FLT DFLT'), (281, 'INT DINT'),
+         (293, 'ENEG'), (303, 'EMOV'), (555, 'STR DSTR'), (560, 'VAL DVAL'),
+         (565, 'ESTR'), (572, 'EVAL'), (598, 'SIN'), (602, 'COS'), (606, 'TAN'),
+         (622, 'RAD'), (626, 'DEG'), (634, 'SQR'), (638, 'EXP'), (642, 'LOG'),
+         (650, 'RND SRND')),
+    **_fixed((485, 'XCALL'), (764, 'TIMCHK')),
+    **{prefix + sign: 195 for prefix in ('LDE', 'ANDE', 'ORE')
+       for sign in ('=', '<>', '<', '>', '<=', '>=')},
+}
+_EXTENDED_CLOCK = _fixed((717, 'S.DATERD SP.DATERD'), (720, 'S.DATE+ SP.DATE+'),
+                         (723, 'S.DATE- SP.DATE-'))
+_ROUTING = _fixed((834, 'S.RTREAD SP.RTREAD'), (836, 'S.RTWRITE SP.RTWRITE'))
 _X_REMOTE = _fixed((838, 'S.REFDVWRB SP.REFDVWRB'), (842, 'S.REFDVWRW SP.REFDVWRW'),
                    (847, 'S.REFDVRDB SP.REFDVRDB'), (851, 'S.REFDVRDW SP.REFDVRDW'))
 _SMALL_U = {'Q00UJ', 'Q00U', 'Q01U'}
@@ -112,7 +124,7 @@ _OTHER_SERIES = {
 
 _ONLY_HP_PROCESS = _fixed((516, 'PR'), (519, 'PRC'), (732, 'PLOW PLOWP'), (770, 'KEY'),
                           (813, 'PLOADP'), (816, 'PUNLOADP'), (818, 'PSWAPP'))
-_Q_NOT_L = {**_p((683, 'QDRSET'), (820, 'RBMOV')), **_fixed((681, 'RSET'), (785, 'TRACE TRACER'))}
+_FILE_TRACE = {**_p((681, 'RSET'), (683, 'QDRSET'), (820, 'RBMOV')), **_fixed((785, 'TRACE TRACER'))}
 
 
 def _ql(op, model):
@@ -148,14 +160,26 @@ def _ql(op, model):
     if op in _ONLY_HP_PROCESS and (not qh or redundant):
         return Limit(_X, (_ONLY_HP_PROCESS[op],), unavailable=True)
     if basic:
+        if op in _BASIC_04122:
+            return Limit(_X, (_BASIC_04122[op],), serial=4122)
         if op in _BASIC_ONLY_EXCLUSIONS:
             return Limit(_X, (_BASIC_ONLY_EXCLUSIONS[op],), unavailable=True)
         if re.fullmatch(r'(LD|AND|OR)\$(=|<>|<=?|>=?)', op):
             return Limit(_X, (200,), unavailable=True)
-    if op in _Q_NOT_L:
-        page = _Q_NOT_L[op]
-        if (line and page in (683, 820)) or model == 'Q00UJ' or (basic and page != 681):
+    if op in _FILE_TRACE:
+        page = _FILE_TRACE[op]
+        if (line and page in (683, 820)) or model in ('Q00J', 'Q00UJ') or (basic and page != 681):
             return Limit(_X, (page,), unavailable=True)
+    if op in _ROUTING:
+        if basic:
+            return Limit(_X, (_ROUTING[op],), unavailable=True)
+        if line:
+            return Limit(_X, (_ROUTING[op],), serial=13012)
+    if op in _EXTENDED_CLOCK:
+        if basic:
+            return Limit(_X, (_EXTENDED_CLOCK[op],), unavailable=True)
+        if qh:
+            return Limit(_X, (_EXTENDED_CLOCK[op],), serial=7032)
     if op in _X_FILE and (basic or model in _SMALL_U or model.startswith('L02S')):
         return Limit(_X, (_X_FILE[op],), unavailable=True)
     if op in _X_REMOTE:
@@ -171,8 +195,11 @@ def _ql(op, model):
         return Limit(_X, (page,), unavailable=True)
     if op in ('IX', 'IXEND', 'IXSET', 'IXDEV') and (u or line):
         return Limit(_X, (497 if op in ('IX', 'IXEND') else 500,), unavailable=True)
-    if op in ('S.TO', 'SP.TO') and (redundant or line):
-        return Limit(_X, (857,), unavailable=True)
+    if op in ('S.TO', 'SP.TO'):
+        if redundant or line or model == 'Q00J':
+            return Limit(_X, (857,), unavailable=True)
+        if basic:
+            return Limit(_X, (857,), serial=4122)
     if op == 'SP.CONTSW' and not redundant:
         return Limit(_X, (889,), unavailable=True)
     if op in ('D.DDWR', 'DP.DDWR', 'D.DDRD', 'DP.DDRD'):
