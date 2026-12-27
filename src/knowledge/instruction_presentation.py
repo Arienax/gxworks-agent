@@ -414,7 +414,8 @@ def enrich_instruction_records(records, *, plc_model):
             owner_models = (packet.get('scope') or {}).get('models') or []
             owner_model = value.get('target_model') or (owner_models[0] if len(owner_models) == 1 else plc_model)
             value['facts'], replaced = compose_programming_facts(DEFAULT_INSTRUCTION_REGISTRY,
-                packet.get('target'), cpu=owner_model, existing=value['facts'])
+                packet.get('target'), cpu=owner_model, existing=value['facts'],
+                superseded=value.get('superseded_facts', ()))
             if replaced:
                 value.setdefault('superseded_facts', []).extend(replaced)
             lines[index] = json.dumps(packet, ensure_ascii=False, separators=(',', ':'))

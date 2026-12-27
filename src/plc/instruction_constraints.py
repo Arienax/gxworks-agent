@@ -2262,7 +2262,8 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         facts = entry.get('facts', []) if entry is not None else supplemental
         if entry is not None and getattr(registry, '_family_knowledge', ()):
             from plc.instruction_knowledge import compose_programming_facts
-            facts, _ = compose_programming_facts(registry, opcode, cpu=plc_model, existing=facts)
+            facts, _ = compose_programming_facts(registry, opcode, cpu=plc_model, existing=facts,
+                                                 superseded=entry.get('superseded_facts', ()))
         facts = tuple(fact if isinstance(fact, InstructionFactGroup) else InstructionFactGroup.from_mapping(fact)
                       for fact in facts)
         if cache is not None and entry is not None:
