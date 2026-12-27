@@ -16,6 +16,20 @@ def points(head, count, kind='D'):
     return {kind + str(i) for i in range(head, head + count)}
 
 
+@pytest.mark.parametrize('op', ['ANR', 'ANRP'])
+def test_annunciator_possible_targets_are_not_a_hard_coded_fx5_range(op):
+    targets = points(900, 100, 'S')
+    for cpu in ('FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'):
+        assert_access(cpu, op, '', targets, targets)
+    for cpu in ('FX0N', 'FX1S', 'FX1N', 'FX3S', 'R00CPU'):
+        assert_access(cpu, op, '', set(), set())
+    for cpu in ('FX5S', 'FX5UJ', 'FX5U', 'FX5UC'):
+        assert_access(cpu, op, '', set(), set())
+        region, = analyze_instruction_access_regions(op, [], plc_model=cpu)
+        assert region['device_prefix'] == 'F' and region['requires'] == ['annunciator_allocation']
+        assert region['selection'] == 'lowest_active' and region['maximum_writes'] == 1
+
+
 def assert_access(cpu, op, operands, reads, writes):
     actual = analyze_instruction_access(op, operands.split(), plc_model=cpu)
     assert tuple(map(set, actual)) == (reads, writes)

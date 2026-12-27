@@ -434,6 +434,19 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     carry_read, carry_written = rotation_carry(opcode, operands, plc_model)
     reads.update(carry_read)
     writes.update(carry_written)
+    if opcode in ('ANR', 'ANRP') and not operands:
+        # JY992D48301-J pp.83,173, JY992D88101-E pp.81,182 and
+        # JY997D16601-R pp.77,336. Possible targets, never a bulk reset.
+        if plc_model in ('FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'):
+            devices = {'S' + str(i) for i in range(900, 1000)}
+            reads.update(devices)
+            writes.update(devices)
+        elif unresolved is not None and plc_model in ('FX5S', 'FX5UJ', 'FX5U', 'FX5UC'):
+            # JY997D55801-AC p.157 selects an F device. Neither the S
+            # range nor the F90 example defines the project's allocation.
+            unresolved.append({'state_parameter': 'annunciators', 'device_prefix': 'F',
+                               'access': 'read_write', 'unit': 'bits', 'maximum_writes': 1,
+                               'selection': 'lowest_active', 'requires': ['annunciator_allocation']})
     if len(operands) == 5 and has_table(opcode, plc_model):
         # JY992D48301-J p.203, JY992D88101-E p.217, JY997D16601-R pp.421,546,548.
         # Only FNC149 selects descending order.
