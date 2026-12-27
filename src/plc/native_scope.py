@@ -243,7 +243,7 @@ _GX3_ARITHMETIC = {
 def arithmetic_limit(op, model):
     """For an exact mnemonic, check the native instruction symbol column."""
     from plc.native_storage import _family
-    if not model or not op.startswith(('E', 'D', 'A', 'M', 'S')):
+    if not model or not op.startswith(('E', 'D', 'A', 'M', 'S', 'C', 'Z', 'T')):
         return None
     key = _family(model)
     if key not in _GX3_ARITHMETIC:
@@ -254,8 +254,15 @@ def arithmetic_limit(op, model):
     near = _FX5_NEAR if key == 'iqf' else _OTHERS_NEAR
     if op in near or op.removesuffix('P') in near:
         return Limit(book, real, unavailable=True)
-    if key in ('mx_r', 'mx_f') and re.fullmatch(r'ED?(CMP|ZCP)P?', op):
-        return Limit(book, real, unavailable=True)
+    if key in ('mx_r', 'mx_f'):
+        # MX has comparison contacts, BKCMP and TCMP. Neither the
+        # 3-output binary compare forms nor TZCP occur in the LD list.
+        if re.fullmatch(r'ED?(CMP|ZCP)P?', op):
+            return Limit(book, real, unavailable=True)
+        if re.fullmatch(r'D?(CMP|ZCP)P?(_U)?', op):
+            return Limit(book, (130, 131) if key == 'mx_r' else (131, 132), unavailable=True)
+        if op in ('TZCP', 'TZCPP'):
+            return Limit(book, (174,) if key == 'mx_r' else (176,), unavailable=True)
     return None
 
 

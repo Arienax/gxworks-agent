@@ -606,12 +606,11 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
     if spec is None:
         return
     op = opcode or spec.mnemonic
-    if language == 'ladder' and len(operands) == 4:
-        if op in {'ZCP', 'DZCP', 'ZCPP', 'DZCPP'}:
-            lower, upper = map(_parse_decimal_k_constant, operands[:2])
-            if lower is not None and upper is not None and lower > upper:
-                _fail(f"{path}.operands[1]", f"{op} expects lower bound, upper bound, value, result. "
-                      f"Upper bound {upper} is below lower bound {lower}.")
+    if language == 'ladder' and len(operands) == 4 and not stored_source:
+        from plc.native_comparison import reversed_integer_band
+        if band := reversed_integer_band(op, operands, plc_model):
+            _fail(f"{path}.operands[1]", f"{op} expects lower bound, upper bound, value, result. "
+                  f"Upper bound {band['upper']} is below lower bound {band['lower']}.")
     coverage = spec.contract_coverage()
     if coverage.get("numeric_and_memory_boundaries") != "source_verified":
         return _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source)
@@ -969,7 +968,9 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     from plc.instruction_constraints import literal_operand_values
     parameters = reviewed_native_operand_parameters(spec, spec.mnemonic, operands, plc_model)
     from plc.native_arithmetic import operand_issue as arithmetic_issue
-    if problem := arithmetic_issue(spec, operands, plc_model):
+    from plc.native_comparison import operand_issue as compare_issue
+    if problem := (arithmetic_issue(spec, operands, plc_model)
+                   or compare_issue(spec.mnemonic, operands, plc_model)):
         _fail(f'{path}.operands[{problem["operand_index"]}]', problem['message'])
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=spec.mnemonic)
     for index in range(len(operands)):

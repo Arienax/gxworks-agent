@@ -2828,6 +2828,8 @@ class InstructionRegistry:
                 target_contracts.extend(arithmetic(payload["native_storage_manuals"]))
                 from plc.native_contacts import contracts as contacts
                 target_contracts.extend(contacts(payload["native_storage_manuals"], target_contracts))
+                from plc.native_comparison import contracts as comparisons
+                target_contracts.extend(comparisons(payload["native_storage_manuals"], target_contracts))
                 from plc.fx5_positioning import positioning_contracts
                 target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))
                 from plc.ql_data import data_contracts

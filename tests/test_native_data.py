@@ -362,7 +362,8 @@ def test_gx3_literals_and_unsigned_limits_are_native_and_model_scoped(cpu):
             assert result['findings'][0]['operand_index'] == 0
         else:
             assert result['status'] != 'failed', result
-        ir = build_instruction_ir([dict(instructions=[dict(op=op, args=args)])], plc_model=cpu)
+        rows = [dict(op='LD', args=['M80']), dict(op=op, args=args)]
+        ir = build_instruction_ir([dict(instructions=rows)], plc_model=cpu)
         valid = PLCCore().validate_project(ir)
         assert valid['valid'] is (reason is None), (line, valid)
 
@@ -399,7 +400,8 @@ def test_ql_decimal_exponent_selection_and_real_only_operands(cpu):
     for op, value, ok in [('EMOV', 'E1.5', True), ('EMOV', 'E1.5+60', False), ('E+', 'K1', False),
                           ('EDMOV', 'E1.5+60', True), ('ED*', 'HFFFF', False)]:
         args = [value, 'D0'] if op.endswith('MOV') else [value, 'D0', 'D10']
-        project = build_instruction_ir([dict(instructions=[dict(op=op, args=args)])], plc_model=cpu)
+        rows = [dict(op='LD', args=['M80']), dict(op=op, args=args)]
+        project = build_instruction_ir([dict(instructions=rows)], plc_model=cpu)
         result = PLCCore().validate_project(project)
         assert result['valid'] is ok, (op, value, result)
 
@@ -452,3 +454,76 @@ def test_native_instruction_symbol_is_not_a_translated_heading(cpu, wrong, accep
                                           plc_model=cpu, language='ladder')
     assert check['status'] == 'failed'
     assert check['findings'][0]['source']['pdf_pages']
+
+
+@pytest.mark.parametrize('cpu', ('FX1N', 'FX2NC', 'FX3S', 'FX3U', 'Q03UDV', 'L02',
+                                 'FX5UJ', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'))
+def test_native_time_comparisons_read_hours_minutes_and_seconds_and_write_three_bits(cpu):
+    verify(cpu, 'TCMP D0 D1 D2 D10 M20', 'D0 D1 D2 D10 D11 D12', 'M20 M21 M22')
+    verify(cpu, 'TCMPP K23 K59 K59 D10 M20', 'D10 D11 D12', 'M20 M21 M22')
+    if not cpu.startswith('MX'):
+        verify(cpu, 'TZCPP D0 D10 D20 M30', 'D0 D1 D2 D10 D11 D12 D20 D21 D22', 'M30 M31 M32')
+    for i, value in enumerate(('K24', 'K60', 'H3C', 'K12')):
+        args = ['K23', 'K59', 'K59', 'D10', 'M20']
+        args[i] = value
+        result = check_instruction_constraints('TCMP', {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+        assert result['status'] == 'failed'
+        problem = result['findings'][0]
+        assert problem['code'] == 'NATIVE_COMPARISON_OPERAND'
+        assert problem['operand_index'] == i and problem['source']['pdf_pages']
+
+
+@pytest.mark.parametrize('cpu', ('FX2N', 'FX3G', 'FX3U', 'FX5U', 'Q03UDV', 'L02', 'R04CPU', 'L04HCPU'))
+def test_real_comparison_writes_all_three_results_in_native_order(cpu):
+    classic = cpu.startswith('FX')
+    op = 'DECMP' if classic else 'ECMP'
+    verify(cpu, op + ' D20 D0 M18', 'D20 D21 D0 D1', 'M18 M19 M20')
+    if not classic:
+        verify(cpu, 'EDZCPP D0 D10 D20 M15', 'D0 D1 D2 D3 D10 D11 D12 D13 D20 D21 D22 D23', 'M15 M16 M17')
+    elif cpu != 'FX3G':
+        verify(cpu, 'DEZCPP D0 D10 D20 M15', 'D0 D1 D10 D11 D20 D21', 'M15 M16 M17')
+    result = check_instruction_constraints(op, {'$OPERANDS': ['D0', 'K10', 'M20']},
+                                           plc_model=cpu, language='ladder')
+    if classic:
+        assert result['status'] != 'failed'
+    else:
+        assert result['findings'][0]['code'] == 'NATIVE_REAL_FORM'
+
+
+@pytest.mark.parametrize('cpu', ('FX5U', 'R04CPU', 'L04HCPU'))
+def test_gx3_unsigned_comparison_variants_stay_distinct_from_pulse_and_contacts(cpu):
+    verify(cpu, 'DCMPP_U D10 D20 M10', 'D10 D11 D20 D21', 'M10 M11 M12')
+    verify(cpu, 'ZCP_U D0 D10 D20 M15', 'D0 D10 D20', 'M15 M16 M17')
+    for op, args in [('CMP_U', ['K-1', 'D20', 'M0']), ('ZCP', ['D0', 'D10', 'D20', 'C1'])]:
+        result = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+        assert result['status'] == 'failed' and result['findings'][0]['code'] in (
+            'NATIVE_INTEGER_RANGE', 'NATIVE_COMPARISON_OPERAND')
+
+
+@pytest.mark.parametrize('cpu', ('MXR300-16', 'MXF100-8', 'MXF100S-8'))
+def test_mx_can_compare_contacts_and_clock_but_has_no_direct_binary_three_coil_form(cpu):
+    from plc.native_scope import native_exclusion
+    for op in ('CMP', 'DCMPP_U', 'DZCP', 'ZCPP_U', 'TZCPP'):
+        assert native_exclusion(op, cpu)
+    for op in ('LD=', 'LDD<_U', 'TCMPP', 'BKCMP='):
+        assert native_exclusion(op, cpu) is None
+
+
+@pytest.mark.parametrize('cpu,clamps', [('FX1N', False), ('FX2N', False), ('FX3U', True),
+                                        ('Q03UDV', True), ('L02', True), ('FX5U', True),
+                                        ('R04CPU', True), ('L04HCPU', True)])
+def test_inverted_zcp_does_not_reorder_saved_limits_or_approve_new_source(cpu, clamps):
+    from plc.ordered_source import build_instruction_ir, validate_ordered_rung
+    from plc.core import PLCCore
+    from plc.native_comparison import reversed_integer_band
+    rows = [dict(op='LD', args=['M20']), dict(op='ZCP', args=['K120', 'K100', 'D4', 'M0'])]
+    program = build_instruction_ir([dict(instructions=rows)], plc_model=cpu)
+    assert PLCCore().validate_project(program)['valid']
+    issue, = [f for f in program['analysis']['findings'] if f['code'] == 'SOURCE_REVERSED_COMPARISON_LIMITS']
+    assert issue['severity'] == 'warning' and issue['source']['pdf_pages']
+    assert (issue['lower'], issue['upper'], issue['effective_upper']) == (120, 100, 120 if clamps else None)
+    with pytest.raises(ValueError, match='[Uu]pper bound|[Uu]nverified|not supported|unsupported'):
+        validate_ordered_rung(dict(rung_id=1, ordered_instructions=rows), plc_model=cpu)
+    assert reversed_integer_band('ZCP', ['HFFFF', 'K0', 'D4', 'M0'], cpu) is None
+    if cpu in ('FX5U', 'R04CPU', 'L04HCPU'):
+        assert reversed_integer_band('ZCP_U', ['HFFFF', 'K0', 'D4', 'M0'], cpu)['lower'] == 65535

@@ -590,6 +590,7 @@ def source_coverage_findings(networks, *, plc_model):
     from plc.scan_operands import tc_finding
     from plc.fx_tables import table_issue
     from plc.static_analysis import _finding
+    from plc.native_comparison import reversed_integer_band
     for network in networks:
         for region in network.get('access_regions', ()):
             if region.get('address_space') != 'direct_access_output':
@@ -668,6 +669,16 @@ def source_coverage_findings(networks, *, plc_model):
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_semantics_unverified',
                     'record_index': row.get('record_index'), 'kind': kind})
+            if kind == 'instruction' and (band := reversed_integer_band(row['op'], row['args'], plc_model)):
+                effective = band['effective_upper']
+                detail = (f"The effective upper bound is {effective}." if effective is not None
+                          else "The result for reversed bounds is unverified on this CPU.")
+                result.append({**_finding('SOURCE_REVERSED_COMPARISON_LIMITS', 'warning',
+                    f"{row['op']} lower limit {band['lower']} exceeds upper limit {band['upper']}. " + detail,
+                    'Check the intended limits without reordering the stored operands.',
+                    rung_ids=[network['rung_id']], networks=[network['id']]),
+                    'category': 'source_applicability', 'opcode': row['op'],
+                    'record_index': row.get('record_index'), 'kind': kind, **band})
             indexed = [operand for operand in row.get('args', []) if indexed_literal_register(operand, plc_model)]
             if kind == 'instruction' and indexed:
                 result.append({**_finding('SOURCE_INDEXED_LITERAL_SEMANTICS_UNVERIFIED', 'unverified',

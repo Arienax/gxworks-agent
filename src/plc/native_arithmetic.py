@@ -206,7 +206,7 @@ def operand_issue(spec, args, model):
     # K/H are converted by the FX5 DEADD family. The E operators and
     # EMOV/DEMOV use column E. Do not extend this to every real conversion.
     e_only = (family in (*_PAGES, 'ql')
-              and re.fullmatch(r'(?:ED?(?:[+*/-]|MOV)P?|(?:LD|AND|OR)ED?[<>=]{1,2})', op)
+              and re.fullmatch(r'(?:ED?(?:[+*/-]|MOV|CMP|ZCP)P?|(?:LD|AND|OR)ED?[<>=]{1,2})', op)
               or family == 'iqf' and op in ('DEMOV', 'DEMOVP'))
     for i, (operand, arg) in enumerate(zip(spec.operands, args)):
         if not isinstance(arg, str) or operand.role.value != 'read':
