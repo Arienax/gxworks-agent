@@ -82,6 +82,18 @@ def test_ordinary_bit_selection_excludes_special_coils_and_unknown_labels():
         assert bind(token) is None
 
 
+@pytest.mark.parametrize('cpu', ['R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8'])
+def test_long_timers_do_not_match_ordinary_coils_or_short_presets(cpu):
+    from plc.instruction_constraints import _device_kind_matches
+    def matches(kinds, operand):
+        return _device_kind_matches({'operand': 'd', 'device_kind': kinds}, ('D',), [operand], cpu)
+    for device in ('LT1', 'LST1'):
+        assert matches(['LT', 'LST'], device)
+        assert not matches(['T', 'ST'], device)
+        assert not matches(['ordinary_bit_excluding_F_T_ST_C_LC'], device)
+        assert matches(['bit_word_timer_counter_excluding_F'], device)
+
+
 def _bound_range_inputs(style='decimal_or_word'):
     table, limits = _typed_device_groups(('T', 'ST'), maximum=32767)
     value = limits['value']

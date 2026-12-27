@@ -136,7 +136,7 @@ def _device_kind_matches(condition, roles, tokens, model):
             raise UnknownInstructionSemantics('operand_device_binding_required')
         address, base = indexed['base'], indexed['base_text']
     prefix = address[0]
-    special = {'T', 'ST', 'C', 'LC', 'F'}
+    special = {'T', 'ST', 'LT', 'LST', 'C', 'LC', 'F'}
     if set(kinds) <= special:
         return prefix in kinds
     if len(kinds) == 1:
@@ -150,7 +150,8 @@ def _device_kind_matches(condition, roles, tokens, model):
             return prefix != 'F' and is_bit_device(base, model)
         if kinds[0] == 'bit_word_timer_counter_excluding_F':
             return prefix != 'F' and (is_bit_device(base, model)
-                                      or prefix in {'T', 'ST', 'C', 'LC', 'D', 'W', 'R', 'SD', 'SW'})
+                                      or prefix in {'T', 'ST', 'LT', 'LST', 'C', 'LC', 'D', 'W', 'R', 'SD', 'SW',
+                                                    'ZR', 'RD', 'FD'})
     raise UnknownInstructionSemantics('device_class_not_formalized')
 
 
