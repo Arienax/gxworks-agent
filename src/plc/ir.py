@@ -904,14 +904,14 @@ def _ordinary_instruction_access(
         if (not any(not r.get('condition') for r in local_regions)
                 and spec is not None and "operand_types" in spec.verified_fields
                 and index < len(spec.operands)):
-            from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address, device_address_radix
+            from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address, device_number_format
             definition = spec.operands[index]
             address = parse_device_address(text, plc_model) if plc_model in SUPPORTED_PLC_MODELS else None
             from plc.device_identity import operand_device_point_count
             points = operand_device_point_count(definition, address, plc_model) if address else definition.device_point_count
             if address and points > 1 and "." not in text:
                 prefix, first = address
-                radix = "X" if device_address_radix(prefix, plc_model) == 16 else "d"
+                radix = device_number_format(prefix, plc_model)
                 extent = {prefix + format(first + offset, radix) for offset in range(points)}
                 if all(parse_device_address(device, plc_model) is not None for device in extent):
                     tokens = extent

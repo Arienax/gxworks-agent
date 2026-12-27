@@ -58,12 +58,16 @@ def normalize_change_scope(value, *, plc_model="FX3U"):
                 raise ValueError("修改范围中的网络和地址必须是非空字符串。")
             item = item.strip()
             if key == "addresses":
-                from plc.validation import parse_device_address
-                parsed = parse_device_address(item, plc_model)
-                if parsed is None:
+                from plc.validation import device_number_format, parse_device_reference
+                ref = parse_device_reference(item, plc_model)
+                if ref is None:
                     raise ValueError("修改范围包含无效 PLC 地址：" + item)
-                prefix, index = parsed
-                item = prefix + (format(index, "o") if plc_model == "FX3U" and prefix in {"X", "Y"} else str(index))
+                prefix = ref["prefix"]
+                item = prefix
+                if ref["text"] != prefix:
+                    item += format(ref["number"], device_number_format(prefix, plc_model))
+                if ref["bit"] is not None:
+                    item += "." + format(ref["bit"], "X")
             if item not in normalized:
                 normalized.append(item)
         result[key] = normalized

@@ -367,3 +367,17 @@ def test_local_routes_require_explicit_read_approval_and_reject_mutating_fields(
     assert observed.status_code == 200, observed.text
     assert observed.json()["values"] == {"X0": 0}
     assert len(reader.calls) == 1
+
+
+@pytest.mark.parametrize("model", ["FX3U", "FX5U"])
+def test_read_authorization_keeps_octal_io_through_repeated_address_normalization(model):
+    expected = ["X10", "X20", "Y17", "Y20", "D20", "M18"]
+    addresses = normalize_read_addresses([" x010 ", "X020", "Y17", "y020", "D20", "M18", "X20"], model)
+    assert addresses == expected
+    assert normalize_read_addresses(addresses, model) == expected
+    with pytest.raises(HardwareError):
+        normalize_read_addresses(["Y18"], model)
+    if model == "FX5U":
+        from plc.device_policy import DevicePolicyError, native_read_plan
+        with pytest.raises(DevicePolicyError, match="GX Works3"):
+            native_read_plan(addresses, model)

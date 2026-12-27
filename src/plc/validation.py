@@ -192,6 +192,11 @@ def device_address_radix(prefix, plc_model="FX3U"):
     return 8 if model == "FX3U" and kind in {"X", "Y"} else 10
 
 
+def device_number_format(prefix, plc_model="FX3U"):
+    """Return the address format for a validated CPU and device family."""
+    return {8: "o", 10: "d", 16: "X"}[device_address_radix(prefix, plc_model)]
+
+
 def parse_device_address(value, plc_model="FX3U"):
     """Parse and range-check a simple Mitsubishi device address.
 
@@ -1306,7 +1311,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 points = 1
             if points > 1:
                 end = parsed[1] + points - 1
-                rendered = format(end, "X") if device_address_radix(parsed[0], plc_model) == 16 else str(end)
+                rendered = format(end, device_number_format(parsed[0], plc_model))
                 if "." in value or parse_device_address(parsed[0] + rendered, plc_model) is None:
                     _fail(operand_path, "Operand memory extent exceeds the verified device allocation")
         else:

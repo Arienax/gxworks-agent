@@ -15,7 +15,7 @@ from functools import lru_cache
 import re
 
 from plc.device_identity import canonical_device
-from plc.validation import device_address_radix, normalize_plc_model, parse_device_address
+from plc.validation import device_number_format, normalize_plc_model, parse_device_address
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,7 @@ class ConditionAnalysis:
         if parsed is None:
             return None
         family, number = parsed
-        radix = "o" if device_address_radix(family, self.model) == 8 else "d"
+        radix = device_number_format(family, self.model)
         values = {family + format(number + offset + i, radix) for i in range(count)}
         if any(parse_device_address(v, self.model) is None for v in values):
             return None
