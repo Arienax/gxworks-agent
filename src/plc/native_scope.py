@@ -126,7 +126,8 @@ _SMALL_U = {'Q00UJ', 'Q00U', 'Q01U'}
 # These FX spellings cannot be selected from the general Q/L native instruction
 # list. A nearby Q instruction can have different operands and preconditions.
 _OTHER_SERIES = {
-    **_p((232, 'MUL DIV'), (234, 'DMUL DDIV')),
+    **_p((224, 'ADD SUB'), (228, 'DADD DSUB'), (232, 'MUL DIV'), (234, 'DMUL DDIV'),
+         (303, 'DEMOV')),
     **_fixed((471, 'SRET'), (510, 'DFROM DFROMP'), (216, 'DECMP DECMPP'),
              (220, 'DEZCP DEZCPP'), (248, 'EADD EADDP DEADD DEADDP ESUB ESUBP DESUB DESUBP'),
              (256, 'EMUL EMULP DEMUL DEMULP EDIV EDIVP DEDIV DEDIVP'),
@@ -225,6 +226,39 @@ def _ql(op, model):
     return None
 
 
+# These are raw ladder spellings. An editor may lower a structured
+# arithmetic request to a different mnemonic before emitting its LD text.
+_REAL_NAMES = set('EADD ESUB EMUL EDIV EBCD EBIN'.split())
+_FX5_NEAR = _REAL_NAMES | set('ECMP EZCP EDCMP EDZCP EREXP EDMOV ED+ ED- ED* ED/'.split())
+_OTHERS_NEAR = _REAL_NAMES | set('DEMOV DEADD DESUB DEMUL DEDIV DEBCD DEBIN DECMP DEZCP'.split())
+_GX3_ARITHMETIC = {
+    'iqf': ('JY997D55801-AC', (80, 81, 82), ()),
+    'iqr': ('SH081266ENG-AF', (111, 112, 113, 114), (78, 79)),
+    'lh': ('SH082172CHN-C', (102, 103, 104, 105), (68, 69)),
+    'mx_r': ('SH082644ENG-E', (162, 163, 164), (131, 132)),
+    'mx_f': ('SH082691ENG-F', (162, 163, 164), (133, 134)),
+}
+
+
+def arithmetic_limit(op, model):
+    """For an exact mnemonic, check the native instruction symbol column."""
+    from plc.native_storage import _family
+    if not model or not op.startswith(('E', 'D', 'A', 'M', 'S')):
+        return None
+    key = _family(model)
+    if key not in _GX3_ARITHMETIC:
+        return None
+    book, real, binary = _GX3_ARITHMETIC[key]
+    if binary and re.fullmatch(r'D?(ADD|SUB|MUL|DIV)P?(_U)?', op):
+        return Limit(book, binary, unavailable=True)
+    near = _FX5_NEAR if key == 'iqf' else _OTHERS_NEAR
+    if op in near or op.removesuffix('P') in near:
+        return Limit(book, real, unavailable=True)
+    if key in ('mx_r', 'mx_f') and re.fullmatch(r'ED?(CMP|ZCP)P?', op):
+        return Limit(book, real, unavailable=True)
+    return None
+
+
 _FX5_NO_S = {
     **_p((936, 'FROM DFROM'), (940, 'TO DTO'), (943, 'FROMD DFROMD'), (946, 'TOD DTOD')),
     **_fixed((485, 'S.DEVLD SP.DEVLD'), (487, 'SP.DEVST')),
@@ -251,6 +285,8 @@ def _limit(op, model):
     if model in _FX:
         from plc.fx_native import fx_limit
         return fx_limit(op, model)
+    if rule := arithmetic_limit(op, model):
+        return rule
     if model.startswith('FX5'):
         return _fx5(op, model)
     if model.startswith('R'):

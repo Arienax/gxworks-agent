@@ -417,12 +417,18 @@ def test_integer_type_alias_uses_the_same_offline_grid(cpu, bits):
 def test_bodymld_real_literals_use_instruction_operand_roles(cpu):
     from gx3.ld_mld import plan_ladder_rungs
 
+    fx = cpu == "FX5U"
+    move = "DEMOVP" if fx else "EDMOVP"
+    compare = (output("DECMP", 60, 75.5, "M0"), output("DEZCP", 50, 60, "gTemp", "M3")) if fx else (
+        output("ECMP", 60, 75.5, "M0"), output("EZCP", 50, 60, "gTemp", "M3"))
+    convert = (output("DEBCD", "D38", "D40"), output("DEBIN", "D40", "D42")) if fx else (
+        output("EDCMP", 60, "D40", "M10"), output("EDZCP", 50, 60, "D44", "M13"))
     rows = [
         rung(dict(kind="compare", op="<", left=60, right="D20", data_type="float"), output("OUT", "Y0")),
         rung(dict(kind="compare", op=">=", left="D20", right=75.5, width="float"), output("OUT", "Y1")),
-        rung([], output("EMOV", 60, "D28"), output("EMOVP", "E60.0", "D30"), output("DEMOVP", 60, "D32")),
-        rung([], output("ECMP", 60, 75.5, "M0"), output("EZCP", 50, 60, "gTemp", "M3")),
-        rung([], output("EBCD", 60, "D40"), output("EBIN", "D40", "D42")),
+        rung([], output("EMOV", 60, "D28"), output("EMOVP", "E60.0", "D30"), output(move, 60, "D32")),
+        rung([], *compare),
+        rung([], *convert),
         rung([], output("E+", "gReal", 60, "D0"), output("E-P", 60, "D2"),
              output("E*P", 60, 2, "D4"), output("E/P", "D6", 2, "D8")),
         rung([], output("MOV", 60, "D20")),
@@ -431,9 +437,11 @@ def test_bodymld_real_literals_use_instruction_operand_roles(cpu):
     assert report["status"] == "passed", report
     assert body.instructions == (
         "LDE< E60 D20", "OUT Y0", "LDE>= D20 E75.5", "OUT Y1",
-        "LD SM400", "EMOV E60 D28", "EMOVP E60 D30", "DEMOVP E60 D32",
-        "LD SM400", "ECMP E60 E75.5 M0", "EZCP E50 E60 gTemp M3",
-        "LD SM400", "EBCD E60 D40", "EBIN D40 D42",
+        "LD SM400", "EMOV E60 D28", "EMOVP E60 D30", f"{move} E60 D32",
+        "LD SM400", "DECMP K60 E75.5 M0" if fx else "ECMP E60 E75.5 M0",
+        "DEZCP K50 K60 gTemp M3" if fx else "EZCP E50 E60 gTemp M3",
+        "LD SM400", "DEBCD D38 D40" if fx else "EDCMP E60 D40 M10",
+        "DEBIN D40 D42" if fx else "EDZCP E50 E60 D44 M13",
         "LD SM400", "E+ gReal E60 D0", "E-P E60 D2", "E*P E60 E2 D4", "E/P D6 E2 D8",
         "LD SM400", "MOV K60 D20",
     )
@@ -550,3 +558,31 @@ def test_replace_and_append_keep_end_and_original(tmp_path):
     assert source.read_bytes() == original
     with pytest.raises(GX3FormatError, match="X10"):
         write_ld_rungs(source, [rung(contact("X8"), output("OUT", "M0"))])
+
+
+@pytest.mark.parametrize("cpu,op,args", [
+    ("FX5U", "EDMOV", [1.5, "D0"]), ("R04CPU", "DEMOV", [1.5, "D0"]),
+    ("FX5U", "ECMP", ["D10", "D20", "M0"]), ("FX5U", "EZCPP", ["D0", "D2", "D4", "M0"]),
+    ("FX5U", "EADD", ["D0", "D10", "D20"]), ("R04CPU", "DEADD", ["D0", "D10", "D20"]),
+    ("FX5U", "DEBCD", [10, "D0"]), ("FX5U", "DEBIN", ["E1.5", "D10"]),
+    ("FX5U", "ADD", [10, "D0"]), ("FX5U", "SUB", ["D1", "D0"]),
+    ("FX5U", "+_U", [-1, "D0"]), ("R04CPU", "D+P_U", [4294967296, "D0", "D10"]),
+    ("R04CPU", "ED*", [5, "D0"]), ("R04CPU", "EDMOV", ["E1.5+309", "D0"]),
+    ("FX5U", "EMOV", ["E-0", "D0"]), ("R04CPU", "EMOV", ["E1.5-80", "D0"])])
+def test_gx3_arithmetic_rejects_mixed_cpu_and_illegal_numeric_forms(cpu, op, args):
+    from gx3.ld_mld import plan_ladder_rungs
+    report, body = plan_ladder_rungs([rung([], output(op, *args))], plc_model=cpu)
+    assert body is None and report["error_count"] == 1, report
+
+
+def test_gx3_real_exponents_and_symbol_aliases_are_preserved_by_the_editor():
+    from gx3.ld_mld import plan_ladder_rungs
+    report, body = plan_ladder_rungs([
+        rung([], output("EDMOV", "E1.5+60", "D10"), output("ED+", 1.5e-60, "D20", "D24")),
+        rung([], output("EMOV", "E1.5E-20", "D30"), output("D+P_U", 4294967295, "D50", "D60")),
+        rung([], output("ADD", 1, "D70"))], plc_model="R04CPU")
+    assert report["status"] == "passed", report
+    assert body.instructions == (
+        "LD SM400", "EDMOV E1.5+60 D10", "ED+ E1.5-60 D20 D24",
+        "LD SM400", "EMOV E1.5-20 D30", "D+P_U K4294967295 D50 D60",
+        "LD SM400", "+ K1 D70")

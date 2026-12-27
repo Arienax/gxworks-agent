@@ -165,7 +165,10 @@ def _output(node, cpu, path):
             values, paths = [node["device"]], [path + ".device"]
         else:
             values = node.get("args")
-            inplace = _INPLACE_ARITHMETIC.get({"ADD": "+", "SUB": "-"}.get(op, op))
+            # On iQ-F ADD and SUB also set flags and take three operands.
+            # Only iQ-R treats these editor names as aliases of + and -.
+            symbol = {"ADD": "+", "SUB": "-"}.get(op, op) if cpu in IQR_LD_CPUS else op
+            inplace = _INPLACE_ARITHMETIC.get(symbol)
             if inplace and isinstance(values, list) and len(values) == 2:
                 form = inplace
             suggestion = "请提供 2 或 3 个操作数。" if inplace else f"请提供 {len(form.types)} 个操作数。"

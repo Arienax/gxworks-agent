@@ -5,10 +5,8 @@
 """Route structured GX3 ladder to the grid writer or Mitsubishi instruction list."""
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from math import isfinite
 import json
 import re
-import struct
 
 from plc.identifiers import GX3_NAME, GX3_NAME_PART, gx3_name
 from plc.st_frontend import STParseError, parse_body
@@ -30,15 +28,16 @@ _CONTACT_TYPES = dict(no="NO", nc="NC", rising="P", falling="F")
 _COMPARISON_TYPES = {**_INTEGER_WIDTHS, "float": "float", "string": "string"}
 _UNCONDITIONAL = {"FOR", "NEXT", "FEND", "SRET", "IRET"}
 _OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LC"}
-_REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:E[+-]?[0-9]+)?)", re.ASCII | re.I)
+_REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(?:E([+-]?[0-9]+)|([+-][0-9]+))?", re.ASCII | re.I)
 _INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
 _SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
 _REFERENCE = re.compile(rf"@?{GX3_NAME}(?:[.\\]{GX3_NAME}|{_SUBSCRIPT})*")
 _BIT_REFERENCE = re.compile(_REFERENCE.pattern + r"\.[0-9]+")
-_REAL_ARITHMETIC = {"E" + symbol + suffix for symbol in "+-*/" for suffix in ("", "P")}
-# EBIN reads packed decimal notation and writes REAL. Only EBCD reads a REAL source.
-_REAL_SOURCES = {"EMOV": 1, "EMOVP": 1, "DEMOV": 1, "DEMOVP": 1, "EBCD": 1, "EBCDP": 1,
-                 "ECMP": 2, "ECMPP": 2, "EZCP": 3, "EZCPP": 3}
+_REAL_ARITHMETIC = {prefix + symbol + suffix for prefix in ("E", "ED")
+                    for symbol in "+-*/" for suffix in ("", "P")}
+_REAL_SOURCES = {op + suffix: count for suffix in ("", "P") for op, count in
+                 (("EMOV", 1), ("DEMOV", 1), ("EDMOV", 1), ("ECMP", 2), ("EDCMP", 2),
+                  ("EZCP", 3), ("EDZCP", 3))}
 _BODY_MLD_CAPABILITIES = ("float_compare", "string_compare", "extended_outputs", "branches",
                           "INLINE_ST", "fb_call", "fun_call", "I[n]")
 
@@ -122,22 +121,33 @@ def _extended_condition(node, depth=0):
     return isinstance(items, list) and any(_extended_condition(item, depth + 1) for item in items)
 
 
-def _real_constant(value, path):
-    try:
-        single = struct.unpack(">f", struct.pack(">f", float(value)))[0]
-    except OverflowError:
-        single = float("inf")
-    _require(isfinite(single) and (single != 0 or value == 0), path, "GX3_LD_FLOAT_RANGE",
-             "浮点常量超出有限单精度范围。", "请填写有限且可转换为单精度的数值。")
+def _real_constant(value, path, cpu, bits):
+    from plc.native_arithmetic import gx3_real_value
+    precision = "双精度" if bits == 64 else "单精度"
+    message = f"该常量不能表示为{precision}实数。"
+    suggestion = f"请填写有效的{precision}数值或 E 常量。"
+    _require(value.is_finite() and (not value or -308 <= value.adjusted() <= 308),
+             path, "GX3_LD_FLOAT_RANGE", message, suggestion)
     if not value:
-        return "E-0" if value.is_signed() else "E0"
-    literal = format(value, "f")
-    return "E" + (literal.rstrip("0").rstrip(".") if "." in literal else literal)
+        _require(not value.is_signed(), path, "GX3_LD_FLOAT_RANGE", message, suggestion)
+        return "E0"
+    # Plain decimal has a narrower range than exponential input. Never
+    # expand an out-of-range exponent into a long decimal character string.
+    lo, hi = (-20, 20) if bits == 64 else (-10, 11)
+    if lo <= value.adjusted() <= hi:
+        literal = format(value, "f")
+        token = "E" + (literal.rstrip("0").rstrip(".") if "." in literal else literal)
+    else:
+        coefficient, exponent = format(value, "E").split("E")
+        token = "E" + coefficient + exponent
+    _require(len(token) <= 512 and gx3_real_value(token, cpu, bits) is not None,
+             path, "GX3_LD_FLOAT_RANGE", message, suggestion)
+    return token
 
 
-def _operand(value, cpu, path, *, real=False):
+def _operand(value, cpu, path, *, real=False, bits=32):
     if type(value) is float or (real and type(value) is int):
-        return _real_constant(Decimal(str(value) if type(value) is float else value), path)
+        return _real_constant(Decimal(str(value) if type(value) is float else value), path, cpu, bits)
     if type(value) is int and -(1 << 63) <= value < (1 << 63):
         return f"K{value}"
     token = value.strip() if isinstance(value, str) else ""
@@ -145,11 +155,12 @@ def _operand(value, cpu, path, *, real=False):
         match = _REAL_LITERAL.fullmatch(token) if len(token) <= 512 else None
         if match:
             try:
-                constant = Decimal(match[1])
+                exponent = match[2] or match[3]
+                constant = Decimal(match[1] + ("E" + exponent if exponent else ""))
             except InvalidOperation:
-                raise _InvalidRung(path, "GX3_LD_FLOAT_RANGE", "浮点常量超出有限单精度范围。",
-                                   "请填写有限且可转换为单精度的数值。") from None
-            return _real_constant(constant, path)
+                raise _InvalidRung(path, "GX3_LD_FLOAT_RANGE", "实数常量超出可表示范围。",
+                                   "请检查有效数字及指数。") from None
+            return _real_constant(constant, path, cpu, bits)
         _require(len(token) <= 512 and _REFERENCE.fullmatch(token) and not _INTEGER_LITERAL.fullmatch(token)
                  and token.upper() not in {"TRUE", "FALSE"}, path, "GX3_LD_REAL_OPERAND",
                  "实数源操作数需要 REAL 设备或标签、JSON 数值或 E 常量。",
@@ -260,9 +271,30 @@ def _command(node, cpu, path, inline):
         op = "OUT"
     if cpu in IQR_LD_CPUS:
         op = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/"}.get(op, op)
+    from plc.native_scope import arithmetic_limit
+    if arithmetic_limit(op, cpu):
+        raise _InvalidRung(path + ".op", "GX3_LD_OUTPUT_OP", f"{cpu} 没有 {op} 梯形图指令。",
+                           "请按所选机型的指令符号和数据类型填写。")
+    if cpu in IQF_LD_CPUS and op in ("DEBCD", "DEBCDP", "DEBIN", "DEBINP"):
+        for i, arg in enumerate(args):
+            _require(isinstance(arg, str) and _REFERENCE.fullmatch(arg.strip())
+                     and not _INTEGER_LITERAL.fullmatch(arg.strip()) and not _REAL_LITERAL.fullmatch(arg.strip()),
+                     f"{path}.args[{i}]", "GX3_LD_REAL_OPERAND", f"{op} 需要软元件或标签。",
+                     "请填写存储数值的首地址。")
     real_sources = (1 if len(args) == 2 else 2) if op in _REAL_ARITHMETIC else _REAL_SOURCES.get(op, 0)
-    return op, [_operand(value, cpu, f"{path}.args[{i}]", real=i < real_sources)
+    bits = 64 if op.startswith("ED") else 32
+    operands = [_operand(value, cpu, f"{path}.args[{i}]", real=i < real_sources, bits=bits)
                 for i, value in enumerate(args)]
+    from plc.native_arithmetic import FORMS, operand_issue
+    if (op, "iqf" if cpu in IQF_LD_CPUS else "iqr") in FORMS:
+        from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+        signature = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(op, cpu=cpu).spec
+        _require(signature.accepts_arity(len(operands)), path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 操作数个数有误。", "请按所选机型的指令图填写。")
+        if issue := operand_issue(signature.for_operand_count(len(operands)), operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", "GX3_LD_ARGUMENTS",
+                               f"{op} 常量超出当前操作数允许的格式或范围。", "请检查符号、位宽和常量前缀。")
+    return op, operands
 
 
 def _row_commands(rows, cpu, path, inline):

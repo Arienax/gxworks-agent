@@ -74,7 +74,16 @@ def test_packed_bytes_and_nibbles(cpu):
     verify(cpu, 'UNIP D0 D10 K3', 'D0 D1 D2', 'D10')
     for op in ('BTOWP', 'WTOB', 'DISP', 'UNI'):
         verify(cpu, op + ' D0 D10 K0', '', '')
-    verify(cpu, 'DSWAP D0', 'D0 D1', 'D0 D1')
+    if cpu in ('R16PCPU', 'R08PSFCPU'):
+        # SH-081266ENG-AF pp.560-561. The symbol row differs from SWAP.
+        from plc.native_scope import native_exclusion
+        from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+        for op in ('DSWAP', 'DSWAPP'):
+            assert native_exclusion(op, cpu)['source']['pdf_pages'] == [561]
+            assert registry.resolve_source_form(op, 1, cpu=cpu) is None
+            assert not analyze_instruction_access(op, ['D0'], plc_model=cpu)[1]
+    else:
+        verify(cpu, 'DSWAP D0', 'D0 D1', 'D0 D1')
     verify(cpu, 'SWAPP D0', 'D0', 'D0')
     flags = 'M8022' if cpu.startswith('FX3') else 'SM700 SM8022' if cpu.startswith('FX5') else 'SM700'
     verify(cpu, 'SFL D0 K18', 'D0', 'D0 ' + flags)
@@ -427,3 +436,19 @@ def test_reading_a_saved_comparison_does_not_grant_a_call_in_a_new_language():
     assert [a.word_count for a in saved.operands] == [4, 4]
     if owner.get('call_admission_details', {}).get('interfaces') == ['fbd']:
         assert registry.resolve(op, cpu=cpu, operand_count=2) is None
+
+
+@pytest.mark.parametrize('cpu,wrong,accepted', [
+    ('Q03UDV', 'ADD', '+'), ('Q00J', 'DADDP', 'D+P'), ('L02', 'DEMOVP', 'EDMOVP'),
+    ('FX5U', 'EDMOV', 'DEMOV'), ('FX5S', 'ECMP', 'DECMP'), ('FX5UJ', 'EADD', 'DEADD'),
+    ('R04CPU', 'DADDP_U', 'D+P_U'), ('R08ENCPU', 'DEMOV', 'EDMOV'),
+    ('L04HCPU', 'DEADD', 'E+'), ('L08HCPU', 'DECMPP', 'ECMPP'),
+    ('MXR300-16', 'EDCMP', 'ED+'), ('MXF100-8', 'ECMP', 'E+'), ('MXF100S-8', 'DEADD', 'E+')])
+def test_native_instruction_symbol_is_not_a_translated_heading(cpu, wrong, accepted):
+    from plc.native_scope import native_exclusion
+    assert native_exclusion(wrong, cpu)['code'] == 'PLC_NATIVE_CPU_UNAVAILABLE'
+    assert native_exclusion(accepted, cpu) is None
+    check = check_instruction_constraints(wrong, {'$OPERANDS': ['D10', 'D20', 'D30']},
+                                          plc_model=cpu, language='ladder')
+    assert check['status'] == 'failed'
+    assert check['findings'][0]['source']['pdf_pages']
