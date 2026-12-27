@@ -20,6 +20,8 @@ _NIBBLES = ('DIS', 'UNI')
 _SWAP = ('SWAP', 'DSWAP')
 _SHIFTS = ('SFR', 'SFL')
 _SEARCH = ('SER', 'DSER')
+_MIN_MAX = ('SERMM', 'DSERMM')
+_BIT = ('BON', 'DBON')
 _GX3 = ('iqf', 'iqr', 'lh', 'mx_r', 'mx_f')
 _ORDER = _REDUCE + _BYTES + _NIBBLES + _SWAP + _SHIFTS + _SEARCH
 _PAGES = {
@@ -35,6 +37,13 @@ _PAGES = {
 
 
 def _forms():
+    for family, first in zip(_GX3, (854, 733, 678, 711, 718)):
+        for ops, page in [(_MIN_MAX, first), (_BIT, {'iqr': 741, 'lh': 684}.get(family))]:
+            if page:
+                for index, op in enumerate(ops):
+                    for suffix in ('', 'P'):
+                        start = page + 2 * index
+                        yield (op + suffix, family), (op, (start, start + 1))
     for family, pages in _PAGES.items():
         for base, page in zip(_ORDER, pages):
             if not page:
@@ -53,10 +62,15 @@ _NAMES = {op for op, _ in FORMS}
 
 
 def layout(base, family):
-    double = base in ('DSER', 'DMEAN', 'DWSUM', 'DSWAP')
+    double = base in ('DSER', 'DMEAN', 'DWSUM', 'DSWAP', 'DSERMM', 'DBON')
     word = 'dword' if double else 'word'
     # R pp.333,403,535 specify [n+1,n] even though n counts elements.
     n = _slot('N', kind=word if family == 'fx3' else 'word')
+    if base in _BIT:
+        return [_slot('S', kind=word), _slot('D', 'write', 'bit'), n]
+    if base in _MIN_MAX:
+        return [_slot('S1', kind=word), _slot('S2', kind=word),
+                _slot('D', 'write', count=10 if double else 5), n]
     if base in _SEARCH:
         slots = [_slot('S1', kind=word), _slot('S2', kind=word), _slot('D', 'write', count=10 if double else 5)]
         return [dict(s, digit_groups_max=8 if double else 4) for s in slots] + [n]
@@ -111,7 +125,7 @@ def grouped_bit_count(spec, op, model, index, groups):
         return None
     if not matches(spec, op, model):
         return None
-    family, base, _ = qualified(op, model)
+    _, base, _ = qualified(op, model)
     bits = groups * 4
     if base in _SHIFTS:
         return bits if index == 0 else None
@@ -138,10 +152,10 @@ def parameters(spec, op, args, model):
         result[i].append(dict(name=names[i], word_device_layout=dict(
             word_count=count, device_unit_bits=16, single_scalar=False, head_storage_only=False)))
 
-    if base in _REDUCE + _SEARCH:
+    if base in _REDUCE + _SEARCH + _MIN_MAX:
         double = base.startswith('D')
         span(0, ('2*' if double else '') + names[-1])
-        if base in _SEARCH:
+        if base in _SEARCH + _MIN_MAX:
             span(2, 10 if double else 5)
         elif base in ('WSUM', 'DWSUM'):
             span(1, 4 if double else 2)
@@ -169,10 +183,14 @@ def no_operation(op, args, model):
     from plc.native_timing import no_operation as timer_inactive
     if ql_inactive(op, args, model) or timer_inactive(op, args, model):
         return True
-    if not isinstance(args, (list, tuple)) or len(args) != 3 or not (found := qualified(op, model)):
+    if not isinstance(args, (list, tuple)) or not (found := qualified(op, model)):
         return False
     from plc.fx_tables import _number
     family, base, _ = found
+    if base in _MIN_MAX:
+        return family in _GX3[1:] and len(args) == 4 and _number(args[3]) == 0
+    if len(args) != 3:
+        return False
     inactive = base in _BYTES + _NIBBLES or (family in _GX3[1:] and base in ('MEAN', 'DMEAN'))
     return inactive and _number(args[2]) == 0
 
@@ -195,6 +213,10 @@ def operand_issue(op, args, model):
     minimum, maximum = 0, 65535
     if base in _SEARCH:
         minimum, maximum = 1, 128 if base == 'DSER' else 256
+    elif base in _MIN_MAX and family == 'iqf':
+        minimum = 1
+    elif base in _BIT:
+        maximum = 31 if base == 'DBON' else 15
     elif base in _REDUCE:
         if family in ('fxu', 'fx2n', 'fx3') and base in ('MEAN', 'DMEAN'):
             minimum, maximum = 1, 64

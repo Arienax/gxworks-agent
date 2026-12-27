@@ -1223,7 +1223,7 @@ class InstructionRegistry:
         token = str(mnemonic or '').strip().upper()
         source = self._source_forms.get((target_family(cpu), token, operand_count))
         if source is not None and operand_count in source_instruction_arities(token, cpu):
-            if token in ('STMR', 'TO', 'TOP', 'DTO', 'DTOP'):
+            if token in ('STMR', 'TTMR', 'TO', 'TOP', 'DTO', 'DTOP'):
                 from plc.ql_data import matching
                 from plc.native_timing import matches as timing_matches
                 scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)

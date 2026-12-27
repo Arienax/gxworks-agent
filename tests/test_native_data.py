@@ -149,3 +149,39 @@ def test_timing_operand_validation(cpu, line, slot):
     result = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
     assert result['status'] == 'failed'
     assert result['findings'][0]['operand_index'] == slot
+
+
+@pytest.mark.parametrize('cpu', ('FX5U', 'FX5UC', 'R04CPU', 'L04HCPU', 'Q03UDV', 'L02'))
+def test_double_hour_meter_stops_before_fourth_word(cpu):
+    verify(cpu, 'HOURM D0 D10 M7', 'D0 D10 D11', 'D10 D11 M7')
+    verify(cpu, 'DHOURM D0 D10 M7', 'D0 D1 D10 D11 D12', 'D10 D11 D12 M7')
+
+
+@pytest.mark.parametrize('cpu', ('FXU', 'FX2N', 'FX3U', 'FX5UJ', 'FX5UC', 'Q03UDV', 'Q02H', 'L02',
+                                 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100S-8'))
+def test_teaching_timer_uses_neighbour_for_measurement(cpu):
+    verify(cpu, 'TTMR D10 K2', 'D11', 'D10 D11')
+    if not cpu.startswith('FX'):
+        verify(cpu, 'TTMR D10 K3', '', '')
+
+
+@pytest.mark.parametrize('cpu', ('FX5S', 'FX5U', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100S-8'))
+def test_search_extrema_differs_from_q_ser(cpu):
+    verify(cpu, 'SERMM D0 D10 D20 K2', 'D0 D1 D10', 'D20 D21 D22 D23 D24')
+    verify(cpu, 'DSERMMP D0 D10 D20 K2', 'D0 D1 D2 D3 D10 D11', 'D20 D21 D22 D23 D24 D25 D26 D27 D28 D29')
+    if not cpu.startswith('FX'):
+        verify(cpu, 'SERMM D0 D10 D20 K0', '', '')
+    else:
+        result = check_instruction_constraints('SERMM', {'$OPERANDS': ['D0', 'D10', 'D20', 'K0']},
+                                               plc_model=cpu, language='ladder')
+        assert result['status'] == 'failed'
+
+
+@pytest.mark.parametrize('cpu', ['R04CPU', 'L04HCPU'])
+def test_native_bit_test_destination_precedes_index(cpu):
+    verify(cpu, 'DBON D0 M0 D5', 'D0 D1 D5', 'M0')
+    verify(cpu, 'BONP D0 M0 D5', 'D0 D5', 'M0')
+    result = check_instruction_constraints('DBON', {'$OPERANDS': ['D0', 'M0', 'K32']},
+                                           plc_model=cpu, language='ladder',
+                                           context={'cpu_version': 17, 'software_version': '1.020W'})
+    assert result['status'] == 'failed'

@@ -45,6 +45,15 @@ def _pages(family, op, page):
 
 PAGES = {(op, family): _pages(family, op, page) for family, pages in _BOOKS.items()
          for op, page in zip(_COLUMNS, pages) if page}
+for _group, _p in {'fxu': 198, 'fx2n': 210, 'fx3': 409, 'ql': 342, 'iqf': 775,
+                   'iqr': 1040, 'lh': 961, 'mx_r': 991, 'mx_f': 1002}.items():
+    PAGES['TTMR', _group] = tuple(range(_p, _p + (1 if _group in ('fxu', 'fx2n') else 3 if _group == 'iqf' else 2)))
+for _group, _p in {'iqf': 932, 'iqr': 1142, 'lh': 1058, 'ql': 703}.items():
+    for _op in ('HOURM', 'DHOURM'):
+        _start = _p + (1 if _group == 'ql' else 2) * int(_op == 'DHOURM')
+        PAGES[_op, _group] = (_start,) if _group == 'ql' else (_start, _start + 1)
+_NAMES = {op for op, _ in PAGES}
+_METERS = ('HOUR', 'DHOUR', 'HOURM', 'DHOURM')
 
 
 def _clocks(family):
@@ -67,9 +76,12 @@ def layout(op, family):
     if op == 'MTR':
         return [dict(_slot('S', kind='bit'), device_prefixes=['X'], bit_count=16 if family in _WIDE else 8),
                 dict(_slot('D1', 'write', 'bit'), device_prefixes=['Y']), _slot('D2', 'write', 'bit'), _slot('N')]
-    if op in ('HOUR', 'DHOUR'):
-        return [_slot('S', kind='dword' if op == 'DHOUR' else 'word'),
-                _slot('D1', 'read_write', count=3 if op == 'DHOUR' else 2), _slot('D2', 'write', 'bit')]
+    if op in _METERS:
+        double = op.startswith('D')
+        return [_slot('S', kind='dword' if double else 'word'),
+                _slot('D1', 'read_write', count=3 if double else 2), _slot('D2', 'write', 'bit')]
+    if op == 'TTMR':
+        return [_slot('D', 'write', count=2), _slot('N' if family.startswith('fx') else 'S')]
     if op == 'DUTY':
         return [_slot('N1'), _slot('N2'), dict(_slot('D', 'write', 'bit'),
                 device_prefixes=['M' if family == 'fx3' else 'SM'], allowed_devices=_clocks(family))]
@@ -79,6 +91,8 @@ def layout(op, family):
 def contracts(manuals):
     from plc.native_scope import native_exclusion
     for (op, family), pages in PAGES.items():
+        if op == 'TTMR' and family in ('fx3', 'ql'):
+            continue
         if op == 'DHOUR' or (family == 'fx3' and op in ('RAMP', 'ROTC', 'ANS', 'STMR')):
             continue  # Individual contracts also record device classes.
         cpus = sorted(m for m, key in _families().items() if key == family and not native_exclusion(op, m))
@@ -87,7 +101,7 @@ def contracts(manuals):
 
 
 def _qualified(op, model):
-    if op not in _COLUMNS or not model or (family := _family(model)) is None or (op, family) not in PAGES:
+    if op not in _NAMES or not model or (family := _family(model)) is None or (op, family) not in PAGES:
         return None
     from plc.native_scope import native_exclusion
     return family if not native_exclusion(op, model) else None
@@ -111,7 +125,9 @@ def parameters(spec, op, args, model):
         return None
     names, family = spec.native_operand_order, _family(model)
     result = [[] for _ in args]
-    if op == 'STMR':
+    if op == 'TTMR':
+        result[0].append(_mixed(names[0], False, ['write', 'read_write']))
+    elif op == 'STMR':
         result[2].append(dict(name=names[2], occupied_bit_count=4))
     elif op == 'MTR':
         width = 16 if family in _WIDE else 8
@@ -120,10 +136,10 @@ def parameters(spec, op, args, model):
     elif op == 'ROTC':
         result[0].append(_mixed(names[0], False, ['read_write', 'read', 'read']))
         result[3].append(_mixed(names[3], True, ['read'] * 3 + ['write'] * 5))
-    elif op in ('RAMP', 'RAMPF', 'RAMPQ', 'HOUR', 'DHOUR'):
-        pos = 1 if op in ('HOUR', 'DHOUR') else 2
+    elif op in ('RAMP', 'RAMPF', 'RAMPQ', *_METERS):
+        pos = 1 if op in _METERS else 2
         result[pos].append(dict(name=names[pos], word_device_layout=dict(
-            word_count=3 if op == 'DHOUR' else 2, device_unit_bits=16, single_scalar=False)))
+            word_count=3 if op in ('DHOUR', 'DHOURM') else 2, device_unit_bits=16, single_scalar=False)))
         if op == 'RAMPQ':
             result[4].append(_mixed(names[4], True, ['write', 'read']))
     return result
@@ -151,9 +167,13 @@ def state_access(spec, op, args, model, reads, writes):
 
 
 def no_operation(op, args, model):
-    if op not in ('RAMPQ', 'STMR', 'MTR') or not isinstance(args, (list, tuple)):
+    if op not in ('RAMPQ', 'STMR', 'MTR', 'TTMR') or not isinstance(args, (list, tuple)):
         return False
     family = _qualified(op, model)
+    if op == 'TTMR' and family in (*_WIDE, 'ql') and len(args) == 2:
+        from plc.fx_tables import _number
+        n = _number(args[1])
+        return n is not None and not 0 <= n <= 2
     if family not in _WIDE or len(args) != len(layout(op, family)):
         return False
     from plc.fx_tables import _number
@@ -181,7 +201,11 @@ def operand_issue(op, args, model):
                     sources=[dict(manual_number=source['manual'], revision=source['revision'],
                                   pdf_pages=list(PAGES[op, family]))])
 
-    if op in ('ANS', 'STMR'):
+    if op == 'TTMR':
+        n = _number(args[1])
+        if family not in (*_WIDE, 'ql') and n is not None and not 0 <= n <= 2:
+            return issue(1, 'multiplier selector is 0, 1 or 2')
+    elif op in ('ANS', 'STMR'):
         timer = parse_device_address(str(args[0]), model)
         if timer is not None and (timer[0] != 'T' or family.startswith('fx') and timer[1] > 199):
             return issue(0, 'expected T0..T199' if family.startswith('fx') else 'expected a T timer')
