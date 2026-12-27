@@ -2800,7 +2800,8 @@ class InstructionRegistry:
             target_contracts.extend(contracts)
             target_contracts.extend(_word_logic_contracts(payload.get("word_logic_contracts", [])))
             if "native_storage_manuals" in payload:
-                from plc.native_storage import storage_contracts
+                from plc.native_storage import add_move_widths, storage_contracts
+                add_move_widths(contracts, payload["native_storage_manuals"])
                 target_contracts.extend(storage_contracts(payload["native_storage_manuals"]))
                 from plc.fx5_positioning import positioning_contracts
                 target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))

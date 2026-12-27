@@ -499,6 +499,30 @@ def test_indexed_integer_detection_does_not_treat_plain_literals_labels_or_group
                    for row in program['analysis']['findings'])
 
 
+@pytest.mark.parametrize('cpu,source', [('FX1N', 'K30V0'), ('FX2N', 'K30V0'), ('FX3G', 'K1Z1'),
+                                        ('FX3U', 'K30V0'), ('FX5U', 'K0Z1'), ('Q00J', 'K4Z0'),
+                                        ('Q03UDV', 'K2Z2'), ('L02', 'K0Z1'), ('R04CPU', 'H1Z0'),
+                                        ('L04HCPU', 'K1Z2'), ('MXR300-16', 'K2Z2'), ('MXF100S-8', 'K1Z0')])
+def test_ordered_indexed_literal_and_digit_group_are_distinct(cpu, source):
+    from plc.ordered_source import build_instruction_ir, indexed_literal_register
+    from plc.core import PLCCore
+    assert indexed_literal_register(source, cpu) == source[-2:]
+    assert indexed_literal_register('K4M0Z0', cpu) is None
+    if cpu not in ('FX1N', 'FX2N', 'FX3G', 'FX3U'):
+        assert indexed_literal_register('K1V0', cpu) is None
+    for args in ([source, 'D0'], ['D0', source], ['K5M0', 'D0']):
+        program = build_instruction_ir([{'instructions': [{'op': 'MOV', 'args': args}]}], plc_model=cpu)
+        report = PLCCore().validate_project(program)
+        if args[0] == source:
+            assert report['status'] == 'unverified'
+            assert program['networks'][0]['reads'] == [source[-2:]]
+        else:
+            assert report['counts']['error'], (cpu, args, report)
+    for op, group in [('MOV', 'K4M0'), ('DMOVP', 'K8M0')]:
+        program = build_instruction_ir([{'instructions': [{'op': op, 'args': [group, 'D0']}]}], plc_model=cpu)
+        assert not PLCCore().validate_project(program)['counts']['error']
+
+
 def test_indexed_integer_source_execution_remains_unknown_instead_of_using_a_plain_constant():
     from plc.ordered_source import build_instruction_ir
     from plc.ir import ir_to_ladder

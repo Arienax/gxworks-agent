@@ -965,6 +965,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     from plc.instructions import (reviewed_native_operand_parameters, operand_numeric_bound,
                                   reviewed_comment_device_identity, reviewed_module_selector_value)
     from plc.device_identity import digit_specified_operand_reference
+    from plc.ordered_source import indexed_literal_register
     from plc.instruction_constraints import literal_operand_values
     parameters = reviewed_native_operand_parameters(spec, spec.mnemonic, operands, plc_model)
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=spec.mnemonic)
@@ -1025,8 +1026,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 if form is not None and form not in address_forms:
                     _fail(f'{path}.operands[{index}]', 'External address form is not source-authorized for this operand')
             if parameter.get('index_modification_allowed') is False:
-                from plc.ordered_source import indexed_literal_register
-                if parse_indexed_device_address(value, plc_model) or indexed_literal_register(value):
+                if parse_indexed_device_address(value, plc_model) or indexed_literal_register(value, plc_model):
                     _fail(f'{path}.operands[{index}]', 'Index modification is not source-authorized for this operand')
             forbidden = parameter.get('forbidden_device_prefixes', [])
             if any(re.fullmatch(re.escape(prefix) + r'[0-9A-F]+', value) for prefix in forbidden):
@@ -1138,7 +1138,8 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 if parameter.get('passing') == 'device_reference' and value.startswith(('"', "'")):
                     _fail(f'{path}.operands[{index}]', 'Expected a storage device reference')
                 digit = None
-                if definition is not None and definition.digit_groups_max and re.match(r'K\d+[A-Z]', value):
+                if (definition is not None and definition.digit_groups_max and re.match(r'K\d+[A-Z]', value)
+                        and not indexed_literal_register(value, plc_model)):
                     try:
                         digit = digit_specified_operand_reference(value, plc_model,
                             maximum_groups=definition.digit_groups_max)
@@ -1173,7 +1174,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 if limits.get('index_modification') is False:
                     from plc.device_identity import external_operand_reference
                     external = external_operand_reference(value, plc_model)
-                    if indexed or external and external['indexed']:
+                    if indexed or external and external['indexed'] or indexed_literal_register(value, plc_model):
                         _fail(f'{path}.operands[{index}]', 'Index modification is not source-authorized for this operand')
     # Source-qualified ranges do not require an inferred machine type. Keep
     # width, storage extent and type checks behind their independent review.
@@ -1241,6 +1242,12 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 # The source keeps its hardware-qualified address and explicit
                 # unverified finding. No ordinary-device access is certified.
                 continue
+        if (allow_indexed_literals and definition.role not in {'write', 'read_write'}
+                and definition.data_type in {'word', 'dword'} and indexed_literal_register(value, plc_model)):
+            # JY997D16601-R pp.151,166: K30V0 modifies the constant,
+            # K4M0Z0 modifies the group head. Only preserve the former
+            # in saved source with the explicit unverified finding.
+            continue
         if definition.digit_groups_max and re.match(r"K\d+[A-Z]", value, re.I):
             from plc.device_identity import digit_specified_operand_devices
             try:
@@ -1252,13 +1259,6 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             if grouped is None or len(grouped) > definition.digit_groups_max * 4:
                 _fail(operand_path, "Digit-specified operand exceeds the source-verified width")
             continue
-        if (allow_indexed_literals and definition.role not in {'write', 'read_write'}
-                and definition.data_type in {'word', 'dword'}):
-            from plc.ordered_source import indexed_literal_register
-            if indexed_literal_register(value):
-                # Preserved ordered source reports this value as unverified;
-                # lexical storage acceptance is not a numeric/type proof.
-                continue
         indexed = parse_indexed_device_address(value, plc_model)
         typed_device = indexed["base_text"] if indexed else value
         parsed = parse_device_address(typed_device, plc_model)

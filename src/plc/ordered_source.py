@@ -82,7 +82,7 @@ def native_real_literal(value):
                         value.strip(), re.I)
 
 
-def indexed_literal_register(value):
+def indexed_literal_register(value, plc_model=None):
     """Return the index dependency of one stored integer operand.
 
     This identifies source syntax only. It does not establish the indexed
@@ -91,7 +91,14 @@ def indexed_literal_register(value):
     if not isinstance(value, str):
         return None
     match = re.fullmatch(r'(?:K[+-]?[0-9]+|H[0-9A-F]+)([ZV])([0-9]+)', value.strip(), re.I)
-    return match[1].upper() + str(int(match[2])) if match else None
+    if match is None:
+        return None
+    if plc_model and match[1].upper() == 'V':
+        # FX3 V is an index register. Q/L and R use V for edge relays.
+        from plc.validation import _index_register_prefixes
+        if 'V' not in _index_register_prefixes(plc_model):
+            return None
+    return match[1].upper() + str(int(match[2]))
 
 
 def buffer_memory_reference(value):
@@ -467,6 +474,13 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 ):
                     _fail(path, f'bit-of-word operand {operand!r} cannot be combined with index modification')
             if not syntax_only:
+                # Group size depends on the operand width alone. It remains
+                # checkable even if another address needs project settings.
+                if (spec and 'operand_types' in spec.verified_fields and operand_index < len(spec.operands)
+                        and (maximum := spec.operands[operand_index].digit_groups_max)
+                        and (grouped := source_grouped_reference(operand)) and grouped['digits'] > maximum):
+                    _fail(f'{path}.args[{operand_index}]',
+                          'Digit-specified operand exceeds the source-verified width', observed_opcode=op)
                 _validate_program_pointer_number_domain(spec, args, operand_index, path, plc_model)
                 if _validate_reviewed_program_pointer(spec, args, operand_index, path, plc_model):
                     continue
@@ -654,13 +668,13 @@ def source_coverage_findings(networks, *, plc_model):
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_semantics_unverified',
                     'record_index': row.get('record_index'), 'kind': kind})
-            indexed = [operand for operand in row.get('args', []) if indexed_literal_register(operand)]
+            indexed = [operand for operand in row.get('args', []) if indexed_literal_register(operand, plc_model)]
             if kind == 'instruction' and indexed:
                 result.append({**_finding('SOURCE_INDEXED_LITERAL_SEMANTICS_UNVERIFIED', 'unverified',
                     'Indexed integer source is preserved; its value and execution semantics are unverified: '
                     + ', '.join(indexed),
                     'Verify indexed integer execution for the saved CPU independently.',
-                    addresses=sorted({indexed_literal_register(operand) for operand in indexed}),
+                    addresses=sorted({indexed_literal_register(operand, plc_model) for operand in indexed}),
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_semantics_unverified', 'record_index': row.get('record_index'),
                     'kind': kind, 'operands': indexed})

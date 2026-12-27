@@ -21,6 +21,7 @@ _TRANSFER = ('BMOV', 'FMOV', 'DFMOV')
 _FX_ARITH = ('MUL', 'DIV', 'DMUL', 'DDIV')
 _BINARY = ('*', '/', 'D*', 'D/')
 _MOVES = ('MOV', 'DMOV')
+_STRUCTURED_MOVES = {'FX1N': 'fx1n', 'Q00J': 'ql', 'Q03UDV': 'ql', 'L02': 'ql'}
 # The source and destination are separate in all these LD forms. An
 # independently reviewed ST declaration may already exist for a member.
 _MOVE_PAGES = {
@@ -123,6 +124,22 @@ def _signature(op, family):
     return kind, width, [read('S1', width), read('S2', width), _role('D', 'write', result)]
 
 
+def add_move_widths(contracts, manuals):
+    """Keep the separately reviewed ST signatures, add native Kn widths."""
+    for entry in contracts:
+        cpu = entry.get('cpu')
+        family = _STRUCTURED_MOVES.get(cpu)
+        instruction = entry.get('instruction', {})
+        op = instruction.get('mnemonic', '').removesuffix('P')
+        if not family or op not in _MOVES or 'st_call' not in entry:
+            continue
+        double = op == 'DMOV'
+        pages = (110, 140) if family == 'fx1n' else (88 if double else 86, 301, 302)
+        for p in instruction['operands']:
+            p.update(digit_groups_max=8 if double else 4, word_count=2 if double else 1)
+        entry['sources'].extend(dict(manuals[family], target_model=cpu, pdf_page=p) for p in pages)
+
+
 def storage_contracts(manuals):
     """Expand reviewed groups once at catalogue load. No ST or execution admission."""
     from plc.native_scope import native_exclusion
@@ -146,7 +163,7 @@ def storage_contracts(manuals):
                     op = base + pulse + ending
                     cpus = [m for m in models if not native_exclusion(op, m)]
                     if base in _MOVES:
-                        cpus = [m for m in cpus if m not in ('FX1N', 'Q00J', 'Q03UDV', 'L02')]
+                        cpus = [m for m in cpus if m not in _STRUCTURED_MOVES]
                     if not cpus:
                         continue
                     yield dict(method='reviewed-manual-contract-v1', cpus=cpus,

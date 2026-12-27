@@ -121,7 +121,7 @@ def _device_tokens(value: Any, plc_model: str = 'FX3U') -> List[str]:
     grouped = source_grouped_reference(text)
     if grouped:
         return [grouped['base'], *(_expand_index_tokens([grouped['index']]) if grouped['index'] else ())]
-    literal_index = indexed_literal_register(text)
+    literal_index = indexed_literal_register(text, plc_model)
     if literal_index:
         result.append(literal_index)
     for match in _DEVICE_TOKEN_RE.finditer(text):
@@ -846,7 +846,7 @@ def _ordinary_instruction_access(
             else:
                 reads.add(source_grouped['base'])
             continue
-        literal_index = indexed_literal_register(text)
+        literal_index = indexed_literal_register(text, plc_model)
         if literal_index:
             # The integer is not a writable device. Only its index register
             # is a dependency; its runtime value remains source-unverified.
