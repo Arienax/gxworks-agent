@@ -334,6 +334,46 @@ def direct_access_output_reference(value, plc_model):
             'text': base + (index or ''), 'index': index}
 
 
+def _bind_point_counts(descriptions, spec):
+    """Resolve the literal point-count notation used by reviewed declarations.
+
+    An n stored inside a table is not a formal input. Restrict this to the
+    explicit multiplier syntax and a named input of this exact signature.
+    The caller has already excluded literal data and module selectors.
+    """
+    order = spec.native_operand_order
+    names = {name.upper(): name for name, operand in zip(order, spec.operands)
+             if operand.role.value in {'read', 'control'}}
+    integer = {'kind': 'int', 'bits': 64, 'signed': True}
+    for parameter in descriptions:
+        layout = parameter.get('word_device_layout') or {}
+        bits = 'occupied_bit_count' in parameter
+        raw = parameter.get('occupied_bit_count') if bits else layout.get('word_count')
+        if (not isinstance(raw, str) or 'region_span' in parameter or layout.get('head_storage_only')
+                or len(order) != len(spec.operands)):
+            yield parameter
+            continue
+        # DBK+/- describe the same second input as either repeated literal
+        # data or consecutive words. Only a storage operand reaches here.
+        text = raw.strip()
+        if not bits and text in ('2*n words or a constant', '2 * n for a device block'):
+            text = '2*n'
+        match = re.fullmatch(r'(?:(1|2|3|4|2048)\s*\*\s*)?([mn][12]?)', text, re.I)
+        name = names.get(match[2].upper()) if match else None
+        if not name or name.upper() == str(parameter.get('name', '')).upper():
+            yield parameter
+            continue
+        count = {'op': 'parameter', 'type': integer, 'name': name}
+        if match[1] and match[1] != '1':
+            count = {'op': 'mul', 'type': integer, 'args': [
+                {'op': 'constant', 'type': integer, 'value': int(match[1])}, count]}
+        if bits:
+            yield dict(parameter, occupied_bit_count=count)
+        else:
+            yield dict(parameter, word_device_layout={
+                'device_unit_bits': 16, **layout, 'word_count': count, 'single_scalar': False})
+
+
 def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters=None):
     """Resolve only source-declared storage extents, keeping dynamic ones symbolic.
 
@@ -368,6 +408,7 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                 digit = digit_specified_operand_reference(head, plc_model, maximum_groups=definition.digit_groups_max)
             except ValueError:
                 pass
+        descriptions = list(_bind_point_counts(descriptions, spec))
         claims, bit_layouts = [], []
         for parameter in descriptions:
             if reviewed_direct_access_output_identity(parameter):

@@ -1115,3 +1115,29 @@ def test_older_table_sort_allows_in_place_but_rejects_partial_overlap(cpu, revis
     reads, writes = analyze_instruction_access('SORT', ['D10', 'K3', 'H2', 'D10', 'D25'], plc_model=cpu)
     assert set(reads) == {'D25', *(f'D{i}' for i in range(10, 16))}
     assert set(writes) == {'M8029', *(f'D{i}' for i in range(10, 16))}
+
+
+def test_bind_literal_table_counts_keeps_unbound_inputs_and_conditions_symbolic():
+    from plc.device_identity import instruction_operand_regions
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form("DBK+", cpu="Q03UDV").spec
+    args = ['D0', 'K5', 'D10', 'H3']
+    def region(text, n='H3'):
+        rows = [[{'name': 'S1', 'word_device_layout': {'word_count': text}}], [], [], []]
+        return instruction_operand_regions(spec, 'DBK+', [*args[:3], n], 'Q03UDV', parameters=rows)[0]
+    assert region('2*n')['addresses'] == [f'D{i}' for i in range(6)]
+    assert region('2 * N', 'K0')['addresses'] == []
+    assert region('2*n', 'D42')['requires'] == ['parameter_value:n']
+    for text in ('m', 'S1[9]', '2*n when a flag is set', 'n+1', '4 for FD'):
+        assert region(text)['requires'] == ['storage_count_not_resolved']
+    assert 'addresses' not in region('4*n', 'K1073741824')
+
+
+@requires_instruction_definitions
+@pytest.mark.parametrize('cpu', ['Q03UDV', 'Q03UD', 'FX3U', 'FX3UC'])
+def test_dbk_typed_and_text_counts_preserve_both_device_blocks_and_repeated_literal(cpu):
+    for second in ['K100', 'D10']:
+        operands = ['D0', second, 'D20', 'K3']
+        reads, writes = analyze_instruction_access('DBK+', operands, plc_model=cpu)
+        sources = [0, 10] if second == 'D10' else [0]
+        assert {r for r in reads if r.startswith('D')} == {f'D{s+i}' for s in sources for i in range(6)}
+        assert {w for w in writes if w.startswith('D')} == {f'D{20+i}' for i in range(6)}
