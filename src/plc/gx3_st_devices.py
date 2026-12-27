@@ -80,4 +80,9 @@ def positional_accesses(cpu, name, parameters):
     if (name in TC_FUNCTIONS and tc_support(cpu, name) is not False
             and parameters in (None, {'COIL': 'VAR_INPUT', 'VALUE': 'VAR_INPUT'})):
         return ('read', 'write', 'read')
+    if name == 'PID':
+        from plc.native_pid import st_support
+        if (st_support(cpu) is not False and parameters in
+                (None, {'S1': 'VAR_INPUT', 'S2': 'VAR_INPUT', 'S3': 'VAR_INPUT', 'D': 'VAR_OUTPUT'})):
+            return ('read', 'read', 'read', 'read', 'read_write')
     return None

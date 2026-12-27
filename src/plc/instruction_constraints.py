@@ -2132,8 +2132,10 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
     cautions = []
     if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
         from plc.fx_drum_keys import drum_cautions
+        from plc.native_pid import operand_findings as pid_findings
         from plc.scan_operands import tc_allocations
         cautions.extend(drum_cautions(opcode, operands, plc_model))
+        cautions.extend(pid_findings(opcode, operands, plc_model))
         cautions.extend(tc_allocations(opcode, operands, plc_model, context=context))
 
     def with_requirement(report):

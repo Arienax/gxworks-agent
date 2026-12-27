@@ -526,13 +526,17 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     return reads, writes
 
 
-def _instruction_operand_access_regions(spec, opcode, operands, plc_model):
+def _instruction_operand_access_regions(spec, opcode, operands, plc_model, *, device_state=None):
     """Apply source-qualified component directions to existing physical regions."""
     from plc.device_identity import instruction_operand_regions
     from plc.instructions import reviewed_native_operand_parameters, reviewed_native_fact_groups
     from plc.instruction_constraints import _condition, literal_operand_values
     from plc.instruction_definition import UnknownInstructionSemantics, select_fact_dependencies
 
+    if opcode == 'PID' and spec is not None:
+        from plc.native_pid import regions as pid_regions
+        if found := pid_regions(opcode, operands, plc_model, device_state):
+            return found
     parameters = reviewed_native_operand_parameters(spec, opcode, operands, plc_model)
     regions = instruction_operand_regions(spec, opcode, operands, plc_model, parameters=parameters)
     if spec is not None:
@@ -713,7 +717,7 @@ def _ordinary_instruction_access(
                                   reviewed_remote_device_identity, reviewed_direct_access_output_identity)
     from plc.validation import parse_device_address, parse_indexed_device_address
     identity_parameters = reviewed_native_operand_parameters(spec, op, operands or [], plc_model)
-    regions = _instruction_operand_access_regions(spec, op, operands or [], plc_model)
+    regions = _instruction_operand_access_regions(spec, op, operands or [], plc_model, device_state=device_state)
     from plc.native_bytes import selected_regions
     regions = selected_regions(regions, op, plc_model, device_state)
     region_slots = {}
@@ -989,7 +993,7 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', de
         return []
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
     from plc.native_bytes import selected_regions
-    available = _instruction_operand_access_regions(spec, op, args, plc_model)
+    available = _instruction_operand_access_regions(spec, op, args, plc_model, device_state=device_state)
     regions = [region for region in selected_regions(available, op, plc_model, device_state)
                if isinstance(region['count'], Mapping) or region.get('requires')]
     from plc.native_storage import bmov_directions, bmov_regions

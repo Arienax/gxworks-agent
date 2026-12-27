@@ -635,3 +635,35 @@ def test_gx3_timer_counter_st_eno_coil_and_preset(cpu):
     assert any(f['code'] == 'PLC_TC_ALLOCATION' and f['severity'] == 'error' for f in bound['findings'])
     incomplete = STAnalysis('OUT_T(M0,TC1);', cpu, interfaces=saved)
     assert all(r['access'] == 'unknown' for r in incomplete.references if r['symbol'] in ('M0','TC1'))
+
+
+@pytest.mark.parametrize('cpu,minimum', [('FX5U', 25), ('FX5UC', 25), ('R04CPU', 20),
+                                          ('L04HCPU', 20), ('MXR300-16', 25), ('MXF100-8', 25)])
+def test_gx3_pid_result_and_work_area(cpu, minimum):
+    from plc.st_references import STAnalysis
+    code = 'M1 := PID(M0,D0,D1,D10,D50);'
+    env = {'cpu_version':'17', 'software_version':'1.020W'}
+    report = inspect_st_program(code, plc_model=cpu, project_context=env)
+    assert report['status'] == 'passed', report['findings']
+    area = report['calls'][-1]['control_area']
+    assert len(area['required']) == minimum and area['conditional'][-1] == 'D38'
+    inputs = {'S1':'VAR_INPUT','S2':'VAR_INPUT','S3':'VAR_INPUT','D':'VAR_OUTPUT'}
+    for labels in (None, {'PID':inputs}):
+        a = STAnalysis(code, cpu, interfaces=labels)
+        refs = {r['symbol']:r for r in a.references}
+        assert refs['M1']['access'] == 'write'
+        assert refs['D50']['access'] == 'read_write'
+        assert a.resolve(refs['D10'])['control_area']['internal'] == ['D'+str(i) for i in range(17,30)]
+    for last, reason in (('D50,M2','GX3_PID_ARITY'), ('D17','PLC_PID_OVERLAP'), ('X0','ST_WRITE_TARGET')):
+        report = inspect_st_program(code.replace('D50',last), plc_model=cpu, project_context=env)
+        assert report['status'] == 'failed' and reason in {x['code'] for x in report['findings']}
+
+
+def test_st_pid_exclusions_and_prerequisites_do_not_depend_on_ld_context():
+    code = 'M1 := PID(M0,D0,D1,D10,D50);'
+    for cpu in ('R08PCPU', 'R08SFCPU', 'R08PSFCPU'):
+        assert inspect_st_program(code, plc_model=cpu)['status'] == 'failed'
+    assert inspect_st_program(code, plc_model='R00CPU')['status'] == 'passed'
+    assert inspect_st_program(code, plc_model='R04CPU')['status'] == 'unverified'
+    assert inspect_st_program(code, plc_model='R04CPU', project_context={'cpu_version':'16'})['status'] == 'failed'
+    assert inspect_st_program(code.replace('D1,','W1,'), plc_model='FX5U')['status'] == 'failed'

@@ -2389,6 +2389,12 @@ def gx3_input_signature(cpu, name):
 
 def gx3_call_form(cpu, name, arity, positional):
     """Classify the instruction form, separately from operand validation."""
+    if name == 'PID':
+        from plc.native_pid import st_support
+        supported = st_support(cpu)
+        if supported is False:
+            return 'unavailable'
+        return 'bound' if supported and positional and arity == 5 else 'unverified'
     if roles := shift_accesses(cpu, name):
         return 'bound' if positional and len(roles) == arity else 'unverified'
     if (supported := tc_support(cpu, name)) is not None:
@@ -2625,6 +2631,41 @@ class GX3Inspector(Inspector):
             self.finding('GX3_ASSIGNMENT_TYPE', f'Cannot implicitly assign {right} to {left}', offset=value[-1],
                          suggested_fix=f'Convert the expression with {right}_TO_{left}(...).')
 
+    def pid_call(self, values, types, offset):
+        from plc.native_pid import storage, operand_findings
+        from plc.native_scope import native_requirement
+        from plc.runtime_semantics import standard_scan_issue, control_runtime_facts
+
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            self.finding('GX3_CALL_COVERAGE', 'PID requires a verified standard program context',
+                         severity='unverified', offset=offset)
+            return None
+        if need := native_requirement('PID', self.model, context):
+            self.findings.append(dict(need, offset=offset, fact_id='st:PID'))
+        operands = [_literal(v) for v in values[1:]]
+        if types[0] != 'BOOL':
+            self.finding('GX3_CALL_COVERAGE', 'Check PID execution condition (BOOL)',
+                         severity='unverified', offset=values[0][-1])
+        for index, raw in enumerate(operands, 1):
+            if raw and DEVICE_ADDRESS_RE.fullmatch(raw) and not self.symbols.lookup(raw):
+                continue
+            # A local scalar or formal of matching value type does not
+            # establish a consecutive PID data area at a device address.
+            self.finding('GX3_CALL_COVERAGE', 'Check PID device binding and contiguous storage',
+                         severity='unverified', offset=values[index][-1])
+            if raw and self.symbols.lookup(raw):
+                operands[index - 1] = None
+        for f in operand_findings('PID', operands, self.model):
+            index = f['operand_index'] + 1
+            self.findings.append(dict(f, offset=values[index][-1], operand_index=index))
+        if block := storage(self.model, operands[2]):
+            self.calls[-1].update(control_area=block)
+        elif not any(item.get('offset') == values[3][-1] for item in self.findings):
+            self.finding('GX3_CALL_COVERAGE', 'PID control data area requires verification',
+                         severity='unverified', offset=values[3][-1])
+        return 'BOOL'
+
     def timer_counter_call(self, name, values, types, offset):
         from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
         from plc.scan_operands import tc_finding
@@ -2711,8 +2752,10 @@ class GX3Inspector(Inspector):
         shape = bool(shift and positional and len(shift) == len(values))
         types = []
         tc = tc_support(self.model, name) if instance is None and not definition else None
+        pid = name == 'PID' and instance is None and not definition
         for index, value in enumerate(values):
             write = (shape and shift[index] == 'write' or
+                     pid and positional and len(values) == 5 and index == 4 or
                      tc and positional and len(values) == 3 and index == 1)
             types.append(self.expression_type(value, write=bool(write)))
         self.calls.append(dict(name=name, kind='unbound' if instance or definition else 'instruction',
@@ -2743,6 +2786,12 @@ class GX3Inspector(Inspector):
             example = f'{name}(M0, M1, D0:U, 1)' if len(shift) == 4 else f'{name}(D0:U, 1)'
             self.finding('GX3_CALL_COVERAGE', f'{name} call form or operand types need native verification',
                          offset=offset, severity='unverified', suggested_fix=f'Checked positional form: {example}')
+        elif pid and form == 'bound':
+            return self.pid_call(values, types, offset)
+        elif pid and form == 'unavailable':
+            self.finding('GX3_PID_UNAVAILABLE', f'PID is unavailable on {self.model}', offset=offset)
+        elif pid and positional:
+            self.finding('GX3_PID_ARITY', 'PID takes five arguments. ENO is the return value.', offset=offset)
         elif tc and form == 'bound':
             return self.timer_counter_call(name, values, types, offset)
         elif instance is None and form == 'unavailable':

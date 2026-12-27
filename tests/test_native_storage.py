@@ -392,3 +392,54 @@ def test_drum_table_edition_disputes_do_not_become_global_sixteen_point_rejectio
             assert [s['revision'] for s in row['sources']] == ['E', 'S']
     for cpu in ('FX3S', 'FX3U', 'FX5U'):
         assert findings(cpu, 'K8M8', 'LC0' if cpu == 'FX5U' else 'C200')['FX_DRUM_KEY_OPERAND']['status'] == 'failed'
+
+
+@pytest.mark.parametrize('cpu,min_words,max_words', [
+    ('FXU',20,25), ('FX2C',20,25), ('FX1N',20,25), ('FX2NC',20,25),
+    ('FX3S',20,29), ('FX3U',20,29), ('FX5U',25,29), ('FX5S',25,29),
+    ('Q03UDV',20,29), ('L02',20,29), ('R04CPU',20,29), ('L04HCPU',20,29),
+    ('MXR300-16',25,29), ('MXF100-8',25,29), ('MXF100S-16',25,29)])
+def test_pid_accounts_for_reserved_work_words_and_conditional_extent(cpu, min_words, max_words):
+    args = ['D0','D1','D10','D50']
+    reads, writes = analyze_instruction_access('PID', args, plc_model=cpu)
+    assert {'D0','D1','D10','D11','D12','D15'} <= set(reads)
+    assert points(17, 13) <= set(writes)
+    assert 'D50' in writes and not {'D0','D1','D10','D12','D15'} & set(writes)
+    assert not {'D'+str(10+max_words)} & (set(reads) | set(writes))
+    unknown = analyze_instruction_access_regions('PID', args, plc_model=cpu)
+    assert {r['offset'] for r in unknown if 'pid_control_words' in r['requires']} == set(range(min_words,max_words))
+    check = check_instruction_constraints('PID', {'$OPERANDS':args[:3]+['D17']}, plc_model=cpu, language='ladder')
+    assert any(x['code']=='PLC_PID_OVERLAP' for x in check['findings'])
+    assert check['status']=='failed'
+
+
+def test_pid_condition_uses_the_physical_act_word_and_correct_series():
+    from plc.native_pid import storage, operand_findings
+    for model,act,size in [('FX3G', 0, 20), ('FX3U', 2, 25), ('FX5U', 0, 25),
+                           ('FX5U', 0x110, 28), ('FX5U',0x150,29), ('R00CPU',0,20),
+                           ('Q03UDV',0x50,29), ('L04HCPU',32,25), ('MXF100S-8',0,25)]:
+        area = storage(model, 'D10', device_state={'D11':act})
+        assert len(area['required']) == size and not area['conditional']
+        assert not analyze_instruction_access_regions('PID',['D0','D1','D10','D50'], plc_model=model,
+                                                      device_state={'D11':act})
+    area = storage('R04CPU', 'W0F', device_state={'W10':0})
+    assert area['action']=='W10' and area['internal']==['W'+format(i,'X') for i in range(22,35)]
+    assert storage('Q00U','D10') is None and storage('R08PCPU','D10') is None
+    assert storage('FX5U','D10',device_state={'D10':0, 'D11':True})['conditional']
+    args = ['D0','D1','D10','D50']
+    for head, level in (('D7971',None), ('D7972','unverified'), ('D7976','error')):
+        result = operand_findings('PID', args[:2]+[head,'D50'], 'FX5U')
+        assert (result[0]['severity'] if result else None)==level
+
+
+def test_pid_legacy_head_limits_keep_edition_conflict():
+    from plc.native_pid import operand_findings
+    def issues(cpu, head):
+        return {i['code']: i['status'] for i in operand_findings('PID', ['D0','D1',head,'D20'], cpu)}
+    for cpu in ('FXU', 'FX2C'):
+        assert not issues(cpu,'D975') and issues(cpu,'D976')['PLC_PID_HEAD']=='failed'
+    for cpu in ('FX1N','FX2N','FX1NC','FX2NC'):
+        assert issues(cpu,'D976')['PLC_PID_EDITION']=='unverified'
+        assert issues(cpu,'D7975')['PLC_PID_EDITION']=='unverified'
+        assert issues(cpu,'D7976')['PLC_PID_HEAD']=='failed'
+    assert issues('FX1S','D245')['PLC_PID_RANGE']=='failed'

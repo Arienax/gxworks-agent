@@ -165,7 +165,11 @@ class STReferences:
             role = roles.get(id(value), role)
             if role is None:
                 self.reasons.append(f"ST call parameter direction is unresolved for {name}")
+            start = len(self.references)
             self.visit(value, role or "unknown")
+            if (builtin and name == 'PID' and index == 3 and value.kind == 'atom'
+                    and len(self.references) == start + 1):
+                self.references[start]['pid_parameters'] = True
 
     def collect(self, parsed):
         for self.unit_index, self.unit in enumerate(parsed.units):
@@ -256,6 +260,10 @@ class STAnalysis:
                         return dict(origin, status='unverified', address_status='unverified')
                     origin.update(occupied_devices=list(words), device_suffix=suffix)
                     address = words[0]
+                if symbol is None and ref.get('pid_parameters') and self.gx3:
+                    from plc.native_pid import storage
+                    if block := storage(self.cpu, address):
+                        origin['control_area'] = block
             return dict(origin, status=state, device=address, address_status='bound')
         if declaration is None:
             state = 'unverified'
