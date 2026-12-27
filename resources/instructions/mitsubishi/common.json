@@ -5233,6 +5233,129 @@
       }
     }
   },
+  "word_logic_contracts": [
+    {
+      "cpus": [
+        "FX0", "FX0N", "FX0S"
+      ],
+      "source": {
+        "manual_id": "jy992d48301j", "manual": "JY992D48301", "revision": "J",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d48301/jy992d48301j.pdf"
+      },
+      "pulse": false,
+      "pages": {"WAND": [156], "DAND": [156], "WOR": [156], "DOR": [156], "WXOR": [157], "DXOR": [157]}
+    },
+    {
+      "cpus": [
+        "FX2C", "FXU"
+      ],
+      "source": {
+        "manual_id": "jy992d48301j", "manual": "JY992D48301", "revision": "J",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d48301/jy992d48301j.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [156], "DAND": [156], "WOR": [156], "DOR": [156], "WXOR": [157], "DXOR": [157]}
+    },
+    {
+      "cpus": [
+        "FX1"
+      ],
+      "source": {
+        "manual_id": "jy992d59101c", "manual": "JY992D59101", "revision": "C",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy992d59101/jy992d59101c.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [160], "DAND": [160], "WOR": [160], "DOR": [160], "WXOR": [160], "DXOR": [160]}
+    },
+    {
+      "cpus": [
+        "FX1N", "FX1NC", "FX1S", "FX2N", "FX2NC", "FX3G", "FX3GC",
+        "FX3S", "FX3U", "FX3UC"
+      ],
+      "source": {
+        "manual_id": "fx3_programming_r", "manual": "JY997D16601", "revision": "R",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [286], "DAND": [286], "WOR": [288], "DOR": [288], "WXOR": [290], "DXOR": [290]}
+    },
+    {
+      "cpus": [
+        "L02", "L02-P", "L02S", "L02S-P", "L06", "L06-P", "L26",
+        "L26-BT", "L26-P", "L26-PBT", "Q00", "Q00J", "Q00U", "Q00UJ",
+        "Q01", "Q01U", "Q02", "Q02H", "Q02PH", "Q02U", "Q03UD",
+        "Q03UDE", "Q03UDV", "Q04UDEH", "Q04UDH", "Q04UDPV", "Q04UDV", "Q06H",
+        "Q06PH", "Q06UDEH", "Q06UDH", "Q06UDPV", "Q06UDV", "Q100UDEH", "Q10UDEH",
+        "Q10UDH", "Q12H", "Q12PH", "Q12PRH", "Q13UDEH", "Q13UDH", "Q13UDPV",
+        "Q13UDV", "Q20UDEH", "Q20UDH", "Q25H", "Q25PH", "Q25PRH", "Q26UDEH",
+        "Q26UDH", "Q26UDPV", "Q26UDV", "Q50UDEH"
+      ],
+      "source": {
+        "manual_id": "sh080809engx", "manual": "SH080809ENG", "revision": "X",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh080809eng/sh080809engx.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [360, 362], "DAND": [360, 362]}
+    },
+    {
+      "cpus": [
+        "FX5S", "FX5U", "FX5UC", "FX5UJ"
+      ],
+      "source": {
+        "manual_id": "fx5_programming_ab", "manual": "JY997D55801", "revision": "AB",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55801/jy997d55801ab.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [284, 285], "DAND": [286, 287], "WOR": [291, 292], "DOR": [293, 294], "WXOR": [298, 299], "DXOR": [300, 301]}
+    },
+    {
+      "cpus": [
+        "R00CPU", "R01CPU", "R02CPU", "R04CPU", "R04ENCPU", "R08CPU", "R08ENCPU",
+        "R08PCPU", "R08PSFCPU", "R08SFCPU", "R120CPU", "R120ENCPU", "R120PCPU", "R120PSFCPU",
+        "R120SFCPU", "R16CPU", "R16ENCPU", "R16PCPU", "R16PSFCPU", "R16SFCPU", "R32CPU",
+        "R32ENCPU", "R32PCPU", "R32PSFCPU", "R32SFCPU"
+      ],
+      "source": {
+        "manual_id": "sh081266engaf", "manual": "SH081266ENG", "revision": "AF",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh081266eng/sh081266engaf.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [301, 303], "DAND": [305, 307], "WOR": [311, 313], "DOR": [315, 317], "WXOR": [321, 323], "DXOR": [325, 327]}
+    },
+    {
+      "cpus": [
+        "L04HCPU", "L08HCPU", "L16HCPU", "L32HCPU"
+      ],
+      "source": {
+        "manual_id": "sh082172chnc", "manual": "SH082172CHN", "revision": "C",
+        "url": "https://www.mitsubishielectric-fa.cn/site/download?class_name=WFPSourceManualModel&id=1201"
+      },
+      "pulse": true,
+      "pages": {"WAND": [277, 279], "DAND": [281, 283], "WOR": [287, 288], "DOR": [290, 292], "WXOR": [296, 297], "DXOR": [299, 301]}
+    },
+    {
+      "cpus": [
+        "MXR300-16", "MXR300-32", "MXR300-64", "MXR500-128", "MXR500-256"
+      ],
+      "source": {
+        "manual_id": "sh082644enge", "manual": "SH082644ENG", "revision": "E",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/mxc/sh082644eng/sh082644enge.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [326, 327], "DAND": [329, 331], "WOR": [335, 336], "DOR": [338, 340], "WXOR": [344, 345], "DXOR": [347, 349]}
+    },
+    {
+      "cpus": [
+        "MXF100-16", "MXF100-16-EC", "MXF100-8", "MXF100-8-EC", "MXF100S-0", "MXF100S-16", "MXF100S-8"
+      ],
+      "source": {
+        "manual_id": "sh082691engf", "manual": "SH082691ENG", "revision": "F",
+        "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/mxc/sh082691eng/sh082691engf.pdf"
+      },
+      "pulse": true,
+      "pages": {"WAND": [333, 335], "DAND": [337, 339], "WOR": [343, 344], "DOR": [346, 348], "WXOR": [352, 353], "DXOR": [355, 357]}
+    }
+  ],
   "cpu_contracts": [
     {
       "method": "reviewed-manual-contract-v1",

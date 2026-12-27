@@ -503,12 +503,58 @@ def test_validator_accepts_catalogued_modifier_forms(opcode, operands):
 
 def test_modifier_forms_reuse_registry_access_roles():
     reads, writes = analyze_instruction_access("DMOVP", ["D0", "D10"])
-    assert reads == ["D0"]
-    assert writes == ["D10"]
+    assert reads == ["D0", "D1"]
+    assert writes == ["D10", "D11"]
 
     reads, writes = analyze_instruction_access("DANDP", ["D0", "D2", "D10"])
-    assert reads == ["D0", "D2"]
-    assert writes == ["D10"]
+    assert reads == ["D0", "D1", "D2", "D3"]
+    assert writes == ["D10", "D11"]
+
+
+@pytest.mark.parametrize("cpu", [
+    "FX0N", "FX1", "FXU", "FX1S", "FX2NC", "FX3G", "FX3U/FX3UC", "Q00", "Q03UDV",
+    "L02/L02-P", "FX5U", "R04CPU", "L04HCPU", "MXR300-16", "MXF100-8-EC",
+])
+@pytest.mark.parametrize("name", ["AND", "OR", "XOR"])
+def test_native_word_logic_width_and_accumulating_destination(cpu, name):
+    from plc.target_identity import target_family
+    fx = target_family(cpu) == "FX"
+    for suffix in (("",) if cpu == "FX0N" else ("", "P")):
+        for prefix, width in (("W", 1), ("D", 2)):
+            op = prefix + name + suffix
+            def data(start):
+                return [f"D{i}" for i in range(start, start + width)]
+            source, other, destination = data(0), data(2), data(20)
+            spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=cpu)
+            assert spec.accepts_arity(3) and not spec.accepts_arity(4)
+            assert spec.accepts_arity(2) == (not fx)
+            assert analyze_instruction_access(op, ["D0", "D2", "D20"], plc_model=cpu) == (
+                sorted(source + other), destination)
+            if not fx:
+                assert analyze_instruction_access(op, ["D0", "D20"], plc_model=cpu) == (
+                    sorted(source + destination), destination)
+
+
+def test_word_logic_checks_terminal_word_and_preserves_digit_groups():
+    for operands in (["R32767", "K1", "D0"], ["D0", "K1", "R32767"]):
+        validate_ladder_full(_ladder_with_app_instruction("WAND", operands), plc_model="FX3U")
+        with pytest.raises(PLCJsonValidationError, match="extent|range|allocation"):
+            validate_ladder_full(_ladder_with_app_instruction("DAND", operands), plc_model="FX3U")
+    assert analyze_instruction_access("DXOR", ["K2M0", "K1", "D2"], plc_model="FX3U") == (
+        [f"M{i}" for i in range(8)], ["D2", "D3"])
+    assert analyze_instruction_access("DOR", ["C200", "D2", "D4"], plc_model="FX3U") == (
+        ["C200", "D2", "D3"], ["D4", "D5"])
+
+
+def test_native_word_logic_arity_is_checked_even_when_fact_constraints_are_empty():
+    from plc.instruction_constraints import check_instruction_constraints
+    for cpu, args in [('FX3U', ['D0', 'D10']), ('R04CPU', ['D0']), ('FX5U', ['D0', 'D1', 'D2', 'D3'])]:
+        report = check_instruction_constraints('DANDP', {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+        assert report['status'] == 'failed'
+        assert report['findings'][0]['code'] == 'PLC_NATIVE_ARITY'
+        assert report['findings'][0]['sources'][0]['target_model'] == cpu
+    result = check_instruction_constraints('DANDP', {'$OPERANDS': ['D0', 'D10']}, plc_model='FX3U', language='st')
+    assert not any(issue.get('code') == 'PLC_NATIVE_ARITY' for issue in result.get('findings', ()))
 
 
 def test_invalid_repeated_modifier_is_still_rejected():

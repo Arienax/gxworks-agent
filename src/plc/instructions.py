@@ -833,6 +833,47 @@ class _DefinitionOwnerView(Mapping):
 
 
 
+def _word_logic_contracts(rows):
+    """Expand only the named native forms and their reviewed page pairs.
+
+    The older FX format has three operands. On other CPUs the two-operand
+    form uses D for both the left-hand input and the result. The first page
+    of a pair documents that form, the last page the three-operand form.
+    """
+    for item in rows:
+        cpus = item['cpus']
+        source = item['source']
+        if not isinstance(item['pulse'], bool):
+            raise ValueError('Word logic pulse support must be explicit')
+        for op, pages in item['pages'].items():
+            if (op not in {'WAND', 'DAND', 'WOR', 'DOR', 'WXOR', 'DXOR'}
+                    or not isinstance(pages, list) or len(pages) not in (1, 2)):
+                raise ValueError('Word logic needs exact instruction format pages')
+            words = 2 if op.startswith('D') else 1
+
+            def operand(name, role):
+                return dict(name=name, role=role, data_type='dword' if words == 2 else 'word',
+                            word_count=words, digit_groups_max=words * 4, optional=False)
+
+            three = dict(native_order=['S1', 'S2', 'D'], operands=[
+                operand('S1', 'read'), operand('S2', 'read'), operand('D', 'write')])
+            if len(pages) == 1:
+                signature = dict(operands=three['operands'])
+            else:
+                two = dict(native_order=['S', 'D'], operands=[operand('S', 'read'), operand('D', 'read_write')])
+                signature = dict(native_overloads=[two, three])
+            for suffix in (('', 'P') if item['pulse'] else ('',)):
+                yield dict(method='reviewed-manual-contract-v1', cpus=cpus,
+                           instruction=dict(mnemonic=op + suffix, category='action', semantic_kind='function',
+                                            canonical_op='BIT_' + op[1:], cpu_support=cpus, contract_level='signature',
+                                            arity=dict(min=4 - len(pages), max=3), **signature),
+                           native_order=three['native_order'] if len(pages) == 1 else [],
+                           execution_form='pulse' if suffix else 'continuous', instruction_width=16 * words,
+                           verified_fields=['form_identity', 'arity', 'operand_order', 'operand_roles',
+                                            'operand_types', 'instruction_width', 'execution_form'],
+                           sources=[dict(source, pdf_page=p, models=cpus) for p in pages])
+
+
 class InstructionRegistry:
     """Immutable-by-convention lookup table for vendor instruction metadata."""
 
@@ -1135,7 +1176,11 @@ class InstructionRegistry:
             if not isinstance(row, Mapping) or row.get("method") != "reviewed-manual-contract-v1":
                 raise ValueError("Unsupported target contract source method")
             model = row.get("cpu")
-            if not isinstance(model, str) or not re.fullmatch(r"(?:FX|Q|L)[0-9A-Z/-]+", model):
+            from plc.target_identity import gx3_target_identity, is_parameter_only
+            gx3 = gx3_target_identity(model)
+            if (not isinstance(model, str) or not (
+                    re.fullmatch(r"(?:FX|Q|L)[0-9A-Z/-]+", model)
+                    or gx3 and gx3[1] == model and not is_parameter_only(model))):
                 raise ValueError("Target contract needs a literal uppercase CPU")
             spec = InstructionSpec.from_mapping(row.get("instruction") or {})
             key = (spec.vendor, spec.mnemonic, model)
@@ -2628,6 +2673,7 @@ class InstructionRegistry:
             if not isinstance(contracts, list):
                 raise ValueError(f"{path}: cpu_contracts must be an array")
             target_contracts.extend(contracts)
+            target_contracts.extend(_word_logic_contracts(payload.get("word_logic_contracts", [])))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

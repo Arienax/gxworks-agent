@@ -1977,6 +1977,26 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             for model in members], target=opcode, model=plc_model)
     if not registry.fact_bundle_current():
         return _stale_report(opcode)
+    operands = values.get('$OPERANDS') if isinstance(values, Mapping) else None
+    if (language == 'ladder' and phase == 'input' and isinstance(operands, (list, tuple))
+            and not (context or {}).get('stored_source_review')
+            and (context or {}).get('project_mode', 'native_ladder') in ('native_ladder', 'native_ladder_instruction')
+            and (root_dimensions is None or 'parameters.arity' in root_dimensions)
+            and hasattr(registry, 'resolve_catalog_form')):
+        # An empty set of active fact constraints cannot legitimize an
+        # impossible signature. Only use an independently reviewed LD arity.
+        form = registry.resolve_catalog_form(opcode, cpu=plc_model)
+        spec = form.spec if form else None
+        if (spec and 'arity' in spec.verified_fields and spec.contract_sources
+                and spec.supports_cpu(plc_model) and not spec.accepts_arity(len(operands))):
+            detail = {'fact_id': 'native_arity:' + opcode, 'status': 'failed', 'severity': 'error',
+                      'target': opcode, 'phase': phase, 'cpu': plc_model, 'dimension': 'parameters.arity',
+                      'code': 'PLC_NATIVE_ARITY', 'actual': len(operands),
+                      'minimum': spec.min_operands, 'maximum': spec.max_operands,
+                      'sources': list(spec.contract_sources),
+                      'message': f'{opcode} operand count {len(operands)} is not supported by {plc_model} in native ladder'}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'native_signature_failure'}
     if (language == 'ladder' and phase == 'input' and isinstance(values, Mapping)
             and not (context or {}).get('stored_source_review')
             and (root_dimensions is None or 'constraints.operand_range' in root_dimensions)
@@ -2300,7 +2320,8 @@ def inspect_ladder_constraints(ladder, *, plc_model, context=None, root_dimensio
         context['program_accesses_complete'] = False
     for index, rung in enumerate(ladder.get('rungs', [])):
         for instruction in lower_rung_instructions(rung):
-            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(instruction['op'], cpu=plc_model)
+            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(instruction['op'], cpu=plc_model,
+                                                             operand_count=len(instruction['args']))
             if form is None:
                 continue
             report = check_instruction_constraints(form.opcode,
