@@ -475,6 +475,12 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                                       and not intrinsic_group)
         if intrinsic_group:
             claims.append(('bits', 4 * group_reference['digit_groups']))
+        if digit:
+            from plc.native_data import grouped_bit_count
+            group_bits = grouped_bit_count(spec, opcode, plc_model, index, digit['digit_groups'])
+            if group_bits is not None:
+                claims = [('bits', group_bits)]
+                group_sequence_unknown = False
         if not claims:
             continue
         for unit, count in claims:

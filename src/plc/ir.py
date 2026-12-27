@@ -436,6 +436,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     writes.update(carry_written)
     from plc.ql_operations import state_access
     state_access(spec, opcode, operands, plc_model, reads, writes, unresolved)
+    from plc.native_data import state_access as data_access
+    data_access(spec, opcode, operands, plc_model, writes)
     if opcode in ('SORT', 'DSORT') and len(operands) == 5:
         from plc.ql_data import matching
         if matching(spec, opcode, plc_model):
@@ -645,7 +647,7 @@ def _instruction_access(
     opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None
 ) -> Tuple[Set[str], Set[str]]:
     op = str(opcode or '').strip().upper()
-    from plc.ql_data import no_operation
+    from plc.native_data import no_operation
     if no_operation(op, operands, plc_model):
         return set(), set()
     if op in ('BMOV', 'BMOVP'):
@@ -943,7 +945,7 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', de
                 if region not in regions:
                     regions.append(region)
         return regions
-    from plc.ql_data import no_operation
+    from plc.native_data import no_operation
     if no_operation(op, args, plc_model):
         return []
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))

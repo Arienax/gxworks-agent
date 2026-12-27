@@ -655,7 +655,9 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
             if parameter not in result[index]:
                 result[index].append(copy.deepcopy(parameter))
     from plc.ql_operations import parameters as operation_parameters
-    if operations := operation_parameters(spec, opcode, operands, plc_model):
+    from plc.native_data import parameters as native_parameters
+    if operations := (operation_parameters(spec, opcode, operands, plc_model)
+                      or native_parameters(spec, opcode, operands, plc_model)):
         for slot, qualified in zip(result, operations):
             if not slot:
                 slot.extend(qualified)
@@ -667,6 +669,14 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
                     for field, value in claim.items():
                         if field == 'word_device_layout':
                             item[field] = {**item.get(field, {}), **value}
+                            # A BIN64 sum in D..D+3 has two equivalent
+                            # size descriptions. Keep the reviewed unit so
+                            # it does not become a conflicting bit sequence.
+                            count = value.get('word_count')
+                            if (type(count) is int and value.get('device_unit_bits') == 16
+                                    and item.get('occupied_bit_count') == count * 16
+                                    and not item.get('bit_sequence_layout')):
+                                item.pop('occupied_bit_count')
                         else:
                             item.setdefault(field, value)
     from plc.native_storage import add_native_spans
@@ -1217,8 +1227,9 @@ class InstructionRegistry:
                     return scoped
             if token in ('SFL', 'SFR', 'SFLP', 'SFRP'):
                 from plc.ql_operations import matches
+                from plc.native_data import matches as native_matches
                 scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
-                if matches(scoped, token, cpu):
+                if matches(scoped, token, cpu) or native_matches(scoped, token, cpu):
                     return scoped
             return source
         return self.resolve(token, cpu=cpu, operand_count=operand_count)
@@ -2772,6 +2783,8 @@ class InstructionRegistry:
                 target_contracts.extend(data_contracts(payload["native_storage_manuals"]["ql"]))
                 from plc.ql_operations import contracts as ql_operations
                 target_contracts.extend(ql_operations(payload["native_storage_manuals"]["ql"]))
+                from plc.native_data import contracts as native_data
+                target_contracts.extend(native_data(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")
