@@ -54,6 +54,20 @@ def _st_entries(context, source, scope, block):
                    unresolved_inputs=unresolved)
 
 
+def _long_preset_high_word(cell, cpu):
+    if cell.get("operator") != "OUT__32" or len(cell["operands"]) != 2:
+        return None
+    from plc.scan_operands import preset_parameters
+    from plc.validation import parse_device_address
+    coil, source = cell["operands"]
+    if (source["kind"] != "device" or source.get("address_uncertain") or source.get("index_device")
+            or not preset_parameters([coil.get("device"), source.get("device")], cpu)):
+        return None
+    word = format_device(cpu, source["symbol"], source["raw_address"] + 1)
+    if word and parse_device_address(word, cpu):
+        return word
+
+
 def build_gx3_xref(project, *, st_context=None):
     """Return references with their source, direction, storage origin and comment."""
     from .st_context import GX3STContext
@@ -77,6 +91,11 @@ def build_gx3_xref(project, *, st_context=None):
                             if index := operand.get("index_device"):
                                 references.append(dict(scope, block=rung["id"], pos=cell["pos"],
                                                        symbol=index, device=index, access="read", operator=cell["operator"]))
+                            elif operand["access"] == "read" and (high := _long_preset_high_word(cell, project["cpu"])):
+                                references.append(dict(scope, block=rung["id"], pos=cell["pos"],
+                                                       symbol=high, device=high, access="read", operator=cell["operator"],
+                                                       address_uncertain=False, raw_address=operand["raw_address"] + 1,
+                                                       word_offset=1, base_device=operand["device"]))
                         elif operand["kind"] == "label":
                             references.append(dict(scope, block=rung["id"], pos=cell["pos"],
                                                    symbol=operand["symbol"], device=operand["device"],
@@ -274,7 +293,7 @@ def trace_gx3_device(project, device, *, xref=None, max_depth=64, max_writers=No
     return result
 
 
-_TIMER_COUNTER = {"T", "ST", "LT", "C", "LC"}
+_TIMER_COUNTER = {"T", "ST", "LT", "LST", "C", "LC"}
 _TIMER_COUNTER_OUTPUTS = {"OUT__16", "OUTH__16", "OUTHS__16", "OUT__32"}
 _EXTERNAL_INPUTS = {"X", "DX", "FX"}
 _WRITES = {"write", "read_write"}

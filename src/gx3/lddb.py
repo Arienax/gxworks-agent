@@ -19,7 +19,7 @@ from .native_support import IQF_LD_CPUS, IQR_LD_CPUS, IQR_PLAIN_PULSE_CPUS
 from .stdb import parse_st
 
 _DEVICE = re.compile(r"d\{s=#:a=(-?\d+):vt=nn\}")
-_LITERAL = re.compile(r"c\{s=#:v=(-?\d+)(?::t=(#))?(?::si=s)?\}")
+_LITERAL = re.compile(r"c\{s=#:v=(-?\d+)(?::t=(#))?(?::si=([su]))?\}")
 _REAL_LITERAL = re.compile(r"c\{s=#:v=([0-9A-F]{1,8})\}")
 _STRING_LITERAL = "c{s=#:v=#:t=#}"
 _BIT = re.compile(r"M\{b=(d\{[^{}]+\}):m=(c\{[^{}]+\})\}")
@@ -271,6 +271,10 @@ def _operand(raw, offset, take, cpu, access, labels=None, comparison_type=None):
         value = int(literal[1])
         result = dict(kind="constant", symbol=token, value=value, access=access,
                       value_span=(offset + literal.start(1), offset + literal.end(1)), raw=raw)
+        if literal[3] == "u" and not 0 <= value < 1 << (16 if token == "K_1" else 32):
+            raise GX3FormatError("LD unsigned constant outside its stored width")
+        if literal[3]:
+            result.update(literal_sign=literal[3], sign_span=(offset + literal.start(3), offset + literal.end(3)))
         if literal[2]:
             if cpu not in _TESTED_GRID_CPUS:
                 raise GX3FormatError(f"LD constants with an alternate text field are unsupported for {cpu}")
@@ -473,7 +477,11 @@ def verify_lddb_roundtrip(raw, decoded, cpu):
             and all(raw[start:end] == str(operand.get("raw_address", operand.get("value")))
                     for cell in original["cells"] for operand in cell["operands"]
                     if "value_span" in operand
-                    for start, end in (operand["value_span"],)))
+                    for start, end in (operand["value_span"],))
+            and all(raw[start:end] == operand["literal_sign"]
+                    for cell in original["cells"] for operand in cell["operands"]
+                    if "sign_span" in operand
+                    for start, end in (operand["sign_span"],)))
 
 
 def _read_mil(container, keys):

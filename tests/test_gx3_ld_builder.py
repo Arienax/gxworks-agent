@@ -586,3 +586,51 @@ def test_gx3_real_exponents_and_symbol_aliases_are_preserved_by_the_editor():
         "LD SM400", "EDMOV E1.5+60 D10", "ED+ E1.5-60 D20 D24",
         "LD SM400", "EMOV E1.5-20 D30", "D+P_U K4294967295 D50 D60",
         "LD SM400", "+ K1 D70")
+
+
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_counter_grid_and_operand_edits_cross_the_unsigned_threshold(tmp_path, cpu):
+    from gx3.writer import edit_ld_operand
+
+    rows = [rung(contact("M1"), dict(op="OUT_C", device="C0", preset=65535)),
+            rung(contact("M2"), dict(op="OUT_T", device="T1", preset=32767))]
+    raw = write_ld_rungs(blank_ladder(tmp_path, cpu), rows).raw
+    first, second, _ = read_gx3_project(raw)["sources"][0]["blocks"]
+    cell = first["cells"][-1]
+    assert cell["operands"][1]["raw"] == "c{s=#:v=65535:si=u}"
+    for value, sign in [(32767, "s"), (32768, "u"), (0, "s")]:
+        raw = edit_ld_operand(raw, first["id"], cell["pos"], 1, value).raw
+        reloaded = read_gx3_project(raw)["sources"][0]["blocks"][0]
+        new = reloaded["cells"][-1]["operands"][1]
+        assert (new["value"], new["literal_sign"]) == (value, sign)
+    for block, value in ((first, -1), (first, 65536), (second, 32768), (second, -1)):
+        with pytest.raises(GX3FormatError):
+            edit_ld_operand(raw, block["id"], block["cells"][-1]["pos"], 1, value)
+
+
+@pytest.mark.parametrize(("cpu", "command", "code"), [
+    ("FX5U", output("OUT", "LC0", 4294967296), "PLC_TC_PRESET_RANGE"),
+    ("R04CPU", output("OUT", "LC0"), "PLC_TC_PRESET_REQUIRED"),
+    ("FX5U", output("OUT_LC", "LC0", "H1"), "PLC_TC_PRESET_RADIX"),
+    ("R04CPU", output("OUT_LST", "LST0", -1), "PLC_TC_PRESET_RANGE"),
+    ("R04CPU", output("OUTHS", "T0", 3), "GX3_OUTHS_UNAVAILABLE"),
+    ("FX5U", output("OUT_C", "T0", 10), "GX3_LD_ARGUMENTS"),
+    ("FX5U", output("OUT", "C0", "T0"), "PLC_TC_PRESET_DEVICE"),
+    ("FX5U", output("ABSD", "D0", "C0", "M0", 65), "FX_DRUM_KEY_OPERAND"),
+    ("FX5U", output("INCD", "D0", "C0", "M0"), "GX3_LD_ARGUMENTS"),
+])
+def test_extended_ld_presets_and_drum_limits(cpu, command, code):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    report, body = plan_ladder_rungs([rung([], command)], plc_model=cpu, force_mld=True)
+    assert body is None and report["diagnostics"][0]["code"] == code
+
+
+def test_extended_ld_preserves_preset_labels_and_long_decimal_range():
+    from gx3.ld_mld import plan_ladder_rungs
+
+    rows = [rung([], output("OUT_LC", "LC0", 4294967295)),
+            rung([], output("OUT_T", "Timer_A", "Goal"))]
+    report, body = plan_ladder_rungs(rows, plc_model="FX5U", force_mld=True)
+    assert not report["error_count"]
+    assert body.instructions[1::2] == ("OUT LC0 K4294967295", "OUT Timer_A Goal")

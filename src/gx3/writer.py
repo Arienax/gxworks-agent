@@ -518,13 +518,37 @@ def edit_ld_operand(project, block_id, position, operand_index, replacement, *, 
             value = ld_device_number(cpu, device[0], device[1])
             if value > 0x7fffffff:
                 raise GX3FormatError("LD replacement address exceeds the stored range")
+            if operand_index == 1 and cell.get("operator") == "OUT__32":
+                from plc.scan_operands import tc_finding
+                from plc.validation import parse_device_address
+                if (not parse_device_address(replacement.upper(), cpu)
+                        or tc_finding("OUT", [cell["operands"][0].get("device"), replacement], cpu)):
+                    raise GX3FormatError("Invalid long preset device or missing high word")
             if operand["bit_span"]:
                 edits.append((*operand["bit_span"], str(device[2])))
         else:
             if operand.get("literal_uncertain"):
                 raise GX3FormatError("LD constant with a separate text field cannot be edited")
             limit = 2 ** (15 if operand["symbol"] == "K_1" else 31)
-            if type(replacement) is not int or not -limit <= replacement < limit:
+            is_preset = operand_index == 1 and cell.get("operator") in {
+                "OUT__16", "OUTH__16", "OUTHS__16", "OUT__32"}
+            if is_preset:
+                from plc.scan_operands import tc_finding
+                coil = cell["operands"][0]
+                if (not coil.get("device") or coil.get("address_uncertain")
+                        or coil.get("symbol") not in {"T", "ST", "C", "LT", "LST", "LC"}):
+                    raise GX3FormatError("Cannot verify the LD preset coil")
+                if type(replacement) is not int or not 0 <= replacement < limit * 2:
+                    raise GX3FormatError("LD preset outside the original width")
+                issue = tc_finding(cell["operator"].split("__")[0], [coil["device"], f"K{replacement}"], cpu)
+                if issue:
+                    raise GX3FormatError(issue["message"])
+                sign = "u" if replacement >= limit else "s"
+                if operand.get("literal_sign", "s") != sign:
+                    if "sign_span" not in operand:
+                        raise GX3FormatError("Cannot change signedness without an LD sign field")
+                    edits.append((*operand["sign_span"], sign))
+            elif operand.get("literal_sign") == "u" or type(replacement) is not int or not -limit <= replacement < limit:
                 raise GX3FormatError("LD replacement must be a signed constant of the original width")
             value = replacement
         edits.append((*operand["value_span"], str(value)))

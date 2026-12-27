@@ -27,7 +27,7 @@ _XY = re.compile(r"(?:K[1-8])?[XY]([0-9A-F]+?)(?:\.[0-9A-F]+)?(?:(?:L?Z)[0-9]+)?
 _CONTACT_TYPES = dict(no="NO", nc="NC", rising="P", falling="F")
 _COMPARISON_TYPES = {**_INTEGER_WIDTHS, "float": "float", "string": "string"}
 _UNCONDITIONAL = {"FOR", "NEXT", "FEND", "SRET", "IRET"}
-_OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LC"}
+_OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LST", "OUT_LC"}
 _REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(?:E([+-]?[0-9]+)|([+-][0-9]+))?", re.ASCII | re.I)
 _INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
 _SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
@@ -268,6 +268,15 @@ def _command(node, cpu, path, inline):
     else:
         args = [node["device"]] if "device" in node else []
     if op in _OUT_ALIASES:
+        expected = op[4:]
+        _require(len(args) == 2, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要线圈和设定值。", "请按所选机型的指令图填写。")
+        coil = str(args[0]).strip().upper()
+        family = re.fullmatch(r"(L?ST|L?T|L?C)[0-9]+(?:L?Z[0-9]+)?", coil)
+        _require(not family or family[1] == expected, path + (".args[0]" if "args" in node else ".device"),
+                 "GX3_LD_ARGUMENTS", f"{coil} 与 {op} 的线圈类型不符。", f"请使用 {expected} 线圈。")
+        _require(cpu not in IQF_LD_CPUS or expected not in ("LT", "LST"), path + ".op",
+                 "GX3_LD_OUTPUT_OP", f"{cpu} 没有 {expected}。", "请使用 T 或 ST。")
         op = "OUT"
     if cpu in IQR_LD_CPUS:
         op = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/"}.get(op, op)
@@ -285,6 +294,21 @@ def _command(node, cpu, path, inline):
     bits = 64 if op.startswith("ED") else 32
     operands = [_operand(value, cpu, f"{path}.args[{i}]", real=i < real_sources, bits=bits)
                 for i, value in enumerate(args)]
+    if op in ("OUT", "OUTH", "OUTHS"):
+        from plc.scan_operands import tc_finding
+        if op == "OUTHS" and cpu in IQR_LD_CPUS:
+            raise _InvalidRung(path + ".op", "GX3_OUTHS_UNAVAILABLE", f"{cpu} 没有 OUTHS。", "请使用 OUT 或 OUTH。")
+        if issue := tc_finding(op, operands, cpu):
+            i = issue["operand_index"]
+            field = f".args[{i}]" if "args" in node else (".device" if i == 0 else ".preset")
+            raise _InvalidRung(path + field, issue["code"], issue["message"], "请检查线圈类型和设定值。")
+    if op in ("ABSD", "DABSD", "INCD") and cpu in IQF_LD_CPUS:
+        from plc.fx_drum_keys import operand_issue as drum_issue
+        _require(len(operands) == 4, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要 4 个操作数。", "请填写表首地址、计数器、输出首地址和行数。")
+        if issue := drum_issue(op, operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
+                               "请检查表区、计数器和输出范围。")
     from plc.native_arithmetic import FORMS, operand_issue
     if (op, "iqf" if cpu in IQF_LD_CPUS else "iqr") in FORMS:
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY

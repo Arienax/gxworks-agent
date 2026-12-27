@@ -103,13 +103,14 @@ def _device(value, cpu, path, prefixes, *, span=1, word_bit=False):
     return _Operand(data, symbols, number, prefix)
 
 
-def _number(value, cpu, path, bits, *, writable=False, literal_min=None, span=1):
+def _number(value, cpu, path, bits, *, writable=False, literal_min=None, span=1, unsigned=False):
     if type(value) is int and not writable:
-        limit = 1 << (bits - 1)
+        limit = 1 << (bits if unsigned else bits - 1)
         minimum = -limit if literal_min is None else literal_min
         _require(minimum <= value < limit, path, "GX3_LD_CONSTANT_RANGE", "整数常量超出操作数范围。",
                  f"请使用 {minimum} 到 {limit - 1} 的整数。")
-        return _Operand(f"c{{s=#:v={value}:si=s}}", ((3, "K_2" if bits == 32 else "K_1"),), value)
+        sign = "u" if value >= 1 << (bits - 1) else "s"
+        return _Operand(f"c{{s=#:v={value}:si={sign}}}", ((3, "K_2" if bits == 32 else "K_1"),), value)
     _require(isinstance(value, str), path, "GX3_LD_OPERAND_TYPE", "此处需要数值软元件或整数。",
              "请使用 D0 形式的地址。" if writable else "请填写 D0 或 JSON 整数，例如 5。")
     return _device(value, cpu, path, {"D"}, span=max(span, bits // 16))
@@ -156,7 +157,7 @@ def _output(node, cpu, path):
     if op in _TIMER_OUTPUTS:
         _fields(node, {"op", "device", "preset"}, path)
         operands = (_device(node.get("device"), cpu, path + ".device", {_TIMER_OUTPUTS[op]}),
-                    _number(node.get("preset"), cpu, path + ".preset", 16, literal_min=0))
+                    _number(node.get("preset"), cpu, path + ".preset", 16, literal_min=0, unsigned=op == "OUT_C"))
     else:
         _fields(node, {"op", "device", "args"}, path)
         if "device" in node:
