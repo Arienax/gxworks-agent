@@ -137,7 +137,7 @@ def test_q_source_manual_roles_keep_destinations_and_memory_extents(opcode, args
 
 @pytest.mark.parametrize('cpu', [cpu for cpu in Q_CPUS if cpu not in PARAMETER_ONLY])
 @pytest.mark.parametrize('opcode,args,reads,writes', [
-    ('ROLP', ['D0', 'D2'], ['D0', 'D2'], ['D0']),
+    ('ROLP', ['D0', 'D2'], ['D0', 'D2'], ['D0', 'SM700']),
     ('SFRP', ['D0', 'K2'], ['D0'], ['D0']),
     ('BSFL', ['M4', 'D2'], ['M4', 'D2'], ['M4']),
     ('ENCOP', ['D0', 'D2', 'D4'], ['D0', 'D4'], ['D2']),

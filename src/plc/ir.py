@@ -430,6 +430,10 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     if plc_model not in SUPPORTED_PLC_MODELS:
         return reads, writes
     from plc.fx_tables import has_table
+    from plc.native_storage import rotation_carry
+    carry_read, carry_written = rotation_carry(opcode, operands, plc_model)
+    reads.update(carry_read)
+    writes.update(carry_written)
     if len(operands) == 5 and has_table(opcode, plc_model):
         # JY992D48301-J p.203, JY992D88101-E p.217, JY997D16601-R pp.421,546,548.
         # Only FNC149 selects descending order.

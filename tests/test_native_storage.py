@@ -9,7 +9,7 @@ from plc.instruction_constraints import check_instruction_constraints, literal_o
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
 from plc.ir import analyze_instruction_access, analyze_instruction_access_regions
 from plc.native_scope import native_exclusion
-from plc.native_storage import shift_issue
+from plc.native_storage import rotation_issue, shift_issue
 
 
 def points(head, count, kind='D'):
@@ -70,9 +70,33 @@ def test_shift_lengths_and_rotations_have_independent_source_and_destination_siz
         destination = points(20, 5, prefix)
         assert_access(cpu, op, prefix + '1 ' + prefix + '20 K5 H2', points(1, 2, prefix) | destination, destination)
         assert shift_issue(op, [prefix+'1', prefix+'20', 'K3', 'H4'], cpu)['operand_index'] == 3
+
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2NC', 'FX3U', 'FX5S', 'Q04UDV', 'L02', 'R00CPU', 'L08HCPU',
+                                 'MXR300-16', 'MXF100S-8'])
+def test_rotation_flags_and_register_widths(cpu):
+    flags = {'M8022'} if cpu in ('FXU', 'FX2NC', 'FX3U') else {'SM700', 'SM8022'} if cpu == 'FX5S' else {'SM700'}
     for op in ('ROR', 'DROLP', 'RCRP', 'DRCL'):
         target = points(1, 2 if op.startswith('D') else 1)
-        assert_access(cpu, op, 'D1 D20', target | {'D20'}, target)
+        arg = 'K2' if cpu in ('FXU', 'FX2NC') else 'D20'
+        count = set() if arg == 'K2' else points(20, len(target) if cpu == 'FX3U' else 1)
+        prior = flags if 'RC' in op else set()
+        assert_access(cpu, op, 'D1 ' + arg, target | count | prior, target | flags)
+
+
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3U', 'FX3UC', 'FX3G'])
+def test_fx_rotation_limits_are_specific_to_native_ladder(cpu):
+    for op, w in [('ROR', 16), ('DROLP', 32)]:
+        for n in ('K0', 'K' + str(w), 'H' + format(w, 'X')):
+            assert not rotation_issue(op, [f'K{w // 4}Y0', n], cpu)
+        assert rotation_issue(op, ['K2M20', 'K2'], cpu)['operand_index'] == 0
+        assert rotation_issue(op, ['D1', 'K' + str(w + 1)], cpu)['operand_index'] == 1
+        assert rotation_issue(op, ['D1', 'K-1'], cpu)['operand_index'] == 1
+        result = check_instruction_constraints(op, {'$OPERANDS': ['D1', 'D20']}, plc_model=cpu,
+                                               language='ladder')
+        assert any(f['code'] == 'PLC_ROTATION_OPERAND' for f in result['findings']) == (not cpu.startswith('FX3'))
+    assert not rotation_issue('ROR', ['D1', 'K18'], 'Q03UDV')
+    assert not rotation_issue('DROL', ['D1', 'K34'], 'R04CPU')
+    assert not rotation_issue('ROR', ['D1', 'CONST_1'], cpu)
 
 
 @pytest.mark.parametrize('cpu,op,limit', [

@@ -12,6 +12,7 @@ shift reads n2 source words while updating the n1-word destination.
 from __future__ import annotations
 
 from functools import lru_cache
+import re
 
 
 _SHIFTS = ('SFTR', 'SFTL', 'WSFR', 'WSFL')
@@ -95,7 +96,10 @@ def _signature(op, family):
         return op, 16, [read('S', width), _role('D', 'read_write', width), read('N1'), read('N2')]
     width = 32 if op in ('DMUL', 'DDIV', 'D*', 'D/', 'DFMOV', 'DROR', 'DROL', 'DRCR', 'DRCL') else 16
     if op in _ROTATIONS:
-        return op, width, [_role('D', 'read_write', width), read('N')]
+        # In native FX3 ladder, a register supplying n in DROR through
+        # DRCL uses its neighbour too (JY997D16601-R pp.296,298,300,302).
+        # The structured form has a separate ANY16 input.
+        return op, width, [_role('D', 'read_write', width), read('N', width if family == 'fx3' else 16)]
     if op in _TRANSFER:
         return ('BLOCK_MOVE' if op == 'BMOV' else 'FILL_MOVE'), width, [
             read('S', width), _role('D', 'write', width), read('N')]
@@ -148,6 +152,64 @@ def _family(model):
         families = {_families().get(m) for m in models}
         return next(iter(families)) if len(families) == 1 else None
     return _families().get(model)
+
+
+def _rotation(opcode, args, model):
+    base = opcode.removesuffix('P')
+    if base not in _ROTATIONS or not isinstance(args, (tuple, list)) or len(args) != 2:
+        return None
+    from plc.native_scope import native_exclusion
+    family = _family(model)
+    if not family or not (page := dict(_page_pairs(family)).get(base)) or native_exclusion(opcode, model):
+        return None
+    return family, base, page
+
+
+def rotation_carry(opcode, args, model):
+    """Possible flag effects. Only carry-inclusive forms consume the prior bit."""
+    if not (form := _rotation(opcode, args, model)):
+        return (), ()
+    family, base, _ = form
+    flags = (('M8022',) if family in ('fxu', 'fx2n', 'fx3') else
+             ('SM700', 'SM8022') if family == 'iqf' else ('SM700',))
+    return flags if base.removeprefix('D').startswith('RC') else (), flags
+
+
+def rotation_issue(opcode, args, model):
+    """FX manual limits. Later families explicitly define remainder behaviour."""
+    from plc.fx_tables import _number
+    form = _rotation(opcode, args, model)
+    if not form or form[0] not in ('fxu', 'fx2n', 'fx3'):
+        return None
+    family, base, page = form
+    width = 32 if base.startswith('D') else 16
+
+    def issue(index, message):
+        book = _publication(family)
+        return {'severity': 'error', 'code': 'PLC_ROTATION_OPERAND', 'operand_index': index,
+                'message': f'{opcode} {message}', 'dimension': 'constraints.operand_range',
+                'source': {'manual_number': book['manual'], 'revision': book['revision'],
+                           'pdf_pages': [page, page + 1] if family == 'fx3' else [page]}}
+
+    dest, amount = (str(item).strip().upper() for item in args)
+    digit = re.match(r'K(\d+)[XYMS]\d', dest)
+    if digit and (int(digit[1]) != width // 4 or dest[digit.end(1)] == 'X'):
+        return issue(0, f'digit destination requires K{width // 4} with Y, M or S')
+    n = _number(amount)
+    if n is not None and not 0 <= n <= width:
+        return issue(1, f'the manual specifies 0 <= n <= {width}')
+    if n is None:
+        # Defer symbolic constants and labels. A device as the rotation
+        # amount is a later FX3 extension, restricted to D and supported R.
+        from plc.validation import parse_device_address, parse_indexed_device_address
+        if re.fullmatch(r'K\d+[XYMS]\d+(?:[VZ]\d*)?', amount):
+            return issue(1, 'a digit-specified bit group cannot supply the rotation count')
+        if parse_device_address(amount, model) or parse_indexed_device_address(amount, model):
+            if family != 'fx3':
+                return issue(1, 'n requires a K or H constant')
+            if not re.fullmatch(r'[DR]\d+', amount) or model == 'FX3S' and amount.startswith('R'):
+                return issue(1, 'n requires a constant or a supported D or R register')
+    return None
 
 
 def shift_issue(opcode, args, model):
