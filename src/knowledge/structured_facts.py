@@ -621,6 +621,8 @@ def _diagnostic_coverage(query, records, *, plc_model):
 
 
 def fact_record_coverage(record, *, limits=False):
+    if record.get('device_lookup_basis') == 'reviewed_setting_side':
+        return False  # This partial record is evaluated by _permission_coverage.
     if record.get("fact_kind") == "positioning" and record.get("positioning_hardware_status") == "unverified":
         return False
     if record.get('fact_kind') == 'device' and record.get('device_definition_status') in {
@@ -1593,9 +1595,12 @@ def retrieval_coverage(query, records, *, plc_model, targets=None, language=None
                 if range_coverage:
                     entry.update(range_coverage)
                 numbering = _device_numbering_coverage(query, records, identity(kind, target), plc_model=plc_model)
-                if numbering and not range_coverage and not selected:
+                permission = _permission_coverage(query, selected, plc_model)
+                if permission:
+                    entry.update(permission)
+                elif numbering and not range_coverage and not any(not row.get('device_permission') for row in selected):
                     entry.update(numbering)
-                    selected = [row for row in records if _numbering_applies(row, identity(kind, target))]
+                    selected.extend(row for row in records if _numbering_applies(row, identity(kind, target)))
             delivered = records if delivered_records is None else delivered_records
             entry['corpus'] = 'present' if entry['identity_found'] else 'absent'
             entry['knowledge'] = entry['status']
@@ -2773,6 +2778,69 @@ def _device_address_records(devices, *, plc_model, task_type, connection, query=
     return results
 
 
+def _special_permission_records(devices, plc_model, hardware_context):
+    """A setting-side table answers a permission question, not device purpose."""
+    from plc.gx3_special import special_access
+    from plc.target_identity import reference_target_identity
+    from plc.device_identity import canonical_reference_device
+    from knowledge.manual_locator import official_manual
+    model = reference_target_identity(plc_model)
+    if not model:
+        return []
+    rows, seen = [], set()
+    for raw in devices:
+        token = canonical_reference_device(str(raw).strip().upper())
+        match = re.fullmatch(r'(SM|SD)([0-9]{1,8})(?:\.([0-9A-F]))?', token)
+        if not match or match[1] == 'SM' and match[3] or token in seen:
+            continue
+        rule = special_access(model, match[1], int(match[2]), context=hardware_context,
+                              bit=int(match[3], 16) if match[3] else None)
+        if not rule:
+            continue
+        seen.add(token)
+        primary = rule['source']
+        manual = official_manual(primary['manual_id'])
+        if not manual or manual['revision'] != primary['revision'] or model not in manual['plc_models']:
+            continue
+        source = dict(primary, official_url=manual['official_url'])
+        page = source['pdf_pages'][0]
+        value = {k: v for k, v in rule.items() if k != 'source'}
+        value.update(address=token, cpu=model, scope='program_device_access')
+        status = 'conditions_missing' if rule.get('requires') else 'source_verified'
+        packet = dict(content_origin='authored_fact', kind='device', target=token, value=value,
+                      scope=dict(models=[model]), status=status, verification='source_checked',
+                      requires=rule.get('requires', []), sources=[source])
+        rows.append(dict(id=f'device-access:{model}:{token}', source=manual['official_url'],
+            pdf_page=page, page=page, section='Special device access', manual_type='structured_device',
+            text=json.dumps(packet, ensure_ascii=False), plc_models=[model], source_kind='official_manual',
+            structured_lookup=True, match_type='structured_direct', structured_fact_kind='device',
+            fact_kind='device', structured_fact_target=token, fact_target=token,
+            structured_fact_requested_target=str(raw), fact_dimensions=['applicability', 'access', 'conditions'],
+            device_lookup_basis='reviewed_setting_side', device_permission=value,
+            source_evidence=[source], manual_id=source['manual_id'], manual_number=source['manual_number'],
+            revision=source['revision'], content_status='complete'))
+    return rows
+
+
+def _permission_coverage(query, selected, model):
+    """Answer access alone. Keep compound questions open if meaning is missing."""
+    value = next((r['device_permission'] for r in selected if r.get('device_permission')
+                  and r['device_permission'].get('cpu') == model), None)
+    text = str(query or '')
+    if not value or not re.search(
+            r'权限|读写|只读|只写|可写|能写|允许写|可读|写入|能否写|能否读|写保护|'
+            r'\b(?:permission[s]?|writable|write|read|access|readable)\b', text, re.I):
+        return None
+    if re.search(r'含义|用途|作用|地址范围|编号|上限|功能|如何|怎么|原因|接线|表示|是什么|'
+                 r'meaning|purpose|what is|how |range|cause|setup|wiring', text, re.I):
+        return None
+    complete = not value.get('requires')
+    return dict(status='complete' if complete else 'incomplete',
+                reason='' if complete else 'device_conditions_missing', identity_found=True,
+                aspects=[dict(aspect='access', status='answered' if complete else 'unverified')],
+                permission=copy.deepcopy(value), runtime_execution='not_established')
+
+
 def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", query=None, hardware_context=None):
     """Resolve device definitions and explicit property questions, before RRF.
 
@@ -2785,6 +2853,7 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
     from plc.device_definitions import device_definition_targets, resolve_device_definition
     _index, _path, connection, schema, _meta = _runtime()
     authored_targets = list(dict.fromkeys([*(devices or ()), *device_definition_targets(query, plc_model)]))
+    permissions = _special_permission_records(authored_targets, plc_model, hardware_context)
     authored = resolve("device", authored_targets, plc_model=plc_model, task_type=task_type, connection=connection, domain_results=True)
     if authored is not None:
         for row in authored:
@@ -2807,12 +2876,12 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
                 if connection_number is not None:
                     lines.append(f'bit 0 -> connection {connection_number}')
             row['text'] = '\n'.join(lines)
-        return [*_device_range_records(authored_targets, plc_model=plc_model,
+        return [*permissions, *_device_range_records(authored_targets, plc_model=plc_model,
                     task_type=task_type, connection=connection),
                 *_device_address_records(authored_targets, plc_model=plc_model,
                     task_type=task_type, connection=connection, query=query), *authored]
     if connection is None or schema is None:
-        return []
+        return permissions
     table = schema.get("device_records")
     table_available = bool(table and {"device_norm", "device", "chunk_id"}.issubset(table["columns"]))
     requested_devices = list(dict.fromkeys(str(item or "").strip().upper()
@@ -2945,7 +3014,7 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
         ranks[key] = rank + 1
         reviewed = row.get('device_lookup_basis') == 'reviewed_source_definition'
         ranked.append((not reviewed, occurrence, rank, row))
-    return [row for _, _, _, row in sorted(ranked, key=lambda item: item[:3])]
+    return [*permissions, *(row for _, _, _, row in sorted(ranked, key=lambda item: item[:3]))]
 
 
 def resolve_device_family_records(families, *, plc_model="FX3U", task_type="analysis"):

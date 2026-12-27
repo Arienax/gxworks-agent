@@ -441,3 +441,39 @@ def test_active_drive_modes_cannot_contradict_the_declared_execution_form(other,
     second.update(selection_applicability='applicable', value={'trigger': 'each_evaluation_when_execution_condition_true'},
                   dimension='execution.trigger')
     assert _aspect_state(packet, 'execution', query='TCMP', **scope) == 'answered'
+
+
+@pytest.mark.parametrize('model, address, expected, status', [
+    ('FX5UC', 'SM8571', 'not_applicable', 'complete'),
+    ('FX5UJ', 'SD8166.A', 'not_applicable', 'complete'),
+    ('FX5S', 'SM8161', 'read_write', 'complete'),
+    ('FX5U', 'SD9241', 'write', 'complete'),
+    ('R04CPU', 'SM772', 'conditional', 'incomplete'),
+    ('R08SFCPU', 'SM772', 'not_applicable', 'complete'),
+    ('L04HCPU', 'SD414', 'read_write', 'complete'),
+    ('MXR300-16', 'SM420', 'read', 'complete'),
+    ('MXF100-8', 'SM6300', 'conditional', 'incomplete'),
+    ('MXF100S-8', 'SD5586', 'read', 'complete')])
+def test_setting_side_answers_only_the_selected_device_permission(model, address, expected, status):
+    from knowledge.structured_facts import resolve_device_records, retrieval_coverage, authored_packet
+    from shared.model_context import technical_fact_packet
+    results = resolve_device_records([address, address.lower()], plc_model=model)
+    permissions = [r for r in results if r.get('device_permission')]
+    assert len(permissions) == 1
+    record = permissions[0]
+    packet = authored_packet(record)
+    unit = technical_fact_packet(packet)
+    assert unit['value']['access'] == expected
+    assert unit['target'] == address and unit['scope']['models'] == [model]
+    assert packet['sources'][0]['pdf_pages'] and packet['sources'][0]['official_url']
+    args = dict(plc_model=model, targets={'devices': [address]})
+    query = address + ' 的读写权限'
+    coverage = retrieval_coverage(query, permissions, delivered_records=[], **args)
+    assert coverage['status'] == status and coverage['targets'][0]['delivery'] == 'pending'
+    assert retrieval_coverage(query + '和作用', permissions, **args)['status'] == 'incomplete'
+    assert retrieval_coverage(address, permissions, **args)['status'] == 'incomplete'
+    if address == 'SM420':
+        assert unit['value']['instruction_writers'] == ['DUTY']
+    if address == 'SM6300':
+        applied = resolve_device_records([address], plc_model=model, hardware_context={'analog_adapter_1': 'FX5-4AD-ADP'})
+        assert next(r['device_permission'] for r in applied if r.get('device_permission'))['access'] == 'read'
