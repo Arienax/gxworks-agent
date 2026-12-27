@@ -1590,6 +1590,13 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
                         for item in operands)):
             continue
         names = tuple(item['name'].upper() for item in operands)
+        # A native diagram describes an exact number of positional operands.
+        # A two-address and a three-address operation can share a mnemonic.
+        if (language == 'ladder' and isinstance(operand_tokens, (list, tuple))
+                and bound_context.get('project_mode') in ('native_ladder_instruction', 'native_ladder')
+                and group.value.get('representation') == 'native_ladder_instruction'
+                and type(group.value.get('operand_count')) is int and len(names) != len(operand_tokens)):
+            continue
         if (len(names) != len(set(names)) or group.value.get('operand_count', len(names)) != len(names)
                 or not available(group, minimums, names)):
             continue

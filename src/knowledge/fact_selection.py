@@ -113,6 +113,59 @@ def _applicability(fact, *, opcode, model, language, version, context):
     return 'unverified' if unknown else 'applicable'
 
 
+def _ladder_query_operands(query, *, opcode, model):
+    """One literal native instruction. Do not bind prose, labels or another owner's query."""
+    from plc.validation import parse_device_address, parse_indexed_device_address
+
+    if not isinstance(query, str) or not query.isascii() or '\n' in query or '\r' in query:
+        return None
+    fields = query.upper().split()
+    if len(fields) < 2 or fields[0] != opcode:
+        return None
+    # An unqualified S device may select an SFC step in these forms.
+    # A matching count alone cannot determine the enclosing block.
+    if (opcode in {'OUT', 'SET', 'RST'} and model in {'FX5S', 'FX5UJ', 'FX5U', 'FX5UC'}
+            and re.match(r'(?:S|BL)[0-9]', fields[1])):
+        return None
+    for token in fields[1:]:
+        if re.fullmatch(r'K[+-]?[0-9]{1,10}|H[0-9A-F]{1,8}', token):
+            continue
+        if (len(token) > 48 or not re.fullmatch(r'[A-Z][A-Z0-9.]*', token)
+                or not (parse_device_address(token, model) or parse_indexed_device_address(token, model))):
+            return None
+    return fields[1:]
+
+
+def _other_ladder_form(fact, *, opcode, model, tokens):
+    """A matched table can rule out other counts, never prove a range or machine state."""
+    if fact.get('status') != 'source_verified' or fact.get('verification') != 'source_checked':
+        return False
+    value = fact.get('value') or {}
+    if isinstance(value, Mapping) and value.get('representation') == 'native_ladder_instruction':
+        dimension = fact.get('dimension')
+        if dimension == 'parameters.arity' and value.get('minimum') == value.get('maximum'):
+            count = value.get('maximum')
+        elif dimension == 'parameters.order' and isinstance(value.get('symbols'), list):
+            count = len(value['symbols'])
+        elif dimension == 'parameters.typed_operands':
+            count = value.get('operand_count')
+        else:
+            count = None
+        if type(count) is int and count >= 0 and count != len(tokens):
+            return True
+    # FX5 JY997D55801-AC pp.981-982,987-992: the SFC forms take BL or S.
+    # This does not decide whether the enclosing *program* is an SFC.
+    if (model in {'FX5U', 'FX5UC', 'FX5UJ', 'FX5S'} and opcode in {'OUT', 'SET', 'RST'}
+            and {'context': 'program_context', 'equals': 'sfc'} in fact.get('conditions', ())):
+        from plc.validation import parse_device_address, parse_indexed_device_address
+        direct = parse_device_address(tokens[0], model)
+        if not direct:
+            indexed = parse_indexed_device_address(tokens[0], model)
+            direct = indexed['base'] if indexed else None
+        return bool(direct and direct[0] not in {'BL', 'S'})
+    return False
+
+
 def _owner_key(packet):
     value = packet.get('value') or {}
     scope = packet.get('scope') or {}
@@ -151,6 +204,12 @@ def project_packet(packet, *, plc_model, language=None, aspects=None, project_mo
     facts = value['facts']
     from plc.instruction_constraints import bind_operand_signature
     context.pop('$OPERAND_ROLES', None)
+    tokens = None
+    if (not owner_mismatch and language == 'ladder' and 'parameter_values' not in context
+            and context.get('project_mode') in ('native_ladder', 'native_ladder_instruction')):
+        tokens = _ladder_query_operands(query, opcode=opcode, model=model)
+        if tokens:
+            context['parameter_values'] = {'$OPERANDS': tokens}
     try:
         inputs = context.get('parameter_values')
         signature = bind_operand_signature(facts, target=opcode, plc_model=model, language=language,
@@ -168,6 +227,10 @@ def project_packet(packet, *, plc_model, language=None, aspects=None, project_mo
         return result  # Do not arbitrarily choose an ambiguous fact.
     applicability = {identity: _applicability(f, opcode=opcode, model=model, language=language,
         version=version, context=context) for identity, f in by_id.items()}
+    if tokens and signature is not None and len(signature) == len(tokens):
+        for identity, fact in by_id.items():
+            if _other_ladder_form(fact, opcode=opcode, model=model, tokens=tokens):
+                applicability[identity] = 'not_applicable'
     signature_pool = (_dependency_pool or {}).get(_owner_key(packet), {})
     def signature_complete(identity):
         closure_facts, seen, active = {}, set(), set()

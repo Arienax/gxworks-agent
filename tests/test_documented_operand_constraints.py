@@ -467,3 +467,62 @@ def test_fx_any_bit_shift_count_uses_the_exact_plain_or_enabled_pin(op, pin, pag
     assert status({pin: 8, 'n': 6}) == status({pin: 'D0'}) == 'unverified'
     limit['sources'][0]['pdf_pages'] = [177]
     assert status({pin: 8}) == 'unverified'
+
+
+def _project_ladder_query(groups, query, *, op='COPY', mode='native_ladder_instruction', **kwargs):
+    from knowledge.fact_selection import project_packet
+    packet = {'kind': 'instruction', 'target': op, 'value': {'target_model': 'FX5U', 'facts': list(groups)}}
+    projected = project_packet(packet, plc_model='FX5U', language='ladder', project_mode=mode,
+                               query=query, **kwargs)
+    return {f['id']: f['selection_applicability'] for f in projected['value']['facts']}
+
+
+def test_native_query_binds_known_operands_only_to_the_exact_owner():
+    groups = [*_typed_device_groups(('T', 'ST')), *_typed_device_groups(('C',))]
+    for query in ('COPY T0 K12', 'copy t0z0 d100', ' COPY  ST0\tH02 '):
+        assert _project_ladder_query(groups, query) == {'T-pins': 'applicable', 'T-range': 'applicable'}
+    for query in ('COPY', 'COPY C0', 'COPY C0 K3 K4', 'OUT C0 K12', 'copy MyCounter K0',
+                  'COPY C0 K12 用法', 'COPY C0 K12\nCOPY T0 K12', 'COPY C0 K4\nMOV D0 D1'):
+        assert _project_ladder_query(groups, query) == {row['id']: 'unverified' for row in groups}
+    explicit = {'parameter_values': {'$OPERANDS': ['C2', 'K3']}}
+    assert _project_ladder_query(groups, 'COPY T0 K10', instance_context=explicit) == {
+        'C-pins': 'applicable', 'C-range': 'applicable'}
+    assert _project_ladder_query(groups, 'COPY T0 K10', mode='structured_ladder_block') == {}
+
+
+def test_two_and_three_operand_forms_keep_the_matching_effect_dependencies_only():
+    groups = []
+    for names in [('s', 'd'), ('s1', 's2', 'd')]:
+        table, rule = _typed_device_groups(('C',), order=names)
+        n = str(len(names))
+        table['id'] = 'args' + n
+        table['conditions'] = table['conditions'][1:]
+        rule.update(id='effect' + n, dimension='effects.dataflow', depends_on=[table['id']],
+                    conditions=[{'kind': 'operand_form', 'required_operands': list(names)}],
+                    value={'inputs': list(names), 'outputs': ['d']})
+        groups.extend((table, rule))
+    for query, n in [('COPY D0 D1', '2'), ('COPY K1 D1 D2', '3')]:
+        assert _project_ladder_query(groups, query, aspects=['effects']) == {
+            'args' + n: 'applicable', 'effect' + n: 'applicable'}
+    for query in ('COPY', 'COPY D0', 'COPY D0 D1 D2 D3'):
+        both = _project_ladder_query(groups, query, aspects=['effects'])
+        assert both['effect2'] == both['effect3'] == 'unverified'
+    # Equal arity without a unique order cannot authorize a particular use.
+    other = copy.deepcopy(groups[0])
+    other['id'] = 'other'
+    other['value']['operands'].reverse()
+    ambiguous = _project_ladder_query([*groups, other], 'COPY D1 D2', aspects=['effects'])
+    assert ambiguous['effect2'] == ambiguous['effect3'] == 'unverified'
+
+
+@pytest.mark.parametrize('op', ['SET', 'RST', 'OUT'])
+def test_fx5_sfc_step_forms_are_not_selected_for_an_ordinary_relay(op):
+    coil, effect = _typed_device_groups(('ordinary_bit_excluding_F_T_ST_C_LC',), order=('d',))
+    for g in (coil, effect):
+        g['scope']['forms'] = [op]
+    sfc = dict(coil, id='step', conditions=[{'context': 'program_context', 'equals': 'sfc'}])
+    groups = [coil, sfc]
+    assert _project_ladder_query(groups, op + ' M20', op=op) == {coil['id']: 'applicable'}
+    for suffix in ('', ' S0', r' BL1\S10', ' StepTag'):
+        both = _project_ladder_query(groups, op + suffix, op=op)
+        assert both['step'] == both[coil['id']] == 'unverified'

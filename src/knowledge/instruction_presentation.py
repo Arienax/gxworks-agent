@@ -166,6 +166,12 @@ def _documented_relation(dimension, rule):
                 and equals(trigger_object='execution_command', normal_on_duration_scans=1, otherwise=False))
     if kind == 'coil':
         return binds('target') and equals(operation='assign', value='preceding_operation_result')
+    if kind == 'annunciator':
+        # OUT F dropping the coil does not delete its recorded number.
+        # Require an actual operation and the matching table policy.
+        return (binds('target') and op in ('assign_command', 'set', 'reset')
+                and equals(count_register='SD63', number_table='SD64..SD79', table_capacity=16,
+                           remove_table_entry=op == 'reset'))
     if kind == 'device_state':
         return (binds('target') and equals(when_disabled='unchanged') and (
             equals(operation='set', bit_value=True)
