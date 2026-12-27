@@ -180,6 +180,12 @@ def _minimum(model, base):
     return None
 
 
+def fx3_form_since_release(op, model):
+    """A reviewed native FNC spelling with no exclusion or later release."""
+    return (model in ('FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC')
+            and op in _BASE and fx_limit(op, model) is None)
+
+
 def fx_limit(op, model):
     from plc.native_scope import Limit
     if model in ('FXU', 'FX2C') and op.removesuffix('P') in _RETIRED:

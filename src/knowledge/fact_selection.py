@@ -53,6 +53,43 @@ def _wanted(fact, aspects, *, include_mandatory=True):
     return False
 
 
+def _since_first_release(fact, condition, *, model, opcode, language, context):
+    """A missing installed version cannot disqualify an all-releases identity.
+
+    JY997D16601-R pp.918-920 give each CPU's first release. This implication
+    is for a positive model admission only. A change of flag behaviour (e.g.
+    MUL at 2.30), a later feature or an explicit version request stays guarded.
+    """
+    if (language != 'ladder' or context.get('project_mode') not in ('native_ladder_instruction', 'native_ladder')
+            or 'cpu_version' in context or context.get('check_cpu_version') or context.get('$CHECK_CPU_VERSION')
+            or fact.get('dimension') != 'identity.applicability' or fact.get('status') != 'source_verified'
+            or fact.get('verification') != 'source_checked'
+            or not isinstance(condition, Mapping) or set(condition) != {'context', 'minimum_by_model'}
+            or condition['context'] != 'cpu_version'):
+        return False
+    scope = fact.get('scope') or {}
+    value = fact.get('value')
+    if (scope.get('models') != [model] or scope.get('forms') != [opcode] or scope.get('languages') != ['ladder']
+            or not isinstance(value, Mapping) or value.get('available') is not True
+            or value.get('minimum_cpu_versions') != condition['minimum_by_model']):
+        return False
+    from plc.instruction_constraints import version_condition_bounds, documented_version_parts
+    from plc.fx_native import fx3_form_since_release
+    from plc.runtime_semantics import _control_facts
+    domain = _control_facts().get('cpu_version_domain', {}).get(model)
+    if not domain or not fx3_form_since_release(opcode, model):
+        return False
+    edition = {(s['manual_id'], s['revision']) for s in domain['sources']}
+    if not any((s.get('manual_id'), s.get('revision')) in edition
+               and (s.get('pdf_page') or s.get('pdf_pages')) for s in fact.get('sources', ())):
+        return False
+    try:
+        bounds = version_condition_bounds(condition, model=model)
+        return bounds == ('cpu_version', documented_version_parts(domain['first_release']), None, False)
+    except (DefinitionError, TypeError, ValueError, KeyError):
+        return False
+
+
 def _applicability(fact, *, opcode, model, language, version, context):
     unknown = bool(set(fact.get('scope', {})) - {'forms', 'models', 'languages', 'versions'})
     for key, actual in (('forms', opcode), ('models', model), ('languages', language), ('versions', version)):
@@ -67,6 +104,8 @@ def _applicability(fact, *, opcode, model, language, version, context):
         try:
             if not _condition(condition, values, context): return 'not_applicable'
         except (DefinitionError, TypeError, ValueError, KeyError):
+            if _since_first_release(fact, condition, model=model, opcode=opcode, language=language, context=context):
+                continue
             unknown = True
     # Source-level conditions must not disappear through a projection.
     if any(source.get('conditions') or source.get('applicability') for source in fact.get('sources', ())):
