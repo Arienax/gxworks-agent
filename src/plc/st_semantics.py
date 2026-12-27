@@ -11,6 +11,7 @@ import re
 from plc.identifiers import GX2_NAME, GX3_NAME
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 from plc.gx3_st_devices import TYPES as _GX3_SUFFIX_TYPES, shift_accesses, tc_base, tc_support, typed_words
+from plc.gx3_conversion import qualified as gx3_conversion
 from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members, target_series
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
     SUPPORTED_PLC_MODELS, parse_device_address, device_address_status, _validate_device_address,
@@ -2389,6 +2390,8 @@ def gx3_input_signature(cpu, name):
 
 def gx3_call_form(cpu, name, arity, positional):
     """Classify the instruction form, separately from operand validation."""
+    if gx3_conversion(name, cpu):
+        return 'bound' if positional and arity == 3 else 'unverified'
     if name == 'PID':
         from plc.native_pid import st_support
         supported = st_support(cpu)
@@ -2666,6 +2669,41 @@ class GX3Inspector(Inspector):
                          severity='unverified', offset=values[3][-1])
         return 'BOOL'
 
+    def conversion_call(self, name, conversion, values, types, offset):
+        from plc.gx3_conversion import TYPES
+        from plc.native_scope import _tool_release
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+        family, root, _ = conversion
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            self.finding('GX3_CALL_COVERAGE', f'Check {name} for this program context',
+                         offset=offset, severity='unverified')
+            return None
+        if family in {'iqf', 'iqr'}:
+            version = _tool_release(context.get('software_version'), '1.035M')
+            if version is not True:
+                self.finding('GX3_CONVERSION_VERSION', f'{name} in ST requires GX Works3 1.035M or later',
+                             offset=offset, severity='error' if version is False else 'unverified')
+        source, target = root.split('2')
+        self.calls[-1].update(source_bits=TYPES[source][1] * 16, target_bits=TYPES[target][1] * 16)
+        for index, (value, actual, expected) in enumerate(zip(values, types, ('BOOL', TYPES[source][3], TYPES[target][3]))):
+            try:
+                literal = value[0] == 'atom' and literal_value(value[1]) is not None
+            except ValueError:
+                continue  # expression_type already diagnosed this literal
+            if index == 2 and (value[0] not in {'atom', 'member', 'index'} or literal):
+                self.finding('ST_WRITE_TARGET', f'{name} requires a writable result', offset=value[-1])
+                continue
+            if actual == expected or (expected == 'INT' and self.raw_d(value)):
+                continue
+            # An implicit conversion of a literal or a raw word requires
+            # separate evidence. A conflicting explicit device suffix is
+            # different from an untyped argument.
+            explicit = value[0] == 'atom' and GX3_TYPED_DEVICE.fullmatch(value[1])
+            self.finding('GX3_CONVERSION_TYPE', f'{name} argument {index + 1} expects {expected}',
+                         severity='error' if explicit and actual else 'unverified', offset=value[-1])
+        return 'BOOL'
+
     def timer_counter_call(self, name, values, types, offset):
         from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
         from plc.scan_operands import tc_finding
@@ -2752,9 +2790,11 @@ class GX3Inspector(Inspector):
         shape = bool(shift and positional and len(shift) == len(values))
         types = []
         tc = tc_support(self.model, name) if instance is None and not definition else None
+        conversion = gx3_conversion(name, self.model) if instance is None and not definition else None
         pid = name == 'PID' and instance is None and not definition
         for index, value in enumerate(values):
             write = (shape and shift[index] == 'write' or
+                     conversion and positional and len(values) == 3 and index == 2 or
                      pid and positional and len(values) == 5 and index == 4 or
                      tc and positional and len(values) == 3 and index == 1)
             types.append(self.expression_type(value, write=bool(write)))
@@ -2786,6 +2826,11 @@ class GX3Inspector(Inspector):
             example = f'{name}(M0, M1, D0:U, 1)' if len(shift) == 4 else f'{name}(D0:U, 1)'
             self.finding('GX3_CALL_COVERAGE', f'{name} call form or operand types need native verification',
                          offset=offset, severity='unverified', suggested_fix=f'Checked positional form: {example}')
+        elif conversion and form == 'bound':
+            return self.conversion_call(name, conversion, values, types, offset)
+        elif conversion and positional:
+            self.finding('GX3_CONVERSION_ARITY', f'{name} takes EN, source and destination and returns ENO',
+                         offset=offset)
         elif pid and form == 'bound':
             return self.pid_call(values, types, offset)
         elif pid and form == 'unavailable':

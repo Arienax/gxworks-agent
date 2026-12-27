@@ -667,3 +667,39 @@ def test_st_pid_exclusions_and_prerequisites_do_not_depend_on_ld_context():
     assert inspect_st_program(code, plc_model='R04CPU')['status'] == 'unverified'
     assert inspect_st_program(code, plc_model='R04CPU', project_context={'cpu_version':'16'})['status'] == 'failed'
     assert inspect_st_program(code.replace('D1,','W1,'), plc_model='FX5U')['status'] == 'failed'
+
+
+@pytest.mark.parametrize('cpu', ['FX5U', 'FX5S', 'R04CPU', 'L04HCPU', 'MXR300-16', 'MXF100-8', 'MXF100S-8'])
+def test_gx3_numeric_conversion_enable_width_and_saved_interface(cpu):
+    from plc.st_references import STAnalysis
+    source = ('M1 := UINT2FLT(M0,D0:U,D20:E); M2 := FLT2INTP(M0,D20:E,D30); '
+              'M3 := INT2UDINT(M0,D30,D40:UD);')
+    if not cpu.startswith('FX5'):
+        source += ' M4 := DBL2DINT(M0,D50:ED,D60:D);'
+    report = inspect_st_program(source, plc_model=cpu, project_context={'software_version': '1.035M'})
+    assert report['status'] == 'passed', report['findings']
+    assert [(r['source_bits'], r['target_bits']) for r in report['calls'][:3]] == [(16, 32), (32, 16), (16, 32)]
+    interface = {r['name']: {'S': 'VAR_INPUT', 'D': 'VAR_OUTPUT'} for r in report['calls']}
+    for declarations in (None, interface):
+        analysis = STAnalysis(source, cpu, interfaces=declarations)
+        refs = analysis.references
+        assert all(analysis.resolve(r)['status'] == 'bound' for r in refs if r['access'] == 'call')
+        assert [r['access'] for r in refs if r['symbol'] == 'D20'] == ['write', 'read']
+        assert {r['symbol'] for r in refs if r['access'] == 'read'} >= {'M0', 'D0', 'D20', 'D30'}
+        assert {r['symbol'] for r in refs if r['access'] == 'write'} >= {'M1', 'D20', 'D30', 'D40'}
+    incomplete = STAnalysis('UINT2FLT(D0:U,D20:E);', cpu, interfaces=interface)
+    assert all(r['access'] == 'unknown' for r in incomplete.references if r['symbol'].startswith('D'))
+
+
+def test_gx3_conversion_version_and_explicit_operand_width():
+    source = 'M1 := UINT2FLT(M0,D0:U,D20:E);'
+    for cpu in ('FX5U', 'R04CPU'):
+        def review(text, version='1.130A'):
+            return inspect_st_program(text, plc_model=cpu, project_context={'software_version': version})
+        assert review(source)['status'] == 'passed'
+        assert review(source, '1.034L')['status'] == 'failed'
+        assert review(source, '')['status'] == 'unverified'
+        for call, code in [('M0,D0:UD,D20:E', 'GX3_CONVERSION_TYPE'), ('M0,D0:U,123', 'ST_WRITE_TARGET'),
+                           ('M0,D0:U', 'GX3_CONVERSION_ARITY')]:
+            result = review(f'M1 := UINT2FLT({call});')
+            assert result['status'] == 'failed' and code in {f['code'] for f in result['findings']}

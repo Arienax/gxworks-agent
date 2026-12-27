@@ -628,3 +628,26 @@ def test_ld_call_visibility_does_not_strip_saved_physical_access(monkeypatch, cp
         regions = analyze_instruction_access_regions(op, ['D10', 'D20'], plc_model=cpu)
         assert any(r.get('addresses') == ['D22'] and r['condition']['device'] == 'SM701' for r in regions)
     assert registry.resolve(op, cpu=cpu, operand_count=2) is None
+
+
+@pytest.mark.parametrize('cpu', GX3)
+def test_integer_and_real_conversions_are_asymmetric(cpu):
+    verify(cpu, 'UINT2FLT D0 D20', 'D0', 'D20 D21')
+    verify(cpu, 'INT2UDINTP D0 D20', 'D0', 'D20 D21')
+    verify(cpu, 'UDINT2INT D0 D20', 'D0 D1', 'D20')
+    flags = ' SM700 SM8020 SM8021 SM8022' if cpu.startswith('FX5') else ''
+    verify(cpu, 'FLT2UINTP D0 D20', 'D0 D1', 'D20' + flags)
+    verify(cpu, 'FLT2UDINT D0 D20', 'D0 D1', 'D20 D21' + flags)
+    if not cpu.startswith('FX5'):
+        verify(cpu, 'UINT2DBLP D0 D20', 'D0', 'D20 D21 D22 D23')
+        verify(cpu, 'DBL2FLT D0 D20', 'D0 D1 D2 D3', 'D20 D21')
+        verify(cpu, 'DBL2INTP D0 D20', 'D0 D1 D2 D3', 'D20')
+
+
+def test_conversion_contracts_do_not_extrapolate_to_gx2_or_fx5_double():
+    from plc.gx3_conversion import qualified
+    for model in ('Q03UDV', 'L02', 'FX3U', 'R99UNKNOWN'):
+        assert not qualified('UINT2FLT', model)
+    assert not qualified('DBL2INT', 'FX5U')
+    assert not qualified('INT2INT', 'R04CPU')
+    assert not qualified('INT2FLTPP', 'R04CPU')

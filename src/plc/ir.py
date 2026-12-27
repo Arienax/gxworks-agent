@@ -450,6 +450,8 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     drum_access(spec, opcode, operands, plc_model, reads, writes)
     from plc.native_bcd import state_access as decimal_access
     decimal_access(spec, opcode, operands, plc_model, reads)
+    from plc.gx3_conversion import flag_writes
+    writes.update(flag_writes(spec, opcode, operands, plc_model))
     if opcode in ('SORT', 'DSORT') and len(operands) == 5:
         from plc.ql_data import matching
         if matching(spec, opcode, plc_model):

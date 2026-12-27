@@ -71,6 +71,9 @@ def tc_support(cpu, name):
 
 def positional_accesses(cpu, name, parameters):
     """Use only built-in positions or matching, re-saved builtin declarations."""
+    from plc.gx3_conversion import qualified as conversion
+    if conversion(name, cpu) and parameters in (None, {'S': 'VAR_INPUT', 'D': 'VAR_OUTPUT'}):
+        return ('read', 'read', 'write')
     if parameters is None:
         if roles := shift_accesses(cpu, name):
             return roles
