@@ -475,6 +475,34 @@ def test_active_drive_modes_cannot_contradict_the_declared_execution_form(other,
     assert _aspect_state(packet, 'execution', query='TCMP', **scope) == 'answered'
 
 
+@pytest.mark.parametrize('model, token, meaning, page, right', [
+    ('FX5U', 'SD0', 'latest_self_diagnostic_error_code', 868, 'read'),
+    ('FX5U', 'SM0', 'latest_self_diagnostic_error', 841, 'read'),
+    ('R04CPU', 'SM50', 'error_reset', 933, 'read_write'),
+    ('L04HCPU', 'SD75', 'annunciator_number', 638, 'read'),
+    ('MXF100-8', 'SM56', 'instruction_execution_fault', 2894, 'read'),
+    ('MXR300-16', 'SD12', 'diagnostic_error_code', 2589, 'read'),
+])
+def test_diagnostic_access_and_purpose_answer_only_supported_questions(model, token, meaning, page, right):
+    from knowledge.structured_facts import _special_permission_records, authored_packet, retrieval_coverage
+    from shared.model_context import technical_fact_packet
+
+    selected = _special_permission_records([token], model, None)
+    record, = selected
+    packet = authored_packet(record)
+    assert packet['sources'][0]['pdf_pages'] == [page]
+    unit = technical_fact_packet(packet)
+    assert unit['value']['definition']['meaning'] == meaning
+    assert unit['value']['access'] == right
+    args = dict(plc_model=model, targets={'devices': [token]})
+    for query in ('含义', '用途和读写权限', ' meaning and read access'):
+        result = retrieval_coverage(token + query, selected, **args)
+        assert result['status'] == 'complete'
+        assert result['targets'][0]['aspects'][0] == dict(aspect='purpose', status='answered')
+    for query in ('', '用途和限制', '发生原因', '功能和接线', '怎么读', '复位方法'):
+        assert retrieval_coverage(token + query, selected, **args)['status'] == 'incomplete'
+
+
 @pytest.mark.parametrize('model, address, expected, status', [
     ('FX5UC', 'SM8571', 'not_applicable', 'complete'),
     ('FX5UJ', 'SD8166.A', 'not_applicable', 'complete'),

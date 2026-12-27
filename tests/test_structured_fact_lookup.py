@@ -674,7 +674,13 @@ def test_instruction_lanes_split_common_semantics_target_overlay_and_runtime():
     assert {slot["role_status"] for slot in add_fx3["operand_slots"]} == {"source_verified"}
     assert {slot["symbol_status"] for slot in add_fx3["operand_slots"]} == {"source_verified"}
     assert {slot["device_class_status"] for slot in add_fx3["operand_slots"]} == {"unresolved"}
-    assert {slot["role_status"] for slot in add_fx5["operand_slots"]} != {"source_verified"}
+    assert {slot["role_status"] for slot in add_fx5["operand_slots"]} == {"source_verified"}
+    assert [slot["role"] for slot in add_fx5["operand_slots"]] == ["read", "read", "write"]
+    for model, book, rev, pages in (("FX3U", "JY997D16601", "R", {273, 274}),
+                                    ("FX5U", "JY997D55801", "AC", {218, 219})):
+        contract = resolve_instruction_contract({"opcode": "ADD"}, plc_model=model)
+        assert {(s["manual"], s["revision"], s["pdf_page"]) for s in contract["sources"]} == {
+            (book, rev, p) for p in pages}
     assert add_fx3["target_applicability"]["target_model"] == "FX3U"
     assert add_fx5["target_applicability"]["target_model"] == "FX5U"
     assert add_fx3["runtime_semantics"]["special_devices"] == []
@@ -698,8 +704,12 @@ def test_sparse_lane_view_omits_empty_target_and_runtime_but_keeps_real_runtime_
             plc_model="FX3U",
         )
     )
-    assert len(add) == 1
+    assert len(add) == 2
     assert add[0].startswith("OPERAND_SEMANTICS:")
+    assert add[1].startswith("TARGET_APPLICABILITY:")
+    continuous = json.loads(add[1].split(": ", 1)[1])
+    assert continuous["execution_form"] == "continuous"
+    assert continuous["execution_form_status"] == "source_verified"
     pulse = instruction_lane_prompt_lines(resolve_instruction_lanes("DADDP", plc_model="FX3U"))
     target = json.loads(next(line for line in pulse if line.startswith("TARGET_APPLICABILITY:")).split(": ", 1)[1])
     assert target["execution_form"] == "pulse"
@@ -760,8 +770,10 @@ def test_fx3u_contract_promotions_do_not_leak_into_fx5u_structured_facts():
     expected = DEFAULT_INSTRUCTION_REGISTRY.describe_contract("MOV", cpu="FX5U")
     actual = resolve_instruction_contract({"opcode": "MOV"}, plc_model="FX5U")
     assert actual == expected
-    assert actual["verified_fields"] == []
-    assert actual["contract_level"] != "signature_verified"
+    assert {"arity", "operand_roles", "operand_order", "execution_form"} <= set(actual["verified_fields"])
+    assert actual["contract_level"] == "signature_verified"
+    assert {(s["manual"], s["revision"], s["pdf_page"]) for s in actual["sources"]} == {
+        ("JY997D55801", "AC", 403), ("JY997D55801", "AC", 404)}
 
 
 def test_structured_step_width_uses_shared_owner_for_instruction_instance():
@@ -1654,9 +1666,20 @@ def test_fx5u_family_and_boundary_questions_deliver_official_type_evidence(
     response=_search_plc_manual(ToolContext(project={'plc_model':'FX5U'}), {
         'query':f'FX5U 的 {target} 是什么软元件？请给出该型号的官方定义、用途及限制。', 'top_k':5,'debug':True})
     row=response['results'][0]
+    if target in ('SM0', 'SD0'):
+        assert row['manual_number']=='JY997D55401' and row['revision']=='AH'
+        assert row['pdf_page']==(841 if family=='SM' else 868)
+        value=row['fact_packet']['value']
+        assert value['access']=='read' and value['address']==target and value['cpu']=='FX5U'
+        assert value['definition']['meaning']==('latest_self_diagnostic_error' if family=='SM'
+                                                else 'latest_self_diagnostic_error_code')
+        # A specific definition may lead the generic type citation. The
+        # older family chapter still does not establish an individual device.
+        row=response['results'][1]
     assert row['manual_number']=='JY997D55401' and row['revision']=='AG'
-    assert any(definition.casefold() in evidence['text'].casefold()
-               and evidence.get('manual_number')=='JY997D55401' for evidence in response['results'])
+    assert any(definition.casefold() in evidence.get('text','').casefold()
+               and evidence.get('manual_number')=='JY997D55401' and evidence.get('revision')=='AG'
+               for evidence in response['results'])
     assert row['content_status']=='complete' and 'FX5U' in row['plc_models'].split(',')
     if address_kind!='family':
         assert row['device_definition_status']=='unverified'

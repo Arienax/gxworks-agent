@@ -2779,8 +2779,8 @@ def _device_address_records(devices, *, plc_model, task_type, connection, query=
 
 
 def _special_permission_records(devices, plc_model, hardware_context):
-    """A setting-side table answers a permission question, not device purpose."""
-    from plc.gx3_special import special_access
+    """Keep setting-side evidence separate from an explicit diagnostic definition."""
+    from plc.gx3_special import diagnostic_meaning, special_access
     from plc.target_identity import reference_target_identity
     from plc.device_identity import canonical_reference_device
     from knowledge.manual_locator import official_manual
@@ -2806,8 +2806,10 @@ def _special_permission_records(devices, plc_model, hardware_context):
         page = source['pdf_pages'][0]
         value = {k: v for k, v in rule.items() if k != 'source'}
         value.update(address=token, cpu=model, scope='program_device_access')
+        meaning = diagnostic_meaning(model, match[1], int(match[2]), bit=match[3])
+        packet_value = dict(value, definition=meaning) if meaning else value
         status = 'conditions_missing' if rule.get('requires') else 'source_verified'
-        packet = dict(content_origin='authored_fact', kind='device', target=token, value=value,
+        packet = dict(content_origin='authored_fact', kind='device', target=token, value=packet_value,
                       scope=dict(models=[model]), status=status, verification='source_checked',
                       requires=rule.get('requires', []), sources=[source])
         rows.append(dict(id=f'device-access:{model}:{token}', source=manual['official_url'],
@@ -2819,26 +2821,38 @@ def _special_permission_records(devices, plc_model, hardware_context):
             device_lookup_basis='reviewed_setting_side', device_permission=value,
             source_evidence=[source], manual_id=source['manual_id'], manual_number=source['manual_number'],
             revision=source['revision'], content_status='complete'))
+        if meaning:
+            rows[-1]['device_meaning'] = meaning
+            rows[-1]['section'] = 'Special device access and diagnostic definition'
+            rows[-1]['fact_dimensions'].append('purpose')
     return rows
 
 
 def _permission_coverage(query, selected, model):
-    """Answer access alone. Keep compound questions open if meaning is missing."""
-    value = next((r['device_permission'] for r in selected if r.get('device_permission')
-                  and r['device_permission'].get('cpu') == model), None)
-    text = str(query or '')
-    if not value or not re.search(
-            r'权限|读写|只读|只写|可写|能写|允许写|可读|写入|能否写|能否读|写保护|'
-            r'\b(?:permission[s]?|writable|write|read|access|readable)\b', text, re.I):
+    """Answer permission and purpose only to the extent supported by the row."""
+    row = next((r for r in selected if (r.get('device_permission') or {}).get('cpu') == model), None)
+    if not row:
         return None
-    if re.search(r'含义|用途|作用|地址范围|编号|上限|功能|如何|怎么|原因|接线|表示|是什么|'
-                 r'meaning|purpose|what is|how |range|cause|setup|wiring', text, re.I):
+    value = row['device_permission']
+    text = str(query or '')
+    if re.search(r'地址范围|编号范围|上限|如何|怎么|原因|接线|限制|条件|取值|复位方法|机制|配置|'
+                 r'how |range|cause|setup|wiring|limit|restrict|constraint|configuration', text, re.I):
+        return None
+    access = re.search(
+        r'权限|读写|只读|只写|可写|能写|允许写|可读|写入|能否写|能否读|写保护|'
+        r'\b(?:permission[s]?|writable|write|read|access|readable)\b', text, re.I)
+    purpose = re.search(r'含义|意思|用途|作用|功能|表示|是什么|定义|meaning|purpose|what is', text, re.I)
+    if not (purpose or access) or purpose and not row.get('device_meaning'):
         return None
     complete = not value.get('requires')
+    aspects = []
+    if purpose:
+        aspects.append(dict(aspect='purpose', status='answered'))
+    if access:
+        aspects.append(dict(aspect='access', status='answered' if complete else 'unverified'))
     return dict(status='complete' if complete else 'incomplete',
                 reason='' if complete else 'device_conditions_missing', identity_found=True,
-                aspects=[dict(aspect='access', status='answered' if complete else 'unverified')],
-                permission=copy.deepcopy(value), runtime_execution='not_established')
+                aspects=aspects, permission=copy.deepcopy(value), runtime_execution='not_established')
 
 
 def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", query=None, hardware_context=None):

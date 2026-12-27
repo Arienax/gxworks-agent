@@ -210,3 +210,83 @@ def special_access(model, prefix, index, *, context=None, bit=None):
     if prefix == 'SM' and (420 <= index <= 424 or model in _IQF and 8330 <= index <= 8334):
         info['instruction_writers'] = ['DUTY']
     return info
+
+
+# Only address-specific meanings from the diagnostic tables. The table
+# selection in special_access determines the book, page and model column.
+_TIME_FIELDS = ('year', 'month', 'day', 'hour', 'minute', 'second', 'weekday')
+_TIME_NAMES = '年月日时分秒'
+
+
+def diagnostic_meaning(model, prefix, index, *, bit=None):
+    """Describe whole devices, never a bit slice or an unlisted device."""
+    if bit is not None or prefix not in ('SM', 'SD') or type(index) is not int:
+        return None
+    if prefix == 'SD' and not (0 <= index <= 7 or 10 <= index <= 25 or 62 <= index <= 79):
+        return None
+    if prefix == 'SM' and index not in (0, 1, 2, 50, 51, 52, 53, 56, 62):
+        return None
+    access = special_access(model, prefix, index)
+    if not access or access.get('access') not in ('read', 'read_write') or access.get('requires'):
+        return None
+    tag = 'FX' if model in _IQF else _standard_models()[model]
+    fx = tag == 'FX'
+    if prefix == 'SD':
+        if index == 0:
+            row = dict(name='最新自诊断错误代码', meaning='latest_self_diagnostic_error_code')
+            if not fx:
+                row['display'] = 'hexadecimal'
+        elif index <= 7:
+            field = _TIME_FIELDS[index - 1]
+            unit = '星期' if index == 7 else _TIME_NAMES[index - 1]
+            row = dict(name='最新自诊断错误发生时间的' + unit, meaning='latest_diagnostic_time', field=field)
+            if not fx:
+                row.update(recorded_on='SD0_update', encoding='binary')
+                if index == 7:
+                    row.update(sunday=0, saturday=6)
+                if index == 1:
+                    row['year_digits'] = 4
+        elif index <= 25:
+            row = dict(name='自诊断错误代码表', meaning='diagnostic_error_code', first='SD10', last='SD25',
+                       position=index-9, capacity=16)
+            if not fx:
+                row.update(duplicates='skip', when_full='no_additional_code')
+                if tag == 'MXR':
+                    row.update(continuation_errors=15, stop_errors=1)
+        elif index == 62:
+            row = dict(name='最先检测到的报警器编号', meaning='first_detected_annunciator_number')
+        elif index == 63:
+            row = dict(name='检测到的报警器个数', meaning='detected_annunciator_count')
+        else:
+            row = dict(name='报警器检测编号表', meaning='annunciator_number', first='SD64', last='SD79',
+                       capacity=16, position=index-63)
+            if not fx:
+                row.update(set_f='append_in_detection_order', rst_f='remove_and_compact',
+                           when_full='no_additional_number')
+        return row
+    if index in (0, 1, 2):
+        row = dict(name='最新自诊断错误', meaning='latest_self_diagnostic_error', on='error', off='no_error',
+                   includes_annunciator=index == 0)
+        if index == 1 and tag in ('RN', 'SF', 'P', 'PSF', 'LH'):
+            row['excluded_notifications'] = ['PALERT', 'PABORT']
+        if index == 2:
+            row['excluded_errors'] = ['network' if tag == 'MXR' else 'CC-Link IE TSN', 'motion']
+    elif index == 50:
+        return dict(name='错误解除', meaning='error_reset', rising='reset_request', falling='reset_complete')
+    elif index in (51, 52):
+        return dict(name='电池电压低锁存' if index == 51 else '电池电压低', meaning='battery_low',
+                    on='battery_low', off='normal', latched=index == 51)
+    elif index == 53:
+        row = dict(name='瞬时掉电检测', meaning='momentary_power_failure', on='detected', off='not_detected')
+        if not fx:
+            row['within_ms_by_supply'] = ({'DC': 5} if tag == 'MXF' else
+                                         {'AC': 10 if tag == 'LH' else 20, 'DC': 10})
+        return row
+    elif index == 56:
+        error = 'operation_error' if fx else 'instruction_execution_fault'
+        row = dict(name='运算错误' if fx else '执行指令异常', meaning=error, on=error, off='normal')
+    else:
+        return dict(name='报警器检测', meaning='annunciator_detected', on='detected', off='not_detected')
+    if not fx:
+        row['hold_after_condition_clears'] = True
+    return row

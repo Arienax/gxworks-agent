@@ -457,6 +457,59 @@ def test_fx5_access_in_structured_text_matches_device_table():
         assert not [f for f in report['findings'] if f['severity'] == 'error']
 
 
+@pytest.mark.parametrize('model', FX + R + LH + MX)
+def test_gx3_diagnostic_words_and_error_flags_are_distinct(model):
+    from plc.gx3_special import diagnostic_meaning as meaning, special_access
+
+    assert meaning(model, 'SM', 0)['includes_annunciator'] is True
+    assert meaning(model, 'SM', 1)['includes_annunciator'] is False
+    assert meaning(model, 'SM', 50)['rising'] == 'reset_request'
+    assert meaning(model, 'SM', 50)['falling'] == 'reset_complete'
+    assert meaning(model, 'SD', 0)['meaning'] == 'latest_self_diagnostic_error_code'
+    assert meaning(model, 'SD', 0, bit=0) is None
+    assert meaning(model, 'SM', 56)['meaning'] == (
+        'operation_error' if model in FX else 'instruction_execution_fault')
+    for i, field in enumerate(['year', 'month', 'day', 'hour', 'minute', 'second', 'weekday'], 1):
+        assert meaning(model, 'SD', i)['field'] == field
+    for n in (10, 25, 64, 79):
+        details = meaning(model, 'SD', n)
+        assert details['first'] == ('SD10' if n < 26 else 'SD64')
+        assert details['position'] == (1 if n in (10, 64) else 16)
+        assert special_access(model, 'SD', n)['access'] == 'read'
+    assert meaning(model, 'SD', 62)['meaning'] == 'first_detected_annunciator_number'
+    assert meaning(model, 'SD', 63)['meaning'] == 'detected_annunciator_count'
+    if model in FX:
+        assert 'rst_f' not in meaning(model, 'SD', 64)
+        assert 'display' not in meaning(model, 'SD', 0)
+    else:
+        assert meaning(model, 'SD', 64)['rst_f'] == 'remove_and_compact'
+        assert meaning(model, 'SD', 10)['duplicates'] == 'skip'
+        assert meaning(model, 'SD', 7)['sunday'] == 0
+    if model in R + LH:
+        assert meaning(model, 'SM', 1)['excluded_notifications'] == ['PALERT', 'PABORT']
+    else:
+        assert 'excluded_notifications' not in meaning(model, 'SM', 1)
+
+
+def test_distinct_mx_diagnostics_and_non_applicable_signals():
+    from plc.gx3_special import diagnostic_meaning as meaning
+
+    assert not meaning('Q03UDV', 'SM', 1)
+    assert not meaning('FX5S', 'SM', 51)
+    assert not meaning('FX5UJ', 'SM', 52)
+    assert meaning('FX5UC', 'SM', 51)['latched']
+    assert not meaning('FX5UC', 'SM', 52)['latched']
+    assert not meaning('R04CPU', 'SM', 2)
+    assert meaning('MXR300-16', 'SM', 2)['excluded_errors'] == ['network', 'motion']
+    assert meaning('MXF100-8', 'SM', 2)['excluded_errors'] == ['CC-Link IE TSN', 'motion']
+    assert meaning('R04CPU', 'SM', 53)['within_ms_by_supply'] == {'AC': 20, 'DC': 10}
+    assert meaning('L04HCPU', 'SM', 53)['within_ms_by_supply'] == {'AC': 10, 'DC': 10}
+    assert meaning('MXF100-8', 'SM', 53)['within_ms_by_supply'] == {'DC': 5}
+    assert not meaning('MXF100S-8', 'SM', 53)
+    assert meaning('MXR300-16', 'SD', 10)['continuation_errors'] == 15
+    assert 'continuation_errors' not in meaning('MXF100-8', 'SD', 10)
+
+
 @pytest.mark.parametrize('model', R + LH + MX)
 def test_gx3_system_and_user_setting_sides(model):
     from plc.gx3_special import special_access
