@@ -662,11 +662,11 @@ def _instruction_access(
                 reads.update(src)
                 writes.update(dst)
             return reads, writes
-    return _ordinary_instruction_access(op, operands, plc_model=plc_model)
+    return _ordinary_instruction_access(op, operands, plc_model=plc_model, device_state=device_state)
 
 
 def _ordinary_instruction_access(
-    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U"
+    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None, include_state=True
 ) -> Tuple[Set[str], Set[str]]:
     """Return conservative access semantics using the shared instruction registry.
 
@@ -690,6 +690,8 @@ def _ordinary_instruction_access(
     from plc.validation import parse_device_address, parse_indexed_device_address
     identity_parameters = reviewed_native_operand_parameters(spec, op, operands or [], plc_model)
     regions = _instruction_operand_access_regions(spec, op, operands or [], plc_model)
+    from plc.native_bytes import selected_regions
+    regions = selected_regions(regions, op, plc_model, device_state)
     region_slots = {}
     for region in regions:
         reads.update(_expand_index_tokens(region['dependencies']))
@@ -897,10 +899,21 @@ def _ordinary_instruction_access(
                 reads.update(tokens)
         else:
             reads.update(tokens)
-    state_reads, state_writes = _instruction_state_access(spec, op, operands or [], plc_model)
-    reads.update(state_reads)
-    writes.update(state_writes)
+    if include_state:
+        state_reads, state_writes = _instruction_state_access(spec, op, operands or [], plc_model)
+        reads.update(state_reads)
+        writes.update(state_writes)
     return reads, writes
+
+
+def explicit_rung_accesses(rung, plc_model):
+    """Yield operand accesses per instruction without CPU-maintained status changes."""
+    for row in lower_rung_instructions(rung):
+        if row.get('kind', 'instruction') != 'instruction':
+            continue
+        op = str(row['op']).upper()
+        reads, writes = _ordinary_instruction_access(op, row['args'], plc_model=plc_model, include_state=False)
+        yield op, sorted(reads, key=_device_sort_key), sorted(writes, key=_device_sort_key)
 
 
 def analyze_instruction_access(
@@ -951,7 +964,9 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', de
     if no_operation(op, args, plc_model):
         return []
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
-    regions = [region for region in _instruction_operand_access_regions(spec, op, args, plc_model)
+    from plc.native_bytes import selected_regions
+    available = _instruction_operand_access_regions(spec, op, args, plc_model)
+    regions = [region for region in selected_regions(available, op, plc_model, device_state)
                if isinstance(region['count'], Mapping) or region.get('requires')]
     from plc.native_storage import bmov_directions, bmov_regions
     if directions := bmov_directions(op, args, plc_model, device_state):

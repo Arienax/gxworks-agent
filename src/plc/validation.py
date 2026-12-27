@@ -331,6 +331,11 @@ def device_address_status(value, plc_model="FX3U"):
         bit = match.group(3)
         if (all(char in digits for char in match.group(2)) and
                 (bit is None or prefix in profile.get('word_bit_prefixes', []) and int(bit, 16) <= 15)):
+            if prefix in ('SM', 'SD'):
+                from plc.gx3_special import special_access
+                rule = special_access(model, prefix, int(match.group(2), device_address_radix(prefix, model)))
+                if rule and rule['access'] == 'not_applicable':
+                    return 'invalid'
             return 'unverified'
     if (model in SOURCE_DEVICE_PROFILES and prefix not in DEVICE_LIMITS[model]
             and not SOURCE_DEVICE_PROFILES[model].get('address_families_complete')):
@@ -388,6 +393,10 @@ def _source_access(value, model):
     parsed = parse_device_address(value, model)
     if parsed is None:
         return None
+    if parsed[0] in ('SM', 'SD'):
+        from plc.gx3_special import special_access
+        if access := special_access(model, *parsed):
+            return access
     return SOURCE_DEVICE_PROFILES.get(model, {}).get("special_access", {}).get(parsed[0] + str(parsed[1]))
 
 
@@ -461,6 +470,8 @@ def _validate_writable_device(value, path, plc_model="FX3U", *, opcode=None, all
     access = _source_access(writable_address, model)
     if access and opcode in access.get("instruction_writers", []):
         return
+    # Address-dependent latch and STL permissions are checked in the full
+    # instruction traversal, where the confirmed project context is available.
     parsed = parse_device_address(writable_address, model)
     if parsed and not access:
         regions = SOURCE_DEVICE_PROFILES.get(model, {}).get("special_regions", {}).get(parsed[0], [])
@@ -2387,6 +2398,10 @@ def _confirmed_instruction_versions(confirmed_spec):
                 invalid = True
     if not invalid and serials and all(value == serials[0] for value in serials):
         result['cpu_serial_first_five'] = serials[0]
+    nameplates = [s[key] for s in [*common, *hardware] if isinstance(s, Mapping)
+                  for key in ('cpu_full_model', 'hardware_variant') if s.get(key) not in (None, '')]
+    if nameplates and all(isinstance(x, str) and x == nameplates[0] for x in nameplates):
+        result['cpu_full_model'] = nameplates[0]
     # iQ-R has independent mode and production conditions. Project
     # identifiers, module serials and the CPU first-five field are unrelated.
     for key in ('process_mode', 'firmware_version', 'production_digits_3_4'):
@@ -2433,7 +2448,8 @@ def validate_ladder_full(
     from plc.device_definitions import ladder_device_findings
     for finding in ladder_device_findings(data, plc_model,
             context=(confirmed_spec or {}).get('hardware_profile') if isinstance(confirmed_spec, dict) else None):
-        if finding['severity'] == 'error':
+        if (finding['severity'] == 'error' or finding.get('write')
+                and finding.get('permission', {}).get('access') == 'conditional'):
             _fail('$.rungs', finding['message'])
     plc_model = normalize_plc_model(plc_model)
 

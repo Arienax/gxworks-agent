@@ -170,11 +170,35 @@ def device_definition_targets(query, plc_model):
     return list(dict.fromkeys(devices))
 
 
-def device_access_finding(device, plc_model, *, write=False, context=None):
+def _permission_finding(device, cpu, write, context, opcode):
+    from plc.gx3_special import special_access
+    match = re.fullmatch(r'(SM|SD)([0-9]+)(?:\.[0-9A-F])?', device)
+    if not match:
+        return None
+    rule = special_access(cpu, match[1], int(match[2]), context=context)
+    if not rule:
+        return None
+    mode = rule['access']
+    if mode == 'not_applicable':
+        code, detail = 'DEVICE_NOT_APPLICABLE', 'not applicable to the selected CPU or configuration'
+    elif mode == 'conditional':
+        code, detail = 'DEVICE_CONDITIONS_MISSING', 'requires ' + ', '.join(rule['requires'])
+    elif mode == 'read' and write and opcode not in rule.get('instruction_writers', ()):
+        code, detail = 'DEVICE_SYSTEM_WRITE', 'read-only special device'
+    elif mode == 'write' and not write:
+        code, detail = 'DEVICE_WRITE_ONLY_READ', 'write-only special device'
+    else:
+        return None
+    return dict(code=code, device=device, cpu=cpu, write=write, permission=rule, definitions=[],
+                severity='unverified' if mode == 'conditional' else 'error',
+                definition_status='unknown', message=f'{cpu} {device}: {code}: {detail}')
+
+
+def device_access_finding(device, plc_model, *, write=False, context=None, opcode=None):
     """One diagnostic for known definitions; missing facts never grant access."""
     result = resolve_device_definition(device,plc_model,context=context)
     if not result['definitions']:
-        return None
+        return _permission_finding(result['device'], result['cpu'], write, context, opcode)
     status = result['status']
     code = ('DEVICE_NOT_APPLICABLE' if status=='not_applicable' else
             'DEVICE_DEFINITION_CONFLICT' if status=='conflict' else
@@ -204,24 +228,30 @@ def device_access_finding(device, plc_model, *, write=False, context=None):
 
 def ladder_device_findings(ladder, plc_model, *, context=None):
     """Inspect source-known accesses even when a complete CPU profile is absent."""
-    from plc.ir import analyze_rung_access
+    from plc.ir import analyze_rung_access, explicit_rung_accesses
+    from plc.target_identity import PLATFORM_GXWORKS3, target_platform
     if not isinstance(ladder, Mapping):
         return []
     findings, seen = [], set()
+    gx3 = target_platform(plc_model) == PLATFORM_GXWORKS3
     for rung in ladder.get('rungs', ()):
         if not isinstance(rung, Mapping):
             continue
         try:
-            reads, writes = analyze_rung_access(rung,plc_model=plc_model)
-        except (TypeError, AttributeError, ValueError):
+            # A system status set by the CPU is not a user write. Keep each
+            # destination attached to its instruction (e.g. DUTY then OUT).
+            accesses = (list(explicit_rung_accesses(rung, normalize_target_cpu(plc_model))) if gx3 else
+                        [(None, *analyze_rung_access(rung, plc_model=plc_model))])
+        except (TypeError, AttributeError, KeyError, ValueError):
             # Shape/unknown-instruction handling remains the owning validator's
             # responsibility; this pass does not certify unanalysable accesses.
             continue
-        for write, devices in ((False,reads),(True,writes)):
-            for device in devices:
-                finding = device_access_finding(device,plc_model,write=write,context=context)
-                key = (device,write)
-                if finding and key not in seen:
-                    seen.add(key)
-                    findings.append({**finding,'rung_id':rung.get('rung_id')})
+        for opcode, reads, writes in accesses:
+            for write, devices in ((False,reads),(True,writes)):
+                for device in devices:
+                    finding = device_access_finding(device, plc_model, write=write, context=context, opcode=opcode)
+                    key = (device,write)
+                    if finding and key not in seen:
+                        seen.add(key)
+                        findings.append({**finding,'rung_id':rung.get('rung_id')})
     return findings

@@ -80,8 +80,10 @@ def test_reviewed_system_clock_contacts_are_read_only(model):
         assert _is_read_only_special_device(f'SM{n}', model)
     if model in FX:
         assert _is_read_only_special_device('SM8013', model)
+        assert device_address_status('SM5000', model) == 'valid'  # JY997D55401-AH p.847
+        assert _is_read_only_special_device('SM5000', model)
     if model in FX + MX:
-        assert device_address_status('SM5000', model) == 'unverified'
+        assert device_address_status('SM20000', model) == 'unverified'
         assert device_address_status('SM50A0', model) == 'invalid'
         assert device_address_status('SM5000.A', model) == 'invalid'
 
@@ -379,3 +381,77 @@ def test_returning_to_a_previous_counter_uses_its_own_coil_state(model):
                              (1, True, 1, 1), (0, True, 1, 1)]:
         cpu.scan({'inputs': {'M0': drive, 'Z0': i}})
         assert not cpu.gaps and (cpu.memory['C0'], cpu.memory['C1']) == (c0, c1)
+
+
+@pytest.mark.parametrize('address, applicable', [
+    ('SM8161', FX), ('SM8029', FX), ('SD11140', FX), ('SD10899', FX),
+    ('SM8005', ('FX5U', 'FX5UC')), ('SM8007', ('FX5UJ', 'FX5U', 'FX5UC')),
+    ('SM5503', ('FX5S', 'FX5U', 'FX5UC')), ('SD5620', ('FX5S', 'FX5U', 'FX5UC')),
+    ('SM5502', FX), ('SD5580', FX), ('SD5660', ('FX5UJ', 'FX5U', 'FX5UC')),
+    ('SM6020', ('FX5U',)), ('SD6180', ('FX5U',)), ('SM7740', ('FX5S', 'FX5UJ', 'FX5U')),
+    ('SD7820', ('FX5S', 'FX5UJ', 'FX5U')), ('SD6302', FX),
+    ('SM8571', ('FX5S', 'FX5UJ', 'FX5U')), ('SM8581', FX),
+    ('SD9170', ('FX5S', 'FX5UJ', 'FX5U')), ('SD9190', FX),
+    ('SD9244', ('FX5S', 'FX5UJ', 'FX5U')), ('SD9264', FX)])
+def test_fx5_special_devices_follow_model_columns_and_footnotes(address, applicable):
+    from plc.validation import device_address_status
+    for cpu in FX:
+        assert device_address_status(address, cpu) == ('valid' if cpu in applicable else 'invalid')
+        assert (parse_device_address(address, cpu) is not None) == (cpu in applicable)
+
+
+def test_fx5_writes_separate_user_operands_from_completion_and_clock_state():
+    from plc.device_definitions import ladder_device_findings
+    from plc.validation import PLCJsonValidationError, _validate_writable_device
+    for model in FX + R + LH + MX:
+        _validate_writable_device('SM420', '$', model, opcode='DUTY')
+        with pytest.raises(PLCJsonValidationError, match='read-only'):
+            _validate_writable_device('SM420', '$', model, opcode='OUT')
+    for model in FX:
+        _validate_writable_device('SM8161', '$', model, opcode='SET')
+        _validate_writable_device('SD414', '$', model, opcode='MOV')
+        _validate_writable_device('SM8330', '$', model, opcode='DUTY')
+        lines = ('LD SM400', 'DUTY K1 K2 SM420', 'MTR X0 Y0 M20 K3')
+        assert not ladder_device_findings(ladder(*lines), model)
+        actual = ladder_device_findings(ladder(*lines, 'OUT SM420', 'SET SM8029'), model)
+        assert [f['device'] for f in actual if f['code'] == 'DEVICE_SYSTEM_WRITE'] == ['SM420', 'SM8029']
+
+
+def test_special_register_second_word_write_and_write_only_read():
+    from plc.device_definitions import ladder_device_findings
+    rungs = ladder('LD SM400', 'DMOV D0 SD8861', 'MOV SD9241 D0', 'MOV D1 SD9242')
+    findings = ladder_device_findings(rungs, 'FX5U')
+    assert [(f['device'], f['code']) for f in findings] == [
+        ('SD8862', 'DEVICE_SYSTEM_WRITE'), ('SD9241', 'DEVICE_WRITE_ONLY_READ')]
+    assert [f['permission']['source']['pdf_pages'] for f in findings] == [[904], [906, 907]]
+
+
+def test_fx5_conditional_permission_is_channel_specific():
+    from plc.device_definitions import device_access_finding
+
+    def check(address, **facts):
+        return device_access_finding(address, 'FX5U', write=True, context=facts)
+
+    assert check('SD8502')['severity'] == 'unverified'
+    assert check('SD8502', SD8502_latch_enabled=False)['code'] == 'DEVICE_SYSTEM_WRITE'
+    assert check('SD8502', SD8502_latch_enabled=True) is None
+    assert check('SD8512', SD8502_latch_enabled=True)['severity'] == 'unverified'
+    assert check('SM8047', stl_enabled=False)['code'] == 'DEVICE_NOT_APPLICABLE'
+    assert check('SM8047', stl_enabled=True) is None
+    assert check('SM8046', stl_enabled=True)['code'] == 'DEVICE_SYSTEM_WRITE'
+
+
+def test_fx5_access_in_structured_text_matches_device_table():
+    from plc.st_validation import inspect_st_program
+
+    for model, source, code in [
+            ('FX5UC', 'D0 := SD9170;', 'GX3_DEVICE_UNAVAILABLE'),
+            ('FX5UJ', 'SM5503 := TRUE;', 'GX3_DEVICE_UNAVAILABLE'),
+            ('FX5S', 'D0 := SD9241;', 'DEVICE_WRITE_ONLY_READ'),
+            ('FX5U', 'SD8862 := 3;', 'ST_WRITE_TARGET'),
+            ('FX5S', 'SM8029 := FALSE;', 'ST_WRITE_TARGET')]:
+        report = inspect_st_program(source, plc_model=model)
+        assert any(f['code'] == code and f['severity'] == 'error' for f in report['findings']), report
+    for model in FX:
+        report = inspect_st_program('SM8161 := TRUE;', plc_model=model)
+        assert not [f for f in report['findings'] if f['severity'] == 'error']

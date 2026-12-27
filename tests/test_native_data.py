@@ -185,3 +185,86 @@ def test_native_bit_test_destination_precedes_index(cpu):
                                            plc_model=cpu, language='ladder',
                                            context={'cpu_version': 17, 'software_version': '1.020W'})
     assert result['status'] == 'failed'
+
+
+@pytest.mark.parametrize('cpu,flag', [
+    ('FX0N', 'M8161'), ('FX2C', 'M8161'), ('FX1N', 'M8161'), ('FX2NC', 'M8161'),
+    ('FX3U', 'M8161'), ('FX5S', 'SM8161'), ('Q03UDV', 'SM772'), ('L02', 'SM772'),
+    ('R04CPU', 'SM772'), ('L04HCPU', 'SM772')])
+def test_checksum_uses_bytes_and_the_documented_selector(cpu, flag):
+    args = ['D0', 'D20', 'K5']
+    for mode in (0, 1, None):
+        state = {flag: mode}
+        read = {flag, 'D0', 'D1', 'D2'} | ({'D3', 'D4'} if mode != 0 else set())
+        expect = read, {'D20', 'D21'}
+        assert tuple(map(set, analyze_instruction_access('CCD', args, plc_model=cpu, device_state=state))) == expect
+        assert _storage('CCD', args, cpu, device_state=state)[:2] == expect
+    spans = analyze_instruction_access_regions('CCD', args, plc_model=cpu)
+    assert {(s['condition']['equals'], s['resolved_count']) for s in spans if s.get('condition')} == {
+        (False, 3), (True, 5)}
+
+
+@pytest.mark.parametrize('cpu', ('FX0N', 'FXU', 'FX2C', 'FX1N', 'FX2N', 'FX3G', 'FX3U'))
+def test_rs_controls_send_and_receive_storage_independently(cpu):
+    args = 'D0 K5 D20 K3'.split()
+    for state in (False, True):
+        read = {'D0', 'D1', 'D2', 'M8161'} | ({'D3', 'D4'} if state else set())
+        written = {'D20', 'D21'} | ({'D22'} if state else set())
+        assert _storage('RS', args, cpu, device_state={'M8161': state})[:2] == (read, written)
+
+
+def test_rs2_fx3_fixed_packing_fx5_port_configuration():
+    args = 'D0 K5 D20 K3 K1'.split()
+    verify('FX3U', 'RS2 ' + ' '.join(args), 'D0 D1 D2', 'D20 D21')
+    verify('FX5U', 'RS2 ' + ' '.join(args), 'D0 D1 D2 D3 D4', 'D20 D21 D22')
+    regions = analyze_instruction_access_regions('RS2', args, plc_model='FX5U', device_state={'SM8161': 0})
+    variants = {(r['operand_index'], r['condition']['equals']): r['resolved_count'] for r in regions}
+    assert variants == {(0, 16): 3, (0, 8): 5, (2, 16): 2, (2, 8): 3}
+    assert all(r['requires'] == ['serial_data_bits:K1'] for r in regions)
+    assert _storage('RS2', 'D0 K0 D20 K3 K1'.split(), 'FX3U')[:2] == (set(), {'D20', 'D21'})
+
+
+@pytest.mark.parametrize('cpu,line,slot', [
+    ('FX3S', 'RS2 D0 K3 D4 K5 K2', 4), ('FX3U', 'RS2 D0 K3 D4 K5 K0', 4),
+    ('FX5S', 'RS2 D0 K3 D4 K5 K1', 4), ('FX5UC', 'RS2 D0 K3 D4 K5 K2', 4),
+    ('FX3U', 'CCD D0 D4 K257', 2), ('FX5S', 'CCDP D0 D4 K0', 2),
+    ('FX2NC', 'RS D10 K4096 D4010 K3905', 3), ('FX1N', 'RS D0 K257 D900 K10', 1)])
+def test_native_serial_and_checksum_bounds(cpu, line, slot):
+    op, *args = line.split()
+    result = check_instruction_constraints(op, {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+    assert result['status'] == 'failed'
+    assert result['findings'][0]['operand_index'] == slot
+
+
+def test_serial_lengths_are_not_borrowed_from_adjoining_family():
+    from plc.native_bytes import operand_issue
+    for cpu in ('FX2N', 'FX2NC', 'FX3U', 'FX3GC'):
+        assert operand_issue('RS', 'D10 K4096 D4010 K3904'.split(), cpu) is None
+        found = operand_issue('RS', 'D10 K4096 D4010 K3905'.split(), cpu)
+        assert bool(found) == cpu.startswith('FX2')
+    assert operand_issue('RS2', 'D0 K3 D10 K3 K2'.split(), 'FX5U') is None
+    assert operand_issue('RS2', 'D0 K3 D10 K3 K0'.split(), 'FX3GC') is None
+    verify('L04HCPU', 'CCD D0 D3 K0', '', '')
+
+
+@pytest.mark.parametrize('points, expected', [('14', 'failed'), ('24', 'failed'), ('40', None), ('60', None),
+                                               ('', 'unverified'), ('42', 'unverified')])
+def test_fx3g_rs2_channel_two_depends_on_main_unit(points, expected):
+    hardware = {'cpu_full_model': f'FX3G-{points}MT/ES'} if points else {}
+    result = check_instruction_constraints('RS2', {'$OPERANDS': 'D1 K8 D20 K4 K2'.split()},
+        plc_model='FX3G', language='ladder', context={'hardware_profile': hardware})
+    limits = [f for f in result['findings'] if f.get('code') == 'RS2_MAIN_UNIT_POINTS']
+    assert [f['status'] for f in limits] == ([expected] if expected else [])
+
+
+def test_serial_port_control_and_illegal_operands():
+    from plc.native_bytes import operand_issue
+    for line, index in [('T0 K1 D0 K1 K1', 0), ('D20 K1 ST10 K4 K1', 2),
+                        ('D20 K1 C100 K3 K2', 2), ('D0 K3 D4 K1 D30', 4)]:
+        assert operand_issue('RS2', line.split(), 'FX5U')['operand_index'] == index
+    args = 'D1 K5 D10 K3 K1'.split()
+    for key, width, count in [('K1', 16, 3), ('K1', 8, 5), ('K2', 16, 5), ('K1', '16', 5)]:
+        state = {'serial_data_bits': {key: width}}
+        reads, writes = analyze_instruction_access('RS2', args, plc_model='FX5U', device_state=state)
+        assert len(reads) == count and len(writes) == (2 if count == 3 else 3)
+        assert _storage('RS2', args, 'FX5U', device_state=state)[:2] == (set(reads), set(writes))

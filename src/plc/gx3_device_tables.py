@@ -46,23 +46,24 @@ def _system_relays(profile, source, page, ranges):
             access['SM' + str(n)] = {
                 'access': 'read', 'source': {'manual_id': source['manual_id'],
                                              'revision': source['revision'], 'pdf_page': page}}
+            if 420 <= n <= 424:
+                access['SM' + str(n)]['instruction_writers'] = ['DUTY']
 
 
 def _iqf(cpu, profile, group):
+    from plc.gx3_special import add_iqf_ranges
     publication = group['system_relays']
     source = dict(manual_id=publication['manual_id'], manual=publication['manual_number'],
-                  revision=publication['revision'], pdf_page=843, related_pdf_pages=[861, 862],
+                  revision=publication['revision'], pdf_page=843,
+                  related_pdf_pages=[p for p in range(841, 916) if p != 843],
                   target_model=cpu, covered_models=[cpu])
     profile['sources'].append(source)
+    add_iqf_ranges(profile, cpu)
     # The battery and power-failure rows have different model columns.
     last = 8004 if cpu == 'FX5S' else 8008
     ranges = [(8000, 8004 if cpu == 'FX5UJ' else last), (8011, 8014)]
     if cpu == 'FX5UJ':
         ranges.insert(1, (8007, 8008))
-    if cpu != 'FX5U':  # FX5U already has a broader, non-contiguous window.
-        profile['device_limits']['SM'] = 8014
-        for field in ('device_regions', 'special_regions'):
-            profile[field]['SM'] = [[0, 1], *map(list, _CLOCKS), *map(list, ranges)]
     _system_relays(profile, source, 843, _CLOCKS)
     for lo, hi in ranges:
         if lo <= 8005:

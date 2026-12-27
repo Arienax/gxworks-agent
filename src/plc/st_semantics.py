@@ -2393,6 +2393,11 @@ def gx3_call_form(cpu, name, arity, positional):
 def gx3_device_unavailable(cpu, base):
     # JY997D55401-AG pp. 58–67 / SH-082488ENG-J pp. 422–439.
     word = base.split('.')[0]
+    if match := re.fullmatch(r'(SM|SD)([0-9]+)', word):
+        from plc.gx3_special import special_access
+        access = special_access(cpu, match[1], int(match[2]))
+        if access and access['access'] == 'not_applicable':
+            return True
     if gx3_target_identity(cpu)[0] == SERIES_IQF:
         return word in {'M8000', 'D8000'} or word.rstrip('0123456789') in {'LT', 'LST', 'LTS', 'LSTS'}
     return cpu == 'R04CPU' and word in {'SM8000', 'SD8000'}
@@ -2441,6 +2446,11 @@ class GX3Inspector(Inspector):
             return None
         if write and (prefix == 'X' or _is_read_only_special_device(base, self.model)):
             self.finding('ST_WRITE_TARGET', f'{base} is a read-only device', offset=offset)
+        elif prefix in ('SM', 'SD'):
+            from plc.device_definitions import device_access_finding
+            finding = device_access_finding(base, self.model, write=write, context=self.context)
+            if finding:
+                self.findings.append({**finding, 'offset': offset})
         if suffix:
             return _GX3_SUFFIX_TYPES[suffix]
         if bit is not None or is_bit_device(base, self.model):

@@ -800,15 +800,20 @@ def _conditional_head_payload_regions(spec, opcode, operands, plc_model, index, 
         return [{**unresolved, 'dependencies': sorted(base_dependencies),
                  'requires': ['head_payload_span_not_established']}]
     selector = layout.get('selector')
-    if (not isinstance(selector, str) or parse_device_address(selector, plc_model) is None
-            or not is_bit_device(selector, plc_model)):
+    channel = layout.get('serial_channel') if opcode == 'RS2' and len(operands) == 5 else None
+    if not channel and (not isinstance(selector, str) or parse_device_address(selector, plc_model) is None
+                        or not is_bit_device(selector, plc_model)):
         return [{**unresolved, 'dependencies': sorted(base_dependencies), 'source_layout': copy.deepcopy(layout),
                  'requires': ['conditional_layout_selector_not_resolved']}]
     results = []
     for state in ('OFF', 'ON'):
         branch = layout.get(state)
-        condition = {'context': 'device_state', 'device': selector, 'equals': state == 'ON'}
-        requirements = {'device_value:' + selector}
+        if channel:
+            condition = {'context': 'serial_data_bits', 'channel': channel, 'equals': 8 if state == 'ON' else 16}
+            requirements = {'serial_data_bits:' + channel}
+        else:
+            condition = {'context': 'device_state', 'device': selector, 'equals': state == 'ON'}
+            requirements = {'device_value:' + selector}
         if indexed:
             requirements.add('indexed_effective_address')
         if (not isinstance(branch, Mapping) or 'word_count' not in branch
@@ -841,7 +846,8 @@ def _conditional_head_payload_regions(spec, opcode, operands, plc_model, index, 
             if isinstance(branch, Mapping) and branch.get('general_destination_upper_byte_policy_verified') is False:
                 pending.add('destination_upper_byte_policy_not_established')
             results.append({**region, 'condition': condition, 'source_layout': copy.deepcopy(branch),
-                'dependencies': sorted(set(region.get('dependencies', [])) | base_dependencies | {selector}),
+                'dependencies': sorted(set(region.get('dependencies', [])) | base_dependencies
+                                       | (set() if channel else {selector})),
                 'requires': sorted(pending)})
     return results
 

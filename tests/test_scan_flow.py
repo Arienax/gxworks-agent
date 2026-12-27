@@ -159,3 +159,11 @@ def test_dynamic_fill_length_does_not_collapse_to_the_size_of_one_double_word():
     dest = next(r for r in step.regions if r.access == 'write' and r.start == 20)
     assert dest.length is None and dest.unknown == 'dynamic_length'
     assert {'D1', 'D2', 'D7'} <= step.reads
+
+
+@pytest.mark.parametrize('contact,n', [('LDI M8161', 3), ('LD M8161', 5), ('LDI M8161 | OR M20', 5),
+                                        ('LDI M8161 | SET M8161', 5)])
+def test_byte_width_is_narrowed_only_by_an_unchanged_mode_contact(contact, n):
+    step = build_scan_view(_source(contact + ' | CCD D0 D20 K5')).steps[-1]
+    assert step.reads == {'M8161'} | {'D' + str(i) for i in range(n)}
+    assert step.writes == {'D20', 'D21'}

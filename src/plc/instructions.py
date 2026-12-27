@@ -640,6 +640,9 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     from plc.native_timing import parameters as timing_parameters
     if timing := timing_parameters(spec, opcode, operands, plc_model):
         return timing
+    from plc.native_bytes import parameters as byte_parameters
+    if payload := byte_parameters(spec, opcode, operands, plc_model):
+        return payload
     result = [[] for _ in operands]
     if spec is None or len(spec.native_operand_order) != len(operands):
         return result
@@ -1223,6 +1226,11 @@ class InstructionRegistry:
         token = str(mnemonic or '').strip().upper()
         source = self._source_forms.get((target_family(cpu), token, operand_count))
         if source is not None and operand_count in source_instruction_arities(token, cpu):
+            if token in ('RS', 'RS2', 'CCD', 'CCDP'):
+                from plc.native_bytes import matches as byte_matches
+                scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
+                if byte_matches(scoped, token, cpu):
+                    return scoped
             if token in ('STMR', 'TTMR', 'TO', 'TOP', 'DTO', 'DTOP'):
                 from plc.ql_data import matching
                 from plc.native_timing import matches as timing_matches
@@ -2791,6 +2799,8 @@ class InstructionRegistry:
                 target_contracts.extend(native_data(payload["native_storage_manuals"]))
                 from plc.native_timing import contracts as timing
                 target_contracts.extend(timing(payload["native_storage_manuals"]))
+                from plc.native_bytes import contracts as byte_contracts
+                target_contracts.extend(byte_contracts(payload["native_storage_manuals"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")

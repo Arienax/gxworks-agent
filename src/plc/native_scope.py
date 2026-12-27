@@ -403,6 +403,10 @@ def _check_environment(opcode, model, rule, context):
 
 def native_requirement(opcode, model, context, *, operands=None):
     """Evaluate a documented hardware limit separately from mechanical binding."""
+    if opcode == 'RS2' and model == 'FX3G':
+        from plc.native_bytes import channel_requirement
+        if condition := channel_requirement(model, operands, context):
+            return condition
     rule = native_limit(opcode, model, operands=operands)
     if not rule:
         return None

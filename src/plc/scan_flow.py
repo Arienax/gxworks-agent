@@ -215,21 +215,22 @@ def implies(guard, required, always_on=()):
     return all(any(keys <= {t.key for t in path} for keys in required_keys) for path in guard)
 
 
-def _transfer_guard(guard, steps, external):
-    """A contact proves M8024 only while the sampled value still holds."""
-    if not guard or 'M8024' in external:
+def _transfer_guard(guard, steps, external, selector='M8024'):
+    """An enabling contact proves a mode only while its sampled value holds."""
+    if not guard or not selector or selector in external:
         return None
+    space = selector.rstrip('0123456789')
     for relation in ('on', 'off'):
-        samples = [max((t.position for t in path if t.device == 'M8024' and t.relation == relation),
+        samples = [max((t.position for t in path if t.device == selector and t.relation == relation),
                        default=-1) for path in guard]
         earliest = min(samples)
         if earliest < 0:
             continue
         for step in reversed(steps):
             if step.position <= earliest:
-                return {'M8024': relation == 'on'}
-            if ('M8024' in step.writes or step.unknown
-                    or any(r.access == 'write' and r.space == 'M' and (r.index or r.unknown)
+                return {selector: relation == 'on'}
+            if (selector in step.writes or step.unknown
+                    or any(r.access == 'write' and r.space == space and (r.index or r.unknown)
                            for r in step.regions)):
                 break
     return None
@@ -498,6 +499,9 @@ def derive_scan_view(networks, *, plc_model, context):
             unknown.add('opaque_control')
             continue
         state = _transfer_guard(guard, steps, external) if op in ('BMOV', 'BMOVP') and not unknown else None
+        if op in ('RS', 'CCD', 'CCDP') and not unknown:
+            from plc.native_bytes import selector
+            state = _transfer_guard(guard, steps, external, selector(op, plc_model))
         reads, writes, regions, spec, missing = _storage(op, args, plc_model, device_state=state)
         connector = condition_connector(op)
         if ((spec and spec.category == InstructionCategory.PROGRAM_CONTROL and op not in {'NOP', 'END'})
