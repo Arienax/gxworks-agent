@@ -113,6 +113,17 @@ def _state(device, value):
     return {"context": "device_state", "device": device, "equals": value}
 
 
+def test_effect_index_does_not_turn_packed_digits_into_binary_arithmetic():
+    owner = _owner()
+    source = owner["facts"][1]["value"]["operands"][0]
+    source["type"]["encoding"] = "bcd"
+    effect, = verified_effects(owner, "FX3U", "COPY")
+    assert (effect.bits, effect.encoding) == (16, "bcd")
+    source["encoding"] = "binary"
+    conflict, = verified_effects(owner, "FX3U", "COPY")
+    assert conflict.encoding == ""
+
+
 def test_relation_intersection_separates_device_identity_from_state():
     from plc.instruction_relations import fact_context_intersection
 

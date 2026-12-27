@@ -65,9 +65,16 @@ def _bits(operand):
 
 
 def _encoding(operand):
-    if "BCD" in str(operand.get("encoding")).upper():
+    types = (operand.get("value_type"), operand.get("type"))
+    encodings = {str(field["encoding"]).lower() for field in (operand, *types)
+                 if isinstance(field, Mapping) and field.get("encoding")}
+    if (any("bcd" in value for value in encodings)
+            or any(isinstance(value, str) and re.fullmatch(r"BCD(?:16|32|64)", value) for value in types)):
+        if encodings.intersection({"binary", "bin", "float", "real"}):
+            # A conflicting declaration cannot identify a retrieval key.
+            return ""
         return "bcd"
-    for cls in (operand.get("value_type"), operand.get("type")):
+    for cls in types:
         if isinstance(cls, Mapping) and cls.get("kind") in {"int", "float", "real"}:
             return "binary" if cls["kind"] == "int" else "real"
         if isinstance(cls, str) and "REAL" in cls:
