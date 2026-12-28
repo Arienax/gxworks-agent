@@ -4,7 +4,16 @@
 import { updateTest, updateStep, reorderStep } from "../src/features/simulationDraft.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeTrace, sampleAt, signalPath, formatSignal } from "../src/features/simulatorTimelineData.ts";
+import { mergeTrace, sampleAt, signalPath, formatSignal, eventLabel, traceEnd } from "../src/features/simulatorTimelineData.ts";
+
+test("late actions remain visible past the last sample and distinguish acknowledgements from assertions", () => {
+  const late = { kind: "timing_overrun", at_ms: 300, timing_overrun_ms: 200 };
+  assert.equal(traceEnd({ samples: [sample(1, 0, 0)], events: [late] }), 300);
+  assert.match(eventLabel(late), /200 ms.*跳过/);
+  assert.match(eventLabel({ self_written: true, label: "Y0" }), /Y0.*读回/);
+  const partial = { partial_write: true, written_devices: ["M0", "M1"], failed_device: "M2" };
+  assert.match(eventLabel(partial), /M0、M1.*M2.*失败/);
+});
 
 const sample = (seq, at_ms, x) => ({ seq, at_ms, values: { x }, errors: {} });
 const state = (view_id, samples = []) => ({ view_id, config: { title: view_id }, samples, events: [], sequence: samples.at(-1)?.seq || 0 });

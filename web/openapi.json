@@ -14975,9 +14975,53 @@
             "title": "At Ms",
             "type": "number"
           },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
           "event": {
             "title": "Event",
             "type": "string"
+          },
+          "planned_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned At Ms"
+          },
+          "read_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Ms"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
           },
           "values": {
             "additionalProperties": {
@@ -18686,6 +18730,17 @@
             ],
             "title": "Passed"
           },
+          "self_written": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Written"
+          },
           "step_id": {
             "anyOf": [
               {
@@ -18696,6 +18751,20 @@
               }
             ],
             "title": "Step Id"
+          },
+          "written_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Written Devices"
           }
         },
         "title": "ReplayAssertion",
@@ -18786,6 +18855,28 @@
             },
             "title": "Steps",
             "type": "array"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
           }
         },
         "required": [
@@ -22035,6 +22126,17 @@
             "title": "Passed",
             "type": "boolean"
           },
+          "self_written": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Written"
+          },
           "step_id": {
             "title": "Step Id",
             "type": "string"
@@ -22049,6 +22151,20 @@
               }
             ],
             "title": "Wait For"
+          },
+          "written_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Written Devices"
           }
         },
         "required": [
@@ -22239,6 +22355,28 @@
             },
             "title": "Trace",
             "type": "array"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
           }
         },
         "required": [
@@ -22266,6 +22404,17 @@
               }
             ],
             "title": "Error"
+          },
+          "executed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executed"
           },
           "failed": {
             "anyOf": [
@@ -22644,6 +22793,28 @@
           "verification": {
             "$ref": "#/components/schemas/Verification"
           },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
+          },
           "version_id": {
             "title": "Version Id",
             "type": "string"
@@ -22809,6 +22980,28 @@
               }
             ],
             "title": "Test Count"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
           }
         },
         "required": [
@@ -22921,9 +23114,27 @@
           "$ref": "#/components/schemas/JsonValue"
         },
         "properties": {
+          "after_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Ms"
+          },
           "at_ms": {
-            "title": "At Ms",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At Ms"
           },
           "expect": {
             "items": {
@@ -22982,7 +23193,6 @@
         },
         "required": [
           "id",
-          "at_ms",
           "set",
           "expect",
           "wait_for"
@@ -23256,6 +23466,17 @@
             ],
             "title": "Backend Kind"
           },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
           "error": {
             "anyOf": [
               {
@@ -23271,6 +23492,17 @@
             "title": "Event",
             "type": "string"
           },
+          "planned_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned At Ms"
+          },
           "step_id": {
             "anyOf": [
               {
@@ -23281,6 +23513,17 @@
               }
             ],
             "title": "Step Id"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
           },
           "values": {
             "anyOf": [
@@ -25850,6 +26093,17 @@
             "title": "At Ms",
             "type": "integer"
           },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
           "error": {
             "anyOf": [
               {
@@ -25864,6 +26118,17 @@
           "expected": {
             "$ref": "#/components/schemas/JsonValue"
           },
+          "failed_device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Device"
+          },
           "kind": {
             "title": "Kind",
             "type": "string"
@@ -25871,6 +26136,17 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "partial_write": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partial Write"
           },
           "passed": {
             "anyOf": [
@@ -25882,6 +26158,17 @@
               }
             ],
             "title": "Passed"
+          },
+          "planned_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned At Ms"
           },
           "raw": {
             "anyOf": [
@@ -25907,6 +26194,42 @@
             ],
             "title": "Raw"
           },
+          "read_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Ms"
+          },
+          "remaining_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Devices"
+          },
+          "self_written": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Written"
+          },
           "seq": {
             "title": "Seq",
             "type": "integer"
@@ -25921,6 +26244,28 @@
               }
             ],
             "title": "Signal"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
+          },
+          "timing_overrun_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Overrun Ms"
           },
           "values": {
             "anyOf": [
@@ -25945,6 +26290,31 @@
               }
             ],
             "title": "Values"
+          },
+          "write_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Ms"
+          },
+          "written_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Written Devices"
           }
         },
         "required": [

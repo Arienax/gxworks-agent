@@ -184,7 +184,8 @@ class Expectation(ExtensibleResource):
 
 class SimulationStep(ExtensibleResource):
     id: str
-    at_ms: float
+    at_ms: float | None = None
+    after_ms: float | None = None
     set: EngineeringMap[int | float]
     expect: list[Expectation]
     wait_for: list[Expectation]
@@ -327,6 +328,10 @@ class SimulationWorkbench(PublicResource):
 
 class Observation(PublicResource):
     at_ms: float
+    planned_at_ms: int | None = None
+    elapsed_ms: int | None = None
+    timing_drift_ms: int | None = None
+    read_ms: int | None = None
     event: str
     values: EngineeringMap[JsonValue]
 
@@ -339,6 +344,8 @@ class ReplayExpected(ExtensibleResource):
 
 class ReplayAssertion(ExtensibleResource):
     passed: bool | None = None
+    self_written: bool | None = None
+    written_devices: list[str] | None = None
     at_ms: float | None = None
     step_id: str | None = None
     address: str | None = None
@@ -350,6 +357,8 @@ class ReplayAssertion(ExtensibleResource):
 class ReplayCase(PublicResource):
     name: str
     status: str
+    verification_status: str | None = None
+    verified: bool | None = None
     backend_kind: str | None
     duration_ms: float | None
     observations: list[Observation]
@@ -367,6 +376,8 @@ class SimulationReplay(PublicResource):
     binding: EvidenceBinding
     verification: Verification
     status: str
+    verification_status: str | None = None
+    verified: bool | None = None
     cases: list[ReplayCase]
     timeline: SimulationTimeline | None = None
 

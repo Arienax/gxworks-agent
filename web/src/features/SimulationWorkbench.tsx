@@ -45,6 +45,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const statusLabel = (status: string) =>
   ({
     passed: "通过",
+    executed: "已执行，未验证",
     failed: "失败",
     error: "执行出错",
     unavailable: "环境不可用",
@@ -542,17 +543,30 @@ export function SimulationWorkbench({
                             {t("步骤")} {index + 1}
                           </legend>
                           <div className="sim-toolbar">
-                            <label>
-                              {t("测试开始后 ms")}
-                              <input
-                                type="number"
-                                min={0}
-                                value={step.at_ms}
-                                onChange={(e) =>
-                                  editStep(index, (v) => ({ ...v, at_ms: Number(e.target.value) }))
-                                }
-                              />
-                            </label>
+                            <select
+                              aria-label={t("计时方式")}
+                              value={step.after_ms != null ? "after_ms" : "at_ms"}
+                              onChange={(e) => {
+                                const mode = e.target.value;
+                                editStep(index, ({ at_ms, after_ms, ...other }) => ({
+                                  ...other,
+                                  [mode]: after_ms ?? at_ms ?? 0,
+                                }));
+                              }}
+                            >
+                              <option value="at_ms">{t("测试开始后 ms")}</option>
+                              <option value="after_ms">{t("上一步完成后 ms")}</option>
+                            </select>
+                            <input
+                              aria-label={t(step.after_ms != null ? "上一步完成后 ms" : "测试开始后 ms")}
+                              type="number"
+                              min={0}
+                              value={step.after_ms ?? step.at_ms ?? 0}
+                              onChange={(e) => {
+                                const ms = Number(e.target.value);
+                                editStep(index, (v) => ({ ...v, [v.after_ms != null ? "after_ms" : "at_ms"]: ms }));
+                              }}
+                            />
                             <div className="sim-actions">
                               <Button
                                 disabled={disabled || index === 0}

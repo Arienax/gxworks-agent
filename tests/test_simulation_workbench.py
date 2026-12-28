@@ -92,6 +92,9 @@ def test_replay_uses_observed_reads_and_identifies_test_backend(scenario):
     case = replay["cases"][0]
     assert case["backend_kind"] == "test_memory_not_plc_simulator"
     assert case["observations"]
+    assert {"elapsed_ms", "planned_at_ms", "timing_drift_ms"} <= case["observations"][0].keys()
+    assert case["verification_status"] == replay["verification_status"] == "failed"
+    assert not case["verified"] and not replay["verified"]
     assert not {"write", "initial_write"} & {e["event"] for e in case["observations"]}
     failed = next(a for a in case["assertions"] if not a["passed"])
     assert failed["actual"] == 1
@@ -187,10 +190,13 @@ def test_local_simulation_plans_use_the_existing_approval_flow(scenario):
     data = response.json()
     command = {"suite": _suite(), "requirement_links": {"motor_stop": ["SEM001"]},
                "issue_ids": ["finding"], "expected_ir_sha256": data["ir_sha256"]}
+    command["suite"]["tests"][0]["steps"][-1] = {"id": "stopped", "after_ms": 5, "expect": {"Y0": 0}}
     assert client.post(path + "/plans", json=command, headers={"Origin": "https://other.example"}).status_code == 403
     response = client.post(path + "/plans", json=command)
     assert response.status_code == 201, response.text
     assert response.json()["issue_ids"] == ["finding"]
+    step = response.json()["suite"]["tests"][0]["steps"][-1]
+    assert step["after_ms"] == 5 and "at_ms" not in step
     assert "execute" not in response.json()
     assert client.get(path + "/live").status_code == 200
     assert client.get(path + "/live").json() is None

@@ -41,6 +41,8 @@ class SimulationViolation(ExtensibleResource):
 class SimulationAssertion(ExtensibleResource):
     step_id: str
     at_ms: int
+    self_written: bool | None = None
+    written_devices: list[str] | None = None
     address: str
     passed: bool
     detail: str
@@ -52,6 +54,9 @@ class SimulationAssertion(ExtensibleResource):
 
 class SimulationTrace(ExtensibleResource):
     at_ms: int
+    planned_at_ms: int | None = None
+    elapsed_ms: int | None = None
+    timing_drift_ms: int | None = None
     event: str
     values: EngineeringMap[JsonValue] | None = None
     step_id: str | None = None
@@ -83,6 +88,8 @@ class ScanMonitor(ExtensibleResource):
 class SimulationCaseResult(ExtensibleResource):
     name: str
     status: str
+    verified: bool | None = None
+    verification_status: str | None = None
     passed: bool | None = None
     description: str | None = None
     display_name: str | None = None
@@ -103,6 +110,7 @@ class SimulationCaseResult(ExtensibleResource):
 
 class SimulationCounts(ExtensibleResource):
     passed: int | None = None
+    executed: int | None = None
     failed: int | None = None
     error: int | None = None
     unavailable: int | None = None
@@ -115,6 +123,8 @@ class SimulationResult(ExtensibleResource):
     display_name: str | None = None
     plc_model: str | None = None
     status: str
+    verified: bool | None = None
+    verification_status: str | None = None
     passed: bool | None = None
     counts: SimulationCounts | None = None
     test_count: int | None = None
@@ -154,6 +164,21 @@ class TimelineEvent(ExtensibleResource):
     expected: JsonValue = None
     actual: JsonValue = None
     passed: bool | None = None
+    self_written: bool | None = None
+    written_devices: list[str] | None = None
+    planned_at_ms: int | None = None
+    elapsed_ms: int | None = None
+    timing_drift_ms: int | None = None
+    timing_overrun_ms: int | None = None
+    write_ms: int | None = None
+    read_ms: int | None = None
+    partial_write: bool | None = None
+    write_outcome: str | None = None
+    outcome_unknown: bool | None = None
+    requested_devices: list[str] | None = None
+    retry_safe: bool | None = None
+    failed_device: str | None = None
+    remaining_devices: list[str] | None = None
     error: str | None = None
     raw: EngineeringMap[int | float | bool] | None = None
     values: EngineeringMap[int | float | bool] | None = None

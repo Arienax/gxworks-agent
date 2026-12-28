@@ -5641,8 +5641,16 @@ export interface components {
         Observation: {
             /** At Ms */
             at_ms: number;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
             /** Event */
             event: string;
+            /** Planned At Ms */
+            planned_at_ms?: number | null;
+            /** Read Ms */
+            read_ms?: number | null;
+            /** Timing Drift Ms */
+            timing_drift_ms?: number | null;
             /** Values */
             values: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -6720,8 +6728,12 @@ export interface components {
             message?: string | null;
             /** Passed */
             passed?: boolean | null;
+            /** Self Written */
+            self_written?: boolean | null;
             /** Step Id */
             step_id?: string | null;
+            /** Written Devices */
+            written_devices?: string[] | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
@@ -6749,6 +6761,10 @@ export interface components {
             status: string;
             /** Steps */
             steps: components["schemas"]["SimulationStep"][];
+            /** Verification Status */
+            verification_status?: string | null;
+            /** Verified */
+            verified?: boolean | null;
         };
         /** ReplayExpected */
         ReplayExpected: {
@@ -7658,10 +7674,14 @@ export interface components {
             expected?: components["schemas"]["JsonValue"];
             /** Passed */
             passed: boolean;
+            /** Self Written */
+            self_written?: boolean | null;
             /** Step Id */
             step_id: string;
             /** Wait For */
             wait_for?: boolean | null;
+            /** Written Devices */
+            written_devices?: string[] | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
@@ -7702,6 +7722,10 @@ export interface components {
             status: string;
             /** Trace */
             trace: components["schemas"]["SimulationTrace"][];
+            /** Verification Status */
+            verification_status?: string | null;
+            /** Verified */
+            verified?: boolean | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
@@ -7709,6 +7733,8 @@ export interface components {
         SimulationCounts: {
             /** Error */
             error?: number | null;
+            /** Executed */
+            executed?: number | null;
             /** Failed */
             failed?: number | null;
             /** Passed */
@@ -7816,6 +7842,10 @@ export interface components {
             status: string;
             timeline?: components["schemas"]["SimulationTimeline"] | null;
             verification: components["schemas"]["Verification"];
+            /** Verification Status */
+            verification_status?: string | null;
+            /** Verified */
+            verified?: boolean | null;
             /** Version Id */
             version_id: string;
         };
@@ -7848,6 +7878,10 @@ export interface components {
             suite_sha256?: string | null;
             /** Test Count */
             test_count?: number | null;
+            /** Verification Status */
+            verification_status?: string | null;
+            /** Verified */
+            verified?: boolean | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
@@ -7878,8 +7912,10 @@ export interface components {
         };
         /** SimulationStep */
         SimulationStep: {
+            /** After Ms */
+            after_ms?: number | null;
             /** At Ms */
-            at_ms: number;
+            at_ms?: number | null;
             /** Expect */
             expect: components["schemas"]["Expectation"][];
             /** Id */
@@ -7974,12 +8010,18 @@ export interface components {
             at_ms: number;
             /** Backend Kind */
             backend_kind?: string | null;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
             /** Error */
             error?: string | null;
             /** Event */
             event: string;
+            /** Planned At Ms */
+            planned_at_ms?: number | null;
             /** Step Id */
             step_id?: string | null;
+            /** Timing Drift Ms */
+            timing_drift_ms?: number | null;
             /** Values */
             values?: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -8672,27 +8714,49 @@ export interface components {
             actual?: components["schemas"]["JsonValue"];
             /** At Ms */
             at_ms: number;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
             /** Error */
             error?: string | null;
             expected?: components["schemas"]["JsonValue"];
+            /** Failed Device */
+            failed_device?: string | null;
             /** Kind */
             kind: string;
             /** Label */
             label: string;
+            /** Partial Write */
+            partial_write?: boolean | null;
             /** Passed */
             passed?: boolean | null;
+            /** Planned At Ms */
+            planned_at_ms?: number | null;
             /** Raw */
             raw?: {
                 [key: string]: number | boolean;
             } | null;
+            /** Read Ms */
+            read_ms?: number | null;
+            /** Remaining Devices */
+            remaining_devices?: string[] | null;
+            /** Self Written */
+            self_written?: boolean | null;
             /** Seq */
             seq: number;
             /** Signal */
             signal?: string | null;
+            /** Timing Drift Ms */
+            timing_drift_ms?: number | null;
+            /** Timing Overrun Ms */
+            timing_overrun_ms?: number | null;
             /** Values */
             values?: {
                 [key: string]: number | boolean;
             } | null;
+            /** Write Ms */
+            write_ms?: number | null;
+            /** Written Devices */
+            written_devices?: string[] | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
