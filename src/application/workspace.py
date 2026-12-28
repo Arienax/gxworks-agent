@@ -9,6 +9,7 @@ from __future__ import annotations
 from shared.privacy import redact_paths
 
 import copy
+import errno
 import hashlib
 import json
 import math
@@ -33,6 +34,36 @@ class ConflictError(ValueError):
 _guard = threading.Lock()
 _locks = {}
 _owners = set()
+
+
+def directory_writable(path: Path) -> bool:
+    """Check create permissions on the nearest existing parent without writing a file."""
+    path = Path(path)
+    try:
+        while not path.exists():
+            if path.parent == path or path.is_symlink():
+                return False
+            path = path.parent
+        if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
+            return False
+        if os.name != "nt":
+            return bool(path.stat().st_mode & 0o222)
+        # Windows os.access alone ignores directory ACLs. Request ADD_FILE
+        # and ADD_SUBDIRECTORY on an existing directory, without creating it.
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_directory = kernel.CreateFileW
+        open_directory.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        open_directory.restype = wintypes.HANDLE
+        handle = open_directory(str(path), 0x0002 | 0x0004, 7, None, 3, 0x02000000, None)
+        if handle == wintypes.HANDLE(-1).value:
+            return False
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        return True
+    except OSError:
+        return False
 
 
 def record_id(value: str, label: str = "record") -> str:
@@ -231,12 +262,53 @@ class WorkspaceTransactions:
 class WorkspaceWriterLock(WorkspaceTransactions):
     """Exclusive workspace ownership for an independent local MCP session."""
 
+    @staticmethod
+    def _path(key, lock_dir):
+        root = Path(lock_dir) if lock_dir is not None else Path(tempfile.gettempdir()) / "gxworks-agent-locks"
+        return root / (hashlib.sha256(key.encode("utf-8")).hexdigest() + ".lock")
+
     def __init__(self, workspace: Path, lock_dir: Path | None = None):
         super().__init__(workspace)
-        root = Path(lock_dir) if lock_dir is not None else Path(tempfile.gettempdir()) / "gxworks-agent-locks"
-        self.lock_dir = private_state_dir(root, self.workspace)
-        self.lock_path = self.lock_dir / (hashlib.sha256(self.key.encode("utf-8")).hexdigest() + ".lock")
+        path = self._path(self.key, lock_dir)
+        self.lock_dir = private_state_dir(path.parent, self.workspace)
+        self.lock_path = self.lock_dir / path.name
         self._stream = None
+
+    @staticmethod
+    def _lock_stream(stream, *, unlock=False):
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @classmethod
+    def probe(cls, workspace: Path, lock_dir: Path | None = None) -> str:
+        """Observe the same OS lock without creating a directory, file or owner."""
+        workspace = Path(workspace).expanduser().resolve()
+        key = os.path.normcase(str(workspace))
+        path = cls._path(key, lock_dir)
+        with _guard:
+            if key in _owners:
+                return "busy"
+            if path.parent.resolve().is_relative_to(workspace) or not directory_writable(path.parent):
+                return "unwritable"
+            try:
+                with path.open("r+b") as stream:
+                    try:
+                        cls._lock_stream(stream)
+                    except OSError as error:
+                        return "busy" if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) else "error"
+                    cls._lock_stream(stream, unlock=True)
+            except FileNotFoundError:
+                return "available"
+            except PermissionError:
+                return "unwritable"
+            except OSError:
+                return "error"
+        return "available"
 
     @property
     def acquired(self) -> bool:
@@ -253,13 +325,7 @@ class WorkspaceWriterLock(WorkspaceTransactions):
                 if stream.seek(0, os.SEEK_END) == 0:
                     stream.write(b"0")
                     stream.flush()
-                stream.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._lock_stream(stream)
             except (OSError, IOError) as exc:
                 stream.close()
                 raise WorkspaceBusyError("This workspace already has an active writer") from exc
@@ -283,13 +349,7 @@ class WorkspaceWriterLock(WorkspaceTransactions):
                 return
             stream, self._stream = self._stream, None
             try:
-                stream.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+                self._lock_stream(stream, unlock=True)
             finally:
                 stream.close()
                 _owners.discard(self.key)

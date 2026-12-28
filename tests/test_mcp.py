@@ -504,8 +504,18 @@ def test_local_mcp_sessions_keep_ownership_until_explicit_close_and_never_bypass
     project_id = created.data["data"]["selected_project_id"]
     assert first.service.lock.acquired
     jobs, execution = first.service.jobs, first.service.execution
-    busy = second.invoke(ToolCall('busy-select', 'select_project', {'project_id': project_id}))
+    assert not second.invoke(ToolCall('busy-select', 'select_project', {'project_id': project_id})).is_error
+    assert not second.invoke(ToolCall('busy-list', 'list_projects', {})).is_error
+    assert second.service.lock is None
+    assert first.check()["writer_lock_status"] == "owned"
+    assert second.check()["writer_lock_status"] == "busy" and not second.check()["ready_for_writes"]
+    busy = second.invoke(ToolCall('busy-create', 'create_project', {'name': 'other', 'plc_model': 'FX3U'}))
     assert busy.is_error and busy.data['error']['code'] == 'WORKSPACE_BUSY'
+    assert "--workspace" in busy.data["error"]["message"] and "关闭" in busy.data["error"]["message"]
+    keyed = second.invoke(ToolCall("busy-keyed", "create_program_candidate",
+                                  {"request_key": "retry", "ladder": _generation_ladder()}))
+    assert keyed.data["error"]["code"] == "WORKSPACE_BUSY"
+    assert second.service.gx2_requests.lookup("retry") is None
     with pytest.raises(WorkspaceBusyError), WorkspaceWriterLock(first.workspace):
         pass
     try:
@@ -515,9 +525,74 @@ def test_local_mcp_sessions_keep_ownership_until_explicit_close_and_never_bypass
         first.close()
     selected = second.invoke(ToolCall('select', 'select_project', {'project_id': project_id}))
     assert not selected.is_error and first.project_id == second.project_id
+    assert second.check()["writer_lock_status"] == "available"
     second.close()
     first.close()
     assert first.invoke(ToolCall('closed', 'list_projects', {})).data['error']['code'] == 'SESSION_CLOSED'
+
+
+def test_local_mcp_reads_allow_a_second_writer_and_do_not_initialize_state(tmp_path):
+    from application.engineering_session import EngineeringSession
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+    from tests.test_gxw_offline_application import simple_ladder_bytes, encoded
+
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    with EngineeringSession(workspace, state_dir=state) as setup:
+        result = setup.invoke(ToolCall("import", "import_gxw_project", {"data_base64": encoded(simple_ladder_bytes())}))
+        pid = result.data["data"]["project_id"]
+    with EngineeringSession(workspace, state_dir=tmp_path / "reader-state") as reader, \
+            EngineeringSession(workspace, state_dir=state) as writer:
+        adapter = LocalMCPToolAdapter(reader)
+        for suffix in ("before", "during"):
+            for tool, args in (("list_projects", {}), ("select_project", {"project_id": pid}),
+                               ("get_project_artifacts", {}), ("read_gxw_source", {}),
+                               ("export_project_review", {"output_dir": str(tmp_path / suffix)})):
+                reply = adapter.call_tool(tool, args, tool + suffix)
+                assert not reply.is_error, _mcp_body(reply)
+            assert reader.service.lock is None and reader.service.jobs is None
+            if suffix == "before":
+                for protected in (reader.service.state_dir, workspace):
+                    refused = adapter.call_tool("export_project_review", {"output_dir": str(protected / "review")},
+                                                "refused-" + protected.name)
+                    assert refused.is_error and not (protected / "review").exists()
+                assert not reader.service.state_dir.exists()
+            context, _ = _finish_mcp_read(adapter, adapter.call_tool("get_generation_context", {}, "read-" + suffix))
+            assert context["current_version_id"] == "v0001" and reader.service.lock is None
+            assert not (reader.service.state_dir / "mcp_calls").exists()
+            assert not (reader.service.state_dir / "agent_calls").exists()
+            if suffix == "before":
+                assert not writer.invoke(ToolCall("list", "list_projects", {})).is_error
+                created = writer.invoke(ToolCall("create", "create_project", {"name": "next", "plc_model": "FX3U"}))
+                assert not created.is_error and writer.service.lock.acquired
+
+
+def test_local_read_and_write_ownership_across_processes(tmp_path):
+    from application.engineering_session import EngineeringSession
+    from tests.test_gxw_offline_application import simple_ladder_bytes, encoded
+
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    with EngineeringSession(workspace, state_dir=state) as owner:
+        imported = owner.invoke(ToolCall("seed", "import_gxw_project", {"data_base64": encoded(simple_ladder_bytes())}))
+        pid = imported.data["data"]["project_id"]
+        script = """
+import json, sys
+from application.engineering_session import EngineeringSession
+from agent_runtime.messages import ToolCall
+with EngineeringSession(sys.argv[1], state_dir=sys.argv[2]) as session:
+    checked = session.check()
+    for tool, args in [('list_projects', {}), ('select_project', {'project_id': sys.argv[3]}),
+                       ('get_project_artifacts', {}), ('read_gxw_source', {}), ('get_generation_context', {})]:
+        result = session.invoke(ToolCall(tool, tool, args))
+        assert not result.is_error, result.content
+    assert session.service.lock is None
+    write = session.invoke(ToolCall('other', 'create_project', {'name': 'child', 'plc_model': 'FX3U'}))
+    print(json.dumps([checked['writer_lock_status'], checked['ready_for_writes'], write.data['error']['code']]))
+"""
+        response = subprocess.run([sys.executable, "-c", script, str(workspace), str(state), pid],
+                                  env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, [ROOT / "src", ROOT]))},
+                                  capture_output=True, text=True, timeout=90, check=True)
+        assert json.loads(response.stdout.strip().splitlines()[-1]) == ["busy", False, "WORKSPACE_BUSY"]
+        assert owner.service.lock.acquired and len(owner.service.projects.list_projects()) == 1
 
 
 @pytest.mark.private_materials

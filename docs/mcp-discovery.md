@@ -20,6 +20,10 @@
 
 ## 工作区与版本选择
 
+`--local --check` 不会为诊断创建工程或状态文件。`workspace_exists` 表示工作区是否已经存在，`workspace_writable` 和 `state_writable` 检查现有目录或最近一级已存在的父目录。`--local --check` 和 `--local --install-codex` 输出 JSON 时，`ok=true` 返回退出码 0，`ok=false` 返回 1。若写锁繁忙或目录不可写，查看 `writer_lock_status`、`ready_for_writes` 和 `warnings`。安装命令的 `codex_configured=true` 表示已写入配置，工作区暂不可写时仍会返回 `ok=false`。
+
+多个本地客户端可以同时列出工程、选择版本、查看已保存源码和产物，以及向工作区外导出审阅文件。普通 `get_generation_context` 读取不占用工程写锁，分页读取仍可记录交付进度。切换未确认的设计流程会修改设计状态。首次写入后，该会话持有写锁直到关闭。遇到 `busy` 可以继续查看工程，写入请关闭持锁会话或指定独立的 `--workspace`。
+
 `import_gxw_project` 返回本次导入的 `version_id`。默认 `pinned_version_id` 为空，后续读取和修改跟随活动版本。使用 `--version` 或 `select_project(project_id, version_id)` 显式固定版本后，保存新版本不会改变固定选择。按 `continuation` 选择新版本，或只传 `project_id` 恢复跟随。若 `activation_blocked` 为真，先用返回的 `version_id` 查诊断产物。
 
 ## 精简模式的三项工具

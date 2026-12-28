@@ -29,7 +29,7 @@ from application.design_session import DesignSession
 from application.engineering_requests import mcp_call_path
 from application.instruction_research import new_candidate
 from application.workspace import (
-    ConflictError, WorkspaceBusyError, atomic_json, canonical_hash,
+    ConflictError, WorkspaceBusyError, WorkspaceWriterLock, atomic_json, canonical_hash, directory_writable,
     default_state_dir, read_json, record_id,
 )
 from storage.session import default_workspace_dir
@@ -41,6 +41,10 @@ SESSION_TOOL_NAMES = (
     "export_project_review",
     "get_project_artifacts", "get_operation_status", "get_design_context", "propose_design_plan", "confirm_design_plan",
 )
+
+_SESSION_READS = frozenset({"list_projects", "select_project", "get_project_artifacts", "export_project_review"})
+_WRITER_BUSY = ("另一个正在运行的 MCP 进程持有工作区写入锁。可继续只读查询，"
+                "写入前请关闭持锁会话或使用独立的 --workspace。")
 
 
 def default_mcp_workspace() -> Path:
@@ -192,7 +196,25 @@ class EngineeringSession:
 
     def check(self):
         """Read-only setup diagnostics; do not create state or inspect credentials."""
-        return {"ok": True, "mode": "local", "project_id": self.project_id,
+        writable = directory_writable(self.workspace)
+        state_writable = directory_writable(self.service.state_dir)
+        owned = getattr(self.service.lock, "acquired", False)
+        status = "owned" if owned else WorkspaceWriterLock.probe(self.workspace)
+        warnings = []
+        if not writable:
+            warnings.append("工作区不存在且无法创建，或目录不可写。请检查 --workspace。")
+        if not state_writable:
+            warnings.append("状态目录不可写，请检查 --state-dir。")
+        if status == "busy":
+            warnings.append(_WRITER_BUSY)
+        elif status not in {"owned", "available"}:
+            warnings.append("工作区锁文件不可用，请检查临时目录的权限和锁文件状态。")
+        if not writable and status == "available":
+            status = "unwritable"
+        return {"ok": not warnings, "mode": "local", "project_id": self.project_id,
+                "workspace_exists": self.workspace.is_dir(), "workspace_writable": writable,
+                "state_writable": state_writable, "writer_lock_status": status,
+                "ready_for_writes": not warnings, "warnings": warnings,
                 "tool_count": len(self.list_tools()), "local_autosave": True,
                 "approval_mode": self.approval_mode or self.service.approval.read()["mode"]}
 
@@ -255,7 +277,7 @@ class EngineeringSession:
             # with a selected project. The session and read store still lock it.
             manual = tool == 'search_plc_manual'
             project_id = (self.project_id or '') if manual else self._require_project()
-            workspace_lock = (nullcontext() if manual and (not project_id or self.service.lock is None)
+            workspace_lock = (nullcontext() if self.service.lock is None or (manual and not project_id)
                               else self.service.lock.thread_lock)
             with workspace_lock:
                 registry = self.registry if tool == 'get_design_context' else self.service.projects.runtime.registry
@@ -359,6 +381,8 @@ class EngineeringSession:
         output = Path(arguments['output_dir']).resolve()
         if output.is_relative_to(Path(self.workspace).resolve()):
             raise ValueError('请将审阅目录放在受管工程工作区外。')
+        if output.is_relative_to(Path(self.service.state_dir).resolve()):
+            raise ValueError('请将审阅目录放在应用状态目录外。')
         before = None
         selected = {}
         try:
@@ -495,6 +519,10 @@ class EngineeringSession:
             with nullcontext() if call.name == GX3_COMPILE_STATUS_TOOL else self._call_lock:
                 if self._closed:
                     return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
+                if call.name in _SESSION_READS:
+                    # Selection is session-local. Review files go to their own
+                    # destination. Neither operation changes workspace history.
+                    return self._public_result(call, self.registry.call(call.name, arguments, None))
                 if (call.name in GX2_REQUEST_TOOLS and "request_key" in arguments
                         and not getattr(self, "_host_owned", False)):
                     key = arguments.pop("request_key")
@@ -504,7 +532,7 @@ class EngineeringSession:
                         version_id=self.version_id, operation=call.name, arguments=arguments,
                         change_scope=getattr(self, "change_scope", None), program=getattr(self, "program", None),
                         direct_input=getattr(self, "direct_input", None),
-                        access="local", invoke=dispatch)
+                        access="local", invoke=dispatch, before_dispatch=self.service.start)
                     return self._public_result(call, envelope)
                 if call.name in {'configure_native_environment', 'save_gxworks2_ui_profile'}:
                     context = replace(build_tool_context({}), inspection=self.inspection)
@@ -525,7 +553,11 @@ class EngineeringSession:
                     self.design.guard_generation(self.project_id, arguments, tool_name=call.name)
                 # Inspection never initializes a writer, migrates projects, or
                 # inherits an execution approval merely to read a source.
-                if call.name in READ_ONLY_TOOL_NAMES and not arguments.get("native"):
+                generation_read = (call.name == 'get_generation_context' and self.service.lock is None
+                                   and not getattr(self, '_host_owned', False))
+                if generation_read:
+                    self._require_project()
+                if generation_read or (call.name in READ_ONLY_TOOL_NAMES and not arguments.get("native")):
                     version_id = self.version_id
                     if call.name == "read_st_project":
                         if "data_base64" in arguments or "source_ref" in arguments:
@@ -552,6 +584,12 @@ class EngineeringSession:
                                       operation_status=self.service.operation_status,
                                       native_session_status=self.service.native_session_status,
                                       native_session_pause=self.service.native_session_pause)
+                    if generation_read:
+                        # Generation and pagination own their version-bound
+                        # receipts. No job recovery, consent or writer is needed.
+                        from application.fbd import in_process_artifacts
+                        with in_process_artifacts():
+                            return self.service.projects.runtime.invoke(call, context)
                     return self.service.projects.runtime.invoke(call, context)
                 if call.name in SAFE_TOOL_NAMES:
                     definition = self.service.projects.runtime.registry._tools[call.name]
@@ -627,7 +665,7 @@ class EngineeringSession:
                 envelope = PreparedReadEnvelope(envelope)
             return self._public_result(call, envelope)
         except WorkspaceBusyError:
-            return self._error(call, "WORKSPACE_BUSY", "Another operation owns this workspace. Retry after it finishes or configure a separate --local --workspace.")
+            return self._error(call, "WORKSPACE_BUSY", _WRITER_BUSY)
         except ConflictError:
             return self._error(call, "CONFLICT", "The call or saved engineering inputs changed; reload the selected context")
         except ToolPreconditionError as error:

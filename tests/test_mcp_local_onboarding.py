@@ -16,6 +16,58 @@ def isolated_codex_config(monkeypatch, tmp_path):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
 
 
+def test_local_check_probes_the_existing_directory_and_lock_without_creating_files(tmp_path, monkeypatch, capsys):
+    from application.engineering_session import EngineeringSession
+    from application.workspace import WorkspaceWriterLock
+    from integrations.mcp.__main__ import main
+
+    workspace = tmp_path / "new" / "workspace"
+    state = tmp_path / "state"
+    args = ["--local", "--check", "--workspace", str(workspace), "--state-dir", str(state)]
+    assert main(args) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert not checked["workspace_exists"] and checked["workspace_writable"]
+    assert checked["writer_lock_status"] == "available" and checked["ready_for_writes"] and not checked["warnings"]
+    assert WorkspaceWriterLock.probe(workspace, tmp_path / "absent-lock-dir") == "available"
+    assert not (tmp_path / "absent-lock-dir").exists()
+    assert not workspace.parent.exists() and not state.exists()
+    with WorkspaceWriterLock(workspace) as lock:
+        before = lock.lock_path.read_bytes() if sys.platform != 'win32' else None
+        assert main(args) == 1
+        checked = json.loads(capsys.readouterr().out)
+        assert not checked["ok"] and checked["writer_lock_status"] == "busy" and not checked["ready_for_writes"]
+        assert checked["warnings"] and not workspace.parent.exists() and not state.exists()
+        if before is not None:
+            assert lock.lock_path.read_bytes() == before
+    before = lock.lock_path.read_bytes()
+    assert WorkspaceWriterLock.probe(workspace) == "available" and lock.lock_path.read_bytes() == before
+    workspace.parent.write_text("not a directory", encoding="utf-8")
+    assert main(args) == 1
+    assert not json.loads(capsys.readouterr().out)["ok"]
+    with EngineeringSession(workspace, state_dir=state) as session:
+        checked = session.check()
+        assert not checked["workspace_writable"] and not checked["ready_for_writes"]
+        assert checked["writer_lock_status"] == "unwritable" and checked["warnings"]
+    assert not state.exists()
+
+
+def test_local_install_reports_busy_workspace_separately_from_config_write(tmp_path, monkeypatch, capsys):
+    from application.workspace import WorkspaceWriterLock
+    from integrations.mcp.__main__ import main
+
+    monkeypatch.setattr("application.mcp_integrations.launcher_invocation", lambda: ["gxworks-agent-mcp"])
+    workspace = tmp_path / "workspace"
+    args = ["--local", "--install-codex", "--workspace", str(workspace), "--state-dir", str(tmp_path / "state")]
+    with WorkspaceWriterLock(workspace):
+        code = main(args)
+        result = json.loads(capsys.readouterr().out)
+        assert not result["ok"] and code == 1 and result["writer_lock_status"] == "busy"
+        assert result["codex_configured"] and not result["ready_for_writes"] and result["warnings"]
+        assert "[mcp_servers.gxworks]" in (tmp_path / "codex" / "config.toml").read_text(encoding="utf-8")
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
+
+
 def test_windows_service_binding_roundtrip(monkeypatch):
     from integrations.mcp import service_credentials as credentials
 

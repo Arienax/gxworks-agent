@@ -247,6 +247,8 @@ def install_local_codex(session, *, read_budget_tokens=None, tool_mode="direct")
     if session.confirm_full_access:
         invocation.append("--confirm-full-access")
     replaced = _write_codex_config(invocation)
+    message = ("独立 MCP 已写入 Codex 配置。刷新 MCP 连接后可直接创建、选择和修改工程，无需启动工作台。"
+               if diagnostics["ok"] else "独立 MCP 已写入 Codex 配置。工作区暂不可写，请查看 warnings。")
     return {**diagnostics, "status": "configured", "codex_configured": True,
             "replaced_existing": replaced,
-            "message": "独立 MCP 已写入 Codex 配置。刷新 MCP 连接后可直接创建、选择和修改工程，无需启动工作台。"}
+            "message": message}
