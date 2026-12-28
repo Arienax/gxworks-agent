@@ -236,15 +236,12 @@ def test_mcp_multi_source_edit_switches_projection_and_reopens_a_draft_for_repai
         imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(raw), 'program': logical}, 'joint-import')['data']
         pid, base = imported['project_id'], imported['version_id']
         view = invoke(session, 'read_gxw_source', {'program': 'POU_01.Program.pou'}, 'joint-read')['data']
-        assert view['language'] == 'fbd' and session.version_id == base
+        assert view['language'] == 'fbd' and session.version_id is None
         result = invoke(session, 'edit_gxw_project', {'version_id': base, 'edits': mixed_transaction(raw),
             'program': 'POU_01.Program.pou'}, 'joint-edit')
         assert result['status'] == 'saved'
         saved = result['data']['version_id']
-        assert saved != base and session.version_id == base
-        # An explicitly pinned MCP version remains pinned until the client
-        # selects the returned version; source viewing never changes it.
-        invoke(session, 'select_project', {'project_id': pid, 'version_id': saved}, 'joint-select-saved')
+        assert saved != base and session.version_id is None
         preview = session.service.proposal_preview(result['proposal_id'])
         assert preview['target_mode'] == 'fbd'
         assert {row['language'] for row in preview['diff']['source_changes']} == {'st', 'fbd'}
@@ -555,6 +552,48 @@ def simple_ladder_bytes():
         save_policy='draft').data
 
 
+@pytest.mark.parametrize('tool', ['patch_program', 'edit_gxw_project'])
+def test_import_follows_active_edits_until_a_version_is_explicitly_pinned(tmp_path, no_native, tool):
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(simple_ladder_bytes())}, 'import')['data']
+        pid = imported['project_id']
+        assert imported['version_id'] == 'v0001' and imported['pinned_version_id'] is None
+
+        def edit(call_id, version, index, op, old, new):
+            command = {'instruction_edits': [dict(operation='replace', record_index=index,
+                expected=dict(op=op, args=[old]), instructions=[dict(op=op, args=[new])])]}
+            args = {'patch': command} if tool == 'patch_program' else dict(version_id=version,
+                    edits=[dict(source_name='MAIN.Program.pou', command=command)])
+            return invoke(session, tool, args, call_id)['data']
+
+        def operands(version):
+            rows = ordered_rows(version_bytes(session.service, pid, version))['source_records']
+            assert [row['op'] for row in rows] == ['LD', 'OUT', 'END']
+            return [tuple(row['args']) for row in rows[:-1]]
+
+        first = edit('output', 'v0001', 1, 'OUT', 'Y0', 'Y1')
+        next_call = first['continuation']
+        assert first['version_id'] == next_call['version_id'] == 'v0002'
+        assert next_call['tool'] == 'get_generation_context' and next_call['arguments'] == {}
+        context = invoke(session, next_call['tool'], next_call['arguments'], 'continue')['data']
+        assert context['current_version_id'] == 'v0002'
+        for read in ('get_project_artifacts', 'get_current_program_info', 'read_gxw_source'):
+            assert invoke(session, read, {}, read)['data']['version_id'] == 'v0002'
+        second = edit('input', 'v0002', 0, 'LD', 'X0', 'X1')
+        assert second['version_id'] == 'v0003' and operands('v0003') == [('X1',), ('Y1',)]
+        invoke(session, 'select_project', dict(project_id=pid, version_id='v0001'), 'pin')
+        branch = edit('branch', 'v0001', 0, 'LD', 'X0', 'X2')
+        assert operands(branch['version_id']) == [('X2',), ('Y0',)]
+        assert branch['pinned_version_id'] == session.version_id == 'v0001'
+        assert invoke(session, 'get_generation_context', {}, 'pinned')['data']['current_version_id'] == 'v0001'
+        select = branch['continuation']
+        assert select['tool'] == 'select_project'
+        assert select['arguments'] == dict(project_id=pid, version_id=branch['version_id'])
+        invoke(session, 'select_project', dict(project_id=pid), 'unpin')
+        assert invoke(session, 'read_gxw_source', {}, 'latest')['data']['version_id'] == branch['version_id']
+    assert not no_native
+
+
 @pytest.mark.private_materials
 def test_local_mcp_import_read_patch_preview_and_download_reimport(tmp_path, no_native):
     raw, logical = native_source('ladder')
@@ -566,7 +605,7 @@ def test_local_mcp_import_read_patch_preview_and_download_reimport(tmp_path, no_
         assert info['data']['program_name'] == logical
         imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(raw), 'filename': '仓库.gxw'}, 'import')['data']
         project_id, v1 = imported['project_id'], imported['version_id']
-        assert session.project_id == project_id and session.version_id == v1
+        assert session.project_id == project_id and session.version_id is None
         context = session.service.projects.tool_context(project_id, v1)
         patched = invoke(session, 'patch_program', patch_arguments(context.program_ir), 'patch')
         assert patched['status'] == 'saved'
@@ -576,8 +615,6 @@ def test_local_mcp_import_read_patch_preview_and_download_reimport(tmp_path, no_
         assert proposal['status'] == 'accepted' and proposal['summary']['approval']['source'] == 'local_autosave'
         preview = session.service.proposal_preview(proposal['id'])
         assert preview['diff']['has_changes'] and '<svg' in preview['svg']
-        # The MCP session deliberately remains pinned until explicit selection.
-        invoke(session, 'select_project', {'project_id': project_id, 'version_id': v2}, 'select-v2')
         artifacts = invoke(session, 'get_project_artifacts', {}, 'artifacts')['data']['artifacts']
         gxw = next(item for item in artifacts if item['id'] == 'gxw')
         downloaded = Path(gxw['path']).read_bytes()

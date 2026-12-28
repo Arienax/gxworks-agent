@@ -161,7 +161,7 @@ class EngineeringSession:
                  for key in ("path", "output_dir", "base_path")},
               **{key: {"type": "string", "minLength": 1, "maxLength": 128}
                  for key in ("version_id", "base_version_id")}}, ("output_dir",), self._export_review),
-            ('import_gxw_project', 'Import a supplied local GXW path or data_base64 as a new source version, without GX Works2. CPU and source language come from the file. program is required for a multi-program file. Specify project_id/version_id only to import against that explicit existing baseline.',
+            ('import_gxw_project', 'Import a local GXW path or data_base64 and follow the active version. CPU and source language come from the file. program is required for a multi-program file. project_id/version_id specify the import base. Use select_project with version_id to pin a saved version.',
              {'data_base64': {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
               'path': {'type': 'string', 'minLength': 1, 'maxLength': 32767},
               'filename': {'type': 'string', 'maxLength': 255},
@@ -320,8 +320,34 @@ class EngineeringSession:
 
     def _import_gxw(self, _context, arguments):
         result = self.service.gxw_files.import_project(**arguments)
-        self.project_id, self.version_id = result['project_id'], result['version_id']
-        return {**result, 'selected_project_id': self.project_id, 'pinned_version_id': self.version_id}
+        # The import base belongs to the transaction. Only an explicit
+        # selection (or --version) pins later calls to a historical version.
+        self.project_id, self.version_id = result['project_id'], None
+        data = {**result, 'selected_project_id': self.project_id, 'pinned_version_id': None}
+        if result.get('version_id'):
+            saved = self.service.projects.raw_version(self.project_id, result['version_id'])
+            data['activation_blocked'] = bool(saved.get('activation_blocked'))
+            self._saved_selection(data)
+        return data
+
+    def _saved_selection(self, data):
+        saved_id = data['version_id']
+        pinned = self.version_id is not None and self.version_id != saved_id
+        if not (pinned or data['activation_blocked']):
+            return
+        data['pinned_version_id'] = self.version_id
+        if data['activation_blocked']:
+            action = {'tool': 'get_project_artifacts', 'arguments': {'version_id': saved_id}}
+            message = '该版本未激活。请先查看诊断产物，继续编辑此版本需显式选择。'
+        else:
+            action = {'tool': 'select_project', 'arguments': {'project_id': self.project_id, 'version_id': saved_id}}
+            message = (f'会话仍固定在 {self.version_id}。继续编辑 {saved_id} 请先选择该版本，'
+                       '或调用 select_project 仅指定 project_id 以跟随活动版本。')
+        data['next_actions'] = [action]
+        data['message'] = (data.get('message', '') + ' ' + message).strip()
+        if 'continuation' in data:
+            data['continuation'] = {**action, 'version_id': saved_id, 'instructions': message,
+                                    'pinned_version_id': self.version_id}
 
     def _export_review(self, _context, arguments):
         from application.project_review import review_path, review_version
@@ -682,6 +708,7 @@ class EngineeringSession:
                     'instructions': 'For a correction, read the saved version edit context with only the change request. '
                                     'Reuse previously read manuals; do not resubmit the original generation receipt. '
                                     'Canonical ladder edits retain compact syntax and accept partial rungs.'}
+            self._saved_selection(data)
         elif proposal["status"] == "pending":
             envelope["status"] = "execution_consent_required"
             data["message"] = "This native engineering operation requires operator startup consent: --approval-mode full --confirm-full-access. Submit a new operation call after configuration; existing pending actions are not executed automatically."

@@ -369,6 +369,7 @@ def test_mcp_failed_native_delivery_keeps_its_diagnostic_status_and_artifacts():
     from integrations.mcp.tool_adapter import to_mcp_result
     session = EngineeringSession.__new__(EngineeringSession)
     session.project_id = 'project'
+    session.version_id = None
     proposal = {'action': 'accept_local', 'status': 'accepted',
                 'result': {'status': 'saved_native_diagnostic', 'version_id': 'v0001'}}
     finding = {'code': '0x050c9300', 'category': 'duplicate_output', 'severity': 'error',
@@ -392,6 +393,7 @@ def test_mcp_failed_native_delivery_keeps_its_diagnostic_status_and_artifacts():
     assert 'native_compile_detail' not in result['data']['validation']
     assert result['data']['artifacts'] == [{'id': 'gxw', 'path': 'candidate.gxw'}]
     assert result['data']['activation_blocked'] is True
+    assert result['data']['next_actions'] == [{'tool': 'get_project_artifacts', 'arguments': {'version_id': 'v0001'}}]
 
 
 def test_fbd_saved_candidate_mcp_projects_the_explicit_reuse_receipt():
@@ -613,6 +615,9 @@ def test_native_compile_rejection_keeps_saved_gxw_and_previous_active_version(tm
         assert saved['validation']['gx_compile'] == 'failed'
         assert session.service.projects.raw_project(session.project_id)['active_version_id'] == old
         assert saved['version_id'] != old
+        assert saved['activation_blocked'] and saved['continuation']['tool'] == 'get_project_artifacts'
+        assert saved['continuation']['arguments'] == {'version_id': saved['version_id']}
+        assert session.version_id is None
         assert any(row['id'] == 'gxw' and Path(row['path']).is_file() for row in saved['artifacts'])
 
 

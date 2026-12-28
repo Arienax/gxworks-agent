@@ -18,6 +18,10 @@
 .\gxworks-agent-mcp.exe --mode service --tool-mode compact
 ```
 
+## 工作区与版本选择
+
+`import_gxw_project` 返回本次导入的 `version_id`。默认 `pinned_version_id` 为空，后续读取和修改跟随活动版本。使用 `--version` 或 `select_project(project_id, version_id)` 显式固定版本后，保存新版本不会改变固定选择。按 `continuation` 选择新版本，或只传 `project_id` 恢复跟随。若 `activation_blocked` 为真，先用返回的 `version_id` 查诊断产物。
+
 ## 精简模式的三项工具
 
 需要将 GX2 或 GX3 工程导出为可比较的文本时，搜索 `Git 审阅目录`，通过 `gxworks_apply` 调用 [export_project_review](project-review.md)。

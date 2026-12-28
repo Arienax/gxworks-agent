@@ -419,6 +419,7 @@ def test_review_export_local_modes_and_version_selection(tmp_path):
         assert session.project_id is None
         imported = body(adapter.call_tool('import_gxw_project', {'path': str(gxw)}, 'import'))['data']
         selected = (session.project_id, session.version_id)
+        assert selected == (imported['project_id'], None) and imported['pinned_version_id'] is None
         dest = tmp_path / 'version-review'
         exported = body(adapter.call_tool(tool, dict(output_dir=str(dest)), 'version'))
         assert exported['ok'] and exported['data']['version_id'] == imported['version_id'], exported
