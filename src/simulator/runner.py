@@ -7,19 +7,35 @@
 from __future__ import annotations
 
 import copy
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.display_names import naturalize_display_text, naturalize_identifier, preferred_display_name
 from plc.ir import canonical_sha256
+from plc.device_identity import canonical_device
+from plc.scenario_evidence import assertion_coverage, assertion_origin, scenario_outcome
 from plc.timing import decode_scan_monitor_values, scan_monitor_profile
 
 from .backends import FaultInjectingBackend
-from .gateway import is_gateway_environment_error
+from .gateway import is_gateway_environment_error, write_failure_details
 from .models import normalize_test_case, normalize_test_suite
 
 
 TEST_RESULT_SCHEMA_VERSION = 1
+
+
+def suite_status_and_code(results):
+    """Use the same case precedence for managed and already-connected suites."""
+    for status in ("unavailable", "error", "failed", "executed"):
+        matches = [item for item in results if item["status"] == status]
+        if matches:
+            return status, next((item["code"] for item in matches if item["code"]), None)
+    # Each case needs independent evidence. Keep the all-loopback result
+    # distinct from a suite where only some cases verified program behavior.
+    if {item["verification_status"] for item in results} == {"self_written_only", "passed"}:
+        return "executed", "self_written_only"
+    return "passed", None
 
 
 def _utc_now():
@@ -199,11 +215,6 @@ class PLCTestRunner:
             {str(address).upper() for address in (reset_devices or [])}
         )
 
-    def _trace(self, trace, now_ms, event, **payload):
-        row = {"at_ms": int(now_ms), "event": event, **copy.deepcopy(payload)}
-        trace.append(row)
-        self._emit_progress("trace", "", test_name=getattr(self, "_active_test_name", ""), trace=row)
-
     def _emit_progress(self, event: str, message: str, **payload) -> None:
         if self.progress is None:
             return
@@ -233,7 +244,6 @@ class PLCTestRunner:
         _progress_context=None,
     ) -> Dict[str, Any]:
         case = normalize_test_case(test_case, plc_model=plc_model)
-        self._active_test_name = case["name"]
         progress_context = _progress_context or {
             "test_index": 1,
             "test_count": 1,
@@ -254,6 +264,8 @@ class PLCTestRunner:
         )
         trace: List[Dict[str, Any]] = []
         assertions: List[Dict[str, Any]] = []
+        previous_writes = getattr(self.backend, "written", None)
+        written = {canonical_device(key) for key in previous_writes} if isinstance(previous_writes, Mapping) else set()
         monitor = InvariantMonitor(case["invariants"])
         scan_profile = scan_monitor_profile(case["plc_model"])
         scan_enabled = bool(
@@ -264,6 +276,13 @@ class PLCTestRunner:
         scan_samples: List[Dict[str, Any]] = []
         scan_error = ""
         now_ms = 0
+        planned_ms = 0
+        started = time.monotonic()
+        wall_clock = bool(getattr(backend, "uses_wall_clock", False))
+        setup_ms = None
+        step_timings = []
+        write_failure = {}
+        code = None
         started_at = _utc_now()
         continuous_sampling = bool(case["invariants"] or case["metadata"].get("visualization")
                                    or getattr(self.progress, "capture_samples", False))
@@ -282,12 +301,37 @@ class PLCTestRunner:
             step_count=len(case["steps"]),
         )
 
+        def elapsed():
+            return round((time.monotonic() - started) * 1000)
+
+        def sync():
+            nonlocal now_ms
+            # The stimulus schedule starts when the target is ready. Include
+            # all I/O and scheduling time thereafter on a real connection.
+            if wall_clock and setup_ms is not None:
+                now_ms = max(now_ms, elapsed() - setup_ms)
+
+        def timing(target_ms=None):
+            actual = elapsed()
+            target = planned_ms if target_ms is None else target_ms
+            schedule_ms = now_ms
+            if wall_clock:
+                schedule_ms = actual - setup_ms if setup_ms is not None else 0
+            return dict(at_ms=now_ms, planned_at_ms=target, elapsed_ms=actual,
+                        timing_drift_ms=schedule_ms - target)
+
+        def record(event, **payload):
+            row = {**timing(), "event": event, **copy.deepcopy(payload)}
+            trace.append(row)
+            self._emit_progress("trace", "", test_name=case["name"], trace=row)
+
         def sample(reason="sample"):
             nonlocal scan_enabled, scan_error
             addresses = sorted(set(case["trace_devices"]) | set(monitor.addresses()))
             requested = sorted(
                 set(addresses) | (set(scan_addresses) if scan_enabled else set())
             )
+            read_start = elapsed()
             try:
                 sampled_values = backend.read_many(requested) if requested else {}
             except Exception as exc:
@@ -300,12 +344,13 @@ class PLCTestRunner:
                 scan_error = str(exc)[:1000]
                 scan_enabled = False
                 sampled_values = backend.read_many(addresses) if addresses else {}
+            sync()
             values = {
                 address: sampled_values.get(address)
                 for address in addresses
             }
             monitor.sample(now_ms, values)
-            payload: Dict[str, Any] = {"values": values}
+            payload: Dict[str, Any] = {"values": values, "read_ms": elapsed() - read_start}
             if scan_enabled:
                 try:
                     raw_scan = {
@@ -316,7 +361,7 @@ class PLCTestRunner:
                         raw_scan, case["plc_model"]
                     )
                     sample_row = {
-                        "at_ms": int(now_ms),
+                        **timing(),
                         "raw": {
                             address: raw_scan.get(address)
                             for address in scan_addresses
@@ -334,21 +379,20 @@ class PLCTestRunner:
                     payload["scan_monitor_error"] = scan_error
             elif scan_error:
                 payload["scan_monitor_error"] = scan_error
-            self._trace(trace, now_ms, reason, **payload)
+            record(reason, **payload)
 
         def advance_to(target_ms):
-            nonlocal now_ms
-            if not continuous_sampling:
-                delta = max(0, int(target_ms) - now_ms)
-                if delta:
-                    backend.advance_ms(delta)
-                    now_ms += delta
-                return
+            nonlocal now_ms, planned_ms
+            sync()
             while now_ms < target_ms:
-                delta = min(case["sample_ms"], target_ms - now_ms)
-                backend.advance_ms(delta)
-                now_ms += delta
-                sample()
+                planned_ms = min(now_ms + case["sample_ms"], target_ms) if continuous_sampling else target_ms
+                backend.advance_ms(planned_ms - now_ms)
+                now_ms = planned_ms
+                sync()
+                if continuous_sampling:
+                    sample()
+                    sync()
+            planned_ms = target_ms
 
         def read_expectations(expectations):
             from .signals import decode_signal, signal_addresses
@@ -356,14 +400,20 @@ class PLCTestRunner:
                          (signal_addresses(item["address"], item["data_type"], case["plc_model"])
                           if "data_type" in item else [item["address"]])}
             raw = backend.read_many(sorted(addresses))
+            sync()
             return [decode_signal([raw.get(a) for a in signal_addresses(item["address"], item["data_type"], case["plc_model"])], item["data_type"])
                     if "data_type" in item else raw.get(item["address"]) for item in expectations], raw
 
+        def origin(expectation):
+            from .signals import signal_addresses
+            key = expectation["address"]
+            keys = (signal_addresses(key, expectation["data_type"], case["plc_model"])
+                    if "data_type" in expectation else [key])
+            return assertion_origin(written, keys)
+
         try:
             connection = backend.connect()
-            self._trace(
-                trace,
-                now_ms,
+            record(
                 "connected",
                 backend_kind=str(getattr(backend, "backend_kind", type(backend).__name__)),
                 details=connection if isinstance(connection, Mapping) else {},
@@ -383,9 +433,7 @@ class PLCTestRunner:
                     self.reset_devices,
                     initial_values=case["initial"],
                 )
-                self._trace(
-                    trace,
-                    now_ms,
+                record(
                     "cpu_reset",
                     details=(
                         reset_details
@@ -404,8 +452,10 @@ class PLCTestRunner:
                 )
             if case["initial"]:
                 setup_stage = "initial_write"
+                write_start = elapsed()
                 backend.write_many(case["initial"])
-                self._trace(trace, now_ms, "initial_write", values=case["initial"])
+                written.update(map(canonical_device, case["initial"]))
+                record("initial_write", values=case["initial"], write_ms=elapsed() - write_start)
                 self._emit_progress(
                     "initial_write",
                     "初始化输入："
@@ -422,8 +472,10 @@ class PLCTestRunner:
                 )
             setup_stage = "initial_sample"
             sample("initial_sample")
+            setup_ms = elapsed()
             execution_started = True
             setup_stage = "steps"
+            wait_completed_ms = 0
 
             for step_index, step in enumerate(case["steps"], start=1):
                 assertion_start = len(assertions)
@@ -432,6 +484,18 @@ class PLCTestRunner:
                     kind="步骤",
                     index=step_index,
                 )
+                sync()
+                target = step["at_ms"] if "at_ms" in step else now_ms + step["after_ms"]
+                if target > case["timeout_ms"]:
+                    code = "test_timeout"
+                    raise TimeoutError("test exceeded overall timeout")
+                # An explicit wait can invalidate later absolute stimuli. Ordinary
+                # I/O and scheduler latency are measured, even for short slots.
+                expired = "at_ms" in step and wait_completed_ms > target
+                advance_to(target)
+                step_time = dict(step_id=step["id"], **timing(), started_at_ms=now_ms,
+                                 timing_overrun_ms=max(0, now_ms - target), passed=False)
+                step_timings.append(step_time)
                 self._emit_progress(
                     "step_started",
                     f"步骤 {step_index}/{len(case['steps'])}：{step_display_name}",
@@ -442,18 +506,30 @@ class PLCTestRunner:
                     test_display_name=case_display_name,
                     step_index=step_index,
                     step_count=len(case["steps"]),
-                    step_id=step["id"],
                     step_display_name=step_display_name,
-                    at_ms=step["at_ms"],
+                    **step_time,
                 )
-                if step["at_ms"] > case["timeout_ms"]:
-                    raise TimeoutError("test exceeded overall timeout")
-                advance_to(step["at_ms"])
+                # A visualization can sample right at timeout_ms. Let its
+                # final read finish, but never start a new stimulus past it.
+                if expired or (step["set"] and now_ms > case["timeout_ms"]):
+                    code = "timing_overrun" if expired else "test_timeout"
+                    step_time.update(completed_at_ms=now_ms, code=code, skipped=True)
+                    message = (f"{step['id']} scheduled at {target} ms was overtaken by wait_for "
+                               f"at {wait_completed_ms} ms" if expired else "test exceeded overall timeout")
+                    record(code, **step_time)
+                    self._emit_progress("step_completed", message, test_name=case["name"],
+                                        step_index=step_index, **step_time)
+                    raise TimeoutError(message)
                 if step["set"]:
                     setup_stage = "stimulus_write"
+                    write_start = elapsed()
                     backend.write_many(step["set"])
+                    written.update(map(canonical_device, step["set"]))
+                    sync()
+                    step_time.update(writes=step["set"], write_ms=elapsed() - write_start,
+                                     write_completed_at_ms=now_ms)
                     setup_stage = "steps"
-                    self._trace(trace, now_ms, "write", step_id=step["id"], values=step["set"])
+                    record("write", step_id=step["id"], values=step["set"], write_ms=step_time["write_ms"])
                     self._emit_progress(
                         "device_write",
                         "写入："
@@ -470,18 +546,23 @@ class PLCTestRunner:
                         step_count=len(case["steps"]),
                         step_id=step["id"],
                         step_display_name=step_display_name,
-                        at_ms=now_ms,
+                        **timing(),
                         values=step["set"],
                     )
                     sample("post_write_sample")
                 if step["expect"]:
+                    read_start = elapsed()
                     typed_values, values = read_expectations(step["expect"])
+                    observed = timing()
+                    observed["read_ms"] = elapsed() - read_start
                     for expectation, actual in zip(step["expect"], typed_values):
                         passed, detail = _compare(actual, expectation)
+                        source = origin(expectation)
                         assertions.append(
                             {
                                 "step_id": step["id"],
-                                "at_ms": now_ms,
+                                **observed,
+                                **source,
                                 "address": expectation["address"],
                                 "passed": passed,
                                 "detail": detail,
@@ -507,7 +588,8 @@ class PLCTestRunner:
                             step_count=len(case["steps"]),
                             step_id=step["id"],
                             step_display_name=step_display_name,
-                            at_ms=now_ms,
+                            **observed,
+                            **source,
                             address=expectation["address"],
                             actual=actual,
                             operator=expectation["operator"],
@@ -516,28 +598,41 @@ class PLCTestRunner:
                             passed=passed,
                             wait_for=False,
                         )
-                    self._trace(trace, now_ms, "expect", step_id=step["id"], values=values)
+                    record("expect", step_id=step["id"], values=values, **observed)
                 if step["wait_for"]:
+                    sync()
                     deadline = min(case["timeout_ms"], now_ms + step["timeout_ms"])
+                    if now_ms > deadline:
+                        code = "test_timeout"
+                        raise TimeoutError("test exceeded overall timeout before wait_for")
                     pending = list(step["wait_for"])
                     last_values = {}
+                    read_ms = 0
                     while now_ms <= deadline:
+                        read_start = elapsed()
                         typed_values, last_values = read_expectations(pending)
+                        observed = timing()
+                        read_ms += elapsed() - read_start
                         checks = [
                             _compare(actual, item)[0]
                             for item, actual in zip(pending, typed_values)
                         ]
                         if all(checks):
                             break
-                        if now_ms == deadline:
+                        if now_ms >= deadline:
                             break
                         advance_to(min(deadline, now_ms + step["poll_ms"]))
                     for expectation, actual in zip(pending, typed_values):
                         passed, detail = _compare(actual, expectation)
+                        source = origin(expectation)
+                        if observed["at_ms"] > deadline:
+                            passed, detail = False, f"read completed after {deadline} ms deadline; {detail}"
                         assertions.append(
                             {
                                 "step_id": step["id"],
-                                "at_ms": now_ms,
+                                **observed,
+                                **source,
+                                "read_ms": read_ms,
                                 "address": expectation["address"],
                                 "passed": passed,
                                 "detail": detail,
@@ -564,7 +659,9 @@ class PLCTestRunner:
                             step_count=len(case["steps"]),
                             step_id=step["id"],
                             step_display_name=step_display_name,
-                            at_ms=now_ms,
+                            **observed,
+                            **source,
+                            read_ms=read_ms,
                             address=expectation["address"],
                             actual=actual,
                             operator=expectation["operator"],
@@ -573,13 +670,18 @@ class PLCTestRunner:
                             passed=passed,
                             wait_for=True,
                         )
-                    self._trace(trace, now_ms, "wait_for", step_id=step["id"], values=last_values)
+                    wait_completed_ms = observed["at_ms"]
+                    record("wait_for", step_id=step["id"], values=last_values, read_ms=read_ms, **observed)
 
                 progress_context["completed_steps"] = int(
                     progress_context.get("completed_steps") or 0
                 ) + 1
                 step_assertions = assertions[assertion_start:]
                 step_passed = all(item.get("passed") for item in step_assertions)
+                sync()
+                finished = timing(target)
+                step_time.update(completed_at_ms=now_ms, passed=step_passed,
+                                 actual_elapsed_ms=finished["elapsed_ms"] - step_time["elapsed_ms"])
                 self._emit_progress(
                     "step_completed",
                     (
@@ -593,10 +695,8 @@ class PLCTestRunner:
                     test_display_name=case_display_name,
                     step_index=step_index,
                     step_count=len(case["steps"]),
-                    step_id=step["id"],
                     step_display_name=step_display_name,
-                    at_ms=now_ms,
-                    passed=step_passed,
+                    **{**step_time, **finished},
                 )
 
             sample("final_sample")
@@ -612,13 +712,21 @@ class PLCTestRunner:
             )
             status = "unavailable" if environment_failure else "error"
             error = str(exc)
-            self._trace(
-                trace,
-                now_ms,
+            sync()
+            if setup_stage in {"initial_write", "stimulus_write"}:
+                values = case["initial"] if setup_stage == "initial_write" else step["set"]
+                write_failure = write_failure_details(values, exc)
+                written.update(map(canonical_device, write_failure.get("writes", {})))
+                code = getattr(exc, "code", "") or code
+                if setup_stage == "stimulus_write":
+                    step_time.update(**timing(), completed_at_ms=now_ms, write_ms=elapsed() - write_start,
+                                     code=code, **write_failure)
+            record(
                 "runner_error",
                 error=error,
                 setup_stage=setup_stage,
                 environment_failure=environment_failure,
+                **write_failure,
             )
             self._emit_progress(
                 "test_error",
@@ -634,7 +742,7 @@ class PLCTestRunner:
             try:
                 backend.disconnect()
             except Exception as exc:
-                self._trace(trace, now_ms, "disconnect_error", error=str(exc))
+                record("disconnect_error", error=str(exc))
 
         latest_current = next(
             (
@@ -663,18 +771,35 @@ class PLCTestRunner:
             and observed_maximum > float(warning_ms)
         )
 
+        checks = []
+        if execution_started:
+            for index, rule in enumerate(case["invariants"]):
+                addresses = rule.get("devices") or [rule["device"]]
+                # A rule can relate a stimulus to an independently observed output.
+                devices = sorted({canonical_device(address) for address in addresses})
+                direct = [device for device in devices if device in written]
+                checks.append(dict(invariant_index=index, test=case["name"], devices=devices,
+                                   written_devices=direct, self_written=direct == devices))
+        coverage = assertion_coverage(written, assertions, checks)
+        outcome = scenario_outcome(status, code, coverage)
+        status = outcome["status"]
         result = {
             "schema_version": TEST_RESULT_SCHEMA_VERSION,
+            **write_failure,
             "test_sha256": canonical_sha256(case),
             "name": case["name"],
             "description": case.get("description") or "",
             "display_name": case_display_name,
             "plc_model": case["plc_model"],
-            "status": status,
-            "passed": status == "passed",
+            **outcome,
+            "coverage": coverage,
             "backend_kind": str(getattr(backend, "backend_kind", type(backend).__name__)),
             "started_at": started_at,
             "duration_ms": now_ms,
+            "clock_kind": "monotonic" if wall_clock else "logical",
+            "setup_elapsed_ms": setup_ms,
+            **timing(),
+            "steps": step_timings,
             "error": error,
             "execution_started": execution_started,
             "environment_failure": environment_failure,
@@ -705,7 +830,8 @@ class PLCTestRunner:
             (
                 f"测试 {test_index}/{test_count} {case_display_name}："
                 + {
-                    "passed": "通过",
+                    "passed": "通过" if outcome["verified"] else "仅核对了测试自身的写入",
+                    "executed": "已执行，未验证行为",
                     "failed": "失败",
                     "unavailable": "环境不可用",
                     "error": "执行出错",
@@ -718,6 +844,8 @@ class PLCTestRunner:
             test_display_name=case_display_name,
             status=status,
             passed=status == "passed",
+            verification_status=outcome["verification_status"],
+            verified=outcome["verified"],
             assertion_count=len(assertions),
             failed_assertion_count=len(
                 [item for item in assertions if not item.get("passed")]
@@ -764,26 +892,24 @@ class PLCTestRunner:
         counts = {"passed": 0, "failed": 0, "error": 0, "unavailable": 0}
         for result in results:
             counts[result["status"]] = counts.get(result["status"], 0) + 1
-        if counts.get("unavailable"):
-            status = "unavailable"
-        elif counts.get("error"):
-            status = "error"
-        elif counts.get("failed"):
-            status = "failed"
-        else:
-            status = "passed"
+        status, code = suite_status_and_code(results)
         attempted_count = len(results)
         executed_count = sum(
             1 for item in results if bool(item.get("execution_started"))
         )
+        coverage = assertion_coverage(
+            {device for item in results for device in item["coverage"]["written_outputs"]},
+            (assertion for item in results for assertion in item["assertions"]),
+            (check for item in results for check in item["coverage"].get("invariant_checks", ())),
+        )
         result = {
             "schema_version": TEST_RESULT_SCHEMA_VERSION,
             "suite_sha256": canonical_sha256(normalized),
+            **scenario_outcome(status, code, coverage),
+            "coverage": coverage,
             "name": normalized["name"],
             "display_name": suite_display_name,
             "plc_model": normalized["plc_model"],
-            "status": status,
-            "passed": status == "passed",
             "counts": counts,
             "test_count": len(normalized["tests"]),
             "attempted_count": attempted_count,
@@ -794,14 +920,21 @@ class PLCTestRunner:
             ),
             "results": results,
         }
+        if results and results[-1].get("outcome_unknown"):
+            result.update({key: results[-1][key] for key in
+                           ("write_outcome", "outcome_unknown", "requested_devices", "retry_safe")})
         self._emit_progress(
             "suite_completed",
-            f"仿真测试执行结束：通过 {counts.get('passed', 0)}，失败 {counts.get('failed', 0)}，错误 {counts.get('error', 0)}",
+            f"仿真测试执行结束：行为验证通过 {sum(row['verified'] for row in results)}，"
+            f"未验证 {sum(row['verification_status'] in ('unverified', 'self_written_only') for row in results)}，"
+            f"失败 {counts.get('failed', 0)}，错误 {counts.get('error', 0)}",
             percent=100,
             test_count=len(normalized["tests"]),
             attempted_count=attempted_count,
             executed_count=executed_count,
             status=status,
+            verification_status=result["verification_status"],
+            verified=result["verified"],
             counts=counts,
             suite_name=normalized["name"],
             suite_display_name=suite_display_name,

@@ -895,8 +895,33 @@ def test_action_only_run_is_not_behavioral_verification():
         "steps": [{"set": {"X0": 1}}],
     }]})
     result = _result(suite)
-    assert result["status"] == "passed"  # The runner did complete its actions.
+    assert result["status"] == "executed" and not result["passed"]
+    assert result["verification_status"] == "unverified"
     assert evaluate_suite_result(suite, result)["category"] == "incomplete"
+
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_self_written_readback_is_debug_information_not_program_evidence(value):
+    suite = normalize_test_suite({"tests": [dict(name="loopback", initial={"X0": 0},
+        steps=[dict(set={"X0": 1}, expect={"X0": value})])]})
+    result = _result(suite)
+    assert result["coverage"]["self_written_assertions"] == ["X0"]
+    assert not result["verified"] and result["passed"] == bool(value)
+    if value:
+        assert result["verification_status"] == "self_written_only"
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert "self_written_only" in verdict["detail"]
+
+
+@pytest.mark.parametrize("allowed", [[1], [0]])
+def test_invariant_on_an_input_set_by_the_test_cannot_authorize_repair(allowed):
+    suite = normalize_test_suite({"tests": [dict(name="own", initial={"M0": 1}, steps=[dict(sample=True)],
+        invariants=[dict(type="state_constraint", device="M0", allowed=allowed)])]})
+    result = _result(suite)
+    assert result["passed"] == (allowed == [1]) and not result["verified"]
+    verdict = evaluate_suite_result(suite, result)
+    assert not verdict["program_repair_allowed"] and "self_written_only" in verdict["detail"]
 
 
 def test_changed_expectation_cannot_reuse_run_with_same_case_and_step_names():

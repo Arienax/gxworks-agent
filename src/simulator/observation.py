@@ -28,6 +28,7 @@ class SimulationObservation:
         self.started = time.monotonic()
         self._case_offset, self._case_end = 0, 0
         self._case = ""
+        self._verification = set()
 
     def elapsed(self):
         return round((time.monotonic() - self.started) * 1000)
@@ -70,6 +71,10 @@ class SimulationObservation:
 
     def finish(self, status, error=""):
         with self._lock:
+            if status == "passed" and self._verification == {"self_written_only"}:
+                status = "self_written_only"
+            elif status == "passed" and self._verification.intersection({"self_written_only", "unverified"}):
+                status = "executed"
             self.status, self.error = status, str(error)[:1000]
             self._sequence()
 
@@ -81,6 +86,9 @@ class SimulationObservation:
             self._case = update.get("test_name", "")
             self.status = "recording"
             self.event("case", at_ms=self._case_offset, label=update.get("test_display_name") or self._case)
+        elif kind == "test_completed":
+            with self._lock:
+                self._verification.add(update.get("verification_status", update.get("status")))
         elif kind == "trace":
             trace = update.get("trace", {})
             at = self._case_offset + int(trace.get("at_ms", 0))
@@ -90,20 +98,30 @@ class SimulationObservation:
             # events and must not replace a complete sample with partial values.
             if "values" in trace and event in {"sample", "initial_sample", "post_write_sample", "final_sample"}:
                 self.sample(trace["values"], at_ms=at, case=self._case)
-            if event in {"write", "initial_write", "initial_state", "cpu_reset", "runner_error", "disconnect_error"}:
-                requested, _errors = decode_values(self.config["signals"], trace.get("values") or {}, case=self._case)
-                self.event(event, at_ms=at, label=self._case, raw=trace.get("values"),
+            if event in {"write", "initial_write", "initial_state", "cpu_reset", "runner_error", "disconnect_error",
+                         "timing_overrun"}:
+                raw = trace.get("values", trace.get("writes"))
+                requested, _errors = decode_values(self.config["signals"], raw or {}, case=self._case)
+                self.event(event, at_ms=at, label=self._case, raw=raw,
                            values={key: value for key, value in requested.items() if value is not None},
-                           error=trace.get("error", ""))
+                           error=trace.get("error", ""),
+                           **{k: trace[k] for k in ("step_id", "planned_at_ms", "elapsed_ms", "timing_drift_ms",
+                                                     "timing_overrun_ms", "write_ms", "partial_write", "written_devices",
+                                                     "failed_device", "remaining_devices", "write_outcome",
+                                                     "outcome_unknown", "requested_devices", "retry_safe") if k in trace})
         elif kind == "assertion":
+            at = self._case_offset + int(update.get("at_ms", 0))
+            self._case_end = max(self._case_end, at)
             matches = [s for s in self.config["signals"] if s["address"] == update.get("address")
                        and (not update.get("data_type") or s["data_type"] == update["data_type"])]
             for signal in matches:
-                self.event("assertion", at_ms=self._case_offset + int(update.get("at_ms", 0)),
+                self.event("assertion", at_ms=at,
                            label=signal["label"], signal=signal["id"], actual=update.get("actual"),
-                           expected=update.get("expected"), passed=bool(update.get("passed")))
+                           expected=update.get("expected"), passed=bool(update.get("passed")),
+                           **{k: update[k] for k in ("planned_at_ms", "elapsed_ms", "timing_drift_ms", "read_ms",
+                                                      "self_written", "written_devices") if k in update})
         elif kind == "test_error":
-            self.event("error", label=update.get("error", ""))
+            self.event("error", at_ms=self._case_end, label=update.get("error", ""))
 
     def snapshot(self, *, after=0, include_samples=True):
         with self._lock:
@@ -146,5 +164,7 @@ def recorded_observation(suite, result, *, binding=None):
                 "actual": actual, "expected": expected.get("value"), "data_type": expected.get("data_type")}))
         for _at, _order, update in sorted(updates, key=lambda entry: entry[:2]):
             view.progress(update)
+        view.progress({"event": "test_completed", "status": row.get("status"),
+                       "verification_status": row.get("verification_status", row.get("status"))})
     view.finish(result.get("status", "error"), result.get("error", ""))
     return view.snapshot()

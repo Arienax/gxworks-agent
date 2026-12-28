@@ -265,13 +265,20 @@ def normalize_test_case(value: Any, *, plc_model: str = "FX3U") -> Dict[str, Any
     if len(raw_steps) > MAX_STEPS_PER_TEST:
         _fail("$.steps", f"supports at most {MAX_STEPS_PER_TEST} steps")
     steps = []
-    previous_at = -1
+    # Earliest possible schedule. A wait_for can postpone relative steps,
+    # so their actual deadlines must be resolved again during execution.
+    previous_at = 0
     seen_ids = set()
     for index, raw in enumerate(raw_steps):
         path = f"$.steps[{index}]"
         if not isinstance(raw, Mapping):
             _fail(path, "must be an object")
-        at_ms = _int_ms(raw.get("at_ms", 0), f"{path}.at_ms")
+        if "at_ms" in raw and "after_ms" in raw:
+            _fail(path, "provide either at_ms or after_ms, not both")
+        relative = "after_ms" in raw
+        field = "after_ms" if relative else "at_ms"
+        offset = _int_ms(raw.get(field, 0), f"{path}.{field}")
+        at_ms = previous_at + offset if relative else offset
         if at_ms < previous_at:
             _fail(f"{path}.at_ms", "steps must be in nondecreasing time order")
         previous_at = at_ms
@@ -289,7 +296,7 @@ def normalize_test_case(value: Any, *, plc_model: str = "FX3U") -> Dict[str, Any
             _fail(path, "requires set, expect, or wait_for")
         step = {
             "id": step_id,
-            "at_ms": at_ms,
+            field: offset,
             "set": set_values,
             "expect": expectations,
             "wait_for": wait_for,
@@ -356,11 +363,11 @@ def normalize_test_case(value: Any, *, plc_model: str = "FX3U") -> Dict[str, Any
         )
     sample_ms = _int_ms(value.get("sample_ms", DEFAULT_SAMPLE_MS), "$.sample_ms", minimum=1)
     timeout_ms = _int_ms(
-        value.get("timeout_ms", max(item["at_ms"] for item in steps) + DEFAULT_CASE_TIMEOUT_MS),
+        value.get("timeout_ms", previous_at + DEFAULT_CASE_TIMEOUT_MS),
         "$.timeout_ms",
         minimum=1,
     )
-    if timeout_ms < steps[-1]["at_ms"]:
+    if timeout_ms < previous_at:
         _fail("$.timeout_ms", "must not be earlier than the final step")
     if timeout_ms > MAX_TEST_DURATION_MS:
         _fail("$.timeout_ms", f"must be <= {MAX_TEST_DURATION_MS}")

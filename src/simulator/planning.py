@@ -128,7 +128,9 @@ def _repair_repeated_edge_stimuli(
     used_ids = {str(step.get("id") or "") for step in original_steps}
     settle_ms = max(20, int(test.get("sample_ms") or 1))
 
+    previous_at = 0
     for step_index, step in enumerate(original_steps, start=1):
+        at = step["at_ms"] if "at_ms" in step else previous_at + step["after_ms"]
         repeated = {}
         for device, value in (step.get("set") or {}).items():
             activation = edge_values.get(device)
@@ -139,8 +141,11 @@ def _repair_repeated_edge_stimuli(
                 repeated[device] = inactive_value
 
         if repeated:
-            previous_at = int(repaired_steps[-1]["at_ms"]) if repaired_steps else 0
-            release_at = max(previous_at, int(step["at_ms"]) - settle_ms)
+            release_at = max(previous_at, at - settle_ms)
+            timing = {"at_ms": release_at}
+            if "after_ms" in step:
+                timing = {"after_ms": release_at - previous_at}
+                step = {**step, "after_ms": at - release_at}
             base_id = f"auto_edge_rearm_before_{step.get('id') or step_index}"
             release_id = base_id
             suffix = 2
@@ -151,7 +156,7 @@ def _repair_repeated_edge_stimuli(
             repaired_steps.append(
                 {
                     "id": release_id,
-                    "at_ms": release_at,
+                    **timing,
                     "set": dict(sorted(repeated.items())),
                     "expect": [],
                     "wait_for": [],
@@ -166,11 +171,12 @@ def _repair_repeated_edge_stimuli(
                         "inactive_value": inactive_value,
                         "before_step_id": step.get("id"),
                         "inserted_step_id": release_id,
-                        "at_ms": release_at,
+                        **timing,
                     }
                 )
 
         repaired_steps.append(step)
+        previous_at = at
         values.update(step.get("set") or {})
 
     if not repair_records:
@@ -258,6 +264,8 @@ def _repair_generated_plan_shape(value: Any) -> Any:
             )
 
         if any(record["action"] == "moved_to_step" for record in repair_records):
+            if any(isinstance(s, Mapping) and "after_ms" in s for s in raw_steps):
+                raise SimulatorTestPlanError("相对时间步骤不能自动重排，请把 expect 放在对应步骤内。")
             indexed_steps = list(enumerate(raw_steps))
 
             def step_order(item):

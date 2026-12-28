@@ -14,6 +14,7 @@ class InMemoryTestBackend:
     """Deterministic executor test double; it does not emulate PLC ladder."""
 
     backend_kind = "test_memory_not_plc_simulator"
+    uses_wall_clock = False
     supports_scan_monitor = False
     supports_cpu_reset = False
 
@@ -69,6 +70,10 @@ class FaultInjectingBackend:
         self._activated = set()
         self._restored = set()
         self._original_values = {}
+
+    @property
+    def uses_wall_clock(self):
+        return getattr(self.backend, "uses_wall_clock", False)
 
     @property
     def backend_kind(self):

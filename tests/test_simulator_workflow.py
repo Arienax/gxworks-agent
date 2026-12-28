@@ -74,7 +74,10 @@ def test_closed_loop_keeps_nonprogress_incomplete_and_unknown_cpu_distinct():
     assert incomplete["status"] == "unverified" and not incomplete["complete_run"] and incomplete["evaluation"] is None
     assert incomplete["reasons"] == ["scene_scan_budget_exhausted"]
     q = run_closed_loop(sorting_program(), sorting_scene(plc_model="Q00J"))
-    assert q["status"] == "unverified" and q["coverage"]["scans_executed"] == 0
+    assert q["status"] == "passed_in_modeled_scope" and q["coverage"]["scans_executed"] == 90
+    unknown = run_closed_loop(sorting_program(), sorting_scene(plc_model="UNKNOWN_CPU"))
+    assert unknown["status"] == "unverified" and unknown["coverage"]["scans_executed"] == 0
+    assert unknown["reasons"] == ["exact_cpu_execution_facts_unavailable"]
 
 
 def test_closed_loop_sensor_feedback_cannot_be_supplied_as_external_inputs():

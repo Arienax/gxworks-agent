@@ -212,6 +212,46 @@ def test_runner_emits_live_test_step_write_and_assertion_progress():
     assert assertion["passed"] is True
 
 
+@pytest.mark.parametrize("relative", [False, True])
+def test_wait_for_never_compresses_a_late_pulse(relative):
+    from simulator.verification import evaluate_suite_result
+    events, writes = [], []
+    backend = InMemoryTestBackend(
+        on_advance=lambda target, dt: target.values.update(Y0=int(target.now_ms >= 300)),
+        on_write=lambda target, values: writes.append((target.now_ms, values["X0"])))
+    steps = [{"wait_for": {"Y0": 1}, "poll_ms": 50},
+             {**({"after_ms": 100} if relative else {"at_ms": 100}), "set": {"X0": 1}},
+             {**({"after_ms": 100} if relative else {"at_ms": 200}), "set": {"X0": 0}}]
+    suite = normalize_test_suite({"tests": [_case(steps=steps, initial={"X0": 0}, timeout_ms=600)]})
+    result = PLCTestRunner(backend, progress=events.append).run_suite(suite)
+    case = result["results"][0]
+    started = [event for event in events if event["event"] == "step_started"]
+    completed = [event for event in events if event["event"] == "step_completed"]
+    assert completed[0]["at_ms"] == 300 and completed[0]["planned_at_ms"] == 0
+    assert all({"elapsed_ms", "planned_at_ms", "timing_drift_ms"} <= row.keys() for row in case["trace"])
+    verification = evaluate_suite_result(suite, result)
+    if relative:
+        assert result["passed"] and verification["status"] == "passed"
+        assert [event["at_ms"] for event in started] == [0, 400, 500]
+        assert writes == [(0, 0), (400, 1), (500, 0)]
+    else:
+        assert not result["passed"] and case["code"] == "timing_overrun"
+        assert verification["status"] == "blocked" and not verification["program_repair_allowed"]
+        assert started[1]["planned_at_ms"] == 100 and started[1]["at_ms"] == 300
+        assert completed[1]["timing_overrun_ms"] == 200 and completed[1]["skipped"]
+        assert writes == [(0, 0)]
+
+
+def test_relative_steps_are_bounded_and_exclusive():
+    with pytest.raises(SimulatorCaseValidationError, match="either at_ms or after_ms"):
+        normalize_test_case(_case(steps=[dict(at_ms=0, after_ms=10, sample=True)]))
+    with pytest.raises(SimulatorCaseValidationError, match="final step"):
+        normalize_test_case(_case(steps=[dict(after_ms=400, sample=True), dict(after_ms=200, sample=True)]))
+    result = PLCTestRunner(InMemoryTestBackend()).run(_case(steps=[
+        dict(wait_for={"Y0": 1}, timeout_ms=450), dict(after_ms=100, sample=True)]))
+    assert not result["passed"] and result["code"] == "test_timeout"
+
+
 def test_runner_without_invariants_samples_at_step_boundaries_not_every_tick():
     class AdvanceCountingBackend(InMemoryTestBackend):
         def __init__(self):
@@ -236,6 +276,33 @@ def test_runner_without_invariants_samples_at_step_boundaries_not_every_tick():
 
     assert result["status"] == "passed"
     assert backend.advances == [100, 100]
+
+
+def test_wall_clock_drift_excludes_cpu_reset_in_steps_assertions_and_progress(monkeypatch):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    class TimedBackend(InMemoryTestBackend):
+        supports_cpu_reset = True
+        uses_wall_clock = True
+        tick = 0
+
+        def reset_cpu(self, devices, initial_values):
+            self.tick += 152
+
+        def advance_ms(self, milliseconds):
+            self.tick += milliseconds
+
+    backend = TimedBackend()
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.tick / 1000))
+    events = []
+    result = PLCTestRunner(backend, progress=events.append).run(_case(steps=[
+        dict(at_ms=0, sample=True), dict(at_ms=200, expect={"Y0": 0})]))
+    assert result["passed"] and result["setup_elapsed_ms"] == 152 and result["elapsed_ms"] == 352
+    progress = [row for row in events if row["event"] in ("step_started", "step_completed", "assertion")]
+    assert len(progress) == 5
+    for row in [result, *result["steps"], *result["trace"], *result["assertions"], *progress]:
+        assert row["timing_drift_ms"] == 0
 
 
 def test_runner_resets_capable_simulator_cpu_before_each_test_case():

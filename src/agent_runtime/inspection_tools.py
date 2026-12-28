@@ -107,15 +107,20 @@ def register_inspection_tools(registry):
         ("prepare_simulator_scenario", "按 signals 定义类型化仿真方案，initial/steps 使用信号 id 和类型化数值，expect 支持绝对容差。返回测试 DSL suite、execution_started=false、view_ref 和 Web 时间轴 URL；用 run_simulator_scenario 传 target_ref 和 view_ref 执行。RAW 信号用于观察。",
          {"config": config}, ("config",), "prepare_simulator_scenario"),
         ("write_simulator_devices", "仅 local。向已连接的 GX Simulator2 写入 1–64 个普通 X/Y/M/S 位、D 字或 T/C 当前值，随后回读。"
-         "values 为地址到数值的映射，位用 0/1 或布尔值。扫描程序可覆盖写入。特殊软元件只读，不访问真机。",
+         "values 为地址到数值的映射，位用 0/1 或布尔值。SetDevice 逐点写，不保证同一扫描，扫描程序可覆盖写入。"
+         "明确失败时检查 written_devices、failed_device 和 remaining_devices。outcome_unknown=true 时禁止直接重放，"
+         "用 list_simulator_targets 核对目标，再用 read_simulator_devices 读回 requested_devices。特殊软元件只读，不访问真机。",
          {"target_ref": ref, "values": {**values, "minProperties": 1}}, ("target_ref", "values"), "write_simulator_devices"),
         ("run_simulator_scenario", "仅 local。在 connect_simulator 返回的 target_ref 上执行 Simulator2 测试，CPU 需处于 RUN。保留连接和最终状态。"
          "传 steps 逐步写入、等待、读取和断言（默认 150 ms，累计最多 45000 ms），或传 prepare_simulator_scenario 的 view_ref、suite 或原始 config。"
-         "四选一。steps 可写普通 X/Y/M/S/D 和 T/C 当前值，类型化计划可写 X/M/D。先检查 passed、code、failed_step，再看 steps、results 和 coverage。不复位、不下载、不访问真机。",
+         "四选一。steps 可写普通 X/Y/M/S/D 和 T/C 当前值，类型化计划可写 X/M/D。逐点 SetDevice 不保证单扫描原子写入。"
+         "无断言或不变量时为 executed，仅读回自己写入的值为 self_written_only。检查 verified、code、failed_step 和 coverage。"
+         "outcome_unknown=true 时禁止重放步骤或套件，先核对目标并读回 requested_devices。"
+         "单次调用没有恢复查询，客户端超时应覆盖各用例与通信总耗时。不复位、不下载、不访问真机。",
          {"target_ref": ref, "steps": steps, "view_ref": ref, "config": config,
           "suite": {"type": "object", "required": ["tests"], "properties": {
               "tests": {"type": "array", "minItems": 1, "maxItems": MAX_TESTS_PER_SUITE, "items": {"type": "object"}}},
-              "description": "prepare_simulator_scenario 返回的完整测试套件，含 initial、at_ms、set 和 expect。"}},
+              "description": "步骤使用 at_ms（从测试就绪起）或 after_ms（上一步完成后延迟），二选一。wait_for 越过后续 at_ms 时终止测试，普通通信延迟记录在 timing_overrun_ms。"}},
          ("target_ref",), "run_simulator_scenario"),
         ("start_simulator_trace", "按已连接 Simulator2 target_ref 的实际型号进行有限时长只读采样；按 data_type 解码位值或 D 字值，返回 view_ref、最新数值和 Web 时间轴 URL。sample_ms 默认100，duration_ms 默认10000。initial/steps 表达计划，采样期间不执行写入或断言；无需选择 Agent 工程。",
          {"target_ref": ref, "config": config}, ("target_ref", "config"), "start_simulator_trace"),
@@ -628,11 +633,13 @@ def output_schema(name):
     if name in {"write_simulator_devices", "run_simulator_scenario"}:
         common = {"target_ref": {"type": "string"}, "route": {"const": "GX Simulator2"},
                   "plc_model": {"type": "string"}, "physical_plc": {"const": False},
-                  "program_correspondence": {"const": "unverified"}}
+                  "program_correspondence": {"const": "unverified"}, "evidence_boundary": {"type": "string"}}
         data_properties["write_simulator_devices"] = {
             **common, "writes": {"type": "object"}, "written": {"type": "integer"}, "values": {"type": "object"}}
         data_properties["run_simulator_scenario"] = {
-            **common, "status": {"enum": ["passed", "failed", "error", "unavailable"]},
+            **common, "status": {"enum": ["passed", "failed", "error", "unavailable", "executed"]},
+            "verification_status": {"enum": ["passed", "failed", "blocked", "unverified", "self_written_only"]},
+            "verified": {"type": "boolean"},
             "passed": {"type": "boolean"}, "code": {"type": ["string", "null"]},
             "failed_step": {"type": ["integer", "null"]}, "steps": {"type": "array"},
             "results": {"type": "array"}, "coverage": {"type": "object"}}
@@ -665,11 +672,21 @@ def output_schema(name):
         properties = {"snapshot": {"type": "object"}, "compilation": {"type": "object"},
                       "public_check": {"type": "object"}, "diagnostic_projection": {"type": "object"},
                       "inspection": {"type": "object", "required": ["source_context", "execution_correspondence", "assignments", "locations", "saved_code"]}}
+    required = list(properties)
+    optional = {}
+    if name in {"write_simulator_devices", "run_simulator_scenario"}:
+        optional = {
+            "write_outcome": {"const": "unknown"},
+            "outcome_unknown": {"const": True, "description": "丢失写入回执，可能已有部分或全部写入生效。"},
+            "retry_safe": {"const": False, "description": "禁止自动重放，核对仿真目标后读回。"},
+            "requested_devices": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "next_actions": {"type": "array"},
+        }
     return {"type": "object", "required": ["ok", "tool"], "properties": {
         "ok": {"type": "boolean"}, "tool": {"type": "string"},
-        "data": {"type": "object", "properties": properties},
+        "data": {"type": "object", "properties": {**properties, **optional}},
         "error": {"type": "object", "required": ["code", "message"], "properties": {
-            "code": {"type": "string"}, "message": {"type": "string"}, "next_actions": {"type": "array"}}}},
+            "code": {"type": "string"}, "message": {"type": "string"}, "next_actions": {"type": "array"}, **optional}}},
         "allOf": [{"if": {"properties": {"ok": {"const": True}}},
-                   "then": {"required": ["data"], "properties": {"data": {"required": list(properties)}}},
+                   "then": {"required": ["data"], "properties": {"data": {"required": required}}},
                    "else": {"required": ["error"]}}]}

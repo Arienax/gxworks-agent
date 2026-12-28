@@ -40,6 +40,36 @@ Windows 配置还会通过 `env_vars` 传递 `CommonProgramFiles(x86)`。在 GX 
 
 两个独立仿真入口都没有按 `request_key` 恢复的接口。快速 `steps` 最多 32 步，每步最多等待 15 秒，累计最多等待 45 秒。客户端预算还要计入启动、写入、读取及收尾。超时后先核对仿真状态和已产生的记录，避免重复写入。
 
+## 仿真结果与时序
+
+GX2 和 GX3 返回 `verified` 与 `verification_status`。没有执行断言或不变量检查时，`status=executed`、`passed=false`、`code=no_behavioral_assertions`。全部比较命中但只检查了场景自身写入的地址时，`verification_status=self_written_only`、`verified=false`。通过 `coverage.self_written_assertions`、`independent_assertions`、`written_outputs` 和 `coverage_warnings` 核对覆盖范围。GX3 编译附带的每组场景都需要 `expect`，自写自读无法独立满足交付目标。
+
+Simulator2 的 `coverage.invariant_checks` 列出每条不变量观察的地址、其中由场景写入的地址和 `self_written`。检查的所有地址均由场景写入时，这条不变量不能单独证明程序响应。
+
+Simulator2 套件需要每个用例都有独立的行为证据。若某个用例没有执行行为检查，或仅核对自己的写入，其他用例独立验证通过后，整套仍返回 `status=executed`、`verification_status=unverified`、`verified=false`，对应的 `code` 分别为 `no_behavioral_assertions` 和 `self_written_only`。环境不可用、执行出错和检查失败优先于 `executed`。可从 `results` 查看各用例的验证结果。
+
+Simulator2 的 `suite` 中，`at_ms` 从用例准备完成时起算，`after_ms` 从上一步完成时起算，单步两者互斥。等待完成后再发 100 毫秒脉冲可以这样写。
+
+```json
+{"tests":[{"name":"pulse","initial":{"X0":0},"steps":[
+  {"at_ms":0,"wait_for":{"Y0":1},"timeout_ms":1000},
+  {"after_ms":0,"set":{"X0":1}},
+  {"after_ms":100,"set":{"X0":0}}
+]}]}
+```
+
+`wait_for` 的最后一次读取完成时若已越过后续步骤的 `at_ms`，执行器在该步骤以 `timing_overrun` 终止，不补发过期写入。普通读写耗时和调度抖动造成的迟到会记入 `timing_overrun_ms`，步骤仍按顺序执行。超过用例的 `timeout_ms` 后不再发起新的激励写入。需要保证两步之间的最短等待时间时，请使用 `after_ms`。
+
+`planned_at_ms` 记录计划时刻，`started_at_ms`、`completed_at_ms` 记录实际执行时刻。壁钟模式下，`elapsed_ms` 用单调时钟计入准备与通信。用例就绪后，`timing_drift_ms = elapsed_ms - setup_elapsed_ms - planned_at_ms`，连接、复位和初始化不计入漂移。内存后端用逻辑时刻减去计划时刻。快速步骤同时提供 `requested_wait_ms` 和 `actual_elapsed_ms`，GX2 另列 `write_ms` 和 `read_ms`，GX3 的 `milliseconds` 来自原生步骤记录。
+
+Simulator2 按顺序逐点调用 `SetDevice`，多个地址可能跨扫描生效。网关接受请求后，即使客户端断开，也会继续按顺序执行到完成或遇到错误。它不会自动重发写入。请根据收到的回执处理。
+
+- MX 明确报错时，`completed_count`、`written_devices` 和 `writes` 列出已确认的前缀，`failed_device` 记录失败位置，`remaining_devices` 列出尚未执行的地址。
+- 写入超时、连接中断或回执无效时，`write_simulator_devices` 在 `error` 中返回 `SIMULATOR_WRITE_OUTCOME_UNKNOWN`。`run_simulator_scenario` 停止后续步骤并在 `data.code` 中给出相同代码。两者均带 `write_outcome="unknown"`、`outcome_unknown=true`、`retry_safe=false` 和本批 `requested_devices`。`coverage.written` 只包含已确认的地址，空数组也可能对应全部生效。
+- **禁止直接重放写入、步骤或套件。** 等待网关处理完当前请求，用 `list_simulator_targets` 核对原仿真 CPU，再用 `read_simulator_devices` 按每组最多 64 点读回 `requested_devices`。原引用失效时，核实新引用指向同一仿真实例后再读。读回反映当前值，不能排除已经发生的脉冲或程序覆盖。若写入已确认而随后读回失败，`SIMULATOR_READBACK_FAILED` 保留确认过的地址。
+
+网关客户端按每次实际请求的点数设置 HTTP 等待时间，普通读写至少为 `5 + 0.25 × 点数` 秒，64 点为 21 秒，256 点为 69 秒。绑定目标的观察请求每组最多 64 点。CPU 复位至少为 `15 + 0.25 × (清零点数 + 初始化点数)` 秒，包含恢复 RUN 的轮询。调用方设置的更长超时仍生效。客户端的整次工具超时还需要覆盖各批读写和步骤等待。
+
 ## 精简模式的三项工具
 
 需要将 GX2 或 GX3 工程导出为可比较的文本时，搜索 `Git 审阅目录`，通过 `gxworks_apply` 调用 [export_project_review](project-review.md)。

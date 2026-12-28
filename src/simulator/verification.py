@@ -83,7 +83,7 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
     if result.get("schema_version") != SUPPORTED_RESULT_SCHEMA_VERSION:
         return blocked_verification("evidence_invalid", "result.schema_version")
     status = result.get("status")
-    if not isinstance(status, str) or status not in {"passed", "failed", "error", "unavailable"}:
+    if not isinstance(status, str) or status not in {"passed", "failed", "executed", "error", "unavailable"}:
         return blocked_verification("evidence_invalid", "result.status")
     if result.get("name") != suite["name"] or result.get("plc_model") != suite["plc_model"]:
         return blocked_verification("evidence_invalid", "result.name/plc_model")
@@ -100,6 +100,8 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
     ):
         return blocked_verification("environment")
     if status == "error" or any(row.get("status") == "error" for row in rows):
+        if any(row.get("code") == "timing_overrun" for row in rows):
+            return blocked_verification("runtime", "timing_overrun")
         setup_failed = any(
             row.get("status") == "error" and (
                 row.get("execution_started") is False or row.get("setup_stage") == "stimulus_write"
@@ -111,6 +113,10 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
     tests = suite["tests"]
     if result.get("suite_sha256") != canonical_sha256(suite):
         return blocked_verification("evidence_invalid", "result.suite_sha256")
+    if status == "executed" or any(row["status"] == "executed" for row in rows):
+        if result.get("code") == "self_written_only":
+            return blocked_verification("incomplete", "self_written_only")
+        return blocked_verification("incomplete", "no behavioral checks")
     names = [test["name"] for test in tests]
     if Counter(row.get("name") for row in rows) != Counter(names):
         return blocked_verification("incomplete", "result.results: test identities")
@@ -158,6 +164,8 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
         if any(not isinstance(items, list) or any(not isinstance(item, Mapping) for item in items)
                for items in (assertions, violations, trace)):
             return blocked_verification("evidence_invalid", path + ".observations")
+        if row.get("code") == "timing_overrun" or any(item.get("event") == "timing_overrun" for item in trace):
+            return blocked_verification("runtime", "timing_overrun")
         expected = Counter(
             (step["id"], expectation["address"], kind == "wait_for")
             for step in test["steps"] for kind in ("expect", "wait_for")
@@ -204,6 +212,18 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
         case_failed = case_assertion_failure or bool(violations)
         if row.get("status") != ("failed" if case_failed else "passed") or row.get("passed") is not (not case_failed):
             return blocked_verification("evidence_invalid", path + ".status")
+        # Loopback checks are useful for debugging I/O, but cannot justify a
+        # program repair or independently establish the program's response.
+        relevant = [item for item in assertions if not case_failed or not item["passed"]]
+        checks = row.get("coverage", {}).get("invariant_checks", []) if isinstance(row.get("coverage"), Mapping) else []
+        if not isinstance(checks, list) or any(not isinstance(item, Mapping) for item in checks):
+            return blocked_verification("evidence_invalid", path + ".coverage.invariant_checks")
+        relevant_indexes = ({item["invariant_index"] for item in violations} if case_failed
+                            else set(range(len(test["invariants"]))))
+        direct_checks = {item.get("invariant_index") for item in checks
+                         if item.get("self_written") is True and type(item.get("invariant_index")) is int}
+        if all(item.get("self_written") is True for item in relevant) and relevant_indexes <= direct_checks:
+            return blocked_verification("incomplete", path + ": self_written_only")
         assertion_failure |= case_assertion_failure
         invariant_failure |= bool(violations)
 

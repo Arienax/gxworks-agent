@@ -491,7 +491,7 @@ class ProgramInspectionService:
                 native_simulator_profile(plc_model)
             runtime = get_simulator_gateway_runtime()
             runtime.ensure_gateway()
-            self._gateway = runtime.client(timeout=2)
+            self._gateway = runtime.client()
             health = self._gateway.health()
             if health.get("connected"):
                 actual = native_simulator_model(health)
@@ -548,7 +548,18 @@ class ProgramInspectionService:
         model = self.simulator_target_model(target_ref)
         client = ConnectedSimulator(self.gateway, self._target(target_ref), model, cancelled=cancelled)
         target = dict(target_ref=target_ref, route="GX Simulator2", plc_model=model,
-                      physical_plc=False, program_correspondence="unverified")
+                      physical_plc=False, program_correspondence="unverified",
+                      evidence_boundary="Simulator2 按顺序逐点调用 SetDevice，不保证单扫描原子写入。"
+                                        "仅统计已确认的写入。结果未知时禁止直接重放，先核对目标并读回。")
+
+        def recovery_actions():
+            actions = [{"tool": "list_simulator_targets"}]
+            addresses = client.write_failure.get("requested_devices", [])
+            for start in range(0, len(addresses), 64):
+                actions.append({"tool": "read_simulator_devices",
+                                "arguments": {"target_ref": target_ref, "addresses": addresses[start:start + 64]}})
+            return actions
+
         try:
             if values is not None:
                 result = client.write_devices(values)
@@ -563,9 +574,12 @@ class ProgramInspectionService:
                 result = client.run_suite(suite, view)
         except GatewayError as error:
             raise ToolPreconditionError(getattr(error, "code", "") or "SIMULATOR_WRITE_FAILED", str(error),
-                next_actions=({"tool": "list_simulator_targets"},)) from error
+                details={**target, **client.write_failure, "coverage": client.coverage([])},
+                next_actions=tuple(recovery_actions())) from error
         except (ValueError, OverflowError) as error:
             raise ToolPreconditionError("INVALID_ARGUMENTS", str(error)) from error
+        if result.get("outcome_unknown"):
+            result["next_actions"] = recovery_actions()
         return {**target, **result}
 
     def start_simulator_trace(self, target_ref, config):

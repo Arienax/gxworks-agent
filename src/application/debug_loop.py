@@ -109,6 +109,7 @@ def _failure_records(
             continue
         test_name = str(test_result.get("name") or "")
         case = tests.get(test_name, {})
+        observed_steps = test_result.get("steps", case.get("steps", []))
         for index, assertion in enumerate(test_result.get("assertions", []) or []):
             if not isinstance(assertion, Mapping) or assertion.get("passed") is not False:
                 continue
@@ -120,10 +121,10 @@ def _failure_records(
                 stimulus_devices.update(
                     _device(address) for address in (case.get("initial") or {})
                 )
-                for step in case.get("steps", []) or []:
+                for step in observed_steps or []:
                     if isinstance(step, Mapping) and int(step.get("at_ms") or 0) <= at_ms:
                         stimulus_devices.update(
-                            _device(address) for address in (step.get("set") or {})
+                            _device(address) for address in (step.get("writes") or step.get("set") or {})
                         )
                 stimulus_devices.update(
                     _device(item.get("device"))
@@ -169,10 +170,10 @@ def _failure_records(
                 stimulus_devices.update(
                     _device(address) for address in (case.get("initial") or {})
                 )
-                for step in case.get("steps", []) or []:
+                for step in observed_steps or []:
                     if isinstance(step, Mapping) and int(step.get("at_ms") or 0) <= at_ms:
                         stimulus_devices.update(
-                            _device(address) for address in (step.get("set") or {})
+                            _device(address) for address in (step.get("writes") or step.get("set") or {})
                         )
             failure_times.setdefault(test_name, []).append(at_ms)
             failures.append(

@@ -13,6 +13,7 @@ from typing import Any, List, Mapping, Protocol
 from agent_runtime.messages import ToolCall, ToolResult
 from agent_runtime.tool_policy import (
     BUS_MOTION_TOOLS, GX2_REQUEST_TOOLS, GX3_FILE_TOOL_NAMES, GX3_TOOL_NAMES, LIVE_EDITOR_TOOL_NAMES,
+    SIMULATOR2_WRITE_TOOLS,
 )
 from shared.i18n import tr
 from shared.public_results import public_result_field
@@ -55,9 +56,10 @@ def _model_tool_value(name, value):
     if name in {"read_official_manual_pages", "gxworks_read_context_unit"}:
         # This tool returns an explicit public publication and its page data.
         return _public_value(value)
-    if name in (*GX3_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS):
+    if name in (*GX3_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS, *SIMULATOR2_WRITE_TOOLS):
         # These application views already project and size only source evidence.
         # Here sources and source_id refer to the supplied program, not citations.
+        # Simulator verification_status is an execution result, not citation metadata.
         return _public_value(value)
     projected = _model_tool_document(name, value)
     # The measured paged document was projected before pagination. Preserve
