@@ -644,12 +644,14 @@ def test_form_options_never_supply_unanswered_physical_polarity():
 
 
 def test_compact_and_ladder_v1_prompts_distinguish_physical_polarity():
+    from application.compact_protocol import compact_generation_prompt
     from application.generation_agent import _COMPACT_PROTOCOL
     from application.generation_context import LADDER_SYSTEM_PROMPT
     assert 'i 本身是一维串联列表' in _COMPACT_PROTOCOL
     assert 'NO 检查位=1' in _COMPACT_PROTOCOL and 'NC 检查位=0' in _COMPACT_PROTOCOL
     assert '常开触点用 NO / LD，常闭触点用 NC / LDI' in LADDER_SYSTEM_PROMPT
-    assert 'active_when 与 run_permit_when 使用下方绑定谓词' in _COMPACT_PROTOCOL
+    assert 'condition_ref' not in _COMPACT_PROTOCOL
+    assert 'active_when 与 run_permit_when 使用下方绑定谓词' in compact_generation_prompt(condition_refs=True)
     assert '仅在用户明确说明实际电气接线或输入电平时，按其说明处理' in LADDER_SYSTEM_PROMPT
 
 

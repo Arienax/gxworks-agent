@@ -475,8 +475,12 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
 
     prompt_builder = prompt_builder or _select_system_prompt
     if compact_edit:
+        from application.compact_bindings import CompactBindings
         from application.compact_protocol import compact_generation_prompt
-        prompt_builder = lambda *args, **kwargs: compact_generation_prompt(partial=True)
+
+        def prompt_builder(*args, confirmed_context=None, **kwargs):
+            conditions = CompactBindings(plc_model, confirmed_context).conditions
+            return compact_generation_prompt(partial=True, condition_refs=bool(conditions['level_predicates']))
     knowledge_builder = knowledge_builder or _build_knowledge_context
     profile_builder = profile_builder or _build_model_context
     confirmed_builder = confirmed_builder or _with_confirmed_context
@@ -532,7 +536,8 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
             from plc.generation_contract import generation_output_contract
             if include_output_schema:
                 from application.compact_protocol import compact_response_schema
-                payload['output_schema'] = (compact_response_schema(partial=True) if compact_edit else
+                payload['output_schema'] = (compact_response_schema(
+                    partial=True, condition_refs=bool(payload['input_conditions']['level_predicates'])) if compact_edit else
                     generation_output_contract(allow_partial=is_edit_mode, plc_model=plc_model, target_mode=target_mode)['schema'])
             system = selected.rstrip() + "\n\n" + SOURCE_PRECEDENCE + generation_execution_prompt(
                 runtime_spec, evidence_text=evidence_text, task_type=normalized_task, plc_model=plc_model) + additional_rules
@@ -652,7 +657,8 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
     from plc.generation_contract import generation_output_contract
     if include_output_schema:
         from application.compact_protocol import compact_response_schema
-        payload['output_schema'] = (compact_response_schema(partial=True) if compact_edit else
+        payload['output_schema'] = (compact_response_schema(
+            partial=True, condition_refs=bool(payload['input_conditions']['level_predicates'])) if compact_edit else
             generation_output_contract(allow_partial=is_edit_mode, plc_model=plc_model, target_mode=target_mode)['schema'])
     history = wire_history if isinstance(wire_history, list) else [{'role': 'user', 'content': user_requirement}]
     messages = render_wire_messages(system_prompt, [

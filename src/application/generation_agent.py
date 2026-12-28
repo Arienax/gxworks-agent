@@ -137,14 +137,13 @@ from application.confirmed_generation_context import (
 )
 
 _COMPACT_RESPONSE = ResponseContract("compact_ladder", "json")
-
 _COMPACT_PROTOCOL = compact_generation_prompt()
 
 
-def _generation_schema(projected, *, direct=False, bindings=True):
+def _generation_schema(projected, *, direct=False, bindings=True, condition_refs=True):
     allow_construct = bool((projected.get('selected_approach') or {}).get('construction_plan')) and _construction_delivery() == 'instantiate'
-    return (direct_response_schema(allow_construct=allow_construct, bindings=bindings) if direct else
-            _compact_response_schema(allow_construct=allow_construct, bindings=bindings))
+    schema = direct_response_schema if direct else _compact_response_schema
+    return schema(allow_construct=allow_construct, bindings=bindings, condition_refs=condition_refs)
 
 
 def _compact_wire_renderer(plc_model, *, example_block=None, direct=False,
@@ -171,14 +170,18 @@ def _compact_wire_renderer(plc_model, *, example_block=None, direct=False,
         evidence_text = technical_context_text(evidence_text)
 
         from shared.model_context import technical_context_units
-        from application.compact_bindings import instruction_form_units
+        from application.compact_bindings import CompactBindings, instruction_form_units
         from plc.instruction_knowledge import programming_system_prompt
         # Rules belong in the system message. Project facts and knowledge are
         # structured once in the user message measured by ContextCompiler.
-        rules = _DIRECT_PROTOCOL if direct else _COMPACT_PROTOCOL
-        if not bindings:
-            rules = (_DIRECT_RULES + compact_protocol_prompt(bindings=False) if direct else
-                     compact_generation_prompt(bindings=False))
+        conditions = CompactBindings(model, runtime_spec).conditions if bindings else {}
+        condition_refs = bool(conditions.get('level_predicates'))
+        if direct:
+            rules = _DIRECT_RULES + compact_protocol_prompt(bindings=bindings, condition_refs=condition_refs)
+        elif bindings and not condition_refs:
+            rules = _COMPACT_PROTOCOL
+        else:
+            rules = compact_generation_prompt(bindings=bindings, condition_refs=condition_refs)
         if candidate_tools:
             rules = rules.replace("按 decisions、program、open_items 的顺序返回 result。",
                                   "分别提交选型记录和程序，选型记录含 decisions 和 open_items。")
@@ -215,8 +218,7 @@ def _compact_wire_renderer(plc_model, *, example_block=None, direct=False,
             payload['manual_references'] = manual_references
             system_prompt += '\n\n# Official manual lookup scope\n' + GUIDANCE
         if bindings:
-            from application.compact_bindings import CompactBindings
-            payload['input_conditions'] = CompactBindings(model, runtime_spec).conditions
+            payload['input_conditions'] = conditions
             knowledge.extend(instruction_form_units(model, knowledge))
         if structured_facts:
             if acceptance_cases:
@@ -231,10 +233,11 @@ def _compact_wire_renderer(plc_model, *, example_block=None, direct=False,
             payload['knowledge'], _ = cite_units(knowledge, model=model, language="ladder", version=fact_version())
         if include_output_schema:
             payload['output_schema'] = (copy.deepcopy(output_schema) if output_schema is not None
-                                        else _generation_schema(core_spec, direct=direct, bindings=bindings))
+                                        else _generation_schema(core_spec, direct=direct, bindings=bindings,
+                                                                condition_refs=condition_refs))
         return {'messages': render_wire_messages(system_prompt,
             [{'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}]),
-            **({"tools": ladder_tools()} if candidate_tools else {})}
+            **({"tools": ladder_tools(condition_refs=condition_refs)} if candidate_tools else {})}
 
     return render
 
@@ -252,10 +255,9 @@ open_items 仅说明程序已经采用某种允许选择后，用户还可以主
 NO=位1，NC=位0；COIL 每扫描写导通真假，同一普通 Y/M 一个 COIL，输入 OR 放同一输出路径。
 T/C 用 TIMER/COUNTER，定时器使能须能复位；事件用边沿，持续条件用电平。
 """
-_DIRECT_PROTOCOL = _DIRECT_RULES + compact_protocol_prompt()
 
 
-def direct_response_schema(*, allow_construct=False, bindings=True):
+def direct_response_schema(*, allow_construct=False, bindings=True, condition_refs=True):
     """Every new Direct response contains a program and non-blocking notes."""
     # The local reader accepts older decisions without applicability_conditions.
     # Strict output must declare every property required; [] means no extra conditions.
@@ -281,7 +283,8 @@ def direct_response_schema(*, allow_construct=False, bindings=True):
                         "selected": {"type": "integer", "minimum": 0},
                         "rationale": {"type": "string", "minLength": 1},
                     }},
-                "program": _compact_response_schema(allow_construct=allow_construct, bindings=bindings),
+                "program": _compact_response_schema(allow_construct=allow_construct, bindings=bindings,
+                                                    condition_refs=condition_refs),
                 "open_items": {"type": "array", "items": {"type": "string"}},
             },
         }},
@@ -302,14 +305,16 @@ def generate_direct_ladder(user_requirement, plc_model="FX3U", *, confirmed_spec
     base_provider = api.current_provider()
     # Plain JSON keeps the original compact string protocol. Named bindings
     # belong to the tool path that can fetch missing forms in the same session.
+    from application.compact_bindings import CompactBindings
+    condition_refs = bool(CompactBindings(model, projected).conditions['level_predicates'])
     schema = _generation_schema(projected, direct=True, bindings=False)
     options, streaming = response_plan(getattr(base_provider, "profile", {}), schema,
         model=model_name, api_key=getattr(base_provider, "api_key", None), hints=None)
     lookup = instruction_tool_for(base_provider, model_name=model_name, plc_model=model, options=options,
                                   stream=streaming, on_stage=on_stage,
-                                  tools=ladder_tools() if candidate_flow is not None else None)
+                                  tools=ladder_tools(condition_refs=condition_refs) if candidate_flow is not None else None)
     if lookup is not None:
-        schema = _generation_schema(projected, direct=True)
+        schema = _generation_schema(projected, direct=True, condition_refs=condition_refs)
         options, streaming = response_plan(getattr(base_provider, "profile", {}), schema,
             model=model_name, api_key=getattr(base_provider, "api_key", None), hints=None)
     context = build_direct_generation_context(
@@ -364,7 +369,7 @@ def generate_direct_ladder(user_requirement, plc_model="FX3U", *, confirmed_spec
         candidate_flow.bind_specification(context.confirmed_spec, user_text=user_requirement if user_fact_text is None else user_fact_text)
         session = LadderModelSession(phase="direct", lookup=lookup, candidate=candidate_flow,
                                     decision_sources=decision_sources, on_stage=on_stage)
-        tool_options = _session_options(session, model, knowledge)
+        tool_options = _session_options(session, model, knowledge, condition_refs)
     else:
         session = None
         tool_options = _instruction_tool_options(lookup, context.knowledge_context)
@@ -419,10 +424,10 @@ def _instruction_tool_options(lookup, knowledge_context):
     return {"tools": (INSTRUCTION_LOOKUP_TOOL,), "instruction_tool": lookup}
 
 
-def _session_options(session, model, knowledge):
+def _session_options(session, model, knowledge, condition_refs):
     from application.compact_bindings import instruction_form_units
     session.remember([*knowledge, *instruction_form_units(model, knowledge)])
-    return {"tools": ladder_tools() if session.lookup else (), "ladder_session": session}
+    return {"tools": ladder_tools(condition_refs=condition_refs) if session.lookup else (), "ladder_session": session}
 
 
 def _session_result(session, handoff, response):
@@ -649,14 +654,16 @@ def generate_confirmed_ladder(
     )
     base_provider = api.current_provider()
     from model_runtime.response_format import response_plan
+    from application.compact_bindings import CompactBindings
+    condition_refs = bool(CompactBindings(model, projected).conditions['level_predicates'])
     schema = _generation_schema(projected, bindings=False)
     options, streaming = response_plan(getattr(base_provider, "profile", {}), schema,
         model=model_name, api_key=getattr(base_provider, "api_key", None), hints=None)
     lookup = instruction_tool_for(base_provider, model_name=model_name, plc_model=model, options=options,
                                   stream=streaming, on_stage=on_stage,
-                                  tools=ladder_tools() if candidate_flow is not None else None)
+                                  tools=ladder_tools(condition_refs=condition_refs) if candidate_flow is not None else None)
     if lookup is not None:
-        schema = _generation_schema(projected)
+        schema = _generation_schema(projected, condition_refs=condition_refs)
         options, streaming = response_plan(getattr(base_provider, "profile", {}), schema,
             model=model_name, api_key=getattr(base_provider, "api_key", None), hints=None)
     context = build_confirmed_generation_context(
@@ -692,7 +699,7 @@ def generate_confirmed_ladder(
         from shared.model_context import technical_context_units
         candidate_flow.bind_specification(projected)
         session = LadderModelSession(phase="confirmed", lookup=lookup, candidate=candidate_flow, on_stage=on_stage)
-        tool_options = _session_options(session, model, technical_context_units(context.knowledge_context))
+        tool_options = _session_options(session, model, technical_context_units(context.knowledge_context), condition_refs)
     else:
         session = None
         tool_options = _instruction_tool_options(lookup, context.knowledge_context)

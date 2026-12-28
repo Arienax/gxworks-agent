@@ -366,11 +366,12 @@ def _engineering_generation_context(context, arguments):
         handoff = copy.deepcopy((context.version or {}).get('generation_handoff') or {})
         prior_input = direct_requirements_view(handoff)
         handoff.update(mode='edit', change_request=requirement)
+        conditions = CompactBindings(context.plc_model, _ladder_user_facts(context)).conditions
         return {'project_id': context.project_id, 'plc_model': context.plc_model,
             'target_mode': 'ladder', 'execution_mode': 'offline',
             'current_version_id': context.version_id, 'confirmed_spec': public_spec,
             **({'prior_user_input': prior_input} if prior_input else {}),
-            'input_conditions': CompactBindings(context.plc_model, _ladder_user_facts(context)).conditions,
+            'input_conditions': conditions,
             'generation_handoff': handoff, **knowledge,
             'current_model': {'program': context.program_ir['program_name'],
                 'networks': raw_networks, 'device_comments': comments, 'coverage': current['coverage'],
@@ -386,8 +387,9 @@ def _engineering_generation_context(context, arguments):
                 'Question text only identifies the answer. Apply the current explicit changes first. '
                 'Put new records in instructions [{op,args}] for replace or insert_before. Delete has no instructions. '
                 'New instructions may use form_ref with named parameters, or {timer,duration_ms,tick_ms} for a timed OUT. '
-                'For an input condition use {op,condition_ref,when}; op selects LD, AND or OR and Core applies its confirmed polarity. '
-                'New P/I source labels use op="P0" or "I0" and args=[]. '
+                + ('For an input condition use {op,condition_ref,when}. Core applies the confirmed polarity to LD, AND or OR. '
+                   if conditions['level_predicates'] else '')
+                + 'New P/I source labels use op="P0" or "I0" and args=[]. '
                 'Preserve all unrelated instructions and comments. Do not edit END; insert before it if needed. '
                 'device_comments maps device addresses to complete comment text, null deletes an existing row. '
                 'declaration_edits maps existing logical table names to upserts, renames and remove; '
@@ -547,23 +549,25 @@ def _compact_edit_context(context, arguments, current_ladder, confirmed_spec, ca
     if knowledge:
         units = knowledge['knowledge']
         units.extend(instruction_form_units(context.plc_model, units))
+    conditions = CompactBindings(context.plc_model, _ladder_user_facts(context)).conditions
+    condition_refs = bool(conditions['level_predicates'])
     return {'project_id': context.project_id, 'plc_model': context.plc_model, 'target_mode': 'ladder',
         'workflow_mode': 'edit', 'current_version_id': context.version_id,
         **({'prior_user_input': prior_input} if prior_input else {}),
         'has_confirmed_spec': bool(confirmed_spec), 'generation_request': request,
         'generation_handoff': handoff, **knowledge,
-        'generation_instructions': compact_generation_prompt(partial=True)
+        'generation_instructions': compact_generation_prompt(partial=True, condition_refs=condition_refs)
             + '\n沿用会话中已读的型号资料和已选方案，只说明本次新增取舍。缺少实际采用指令的写法时批量查询 search_plc_manual。'
               ' prior_user_input 保存原题和答复，问题文字只用于对应答复。本次明确修改优先。',
         'generation_input': {'plc_model': context.plc_model, 'request': request,
             'confirmed_spec': technical_value(spec),
-            'input_conditions': CompactBindings(context.plc_model, _ladder_user_facts(context)).conditions,
+            'input_conditions': conditions,
             'current_program': source,
             'network_index': [{'network_id': row['id'], 'rung_id': row.get('rung_id'),
                                'reads': row.get('reads', []), 'writes': row.get('writes', [])}
                               for row in (context.program_ir or {}).get('networks', [])],
             'behavior_cases': public_generation_value(cases),
-            'output_schema': compact_response_schema(partial=True)},
+            'output_schema': compact_response_schema(partial=True, condition_refs=condition_refs)},
         'output_contract': {'tool': 'create_program_candidate', 'argument': 'ladder',
             'protocol': PROTOCOL_VERSION, 'mode': 'partial',
             'schema_ref': '#/generation_input/output_schema',

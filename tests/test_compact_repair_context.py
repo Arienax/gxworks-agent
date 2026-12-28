@@ -44,6 +44,20 @@ def test_fx3_counter_typed_comparison_never_lowers_as_a_word(definition):
         validate_ladder_full(ladder, plc_model="FX3U")
 
 
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("bound", [False, True])
+def test_compact_condition_reference_requires_level_predicate(direct, bound):
+    from types import SimpleNamespace
+    from application.generation_agent import _compact_wire_renderer
+    spec = {"io_bindings": [{"binding_id": "stop", "kind": "X", "role": "stop", "address": "X3",
+                             "active_level": 0}]} if bound else {}
+    render = _compact_wire_renderer("FX3U", example_block=SimpleNamespace(text=""), direct=direct,
+                                    candidate_tools=True)
+    wire = render(spec, "", "控制 Y0", None, "", [])
+    assert ("condition_ref" in str(wire)) is bound
+    assert "form_ref" in str(wire)
+
+
 def element(kind, **fields):
     return {"type": kind, **fields}
 

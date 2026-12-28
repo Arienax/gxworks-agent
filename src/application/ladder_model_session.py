@@ -68,8 +68,8 @@ def _repair_context_delta(repair, previous):
     return short if size(short) < size(repair) else repair
 
 
-@lru_cache(maxsize=1)
-def ladder_tools():
+@lru_cache(maxsize=2)
+def ladder_tools(*, condition_refs=True):
     from application.generation_agent import direct_response_schema
 
     decisions = direct_response_schema()["properties"]["result"]
@@ -77,12 +77,12 @@ def ladder_tools():
                 "properties": {key: decisions["properties"][key] for key in ("decisions", "open_items")}}
     format_patch = _patch_schema("")["json_schema"]["schema"]
     format_patch["properties"]["base_sha256"] = {"type": "string", "minLength": 64, "maxLength": 64}
-    partial = compact_response_schema(partial=True)
+    partial = compact_response_schema(partial=True, condition_refs=condition_refs)
     return (
         INSTRUCTION_LOOKUP_TOOL,
         _tool(DECISION, "Direct 选型记录。提交候选、实际选型和依据，可与程序分开提交。", decision),
         _tool(SUBMIT, "提交一份 Ladder 程序供当前任务检查。编辑时提交 partial 变更。", _object("program", {
-            "anyOf": [compact_response_schema(allow_construct=True), partial],
+            "anyOf": [compact_response_schema(allow_construct=True, condition_refs=condition_refs), partial],
         })),
         _tool(PATCH, "按诊断提交局部梯级、JSON 语法修正或 decision_repairs 引用变更。",
               _object("patch", {"anyOf": [partial, format_patch, DECISION_PATCH]})),

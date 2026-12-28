@@ -431,7 +431,7 @@ def _analyze_requirement(
         from application.ladder_model_session import LadderModelSession, TOOL_PROMPT, ladder_tools
         from shared.model_context import technical_context_units, technical_block
 
-        tools = ladder_tools()
+        tools = ladder_tools(condition_refs=False)
         lookup = instruction_tool_for(bound[0], model_name=_workflow_model.get(), plc_model=model,
                                       options={}, stream=stream, tools=tools, on_stage=on_stage)
         if lookup is not None:
@@ -1129,7 +1129,7 @@ def _compact_edit_request(target_mode, is_edit_mode, task_type=None, review_mode
             and str(task_type or review_mode or 'edit').strip().casefold() == 'edit')
 
 
-def _native_ladder_generation_options(plc_model, *, allow_partial=False, compact_edit=False):
+def _native_ladder_generation_options(plc_model, *, allow_partial=False, compact_edit=False, confirmed_spec=None):
     """Use native JSON Schema only when the v3 model contract declares it."""
     provider = _workflow_provider()
     profile = getattr(provider, "profile", None)
@@ -1153,8 +1153,10 @@ def _native_ladder_generation_options(plc_model, *, allow_partial=False, compact
         return None
 
     if compact_edit:
+        from application.compact_bindings import CompactBindings
         from application.compact_protocol import compact_response_schema
-        schema = compact_response_schema(partial=True)
+        conditions = CompactBindings(plc_model, confirmed_spec).conditions
+        schema = compact_response_schema(partial=True, condition_refs=bool(conditions['level_predicates']))
         name = 'compact_ladder_partial'
     else:
         selected_model = str(plc_model or "FX3U").strip().upper() or "FX3U"
@@ -1205,12 +1207,14 @@ def stream_model_response(user_requirement, model_name, effort, target_mode,
     compact_edit = _compact_edit_request(target_mode, is_edit_mode, task_type, review_mode)
     native_options = (_native_ladder_generation_options(
         _resolve_plc_model(user_requirement, confirmed_spec or confirmed_context, explicit_model=plc_model),
-        allow_partial=is_edit_mode, compact_edit=compact_edit) if target_mode == 'ladder' else None)
+        allow_partial=is_edit_mode, compact_edit=compact_edit,
+        confirmed_spec=confirmed_spec or confirmed_context) if target_mode == 'ladder' else None)
     session = None
     streaming = True
     handoff = {}
     context_callback = on_generation_context
     if compact_edit and candidate_flow is not None:
+        from application.compact_bindings import CompactBindings
         from application.compact_protocol import compact_response_schema
         from application.confirmed_generation_context import project_confirmed_specification
         from application.ladder_instruction_tool import instruction_tool_for
@@ -1219,13 +1223,16 @@ def stream_model_response(user_requirement, model_name, effort, target_mode,
 
         provider = _workflow_provider()
         selected_model = candidate_flow.plc_model
-        native_options, streaming = response_plan(getattr(provider, "profile", {}), compact_response_schema(partial=True),
+        projected = project_confirmed_specification(confirmed_spec or confirmed_context)
+        condition_refs = bool(CompactBindings(selected_model, projected).conditions['level_predicates'])
+        edit_tools = ladder_tools(condition_refs=condition_refs)
+        native_options, streaming = response_plan(getattr(provider, "profile", {}),
+            compact_response_schema(partial=True, condition_refs=condition_refs),
             model=model_name, api_key=getattr(provider, "api_key", None))
         lookup = instruction_tool_for(provider, model_name=model_name, plc_model=selected_model,
                                       options=native_options, stream=streaming,
-                                      on_stage=candidate_flow.on_stage, tools=ladder_tools())
-        candidate_flow.bind_specification(project_confirmed_specification(confirmed_spec or confirmed_context),
-                                          user_text=user_requirement)
+                                      on_stage=candidate_flow.on_stage, tools=edit_tools)
+        candidate_flow.bind_specification(projected, user_text=user_requirement)
         session = LadderModelSession(phase="edit", lookup=lookup, candidate=candidate_flow, on_stage=candidate_flow.on_stage)
 
         def context_callback(value):
@@ -1260,7 +1267,7 @@ def stream_model_response(user_requirement, model_name, effort, target_mode,
         for message in messages[1:]:
             for section in _knowledge_payloads(_context_payload(coerce_message(message))):
                 session.remember(section["knowledge"])
-        tool_options = {"ladder_session": session, "tools": ladder_tools() if session.lookup else ()}
+        tool_options = {"ladder_session": session, "tools": edit_tools if session.lookup else ()}
     response = _request_model(
         messages,
         model_name=model_name,
@@ -1316,7 +1323,8 @@ def generate_model_json(user_requirement: str, model_name: str, effort: str,
     compact_edit = _compact_edit_request(target_mode, is_edit_mode, task_type, review_mode)
     native_options = (_native_ladder_generation_options(
         _resolve_plc_model(user_requirement, confirmed_spec or confirmed_context, explicit_model=plc_model),
-        allow_partial=is_edit_mode, compact_edit=compact_edit) if target_mode == 'ladder' else None)
+        allow_partial=is_edit_mode, compact_edit=compact_edit,
+        confirmed_spec=confirmed_spec or confirmed_context) if target_mode == 'ladder' else None)
 
     messages, conversation_history, should_persist = _prepare_api_call(
         user_requirement, model_name, None, target_mode,

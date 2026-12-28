@@ -447,6 +447,14 @@ def generate_candidate(output, snapshot, context, images, job):
     registry = build_default_tool_registry()
     schemas = {item['function']['name']: item['function']['parameters'] for item in registry.schemas()}
     schema = schemas[tool]
+    if ladder_target:
+        condition_refs = bool(generation['input_conditions']['level_predicates'])
+        if not condition_refs:
+            # The registry schema accepts all sessions. Narrow only this model request.
+            from agent_runtime.engineering_schema import _source_instruction_edit_schema
+            schema = copy.deepcopy(schema)
+            edits = schema['properties']['patch']['properties']['instruction_edits']
+            edits['items'] = _source_instruction_edit_schema(bound=True, condition_refs=False)
     definition_operations = ['edit_global_labels', 'edit_pou_labels']
     if fbd_target:
         definition_operations.extend(['create_st_fb', 'create_fb'])
@@ -522,7 +530,7 @@ def generate_candidate(output, snapshot, context, images, job):
         from application.ladder_instruction_tool import INSTRUCTION_LOOKUP_PROMPT, instruction_tool_for
         from application.ladder_model_session import LadderModelSession, ladder_tools
 
-        tools = ladder_tools()
+        tools = ladder_tools(condition_refs=condition_refs)
         lookup = instruction_tool_for(
             current_provider(), model_name=snapshot.get('model', {}).get('model'), plc_model=context.plc_model,
             options={}, stream=True, tools=tools,
