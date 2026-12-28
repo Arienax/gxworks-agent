@@ -23,6 +23,13 @@ from plc.device_identity import canonical_device
 from tools.offline_inputs import private_path
 
 
+def test_short_counter_names_are_not_condition_sentences():
+    from plc.comments import normalize_generated_device_comments
+    assert normalize_generated_device_comments({
+        "M3": "批次清零", "M8000": "常ON运行", "M4": "X0接通时清零并停止", "M5": "达到上限→报警",
+    }) == {"M3": "批次清零", "M8000": "常ON运行", "M4": "", "M5": ""}
+
+
 @lru_cache(maxsize=None)
 def native_control(which="before"):
     # These CSVs were exported by GX Works2, independently of the QCD decoder.

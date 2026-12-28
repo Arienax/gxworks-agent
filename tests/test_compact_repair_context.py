@@ -8,7 +8,40 @@ import json
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from application.compact_protocol import compact_repair_rungs, expand_compact_partial
+from application.compact_protocol import compact_repair_rungs, expand_compact_ladder, expand_compact_partial
+
+
+def test_fx3_counter_compact_double_word_roundtrip_and_lowering():
+    from gxworks2.csv_export import lower_ladder_program
+    from plc.validation import validate_ladder_full
+    inputs = ["D= C200 K10", "D< C200 K11", {"or": [["D>= C200 K5"], ["D> C200 K6"]]},
+              "D<= C200 K12", "D<> C200 K7"]
+    ladder = expand_compact_ladder({"r": [{"c": [], "b": [{"i": inputs, "o": ["COIL Y0"]}]}],
+                                    "device_comments": []})
+    short = compact_repair_rungs(ladder["rungs"])
+    restored = expand_compact_partial({"mode": "partial", "r": short, "device_comments": [], "delete_rung_ids": []})
+    assert restored["rungs"] == ladder["rungs"]
+    validate_ladder_full(ladder, plc_model="FX3U")
+    program = lower_ladder_program(restored, plc_model="FX3U")
+    assert [row.mnemonic for row in program.instructions] == [
+        "LDD=", "ANDD<", "LDD>=", "ORD>", "ANB", "ANDD<=", "ANDD<>", "OUT", "END"]
+
+
+@pytest.mark.parametrize("definition", [{"comparison_data_type": "int32"}, {"comparison_width": 32}])
+def test_fx3_counter_typed_comparison_never_lowers_as_a_word(definition):
+    from gxworks2.csv_export import lower_ladder_program
+    from plc.validation import validate_ladder_full
+    ladder = expand_compact_ladder({"r": [{"c": [], "b": [{"i": ["= C200 K10", "< C200 K11",
+        {"or": [["= C200 K5"], ["> C200 K6"]]}], "o": ["COIL Y0"]}]}], "device_comments": []})
+    a, b, group = ladder["rungs"][0]["branches"][0]["inputs"]
+    for contact in (a, b, group["branches"][0][0], group["branches"][1][0]):
+        contact.update(definition)
+    validate_ladder_full(ladder, plc_model="FX3U")
+    program = lower_ladder_program(ladder, plc_model="FX3U")
+    assert [row.mnemonic for row in program.instructions[:4]] == ["LDD=", "ANDD<", "LDD=", "ORD>"]
+    a.update(comparison_width=16, comparison_data_type="int32")
+    with pytest.raises(ValueError, match="conflicting"):
+        validate_ladder_full(ladder, plc_model="FX3U")
 
 
 def element(kind, **fields):
@@ -19,7 +52,7 @@ inputs = st.one_of(
     st.builds(element, st.sampled_from(["NO", "NC", "P", "F"]),
               address=st.sampled_from(["X0", "M12", "SM400"])),
     st.builds(element, st.just("COMPARE"), expression=st.sampled_from([
-        ">= D0 K1", "< D10 K32767", "= D1Z0 K0"])),
+        ">= D0 K1", "< D10 K32767", "= D1Z0 K0", "D>= D0 K65536", "D< C200 K10"])),
 )
 branch_inputs = st.one_of(inputs, st.builds(element, st.just("parallel_block"),
     branches=st.lists(st.lists(inputs, min_size=1, max_size=3), min_size=1, max_size=3)))
@@ -75,7 +108,7 @@ def test_unsupported_information_is_not_silently_dropped(extra):
     elif extra == "header":
         rows[0]["header_element"] = element("NO", address="X0")
     else:
-        rows[0]["branches"][0]["inputs"] = [element("COMPARE", expression="D>= D0 K65536")]
+        rows[0]["branches"][0]["inputs"] = [element("COMPARE", expression=">= D0 K65536", comparison_width=32)]
     before = copy.deepcopy(rows)
     assert compact_repair_rungs(rows) is None
     assert rows == before

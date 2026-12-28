@@ -1,6 +1,19 @@
 {
   "schema_version": 1,
   "vendor": "mitsubishi",
+  "comparison_contacts": {
+    "models": ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"],
+    "manual_id": "fx3_programming_r",
+    "manual": "JY997D16601",
+    "revision": "R",
+    "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf",
+    "pages": {"LD": 656, "AND": 658, "OR": 660},
+    "forms": {
+      "": {"data_type": "word", "word_count": 1},
+      "D": {"data_type": "dword", "word_count": 2}
+    },
+    "verified_fields": ["arity", "operand_order", "operand_roles", "operand_types", "form_identity"]
+  },
   "source_forms": [
     {
       "family": "Q",

@@ -69,6 +69,32 @@ def condition_connector(opcode):
     return match[1] if match else None
 
 
+def _comparison_contracts(catalog):
+    """Expand the two widths in each reviewed contact table, scoped by CPU."""
+    table = catalog.get('comparison_contacts')
+    if not table:
+        return
+    source = {field: table[field] for field in ('models', 'manual_id', 'manual', 'revision', 'url')}
+    for item in catalog['instructions']:
+        if item.get('category') != 'condition' or item.get('semantic_kind') != 'comparison':
+            continue
+        connector = condition_connector(item['mnemonic'])
+        if connector not in table['pages']:
+            continue
+        symbol = item['mnemonic'][len(connector):]
+        if symbol not in {'=', '<>', '<', '>', '<=', '>='}:
+            continue
+        for modifier, width in table['forms'].items():
+            operands = [{**operand, **width, 'optional': False} for operand in item['operands']]
+            yield dict(method='reviewed-manual-contract-v1', cpus=table['models'],
+                       instruction={**item, 'mnemonic': connector + modifier + symbol,
+                                    'cpu_support': table['models'], 'arity': {'min': 2, 'max': 2},
+                                    'operands': operands},
+                       native_order=[operand['name'] for operand in operands], execution_form='continuous',
+                       verified_fields=table['verified_fields'],
+                       sources=[{**source, 'pdf_page': table['pages'][connector]}])
+
+
 @lru_cache(maxsize=4096)
 def source_instruction_arities(opcode, cpu):
     """Reuse the native storage catalogue when reading Q/L source signatures.
@@ -2847,6 +2873,7 @@ class InstructionRegistry:
             if not isinstance(contracts, list):
                 raise ValueError(f"{path}: cpu_contracts must be an array")
             target_contracts.extend(contracts)
+            target_contracts.extend(_comparison_contracts(payload))
             target_contracts.extend(_word_logic_contracts(payload.get("word_logic_contracts", [])))
             if "native_storage_manuals" in payload:
                 from plc.native_storage import add_move_widths, storage_contracts

@@ -53,6 +53,12 @@ def test_all_q_ordered_buffer_bits_keep_qualified_access_and_remain_source_unver
                               plc_model=cpu, require_catalogued=False)
 
 
+def _guarded_move(args):
+    # A complete ordered circuit needs an execution contact even when the
+    # property under test is the addressing mode of MOV.
+    return [{'op': 'LD', 'args': ['M0']}, {'op': 'MOV', 'args': args}]
+
+
 @pytest.mark.parametrize('operand,reads,writes', [
     ('@SD705', ['SD705'], ['@SD705']),
     ('J1\\W20', [], ['J1\\W20']),
@@ -64,11 +70,12 @@ def test_ordered_nonlocal_and_symbolic_destinations_do_not_become_local_devices(
     from plc.ir import analyze_instruction_access, validate_plc_ir
     actual_reads, actual_writes = analyze_instruction_access('MOV', ['K1', operand], plc_model='Q03UDV')
     assert set(actual_reads) == set(reads) and set(actual_writes) == set(writes)
-    ir = build_instruction_ir([{'instructions': [{'op': 'MOV', 'args': ['K1', operand]}]}], plc_model='Q03UDV')
+    ir = build_instruction_ir([{'instructions': _guarded_move(['K1', operand])}], plc_model='Q03UDV')
     validate_plc_ir(ir, require_catalogued_instructions=False)
     if source_label_reference(operand):
-        assert ir['networks'][0]['instructions'][0]['args'][1] == operand
-        assert any(row['code'] == 'SOURCE_LABEL_BINDING_UNVERIFIED' and row['operands'] == [operand]
+        assert ir['networks'][0]['instructions'][1]['args'][1] == operand
+        assert any(row['code'] == 'SOURCE_LABEL_BINDING_UNVERIFIED' and row['severity'] == 'unverified'
+                   and row['operands'] == [operand]
                    for row in ir['analysis']['findings'])
     assert any(row['severity'] == 'unverified' for row in ir['analysis']['findings'])
 
@@ -373,9 +380,11 @@ def test_partial_source_keeps_all_records_and_stops_bounded_execution_at_unknown
     from plc.ir import ir_to_ladder, validate_plc_ir
     from plc.core import PLCCore
     from simulator.bounded import ScanMachine
-    records = [dict(record_index=0, source_offset=79, raw_hex='03200304900004', op='OUT', args=['M0']),
-               dict(record_index=1, source_offset=86, raw_hex=raw_hex, kind=kind, text=text),
-               dict(record_index=2, source_offset=93, raw_hex='03230304900104', op='SET', args=['M1'])]
+    records = [dict(record_index=0, source_offset=79, raw_hex='030003049c0004', op='LD', args=['X0']),
+               dict(record_index=1, source_offset=86, raw_hex='03200304900004', op='OUT', args=['M0']),
+               dict(record_index=2, source_offset=93, raw_hex=raw_hex, kind=kind, text=text),
+               dict(record_index=3, source_offset=93 + len(bytes.fromhex(raw_hex)),
+                    raw_hex='03230304900104', op='SET', args=['M1'])]
     program = build_instruction_ir([{'instructions': records}], plc_model='FX3U')
     validate_plc_ir(program, validate_ladder=False)
     assert program['source']['format'] == 'instruction_sequence_v2'
@@ -384,9 +393,9 @@ def test_partial_source_keeps_all_records_and_stops_bounded_execution_at_unknown
     assert [row['raw_hex'] for row in rows] == [row['raw_hex'] for row in records]
     engine = ScanMachine(ir_to_ladder(program), plc_model='FX3U', initial={'M0': False, 'M1': False}, execution_context={})
     result = engine.scan({'inputs': {}}, first_scan=True)
-    suffix = '_outside_local_execution_scope' if is_references_only() else '_unverified'
-    assert any(gap['reason'] == 'source_record_' + kind + suffix
-               and gap['location']['instruction_index'] == 1 for gap in engine.gaps)
+    suffix = 'outside_local_execution_scope' if is_references_only() else 'unverified'
+    assert any(gap['reason'] == f'source_record_{kind}_{suffix}'
+               and gap['location']['instruction_index'] == 2 for gap in engine.gaps)
     assert result['after']['M1'] is None
     assert not any(write['device'] == 'M1' and write['after'] is True for write in result['writes'])
     legacy = copy.deepcopy(program)
@@ -402,7 +411,7 @@ def test_partial_source_keeps_all_records_and_stops_bounded_execution_at_unknown
     with pytest.raises(ValueError, match='analysis is stale'):
         validate_plc_ir(legacy, validate_ladder=False)
     tampered = copy.deepcopy(program)
-    tampered['networks'][0]['ladder']['ordered_instructions'].pop(1)
+    tampered['networks'][0]['ladder']['ordered_instructions'].pop(2)
     with pytest.raises(ValueError):
         validate_plc_ir(tampered, validate_ladder=False)
 
@@ -419,9 +428,9 @@ def test_ordered_indexed_integer_sources_keep_index_dependencies_and_unverified_
     register = register % 8 if cpu == 'FX3U' else register
     index_device = index_prefix + str(register)
     literal = ('H' + format(value & 0xffffffff, 'X') if hexadecimal else 'K' + str(value)) + index_device
-    rows = [{'op': 'MOV', 'args': [literal, 'D0']}, {'op': 'END', 'args': []}]
+    rows = [*_guarded_move([literal, 'D0']), {'op': 'END', 'args': []}]
     program = build_instruction_ir([{'instructions': rows}], plc_model=cpu)
-    assert program['networks'][0]['reads'] == [index_device]
+    assert set(program['networks'][0]['reads']) == {'M0', index_device}
     assert program['networks'][0]['writes'] == ['D0']
     assert analyze_instruction_access('LD=', [literal, 'D0'], plc_model=cpu) == (['D0', index_device], [])
     findings = [row for row in program['analysis']['findings']
@@ -448,11 +457,11 @@ def test_ordered_buffer_references_keep_module_identity_index_dependencies_and_u
     base = f'U{unit}\\G{address}'
     operand = base + index
     args = ['D0', operand] if write else [operand, 'D0']
-    program = build_instruction_ir([{'instructions': [{'op': 'MOV', 'args': args}]}], plc_model='FX3U')
+    program = build_instruction_ir([{'instructions': _guarded_move(args)}], plc_model='FX3U')
     network = program['networks'][0]
-    assert set(network['reads']) == ({'D0'} if write else {base}) | ({index} if index else set())
+    assert set(network['reads']) == {'M0', 'D0' if write else base} | ({index} if index else set())
     assert network['writes'] == ([base] if write else ['D0'])
-    assert network['ladder']['ordered_instructions'][0]['args'] == args
+    assert network['ladder']['ordered_instructions'][1]['args'] == args
     findings = [row for row in program['analysis']['findings']
                 if row['code'] == 'SOURCE_BUFFER_MEMORY_SEMANTICS_UNVERIFIED']
     assert len(findings) == 1 and findings[0]['severity'] == 'unverified'
@@ -471,7 +480,7 @@ def test_ordered_buffer_dependencies_support_q_module_and_buffer_index_positions
     from plc.ordered_source import build_instruction_ir
     from plc.core import PLCCore
     assert analyze_instruction_access('MOV', [operand, 'D0'], plc_model='Q03UDV') == (['Z1', 'U0\\G0'], ['D0'])
-    program = build_instruction_ir([{'instructions': [{'op': 'MOV', 'args': [operand, 'D0']}]}], plc_model='Q03UDV')
+    program = build_instruction_ir([{'instructions': _guarded_move([operand, 'D0'])}], plc_model='Q03UDV')
     assert PLCCore().validate_project(program)['status'] == 'unverified'
 
 
@@ -664,12 +673,11 @@ def test_source_io_address_spelling_matches_independent_manual_allocation(case, 
     assert result == (('X', index) if index <= ceiling else None)
 
 
-def _check_unbound_socket_call(report):
+def _assert_unverified_socket_call(report):
     finding, = report['findings']
-    expected = (('PLC_RULE_COVERAGE', 'instruction_facts_missing:S.SOCRCVS') if is_references_only()
-                else ('PLC_CONSTRAINT', 'condition_not_resolved'))
-    assert finding['severity'] == 'unverified'
-    assert (finding['code'], finding['message']) == expected
+    expected = (('PLC_RULE_COVERAGE', 'unverified', 'instruction_facts_missing:S.SOCRCVS')
+                if is_references_only() else ('PLC_CONSTRAINT', 'unverified', 'condition_not_resolved'))
+    assert (finding['code'], finding['severity'], finding['message']) == expected
 
 
 @settings(max_examples=80, deadline=None)
@@ -679,7 +687,7 @@ def test_st_comments_and_device_zero_padding_preserve_static_call_identity(paddi
     source = f'(* {comment} *)\nIF M{str(5000).zfill(padding)} AND SD1282.0 THEN\n S_SOCRCVS(TRUE,"U0",1,D5000);\nEND_IF;'
     report = inspect_st_program(source, plc_model='Q03UDV')
     assert report['status'] == 'unverified' and report['statement_count'] == 1
-    _check_unbound_socket_call(report)
+    _assert_unverified_socket_call(report)
     assert report['coverage']['ast_statement_count'] == 2  # IF plus its invocation.
     assert report['calls'] == [{'name': 'S_SOCRCVS', 'opcode': 'S.SOCRCVS',
                                 'operands': ['"U0"', 'K1', 'D5000']}]
@@ -702,7 +710,7 @@ def test_q03udv_ladder_st_export_uses_source_bit_addresses_and_language_call_for
     assert report['status'] == 'unverified'
     assert report['calls'] == [{'name': 'S_SOCRCVS', 'opcode': 'S.SOCRCVS',
                                 'operands': ['"U0"', 'K1', 'D5000']}]
-    _check_unbound_socket_call(report)
+    _assert_unverified_socket_call(report)
 
 
 def input_element(kind, address, label=""):
@@ -1351,6 +1359,7 @@ def test_annotation_does_not_hide_a_branch_without_an_incoming_condition():
 
 
 def test_merged_cpu_target_preserves_implicit_state_access_from_member_facts():
+    # The FX ANR rule includes every possible annunciator in both knowledge modes.
     expected_annunciators = [f'S{index}' for index in range(900, 1000)]
     fx3u_reads, fx3u_writes = analyze_instruction_access('ANR', [], plc_model='FX3U')
     fx3uc_reads, fx3uc_writes = analyze_instruction_access('ANR', [], plc_model='FX3UC')

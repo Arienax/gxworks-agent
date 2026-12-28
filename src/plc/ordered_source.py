@@ -382,6 +382,18 @@ def ordered_source_format(rungs):
             for row in rung.get('ordered_instructions', [])) else 'instruction_sequence_v1')
 
 
+def _requires_execution_contact(spec, op, args, plc_model):
+    from plc.instructions import InstructionCategory, reviewed_native_fact_groups
+    if spec is None or op in {'END', 'FEND', 'SRET', 'IRET', 'NEXT', 'FOR', 'EI', 'DI', 'RET', 'STL', 'MCR', 'NOP'}:
+        return False
+    conditions = reviewed_native_fact_groups(spec, op, args, plc_model,
+                                             dimensions={'execution.operation_condition'})
+    if any(group.value.get('execution_input') == 'none' for group in conditions):
+        return False
+    return (spec.category == InstructionCategory.ACTION or
+            any(group.value.get('ordinary_contact_execution') is True for group in conditions))
+
+
 def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_only=False, check_stack=True):
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory, source_instruction_arities
     from plc.device_profiles import SOURCE_DEVICE_PROFILES, DEVICE_LIMITS
@@ -496,7 +508,14 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
             _validate_source_operand_types(spec, args, path, plc_model, allow_indexed_literals=True,
                                            allow_buffer_references=True, allow_stored_text_form=True)
             _validate_app_instruction_write_targets(op, args, path, plc_model, allow_unverified=True, source_spec=spec, allow_buffer_references=True)
-        if not check_stack or logic is None or saved is None:
+        if not check_stack:
+            continue
+        if op in {'END', 'FEND', 'SRET', 'IRET', 'RET'}:
+            if saved or logic is not None and logic > 1:
+                raise ValueError(path + ': unbalanced logic or shared stack at program boundary')
+            logic, saved = 0, 0
+            continue
+        if logic is None or saved is None:
             continue
         if op in {'CHKST', 'CHK', 'CHKCIR', 'CHKEND'} and _chk_context_rule(op, plc_model) is not None:
             # CHK's preceding contacts describe checks, not an ordinary action
@@ -517,6 +536,8 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 raise ValueError(path + ': shared stack underflow')
             if op == 'MPP':
                 saved -= 1
+        elif not logic and _requires_execution_contact(spec, op, args, plc_model):
+            raise ValueError(f'{path}: {op} requires a preceding execution contact (LD or comparison)')
     if check_stack and (saved or logic is not None and logic > 1):
         raise ValueError('ordered network has an unbalanced logic or shared stack')
     return rung

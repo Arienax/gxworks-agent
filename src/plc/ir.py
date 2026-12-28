@@ -185,7 +185,7 @@ def _plc_descriptor(plc_model: str) -> Dict[str, str]:
     return {"series": series, "cpu": cpu}
 
 
-def _element_operands(element: Mapping[str, Any]) -> List[str]:
+def input_operands(element: Mapping[str, Any]) -> List[str]:
     if "comparison_operands" in element:
         return list(element["comparison_operands"])
     expression = str(element.get("expression", "") or "").strip()
@@ -194,25 +194,26 @@ def _element_operands(element: Mapping[str, Any]) -> List[str]:
         parts = expression.split()
         if not parts:
             return []
-        if parts[0] in {"=", ">", "<", "<=", ">=", "<>", "=="}:
+        if re.fullmatch(r"D?(?:==|<>|>=|<=|=|>|<)", parts[0], re.I):
             return parts[1:]
-        if len(parts) >= 3:
+        if len(parts) == 3 and re.fullmatch(r"==|<>|>=|<=|=|>|<", parts[1]):
             return [parts[0], parts[2]]
         return parts
     address = str(element.get("address", "") or "").strip()
     return [address] if address else []
 
 
-def _input_opcode(element: Mapping[str, Any], *, first: bool, parallel: bool = False) -> str:
+def input_opcode(element: Mapping[str, Any], *, first: bool, parallel: bool = False) -> str:
     element_type = str(element.get("type", "") or "").upper()
     expression = str(element.get("expression", "") or "").strip()
     if element_type in {"COMPARE", "BLOCK_INPUT"} or re.search(r"[<=>]", expression):
         match = re.search(r"([<=>]+)", expression)
-        symbol = match.group(1) if match else "="
+        symbol = match.group(1) if match and match.group(1) != "==" else "="
         comparison_type = element.get("comparison_data_type")
         modifier = {"int16": "", "int32": "D", "float": "E", "string": "$"}.get(comparison_type)
-        if modifier is None:
-            modifier = "D" if element.get("comparison_width") == 32 else ""
+        if re.match(r"D[<=>]", expression, re.I) or element.get("comparison_width") == 32:
+            modifier = "D"
+        modifier = modifier or ""
         return ("LD" if first else "OR" if parallel else "AND") + modifier + symbol
     if first:
         return {
@@ -263,7 +264,7 @@ def lower_rung_instructions(rung: Mapping[str, Any], *, preserve_operand_case=Fa
             path = f"{base_path}[{element_index}]"
             first = first_input and element_index == 0
             if str(element.get("type", "")) != "parallel_block":
-                emit(_input_opcode(element, first=first), _element_operands(element), path)
+                emit(input_opcode(element, first=first), input_operands(element), path)
                 continue
             branches = [branch for branch in (element.get("branches", []) or []) if branch]
             if not branches:
@@ -276,12 +277,12 @@ def lower_rung_instructions(rung: Mapping[str, Any], *, preserve_operand_case=Fa
                 if len(branch) == 1 and branch[0].get("type") != "parallel_block":
                     child = branch[0]
                     emit(
-                        _input_opcode(
+                        input_opcode(
                             child,
                             first=branch_index == 0,
                             parallel=branch_index > 0,
                         ),
-                        _element_operands(child),
+                        input_operands(child),
                         f"{branch_path}[0]",
                     )
                     continue
@@ -311,7 +312,7 @@ def lower_rung_instructions(rung: Mapping[str, Any], *, preserve_operand_case=Fa
     has_prefix = False
     header = rung.get("header_element")
     if isinstance(header, Mapping):
-        emit(_input_opcode(header, first=True), _element_operands(header), "header_element")
+        emit(input_opcode(header, first=True), input_operands(header), "header_element")
         has_prefix = True
     shared = rung.get("shared_inputs", []) or []
     if shared:

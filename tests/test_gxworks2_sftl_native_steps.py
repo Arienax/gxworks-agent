@@ -21,6 +21,164 @@ from plc.instruction_steps import (
 )
 
 
+def _ordered(*lines):
+    instructions = [dict(op=line.split()[0], args=line.split()[1:]) for line in (*lines, "END")]
+    return dict(device_comments={}, rungs=[dict(rung_id=1, ordered_instructions=instructions)])
+
+
+def _counter_rung(condition, output="COIL Y0"):
+    from application.compact_protocol import expand_compact_ladder
+    return expand_compact_ladder({"r": [{"c": [condition], "b": [{"i": [], "o": [output]}]}],
+                                  "device_comments": []})
+
+
+@pytest.mark.parametrize("condition", ["< C200 K10", "= K10 C255", ">= C0200 D0", "= D8340 K10",
+                                       "D< D8341 K10", "D= K10 D08341"])
+def test_fx3_counter_invalid_structured_comparison(condition):
+    from plc.validation import validate_ladder_full
+    with pytest.raises(ValueError, match="32-bit comparison|high word"):
+        validate_ladder_full(_counter_rung(condition), plc_model="FX3U")
+
+
+@pytest.mark.parametrize("condition", ["D< C200 K10", "D= K10 C255", "D<> D8340 K0", "NO C200",
+                                       "NC C200", "= C199 K1"])
+def test_fx3_counter_values_and_contacts(condition):
+    from plc.validation import validate_ladder_full
+    validate_ladder_full(_counter_rung(condition), plc_model="FX3U")
+
+
+@pytest.mark.parametrize("model", ["FX3S", "FX3G", "FX3GC", "FX3G/FX3GC", "FX3U", "FX3UC", "FX3U/FX3UC"])
+def test_fx3_app_and_ordered_counter_widths(model):
+    from plc.validation import validate_ladder_full
+
+    def both(line):
+        return _counter_rung("NO X0", line), _ordered("LD X0", line)
+
+    for line in ("MOV C200 D0", "MOVP C200 D0", "MOV D0 C255", "MOVP K0 C234",
+                 "ADD C200 K1 D0", "ADDP D2 C235 D0", "SUB C200 K1 D0", "SUBP D2 K1 C245",
+                 "INC C200", "INCP C255", "DEC C230", "MUL C200 K1 D0", "DIV D2 C255 D0"):
+        for program in both(line):
+            with pytest.raises(ValueError, match=r"C2\d\d.*32 bits"):
+                validate_ladder_full(program, plc_model=model)
+    for line in ("MOV C31 D0", "DMOV C200 D0", "DMOVP D0 C200", "DADD C200 K1 D0",
+                 "DSUB C200 K1 D0", "DINC C200", "DDEC C200", "RST C200"):
+        for program in both(line):
+            validate_ladder_full(program, plc_model=model)
+    validate_ladder_full(_ordered("LD C200", "AND C234", "OR C255", "OUT C200 K10"), plc_model=model)
+
+
+def test_fx3_numeric_slots_include_word_operations_and_preserve_wider_results():
+    from plc.validation import validate_ladder_full
+    for line in ("WAND C200 K1 D0", "NEG C200", "CML C200 D0", "SWAP C200", "XCH C200 D0",
+                 "GRY C200 D0", "SUM C200 D0", "MEAN C200 D0 K1", "WSUM C200 D0 K1",
+                 "SFL C200 K1", "INT D0 C200", "WSFR C200 D0 K4 K1"):
+        for program in (_counter_rung("NO X0", line), _ordered("LD X0", line)):
+            with pytest.raises(ValueError, match="C200.*32 bits"):
+                validate_ladder_full(program, plc_model="FX3U")
+    for line in ("MUL D0 K1 C200", "DIV D2 K1 C200", "ZRST C200 C234"):
+        for program in (_counter_rung("NO X0", line), _ordered("LD X0", line)):
+            validate_ladder_full(program, plc_model="FX3U")
+
+
+@pytest.mark.parametrize("model", ["FX3U", "FX3UC", "FX3U/FX3UC"])
+def test_fx3_dword_register_pair_checks_both_source_formats(model):
+    from plc.validation import validate_ladder_full
+    for comparison, message in (("= D8340 K10", "32-bit comparison"), ("D= D8341 K10", "high word")):
+        for program in (_counter_rung(comparison), _ordered("LD" + comparison, "OUT Y0")):
+            with pytest.raises(ValueError, match=message):
+                validate_ladder_full(program, plc_model=model)
+    for line, message in (("MOV D8340 D0", "32-bit register pair"), ("MOVP D0 D8340", "32-bit register pair"),
+                          ("DMOV D8341 D0", "high word"), ("DINC D08341", "high word")):
+        for program in (_counter_rung("NO X0", line), _ordered("LD X0", line)):
+            with pytest.raises(ValueError, match=message):
+                validate_ladder_full(program, plc_model=model)
+    for program in (_counter_rung("D= D8340 K10", "DMOV D8340 D0"),
+                    _ordered("LDD= D8340 K10", "DMOV D8340 D0")):
+        validate_ladder_full(program, plc_model=model)
+
+
+def test_fx3_counter_comparison_contracts_and_ordered_widths():
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    from plc.validation import validate_ladder_full
+    for prefix in ("LD", "AND", "OR"):
+        leading = [] if prefix == "LD" else ["LD X0"]
+        for operator in ("=", "<>", ">=", "<=", ">", "<"):
+            for modifier, word, count in (("", "word", 1), ("D", "dword", 2)):
+                opcode = prefix + modifier + operator
+                spec = registry.resolve(opcode, cpu="FX3U")
+                assert "operand_types" in spec.verified_fields
+                assert [(p.data_type, p.word_count) for p in spec.operands] == [(word, count)] * 2
+                program = _ordered(*leading, f"{opcode} C200 K10", "OUT Y0")
+                if modifier:
+                    validate_ladder_full(program, plc_model="FX3U")
+                else:
+                    with pytest.raises(ValueError, match="C200.*32-bit comparison"):
+                        validate_ladder_full(program, plc_model="FX3U")
+    validate_ladder_full(_ordered("LD C200", "AND C234", "OR C255", "OUT Y0"), plc_model="FX3U")
+    validate_ladder_full(_ordered("LDD= D8340 K0", "OUT Y0"), plc_model="FX3U")
+    with pytest.raises(ValueError, match="high word"):
+        validate_ladder_full(_ordered("LDD= D8341 K0", "OUT Y0"), plc_model="FX3U")
+    validate_ladder_full(_counter_rung("NO X0", "DCMP C200 K10 M0"), plc_model="FX3U")
+    with pytest.raises(ValueError, match="32 bits"):
+        validate_ladder_full(_counter_rung("NO X0", "CMP C200 K10 M0"), plc_model="FX3U")
+
+
+@pytest.mark.parametrize("line", ["DMOV C200 D0", "MOV K0 D2", "OUT Y0", "SET M0", "RST C200",
+                                  "CMP D0 K10 M0", "DCMP C200 K10 M0"])
+def test_fx3_counter_actions_need_execution_contact(line):
+    from plc.ordered_source import validate_ordered_rung, validate_ordered_circuits
+    from plc.validation import validate_ladder_full
+    program = _ordered(line)
+    for check, value in ((validate_ordered_rung, program["rungs"][0]),
+                         (validate_ordered_circuits, program["rungs"]), (validate_ladder_full, program)):
+        with pytest.raises(ValueError, match="preceding execution contact"):
+            check(value, plc_model="FX3U")
+    validate_ordered_rung(program["rungs"][0], plc_model="FX3U", check_stack=False)
+    validate_ladder_full(_ordered("FOR K2", "LD M8000", line, "NEXT"), plc_model="FX3U")
+
+
+@pytest.mark.parametrize("boundary", ["FEND", "SRET", "IRET", "RET"])
+def test_fx3_flow_end_does_not_supply_the_next_execution_contact(boundary):
+    from plc.ordered_source import validate_ordered_rung, validate_ordered_circuits
+    from plc.validation import validate_ladder_full
+    start = ("LD X0", "OUT Y0", boundary)
+    bare = _ordered(*start, "MOV K0 D0")
+    with pytest.raises(ValueError, match="MOV requires a preceding execution contact"):
+        validate_ordered_rung(bare["rungs"][0], plc_model="FX3U", require_catalogued=False)
+    with pytest.raises(ValueError, match="MOV requires a preceding execution contact"):
+        validate_ordered_circuits(bare["rungs"], plc_model="FX3U")
+    good = _ordered(*start, "LD X1", "MOV K0 D0")
+    validate_ordered_circuits(good["rungs"], plc_model="FX3U")
+    if boundary != "RET":
+        with pytest.raises(ValueError, match="preceding execution contact"):
+            validate_ladder_full(bare, plc_model="FX3U")
+        validate_ladder_full(good, plc_model="FX3U")
+    with pytest.raises(ValueError, match="unbalanced"):
+        validate_ordered_circuits(_ordered("LD X0", "MPS", boundary)["rungs"], plc_model="FX3U")
+
+
+def test_fx3_counter_execution_check_preserves_unconditional_control():
+    from plc.ordered_source import validate_ordered_rung
+    for line in ("FEND", "SRET", "IRET", "NEXT", "FOR K2", "EI", "DI", "MCR N0", "NOP"):
+        validate_ordered_rung(_ordered(line)["rungs"][0], plc_model="FX3U")
+    # Uncatalogued source records can still be checked for stack semantics.
+    for line in ("RET", "STL S1"):
+        validate_ordered_rung(_ordered(line)["rungs"][0], plc_model="FX3U", require_catalogued=False)
+
+
+@pytest.mark.parametrize("address", ["C199", "C200", "C234", "C235", "C255"])
+def test_fx3_counter_reset_native_steps_and_decode(address):
+    from gxw.token_encoder import encode_instruction
+    from gxw.token_listing import decode_token_program
+    from gxw.token_pou import parse_token_fragment
+    assert instruction_step_width("RST", [address], plc_model="FX3U").steps == 2
+    data = encode_instruction("RST", [address], profile="fx3u", text_encoding="cp932", plc_model="FX3U")
+    listing = decode_token_program(parse_token_fragment(data, 0, len(data)), profile="fx3u", text_encoding="cp932")
+    row, = listing.instructions
+    assert (row.mnemonic, row.args, row.step_width) == ("RST", (address,), 2)
+    assert listing.reconstruct() == data
+
+
 CASES = [
     ("SFTL", "M10 M100 K56 K1", 9),
     ("SFTLP", "M10 M100 K56 K1", 9),

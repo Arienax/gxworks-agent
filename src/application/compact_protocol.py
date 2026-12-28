@@ -193,7 +193,7 @@ _MITSUBISHI_CONTACT_ALIASES = {
     "LDP": "P", "ANDP": "P", "ORP": "P",
     "LDF": "F", "ANDF": "F", "ORF": "F",
 }
-_COMPARE_PREFIXES = frozenset({"=", "==", "<>", ">=", "<=", ">", "<"})
+_COMPARE_PREFIXES = frozenset({"=", "==", "<>", ">=", "<=", ">", "<", "D=", "D<>", "D>=", "D<=", "D>", "D<"})
 _TYPED_OUTPUTS = frozenset({"COIL", "PLS", "PLF", "TIMER", "COUNTER"})
 
 
@@ -378,7 +378,7 @@ def _simple_input(value, path, bindings=None):
             raise CompactProtocolError(f"{path}: contact requires one address")
         return {"type": kind, "address": tail[0]}
     if kind in _COMPARE_PREFIXES:
-        if not tail:
+        if not tail or len(tail[0].split()) != 2:
             raise CompactProtocolError(f"{path}: comparison requires two operands")
         return {"type": "COMPARE", "expression": token}
     if not tail:
@@ -606,7 +606,7 @@ def compact_protocol_prompt(*, partial=False, bindings=True):
         + "结构示例（不是本项目地址分配）：" + json.dumps(canonical_compact_example(partial=partial), separators=(",", ":")) + "\n"
         + "简单输入优先写 NO/NC/P/F 加地址；等价 Mitsubishi 触点助记符 "
         + "/".join(_MITSUBISHI_CONTACT_ALIASES)
-        + " 也合法并由本地按触点语义归一化；裸位地址表示 NO。比较写前缀表达式，例如 >= D0 K1。\n"
+        + " 也合法并由本地按触点语义归一化；裸位地址表示 NO。整数比较用前缀表达式，16 位写 >= D0 K1，32 位写 D>= D0 K1。\n"
         + 'OR 只在 i 内用 {"or":[[简单输入,...],[简单输入,...]]}；子数组是串联支路，不嵌套 OR。\n'
         + "标准输出：" + ", ".join(sorted(_TYPED_OUTPUTS)) + "；COIL/PLS/PLF 后接地址，TIMER/COUNTER 后接地址和设定值。\n"
         + "手册中的原生 OUT 在线圈、定时器和计数器位置分别用 COIL、TIMER 和 COUNTER 表示。\n"

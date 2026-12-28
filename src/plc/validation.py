@@ -126,7 +126,9 @@ FX3U_DWORD_HIGH_WORDS = set(FX3U_DWORD_REGISTER_PAIRS.values())
 WORD_ONLY_OPCODES = {
     "MOV", "ADD", "SUB", "MUL", "DIV", "CMP",
     "INC", "DEC", "NEG", "WAND", "WOR", "WXOR",
-    "FLT",
+    "FLT", "BIN", "BCD", "XCH", "ROL", "ROR", "RCL", "RCR",
+    "BMOV", "FMOV", "ZCP", "CML", "SWAP", "GRY", "GBIN",
+    "SUM", "MEAN", "WSUM", "SFL", "SFR", "WSFL", "WSFR", "INT",
 }
 
 
@@ -960,6 +962,59 @@ def _validate_reviewed_integer_literal_width(spec, index, value, path):
         _fail(path, f"Constant exceeds the reviewed literal width ({bits} bits, {prefix}: {minimum} to {maximum})")
 
 
+def _validate_numeric_width(parsed, bits, path, plc_model, *, comparison=False):
+    from plc.device_profiles import native_word_value_layout
+    prefix, number = parsed
+    device = f'{prefix}{number}'
+    layout = native_word_value_layout(prefix, number, plc_model) if bits is not None else None
+    if layout and bits < layout.get('minimum_operand_bits', 0):
+        hint = " Use a 32-bit comparison (D=, LDD= or DCMP)." if comparison else ""
+        _fail(path, f"{device}: Numeric device requires its source-verified native value width "
+                    f"({layout['minimum_operand_bits']} bits).{hint}")
+    if device not in FX3U_DWORD_REGISTER_MEMBERS:
+        return
+    members, error = target_identity_state(plc_model)
+    if error or not members or not set(members) <= {'FX3U', 'FX3UC'}:
+        return
+    if device in FX3U_DWORD_HIGH_WORDS:
+        _fail(path, f"{device} is the high word of an FX3U/FX3UC 32-bit register pair; start at the low word")
+    if bits is not None and bits < 32:
+        hint = "use a 32-bit comparison (D=, LDD= or DCMP)" if comparison else "use a double-word instruction"
+        _fail(path, f"{device} belongs to an FX3U/FX3UC 32-bit register pair; {hint}")
+
+
+def _operand_value_bits(spec, index, descriptions=()):
+    """An operand may declare its width without a complete type contract."""
+    operand = spec.operands[index] if index < len(spec.operands) else None
+    if operand and operand.data_type in {'word', 'dword'}:
+        return operand.device_point_count * 16
+    if operand and operand.data_type in {'real', 'lreal'}:
+        return 32 if operand.data_type == 'real' else 64
+    if operand and operand.data_type != 'any':
+        return None
+    # A default word_count of one on an untyped operand is not evidence
+    # of a numeric operand (e.g. OUT, RST and contact instructions).
+    op = spec.mnemonic
+    if op not in WORD_ONLY_OPCODES:
+        op = op.removesuffix('P')
+    if op in WORD_ONLY_OPCODES:
+        # JY997D16601-R, mixed widths in arithmetic and conversion forms.
+        if ((op in {'MUL', 'DIV'} and index == 2) or (op in {'FLT', 'WSUM'} and index == 1)
+                or (op == 'INT' and index == 0)):
+            return 32
+        if (op == 'CMP' and index == 2) or (op == 'ZCP' and index == 3):
+            return None
+        return 16
+    # A reviewed scalar parameter can supply a width independently of the
+    # signature. ZRST describes range endpoints, not the values to be read.
+    if (descriptions and spec.category == 'action' and spec.semantic_kind != 'coil'
+            and op not in {'RST', 'SET', 'ZRST'}):
+        types = [p.get('type') for p in descriptions]
+        if all(isinstance(t, Mapping) and t.get('kind') == 'int' and t.get('bits') == 16 for t in types):
+            return 16
+    return None
+
+
 def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_indexed_literals=False,
                                    allow_buffer_references=False, allow_unverified_devices=False,
                                    allow_stored_text_form=False):
@@ -1215,8 +1270,20 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                     external = external_operand_reference(value, plc_model)
                     if indexed or external and external['indexed'] or indexed_literal_register(value, plc_model):
                         _fail(f'{path}.operands[{index}]', 'Index modification is not source-authorized for this operand')
-    # Source-qualified ranges do not require an inferred machine type. Keep
-    # width, storage extent and type checks behind their independent review.
+    # Numeric width is independent of admission of the full operand type.
+    # A single C address can represent either a contact or a 32-bit value.
+    for index, value in enumerate(operands):
+        if (index in metadata_selectors or index in module_selectors or index in string_branches
+                or not isinstance(value, str)):
+            continue
+        bits = _operand_value_bits(spec, index, parameters[index])
+        base = _operand_base_device(value)
+        if bits is None and not (spec.category == 'action' and base.startswith('D')):
+            continue
+        parsed = parse_device_address(base, plc_model)
+        if parsed:
+            _validate_numeric_width(parsed, bits, f'{path}.operands[{index}]', plc_model,
+                                    comparison=spec.semantic_kind == 'comparison')
     if "operand_types" not in spec.verified_fields:
         return
     from plc.device_identity import instruction_operand_regions
@@ -1328,11 +1395,6 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 _fail(operand_path, "Expected a word device")
             if definition.device_prefixes and parsed[0] not in definition.device_prefixes:
                 _fail(operand_path, "Unsupported operand device class")
-            if definition.data_type in {'word', 'dword', 'real', 'lreal'}:
-                from plc.device_profiles import native_word_value_layout
-                layout = native_word_value_layout(parsed[0], parsed[1], plc_model)
-                if layout and definition.device_point_count * 16 < layout.get('minimum_operand_bits', 0):
-                    _fail(operand_path, "Numeric device requires its source-verified native value width")
             from plc.device_identity import operand_device_point_count
             points = operand_device_point_count(definition, parsed, plc_model)
             # A bit view into a word is not a plain-device sequence. Keep its
@@ -1488,37 +1550,43 @@ def _validate_element(
             _fail(f"{path}.expression", f"{elem_type} requires expression")
         if not isinstance(expression, str):
             _fail(f'{path}.expression', 'expected instruction expression string')
-        for token in expression.split()[1:]:
+        from plc.ir import input_opcode, input_operands
+        comparison = elem_type == 'COMPARE' or (elem_type == 'BLOCK_INPUT' and re.search(r'[<=>]', expression))
+        if comparison and 'comparison_operands' in elem:
+            _require_list(elem['comparison_operands'], f'{path}.comparison_operands')
+        operands = input_operands(elem) if comparison else expression.split()[1:]
+        for token in operands:
             _validate_operand_token(token, f'{path}.expression')
+        if comparison:
+            if len(operands) != 2:
+                _fail(f'{path}.expression', 'comparison requires two operands')
+            width, kind = elem.get('comparison_width'), elem.get('comparison_data_type')
+            if (width is not None and (type(width) is not int or width not in (16, 32))
+                    or kind not in (None, 'int16', 'int32', 'float', 'string')
+                    or width is not None and kind not in (None, f'int{width}')
+                    or re.match(r'D[<=>]', expression.strip(), re.I) and
+                    (width == 16 or kind not in (None, 'int32'))):
+                _fail(f'{path}.expression', 'invalid or conflicting comparison type and width')
         if syntax_only:
             return
-        expression_registers = {
-            token.upper()
-            for token in re.findall(r"\bD\d+\b", expression, flags=re.IGNORECASE)
-        }
+        if comparison:
+            opcode = input_opcode(elem, first=True)
+            spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu=plc_model, operand_count=2)
+            if spec and spec.supports_cpu(plc_model) and 'operand_types' in spec.verified_fields:
+                _validate_source_operand_types(spec, operands, f'{path}.expression', plc_model)
+            else:
+                for token in operands:
+                    parsed = parse_device_address(_operand_base_device(token), plc_model)
+                    if parsed:
+                        _validate_numeric_width(parsed, 32 if opcode.startswith(('LDD', 'LDE')) else 16,
+                                                f'{path}.expression', plc_model, comparison=True)
+            expression = ' '.join(operands)
         indexed_tokens = INDEXED_DEVICE_TOKEN_RE.findall(expression)
         for token in indexed_tokens:
-            indexed = _validate_indexed_device_address(
-                token, f"{path}.expression", plc_model
-            )
-            if indexed and indexed["base_text"].startswith("D"):
-                expression_registers.add(indexed["base_text"])
+            _validate_indexed_device_address(token, f"{path}.expression", plc_model)
         residual_expression = INDEXED_DEVICE_TOKEN_RE.sub(" ", expression)
         for token in DEVICE_TOKEN_RE.findall(residual_expression):
             _validate_device_address(token, f"{path}.expression", plc_model)
-        invalid_registers = (
-            expression_registers & FX3U_DWORD_REGISTER_MEMBERS
-            if normalize_plc_model(plc_model) == "FX3U"
-            else set()
-        )
-        if invalid_registers:
-            register = sorted(invalid_registers)[0]
-            _fail(
-                f"{path}.expression",
-                f"{register} belongs to an FX3U 32-bit register pair and cannot "
-                "be used in a 16-bit comparison expression; use DCMP for integer "
-                "comparison or DFLT plus DECMP for floating-point comparison",
-            )
 
     if elem_type == "APP_INSTR":
         opcode = elem.get("opcode")
@@ -1587,7 +1655,6 @@ def _validate_element(
         if syntax_only:
             return
 
-        model = normalize_plc_model(plc_model)
         _validate_instruction_boundaries(spec, operands, path, plc_model, opcode=opcode,
                                          stored_source=not require_catalogued_instructions)
         _validate_source_operand_types(spec, operands, path, plc_model)
@@ -1621,36 +1688,6 @@ def _validate_element(
         _validate_app_instruction_write_targets(
             opcode, operands, path, plc_model
         )
-        for operand_idx, operand in enumerate(operands):
-            if (
-                model == "FX3U"
-                and
-                isinstance(operand, str)
-                and _operand_base_device(operand) in FX3U_DWORD_HIGH_WORDS
-            ):
-                register = _operand_base_device(operand)
-                _fail(
-                    f"{path}.operands[{operand_idx}]",
-                    f"{register} is the high word of an FX3U 32-bit register "
-                    "pair and cannot be used as an independent operand; start "
-                    "the double-word operation from the preceding low word",
-                )
-        if opcode in WORD_ONLY_OPCODES:
-            for operand_idx, operand in enumerate(operands):
-                if (
-                    model == "FX3U"
-                    and
-                    isinstance(operand, str)
-                    and _operand_base_device(operand) in FX3U_DWORD_REGISTER_MEMBERS
-                ):
-                    register = _operand_base_device(operand)
-                    _fail(
-                        f"{path}.operands[{operand_idx}]",
-                        f"{register} belongs to an FX3U 32-bit register pair; "
-                        f"{opcode} is a 16-bit instruction. Use a D-prefixed "
-                        "32-bit integer instruction, or DFLT the pair into a "
-                        "separate D-register pair before DE floating-point math",
-                    )
 
     if elem_type in {"TIMER", "COUNTER"} and is_output and not elem.get("value"):
         _fail(f"{path}.value", f"{elem_type} output requires value")

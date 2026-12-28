@@ -2362,6 +2362,14 @@
         "evidence": "RST clears both 16- and 32-bit counters in two steps. JY992D48301-J p.44, JY992D59101-C p.75, JY992D88101-E p.42 and JY997D16601-R p.221. Device availability is a separate CPU check."
       },
       {
+        "opcodes": ["RST"],
+        "arity": 1,
+        "operands": "C2(?:[0-4][0-9]|5[0-5])",
+        "steps": 2,
+        "scope": "FX3",
+        "evidence": "JY997D16601-R section 7.16, printed page 219 (PDF 221), direct C200-C255 row, RST column. GX Works2 1.635.0.1 compiled and saved RST C200 on FX3U/FX3UC. Cold reopen preserved its 2-step header and the generated code matched."
+      },
+      {
         "opcodes": [
           "RST"
         ],
