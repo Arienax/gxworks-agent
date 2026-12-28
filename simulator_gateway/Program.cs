@@ -20,12 +20,15 @@ namespace PlcAi.GxSimulator2Gateway
     {
         public readonly int HttpStatus;
         public readonly string ErrorCode;
+        public readonly Dictionary<string, object> Details;
 
-        public GatewayException(int httpStatus, string errorCode, string message)
+        public GatewayException(int httpStatus, string errorCode, string message,
+            Dictionary<string, object> details = null)
             : base(message)
         {
             HttpStatus = httpStatus;
             ErrorCode = errorCode;
+            Details = details;
         }
     }
 
@@ -283,14 +286,31 @@ namespace PlcAi.GxSimulator2Gateway
 
         private void WriteCalls(List<DeviceCall> calls, string code)
         {
-            int completed = 0;
-            foreach (DeviceCall call in calls)
+            for (int completed = 0; completed < calls.Count; completed++)
             {
-                int result = Convert.ToInt32(_control.SetDevice(call.Device, call.Value), CultureInfo.InvariantCulture);
-                if (result != 0)
-                    throw new GatewayException(502, code, "MX Component write failed at " + call.Key
-                        + " after " + completed + " successful writes (" + FormatMxCode(result) + ").");
-                completed++;
+                DeviceCall call = calls[completed];
+                int? result = null;
+                string reason;
+                try
+                {
+                    result = Convert.ToInt32(_control.SetDevice(call.Device, call.Value), CultureInfo.InvariantCulture);
+                    if (result == 0) continue;
+                    reason = FormatMxCode(result.Value);
+                }
+                catch (Exception error)
+                {
+                    // A thrown COM call has no acknowledged outcome for this point.
+                    reason = error.Message;
+                }
+                List<string> keys = calls.ConvertAll(item => item.Key);
+                throw new GatewayException(502, code, "MX Component write failed at " + call.Key
+                    + " after " + completed + " successful writes (" + reason + ").",
+                    new Dictionary<string, object> {
+                        { "completed_count", completed }, { "partial_write", completed > 0 },
+                        { "written_devices", keys.GetRange(0, completed) }, { "failed_device", call.Key },
+                        { "remaining_devices", keys.GetRange(completed + 1, calls.Count - completed - 1) },
+                        { "mx_return_code", result }
+                    });
             }
         }
 
@@ -431,32 +451,41 @@ namespace PlcAi.GxSimulator2Gateway
             Console.WriteLine("GX Simulator2 gateway listening on 127.0.0.1:" + _config.Port.ToString(CultureInfo.InvariantCulture));
             while (_running)
             {
+                TcpClient client;
                 try
                 {
-                    using (TcpClient client = _listener.AcceptTcpClient())
-                    {
-                        // CPU STOP/RESET/RUN verification can legitimately
-                        // take slightly longer than the normal device I/O
-                        // deadline.  Keep the transport alive for the whole
-                        // versioned reset operation.
-                        client.ReceiveTimeout = 20000;
-                        client.SendTimeout = 20000;
-                        Handle(client);
-                    }
+                    client = _listener.AcceptTcpClient();
                 }
                 catch (SocketException)
                 {
-                    if (_running)
-                    {
-                        throw;
-                    }
+                    if (_running) throw;
+                    break;
                 }
                 catch (ObjectDisposedException)
                 {
-                    if (_running)
+                    if (_running) throw;
+                    break;
+                }
+                // A lost HTTP reply must not close the listener or its MX session.
+                // Finish an accepted write in order, even if the caller times out.
+                try
+                {
+                    using (client)
                     {
-                        throw;
+                        // Socket I/O only. The client separately budgets for
+                        // sequential MX calls while waiting for the response.
+                        client.ReceiveTimeout = 75000;
+                        client.SendTimeout = 75000;
+                        Handle(client);
                     }
+                }
+                catch (IOException error)
+                {
+                    Console.Error.WriteLine("Simulator2 client I/O error: " + error.Message);
+                }
+                catch (SocketException error)
+                {
+                    Console.Error.WriteLine("Simulator2 client socket error: " + error.Message);
                 }
             }
         }
@@ -485,12 +514,15 @@ namespace PlcAi.GxSimulator2Gateway
             {
                 status = error.HttpStatus;
                 response = Error(error.ErrorCode, error.Message);
+                if (error.Details != null) response["details"] = error.Details;
             }
             catch (ArgumentException error)
             {
                 status = 400;
                 response = Error("INVALID_NATIVE_REQUEST", error.Message);
             }
+            catch (IOException) { throw; }
+            catch (SocketException) { throw; }
             catch (Exception error)
             {
                 status = 500;

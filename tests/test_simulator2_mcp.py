@@ -18,7 +18,7 @@ from application.program_inspection import ProgramInspectionService
 from integrations.mcp.discovery import APPLY, READ, DiscoveryAdapter
 from integrations.mcp.local_adapter import LocalMCPToolAdapter
 from plc.device_policy import native_simulator_profile
-from simulator.gateway import GXSimulatorGatewayClient
+from simulator.gateway import GatewayOperationError, GXSimulatorGatewayClient, confirmed_write_details
 
 
 class Gateway(GXSimulatorGatewayClient):
@@ -162,12 +162,124 @@ def test_stale_connection_mid_run_aborts_later_writes(local):
     assert gateway.writes == [{"X0": 1}] and data["coverage"]["written"] == ["X0"]
 
 
+@pytest.mark.parametrize("http_error", [True, False])
+def test_gateway_preserves_structured_write_errors(monkeypatch, http_error):
+    import io
+    import urllib.error
+
+    details = dict(completed_count=1, written_devices=["X0"], failed_device="X1", remaining_devices=[])
+    reply = json.dumps(dict(ok=False, error_code="MX_WRITE_FAILED", error="write failed", details=details))
+
+    def request(*args, **kwargs):
+        stream = io.BytesIO(reply.encode())
+        if http_error:
+            raise urllib.error.HTTPError("http://localhost", 502, "write", {}, stream)
+        return stream
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    with pytest.raises(GatewayOperationError) as caught:
+        GXSimulatorGatewayClient()._request("POST", "/devices/write", {})
+    assert caught.value.details == details and caught.value.code == "MX_WRITE_FAILED"
+    assert confirmed_write_details(dict(X0=1, X1=0), caught.value)["writes"] == {"X0": 1}
+    for invalid in ({}, {"completed_count": True}, {"completed_count": 2},
+                    {"completed_count": 1, "written_devices": ["X1"]}):
+        assert not confirmed_write_details(dict(X0=1, X1=0), GatewayOperationError("legacy", details=invalid))
+
+
 def test_ack_mismatch_does_not_repeat_a_write(local):
     gateway, ref, call, _, _ = local
     gateway.ack["written"] = 0
     result = call("run_simulator_scenario", target_ref=ref, steps=[{"writes": {"M0": 1}}])
-    assert not result["passed"] and result["code"] == "SIMULATOR_WRITE_FAILED"
+    assert not result["passed"] and result["code"] == "SIMULATOR_WRITE_OUTCOME_UNKNOWN"
     assert len(gateway.writes) == 1 and result["coverage"]["written"] == []
+
+
+def test_gateway_scales_timeouts_for_reads_writes_and_reset_but_not_health(monkeypatch):
+    import io
+    from simulator.runtime import SimulatorGatewayRuntime
+    from simulator.connected import ConnectedSimulator
+    from plc.device_policy import native_simulator_write_plan
+
+    calls = []
+    client = SimulatorGatewayRuntime().client(timeout=2)
+    client.connected = True
+    gateway = Gateway()
+
+    def send(request, timeout):
+        path = request.selector
+        payload = json.loads(request.data) if request.data else {}
+        devices = payload.get("devices", [])
+        calls.append((path, len(devices), timeout))
+        if path == "/cpu/reset":
+            reply = dict(reset=True)
+        elif path == "/devices/read":
+            reply = dict(values={item["key"]: 1 for item in devices})
+        elif path == "/devices/write" and "target_binding" not in payload:
+            reply = dict(written=len(devices))
+        else:
+            reply = gateway._request(request.method, path, payload)
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", send)
+    words = {f"D{i}": i for i in range(256)}
+    first = dict(list(words.items())[:64])
+    client.write_bound(native_simulator_write_plan(first, "FX3U"), "first", "FX3U")
+    client.write_many(words)
+    client.read_many(list(words))
+    ConnectedSimulator(client, "first", "FX3U").read_many(list(first))
+    client.reset_cpu(list(words), initial_values=words)
+    assert ("/devices/write", 64, 21.0) in calls and ("/devices/write", 256, 69.0) in calls
+    assert ("/devices/read", 256, 69.0) in calls and ("/cpu/reset", 0, 143.0) in calls
+    assert [row[1:] for row in calls if row[0] == "/observations/read"] == [(64, 21.0), (1, 5.25)]
+    assert ("/health", 0, 2.0) in calls
+    assert calls[-1] == ("/devices/read", 1, 2.0)
+
+
+def test_busy_owned_gateway_is_not_replaced_on_health_timeout(monkeypatch):
+    from simulator.runtime import SimulatorGatewayRuntime, SimulatorRuntimeError
+    runtime = SimulatorGatewayRuntime()
+    process = SimpleNamespace(poll=lambda: None)
+    runtime._process = process
+    monkeypatch.setattr(runtime, "health", lambda: None)
+    monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: pytest.fail("must not relaunch"))
+    with pytest.raises(SimulatorRuntimeError, match="勿重放"):
+        runtime.ensure_gateway()
+    assert runtime._process is process
+
+
+def test_x86_gateway_serves_next_client_after_connection_reset(tmp_path, monkeypatch):
+    """Exercise the shipping TCP listener without opening an MX connection."""
+    import os
+    import socket
+    import struct
+    import subprocess
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from simulator.runtime import SimulatorGatewayRuntime
+
+    if os.name != "nt" or not any((Path(os.environ["WINDIR"]) / "Microsoft.NET").glob("Framework*/v4.*/csc.exe")):
+        pytest.skip("requires the Windows .NET Framework compiler")
+    build = Path(__file__).resolve().parents[1] / "tools" / "build_simulator_gateway.ps1"
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(build),
+                    "-OutputDirectory", str(tmp_path)], check=True, timeout=60)
+    monkeypatch.setenv("GX_SIMULATOR_GATEWAY_TOKEN", "")
+    monkeypatch.setenv("GX_SIMULATOR_GATEWAY_URL", "")
+    monkeypatch.delenv("GX_MX_COMPONENT_PROGID", raising=False)
+    runtime = SimulatorGatewayRuntime(base_url=SimulatorGatewayRuntime._free_loopback_url(),
+                                      executable=tmp_path / "PlcAi.GxSimulator2Gateway.exe")
+    try:
+        assert runtime.ensure_gateway()["connected"] is False
+        process = runtime._process
+        endpoint = urlsplit(runtime.base_url)
+        with socket.create_connection((endpoint.hostname, endpoint.port), timeout=3) as connection:
+            # Abort in the middle of the headers, before the server can reply.
+            connection.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH", 1, 0))
+        assert runtime.client().health()["route"] == "GX Simulator2"
+        assert process.poll() is None
+    finally:
+        runtime.close()
+    assert process.returncode == 0
 
 
 def test_compact_tools_and_local_only_context(local):

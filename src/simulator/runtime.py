@@ -26,6 +26,8 @@ from shared.paths import local_helper_candidates
 
 from .gateway import (
     DEFAULT_GATEWAY_URL,
+    DEFAULT_GATEWAY_TIMEOUT,
+    DEFAULT_RESET_TIMEOUT,
     GXSimulatorGatewayClient,
     GatewayOperationError,
     gateway_compatibility,
@@ -127,7 +129,7 @@ class SimulatorGatewayRuntime:
     def _configured_token(self) -> str:
         return self._token or os.environ.get("GX_SIMULATOR_GATEWAY_TOKEN", "").strip()
 
-    def client(self, *, timeout=5.0, reset_timeout=15.0) -> GXSimulatorGatewayClient:
+    def client(self, *, timeout=DEFAULT_GATEWAY_TIMEOUT, reset_timeout=DEFAULT_RESET_TIMEOUT) -> GXSimulatorGatewayClient:
         self._clients = [reference for reference in self._clients if reference() is not None]
         client = GXSimulatorGatewayClient(
             self.base_url,
@@ -212,6 +214,10 @@ class SimulatorGatewayRuntime:
             # loopback port instead.
             self._isolate_endpoint(str(error))
             existing = None
+        if existing is None and self._process is not None and self._process.poll() is None:
+            # A long MX operation also delays /health on the single STA thread.
+            # Never replace a live process while it may still be writing.
+            raise SimulatorRuntimeError("Simulator2 网关进程仍在运行，暂未响应。请稍后检查目标，勿重放写入。")
         if existing is not None:
             compatible, reason = gateway_compatibility(existing)
             if compatible and self._configured_token():
