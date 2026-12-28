@@ -13,13 +13,17 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import uuid
 from pathlib import Path
 from typing import Any
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 from integrations.mcp.service_credentials import bind_project, load_service_binding
 from integrations.mcp.service_client import validate_service_url
@@ -90,64 +94,110 @@ def _toml_string(value: str) -> str:
 
 def _gxworks_codex_block(invocation: list[str]) -> str:
     command, *args = invocation
+    # A single compile call can include cold reopen and eight 300 s scenarios.
+    timeout = os.environ.get("GXWORKS_MCP_TOOL_TIMEOUT_SEC", "").strip() or "3600"
+    if not timeout.isascii() or not timeout.isdecimal() or len(timeout) > 9 or int(timeout) < 1:
+        raise MCPIntegrationError("GXWORKS_MCP_TOOL_TIMEOUT_SEC 须为正整数秒（最多 9 位）。")
     lines = [
         "[mcp_servers.gxworks]",
         "command = " + _toml_string(command),
     ]
     if args:
         lines.append("args = [" + ", ".join(_toml_string(value) for value in args) + "]")
-    lines.extend(("startup_timeout_sec = 30", "tool_timeout_sec = 120"))
+    if os.name == "nt":
+        # GXW3Call's x86 OpenProject needs this Windows shared component path.
+        # Forward the variable by name so the config is portable across hosts.
+        lines.append('env_vars = ["CommonProgramFiles(x86)"]')
+    lines.extend(("startup_timeout_sec = 30", f"tool_timeout_sec = {int(timeout)}"))
     return "\n".join(lines) + "\n"
 
 
+def _toml_statements(text):
+    """Yield whole statements of a validated document, including multiline values."""
+    from io import StringIO
+    lines = iter(StringIO(text))
+    for line in lines:
+        while True:
+            try:
+                statement = tomllib.loads(line)
+                break
+            except tomllib.TOMLDecodeError:
+                # A header-looking line inside an array or string is data.
+                more = next(lines, None)
+                if more is None:
+                    raise
+                line += more
+        yield line, statement
+
+
 def _replace_gxworks_table(text: str, block: str) -> tuple[str, bool]:
-    """Replace only mcp_servers.gxworks and its nested subtables."""
-    lines = text.splitlines(keepends=True)
-    header = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
-    start = None
-    end = None
-    for index, line in enumerate(lines):
-        match = header.match(line.rstrip("\r\n"))
-        if not match:
-            continue
-        table = match.group(1).strip()
-        if start is None:
-            if table == "mcp_servers.gxworks":
-                start = index
-        elif not (table == "mcp_servers.gxworks" or table.startswith("mcp_servers.gxworks.")):
-            end = index
-            break
-    replaced = start is not None
-    if start is not None:
-        end = len(lines) if end is None else end
-        lines[start:end] = [block]
-        return "".join(lines), replaced
-    prefix = "".join(lines)
-    if prefix and not prefix.endswith(("\n", "\r")):
-        prefix += "\n"
-    if prefix and not prefix.endswith("\n\n"):
-        prefix += "\n"
-    return prefix + block, False
+    """Preserve source text outside the target and verify the entire resulting document."""
+    try:
+        expected = tomllib.loads(text)
+    except (ValueError, RecursionError) as error:
+        raise MCPIntegrationError("Codex config.toml 语法错误，原文件未修改。") from error
+    servers = expected.setdefault("mcp_servers", {})
+    if not isinstance(servers, dict) or not isinstance(servers.get("gxworks", {}), dict):
+        raise MCPIntegrationError("Codex 的 mcp_servers 和 gxworks 必须是表，原文件未修改。")
+    replaced = "gxworks" in servers
+    try:
+        servers["gxworks"] = tomllib.loads(block)["mcp_servers"]["gxworks"]
+        keep = []
+        scope = "root"
+        for line, entry in _toml_statements(text):
+            if line.lstrip().startswith("["):
+                # Parsing a header alone gives its decoded path, including
+                # quoted keys, subtables and arrays of tables.
+                root = entry.get("mcp_servers")
+                scope = "servers" if root == {} else "other"
+                if isinstance(root, dict) and "gxworks" in root:
+                    scope = "target"
+            elif scope == "servers" and "gxworks" in entry:
+                continue
+            elif scope == "root" and "mcp_servers" in entry:
+                # Dotted keys before the first header are root assignments.
+                if "." not in line.partition("=")[0]:
+                    raise MCPIntegrationError("无法安全更新内联 mcp_servers，请先将它展开为独立表。")
+                if "gxworks" in entry["mcp_servers"]:
+                    continue
+            if scope != "target":
+                keep.append(line)
+        prefix = "".join(keep)
+        newline = "\r\n" if "\r\n" in text else "\n"
+        if prefix and not prefix.endswith("\n"):
+            prefix += newline
+        updated = prefix + block.replace("\n", newline)
+        if tomllib.loads(updated) != expected:
+            raise MCPIntegrationError("Codex 配置更新会改变其他设置，原文件未修改。")
+    except (ValueError, KeyError, TypeError, RecursionError) as error:
+        raise MCPIntegrationError("无法安全替换 Codex 的 mcp_servers.gxworks 表，原文件未修改。") from error
+    return updated, replaced
 
 
 def _write_codex_config(invocation: list[str]) -> bool:
     path = _codex_config_path()
     try:
-        original = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+        before = path.read_bytes() if path.is_file() else None
+        original = (before or b"").decode("utf-8-sig")
     except (OSError, UnicodeError) as error:
         raise MCPIntegrationError("无法读取 Codex 配置文件。") from error
     updated, replaced = _replace_gxworks_table(original, _gxworks_codex_block(invocation))
-    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".gxworks-agent-" + uuid.uuid4().hex + ".tmp")
     try:
-        temporary.write_text(updated, encoding="utf-8", newline="\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                       "w", encoding="utf-8", newline="\n") as output:
+            output.write(updated)
+        if (path.read_bytes() if path.is_file() else None) != before:
+            raise MCPIntegrationError("Codex 配置已在其他位置更改，请重新连接。")
         os.replace(temporary, path)
     except OSError as error:
+        raise MCPIntegrationError("无法原子更新 Codex MCP 配置。") from error
+    finally:
         try:
             temporary.unlink(missing_ok=True)
         except OSError:
             pass
-        raise MCPIntegrationError("无法原子更新 Codex MCP 配置。") from error
     return replaced
 
 
@@ -159,8 +209,9 @@ def status(project_id: str, service_url: str) -> dict[str, Any]:
     configured = False
     try:
         if config_path.is_file():
-            configured = "[mcp_servers.gxworks]" in config_path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError):
+            servers = tomllib.loads(config_path.read_text(encoding="utf-8-sig")).get("mcp_servers")
+            configured = isinstance(servers, dict) and isinstance(servers.get("gxworks"), dict)
+    except (OSError, ValueError, RecursionError):
         configured = False
     return {
         "service_url": service_url,

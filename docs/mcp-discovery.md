@@ -26,6 +26,20 @@
 
 `import_gxw_project` 返回本次导入的 `version_id`。默认 `pinned_version_id` 为空，后续读取和修改跟随活动版本。使用 `--version` 或 `select_project(project_id, version_id)` 显式固定版本后，保存新版本不会改变固定选择。按 `continuation` 选择新版本，或只传 `project_id` 恢复跟随。若 `activation_blocked` 为真，先用返回的 `version_id` 查诊断产物。
 
+## Codex 超时与断线处理
+
+CLI 的 `--install-codex` 和工作台的连接操作会更新 `config.toml` 中的 `mcp_servers.gxworks`，默认写入 [`tool_timeout_sec`](https://learn.chatgpt.com/docs/config-file/config-reference) 为 3600 秒。要调整，在运行安装命令或启动 Web 工作台前设置 `GXWORKS_MCP_TOOL_TIMEOUT_SEC` 为正整数秒，再执行连接并重新加载客户端。其他 MCP 服务、技能数组和工程配置保持不变。原配置有语法错误或无法单独替换目标表时会停止写入。
+
+Windows 配置还会通过 `env_vars` 传递 `CommonProgramFiles(x86)`。在 GX Works3 1.130.0.1 上，缺少该变量时原生 `OpenProject` 可返回 4608。手动维护 Codex 配置时，将这个变量名加入 `mcp_servers.gxworks` 的 `env_vars` 列表即可。
+
+| 调用 | 时间预算与恢复方式 |
+| --- | --- |
+| `compile_gx3_project` | 每个原生阶段默认 90 秒，上限 180 秒。建议长任务同时给出新 `save_output_path` 和 `request_key`。`scenarios` 或 `recheck_of` 必须提供这两项。按编译、导出、冷重开和各组仿真的总耗时留出余量，必要时减少单次场景数。断线先用 `get_gx3_compile_status` 查询原请求 |
+| `run_gx3_simulator_scenario` | 独立场景默认 180 秒，上限 300 秒。编译后附带的 1–8 组场景也各自计时 |
+| `run_simulator_scenario` | DSL 的每个用例最长 300 秒，最多 200 个用例，整组调用可能超过一小时。按耗时分组，另计准备和通信时间 |
+
+两个独立仿真入口都没有按 `request_key` 恢复的接口。快速 `steps` 最多 32 步，每步最多等待 15 秒，累计最多等待 45 秒。客户端预算还要计入启动、写入、读取及收尾。超时后先核对仿真状态和已产生的记录，避免重复写入。
+
 ## 精简模式的三项工具
 
 需要将 GX2 或 GX3 工程导出为可比较的文本时，搜索 `Git 审阅目录`，通过 `gxworks_apply` 调用 [export_project_review](project-review.md)。

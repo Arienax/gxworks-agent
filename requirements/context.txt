@@ -3,3 +3,5 @@ pydantic>=2.9,<3
 haystack-ai==2.31.0
 # Cross-process user settings migration/write lock.
 filelock>=3.16,<4
+# Standard library TOML reader on Python 3.11+.
+tomli>=2,<3; python_version < "3.11"

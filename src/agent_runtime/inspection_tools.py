@@ -453,7 +453,8 @@ def _register_gx3_authoring_tools(registry):
          ["output_path"], {**source_choice, "anyOf": [{"required": [key]} for key in
              ("st_edits", "inline_st_edits", "ld_operand_edits", "ld_rungs", "device_comments", *declarations)]}),
         ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。"
-         "指定输出路径时可传 request_key，保存输入副本和回执，断线后用 get_gx3_compile_status 查询。"
+         "长任务建议指定 save_output_path 和 request_key，保存输入副本和回执，断线后先用 get_gx3_compile_status 查询。"
+         "场景需 request_key，按编译各阶段和各场景的总时长设置客户端超时或减少单次场景数。"
          "明确要求行为验证时可随 request_key 传 scenarios。每组 id 唯一且至少有一项断言，在冷重开通过的成品上分别启动 Simulator3。"
          "原场景复测传 recheck_of=原 request_key，改变场景传 scenarios，二者互斥。两者均用新 request_key 和新 save_output_path。"
          "按 engineering_delivery.goal_status 判断交付目标，status 只反映编译。"
