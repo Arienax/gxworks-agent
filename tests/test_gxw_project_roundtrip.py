@@ -3,6 +3,7 @@
 
 """Recorded GX Works2 observations; these tests do not launch vendor software."""
 
+from functools import cache
 from tools.offline_inputs import private_path
 from dataclasses import replace
 import hashlib
@@ -20,11 +21,16 @@ from src.gxw.models import Point
 from src.gxw.structured_pou import parse_structured_pou
 
 
-FIXTURE = json.loads((private_path('tests/fixtures/gxw_project_roundtrip_20260910.json')).read_text(encoding="utf-8"))
+pytestmark = pytest.mark.private_materials
+
+
+@cache
+def _load_fixture():
+    return json.loads((private_path('tests/fixtures/gxw_project_roundtrip_20260910.json')).read_text(encoding="utf-8"))
 
 
 def payload(case, name="1.Program.pou"):
-    stream = FIXTURE[case]["streams"][name]
+    stream = _load_fixture()[case]["streams"][name]
     raw = bytes.fromhex(stream["hex"])
     assert hashlib.sha256(raw).hexdigest() == stream["sha256"]
     return raw
@@ -108,7 +114,7 @@ def test_reproduction_controls_match_recorded_project_bytes(mode, source, target
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-20260910.zip')) as archive:
         baseline = archive.read(source + ".gxw")
         expected = archive.read(target + ".gxw")
-    assert hashlib.sha256(baseline).hexdigest() == FIXTURE[source]["gxw_sha256"]
+    assert hashlib.sha256(baseline).hexdigest() == _load_fixture()[source]["gxw_sha256"]
     template = parse_for_cli(payload("s"), logical_name="1.Program.pou").wires[0]
     model = parse_for_cli(payload(source), logical_name="1.Program.pou")
     result = build_gxw_project(baseline, make_control(mode, model, template))

@@ -1074,6 +1074,7 @@ def test_strict_import_materializes_an_ordered_export_and_keeps_the_exporter_gua
     assert not (tmp_path / "refused.csv").exists()
 
 
+@pytest.mark.private_materials
 def test_warehouse_ordered_export_reimports_all_nine_networks(tmp_path):
     from tools.offline_inputs import private_path
 
@@ -1259,6 +1260,7 @@ def test_step_width_plan_reports_an_uncovered_form_without_inventing_a_step():
     assert step_width_plan(snapshot, step_source="catalogue")["summary"]["steps_complete"] is False
 
 
+@pytest.mark.private_materials
 def test_plc_info_target_reads_the_cpu_the_export_names():
     from gxworks2.csv_importer import read_plc_info_target
     from gxworks2.project_profiles import native_plc_info, plc_info_target

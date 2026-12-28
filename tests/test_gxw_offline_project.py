@@ -6,7 +6,6 @@ from copy import deepcopy
 import ctypes
 from dataclasses import replace
 import json
-from pathlib import Path
 import struct
 import subprocess
 
@@ -22,7 +21,7 @@ from gxw.project_writer import write_project_replacements
 from gxw.source_header import source_payload_offset
 from gxw.token_encoder import encode_instruction
 from gxw.token_pou import frame_token_pou, parse_token_pou
-from tools.offline_inputs import private_path
+from tests.private_materials import require_private_path
 from plc.target_identity import Q_CPUS, PARAMETER_ONLY
 
 
@@ -682,6 +681,7 @@ def q_source_with_opaque_record(cpu):
     return write_project_replacements(raw, {name: (project.mapping[name], source, bytes(changed))}).data, name
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['Q00J', 'Q02/Q02H', 'Q02PH', 'Q00UJ', 'Q03UDV'])
 @pytest.mark.parametrize('language', ['ladder', 'sfc'])
 def test_q_program_and_sfc_child_report_stack_errors_and_preserve_old_diagnostics(cpu, language):
@@ -698,7 +698,7 @@ def test_q_program_and_sfc_child_report_stack_errors_and_preserve_old_diagnostic
         import zipfile
         from gxw.sfc_pou import read_sfc_project_context
         from gxw.token_profiles import source_token_profile
-        with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-sfc-cpu-menus-20261014.zip')) as archive:
+        with zipfile.ZipFile(require_private_path('research/' + 'evidence/gxw-sfc-cpu-menus-20261014.zip')) as archive:
             origin = next(row for row in json.loads(archive.read('menu-cases.json'))['cases'] if row['menu'] == cpu)
             raw = archive.read(origin['check'] + '/input.gxw')
         context = read_sfc_project_context(raw)
@@ -733,6 +733,7 @@ def test_q_program_and_sfc_child_report_stack_errors_and_preserve_old_diagnostic
                    for finding in check.get('findings', []))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', [cpu for cpu in Q_CPUS if cpu not in PARAMETER_ONLY])
 def test_each_q_preserves_unknown_records_while_editing_known_source(cpu):
     from gxw.diagnostic_sources import bind_native_ladder_candidate
@@ -751,6 +752,7 @@ def test_each_q_preserves_unknown_records_while_editing_known_source(cpu):
         bind_native_ladder_candidate(result.data, after['program_ir'], name)
 
 
+@pytest.mark.private_materials
 @settings(max_examples=20, deadline=None, derandomize=True)
 @given(cpu=st.sampled_from(['Q00J', 'Q02/Q02H', 'Q02PH', 'Q00UJ', 'Q03UDV']),
        edits=st.lists(st.tuples(st.integers(1, 200), st.integers(1, 3)), min_size=1, max_size=4))
@@ -789,9 +791,7 @@ def no_external_processes():
 
 @pytest.fixture(scope="module")
 def warehouse():
-    path = Path("D:/factory io/仓库.gxw")
-    if not path.is_file():
-        pytest.skip("the user-supplied warehouse acceptance GXW is unavailable")
+    path = require_private_path('research/fixtures/gxw-offline/warehouse/warehouse.gxw')
     raw = path.read_bytes()
     project = read_offline_project(raw)
     ordered = read_ordered_program(project)
@@ -826,6 +826,7 @@ def assert_other_streams_equal(before, after, changed):
     assert inspect_project_integrity(after.outer)["status"] in {"absent", "verified"}
 
 
+@pytest.mark.private_materials
 def test_inspection_keeps_all_source_instructions_networks_comments_and_order(warehouse):
     _, raw, project, ordered = warehouse
     report = inspect_offline_project(raw)
@@ -851,6 +852,7 @@ def test_inspection_keeps_all_source_instructions_networks_comments_and_order(wa
     assert project.raw == raw
 
 
+@pytest.mark.private_materials
 def test_noop_instruction_and_empty_transaction_return_original_bytes(warehouse):
     _, raw, _, ordered = warehouse
     first = next(record for record in ordered["source_records"] if record.get("op") == "MOV")
@@ -861,6 +863,7 @@ def test_noop_instruction_and_empty_transaction_return_original_bytes(warehouse)
         assert saved.report["validation"]["compile_state"] == "unchanged"
 
 
+@pytest.mark.private_materials
 def test_move_uses_original_record_coordinates_and_preserves_each_original_byte(warehouse):
     _, raw, original, ordered = warehouse
     records = ordered['source_records']
@@ -880,6 +883,7 @@ def test_move_uses_original_record_coordinates_and_preserves_each_original_byte(
     assert raw_records(reread(restored)[1]) == raw_records(ordered)
 
 
+@pytest.mark.private_materials
 def test_inline_statement_draft_can_grow_shrink_and_delete_without_reencoding_instructions(warehouse):
     _, raw, original, ordered = warehouse
     end = ordered['source_records'][-1]
@@ -905,6 +909,7 @@ def test_inline_statement_draft_can_grow_shrink_and_delete_without_reencoding_in
     assert_other_streams_equal(original, project, {'MAIN.Program.pou'})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('target,expected_hex', [
     ('T0', '03210304c20004'), ('T10Z0', '03210304f0000404c20a04'),
     ('C0', '03210304c50004'), ('C200', '03210304c5c804'),
@@ -941,6 +946,7 @@ def test_timer_draft_without_preset_can_be_saved_reopened_and_completed(warehous
     assert_other_streams_equal(original, rebuilt, {'MAIN.Program.pou'})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('failure', ['stale_record', 'move_target_deleted', 'move_end'])
 def test_move_conflicts_and_stale_record_bytes_are_rejected_before_saving(warehouse, failure):
     _, raw, _, ordered = warehouse
@@ -959,6 +965,7 @@ def test_move_conflicts_and_stale_record_bytes_are_rejected_before_saving(wareho
         edit_ladder_project(raw, 'MAIN', changes, save_policy='draft')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("args,delta", [(["K2", "D0"], 0), (["K32767", "D1000"], 2)])
 def test_replace_same_and_variable_length_preserves_all_other_records_and_streams(warehouse, args, delta):
     path, raw, project, ordered = warehouse
@@ -979,6 +986,7 @@ def test_replace_same_and_variable_length_preserves_all_other_records_and_stream
     assert path.read_bytes() == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("operation,rows,delta", [
     ("insert_before", [{"op": "MOV", "args": ["K2", "D0"]}], 1),
     ("replace", [{"op": "MOV", "args": ["K2", "D0"]}, {"op": "MOV", "args": ["K3", "D1"]}], 1),
@@ -1000,6 +1008,7 @@ def test_insert_delete_and_sequence_replacement_keep_original_coordinate_order(w
     assert_other_streams_equal(project, after, {ordered["selected"]["source_name"]})
 
 
+@pytest.mark.private_materials
 def test_multiple_edits_use_original_record_indices_and_are_order_independent(warehouse):
     _, raw, project, ordered = warehouse
     first, second = [record for record in ordered["source_records"] if record.get("op") == "MOV"][:2]
@@ -1018,6 +1027,7 @@ def test_multiple_edits_use_original_record_indices_and_are_order_independent(wa
     assert raw_records(current) == expected
 
 
+@pytest.mark.private_materials
 def test_instruction_and_long_comment_are_one_lossless_transaction(warehouse):
     _, raw, project, ordered = warehouse
     source = next(record for record in ordered["source_records"] if record.get("op") == "MOV")
@@ -1033,6 +1043,7 @@ def test_instruction_and_long_comment_are_one_lossless_transaction(warehouse):
     assert set(saved.report["modified_objects"]) == {"MAIN.Program.pou", "COMMENT.qcd"}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("damage", ["expected_op", "expected_args", "expected_source", "duplicate", "bool_index",
                                    "bad_comment", "missing_table", "replace_end", "delete_end", "embedded_end"])
 def test_conflicts_invalid_comments_and_terminal_end_cannot_publish_partial_source(warehouse, damage):
@@ -1078,6 +1089,7 @@ def project_with_unknown_record(warehouse):
     return write_project_replacements(raw, {logical: (project.mapping[logical], source, bytes(changed))}).data
 
 
+@pytest.mark.private_materials
 def test_unknown_surrounding_record_is_visible_and_preserved_during_safe_edit(warehouse):
     raw = project_with_unknown_record(warehouse)
     project = read_offline_project(raw)
@@ -1099,6 +1111,7 @@ def test_unknown_surrounding_record_is_visible_and_preserved_during_safe_edit(wa
     assert after['program_ir']['source']['format'] == 'instruction_sequence_v2'
 
 
+@pytest.mark.private_materials
 def test_unknown_target_is_explicitly_rejected(warehouse):
     raw = project_with_unknown_record(warehouse)
     current = read_ordered_program(read_offline_project(raw))
@@ -1109,6 +1122,7 @@ def test_unknown_target_is_explicitly_rejected(warehouse):
         edit_ladder_project(raw, "MAIN", [edit])
 
 
+@pytest.mark.private_materials
 def test_source_labels_insert_replace_delete_keep_unknown_records_and_native_bytes(warehouse):
     seed = project_with_unknown_record(warehouse)
     before_project = read_offline_project(seed)
@@ -1148,11 +1162,12 @@ def test_source_labels_insert_replace_delete_keep_unknown_records_and_native_byt
     assert warehouse[0].read_bytes() == warehouse[1]
 
 
+@pytest.mark.private_materials
 def test_q_project_allocation_context_controls_inserted_and_replaced_instruction_widths():
-    raw = private_path('research/experiments/sfc-graph-20260926/public-corpus-discovery/'
+    raw = require_private_path('research/experiments/sfc-graph-20260926/public-corpus-discovery/'
         'noeul-native-batch/case-00/input.gxw').read_bytes()
     logical = '기본동작.Program.pou'
-    facts = json.loads(private_path('tests/fixtures/gxw_q_token_native_20261021.json').read_text('utf-8'))
+    facts = json.loads(require_private_path('tests/fixtures/gxw_q_token_native_20261021.json').read_text('utf-8'))
     group = next(row for row in facts['allocation_contexts']
                  if row['group'] == 'q71' and row['context_name'] == 'bank2-zr64')
     project = read_offline_project(raw)
@@ -1197,10 +1212,11 @@ def test_q_project_allocation_context_controls_inserted_and_replaced_instruction
             text_encoding=project.context['text_encoding'], storage_context=storage_context).hex() == '03000304900004'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('header_name', ['POU_01.Program.pou', 'POU_01.Labels.lh'])
 def test_described_ladder_keeps_native_header_and_original_records_when_growing(warehouse, header_name):
     _, raw, project, ordered = warehouse
-    control = read_offline_project(private_path(
+    control = read_offline_project(require_private_path(
         'research/experiments/offline-sfc-20261021/described-source-pending-v2/described-input.gxw').read_bytes())
     header = control.streams[header_name]
     descriptions = header[:source_payload_offset(header) - 42]
@@ -1229,11 +1245,12 @@ def test_described_ladder_keeps_native_header_and_original_records_when_growing(
     assert after['device_comments'] == ordered['device_comments']
 
 
+@pytest.mark.private_materials
 @settings(max_examples=40, deadline=None, derandomize=True)
 @given(cut=st.integers(min_value=0, max_value=1000))
 def test_described_source_truncation_has_bounded_format_errors(warehouse, cut):
     from gxw.structured_pou import parse_structured_pou
-    control = read_offline_project(private_path(
+    control = read_offline_project(require_private_path(
         'research/experiments/offline-sfc-20261021/described-source-pending-v2/described-input.gxw').read_bytes())
     fbd = control.streams['POU_01.Program.pou']
     original = warehouse[2].streams['MAIN.Program.pou']

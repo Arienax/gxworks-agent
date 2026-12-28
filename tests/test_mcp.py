@@ -123,6 +123,7 @@ def _complete_runtime_read(runtime, call, context):
 
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mode', ['ask', 'full'])
 def test_native_engineering_mcp_uses_shared_approval_and_public_saved_result(tmp_path, monkeypatch, mode):
     from concurrent.futures import Future
@@ -172,6 +173,7 @@ def test_native_engineering_mcp_uses_shared_approval_and_public_saved_result(tmp
     assert store.get_version(project['id'], version_id)['id'] == version_id
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('language', ['ladder', 'st', 'fbd', 'sfc'])
 def test_background_native_mcp_rejects_retired_workspace_before_dispatch(tmp_path, monkeypatch, language):
     from application.engineering_session import EngineeringSession
@@ -215,6 +217,7 @@ def test_background_native_mcp_rejects_retired_workspace_before_dispatch(tmp_pat
         assert (output / prepared['artifacts']['gxw']['path']).read_bytes() == raw
 
 
+@pytest.mark.private_materials
 def test_local_and_service_mcp_share_persisted_live_session_and_saved_revision_receipts(tmp_path, monkeypatch):
     import io
     from concurrent.futures import Future
@@ -319,6 +322,7 @@ def test_native_engineering_mcp_schema_rejects_driver_and_consent_arguments(extr
     assert result.is_error and _mcp_body(result)['error']['code'] == 'INVALID_ARGUMENTS'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('tool,arguments,key', [
     ('read_native_device_assignments', {'queries': [{'source': '1', 'name': 'TIMER_A'}]}, 'assignments'),
     ('read_native_device_assignments', {'queries': [{'scope': 'global', 'source': 'Global1.gh', 'name': 'TIMER_A'}]}, 'assignments'),
@@ -516,6 +520,7 @@ def test_local_mcp_sessions_keep_ownership_until_explicit_close_and_never_bypass
     assert first.invoke(ToolCall('closed', 'list_projects', {})).data['error']['code'] == 'SESSION_CLOSED'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("source_type", ["fbd", "sfc", "st"])
 def test_local_mcp_source_import_saves_original_bytes_through_shared_transaction(tmp_path, source_type):
     import base64
@@ -1159,6 +1164,7 @@ def test_fbd_mcp_catalog_preserves_imported_merged_cpu_scope(cpu):
     assert _finish_mcp_read(adapter, result)[0]['cpu'] == 'FX3U/FX3UC'
 
 
+@pytest.mark.private_materials
 def test_fbd_tools_bind_native_sources_and_keep_standalone_candidate_pending(tmp_path):
     from application.fbd import prepare_candidate
     from gxw.editor import edit_draft
@@ -1194,6 +1200,7 @@ def test_fbd_tools_bind_native_sources_and_keep_standalone_candidate_pending(tmp
     assert _files(store.base_dir) == before
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu,saved', [('FX3U', False), ('Q13UDV', False), ('FX3U', True), ('FX3U', 'empty')])
 def test_fbd_mcp_generation_delivers_cpu_rules_and_executable_output_contract(cpu, saved):
     from tests.test_gxw_offline_authoring import native_project
@@ -1292,6 +1299,7 @@ def test_versionless_fbd_generate_saves_gxw_and_rejects_wrapped_model(tmp_path, 
         assert session.service.projects.project(session.project_id)['version_count'] == 1
 
 
+@pytest.mark.private_materials
 def test_fbd_mcp_contract_submits_st_and_caller_as_one_offline_candidate(tmp_path, monkeypatch):
     from application.fbd import unpack_candidate
     from gxw.object_model import read_project_context
@@ -1519,6 +1527,7 @@ def test_mcp_fbd_native_save_requires_a_boolean_on_supported_operations(monkeypa
     assert result.is_error and _mcp_body(result)['error']['code'] == 'INVALID_ARGUMENTS'
 
 
+@pytest.mark.private_materials
 def test_mcp_reads_and_imports_user_library_definitions_without_copying_callers(tmp_path, monkeypatch):
     import base64
     import application.execution as execution
@@ -1625,6 +1634,7 @@ def test_mcp_new_fbd_freezes_source_and_defers_native_work_until_confirmation(tm
     assert json.loads((tmp_path / 'source_candidate.json').read_bytes())['model'] == model
 
 
+@pytest.mark.private_materials
 def test_mcp_compile_save_preserves_review_and_reports_actual_native_result(tmp_path,monkeypatch):
     import application.execution as execution
     from gxw.native_write import verify_native_compilation_save
@@ -2225,8 +2235,14 @@ def test_local_design_implements_only_the_selected_web_approach(tmp_path, langua
             assert persisted['selected_approach']['instruction_choices'] == choices
             assert spec['selected_approach']['instruction_choices'] == choices
             assert spec['selected_approach']['generation_contract']['required_opcodes'] == []
-            assert any(unit.get('kind') == 'instruction' and unit.get('target') == 'OUT'
-                       for unit in generation['generation_input']['knowledge'])
+            from knowledge.mode import is_references_only
+            if is_references_only():
+                targets = {target for ref in generation['generation_input']['manual_references']
+                           for target in ref['matched_targets']}
+                assert {'X0', 'X1', 'Y0'} <= targets
+            else:
+                assert any(unit.get('kind') == 'instruction' and unit.get('target') == 'OUT'
+                           for unit in generation['generation_input']['knowledge'])
             answer = next(row for row in persisted['parameters'] if row['id'] == 'restart_behavior')
             assert answer['value'] == 'Wait for start' and answer['source'] == 'user'
             assert spec['intent_context']['requests'][-1]['text'] == text
@@ -3381,6 +3397,7 @@ def test_csv_files_reject_an_implicit_model_or_an_ambiguous_document(tmp_path):
     assert not session.workspace.exists()
 
 
+@pytest.mark.private_materials
 def test_supplied_csv_export_is_read_as_ordered_ir_without_a_native_session(tmp_path):
     from tools.offline_inputs import private_path
     fixtures = Path(private_path("research/fixtures/gxw-offline/warehouse"))
@@ -3414,6 +3431,7 @@ def test_supplied_csv_export_is_read_as_ordered_ir_without_a_native_session(tmp_
     assert not session.workspace.exists()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mode,outcome', [
     ('ask', 'completed'), ('auto', 'completed'), ('full', 'completed'),
     ('full', 'interrupted'), ('full', 'unverified'),
@@ -3482,6 +3500,7 @@ def test_saved_st_mcp_import_then_native_execution_preserves_approval_frozen_ver
     assert _mcp_body(replay) == public and len(calls) == 1
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('text_change,accepted', [('LF', True), ('CRLF', True), ('space', False), ('symbol', False)])
 def test_st_native_tool_ingress_allows_line_endings_and_requires_every_other_source_character(text_change, accepted):
     from gxw.fb_authoring import st_program_snapshot
@@ -3505,6 +3524,7 @@ def test_st_native_tool_ingress_allows_line_endings_and_requires_every_other_sou
         assert _mcp_body(result)['data']['pending_action']['version_id'] == 'v0001'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['st', 'gxw', 'report', 'metadata-task', 'metadata-cpu', 'metadata-pou'])
 def test_packed_st_candidate_shared_import_rejects_semantic_tampering_even_with_matching_artifact_manifest(tmp_path, damage):
     import base64
@@ -3805,6 +3825,7 @@ def test_engineering_logical_source_selectors_keep_suffixes_of_valid_long_owner_
         _validate_engineering_input('create_fbd_candidate', schema, arguments)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('create', [False, True])
 def test_background_st_candidate_routes_existing_author_and_keeps_shared_confirmation(monkeypatch, tmp_path, create):
     from agent_runtime.runtime import public_tool_result_data
@@ -3864,6 +3885,7 @@ def test_background_st_candidate_routes_existing_author_and_keeps_shared_confirm
     assert '_st_candidate' not in public_tool_result_data(result)['data']['pending_action']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('create', [False, True])
 def test_background_st_candidate_failure_does_not_create_an_approval_or_change_bound_source(monkeypatch, create):
     import application.fbd as fbd
@@ -3929,6 +3951,7 @@ def test_live_unsupported_structure_and_coordinate_forms_fail_before_native_cont
         normalize_live_plan(plan, plc_model='FX3U')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('project_mode', ['fbd', 'st'])
 def test_saved_st_generation_context_uses_exact_version_program_and_core_project_context(monkeypatch, project_mode):
     from gxw.st_program import project_context_snapshot
@@ -3986,6 +4009,7 @@ def test_saved_st_generation_context_uses_exact_version_program_and_core_project
     assert context.native_snapshot == raw and context.st_text == text
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing-program', 'owner-alias', 'other-language', 'function-block', 'foreign-text', 'cpu'])
 def test_saved_st_generation_context_never_substitutes_another_program_or_template(damage):
     from gxw.st_program import project_context_snapshot
@@ -4012,6 +4036,7 @@ def test_saved_st_generation_context_never_substitutes_another_program_or_templa
     assert 'current_context' not in result.data and 'output_contract' not in result.data
 
 
+@pytest.mark.private_materials
 def test_saved_st_generation_context_filters_native_storage_before_raw_and_model_outputs(monkeypatch):
     import gxw.st_program as st_program
     from tests.test_gxw_object_model import st_program_semantic_witness

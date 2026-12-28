@@ -2,6 +2,8 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+from functools import cache
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import base64
 from dataclasses import replace
@@ -17,12 +19,19 @@ from src.gxw.models import GXWFormatError
 from src.gxw.structured_pou import parse_structured_pou
 from src.gxw.structured_pou_writer import serialize_structured_pou, replace_node_symbol
 
-FIXTURE = json.loads((private_path('tests/fixtures/gxw_network_blocks_20260913.json')).read_text(encoding='utf-8'))
+pytestmark = pytest.mark.private_materials
+
+
+
+
+@cache
+def _load_fixture():
+    return json.loads((private_path('tests/fixtures/gxw_network_blocks_20260913.json')).read_text(encoding='utf-8'))
 
 
 def raw(name):
-    data = base64.b64decode(FIXTURE[name]['program_pou_base64'])
-    assert hashlib.sha256(data).hexdigest() == FIXTURE[name]['program']['sha256']
+    data = base64.b64decode(_load_fixture()[name]['program_pou_base64'])
+    assert hashlib.sha256(data).hexdigest() == _load_fixture()[name]['program']['sha256']
     return data
 
 
@@ -68,7 +77,7 @@ def test_parser_rejects_cross_block_or_count_corruption(offset, value):
         parse_structured_pou(bytes(data))
 
 
-@pytest.mark.parametrize('name', list(FIXTURE))
+@pytest.mark.parametrize('name', private_cases(lambda: list(_load_fixture())))
 def test_every_native_block_fixture_serializes_byte_exactly(name):
     assert serialize_structured_pou(parse_structured_pou(raw(name))) == raw(name)
 

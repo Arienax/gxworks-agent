@@ -435,6 +435,7 @@ def test_fresh_explicit_constraints_use_grounded_claims_not_keyword_parser():
     assert 'scope == "global"' in compiler_source
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mutation', [None, 'untyped', 'self_confirmed_root'])
 def test_operation_effect_candidates_use_the_analysis_protocol_boundary(mutation):
     import copy

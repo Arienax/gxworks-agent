@@ -2,6 +2,8 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+from functools import cache
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import base64
 from dataclasses import replace
@@ -24,6 +26,9 @@ from src.gxw import (
 )
 from src.gxw.models import NodeKind, Rect
 from src.gxw.structured_pou import parse_structured_pou
+
+
+pytestmark = pytest.mark.private_materials
 
 
 _FIXTURE_DIR = private_path('tests/fixtures')
@@ -410,13 +415,19 @@ def test_synthetic_unknown_kinds_remain_unmodeled_even_with_block_like_symbols(s
     assert [function.serialized_symbol for function in model.functions] == ["MOV"]
 
 
-_PRIMITIVE_FIXTURE = json.loads(
-    (_FIXTURE_DIR / "gxw_ladder_primitives.json").read_text(encoding="utf-8")
-)
-_PRIMITIVE_CASES = _PRIMITIVE_FIXTURE["cases"]
+@cache
+def _load_primitive_fixture():
+    return json.loads(
+        (_FIXTURE_DIR / "gxw_ladder_primitives.json").read_text(encoding="utf-8")
+    )
 
 
-@pytest.mark.parametrize("case", _PRIMITIVE_FIXTURE["port_order_failures"], ids=lambda row: row["case"])
+@cache
+def _load_primitive_cases():
+    return _load_primitive_fixture()["cases"]
+
+
+@pytest.mark.parametrize("case", private_cases(lambda: _load_primitive_fixture()["port_order_failures"]), ids=lambda row: row["case"])
 def test_native_rejected_port_order_preserves_raw_ports_without_execution_claims(case):
     from hashlib import sha256
 
@@ -436,7 +447,7 @@ def test_native_rejected_port_order_preserves_raw_ports_without_execution_claims
     assert any(i.code == "ladder_port_order" and i.node_offset == node.offset for i in model.issues)
 
 
-@pytest.mark.parametrize("case", _PRIMITIVE_CASES, ids=lambda row: row["case"])
+@pytest.mark.parametrize("case", private_cases(_load_primitive_cases), ids=lambda row: row["case"])
 def test_ladder_modifiers_agree_with_independent_native_instruction_listing(case):
     """Native listing, not the Core mapping table, supplies the expected effect."""
     from hashlib import sha256
@@ -483,7 +494,7 @@ def test_ladder_modifiers_agree_with_independent_native_instruction_listing(case
 def test_unobserved_modifier_combinations_remain_unknown(kind, code):
     from src.gxw.models import node_kind_from_code, CONTACT_NODE_KINDS
 
-    case = next(row for row in _PRIMITIVE_CASES if node_kind_from_code(row["kind"]) == kind)
+    case = next(row for row in _load_primitive_cases() if node_kind_from_code(row["kind"]) == kind)
     program = parse_structured_pou(base64.b64decode(case["program_base64"]))
     node = next(n for n in program.nodes if n.symbol == case["target_symbol"])
     ports = (replace(node.ports[0], port_kind_code=code), node.ports[1])

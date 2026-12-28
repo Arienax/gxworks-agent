@@ -17,6 +17,9 @@ from plc.target_identity import gx3_target_identity
 from tools.offline_inputs import private_path
 
 
+pytestmark = pytest.mark.private_materials
+
+
 def _gxworks3_processes(installation):
     names = {"gxw3", "gxsimulator3"}
     names.update(path.stem.casefold() for path in (installation.root / "GXSimulator3").rglob("*.exe"))

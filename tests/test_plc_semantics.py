@@ -2,6 +2,7 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import copy
 
@@ -826,7 +827,8 @@ def _effect_cases():
     return [json.loads(row) for row in (private_path('benchmarks/agent_b_instruction_effect_cases.jsonl')).read_text(encoding='utf-8').splitlines()]
 
 
-@pytest.mark.parametrize('case', _effect_cases(), ids=lambda c: c['case_id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(_effect_cases), ids=lambda c: c['case_id'])
 def test_every_reviewed_form_binds_independent_fixed_native_answer(case):
     from plc.instruction_binding import bind_operation_intent, materialize_operation_references, check_operation_intents
     from application.compact_protocol import expand_compact_ladder
@@ -891,6 +893,7 @@ def test_every_reviewed_form_binds_independent_fixed_native_answer(case):
     assert violations
 
 
+@pytest.mark.private_materials
 def test_effect_matching_protects_user_confirmation_and_native_constraints():
     from copy import deepcopy
     from plc.instruction_binding import normalize_operation_intents, confirm_operation_intents, bind_operation_intent
@@ -913,6 +916,7 @@ def test_effect_matching_protects_user_confirmation_and_native_constraints():
     assert bind_operation_intent({**bm, 'execution': {'trigger': 'level'}}, target_model='FX3U')['status'] == 'unresolved'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('extra', ['CMP K-37 D1450 M620', 'MOV K0 M611', 'RST M612', 'COIL M611', 'PLS M612'])
 def test_native_effect_check_detects_extra_calls_and_neighbor_clobber(extra):
     from application.compact_protocol import expand_compact_ladder
@@ -923,6 +927,7 @@ def test_native_effect_check_detects_extra_calls_and_neighbor_clobber(extra):
     assert violations and rows[0]['status'] == 'violated'
 
 
+@pytest.mark.private_materials
 def test_uninterpreted_enable_predicate_does_not_pass_as_a_plain_contact():
     from application.compact_protocol import expand_compact_ladder
     from plc.instruction_binding import check_operation_intents
@@ -932,6 +937,7 @@ def test_uninterpreted_enable_predicate_does_not_pass_as_a_plain_contact():
     assert not violations and rows[0]['status'] == 'unresolved'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('opcode,contact,inverted,status', [
     ('CMP', 'NO', False, 'verified'), ('CMP', 'P', False, 'violated'),
     ('CMPP', 'NO', False, 'verified'), ('CMPP', 'P', False, 'verified'),
@@ -953,6 +959,7 @@ def test_instruction_trigger_gate_proof_covers_level_hold_and_both_edge_directio
     assert bool(violations) == (status == 'violated')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('neighbor,status', [('D1711', 'violated'), ('D1712', 'violated'),
                                            ('D1713', 'violated'), ('D1714', 'verified')])
 def test_double_multiplication_protects_all_four_result_words(neighbor, status):
@@ -965,6 +972,7 @@ def test_double_multiplication_protects_all_four_result_words(neighbor, status):
     assert rows[0]['status'] == status
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('second,bound', [('D1411', False), ('D1412', True), ('D1410', False)])
 def test_double_exchange_does_not_verify_overlapping_word_pairs(second, bound):
     from copy import deepcopy
@@ -986,6 +994,7 @@ def test_double_exchange_does_not_verify_overlapping_word_pairs(second, bound):
                              memory={'D1410': 5, second: 7}, state={'M8160': False})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('opcode,invalid', [('DIV', 'zero'), ('DDIV', 'zero'),
                                          ('DIV', 'overflow'), ('DDIV', 'overflow')])
 def test_source_checked_known_division_precondition_is_a_violation(opcode, invalid):
@@ -1045,6 +1054,7 @@ def test_reviewed_increment_reference_runs_a_state_sequence_with_retention(opcod
                        [initial, final, final + 1, final + 1, final + 2])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('extra,status', [
     ('BMOV D20 D99 K2', 'violated'), ('DMOV D20 D99', 'violated'),
     ('BMOV D20 D200 D30', 'unresolved'), ('BMOV D20 D200 K2', 'verified'),
@@ -1059,6 +1069,7 @@ def test_extra_instruction_checks_full_word_region_and_unknown_extent(extra, sta
     assert bool(violations) == (status == 'violated')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('gate,status', [('NC M8024', 'verified'), ('NO M8024', 'violated'),
                                        ('NC M10', 'violated')])
 def test_enable_equivalence_uses_only_confirmed_bit_preconditions(gate, status):
@@ -1071,6 +1082,7 @@ def test_enable_equivalence_uses_only_confirmed_bit_preconditions(gate, status):
     assert bool(violations) == (status == 'violated')
 
 
+@pytest.mark.private_materials
 def test_binding_preserves_aliases_and_rejects_out_of_scope_memory():
     from copy import deepcopy
     from plc.instruction_binding import bind_operation_intent
@@ -1084,6 +1096,7 @@ def test_binding_preserves_aliases_and_rejects_out_of_scope_memory():
         assert bind_operation_intent(mov, target_model='FX3U')['status'] == 'unresolved'
 
 
+@pytest.mark.private_materials
 def test_native_compatibility_accepts_equivalent_whole_effects_without_swapping_comparison_results():
     from copy import deepcopy
     from application.compact_protocol import expand_compact_ladder
@@ -1098,6 +1111,7 @@ def test_native_compatibility_accepts_equivalent_whole_effects_without_swapping_
     assert bind_operation_intent(cmp, target_model='FX3U')['reason'] == 'ambiguous_binding'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('opcode,positions', [('CMP', (0, 1)), ('DCMP', (0, 1)),
     ('SUB', (0, 1)), ('WSFL', (2, 3)), ('TCMP', (0, 2)), ('IVCK', (0, 3))])
 @pytest.mark.parametrize('representation', ['compact', 'compact_alias', 'ladder_v1'])
@@ -1131,6 +1145,7 @@ def test_native_read_parameter_rebinding_corrects_confirmed_mapping_without_a_mo
         {'r': [{'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]}]})['rungs'][0]['branches'][0]['inputs']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('constraint', ['locked_wrong_call', 'candidate_intent', 'wrong_cpu',
     'duplicate_call', 'additional_operation_reference', 'changed_target', 'changed_constant', 'unknown_intent'])
 def test_native_rebinding_never_overrides_confirmation_or_invents_a_different_call(constraint):
@@ -1164,6 +1179,7 @@ def test_native_rebinding_never_overrides_confirmation_or_invents_a_different_ca
     assert all(r['binding_mode'] != 'native_read_parameter_rebinding' for r in diagnostic['receipts'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('call,expected,status', [
     ('CMP HFFDB D1450 M610', 'CMP HFFDB D1450 M610', 'verified'),
     ('CMP D1450 HFFDB M610', 'CMP K-37 D1450 M610', 'verified'),
@@ -1181,6 +1197,7 @@ def test_native_constant_equivalence_uses_explicit_finite_width(call, expected, 
     assert rows[0]['status'] == status and bool(violations) == (status == 'violated')
 
 
+@pytest.mark.private_materials
 def test_native_rebinding_and_conformance_require_source_checked_effect_dependencies():
     from dataclasses import replace
     from types import SimpleNamespace

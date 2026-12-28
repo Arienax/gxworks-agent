@@ -13,6 +13,9 @@ from gx3.offline_project import read_gx3_project
 from tools.offline_inputs import private_path
 
 
+pytestmark = pytest.mark.private_materials
+
+
 _SAMPLE_ROOT = private_path("research/fixtures/gx3")
 
 

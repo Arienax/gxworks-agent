@@ -38,6 +38,7 @@ def partial_native_container():
     return outer.read_stream("_hdb"), name
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("size", [6767, 7000, 8000, 80])
 @pytest.mark.parametrize("writer", ["dispatch", "allocator"])
 def test_native_partial_final_sector_can_be_edited_after_payload_preflight(size, writer):
@@ -59,6 +60,7 @@ def test_native_partial_final_sector_can_be_edited_after_payload_preflight(size,
     verify_external(result, expected)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("writer", ["dispatch", "allocator"])
 def test_padding_never_repairs_truncated_declared_native_payload(writer):
     raw, name = partial_native_container()

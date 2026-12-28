@@ -2,6 +2,7 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Device-comment tables checked against frozen native GXW/CSV controls."""
+from tests.private_materials import private_cases
 from dataclasses import replace
 from functools import lru_cache
 from collections import Counter
@@ -42,6 +43,7 @@ def original_qcd_corpus():
         return fixture, {name: archive.read(name) for name in archive.namelist()}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("index", range(356))
 def test_original_comment_corpus_counted_boundaries_and_exact_noop(index):
     fixture, archive = original_qcd_corpus()
@@ -64,7 +66,8 @@ def native_comment_cases():
     return original_qcd_corpus()[0]["native_controls"]
 
 
-@pytest.mark.parametrize("case", native_comment_cases(), ids=lambda case: case["case"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(native_comment_cases), ids=lambda case: case["case"])
 def test_typed_native_set_get_save_and_cold_comment_names_are_independent_oracles(case):
     _, archive = original_qcd_corpus()
     raw = archive[case["member"]]
@@ -80,7 +83,8 @@ def test_typed_native_set_get_save_and_cold_comment_names_are_independent_oracle
                 assert row["canary_intact"]
 
 
-@pytest.mark.parametrize("case", native_comment_cases(), ids=lambda case: case["case"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(native_comment_cases), ids=lambda case: case["case"])
 def test_new_comment_encoding_matches_independently_saved_native_row_bytes(case):
     _, archive = original_qcd_corpus()
     observation = json.loads(archive[case["results_member"]])
@@ -108,6 +112,7 @@ def test_new_comment_encoding_matches_independently_saved_native_row_bytes(case)
     assert not reread.write_blockers
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("which", ["before", "after"])
 @pytest.mark.parametrize("cpu", ["FX3U", "FX3U/FX3UC"])
 def test_native_exported_comment_csv_is_an_independent_decode_oracle(which, cpu):
@@ -120,6 +125,7 @@ def test_native_exported_comment_csv_is_an_independent_decode_oracle(which, cpu)
     assert serialize_device_comments(document) == raw
 
 
+@pytest.mark.private_materials
 def test_full_range_insert_delete_and_text_changes_match_native_saved_body():
     before, first_comments = native_control("before")
     after, second_comments = native_control("after")
@@ -134,6 +140,7 @@ def test_full_range_insert_delete_and_text_changes_match_native_saved_body():
     assert parse_device_comments(before).comments == first_comments
 
 
+@pytest.mark.private_materials
 def test_delete_all_rows_matches_the_independent_native_empty_table():
     before, comments = native_control()
     saved = serialize_device_comments(edit_device_comments(parse_device_comments(before), dict.fromkeys(comments)))
@@ -143,6 +150,7 @@ def test_delete_all_rows_matches_the_independent_native_empty_table():
     assert parse_device_comments(saved).comments == {}
 
 
+@pytest.mark.private_materials
 @settings(max_examples=40, deadline=None, derandomize=True, database=None)
 @given(text=st.text(alphabet="ABC中文入力\r\n\té😀", max_size=150))
 @example(text="")
@@ -165,6 +173,7 @@ def test_text_edits_preserve_every_other_native_row_and_revert_byte_exactly(text
     assert serialize_device_comments(edit_device_comments(edited, {"X0": original_comments["X0"]})) == raw
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True, database=None)
 @given(index=st.integers(min_value=100, max_value=120),
        text=st.text(alphabet="ABC中文😀", min_size=1, max_size=50))
@@ -183,6 +192,7 @@ def test_insert_delete_existing_table_rows_preserve_other_addresses(index, text)
     assert {row.address: row.raw for row in restored.rows} == {row.address: row.raw for row in document.rows}
 
 
+@pytest.mark.private_materials
 def test_new_device_class_and_contiguous_addresses_form_valid_ranges():
     raw, original_comments = native_control()
     document = edit_device_comments(parse_device_comments(raw), {"S0": "Ready", "S1": "Run", "S3": "Done"})
@@ -191,6 +201,7 @@ def test_new_device_class_and_contiguous_addresses_form_valid_ranges():
     assert [(group.first_index, len(group.rows)) for group in reread.ranges if group.device_code == 0x98] == [(0, 2), (3, 1)]
 
 
+@pytest.mark.private_materials
 def test_comment_addresses_use_core_cpu_radix_and_do_not_accept_invalid_fx_digits():
     raw, _ = native_control()
     document = edit_device_comments(parse_device_comments(raw), {"X010": "Octal eight"})
@@ -201,6 +212,7 @@ def test_comment_addresses_use_core_cpu_radix_and_do_not_accept_invalid_fx_digit
         edit_device_comments(document, {"X008": "invalid FX I/O"})
 
 
+@pytest.mark.private_materials
 def test_source_subset_missing_coverage_never_discards_existing_device_rows():
     raw, comments = native_control()
     document = parse_device_comments(raw, plc_model="FX3U/FX3UC")
@@ -221,6 +233,7 @@ def test_source_subset_missing_coverage_never_discards_existing_device_rows():
     assert reread.address_validation == "unverified"
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['FX3U', 'fx3u', 'FX3U/FX3UC', 'fx3u/fx3uc',
                                   'FX3UC', 'fx3uc', 'Q03UDV', 'q03udv'])
 def test_comment_storage_does_not_extend_known_hardware_limits(cpu):
@@ -234,6 +247,7 @@ def test_comment_storage_does_not_extend_known_hardware_limits(cpu):
     assert stored.address_validation == "unverified"
 
 
+@pytest.mark.private_materials
 def test_q13udv_comments_follow_the_documented_numbering_envelope():
     from plc.validation import parse_device_address
 
@@ -249,6 +263,7 @@ def test_q13udv_comments_follow_the_documented_numbering_envelope():
         edit_device_comments(document, {"M61440": "outside the numbering envelope"})
 
 
+@pytest.mark.private_materials
 def test_known_qcd_numeric_identity_uses_q_cpu_hexadecimal_spelling():
     raw = bytearray(native_control()[0])
     struct.pack_into("<I", raw, 62, 14)
@@ -258,6 +273,7 @@ def test_known_qcd_numeric_identity_uses_q_cpu_hexadecimal_spelling():
     assert parse_device_comments(saved, plc_model="Q03UDV").comments["XF"] == "hex identity"
 
 
+@pytest.mark.private_materials
 def test_stale_source_alias_conflict_and_invalid_text_fail_without_changing_source():
     raw, comments = native_control()
     document = parse_device_comments(raw)
@@ -273,6 +289,7 @@ def test_stale_source_alias_conflict_and_invalid_text_fail_without_changing_sour
         assert document.comments == comments
 
 
+@pytest.mark.private_materials
 def test_empty_text_keeps_row_while_none_removes_it():
     raw, comments = native_control()
     empty = edit_device_comments(parse_device_comments(raw), {"X0": ""})
@@ -282,6 +299,7 @@ def test_empty_text_keeps_row_while_none_removes_it():
     assert serialize_device_comments(edit_device_comments(removed, {"X0": None})) == serialize_device_comments(removed)
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True, database=None)
 @given(metadata=st.binary(min_size=4, max_size=4))
 def test_opaque_row_metadata_is_retained_and_cannot_be_edited(metadata):
@@ -299,6 +317,7 @@ def test_opaque_row_metadata_is_retained_and_cannot_be_edited(metadata):
             edit_device_comments(document, {"X0": None})
 
 
+@pytest.mark.private_materials
 def test_unknown_device_code_is_lossless_without_becoming_an_editable_address():
     raw, _ = native_control()
     modified = bytearray(raw)
@@ -315,6 +334,7 @@ def test_unknown_device_code_is_lossless_without_becoming_an_editable_address():
         serialize_device_comments(replace(document, ranges=document.ranges[1:]))
 
 
+@pytest.mark.private_materials
 @settings(max_examples=20, deadline=None, derandomize=True, database=None)
 @given(trailer=st.binary(min_size=1, max_size=50))
 def test_unknown_trailer_preserves_noop_and_rejects_unproven_offset_changes(trailer):
@@ -328,6 +348,7 @@ def test_unknown_trailer_preserves_noop_and_rejects_unproven_offset_changes(trai
         edit_device_comments(document, {"X0": "changed"})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("kind", ["signature", "size", "marker", "directory", "row_count", "overlap", "text_count", "terminator", "nul", "utf16"])
 def test_malformed_comment_tables_fail_at_their_declared_boundary(kind):
     raw = bytearray(native_control()[0])
@@ -357,6 +378,7 @@ def test_malformed_comment_tables_fail_at_their_declared_boundary(kind):
         parse_device_comments(bytes(raw))
 
 
+@pytest.mark.private_materials
 def test_direct_dataclass_replacement_cannot_change_source_metadata_or_identity():
     document = parse_device_comments(native_control()[0])
     group, row = document.ranges[0], document.rows[0]
@@ -369,8 +391,9 @@ def test_direct_dataclass_replacement_cannot_change_source_metadata_or_identity(
         serialize_device_comments(replace(document, header=b"x" + document.header[1:]))
 
 
-@pytest.mark.parametrize("index", [index for index, case in enumerate(original_qcd_corpus()[0]["tables"])
-                                  if case["bit_rows"]])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("index", private_cases(lambda: [index for index, case in enumerate(original_qcd_corpus()[0]["tables"])
+                                  if case["bit_rows"]]))
 def test_original_word_bit_extension_and_main_changes_preserve_other_raw_rows(index):
     fixture, archive = original_qcd_corpus()
     case = fixture["tables"][index]
@@ -392,6 +415,7 @@ def test_original_word_bit_extension_and_main_changes_preserve_other_raw_rows(in
     assert serialize_device_comments(edit_device_comments(edited, {main.address: main.text, bit.address: bit.text})) == raw
 
 
+@pytest.mark.private_materials
 def test_original_sfc_transition_comment_uses_independently_confirmed_block_identity():
     fixture, archive = original_qcd_corpus()
     case = next(case for case in fixture["tables"] if "64665" in case["device_counts"])
@@ -405,6 +429,7 @@ def test_original_sfc_transition_comment_uses_independently_confirmed_block_iden
     assert document.address_validation == "unverified"
 
 
+@pytest.mark.private_materials
 def test_legacy_comment_option_normalization_matches_the_independent_native_save():
     fixture, archive = original_qcd_corpus()
     case = next(case for case in fixture["tables"] if case["path"].endswith("cmz269\\-plc-gxworks2-\\fenjian.gxw"))
@@ -421,8 +446,9 @@ def test_legacy_comment_option_normalization_matches_the_independent_native_save
     assert serialize_device_comments(edit_device_comments(edited, {"BL1": "2"})) == raw
 
 
-@pytest.mark.parametrize("index", [index for index, case in enumerate(original_qcd_corpus()[0]["tables"])
-                                  if original_qcd_corpus()[1][case["member"]][54:56] == b"\0\xff"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("index", private_cases(lambda: [index for index, case in enumerate(original_qcd_corpus()[0]["tables"])
+                                  if original_qcd_corpus()[1][case["member"]][54:56] == b"\0\xff"]))
 def test_original_legacy_comment_option_edits_keep_every_other_row(index):
     fixture, archive = original_qcd_corpus()
     case = fixture["tables"][index]
@@ -439,6 +465,7 @@ def test_original_legacy_comment_option_edits_keep_every_other_row(index):
         row.identity: row.raw for row in document.rows if row.address != target}
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True, database=None)
 @given(options=st.binary(min_size=2, max_size=2).filter(lambda value: value not in (b"\0\0", b"\0\xff")))
 def test_unproved_comment_header_options_stay_lossless_and_read_only(options):
@@ -450,6 +477,7 @@ def test_unproved_comment_header_options_stay_lossless_and_read_only(options):
         edit_device_comments(document, {"X0": "changed"})
 
 
+@pytest.mark.private_materials
 def test_unknown_word_bit_device_rows_are_local_preserve_only_objects():
     case = native_comment_cases()[0]
     _, archive = original_qcd_corpus()
@@ -466,6 +494,7 @@ def test_unknown_word_bit_device_rows_are_local_preserve_only_objects():
         serialize_device_comments(replace(document, bit_rows=document.bit_rows[1:]))
 
 
+@pytest.mark.private_materials
 @settings(max_examples=32, deadline=None, derandomize=True, database=None)
 @given(text=st.text(alphabet="AB中文日本語é😀\r\n\t", max_size=250),
        bit=st.integers(min_value=1, max_value=14), extra_word=st.integers(min_value=11, max_value=20))
@@ -490,6 +519,7 @@ def test_word_bit_unicode_insert_delete_sequences_retain_native_opaque_bytes_and
         "D10.0": original.comments["D10.0"], "M10": original.comments["M10"]})) == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("updates,expected", [({"D10.0": "one", "d0010.00": "two"}, None),
     ({"D10.F": "changed"}, {"D10.F": "stale"}), ({"D10.10": "invalid bit"}, None),
     ({"M10.0": "unproved bit-device comment"}, None), ({"U10000\\G0": "overflow"}, None),
@@ -507,6 +537,7 @@ def test_composite_and_bit_comment_invalid_or_stale_edits_are_atomic(updates, ex
     assert serialize_device_comments(document) == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("kind", ["size", "flags", "version", "groups", "words", "bits", "bit_index", "chars", "terminator"])
 def test_unknown_or_malformed_independent_extension_does_not_hide_the_main_table(kind):
     case = native_comment_cases()[0]

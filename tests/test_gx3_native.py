@@ -396,6 +396,7 @@ def test_native_simulator_scenario(tmp_path, cpu, inputs, outputs, spare_output)
         assert not remaining, remaining
 
 
+@pytest.mark.private_materials
 @pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
                     reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
 @pytest.mark.parametrize("fixture", ["fx5u_st_strict.gx3", "r04cpu_mixed_core.gx3"])

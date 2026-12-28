@@ -4,6 +4,8 @@
 """Source handoff across A/review/RAG/B/tools/repair/delivery, without live models."""
 from __future__ import annotations
 
+from functools import cache
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 
 import copy
@@ -22,7 +24,11 @@ from plc.specification.confirmed import build_review_draft, canonicalize_confirm
 from plc.specification.legacy_migration import migrate_legacy_approach
 from plc.specification.provenance import confirm_context, fingerprint, retrieval_projection, seal_confirmation
 
-CASES = json.loads((private_path('tests/fixtures/call_chain/intent_cases.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_cases():
+    return json.loads((private_path('tests/fixtures/call_chain/intent_cases.json')).read_text(encoding="utf-8"))["cases"]
 
 
 def _evidence(stage="generate", marker="manual-source"):
@@ -32,7 +38,9 @@ def _evidence(stage="generate", marker="manual-source"):
                             {"stage": stage, "status": "retrieved", "records": [evidence_record(row)]})
 
 
-def _analysis(case=CASES[0]):
+def _analysis(case=None):
+    if case is None:
+        case = _load_cases()[0]
     # Forged metadata must be replaced from the actual caller, not trusted.
     raw = {"summary": "工件控制", "missing_info": [], "assumptions": [],
            "suggested_io": {"X": {"X0": "启动"}, "Y": {"Y0": "输出"}},
@@ -46,13 +54,13 @@ def _analysis(case=CASES[0]):
     return _normalize_analysis_result(raw, "FX3U", case["request"])
 
 
-def _confirmation(case=CASES[0]):
+def _confirmation(case=None):
     analysis = attach_analysis_evidence(_analysis(case), _evidence("analysis", "analysis-source"),
                                         knowledge_builder=lambda *a, **kw: _evidence("candidate", "candidate-source"))
     return seal_confirmation(canonicalize_confirmed_spec(build_review_draft(analysis)))
 
 
-def _confirmed(case=CASES[0]):
+def _confirmed(case=None):
     return _confirmation(case)[0]
 
 
@@ -78,7 +86,8 @@ def test_implementation_semantics_survive_confirmation_with_core_projected_contr
     assert saved["generation_contract"]["source"] == "analysis_semantics"
     assert saved["generation_contract"]["required_structures"] == ["direct_logic"]
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_cases), ids=lambda c: c["id"])
 def test_representation_intent_survives_without_becoming_an_opcode_constraint(case):
     spec, decision = _confirmation(case)
     before = copy.deepcopy(spec)
@@ -110,7 +119,8 @@ def test_representation_intent_survives_without_becoming_an_opcode_constraint(ca
     assert context.confirmed_spec["intent_context"]["requests"][0]["text"] == case["request"]
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_cases), ids=lambda c: c["id"])
 def test_explicit_partial_contract_never_fills_omitted_fields_from_guide(case):
     contract = normalize_generation_contract(
         {"required_devices": case["required_devices"]}
@@ -149,6 +159,7 @@ def test_fresh_normalization_is_prose_free_and_legacy_migration_is_explicit():
     assert legacy.handoff["request_ids"] == []
 
 
+@pytest.mark.private_materials
 def test_confirmation_distinguishes_user_modified_plan_and_keeps_original_origin_record():
     draft = build_review_draft(_analysis())
     assert draft["decision_receipt"]["confirmation"]["status"] == "draft"
@@ -164,23 +175,25 @@ def test_confirmation_distinguishes_user_modified_plan_and_keeps_original_origin
     assert projected["selected_approach"]["generation_guide"] == "USER_APPROVED_CHANGE"
 
 
+@pytest.mark.private_materials
 def test_new_analysis_retains_original_request_but_resets_confirmation():
     first = _confirmed()
     newer = _normalize_analysis_result({"summary": "修订", "approaches": [], "suggested_io": {}},
                                        "FX3U", "暂停现在也需要清空队列。", first)
     draft = build_review_draft(newer, first)
-    assert [r["text"] for r in draft["intent_context"]["requests"]] == [CASES[0]["request"], "暂停现在也需要清空队列。"]
+    assert [r["text"] for r in draft["intent_context"]["requests"]] == [_load_cases()[0]["request"], "暂停现在也需要清空队列。"]
     assert draft["decision_receipt"]["confirmation"]["status"] == "draft"
     assert first["schema_version"] == 4
     assert "decision_receipt" not in first
 
 
+@pytest.mark.private_materials
 def test_generation_query_has_selected_semantics_not_forbidden_arrays_or_alternatives():
-    spec = _confirmed(CASES[2])
+    spec = _confirmed(_load_cases()[2])
     query = _build_knowledge_query(retrieval_projection(spec))
-    assert CASES[2]["guide"] in query
-    assert CASES[2]["request"] in query
-    assert CASES[2]["forbidden"] not in query and "ALTERNATIVE_ONLY" not in query
+    assert _load_cases()[2]["guide"] in query
+    assert _load_cases()[2]["request"] in query
+    assert _load_cases()[2]["forbidden"] not in query and "ALTERNATIVE_ONLY" not in query
     assert "proposal_sha256" not in query and "candidate-source" not in query
 
 
@@ -218,6 +231,7 @@ def test_fact_lane_is_not_starved_by_large_design_reference(monkeypatch):
     assert {r["id"] for r in context.manifest["records"]} == {"large-design", *[f"fact-{i}" for i in range(3)]}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("status", ["unavailable", "empty_or_unavailable", "excluded", "budget_limited"])
 def test_missing_or_bounded_evidence_is_not_a_contract_error(status):
     spec = _confirmed()
@@ -227,6 +241,7 @@ def test_missing_or_bounded_evidence_is_not_a_contract_error(status):
     assert context.generation_contract["required_opcodes"] == []
 
 
+@pytest.mark.private_materials
 def test_analysis_audits_only_evidence_actually_supplied_to_a_without_post_lookup():
     result = _analysis()
     before = copy.deepcopy(result)
@@ -244,19 +259,20 @@ def test_analysis_audits_only_evidence_actually_supplied_to_a_without_post_looku
     assert "manual-source" not in json.dumps(selected)
 
 
+@pytest.mark.private_materials
 def test_one_model_call_receives_original_intent_selected_plan_and_source_manifest(tmp_path, monkeypatch):
     from application.generation import GenerationWorkflow, GenerationRequest, GenerationDependencies
     import application.generation_agent as agent
     from test_generation_agent_boundary import OneShotProvider
     provider = OneShotProvider()
     monkeypatch.setattr(agent, "_build_knowledge_context", lambda *a, **kw: _evidence())
-    spec = _confirmed(CASES[2])
+    spec = _confirmed(_load_cases()[2])
     metadata = GenerationWorkflow(GenerationRequest(user_input="UNCONFIRMED_TEXT", confirmed_context=spec,
         conversation_history=[{"role": "assistant", "content": "ANALYSIS_REASONING_SENTINEL"}],
         model_name="offline-one-shot"), tmp_path, dependencies=GenerationDependencies(provider=provider)).run()
     assert len(provider.requests) == 1
     prompt = "\n".join(m.content for m in provider.requests[0].messages)
-    assert CASES[2]["request"] in prompt and CASES[2]["guide"] in prompt
+    assert _load_cases()[2]["request"] in prompt and _load_cases()[2]["guide"] in prompt
     assert "ALTERNATIVE_ONLY" not in prompt and "ANALYSIS_REASONING_SENTINEL" not in prompt
     assert "UNCONFIRMED_TEXT" not in prompt
     assert metadata["first_pass_pipeline"] == {"mode": "confirmed_spec", "model_calls": 1}
@@ -266,13 +282,14 @@ def test_one_model_call_receives_original_intent_selected_plan_and_source_manife
     assert all((tmp_path / name).exists() for name in metadata["artifacts"].values())
 
 
+@pytest.mark.private_materials
 def test_full_wire_and_mcp_share_projection_and_do_not_truncate_tool_json(monkeypatch):
     import application.model_api as api
     import application.generation_context as generation_context
     from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
     from agent_runtime.runtime import InProcessToolRuntime
     from agent_runtime.messages import ToolCall
-    spec = _confirmed(CASES[2])
+    spec = _confirmed(_load_cases()[2])
     spec["intent_context"]["requests"][0]["text"] += " preserved intent " * 1800
     monkeypatch.setattr(api, "_build_knowledge_context", lambda *a, **kw: _evidence())
     monkeypatch.setattr(generation_context, "_build_knowledge_context", lambda *a, **kw: _evidence())
@@ -307,6 +324,7 @@ def test_full_wire_and_mcp_share_projection_and_do_not_truncate_tool_json(monkey
     assert "ALTERNATIVE_ONLY" not in result.content
 
 
+@pytest.mark.private_materials
 def test_private_fields_and_credential_text_are_not_reintroduced():
     spec = _confirmed()
     spec["selected_approach"]["reasoning_content"] = "HIDDEN_REASONING"
@@ -318,10 +336,11 @@ def test_private_fields_and_credential_text_are_not_reintroduced():
     assert "保留意图" in text and "private\\\\file" not in text
 
 
+@pytest.mark.private_materials
 def test_repair_plan_carries_existing_contract_and_refs_without_changing_scope():
     from plc.specification.repair import build_contract_repair_plan
     from test_generation_agent_boundary import _ladder
-    spec = _confirmed(CASES[2])
+    spec = _confirmed(_load_cases()[2])
     spec["selected_approach"]["generation_contract"]["required_opcodes"] = ["MOV"]
     spec["selected_approach"]["generation_contract"]["required_devices"] = ["Y0"]
     plan = build_contract_repair_plan(_ladder(), spec)
@@ -330,10 +349,11 @@ def test_repair_plan_carries_existing_contract_and_refs_without_changing_scope()
     assert plan["allowed_addresses"] == ["X0", "Y0"]
     assert '"required_opcodes": ["MOV"]' in plan["prompt"]
     assert plan["source_handoff"]["request_ids"] == [spec["intent_context"]["requests"][0]["id"]]
-    assert CASES[2]["request"] not in plan["prompt"]  # no unrelated raw request replay in repair
+    assert _load_cases()[2]["request"] not in plan["prompt"]  # no unrelated raw request replay in repair
     assert "ALTERNATIVE_ONLY" not in plan["prompt"]
 
 
+@pytest.mark.private_materials
 def test_confirmation_generation_save_and_delivery_preserve_same_receipt(tmp_path, monkeypatch):
     from application.delivery import delivery_summary
     from application.workbench import WorkbenchService
@@ -346,7 +366,7 @@ def test_confirmation_generation_save_and_delivery_preserve_same_receipt(tmp_pat
     with TestClient(_app(service.store.base_dir, service.state_dir, service=service), base_url=ORIGIN) as client:
         headers = {"Origin": ORIGIN}
         pid = client.post("/api/projects", json={"name": "Handoff"}, headers=headers).json()["id"]
-        draft = build_review_draft(_analysis(CASES[2]))
+        draft = build_review_draft(_analysis(_load_cases()[2]))
         service.store.set_confirmed_spec(pid, draft)
         confirmed = service.store.get_project(pid)["confirmed_spec"]
         assert confirmed["schema_version"] == 4
@@ -372,6 +392,7 @@ def test_confirmation_generation_save_and_delivery_preserve_same_receipt(tmp_pat
         assert delivered["validation_profile"] == "generation_structural"
 
 
+@pytest.mark.private_materials
 def test_external_context_receipt_survives_candidate_save_without_claiming_model_use(tmp_path, monkeypatch):
     import application.generation_context as gc
     from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
@@ -412,6 +433,7 @@ def test_external_context_receipt_survives_candidate_save_without_claiming_model
         lock.release()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("missing", ["omitted", "unknown", "stale"])
 def test_external_missing_or_stale_receipt_is_a_trace_gap_not_a_generation_gate(monkeypatch, missing):
     import application.generation_context as gc
@@ -449,6 +471,7 @@ def test_receipt_cache_is_bounded_and_detached():
     assert cache.resolve(one, "binding") is None
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("receipt_file", ["present", "absent", "damaged"])
 def test_rejected_candidate_keeps_generation_origin_without_fresh_retrieval(tmp_path, receipt_file):
     from application.jobs import JobManager
@@ -502,6 +525,7 @@ def test_optional_legacy_source_fields_do_not_become_required_inputs():
     assert context.handoff["request_ids"] == []
 
 
+@pytest.mark.private_materials
 def test_context_receipt_hashes_the_sanitized_text_actually_given_to_generation():
     from knowledge.evidence import text_sha256
     raw = _evidence()
@@ -517,6 +541,7 @@ def test_context_receipt_hashes_the_sanitized_text_actually_given_to_generation(
     assert raw.manifest == before
 
 
+@pytest.mark.private_materials
 def test_optional_receipt_binding_uses_public_engineering_snapshot_not_private_objects(monkeypatch):
     import application.generation_context as gc
     from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
@@ -543,6 +568,7 @@ def test_optional_receipt_binding_uses_public_engineering_snapshot_not_private_o
     assert candidate["data"]["generation_handoff"]["external_context_id"] == public["generation_context_id"]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("change", ["project", "version", "program", "parameter", "guide"])
 def test_receipt_cannot_cross_a_changed_engineering_binding(monkeypatch, change):
     import application.generation_context as gc
@@ -578,7 +604,7 @@ def test_receipt_cannot_cross_a_changed_engineering_binding(monkeypatch, change)
 # Schema lifecycle invariants: audit and current engineering state have
 # independent lifetimes. These tests use source sentinels, not PLC facts.
 def _legacy_audit_spec():
-    analysis = _analysis(CASES[0])
+    analysis = _analysis(_load_cases()[0])
     draft = build_review_draft(analysis)
     draft.pop("decision_receipt", None)
     intent = draft.pop("intent_context")
@@ -609,6 +635,7 @@ def _write_legacy_project(store):
     return project["id"], original
 
 
+@pytest.mark.private_materials
 def test_storage_read_is_pure_and_writer_migration_is_atomic_idempotent(tmp_path):
     from application.session import ProjectSession as SessionStore
     from plc.specification.provenance import receipt_is_intact
@@ -642,6 +669,7 @@ def test_storage_read_is_pure_and_writer_migration_is_atomic_idempotent(tmp_path
     assert project_path.read_bytes() == migrated_bytes
 
 
+@pytest.mark.private_materials
 def test_failed_migration_does_not_publish_half_a_spec_or_receipt(tmp_path, monkeypatch):
     from application.session import ProjectSession as SessionStore
     import storage.session as storage
@@ -657,6 +685,7 @@ def test_failed_migration_does_not_publish_half_a_spec_or_receipt(tmp_path, monk
     assert "decision_history" not in json.loads(before)
 
 
+@pytest.mark.private_materials
 def test_migration_only_preserves_existing_optimistic_binding_not_changed_facts(tmp_path):
     from application.session import ProjectSession as SessionStore
     from plc.specification.provenance import matches_migrated_spec_hash
@@ -675,6 +704,7 @@ def test_migration_only_preserves_existing_optimistic_binding_not_changed_facts(
     assert not matches_migrated_spec_hash(project, "unrelated-hash")
 
 
+@pytest.mark.private_materials
 def test_seal_confirmed_facts_never_depends_on_candidate_evidence_size_or_field_names():
     from plc.specification.provenance import build_confirmed_spec, confirmed_spec_fields
     draft = build_review_draft(_analysis())
@@ -694,6 +724,7 @@ def test_seal_confirmed_facts_never_depends_on_candidate_evidence_size_or_field_
     assert again == confirmed and same_receipt == receipt
 
 
+@pytest.mark.private_materials
 def test_reanalysis_with_same_approach_id_cannot_resurrect_old_candidates_or_evidence():
     confirmed, receipt = _confirmation()
     previous = {**confirmed, "decision_receipt": receipt}
@@ -712,6 +743,7 @@ def test_reanalysis_with_same_approach_id_cannot_resurrect_old_candidates_or_evi
     assert "analysis-source" not in json.dumps(empty)
 
 
+@pytest.mark.private_materials
 def test_historical_mcp_generation_context_uses_version_receipt_not_current_project_receipt(monkeypatch):
     import application.generation_context as gc
     from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
@@ -732,6 +764,7 @@ def test_historical_mcp_generation_context_uses_version_receipt_not_current_proj
         assert "decision_history" not in raw and "selected_proposals" not in raw
 
 
+@pytest.mark.private_materials
 def test_damaged_or_missing_decision_receipt_is_trace_gap_not_generation_gate(tmp_path):
     from application.session import ProjectSession as SessionStore
     store = SessionStore(tmp_path / "workspace")

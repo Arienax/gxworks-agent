@@ -19,6 +19,7 @@ from gxw.project_metadata import logical_mapping
 from gxw.project_writer import write_prepared_project, write_project_replacements
 
 
+@pytest.mark.private_materials
 def test_multi_source_draft_keeps_invalid_body_and_other_edits_then_accepts_a_repair(monkeypatch):
     from gxw.offline_edit import edit_offline_project
     import subprocess
@@ -46,6 +47,7 @@ def test_multi_source_draft_keeps_invalid_body_and_other_edits_then_accepts_a_re
     assert payloads(raw) == before
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('problem', ['checked_error', 'duplicate_source', 'late_failure', 'foreign_source'])
 def test_multi_source_invalid_transactions_do_not_produce_a_partial_project(problem):
     from gxw.offline_edit import edit_offline_project
@@ -68,6 +70,7 @@ def test_multi_source_invalid_transactions_do_not_produce_a_partial_project(prob
     assert payloads(raw) == before
 
 
+@pytest.mark.private_materials
 def test_fbd_joint_st_interface_body_and_two_callers_use_the_final_inout_contract():
     """A controlled second FBD body over existing identities; no native claim."""
     from gxw.offline_edit import edit_offline_project
@@ -134,6 +137,7 @@ def labels(raw, logical):
     return parse_declarations(payloads(raw)[logical], logical_name=logical)
 
 
+@pytest.mark.private_materials
 def test_st_program_body_and_new_local_rows_form_one_offline_transaction(monkeypatch):
     import subprocess
     def forbidden(*args, **kwargs):
@@ -172,6 +176,7 @@ def test_st_program_body_and_new_local_rows_form_one_offline_transaction(monkeyp
     assert {row['access'] for row in page['items']} == {'read', 'write'}
 
 
+@pytest.mark.private_materials
 def test_st_fb_body_edit_preserves_native_formals_labels_and_all_other_source_streams():
     raw = native_project()
     original = payloads(raw)
@@ -185,6 +190,7 @@ def test_st_fb_body_edit_preserves_native_formals_labels_and_all_other_source_st
     assert result.report['source_checks'][0]['syntax'] == 'passed'
 
 
+@pytest.mark.private_materials
 def test_complete_fb_declarations_add_remove_local_rows_without_recreating_formals():
     raw = native_project()
     _, _, _, sources, _ = _context(raw)
@@ -205,6 +211,7 @@ def test_complete_fb_declarations_add_remove_local_rows_without_recreating_forma
     assert payloads(result.data)['POU_01.Program.pou'] == payloads(raw)['POU_01.Program.pou']
 
 
+@pytest.mark.private_materials
 def test_global_upsert_and_same_table_removal_preserve_addresses_and_unknown_fields():
     raw = native_project()
     before = labels(raw, 'Global1.gh')
@@ -221,6 +228,7 @@ def test_global_upsert_and_same_table_removal_preserve_addresses_and_unknown_fie
     assert payloads(removed.data)['ScaleValue.Program.pou'] == payloads(raw)['ScaleValue.Program.pou']
 
 
+@pytest.mark.private_materials
 def test_pou_label_upserts_removals_keep_the_native_st_body_and_source_identity():
     raw = native_project()
     result = write_existing_definition(raw, dict(operation='edit_pou_labels', source_name='CalcOutput_ST.Labels.lh',
@@ -232,12 +240,14 @@ def test_pou_label_upserts_removals_keep_the_native_st_body_and_source_identity(
     assert payloads(removed.data)['CalcOutput_ST.Program.pou'] == payloads(raw)['CalcOutput_ST.Program.pou']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('operation', ['create_st_program', 'create_st_fb', 'create_structure', 'create_global_labels', 'configure_project'])
 def test_offline_definition_entry_never_creates_engineering_objects(operation):
     with pytest.raises(GXWFormatError, match='existing'):
         prepare_existing_definition_write(native_project(), dict(operation=operation, source_name='New'))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('text', ['Counter := ;', 'Counter := TRUE;'])
 def test_invalid_st_is_rejected_before_preparing_any_project_output(text):
     with pytest.raises(GXWFormatError, match='syntax/semantic'):
@@ -245,6 +255,7 @@ def test_invalid_st_is_rejected_before_preparing_any_project_output(text):
             st_text=text, declarations=[dict(name='Counter', data_type='INT')]))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('text', ['Counter := ;', 'Counter := TRUE;'])
 def test_definition_draft_saves_invalid_body_with_current_diagnostics(text, monkeypatch):
     import subprocess
@@ -267,6 +278,7 @@ def test_definition_draft_saves_invalid_body_with_current_diagnostics(text, monk
         prepare_existing_definition_write(raw, command, save_policy='checked')
 
 
+@pytest.mark.private_materials
 def test_definition_draft_keeps_format_source_and_scope_boundaries():
     raw = native_project()
     command = dict(operation='edit_st_program', source_name='CalcOutput_ST', st_text='Counter := ;')
@@ -282,6 +294,7 @@ def test_definition_draft_keeps_format_source_and_scope_boundaries():
         prepare_existing_definition_write(raw, command, save_policy='ignore')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('initial', ['TRUE', '[bad'])
 def test_definition_initializer_errors_are_draft_diagnostics_and_checked_failures(initial):
     raw = native_project()
@@ -295,6 +308,7 @@ def test_definition_initializer_errors_are_draft_diagnostics_and_checked_failure
         prepare_existing_definition_write(raw, command, save_policy='checked')
 
 
+@pytest.mark.private_materials
 def test_definition_lightweight_context_retains_ownership_without_building_graph_execution(monkeypatch):
     from gxw.st_program import project_context_snapshot
     import gxw.object_model as objects
@@ -306,6 +320,7 @@ def test_definition_lightweight_context_retains_ownership_without_building_graph
     assert context['tasks'] and context['configuration']['compile_options']
 
 
+@pytest.mark.private_materials
 def test_definition_user_library_st_body_and_local_declarations_share_the_offline_transaction(monkeypatch):
     import subprocess
     from gxw.offline_project import read_offline_project
@@ -336,12 +351,14 @@ def test_definition_user_library_st_body_and_local_declarations_share_the_offlin
     assert any(check['source'] == logical and check['status'] == 'failed' for check in result.report['source_checks'])
 
 
+@pytest.mark.private_materials
 def test_stale_or_foreign_current_payload_is_rejected_even_for_a_valid_command():
     with pytest.raises(GXWFormatError, match='stale or foreign'):
         prepare_existing_definition_write(native_project(), dict(operation='edit_st_program', source_name='CalcOutput_ST',
             st_text='Y0 := X0;'), expected_sources={'CalcOutput_ST.Program.pou': b'foreign source'})
 
 
+@pytest.mark.private_materials
 def test_unresolved_shared_semantic_coverage_remains_explicit_without_a_native_claim():
     prepared = prepare_existing_definition_write(native_project(), dict(operation='edit_st_program',
         source_name='CalcOutput_ST', st_text='UnboundName := 5;'))
@@ -352,6 +369,7 @@ def test_unresolved_shared_semantic_coverage_remains_explicit_without_a_native_c
     assert report['native_compile'] == 'unverified' and report['execution'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_complete_interface_removal_cannot_leave_existing_fbd_callers_bound_to_old_ports():
     raw = native_project()
     _, _, _, sources, _ = _context(raw)
@@ -361,6 +379,7 @@ def test_complete_interface_removal_cannot_leave_existing_fbd_callers_bound_to_o
             st_text='OutValue := InValue * Gain;', declarations=declarations))
 
 
+@pytest.mark.private_materials
 def test_complete_declaration_list_preserves_order_and_reports_affected_callers():
     raw = native_project()
     _, _, _, sources, _ = _context(raw)
@@ -379,18 +398,21 @@ def test_complete_declaration_list_preserves_order_and_reports_affected_callers(
         prepare_existing_definition_write(raw, command)
 
 
+@pytest.mark.private_materials
 def test_deleting_a_used_fb_instance_is_rejected_instead_of_auto_recreating_it():
     with pytest.raises(GXWFormatError, match='graph reference'):
         prepare_existing_definition_write(native_project(), dict(operation='edit_pou_labels', source_name='POU_01',
             declarations=[], remove_declarations=['ScaleInst']))
 
 
+@pytest.mark.private_materials
 def test_deleting_a_used_st_local_cannot_be_downgraded_to_an_unverified_free_identifier():
     with pytest.raises(GXWFormatError, match='ST reference'):
         prepare_existing_definition_write(native_project(), dict(operation='edit_pou_labels', source_name='ScaleValue',
             declarations=[], remove_declarations=['Gain']))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('remove', [['Enabled', 'enabled'], ['Enabled']])
 def test_conflicting_or_referenced_local_removals_are_rejected(remove):
     command = dict(operation='edit_pou_labels', source_name='ScaleValue', declarations=[], remove_declarations=remove)
@@ -398,6 +420,7 @@ def test_conflicting_or_referenced_local_removals_are_rejected(remove):
         prepare_existing_definition_write(native_project(), command)
 
 
+@pytest.mark.private_materials
 def test_noop_st_source_is_a_byte_identical_project_and_never_refreshes_compile_results():
     raw = native_project()
     body = parse_st_pou(payloads(raw)['ScaleValue.Program.pou']).text
@@ -407,6 +430,7 @@ def test_noop_st_source_is_a_byte_identical_project_and_never_refreshes_compile_
     assert result.report['native_compile'] == 'not_run' and result.report['execution'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_project_transaction_checks_an_explicit_unchanged_draft_without_rewriting_it():
     from gxw.offline_edit import edit_offline_project
     invalid = edit_offline_project(native_project(), [dict(source_name='CalcOutput_ST.Program.pou',
@@ -422,6 +446,7 @@ def test_project_transaction_checks_an_explicit_unchanged_draft_without_rewritin
                             for check in selected for finding in check['findings'])
 
 
+@pytest.mark.private_materials
 @settings(max_examples=6, deadline=None, derandomize=True, database=None)
 @given(comment=st.text(alphabet='ABC中文\r\n😀', max_size=80))
 def test_local_comment_edits_preserve_native_storage_and_revert_exact_logical_bytes(comment):
@@ -442,6 +467,7 @@ def test_local_comment_edits_preserve_native_storage_and_revert_exact_logical_by
     assert current.comment == comment
 
 
+@pytest.mark.private_materials
 def test_prepared_transaction_rejects_rebased_source_at_final_writer_boundary():
     raw = native_project()
     prepared = prepare_existing_definition_write(raw, dict(operation='edit_st_program', source_name='CalcOutput_ST',
@@ -453,6 +479,7 @@ def test_prepared_transaction_rejects_rebased_source_at_final_writer_boundary():
         write_project_replacements(changed, prepared.replacements)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['warehouse', 'sfc-object', 'sfc-retention'])
 def test_existing_ladder_sfc_local_table_edits_preserve_owner_properties_tasks_and_mark_source_pending(case):
     from gxw.offline_project import read_offline_project
@@ -512,6 +539,7 @@ def authored_st_project(filename):
     return private_path('research/fixtures/gxw-offline/st-authored/' + filename).read_bytes()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('filename,logical,return_type,expression', FUNCTION_CASES)
 def test_original_author_function_body_and_local_declarations_keep_return_interface_and_other_sources(
         filename, logical, return_type, expression):
@@ -547,6 +575,7 @@ def test_original_author_function_body_and_local_declarations_keep_return_interf
     assert check['execution'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('filename,logical,return_type,expression', FUNCTION_CASES)
 def test_generic_existing_st_function_noop_preserves_whole_original_project(filename, logical, return_type, expression):
     raw = authored_st_project(filename)
@@ -557,6 +586,7 @@ def test_generic_existing_st_function_noop_preserves_whole_original_project(file
     assert result.report['validation']['compile_state'] == 'unchanged'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('operation', ['edit_st_program', 'edit_st_fb'])
 def test_precise_st_operation_cannot_change_a_function_owner_kind(operation):
     raw = authored_st_project('worldofwheat-fx3g.gxw')
@@ -565,6 +595,7 @@ def test_precise_st_operation_cannot_change_a_function_owner_kind(operation):
             st_text='getCurrentPlayer := 1;'))
 
 
+@pytest.mark.private_materials
 def test_function_return_type_is_bound_to_the_original_header_and_cannot_be_redeclared_in_its_body():
     raw = authored_st_project('worldofwheat-fx3g.gxw')
     with pytest.raises(GXWFormatError, match='syntax/semantic'):
@@ -581,6 +612,7 @@ def test_function_return_type_is_bound_to_the_original_header_and_cannot_be_rede
             return_type='BOOL', st_text='getCurrentPlayer := 1;'))
 
 
+@pytest.mark.private_materials
 def test_definition_function_return_type_changes_only_its_counted_header_and_current_body():
     raw = authored_st_project('worldofwheat-fx3g.gxw')
     logical, table = 'getCurrentPlayer.Program.pou', 'getCurrentPlayer.Labels.lh'
@@ -606,6 +638,7 @@ def test_definition_function_return_type_changes_only_its_counted_header_and_cur
     assert payloads(restored.data)[table] == mark_observed_source_compile_pending(original[table], logical_name=table)
 
 
+@pytest.mark.private_materials
 def test_existing_function_label_upserts_and_removals_preserve_formals_and_check_current_callers():
     raw = authored_st_project('worldofwheat-fx3g.gxw')
     logical, table = 'getCurrentPlayer.Program.pou', 'getCurrentPlayer.Labels.lh'
@@ -627,6 +660,7 @@ def test_existing_function_label_upserts_and_removals_preserve_formals_and_check
             st_text='getCurrentPlayer := 1;', declarations=[dict(name='currentPlayer', data_type='BOOL', class_name='VAR_INPUT')]))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('filename,logical,return_type,expression', FUNCTION_CASES)
 def test_saved_function_candidate_uses_source_return_type_and_has_no_program_task(tmp_path, monkeypatch,
         filename, logical, return_type, expression):
@@ -649,6 +683,7 @@ def test_saved_function_candidate_uses_source_return_type_and_has_no_program_tas
     assert selected['return_type'] == return_type
 
 
+@pytest.mark.private_materials
 def test_native_plan_and_gui_coverage_do_not_block_an_offline_function_projection(tmp_path, monkeypatch):
     import application.native_st as native_st
     def unavailable(*args, **kwargs):
@@ -665,6 +700,7 @@ def test_native_plan_and_gui_coverage_do_not_block_an_offline_function_projectio
     assert payload['metadata']['validation']['gx_compile'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_generic_st_edit_preserves_original_q13udv_fb_interface_and_instance_rows():
     raw = authored_st_project('oph032-q13udv.gxw')
     logical = 'TrafficLamp.Program.pou'
@@ -682,6 +718,7 @@ def test_generic_st_edit_preserves_original_q13udv_fb_interface_and_instance_row
     assert result.report['definition_after']['kind'] == 'function_block'
 
 
+@pytest.mark.private_materials
 @settings(max_examples=4, deadline=None, derandomize=True, database=None)
 @given(value=st.integers(min_value=-300, max_value=300), comment=st.text(alphabet='ABC中文😀', max_size=80))
 def test_existing_native_function_body_variants_keep_header_return_and_input_records(value, comment):
@@ -697,6 +734,7 @@ def test_existing_native_function_body_variants_keep_header_return_and_input_rec
     assert result.report['definition_after']['return_type'] == 'INT'
 
 
+@pytest.mark.private_materials
 def test_native_l02s_st_witness_grows_and_shrinks_existing_body_and_declarations_without_native_runtime(monkeypatch):
     import ctypes
     import json
@@ -749,6 +787,7 @@ def test_native_l02s_st_witness_grows_and_shrinks_existing_body_and_declarations
     assert final.report['write_backend'] == 'offline'
 
 
+@pytest.mark.private_materials
 def test_original_retain_declaration_edits_remain_available_without_changing_the_fbd_body():
     import json
     from application.gxw_files import read_source
@@ -774,6 +813,7 @@ def test_original_retain_declaration_edits_remain_available_without_changing_the
     assert result.report['validation']['compile_state'] == 'stale'
 
 
+@pytest.mark.private_materials
 def test_existing_structure_input_formal_and_st_body_share_a_source_bound_draft_transaction(monkeypatch):
     from dataclasses import replace
     import ctypes
@@ -876,6 +916,7 @@ def test_global_declaration_rejects_bad_xy_iec_and_system_pool_overlap(declarati
     assert draft.data
 
 
+@pytest.mark.private_materials
 def test_gxw_review_one_assignment_changes_only_its_source_not_the_graph():
     import json
     from application.project_review import compare_reviews, review_bytes

@@ -1269,6 +1269,7 @@ def test_every_native_menu_target_has_the_official_language_matrix(profile):
             assert chosen['use_labels'] == mode['labels_required']
 
 
+@pytest.mark.private_materials
 def test_all_declared_creation_modes_keep_cpu_and_language_in_native_menu_witness():
     import json
     from pathlib import Path

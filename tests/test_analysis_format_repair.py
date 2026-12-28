@@ -3,6 +3,8 @@
 
 """A malformed real GLM flowchart must not strand an analysis draft."""
 
+from functools import cache
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import copy
 import json
@@ -451,7 +453,8 @@ def test_bound_source_without_its_own_evidence_stays_pending_without_model_repai
     assert normalized["missing_info"] == draft["missing_info"]
 
 
-@pytest.mark.parametrize("case", json.loads((private_path('tests/fixtures/analysis_bound_evidence.json')).read_text(encoding="utf-8"))["cases"],
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(lambda: json.loads((private_path('tests/fixtures/analysis_bound_evidence.json')).read_text(encoding="utf-8"))["cases"]),
                          ids=lambda case: case["id"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("allow_repair", [False, True])
@@ -715,9 +718,12 @@ def test_analysis_prompt_contains_valid_json_examples():
     }
 
 
-SFTL_FIXTURE = json.loads((private_path('tests/fixtures/analysis_sftl_repair.json')).read_text(encoding="utf-8"))
+@cache
+def _load_sftl_fixture():
+    return json.loads((private_path('tests/fixtures/analysis_sftl_repair.json')).read_text(encoding="utf-8"))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("responses", [False, True])
 def test_real_sftl_draft_repairs_claims_and_freezes_every_other_field(stream, responses):
@@ -726,9 +732,9 @@ def test_real_sftl_draft_repairs_claims_and_freezes_every_other_field(stream, re
     from model_runtime.provider import _ProviderState, _chat_message, _response_input
     from responses_fixture import response_body
 
-    text = SFTL_FIXTURE["request"]
-    raw = SFTL_FIXTURE["first_response"]
-    patch = json.dumps(SFTL_FIXTURE["repair_response"], ensure_ascii=False)
+    text = _load_sftl_fixture()["request"]
+    raw = _load_sftl_fixture()["first_response"]
+    patch = json.dumps(_load_sftl_fixture()["repair_response"], ensure_ascii=False)
     origin = ("offline", "captured-profile", "test-scope")
     class ReplayProvider(Provider):
         def stream(self, request):
@@ -775,13 +781,14 @@ def test_real_sftl_draft_repairs_claims_and_freezes_every_other_field(stream, re
     assert not any(c["semantic"] == "FIRST_SCAN" for c in normalized["execution_semantics"])
     assert any("手工逐位移位" in "".join(c["evidence"]) for c in response.repair_receipt["retained_text"])
     plan = plan_analysis_repair(base, text)
-    assert set(c["path"] for c in plan["targets"]) == set(p["path"] for p in SFTL_FIXTURE["repair_response"]["repairs"])
+    assert set(c["path"] for c in plan["targets"]) == set(p["path"] for p in _load_sftl_fixture()["repair_response"]["repairs"])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("damage", ["extra_path", "duplicate", "missing", "changed_instance", "changed_scope", "fake_evidence", "drop_target", "invent_scan", "full_object"])
 def test_local_repair_rejects_untrusted_changes_without_leaking_or_third_call(damage):
     from application.analysis_results import AnalysisProtocolError
-    patch = copy.deepcopy(SFTL_FIXTURE["repair_response"])
+    patch = copy.deepcopy(_load_sftl_fixture()["repair_response"])
     rows = patch["repairs"]
     if damage == "extra_path":
         rows.append({"path": "/missing_info", "value": []})
@@ -790,7 +797,7 @@ def test_local_repair_rejects_untrusted_changes_without_leaking_or_third_call(da
     elif damage == "missing":
         rows.pop()
     elif damage == "full_object":
-        patch = json.loads(SFTL_FIXTURE["first_response"])
+        patch = json.loads(_load_sftl_fixture()["first_response"])
     elif damage == "invent_scan":
         rows[0]["value"] = [{"trigger": {"kind": "first_scan", "source_devices": []}, "evidence": ["PLC："]}]
     elif damage == "drop_target":
@@ -804,13 +811,13 @@ def test_local_repair_rejects_untrusted_changes_without_leaking_or_third_call(da
         else:
             claim["evidence"] = ["invented evidence"]
     raw_patch = json.dumps(patch, ensure_ascii=False)
-    provider = Provider(SFTL_FIXTURE["first_response"], raw_patch)
+    provider = Provider(_load_sftl_fixture()["first_response"], raw_patch)
     content, reasoning = [], []
     with api.provider_scope(provider), response_policy_scope(enforce_language=False), pytest.raises(AnalysisProtocolError) as rejected:
-        api._request_analysis_response([UserMessage(SFTL_FIXTURE["request"])], stream=True,
+        api._request_analysis_response([UserMessage(_load_sftl_fixture()["request"])], stream=True,
             on_content_chunk=content.append, on_reasoning_chunk=reasoning.append)
     assert len(provider.requests) == 2 and content == reasoning == []
-    assert [a.message.content for a in rejected.value.raw_attempts] == [SFTL_FIXTURE["first_response"], raw_patch]
+    assert [a.message.content for a in rejected.value.raw_attempts] == [_load_sftl_fixture()["first_response"], raw_patch]
 
 
 def test_repair_metadata_cannot_be_forged_by_model(monkeypatch):
@@ -853,23 +860,24 @@ def test_lossless_representation_normalization_is_idempotent(container, alias, c
     assert repeated == normalized and second_changes == []
 
 
+@pytest.mark.private_materials
 @given(order=st.permutations(range(6)), summary=st.text(max_size=50), question=st.text(max_size=50),
        metadata=st.dictionaries(st.text(min_size=1, max_size=8), st.integers(), max_size=5))
 def test_patch_splices_freeze_nonfailed_fields_and_never_lose_specified_targets(order, summary, question, metadata):
     from application.analysis_repair import plan_analysis_repair, apply_analysis_repair
     from plc.specification.explicit_constraint_claims import compile_explicit_constraint_claims
-    raw = json.loads(SFTL_FIXTURE["first_response"])
+    raw = json.loads(_load_sftl_fixture()["first_response"])
     raw["summary"] = summary
     raw["missing_info"] = [{"question": question, "required": True, "options": ["待确认"]}]
     raw["opaque_metadata"] = metadata
     before = copy.deepcopy(raw)
-    plan = plan_analysis_repair(raw, SFTL_FIXTURE["request"])
-    patch = {"repairs": [copy.deepcopy(SFTL_FIXTURE["repair_response"]["repairs"][i]) for i in order]}
-    merged, receipt = apply_analysis_repair(plan, patch, SFTL_FIXTURE["request"])
+    plan = plan_analysis_repair(raw, _load_sftl_fixture()["request"])
+    patch = {"repairs": [copy.deepcopy(_load_sftl_fixture()["repair_response"]["repairs"][i]) for i in order]}
+    merged, receipt = apply_analysis_repair(plan, patch, _load_sftl_fixture()["request"])
     for key in raw.keys() - {"explicit_constraint_claims", "execution_intent_claims"}:
         assert merged[key] == before[key]
     assert raw == before
-    compiled = compile_explicit_constraint_claims(merged["explicit_constraint_claims"], SFTL_FIXTURE["request"])
+    compiled = compile_explicit_constraint_claims(merged["explicit_constraint_claims"], _load_sftl_fixture()["request"])
     exact = [op["instance"] for op in compiled["operations"] if op["kind"] == "instruction_instance"]
     assert exact == [
         {"opcode": "SFTL", "operands": ["M10", "M100", "K128", "K1"]},
@@ -879,13 +887,14 @@ def test_patch_splices_freeze_nonfailed_fields_and_never_lose_specified_targets(
     assert compiled["rejected"] == [] and len(receipt["model_paths"]) == 6
 
 
+@pytest.mark.private_materials
 def test_internal_patch_does_not_reach_provisional_preview():
-    raw_patch = json.dumps(SFTL_FIXTURE["repair_response"], ensure_ascii=False)
-    provider, previews = Provider(SFTL_FIXTURE["first_response"], raw_patch), []
+    raw_patch = json.dumps(_load_sftl_fixture()["repair_response"], ensure_ascii=False)
+    provider, previews = Provider(_load_sftl_fixture()["first_response"], raw_patch), []
     with api.provider_scope(provider), response_policy_scope(enforce_language=False, on_preview=previews.append):
-        api._request_analysis_response([UserMessage(SFTL_FIXTURE["request"])], stream=True)
+        api._request_analysis_response([UserMessage(_load_sftl_fixture()["request"])], stream=True)
     contents = [p.text for p in previews if p.kind == "content"]
-    assert contents == [SFTL_FIXTURE["first_response"]] and raw_patch not in contents
+    assert contents == [_load_sftl_fixture()["first_response"]] and raw_patch not in contents
 
 
 def test_method_only_failed_device_candidate_retains_exact_text_in_receipt():
@@ -916,6 +925,7 @@ def test_local_representation_conversion_needs_no_model_call_and_no_evidence_fil
     assert response.repair_receipt["model_paths"] == [] and response.repair_receipt["local"]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("stream", [False, True])
 def test_sftl_first_analysis_with_grounded_targets_finishes_in_one_call(monkeypatch, stream):
     monkeypatch.setattr(api, "_build_knowledge_context", lambda *args, **kwargs: "")
@@ -938,7 +948,7 @@ def test_sftl_first_analysis_with_grounded_targets_finishes_in_one_call(monkeypa
     repairs = []
     function = api.analyze_requirement_streaming if stream else api.analyze_requirement
     with api.provider_scope(provider):
-        result = function(SFTL_FIXTURE["request"], on_format_repair=lambda: repairs.append(True))
+        result = function(_load_sftl_fixture()["request"], on_format_repair=lambda: repairs.append(True))
     assert len(provider.requests) == 1 and repairs == []
     assert result["missing_info"] == first["missing_info"]
     assert result["approaches"][0]["generation_contract"]["required_structures"] == ["self_hold", "edge_trigger"]

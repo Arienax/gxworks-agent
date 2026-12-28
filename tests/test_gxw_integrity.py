@@ -4,6 +4,7 @@
 """Existing native save fields around the nested CFB, independent of PLC syntax."""
 from __future__ import annotations
 
+from tests.private_materials import private_cases
 from functools import lru_cache
 
 from hypothesis import given, settings, strategies as st
@@ -35,6 +36,7 @@ def _source_stream(outer):
                 if logical.endswith('.pou'))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('saved,suffix_bytes', [(False, 0), (True, 64)])
 def test_native_integrity_controls_and_noop_are_exact(saved, suffix_bytes):
     outer = _native_outer(saved)
@@ -49,6 +51,7 @@ def test_native_integrity_controls_and_noop_are_exact(saved, suffix_bytes):
         'size_changes_supported': not suffix_bytes}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('member', ['history.xml', 'Project.gd2', '_hdb'])
 def test_corrupt_native_records_are_distinguished_from_unknown_layout(member):
     outer = dict(_native_outer())
@@ -64,6 +67,7 @@ def test_corrupt_native_records_are_distinguished_from_unknown_layout(member):
         read_project_hdb(outer)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('entry', [b'unknown envelope', b'A' * 64])
 def test_unknown_nonempty_native_envelope_is_not_discarded(entry):
     outer = dict(_native_outer(), **{'Project.gd2': entry})
@@ -90,6 +94,7 @@ def test_ordinary_projects_never_acquire_a_native_table(empty_entry):
     assert result['history.xml'] == b'history'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('size', [0, 1, 4095, 4096, 9000])
 def test_aligned_native_container_supports_growth_shrink_and_unchanged_payloads(size):
     outer = _native_outer()
@@ -105,6 +110,7 @@ def test_aligned_native_container_supports_growth_shrink_and_unchanged_payloads(
     assert allocations and actual.active
 
 
+@pytest.mark.private_materials
 @settings(max_examples=20, deadline=None, derandomize=True)
 @given(replacement=st.binary(min_size=0, max_size=6000))
 def test_native_transaction_retains_independent_payloads_for_arbitrary_edits(replacement):
@@ -122,6 +128,7 @@ def test_native_transaction_retains_independent_payloads_for_arbitrary_edits(rep
     assert rebuild_project_integrity(restored, updated, restored.data) == updated
 
 
+@pytest.mark.private_materials
 def test_partial_native_suffix_is_preserved_and_size_changes_refused():
     outer = _native_outer(True)
     envelope = read_project_hdb(outer)
@@ -138,6 +145,7 @@ def test_partial_native_suffix_is_preserved_and_size_changes_refused():
     assert envelope.payloads[stream] == original
 
 
+@pytest.mark.private_materials
 def test_failed_multi_stream_transaction_does_not_mutate_the_baseline():
     outer = _native_outer()
     envelope = read_project_hdb(outer)
@@ -149,6 +157,7 @@ def test_failed_multi_stream_transaction_does_not_mutate_the_baseline():
     assert rebuild_project_integrity(envelope, outer, envelope.data) == outer
 
 
+@pytest.mark.private_materials
 def test_missing_integrity_input_is_corrupt_not_a_plain_project():
     outer = dict(_native_outer())
     del outer['securitylevel.xml']
@@ -157,6 +166,7 @@ def test_missing_integrity_input_is_corrupt_not_a_plain_project():
         read_project_hdb(outer)
 
 
+@pytest.mark.private_materials
 def test_diagnostic_readers_share_native_active_envelope_and_preserve_rejections(monkeypatch):
     """ST readback uses these inventories; the envelope oracle is native saved.
 
@@ -230,7 +240,8 @@ def _native_partial_outer(case_id):
                 archive.read(case['cgtable_member']))
 
 
-@pytest.mark.parametrize('case', _native_partial_cases()['cases'], ids=lambda row: row['id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(lambda: _native_partial_cases()['cases']), ids=lambda row: row['id'])
 def test_native_saved_partial_final_stream_is_live_data_with_exact_noop(case):
     """Independent Q13UDV/Q06UDV/Q25PH SaveProject and cold-read controls."""
     from gxw.integrity import INTEGRITY_TABLE_BYTES
@@ -252,6 +263,7 @@ def test_native_saved_partial_final_stream_is_live_data_with_exact_noop(case):
         'size_changes_supported': True}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('change', ['grow', 'shrink_to_mini'])
 def test_native_partial_stream_can_be_edited_after_padding_without_losing_other_payloads(change):
     case = _native_partial_cases()['cases'][0]
@@ -283,6 +295,7 @@ def _resign_native_body(outer, body):
     return updated
 
 
+@pytest.mark.private_materials
 @settings(max_examples=12, deadline=None, derandomize=True)
 @given(missing=st.integers(min_value=1, max_value=64), extra=st.binary(min_size=1, max_size=64))
 def test_native_partial_stream_never_repairs_missing_data_or_consumes_unexplained_bytes(missing, extra):
@@ -303,6 +316,7 @@ def test_native_partial_stream_never_repairs_missing_data_or_consumes_unexplaine
         read_project_hdb(unknown)
 
 
+@pytest.mark.private_materials
 def test_native_partial_orphan_allocated_sector_is_still_unsupported():
     import struct
     from gxw.container import CompoundFile, ENDOFCHAIN, FREESECT
@@ -332,6 +346,7 @@ def _native_fat_boundary_control():
                 archive.read(fixture['historical_table_member']))
 
 
+@pytest.mark.private_materials
 def test_native_resave_prior_table_crossing_fat_capacity_is_opaque_and_noop_exact():
     from gxw.integrity import INTEGRITY_TABLE_BYTES
     from gxw.project_metadata import project_stream_mapping
@@ -361,6 +376,7 @@ def test_native_resave_prior_table_crossing_fat_capacity_is_opaque_and_noop_exac
         replace_hdb_streams(envelope, {stream: envelope.payloads[stream] + b'growth'})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['unrecognized_table', 'incomplete_table', 'allocated_history_sector'])
 def test_native_resave_fat_boundary_does_not_admit_unknown_or_allocated_tails(damage):
     import struct

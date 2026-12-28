@@ -255,6 +255,7 @@ def test_export_gxw_decoder_uses_same_source_without_repairing_stored_width():
     assert instruction_step_width("WSFL", ["D0", "D10", "K56", "K1"], plc_model="FX3U").steps == 9
 
 
+@pytest.mark.private_materials
 def test_export_existing_native_csv_width_fixtures():
     path = private_path('tests/fixtures/gxw_token_native_20260919.json')
     cases = json.loads(path.read_text(encoding="utf-8"))["cases"]

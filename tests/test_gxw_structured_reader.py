@@ -103,6 +103,7 @@ def offline_fbd_project(index):
         return archive.read(entry['member']), entry
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', range(615))
 def test_original_fbd_corpus_bounds_named_commented_networks_and_opaque_records(index):
     expected = offline_fbd_corpus()['sources'][index]
@@ -115,6 +116,7 @@ def test_original_fbd_corpus_bounds_named_commented_networks_and_opaque_records(
     assert len(program.trailer) == 24
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['first_count', 'second_count', 'terminator', 'records', 'size'])
 def test_network_string_preservation_never_relaxes_framing(damage):
     from src.gxw.models import GXWFormatError

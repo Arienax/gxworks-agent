@@ -16,6 +16,9 @@ from gxw.compiler_call_tree import parse_compiler_call_tree
 from gxw.lossless import sha256
 from gxw.models import GXWFormatError
 
+pytestmark = pytest.mark.private_materials
+
+
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = private_path('research/' + 'evidence/gxw-calltree-20260920.zip')
 

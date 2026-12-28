@@ -3,9 +3,10 @@
 
 """Native CSV declaration oracles, preservation, and transactional project edits."""
 
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 from dataclasses import replace
-from functools import lru_cache
+from functools import cache, lru_cache
 import json
 from pathlib import Path
 import struct
@@ -22,19 +23,54 @@ from src.gxw.structured_pou import parse_structured_pou
 from src.gxw.structured_pou_writer import replace_node_symbol
 
 
+pytestmark = pytest.mark.private_materials
+
+
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE = json.loads((private_path('tests/fixtures/gxw_declarations_20260910.json')).read_text())
-SIZED_STRINGS = json.loads((private_path('tests/fixtures/gxw_sized_string_declarations.json')).read_text())
-STRUCTURES = json.loads((private_path('tests/fixtures/gxw_structure_declarations_native.json')).read_text(encoding="utf-8"))["cases"]
-CREATED_STRUCTURES = json.loads((private_path('tests/fixtures/gxw_created_structure_instance_native.json')).read_text(encoding="utf-8"))["cases"]
-ARRAY_BOUNDS = json.loads((private_path('tests/fixtures/gxw_array_bound_declarations_native.json')).read_text(encoding="utf-8"))["cases"]
-FLAT_STRUCTURES = json.loads((private_path('tests/fixtures/gxw_flat_project_structures_native.json')).read_text(encoding="utf-8"))["cases"]
-ROOT_ARRAYS = json.loads((private_path('tests/fixtures/gxw_flat_project_structures_native.json')).read_text(encoding="utf-8"))["root_array_controls"]["cases"]
-IMPORTED_LIBRARY = json.loads((private_path('tests/fixtures/gxw_imported_library_declarations_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_native():
+    return json.loads((private_path('tests/fixtures/gxw_declarations_20260910.json')).read_text())
+
+
+@cache
+def _load_sized_strings():
+    return json.loads((private_path('tests/fixtures/gxw_sized_string_declarations.json')).read_text())
+
+
+@cache
+def _load_structures():
+    return json.loads((private_path('tests/fixtures/gxw_structure_declarations_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_created_structures():
+    return json.loads((private_path('tests/fixtures/gxw_created_structure_instance_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_array_bounds():
+    return json.loads((private_path('tests/fixtures/gxw_array_bound_declarations_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_flat_structures():
+    return json.loads((private_path('tests/fixtures/gxw_flat_project_structures_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_root_arrays():
+    return json.loads((private_path('tests/fixtures/gxw_flat_project_structures_native.json')).read_text(encoding="utf-8"))["root_array_controls"]["cases"]
+
+
+@cache
+def _load_imported_library():
+    return json.loads((private_path('tests/fixtures/gxw_imported_library_declarations_native.json')).read_text(encoding="utf-8"))["cases"]
 
 
 def document(case="dtypes", logical="1.Labels.lh"):
-    return parse_declarations(bytes.fromhex(NATIVE[case][logical]), logical_name=logical)
+    return parse_declarations(bytes.fromhex(_load_native()[case][logical]), logical_name=logical)
 
 
 @lru_cache(maxsize=1)
@@ -152,7 +188,7 @@ def test_source_library_decoding_is_bounded_and_framing_preserves_every_byte():
         decode_library_archive(archive[:-5])
 
 
-@pytest.mark.parametrize("case", list(NATIVE))
+@pytest.mark.parametrize("case", private_cases(lambda: list(_load_native())))
 @pytest.mark.parametrize("logical", ["1.Labels.lh", "Global1.gh"])
 def test_native_tables_are_lossless(case, logical):
     doc = document(case, logical)
@@ -175,7 +211,7 @@ def test_constant_class_and_value_match_native_record():
     assert [serialize_label(r) for r in generated.rows] == [r.raw for r in document("dconst").rows]
 
 
-@pytest.mark.parametrize("case", SIZED_STRINGS["cases"], ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", private_cases(lambda: _load_sized_strings()["cases"]), ids=lambda c: c["name"])
 def test_sized_string_edits_match_independently_saved_native_rows(case):
     empty = document("d0")
     header = bytearray(empty.header)
@@ -196,7 +232,7 @@ def array_bound_document(case, *following):
     return parse_declarations(raw, logical_name=case["logical_name"])
 
 
-@pytest.mark.parametrize("case", ARRAY_BOUNDS, ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", private_cases(_load_array_bounds), ids=lambda c: c["name"])
 def test_array_bound_edits_match_original_native_saved_rows(case):
     source = array_bound_document(case)
     edit = {"name": case["target"], "data_type": case["data_type"]}
@@ -224,7 +260,7 @@ def test_generated_array_bound_edit_sequences_only_change_requested_bytes():
         return raw[:start] + struct.pack("<I", len(encoded) // 2) + encoded + raw[end:]
 
     @settings(max_examples=80, deadline=None, derandomize=True, database=None)
-    @given(case=st.sampled_from(ARRAY_BOUNDS),
+    @given(case=st.sampled_from(_load_array_bounds()),
            lower_bounds=st.lists(st.tuples(st.integers(-40, 40), st.integers(-40, 40)), min_size=1, max_size=12),
            initial_override=st.booleans())
     def check(case, lower_bounds, initial_override):
@@ -268,7 +304,7 @@ def test_generated_array_bound_edit_sequences_only_change_requested_bytes():
     ("ARRAY [0..1] OF BOOL", "ARRAY [1..2] OF BOOL", "variable", 1, 1, "[2(FALSE)]"),
 ])
 def test_array_type_transitions_rebuild_dependent_fields(old_type, new_type, kind, code, marker, initial):
-    source = array_bound_document(ARRAY_BOUNDS[0])
+    source = array_bound_document(_load_array_bounds()[0])
     source = replace(source, rows=(replace(source.rows[0], data_type=old_type, initial_value=""),))
     edit = {"name": source.rows[0].name, "data_type": new_type}
     if kind is not None:
@@ -300,7 +336,7 @@ def test_unknown_type_and_opaque_fields_survive_comment_and_name_edits():
     assert renamed.rows[0] == replace(odd, comment="new", name="renamed")
 
 
-@pytest.mark.parametrize("case", STRUCTURES + CREATED_STRUCTURES, ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", private_cases(lambda: _load_structures() + _load_created_structures()), ids=lambda c: c["id"])
 def test_structure_extensions_keep_following_rows_aligned_during_bound_edits(case):
     base = document("dglobal", "Global1.gh")
     header = bytearray(base.header)
@@ -349,7 +385,7 @@ def test_created_structure_cache_does_not_accept_unobserved_extension_shapes(cha
     base = document("dglobal", "Global1.gh")
     header = bytearray(base.header)
     struct.pack_into("<I", header, base.count_offset, 2)
-    raw = bytes(header) + bytes.fromhex(CREATED_STRUCTURES[0]["row_hex"]) + base.rows[-1].raw + base.trailer
+    raw = bytes(header) + bytes.fromhex(_load_created_structures()[0]["row_hex"]) + base.rows[-1].raw + base.trailer
     native = parse_declarations(raw, logical_name=base.logical_name)
     changed = replace(native.rows[0], **changes)
     with pytest.raises(GXWFormatError, match="address extension outside"):
@@ -361,7 +397,7 @@ def test_created_global_structure_cache_does_not_certify_a_local_declaration():
     base = document("d0")
     header = bytearray(base.header)
     struct.pack_into("<I", header, base.count_offset, 1)
-    raw = bytes(header) + bytes.fromhex(CREATED_STRUCTURES[0]["row_hex"]) + base.trailer
+    raw = bytes(header) + bytes.fromhex(_load_created_structures()[0]["row_hex"]) + base.trailer
     with pytest.raises(GXWFormatError, match="address extension outside"):
         parse_declarations(raw, logical_name=base.logical_name)
 
@@ -416,7 +452,7 @@ def test_structure_source_member_boundaries_are_not_ordinary_label_rows():
         parse_structure_declarations(raw[:54] + struct.pack("<I", 0xffffffff) + raw[58:], logical_name=parsed.logical_name)
 
 
-@pytest.mark.parametrize('case', FLAT_STRUCTURES, ids=lambda case: case['cpu'])
+@pytest.mark.parametrize('case', private_cases(_load_flat_structures), ids=lambda case: case['cpu'])
 def test_native_created_project_members_follow_original_typed_getters_with_zero_caches(case):
     import base64
     source = case['structure']
@@ -437,7 +473,7 @@ def test_native_created_project_members_follow_original_typed_getters_with_zero_
         assert serialize_declarations(declaration) == declaration.raw
 
 
-@pytest.mark.parametrize('case', ROOT_ARRAYS, ids=lambda case: case['name'])
+@pytest.mark.parametrize('case', private_cases(_load_root_arrays), ids=lambda case: case['name'])
 def test_native_root_structure_array_parameters_keep_raw_caches_and_following_rows(case):
     import base64
     from src.gxw.declarations import _Reader
@@ -464,7 +500,7 @@ def test_native_root_structure_array_parameters_keep_raw_caches_and_following_ro
     assert len(reread.rows) == len(source.rows)
 
 
-@pytest.mark.parametrize('case', ROOT_ARRAYS, ids=lambda case: case['name'])
+@pytest.mark.parametrize('case', private_cases(_load_root_arrays), ids=lambda case: case['name'])
 def test_structure_array_address_edits_match_independent_native_fields(case):
     import base64
     from src.gxw.declarations import structure_address_fields
@@ -485,7 +521,7 @@ def test_structure_array_address_edits_match_independent_native_fields(case):
 
 def test_scalar_structure_member_addresses_match_independent_native_pairs():
     from src.gxw.declarations import _string, structure_address_fields
-    case = CREATED_STRUCTURES[0]
+    case = _load_created_structures()[0]
     base = document('dglobal', 'Global1.gh')
     raw = bytes.fromhex(case['row_hex'])
     source = replace(base, rows=(parse_declarations(
@@ -583,7 +619,7 @@ def test_simultaneous_declaration_renames_bind_original_rows_before_namespace_ch
 ])
 def test_root_structure_array_zero_cache_does_not_accept_unobserved_source_shapes(changes):
     import base64
-    case = ROOT_ARRAYS[0]
+    case = _load_root_arrays()[0]
     source = parse_declarations(base64.b64decode(case['declarations'][case['root_table']]), logical_name=case['root_table'])
     changed = replace(source, rows=tuple(replace(row, **changes) if row.name == case['root_name'] else row for row in source.rows))
     with pytest.raises(GXWFormatError, match='address extension outside'):
@@ -595,7 +631,7 @@ def test_root_structure_array_zero_cache_does_not_accept_unobserved_source_shape
 def test_root_structure_array_rejects_unknown_word_bit_flag_without_shifting_rows(flag):
     import base64
     from src.gxw.declarations import _string
-    case = ROOT_ARRAYS[0]
+    case = _load_root_arrays()[0]
     source = parse_declarations(base64.b64decode(case['declarations'][case['root_table']]), logical_name=case['root_table'])
     root = next(row for row in source.rows if row.name == case['root_name'])
     native = case['native_parameters']
@@ -608,7 +644,7 @@ def test_root_structure_array_rejects_unknown_word_bit_flag_without_shifting_row
 
 def test_created_root_structure_array_does_not_certify_local_declaration_storage():
     import base64
-    case = ROOT_ARRAYS[0]
+    case = _load_root_arrays()[0]
     global_ = parse_declarations(base64.b64decode(case['declarations'][case['root_table']]), logical_name=case['root_table'])
     root = next(row for row in global_.rows if row.name == case['root_name'])
     local = document('d0')
@@ -670,7 +706,7 @@ def test_declaration_only_write_grows_both_nested_layers():
 
 
 def imported_library_document():
-    case = IMPORTED_LIBRARY['imported']
+    case = _load_imported_library()['imported']
     return parse_declarations(bytes.fromhex(case['raw_hex']), logical_name=case['logical_name'])
 
 
@@ -762,10 +798,10 @@ def test_created_project_inout_cache_requires_project_fb_ownership():
 
 
 def test_native_imported_library_inout_retains_address_extension_and_following_rows():
-    case = IMPORTED_LIBRARY['source']
+    case = _load_imported_library()['source']
     before = parse_declarations(bytes.fromhex(case['raw_hex']), logical_name=case['logical_name'])
     after = imported_library_document()
-    assert serialize_declarations(after) == bytes.fromhex(IMPORTED_LIBRARY['imported']['raw_hex'])
+    assert serialize_declarations(after) == bytes.fromhex(_load_imported_library()['imported']['raw_hex'])
     assert after.owner_name == before.owner_name == 'MC_Power_JEC'
     assert len(after.rows) == len(before.rows) == 22
     old, new = before.rows[0], after.rows[0]
@@ -799,7 +835,7 @@ def test_imported_library_cache_does_not_certify_project_local_storage():
         parse_declarations(source.raw, logical_name='MC_Power_JEC.Variables.lh')
 
 
-@pytest.mark.parametrize('case', json.loads(private_path('tests/fixtures/gxw_structure_class_edits_native.json').read_text(encoding='utf-8'))['cases'],
+@pytest.mark.parametrize('case', private_cases(lambda: json.loads(private_path('tests/fixtures/gxw_structure_class_edits_native.json').read_text(encoding='utf-8'))['cases']),
                          ids=lambda case: case['id'])
 def test_existing_structure_formal_direction_edit_matches_native_saved_zero_and_library_caches(case):
     import base64

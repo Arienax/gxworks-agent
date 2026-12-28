@@ -266,6 +266,22 @@ The generation and model workflows run their explicitly listed public contract
 tests; adding a test file to a PR does not automatically select the entire suite.
 These workflows do not build executable packages or the production Web bundle.
 
+Run the public tests without the external materials checkout from the repository root.
+
+```powershell
+$env:GXW2_KNOWLEDGE_MODE = "references_only"
+python -m pytest -m "not private_materials"
+```
+
+Tests that need archived projects, captured responses or historical research
+use `pytest.mark.private_materials`. With no checkout, an unfiltered run skips
+those cases. To include them, set `GXWORKS_AGENT_PRIVATE_ROOT` to the external
+checkout and run the relevant files, optionally with `-m private_materials`.
+Use `tests.private_materials.require_private_path` for individual inputs and
+`private_cases` for parameter lists loaded during collection. Keep public
+examples in mixed modules independently runnable. Missing evidence skips a
+case. Invalid evidence still fails.
+
 Captured-response replay in `test_analysis_format_repair.py` and
 `test_intent_evidence_handoff.py`, private definition coverage in
 `test_instruction_fact_context.py`, and original-corpus/ledger alignment in

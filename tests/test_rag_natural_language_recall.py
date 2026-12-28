@@ -79,6 +79,7 @@ def test_explicit_loop_instruction_remains_discoverable(query):
     assert results[0].get("manual_type") != "third_party_skill"
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("query", [PROSE_QUERIES[0], PROSE_QUERIES[2], "FX3U T20 preset 2.5 seconds",
     "FX3U 定时器 T7 的 K 值和时间基准"])
 def test_timer_preset_question_retains_complete_model_range_evidence(query):

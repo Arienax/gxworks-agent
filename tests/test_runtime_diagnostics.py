@@ -249,6 +249,7 @@ def test_valid_response_bytes_and_event_callbacks_unchanged(tmp_path):
     assert 'PRIVATE_RESULT' not in json.dumps(rows(tmp_path))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("stream", [False, True])
 def test_analysis_diagnostics_preserve_original_response_and_internal_patch(tmp_path, stream):
     from application import model_api as api

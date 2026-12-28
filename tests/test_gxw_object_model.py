@@ -2,11 +2,12 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 from copy import deepcopy
 import base64
 from dataclasses import replace
-from functools import lru_cache
+from functools import cache, lru_cache
 import json
 from itertools import permutations
 from pathlib import Path
@@ -32,7 +33,8 @@ def _blank_menu_cases():
                    if r['selected_type'] == '结构化工程' and '结构化梯形图/FBD' in r['languages']})
 
 
-@pytest.mark.parametrize('cpu', _blank_menu_cases())
+@pytest.mark.private_materials
+@pytest.mark.parametrize('cpu', private_cases(_blank_menu_cases))
 def test_blank_fbd_templates_keep_each_native_cpu_and_support_an_independent_edit(cpu):
     from src.gxw.native_diagnostics import native_validation_source_plan
     from src.gxw.project_templates import blank_fbd_baseline, blank_fbd_models
@@ -72,6 +74,7 @@ def test_blank_fbd_template_rejects_unknown_and_parameter_only_targets(cpu):
         blank_fbd_baseline(cpu)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', [0, 41, 245, 472, 510, 600, 602, 603])
 def test_offline_original_fbd_adds_variables_nodes_and_connections_in_one_source_transaction(index, monkeypatch):
     from src.gxw.connectivity import build_connectivity_graph
@@ -118,6 +121,7 @@ def test_offline_original_fbd_adds_variables_nodes_and_connections_in_one_source
     assert result.report['write_backend'] == 'offline' and result.report['compile_state'] == 'stale'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', [0, 41, 600, 602])
 def test_offline_original_existing_fb_new_instance_and_port_edit_preserve_definition_and_original_nodes(index):
     from src.gxw.offline_project import read_offline_project
@@ -166,6 +170,7 @@ def test_offline_original_existing_fb_new_instance_and_port_edit_preserve_defini
     assert [node.raw for node in deleted.program.nodes] == [node.raw for node in context.program.nodes]
 
 
+@pytest.mark.private_materials
 def test_offline_fbd_reader_preserves_usable_source_when_other_declaration_tables_are_unreadable():
     from tests.test_gxw_structured_reader import offline_fbd_project
     raw, expected = offline_fbd_project(6)
@@ -177,6 +182,7 @@ def test_offline_fbd_reader_preserves_usable_source_when_other_declaration_table
     assert generate_object_project(graph, baseline=raw).data == raw
 
 
+@pytest.mark.private_materials
 def test_offline_fbd_noop_and_unrelated_edits_do_not_repair_an_unresolved_fb_instance():
     from src.gxw.declarations import edit_declarations, serialize_declarations
     from src.gxw.project_writer import write_project_replacements
@@ -197,6 +203,7 @@ def test_offline_fbd_noop_and_unrelated_edits_do_not_repair_an_unresolved_fb_ins
     assert saved.declarations[table].raw == context.declarations[table].raw
 
 
+@pytest.mark.private_materials
 def test_offline_fbd_constant_only_ports_bind_the_cpu_selected_formal_and_reject_wrong_formals():
     from tests.test_gxw_structured_reader import offline_fbd_project
     raw, expected = offline_fbd_project(602)
@@ -210,6 +217,7 @@ def test_offline_fbd_constant_only_ports_bind_the_cpu_selected_formal_and_reject
         context.sources.callable(wrong)
 
 
+@pytest.mark.private_materials
 def test_offline_fbd_project_enable_options_bind_formals_and_construct_new_instances():
     from tests.test_gxw_structured_reader import offline_fbd_project
     raw, expected = offline_fbd_project(245)
@@ -234,6 +242,7 @@ def test_offline_fbd_project_enable_options_bind_formals_and_construct_new_insta
     assert [item.raw for item in saved.program.nodes if item.symbol!='NewMov4'] == [item.raw for item in context.program.nodes]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage',['status','position','unbound','record_type','opaque_tail'])
 def test_offline_callable_prototype_rejects_wrong_binding_and_incomplete_records(damage):
     from tests.test_gxw_structured_reader import offline_fbd_project
@@ -250,6 +259,7 @@ def test_offline_callable_prototype_rejects_wrong_binding_and_incomplete_records
     with pytest.raises(GXWFormatError):sources.source_prototype(node)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('change',['negated','formal_type'])
 def test_offline_callable_prototype_keeps_negation_and_current_declared_types(change):
     from tests.test_gxw_structured_reader import offline_fbd_project
@@ -300,6 +310,7 @@ def test_offline_named_wire_edits_reject_known_direction_and_type_conflicts(dama
         generate_object_project(model,baseline=context.raw)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index,address,before_comments', [
     (0,'M0',{}), (602,'D11',{'D11':'DK_TC_SensorON'})])
 def test_offline_fbd_graph_declaration_and_long_device_comment_share_one_transaction(monkeypatch,index,address,before_comments):
@@ -327,6 +338,7 @@ def test_offline_fbd_graph_declaration_and_long_device_comment_share_one_transac
     assert read_offline_project(raw).streams[expected['source']] == context.program.raw
 
 
+@pytest.mark.private_materials
 def test_blank_fbd_aliases_follow_the_native_merged_menu_under_generated_spelling():
     from hypothesis import given, settings, strategies as st
     from src.gxw.project_templates import blank_fbd_baseline
@@ -342,6 +354,7 @@ def test_blank_fbd_aliases_follow_the_native_merged_menu_under_generated_spellin
     check()
 
 
+@pytest.mark.private_materials
 def test_blank_fbd_templates_replay_all_original_native_checks_and_saved_mcp_cases():
     from research.freeze_gxw_blank_fbd_templates import replay
     result = replay()
@@ -473,6 +486,7 @@ def root_terminal_type(context, node):
     return _type_parts(binding[1].data_type)[0]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['FX3U-FX3UC', 'FX3U-FB', 'FX3G-independent', 'Q06UDV-motion'])
 def test_root_local_creation_plan_and_saved_fields_follow_original_typed_constructor(name):
     from src.gxw.native_write import verify_native_save
@@ -489,6 +503,7 @@ def test_root_local_creation_plan_and_saved_fields_follow_original_typed_constru
             if row.name in actuals] == case['created_fields']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['FX3U-FX3UC', 'FX3U-FB', 'FX3G-independent', 'Q06UDV-motion'])
 @pytest.mark.parametrize('phase', ['body', 'rename'])
 def test_root_local_member_graph_and_rename_plans_match_native_source_bytes(name, phase):
@@ -507,6 +522,7 @@ def test_root_local_member_graph_and_rename_plans_match_native_source_bytes(name
             assert any(r['code'] == 0x500c5101 for r in original['compile_diagnostics'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['FX3U-FX3UC', 'FX3U-FB', 'FX3G-independent', 'Q06UDV-motion'])
 def test_root_local_terminal_types_and_directions_match_independent_native_references(name):
     context, case = root_actual_context(name)
@@ -527,6 +543,7 @@ def test_root_local_terminal_types_and_directions_match_independent_native_refer
     assert generate_object_project(projected, baseline=context.raw).data == context.raw
 
 
+@pytest.mark.private_materials
 def test_generated_root_local_rename_sequences_preserve_native_types_directions_and_other_sources():
     from hypothesis import given, settings, strategies as st
     from src.gxw.container_writer import validate_cfb_streams
@@ -597,6 +614,7 @@ def test_generated_root_local_rename_sequences_preserve_native_types_directions_
     exercise()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('patch', [dict(type_code=4), dict(array_marker=1), dict(type_reference='guessed'),
     dict(initial_value='0'), dict(device='D0'), dict(iec_address='%MW0'), dict(unknown_u32=1), dict(class_code=3)])
 def test_root_local_member_binding_keeps_observed_storage_and_cache_guards(patch):
@@ -608,6 +626,7 @@ def test_root_local_member_binding_keeps_observed_storage_and_cache_guards(patch
         context.sources.with_declarations({**context.declarations, table:changed}).structure_member('Root_Project_C6.BoolIn[0]')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('data_type', ['WORD', 'ARRAY [0..1] OF INT', 'ARRAY [0..1,0..1] OF BOOL',
                                      'ARRAY [0..1] OF ST_MB_REG_50', 'MissingStructure_C6'])
 def test_root_local_native_creation_rejects_shapes_without_current_native_evidence(data_type):
@@ -622,6 +641,7 @@ def test_root_local_native_creation_rejects_shapes_without_current_native_eviden
         native_source_plan(prepare_object_project(model, baseline=context.raw))
 
 
+@pytest.mark.private_materials
 def test_root_local_native_readback_checks_zero_cache_even_when_the_type_text_matches():
     from src.gxw.declarations import serialize_declarations
     from src.gxw.native_write import verify_native_save
@@ -643,6 +663,7 @@ def test_root_local_native_readback_checks_zero_cache_even_when_the_type_text_ma
         verify_native_save(prepared, corrupt, {})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['FX3U/FX3UC', 'Q04UDV', 'L02'])
 def test_root_local_whole_arguments_keep_source_types_and_native_inout_sides(cpu):
     from src.gxw.object_model import read_project_context
@@ -685,6 +706,7 @@ def created_inout_context(cpu='FX3U/FX3UC', *, stage='caller', caller=False):
     return read_project_context(raw, logical), case
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['FX3U/FX3UC', 'Q04UDV', 'Q06UDV'])
 def test_created_inout_core_plan_and_readback_match_original_native_request(cpu):
     from src.gxw.declarations import BASIC_TYPES, _type_parts
@@ -708,6 +730,7 @@ def test_created_inout_core_plan_and_readback_match_original_native_request(cpu)
         (5, '', 0, '', 0, 0, row['line']) for row in case['original_native_plan']['create']]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu,source', [('Q04UDV', 'OwnedFlatStruct_图形_A1.str'),
     ('Q06UDV', 'AXIS_REF_JEC\\MotionControl_JEC_V100A.lns')])
 def test_created_inout_native_readback_reports_unrequested_structure_source_changes(cpu, source):
@@ -738,6 +761,7 @@ def test_created_inout_native_readback_reports_unrequested_structure_source_chan
     assert result.report['validation']['gxworks_compile'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['FX3U/FX3UC', 'Q04UDV', 'Q06UDV'])
 def test_new_local_inout_members_and_call_pairs_follow_current_source_and_native_references(cpu):
     from src.gxw.declarations import _type_parts
@@ -778,6 +802,7 @@ def test_new_local_inout_members_and_call_pairs_follow_current_source_and_native
         assert case['current_source_check'] == 'established'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['Q04UDV', 'Q06UDV'])
 @pytest.mark.parametrize('changes', [dict(class_code=3), dict(unknown_u32=1),
     dict(type_reference='guessed'), dict(array_marker=1), dict(type_code=4), dict(type_code=15)])
@@ -793,6 +818,7 @@ def test_scalar_local_structure_members_reject_unobserved_declaration_layouts(cp
         sources.structure_member(target.name + ('.AxisNo' if cpu == 'Q06UDV' else '.Spare'))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu,data_type,extra', [
     ('FX3U/FX3UC', 'INT', {}), ('FX3U/FX3UC', 'ARRAY[0..1] OF BOOL', {}),
     ('FX3U/FX3UC', 'ARRAY[0..1,0..1] OF WORD', {}),
@@ -811,6 +837,7 @@ def test_created_inout_native_plan_rejects_unverified_shapes(cpu, data_type, ext
         native_source_plan(prepare_object_project(model, baseline=context.raw))
 
 
+@pytest.mark.private_materials
 def test_source_bound_editor_creates_a_named_inout_structure_from_the_current_type():
     from src.gxw.editor import edit_draft
     from src.gxw.native_write import native_source_plan
@@ -829,6 +856,7 @@ def test_source_bound_editor_creates_a_named_inout_structure_from_the_current_ty
         dict(name='label_1', data_type='AXIS_REF_JEC', class_code=5, initial_value='', line=1)]
 
 
+@pytest.mark.private_materials
 def test_created_inout_rename_sequences_preserve_native_edges_ports_and_opaque_bytes():
     from hypothesis import example, given, settings, strategies as st
     from src.gxw.connectivity import build_connectivity_graph
@@ -886,6 +914,7 @@ def test_created_inout_rename_sequences_preserve_native_edges_ports_and_opaque_b
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('fixture_name', ['gxw_program_task_native.json', 'gxw_engineering_scope_native.json'])
 def test_native_program_local_rename_sequences_preserve_task_and_other_sources(fixture_name):
     from dataclasses import fields
@@ -1253,6 +1282,7 @@ def flat_project_structure_baseline(cpu='FX0N'):
     return zlib.decompress(base64.b64decode(case['project_zlib_base64']))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['FX0N', 'Q04UDV'])
 def test_current_project_structures_supply_member_types_and_compound_formal_identity(cpu):
     from src.gxw.object_model import read_project_context
@@ -1281,6 +1311,7 @@ def test_current_project_structures_supply_member_types_and_compound_formal_iden
     assert context.sources.fixed_interface('MODULE_FB')['inputs'][-1]['declared_type'] == 'WORD'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('edits', [
     {'ucProductType': '2'}, {'ucFolderType': '90'}, {'uiFolderNo': '1'},
     {'ucReserve': '1'}, {'ucFileType': '0'}, {'bStructuredStorage': 'false'},
@@ -1302,6 +1333,7 @@ def test_foreign_project_type_roles_cannot_bind_current_members(edits):
     assert context.sources.fixed_interface('MODULE_FB')['inputs'][-1]['declared_type'] == 'WORD'
 
 
+@pytest.mark.private_materials
 def test_project_structure_owner_collision_blocks_import_fallback_and_member_types():
     from src.gxw.declarations import parse_structure_declarations
     from src.gxw.object_model import read_project_context
@@ -1322,6 +1354,7 @@ def test_project_structure_owner_collision_blocks_import_fallback_and_member_typ
                if node['symbol'].startswith('OwnedFlat_'))
 
 
+@pytest.mark.private_materials
 def test_structure_terminal_edit_rebuilds_types_without_changing_type_or_global_bytes():
     from src.gxw.container_writer import validate_cfb_streams
     from src.gxw.object_model import read_project_context
@@ -1346,6 +1379,7 @@ def test_structure_terminal_edit_rebuilds_types_without_changing_type_or_global_
     assert rebuilt.sources.structure_member('OwnedFlat_A.BoolIn[0]')['constant_index'] == 0
 
 
+@pytest.mark.private_materials
 def test_native_zero_cache_array_counterexample_remains_untyped_with_source_gaps():
     from src.gxw.native_write import workspace_body
     from src.gxw.object_model import read_project_context
@@ -1372,6 +1406,7 @@ def test_native_zero_cache_array_counterexample_remains_untyped_with_source_gaps
     assert any(row['code'] == 0x50010000 for row in witness['native_reports'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('change', ['bounds', 'cache', 'truncated'])
 def test_rebuilt_project_structure_context_uses_current_source_and_preserves_old_snapshot(change):
     import struct
@@ -1405,6 +1440,7 @@ def test_rebuilt_project_structure_context_uses_current_source_and_preserves_old
     assert original.sources.structure(document.logical_name.removesuffix('.str')).raw == document.raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('symbol', [
     'OwnedFlat_A.Spare[0]', 'OwnedFlat_A.BoolIn', 'OwnedFlat_A.BoolIn[index]',
     'OwnedFlat_A.BoolIn[0,1]', 'OwnedFlat_A.Nested.BoolIn[0]', 'OwnedFlat_A.Absent',
@@ -1417,6 +1453,7 @@ def test_unobserved_current_project_member_forms_remain_read_gaps(symbol):
     assert context.sources.structure_member('UNDECLARED_ROOT.BoolIn[0]') is None
 
 
+@pytest.mark.private_materials
 def test_current_flat_member_binding_property_uses_native_oracles_across_order_and_indices():
     import re
     from hypothesis import given, settings, strategies as st
@@ -1482,6 +1519,7 @@ def root_structure_array_context(name):
     return read_project_context(raw, 'FBD_MATRIX.Program.pou'), case
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['array', 'index0', 'bounds3', 'bounds-1', 'word-bits', 'core-edit', 'FX0N'])
 def test_native_root_array_sources_supply_v2_types_without_mixing_in_out(name):
     context, case = root_structure_array_context(name)
@@ -1506,6 +1544,7 @@ def test_native_root_array_sources_supply_v2_types_without_mixing_in_out(name):
     assert case['current_source_check'] == 'established' or case['current_raw_source_check'] == 'established'
 
 
+@pytest.mark.private_materials
 def test_native_out_of_range_root_keeps_three_untyped_terminals_at_original_error_positions():
     context, case = root_structure_array_context('index2')
     model = context.object_model()
@@ -1523,6 +1562,7 @@ def test_native_out_of_range_root_keeps_three_untyped_terminals_at_original_erro
     assert case['current_source_check'] == case['current_raw_source_check'] == 'not_established'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('suffix', ['.Spare', '[index].Spare', '[0,1].Spare', '[2].Spare',
                                     '[0].Nested.Spare', '[0].Spare[0]', '[' + '9' * 5000 + '].Spare'])
 def test_current_root_structure_array_requires_bounded_literal_root_and_member_forms(suffix):
@@ -1534,6 +1574,7 @@ def test_current_root_structure_array_requires_bounded_literal_root_and_member_f
     assert context.sources.structure_member('AbsentRoot[0].Spare') is None
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('changes', [
     {'data_type': 'ARRAY[0..0] OF OwnedFlatStruct_图形_A1'}, {'unknown_u32': 1},
     {'type_code': 1}, {'array_marker': 1}, {'type_reference': 'unknown'}, {'class_code': 9},
@@ -1551,6 +1592,7 @@ def test_root_array_binding_rebuild_uses_current_declaration_and_keeps_previous_
     assert context.declarations[document.logical_name].raw == document.raw
 
 
+@pytest.mark.private_materials
 def test_root_structure_array_property_uses_native_types_and_bounds_across_global_order():
     import re
     from hypothesis import given, settings, strategies as st
@@ -1672,6 +1714,7 @@ def source_creation_stage(cpu='FX3U/FX3UC', *, stage='formals', program=None):
     return read_project_context(raw, program or owner + '.Program.pou'), case
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['Q04UDV', 'L02', 'FX1N/FX1NC', 'FX3U/FX3UC'])
 def test_native_empty_fb_creation_binds_actual_identity_and_preserves_existing_streams(cpu):
     from src.gxw.native_write import native_source_creation_plan, verify_native_source_creation, workspace_body
@@ -1693,6 +1736,7 @@ def test_native_empty_fb_creation_binds_actual_identity_and_preserves_existing_s
         assert case['native_folder_renumbering'] == [dict(program='1', before=2, after=1)]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('stem', ['FX3U-FX3UC', 'L02', 'Q06UDV-motion', 'FX3G-independent'])
 def test_native_empty_program_creation_requires_explicit_kind_and_keeps_fb_catalog_separate(stem):
     from src.gxw.native_write import native_source_creation_plan, verify_native_source_creation
@@ -1717,6 +1761,7 @@ def test_native_empty_program_creation_requires_explicit_kind_and_keeps_fb_catal
         verify_native_source_creation(before, name, created, observation)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('kind', [None, {}, True, 0x01000000, 'function', 'PROGRAM'])
 def test_native_fbd_creation_kind_cannot_be_guessed_from_name_or_native_type(kind):
     from src.gxw.native_write import native_source_creation_plan
@@ -1725,6 +1770,7 @@ def test_native_fbd_creation_kind_cannot_be_guessed_from_name_or_native_type(kin
         native_source_creation_plan(before, 'NewProgram_C1', pou_kind=kind)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', range(4))
 def test_task_source_configuration_and_rows_match_original_native_getters(index):
     from src.gxw.container_writer import validate_cfb_streams
@@ -1750,6 +1796,7 @@ def test_task_source_configuration_and_rows_match_original_native_getters(index)
             (row['element']['read_name']['name'], row['line']) for row in task['programs']]
 
 
+@pytest.mark.private_materials
 def test_task_source_variable_descriptions_and_unknown_suffix_keep_native_configuration():
     from hypothesis import given, settings, strategies as st
     from src.gxw.container_writer import validate_cfb_streams
@@ -1777,6 +1824,7 @@ def test_task_source_variable_descriptions_and_unknown_suffix_keep_native_config
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'priority', 'event', 'unknown-word', 'old-record', 'suffix', 'new-extra-text'])
 def test_native_task_append_cannot_change_configuration_old_records_or_unknown_bytes(damage):
     from src.gxw.container_writer import validate_cfb_streams
@@ -1864,6 +1912,7 @@ def empty_program_registration_witness(index=0):
     return raw, saved, case
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('scope_mode', ['existing_task', 'new_task', 'new_resource'])
 def test_program_creation_plan_uses_current_task_ownership_and_explicit_scope_mode(scope_mode):
     import zlib
@@ -1885,6 +1934,7 @@ def test_program_creation_plan_uses_current_task_ownership_and_explicit_scope_mo
         native_program_creation_plan(raw, name, resource='MISSING', task=case['task'], scope_mode='existing_task')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', range(4))
 def test_empty_program_registration_preserves_original_child_identity_and_bytes(index):
     from src.gxw.native_write import verify_native_program_task_binding
@@ -1910,6 +1960,7 @@ def test_empty_program_registration_preserves_original_child_identity_and_bytes(
     assert context.declarations[context.sources.local_table].owner_pou_type == 0x01000000
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['folder', 'file-role', 'stream', 'foreign-child', 'source-bytes', 'declaration-bytes'])
 def test_empty_program_registration_rejects_identity_replacement_and_hidden_byte_changes(damage):
     from src.gxw.native_write import verify_native_program_task_binding
@@ -1933,6 +1984,7 @@ def test_empty_program_registration_rejects_identity_replacement_and_hidden_byte
             resource=case['resource'], task=case['task'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [False, True])
 def test_source_save_reports_registered_task_configuration_changes_without_rejecting_output(damage):
     from src.gxw.container_writer import validate_cfb_streams
@@ -1962,6 +2014,7 @@ def test_source_save_reports_registered_task_configuration_changes_without_rejec
         assert result.report['unedited_object_changes'] == []
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', range(4))
 @pytest.mark.parametrize('scope_kind', ['resource', 'task'])
 def test_native_scope_creation_binds_original_constructor_and_retains_unedited_material(index, scope_kind):
@@ -1982,6 +2035,7 @@ def test_native_scope_creation_binds_original_constructor_and_retains_unedited_m
         native_scope_creation_plan(after, name, scope_kind=scope_kind, resource=parent)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['created-type', 'collection-type', 'old-task', 'missing-source',
     'configuration-getter', 'resource-code', 'resource-suffix', 'resource-cache-name'])
 def test_native_scope_creation_rejects_conflicting_original_identity_or_unedited_bytes(damage):
@@ -2018,6 +2072,7 @@ def test_native_scope_creation_rejects_conflicting_original_identity_or_unedited
             scope_kind='task', resource=request['resource'])
 
 
+@pytest.mark.private_materials
 def test_resource_name_cache_boundaries_preserve_opaque_code_and_variable_header():
     import struct
     from hypothesis import given, settings, strategies as st
@@ -2047,6 +2102,7 @@ def test_resource_name_cache_boundaries_preserve_opaque_code_and_variable_header
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', range(4))
 def test_native_program_task_plan_and_readback_bind_original_source_and_configuration(index):
     from src.gxw.native_write import native_program_task_plan, verify_native_program_task_binding
@@ -2067,6 +2123,7 @@ def test_native_program_task_plan_and_readback_bind_original_source_and_configur
         native_program_task_plan(before, program, resource='MAIN', task=request['task'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['source-type', 'source-owner', 'resource-owner', 'element-type',
     'element-reused', 'old-task-record', 'event-getter', 'priority-getter', 'interval-getter', 'missing-task'])
 def test_native_program_task_binding_rejects_conflicting_original_getters_and_membership(damage):
@@ -2097,6 +2154,7 @@ def test_native_program_task_binding_rejects_conflicting_original_getters_and_me
             resource=request['resource'], task=request['task'])
 
 
+@pytest.mark.private_materials
 def test_generated_task_append_preserves_original_configuration_and_all_existing_records():
     import struct
     from hypothesis import given, settings, strategies as st
@@ -2136,6 +2194,7 @@ def test_generated_task_append_preserves_original_configuration_and_all_existing
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['body-owner', 'label-owner', 'getter-failure', 'language',
                                   'existing-type', 'missing-existing', 'body-bytes'])
 def test_native_source_creation_rejects_conflicting_returned_objects(damage):
@@ -2162,6 +2221,7 @@ def test_native_source_creation_rejects_conflicting_returned_objects(damage):
         verify_native_source_creation(before, case['created_name'], created, observation)
 
 
+@pytest.mark.private_materials
 def test_empty_native_creation_cannot_rewrite_an_existing_source_byte():
     from src.gxw.container_writer import validate_cfb_streams
     from src.gxw.project_metadata import logical_mapping
@@ -2175,6 +2235,7 @@ def test_empty_native_creation_cannot_rewrite_an_existing_source_byte():
         verify_native_source_creation(before, case['created_name'], changed, case['native_creation'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'opaque-unchanged', 'debug-prefix', 'debug-field', 'debug-suffix', 'source'])
 def test_independent_native_creation_accepts_only_the_observed_debug_map_reordering(damage):
     from src.gxw.compiler_debug import parse_compiler_debug, parse_compiler_debug_search_maps
@@ -2226,6 +2287,7 @@ def test_independent_native_creation_accepts_only_the_observed_debug_map_reorder
         assert result.report['validation']['gxworks_compile'] == result.report['validation']['gxworks_check'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['', '1FB', 'WITH SPACE', 'PLC.OWNER', '1', 'FB_😀'])
 def test_native_source_creation_requires_a_new_encodable_identifier(name):
     from src.gxw.native_write import native_source_creation_plan
@@ -2234,6 +2296,7 @@ def test_native_source_creation_requires_a_new_encodable_identifier(name):
         native_source_creation_plan(before, name)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['Q04UDV', 'L02', 'FX1N/FX1NC', 'FX3U/FX3UC'])
 def test_new_fb_bool_formal_plan_matches_saved_native_lines_and_direction(cpu):
     from src.gxw.object_model import prepare_object_project, read_project_context
@@ -2263,6 +2326,7 @@ def test_new_fb_bool_formal_plan_matches_saved_native_lines_and_direction(cpu):
     assert case['current_source_check'] == 'established'
 
 
+@pytest.mark.private_materials
 def test_new_fb_formal_rename_sequences_preserve_native_interface_and_unknown_bytes():
     hypothesis = pytest.importorskip('hypothesis')
     from hypothesis import strategies as st
@@ -2313,7 +2377,8 @@ def test_new_fb_formal_rename_sequences_preserve_native_interface_and_unknown_by
     check()
 
 
-@pytest.mark.parametrize('name',[row['name'] for row in flat_project_structure_witnesses()['created_fbd_controls']['cases']])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('name', private_cases(lambda: [row['name'] for row in flat_project_structure_witnesses()['created_fbd_controls']['cases']]))
 def test_native_created_fbd_formals_use_current_source_types_and_native_direction_oracle(name):
     context,case = created_fbd_context(name)
     model = context.object_model()
@@ -2340,6 +2405,7 @@ def test_native_created_fbd_formals_use_current_source_types_and_native_directio
     assert generate_object_project(model,baseline=context.raw).data==context.raw
 
 
+@pytest.mark.private_materials
 def test_native_constructor_body_and_header_roles_resolve_by_registered_owner():
     from src.gxw.container_writer import validate_cfb_streams,replace_project_stream
     from src.gxw.project_metadata import logical_mapping,synchronize_history
@@ -2366,7 +2432,8 @@ def test_native_constructor_body_and_header_roles_resolve_by_registered_owner():
     assert generate_object_project(selected.object_model(),baseline=raw).data==raw
 
 
-@pytest.mark.parametrize('name',[row['name'] for row in flat_project_structure_witnesses()['created_fbd_controls']['cases']])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('name', private_cases(lambda: [row['name'] for row in flat_project_structure_witnesses()['created_fbd_controls']['cases']]))
 def test_native_project_fb_type_plan_and_saved_cache_match_original_native_transition(name):
     from src.gxw.object_model import prepare_object_project
     from src.gxw.native_write import native_source_plan,verify_native_save,workspace_body
@@ -2387,6 +2454,7 @@ def test_native_project_fb_type_plan_and_saved_cache_match_original_native_trans
     assert verify_native_save(prepared,saved.raw,{}).report['validation']['declarations']=='passed'
 
 
+@pytest.mark.private_materials
 def test_native_zero_cache_fb_instance_transition_matches_frozen_source_and_save():
     from src.gxw.object_model import prepare_object_project
     from src.gxw.native_write import native_source_plan,verify_native_save,workspace_body
@@ -2406,6 +2474,7 @@ def test_native_zero_cache_fb_instance_transition_matches_frozen_source_and_save
     assert control['public_check']=='passed' and control['current_source_check']=='established'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('factor',['source_language','unknown_cache_reference'])
 def test_native_fb_type_transition_requires_current_fbd_project_sources_and_observed_cache(factor):
     from src.gxw.object_model import prepare_object_project
@@ -2431,6 +2500,7 @@ def test_native_fb_type_transition_requires_current_fbd_project_sources_and_obse
         native_source_plan(prepare_object_project(model,baseline=context.raw))
 
 
+@pytest.mark.private_materials
 def test_native_fb_type_saved_cache_cannot_be_replaced_with_the_new_type_reference():
     from src.gxw.object_model import prepare_object_project
     from src.gxw.native_write import verify_native_save
@@ -2449,6 +2519,7 @@ def test_native_fb_type_saved_cache_cannot_be_replaced_with_the_new_type_referen
         verify_native_save(prepared,corrupt,{})
 
 
+@pytest.mark.private_materials
 def test_source_bound_editor_formal_type_and_instance_changes_match_native_core_control():
     from src.gxw.editor import edit_draft
     from src.gxw.object_model import prepare_object_project
@@ -2481,6 +2552,7 @@ def test_source_bound_editor_formal_type_and_instance_changes_match_native_core_
     assert all(r['instance']=='FBD_MATRIX.'+control['instance_name'] for r in control['native_references'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('endpoint',['in.STATE','out.STATE'])
 def test_template_type_change_preserves_named_in_out_endpoints_by_native_position(endpoint):
     from src.gxw.editor import edit_draft
@@ -2508,7 +2580,8 @@ def test_template_type_change_preserves_named_in_out_endpoints_by_native_positio
     assert model['wires'][-1]==wire and target['template']=='function_block:MODULE_FB'
 
 
-@pytest.mark.parametrize('name', [row['name'] for row in flat_project_structure_witnesses()['local_formal_fbd_controls']['cases']])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('name', private_cases(lambda: [row['name'] for row in flat_project_structure_witnesses()['local_formal_fbd_controls']['cases']]))
 def test_local_in_out_structure_array_members_bind_current_source_and_native_terminal_types(name):
     context, case = compound_structure_context(name, local_formal=True)
     model = context.object_model()
@@ -2545,6 +2618,7 @@ def test_local_in_out_structure_array_members_bind_current_source_and_native_ter
     assert generate_object_project(model, baseline=context.raw).data == context.raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('patch', [
     {'class_code': 3}, {'class_code': 4}, {'class_code': 0}, {'unknown_u32': 2},
     {'array_marker': 1}, {'type_code': 9}, {'type_reference': 'OTHER'},
@@ -2562,6 +2636,7 @@ def test_local_structure_binding_rejects_unobserved_declaration_storage_and_cach
         context.sources.with_declarations(declarations).structure_member('STATE[1].Spare')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('symbol', ['STATE', 'STATE[1]', 'STATE.Spare', 'STATE[2].Spare',
     'STATE[index].Spare', 'STATE[1].Spare.Child', 'STATE[1].Missing'])
 def test_local_structure_member_requires_current_literal_bounds_and_member(symbol):
@@ -2570,6 +2645,7 @@ def test_local_structure_member_requires_current_literal_bounds_and_member(symbo
         context.sources.structure_value(symbol)
 
 
+@pytest.mark.private_materials
 def test_local_in_out_array_rename_and_index_sequences_preserve_native_type_oracle_and_opaque_bytes():
     import struct
     from hypothesis import given, settings, strategies as st
@@ -2624,7 +2700,8 @@ def test_local_in_out_array_rename_and_index_sequences_preserve_native_type_orac
     check()
 
 
-@pytest.mark.parametrize('name', [row['name'] for row in flat_project_structure_witnesses()['compound_formal_controls']['cases']])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('name', private_cases(lambda: [row['name'] for row in flat_project_structure_witnesses()['compound_formal_controls']['cases']]))
 def test_current_whole_structure_values_and_array_formals_keep_native_source_identity(name):
     context, case = compound_structure_context(name)
     model = context.object_model()
@@ -2650,6 +2727,7 @@ def test_current_whole_structure_values_and_array_formals_keep_native_source_ide
     assert generate_object_project(model, baseline=context.raw).data == context.raw
 
 
+@pytest.mark.private_materials
 def test_whole_array_and_element_keep_distinct_value_types_and_current_bounds():
     context, _ = compound_structure_context('array')
     whole = context.sources.structure_value('OwnedFlat_B_图形_A1')
@@ -2663,6 +2741,7 @@ def test_whole_array_and_element_keep_distinct_value_types_and_current_bounds():
             context.sources.structure_value(symbol)
 
 
+@pytest.mark.private_materials
 def test_compound_value_v2_rename_sequences_preserve_opaque_records_and_formal_sources():
     import struct
     from hypothesis import given, settings, strategies as st
@@ -2703,6 +2782,7 @@ def test_compound_value_v2_rename_sequences_preserve_opaque_records_and_formal_s
     check()
 
 
+@pytest.mark.private_materials
 def test_independent_imported_whole_structure_and_members_use_native_type_oracles():
     from src.gxw.callable_sources import ProjectCallableSources
     from src.gxw.declarations import parse_declarations, parse_structure_declarations
@@ -2724,6 +2804,7 @@ def test_independent_imported_whole_structure_and_members_use_native_type_oracle
     assert any(row['code'] == 0x500c2025 for row in witness['controls'][1]['native_errors'])
 
 
+@pytest.mark.private_materials
 def test_root_structure_array_v2_edit_sequence_preserves_sources_wires_and_port_directions():
     import re
     from hypothesis import given, settings, strategies as st
@@ -2763,6 +2844,7 @@ def test_root_structure_array_v2_edit_sequence_preserves_sources_wires_and_port_
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('change', ['program', 'declaration'])
 def test_native_save_metadata_is_preserved_for_noop_and_refreshed_offline_for_edits(change):
     from src.gxw.container_writer import validate_cfb_streams
@@ -2887,6 +2969,7 @@ def test_saved_project_settings_distinguish_simple_labels_from_structured(kind, 
     assert read_project_settings(metadata, unknown)['use_labels'] is None
 
 
+@pytest.mark.private_materials
 def test_native_save_metadata_update_retains_the_actual_vendor_candidate_and_requested_edit():
     from src.gxw.container_writer import validate_cfb_streams
     from src.gxw.native_write import verify_native_save
@@ -2926,6 +3009,7 @@ def test_native_save_metadata_update_retains_the_actual_vendor_candidate_and_req
         row.name for row in context.declarations[context.sources.local_table].rows}
 
 
+@pytest.mark.private_materials
 def test_native_rename_plan_property_preserves_independent_formals_and_source_bytes():
     hypothesis = pytest.importorskip('hypothesis')
     from hypothesis import strategies as st
@@ -3012,6 +3096,7 @@ def test_native_rename_plan_property_preserves_independent_formals_and_source_by
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['duplicate_role', 'different_folder', 'missing_role', 'different_owner'])
 def test_project_declaration_binding_never_falls_back_from_invalid_native_groups(damage):
     from src.gxw.object_model import read_project_context
@@ -3036,6 +3121,7 @@ def test_project_declaration_binding_never_falls_back_from_invalid_native_groups
         native_validation_source_plan(variant)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['source_folder', 'declaration_role', 'foreign_child', 'foreign_configuration'])
 def test_native_child_normalization_cannot_replace_registered_objects(damage):
     from src.gxw.object_model import prepare_object_project, read_project_context
@@ -3100,6 +3186,7 @@ def source_binding_shadow_baseline(*, hiding=True):
     return raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('hiding', [False, True])
 def test_saved_native_hiding_option_controls_fb_source_binding_without_changing_declarations(hiding):
     from src.gxw.object_model import read_project_context
@@ -3119,6 +3206,7 @@ def test_saved_native_hiding_option_controls_fb_source_binding_without_changing_
             context.sources.label('TIMER_A')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('target', ['instance', 'local', 'hidden-global'])
 def test_shadowed_label_rename_keeps_the_graph_and_the_other_scope_on_their_original_declaration(target):
     from src.gxw.editor import edit_draft
@@ -3143,6 +3231,7 @@ def test_shadowed_label_rename_keeps_the_graph_and_the_other_scope_on_their_orig
     assert model['nodes'][0]['symbol'] == 'TIMER_A'
 
 
+@pytest.mark.private_materials
 def test_hidden_global_edit_cannot_leave_a_renamed_local_fb_pointing_at_the_global_bool():
     from src.gxw.object_model import read_project_context
     context = read_project_context(source_binding_shadow_baseline())
@@ -3157,6 +3246,7 @@ def test_hidden_global_edit_cannot_leave_a_renamed_local_fb_pointing_at_the_glob
         generate_object_project(model, baseline=context.raw)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('unrelated', ['范围TIMER_A', 'TIMER_A变', 'A_TIMER_A'])
 def test_scoped_fb_rename_preserves_an_independent_unicode_identifier_containing_the_old_name(unrelated):
     from src.gxw.editor import edit_draft
@@ -3179,6 +3269,7 @@ def test_scoped_fb_rename_preserves_an_independent_unicode_identifier_containing
     assert any(row.name == 'TIMER_A' and row.data_type == 'BOOL' for row in final.declarations['Global1.gh'].rows)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("case", ["s", "fn", "f2", "t2c"])
 def test_import_and_unchanged_object_export_preserve_every_project_byte(case):
     raw = baseline(case)
@@ -3209,6 +3300,7 @@ def test_named_port_link_creates_native_wire_and_local_fb_bindings():
     assert [(r.name, r.type_reference) for r in labels['1.Labels.lh'].rows] == [("TIMER_A", "TON"), ("TIMER_B", "TON")]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('order', list(permutations(range(4))))
 def test_project_callable_formals_follow_native_saved_numbers_after_display_reorder(order):
     from src.gxw.callable_sources import ProjectCallableSources
@@ -3225,6 +3317,7 @@ def test_project_callable_formals_follow_native_saved_numbers_after_display_reor
     assert [r.name for r in document.rows] == witness['displayed_order']
 
 
+@pytest.mark.private_materials
 def test_project_callable_cannot_guess_a_formal_order_from_duplicate_saved_numbers():
     from src.gxw.callable_sources import ProjectCallableSources
     from src.gxw.declarations import parse_declarations
@@ -3237,7 +3330,9 @@ def test_project_callable_cannot_guess_a_formal_order_from_duplicate_saved_numbe
         sources.fixed_interface('FB_DOUBLE_CLICK')
 
 
-FORMAL_ORDER_NATIVE = json.loads((private_path('tests/fixtures/gxw_formal_order_native.json')).read_text(encoding='utf-8'))['cases']
+@cache
+def _load_formal_order_native():
+    return json.loads((private_path('tests/fixtures/gxw_formal_order_native.json')).read_text(encoding='utf-8'))['cases']
 
 
 def assert_native_formal_order(case, row_order=None):
@@ -3270,22 +3365,25 @@ def assert_native_formal_order(case, row_order=None):
     assert [r.type_code for r in document.rows if r.name in ('Z_First_Output', 'A_Second_Output')] == [0, 0]
 
 
-@pytest.mark.parametrize('case', FORMAL_ORDER_NATIVE, ids=lambda c: c['name'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(_load_formal_order_native), ids=lambda c: c['name'])
 def test_native_formal_groups_share_numbers_without_cross_group_ambiguity(case):
     assert_native_formal_order(case)
 
 
+@pytest.mark.private_materials
 def test_native_formal_group_order_is_independent_of_displayed_row_permutations():
     from hypothesis import given, settings, strategies as st
 
     @settings(max_examples=80, deadline=None, derandomize=True, database=None)
-    @given(case_index=st.integers(0, len(FORMAL_ORDER_NATIVE) - 1), row_order=st.permutations(tuple(range(5))))
+    @given(case_index=st.integers(0, len(_load_formal_order_native()) - 1), row_order=st.permutations(tuple(range(5))))
     def check(case_index, row_order):
-        assert_native_formal_order(FORMAL_ORDER_NATIVE[case_index], row_order)
+        assert_native_formal_order(_load_formal_order_native()[case_index], row_order)
 
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', range(29))
 def test_source_ports_match_frozen_native_formals_and_preserve_source_geometry(index):
     from src.gxw.structured_pou_writer import serialize_structured_pou
@@ -3309,8 +3407,12 @@ def test_source_ports_match_frozen_native_formals_and_preserve_source_geometry(i
         assert all(port.formal_name is not None for port in block.ports)
 
 
-@pytest.mark.parametrize('case', [*json.loads((private_path('tests/fixtures/gxw_fbd_library_cpu_sections_native.json')).read_text())['cases'],
-    {'cpu': 'FXU/FX2C', 'section': 'FX2C'}],
+def _native_library_sections():
+    path = private_path('tests/fixtures/gxw_fbd_library_cpu_sections_native.json')
+    return [pytest.param(row, marks=pytest.mark.private_materials) for row in json.loads(path.read_text())['cases']]
+
+
+@pytest.mark.parametrize('case', [*private_cases(_native_library_sections), {'cpu': 'FXU/FX2C', 'section': 'FX2C'}],
     ids=lambda case: case['cpu'])
 def test_native_cpu_name_selects_its_source_section_without_family_fallback(case):
     from src.gxw.callable_sources import ProjectCallableSources
@@ -3326,6 +3428,7 @@ def test_native_cpu_name_selects_its_source_section_without_family_fallback(case
         unknown.fixed_interface('CPU_BOUND')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('endpoint', ['in.STATE', 'out.STATE'])
 def test_source_inout_endpoints_bind_distinct_native_sides(endpoint):
     from src.gxw.connectivity import build_connectivity_graph
@@ -3347,6 +3450,7 @@ def test_source_inout_endpoints_bind_distinct_native_sides(endpoint):
         build_object_program(program, model, sources=sources)
 
 
+@pytest.mark.private_materials
 def test_source_bound_instance_rename_is_atomic_and_foreign_type_edit_is_rejected():
     from src.gxw.callable_sources import ProjectCallableSources
     from src.gxw.editor import edit_draft
@@ -3373,6 +3477,7 @@ def test_source_bound_instance_rename_is_atomic_and_foreign_type_edit_is_rejecte
         generate_object_project(wrong_type, baseline=raw)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('type_code,type_reference', [(15, 'TON'), (0, '')])
 def test_current_declared_fb_type_binds_ports_with_retained_native_type_fields(type_code, type_reference):
     from src.gxw.declarations import parse_declarations, serialize_declarations, edit_declarations
@@ -3420,6 +3525,7 @@ def test_current_declared_fb_type_binds_ports_with_retained_native_type_fields(t
         {'name': 'TIMER_A', 'kind': 'function_block', 'data_type': 'TON'}]
 
 
+@pytest.mark.private_materials
 def test_verified_source_prototype_adds_a_custom_fb_and_synchronizes_its_label():
     from src.gxw.callable_sources import ProjectCallableSources
     raw = source_binding_baseline()
@@ -3444,6 +3550,7 @@ def test_verified_source_prototype_adds_a_custom_fb_and_synchronizes_its_label()
     assert [(row.name, row.type_reference) for row in generated_labels['1.Labels.lh'].rows][-1] == ('TIMER_C', 'FLOW_PORTS')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('endpoint', ['in.STATE', 'out.STATE'])
 def test_project_fb_interface_comes_from_owner_kind_and_formal_rows_without_implicit_enable(endpoint):
     import struct
@@ -3541,6 +3648,7 @@ def test_project_fb_interface_comes_from_owner_kind_and_formal_rows_without_impl
         unavailable.callable(rebuilt.nodes[0],bind_instance=False)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('endpoint', ['in.STATE','out.STATE'])
 def test_callable_negation_is_explicit_and_independent_of_inout_binding(endpoint):
     from src.gxw.callable_sources import ProjectCallableSources
@@ -3566,6 +3674,7 @@ def test_callable_negation_is_explicit_and_independent_of_inout_binding(endpoint
         generate_object_project(invalid,baseline=raw)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing', 'type', 'local_global', 'cpu', 'duplicate_library'])
 def test_unresolved_source_bindings_remain_explicit_and_cannot_be_cloned(damage):
     from src.gxw.callable_sources import ProjectCallableSources
@@ -3659,6 +3768,7 @@ def test_ladder_conversion_retains_series_parallel_and_multiple_outputs():
     assert by_name['X2'].kind == NodeKind.CONTACT_NC
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("case,marker", [
     ("coil-05-port-067", "S"),
     ("coil-07-port-003", "S"),
@@ -3723,6 +3833,7 @@ def library_transfer_st_witness():
     return convert(before), donor, convert(saved), program
 
 
+@pytest.mark.private_materials
 def test_library_import_reads_real_definitions_and_retains_target_callers():
     from gxw.library_transfer import library_inventory, verify_library_import
     from gxw.object_model import read_project_context
@@ -3749,6 +3860,7 @@ def test_library_import_reads_real_definitions_and_retains_target_callers():
             if group.get('library') is None] == [program]
 
 
+@pytest.mark.private_materials
 def test_library_namespace_selection_is_case_insensitive_but_never_partial():
     from hypothesis import given, settings, strategies as st
     from gxw.models import GXWFormatError
@@ -3768,6 +3880,7 @@ def test_library_namespace_selection_is_case_insensitive_but_never_partial():
     assert library_inventory(before)['libraries'] == []
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['missing', 'existing', 'wrong_readback'])
 def test_library_import_rejects_wrong_source_or_target(case):
     from gxw.models import GXWFormatError
@@ -3782,6 +3895,7 @@ def test_library_import_rejects_wrong_source_or_target(case):
             verify_library_import(before, donor, 'MotionControl_JEC_V100A', before, {})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case,expected', [
     ('program-renamed', 'changed target program sources'),
     ('program-scrapped', 'changed target program sources'),
@@ -3829,6 +3943,7 @@ def test_library_import_readback_rejects_target_source_task_and_ownership_drift(
         verify_library_import(before, donor, 'MotionControl_JEC_V100A', mutant, {})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['retained', 'body', 'declaration', 'opaque-retained', 'opaque-declaration'])
 def test_library_import_protects_an_existing_st_project_source(case):
     """An unchanged ST program is accepted through its text projection, not the FBD reader."""
@@ -3928,6 +4043,7 @@ def authored_fb_witness(version='v0005'):
     raise AssertionError(version)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('version', ['v0002','v0005','v0006','v0008','v0010'])
 def test_authored_project_definition_roundtrip_uses_frozen_native_output(version):
     from gxw.fb_authoring import verify_authoring
@@ -3938,6 +4054,7 @@ def test_authored_project_definition_roundtrip_uses_frozen_native_output(version
     assert result.report['validation']['gx_compile'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_empty_fb_definition_is_readable_before_its_interface_is_written():
     from gxw.fb_authoring import definition_snapshot
     before, _, _, _ = authored_fb_witness('v0005')
@@ -3950,6 +4067,7 @@ def test_empty_fb_definition_is_readable_before_its_interface_is_written():
     assert not fb['model']['nodes']
 
 
+@pytest.mark.private_materials
 def test_authored_fb_readback_uses_saved_numbers_after_native_row_reordering():
     from gxw.fb_authoring import _context, definition_snapshot
     _, raw, _, _ = authored_fb_witness('v0008')
@@ -3961,6 +4079,7 @@ def test_authored_fb_readback_uses_saved_numbers_after_native_row_reordering():
     assert [row['name'] for row in fb['interface']['inputs']] == ['Input','Addend']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('field,value', [('cpu','L02'),('native_version','0.0'),('protocol_version',True),('status','failed')])
 def test_authored_definition_cannot_promote_foreign_or_incomplete_native_save(field,value):
     from copy import deepcopy
@@ -3973,6 +4092,7 @@ def test_authored_definition_cannot_promote_foreign_or_incomplete_native_save(fi
         verify_authoring(before,command,after,observation)
 
 
+@pytest.mark.private_materials
 def test_authored_st_definition_never_accepts_another_requested_implementation():
     from hypothesis import given, settings, strategies as st
     from gxw.fb_authoring import verify_authoring
@@ -3988,6 +4108,7 @@ def test_authored_st_definition_never_accepts_another_requested_implementation()
     check()
 
 
+@pytest.mark.private_materials
 def test_new_fb_inout_layout_matches_independent_authored_motion_ports():
     from src.gxw.object_model import _source_fb_template
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-authored-fbd-instances-20261012.zip')) as archive:
@@ -4031,6 +4152,7 @@ def test_generated_inout_layout_keeps_pairs_below_both_ordinary_sides():
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('before_version,after_version', [('v0012','v0015'), ('v0017','v0018')])
 def test_native_save_registers_gui_files_and_preserves_them_on_later_edits(before_version, after_version):
     from src.gxw.native_write import verify_native_save
@@ -4051,6 +4173,7 @@ def test_native_save_registers_gui_files_and_preserves_them_on_later_edits(befor
         assert result.report['validation']['declarations'] == 'passed'
 
 
+@pytest.mark.private_materials
 def test_parameter_calls_expand_source_inout_and_preserve_the_requested_actuals():
     from src.gxw.ladder_lowering import fbd_topology_to_object_model
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-fb-authoring-mcp-20261015.zip')) as archive:
@@ -4185,6 +4308,7 @@ def motion_authoring_witness(version):
                 json.loads(archive.read(f'motion/versions/{version}/write_report.json')))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('version',['v0030','v0036','v0037','v0040'])
 def test_motion_authoring_checks_requested_rows_and_configuration_against_native_output(version):
     from gxw.fb_authoring import verify_authoring
@@ -4213,6 +4337,7 @@ def motion_compilation_witness():
             load_frozen_native_json(archive.read(f"motion/versions/{summary['version_id']}/write_report.json")))
 
 
+@pytest.mark.private_materials
 def test_compile_save_replays_actual_build_evidence_and_cold_saved_code():
     from gxw.native_diagnostics import project_native_validation
     from gxw.native_write import verify_native_compilation_save
@@ -4230,6 +4355,7 @@ def test_compile_save_replays_actual_build_evidence_and_cold_saved_code():
     assert channel['saved_bytes']==channel['generated_bytes']==143766
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('failure',['check','source','code','channel','channel_count'])
 def test_compile_save_never_promotes_incomplete_check_or_saved_code(failure):
     from gxw.native_write import verify_native_compilation_save
@@ -4246,6 +4372,7 @@ def test_compile_save_never_promotes_incomplete_check_or_saved_code(failure):
         verify_native_compilation_save(before,after,report['native_validation'],cold,report['native_workspace'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('phase', ['save', 'cold_reopen'])
 def test_compile_save_failure_keeps_the_original_compiler_code_and_phase(phase):
     from gxw.native_write import verify_native_compilation_save
@@ -4260,6 +4387,7 @@ def test_compile_save_failure_keeps_the_original_compiler_code_and_phase(phase):
             report['cold_validation'], report['native_workspace'])
 
 
+@pytest.mark.private_materials
 def test_gui_range_projection_does_not_substitute_workspace_or_host_defaults():
     from gxw.project_metadata import read_gui_system_variables, project_gui_configuration
     assert read_gui_system_variables(None)['ranges'] == {}
@@ -4271,6 +4399,7 @@ def test_gui_range_projection_does_not_substitute_workspace_or_host_defaults():
     assert result['status'] == 'missing' and 'D' in result['missing']
 
 
+@pytest.mark.private_materials
 def test_compile_save_does_not_certify_the_old_gui_configuration_counterexample():
     from gxw.native_write import verify_native_compilation_save
     from gxw.models import GXWFormatError
@@ -4301,6 +4430,7 @@ def test_gui_range_updates_preserve_unrelated_options_and_sections(newline,termi
     assert write_gui_system_variables(updated,{'D':(2000,7999)}) == updated
 
 
+@pytest.mark.private_materials
 def test_fx_gui_range_writer_uses_native_100t_and_preserves_inactive_backups():
     from gxw.project_metadata import read_gui_system_variables, write_gui_system_variables
     from gxw.fb_authoring import _context
@@ -4327,6 +4457,7 @@ def test_fx_gui_range_writer_uses_native_100t_and_preserves_inactive_backups():
     assert read_gui_system_variables(raw_changed, cpu='FX3U/FX3UC')['ranges']['T'] == (100, 199)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['R', 'W', 'B'])
 def test_fx_gui_range_writer_rejects_enabling_a_device_outside_the_selected_native_profile(name):
     from gxw.project_metadata import write_gui_system_variables
@@ -4338,6 +4469,7 @@ def test_fx_gui_range_writer_rejects_enabling_a_device_outside_the_selected_nati
         write_gui_system_variables(streams['Gppw2.gpj'], {name: (512, 7999)}, cpu='FX3U/FX3UC')
 
 
+@pytest.mark.private_materials
 def test_fx_gui_application_save_plan_uses_metadata_cpu_and_retains_native_timer_backups():
     from gxw.project_metadata import gui_application_save_plan, read_gui_system_variables
     from gxw.fb_authoring import _context
@@ -4381,6 +4513,7 @@ def test_gui_range_writer_matches_independent_bounds_for_generated_ranges():
     check()
 
 
+@pytest.mark.private_materials
 def test_empty_program_removal_binds_the_current_task_and_keeps_a_real_caller():
     from gxw.fb_authoring import authoring_plan
     from gxw.models import GXWFormatError
@@ -4394,6 +4527,7 @@ def test_empty_program_removal_binds_the_current_task_and_keeps_a_real_caller():
         authoring_plan(raw,{'operation':'remove_empty_program','source_name':'PrgAxis1.Program.pou'})
 
 
+@pytest.mark.private_materials
 def test_empty_program_removal_replays_saved_source_and_task_membership():
     from gxw.fb_authoring import verify_authoring
     from gxw.models import GXWFormatError
@@ -4435,6 +4569,7 @@ def st_program_semantic_witness(st_only=False):
     return *values, 'Y0:=X0;\r\nD0:=1;\r\n'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('st_only', [False, True])
 def test_st_program_snapshot_distinguishes_ordinary_owners_and_keeps_actual_text_and_tasks(st_only):
     from gxw.fb_authoring import st_program_snapshot
@@ -4448,6 +4583,7 @@ def test_st_program_snapshot_distinguishes_ordinary_owners_and_keeps_actual_text
     assert snapshot['compilation'] == snapshot['execution'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_st_program_creation_plan_accepts_generated_encodable_names_and_reuses_declaration_types():
     from copy import deepcopy
     from hypothesis import given, settings, strategies as st
@@ -4474,6 +4610,7 @@ def test_st_program_creation_plan_accepts_generated_encodable_names_and_reuses_d
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('patch', [
     {'source_name': ''}, {'source_name': '12Bad'}, {'source_name': 'With Space'},
     {'source_name': 'A' * 256}, {'source_name': 'Rocket\U0001f680'},
@@ -4494,6 +4631,7 @@ def test_st_program_creation_rejects_unbound_scope_names_types_and_fb_interfaces
         st_program_authoring_plan(before, {**command, **patch})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('st_only', [False, True])
 def test_st_program_body_edit_preserves_declarations_tasks_and_other_pous_for_generated_text(st_only):
     from hypothesis import given, settings, strategies as st
@@ -4520,6 +4658,7 @@ def test_st_program_body_edit_preserves_declarations_tasks_and_other_pous_for_ge
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'unknown_text', 'device'])
 def test_st_program_explicit_declaration_edit_retains_existing_addresses_and_unknown_fields(damage):
     from dataclasses import replace
@@ -4546,6 +4685,7 @@ def test_st_program_explicit_declaration_edit_retains_existing_addresses_and_unk
             (program['declarations'][0]['name'], 'Requested comment'), ('Count', '')]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['body', 'local', 'other-body', 'other-label', 'task-priority',
                                    'task-suffix', 'owner-type', 'global'])
 def test_st_program_readback_rejects_source_declaration_task_and_owner_drift(damage):
@@ -4589,6 +4729,7 @@ def test_st_program_readback_rejects_source_declaration_task_and_owner_drift(dam
         verify_st_program_readback(raw, dict(operation='edit_st_program', source_name='OwnedProgram_C2', st_text=text), saved)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('missing_binding', [False, True])
 def test_st_program_create_requires_the_saved_explicit_task_append(missing_binding):
     from gxw.fb_authoring import _context, st_program_snapshot, verify_st_program_readback
@@ -4606,6 +4747,7 @@ def test_st_program_create_requires_the_saved_explicit_task_append(missing_bindi
             dict(resource='MAIN', task='TASK_MATRIX', line=2)]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'prefix', 'status', 'date', 'weekday', 'opaque-word', 'old-row', 'suffix'])
 def test_visible_st_program_task_append_bounds_observed_native_save_metadata(damage):
     import struct
@@ -4645,6 +4787,7 @@ def test_visible_st_program_task_append_bounds_observed_native_save_metadata(dam
         assert result['validation']['task_configuration'] == 'exact'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('patch', [dict(source_name='MODULE_FB'), dict(source_name='FBD_MATRIX'),
     dict(source_name=None), dict(resource='MAIN'), dict(task='TASK_MATRIX'), dict(scope_mode='existing_task')])
 def test_st_program_edit_does_not_reclassify_fbd_fb_or_move_task_membership(patch):
@@ -4655,6 +4798,7 @@ def test_st_program_edit_does_not_reclassify_fbd_fb_or_move_task_membership(patc
         st_program_authoring_plan(raw, {**dict(operation='edit_st_program', source_name='OwnedProgram_C2', st_text=';'), **patch})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('operation', ['create_st_program', 'edit_st_program'])
 def test_visible_st_program_plans_do_not_claim_legacy_offline_author_definition_support(operation):
     from gxw.fb_authoring import authoring_plan
@@ -4664,6 +4808,7 @@ def test_visible_st_program_plans_do_not_claim_legacy_offline_author_definition_
         authoring_plan(before, dict(operation=operation, source_name='Additional_ST', st_text=';'))
 
 
+@pytest.mark.private_materials
 def test_st_only_visible_context_can_reuse_existing_definition_plans_without_expanding_offline_defaults():
     from gxw.fb_authoring import authoring_plan, definition_snapshot
     from gxw.models import GXWFormatError
@@ -4677,6 +4822,7 @@ def test_st_only_visible_context_can_reuse_existing_definition_plans_without_exp
     assert any(row['kind'] == 'function_block' and row['language'] == 'st' for row in definitions)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('stage', ['saved', 'unbound', 'wrong_name', 'uncommitted'])
 def test_native_visible_st_program_creation_matches_original_gui_task_append_and_rejects_partial_saves(stage):
     from gxw.fb_authoring import verify_st_program_readback
@@ -4703,6 +4849,7 @@ def test_native_visible_st_program_creation_matches_original_gui_task_append_and
         task_configuration='exact', task_membership='matched', compilation='not_run', execution='not_run')
 
 
+@pytest.mark.private_materials
 def test_single_st_program_without_fbd_or_fb_can_edit_an_existing_native_owner():
     from gxw.fb_authoring import _context, st_program_authoring_plan, verify_st_program_readback
     from gxw.project_templates import blank_fbd_baseline
@@ -4721,6 +4868,7 @@ def test_single_st_program_without_fbd_or_fb_can_edit_an_existing_native_owner()
     assert verify_st_program_readback(raw, command, saved)['program']['st_text'] == 'Y0 := NOT X0;'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('data_type, accepted', [
     ('ARRAY[0..2] OF INT', True), ('ARRAY [0..2] OF INT', True),
     ('ARRAY[1..3] OF INT', False), ('ARRAY[-1..1] OF INT', False),
@@ -4749,6 +4897,7 @@ def test_native_st_program_array_readback_only_accepts_observed_array_keyword_ga
     assert result['validation']['task_configuration'] == 'exact'
 
 
+@pytest.mark.private_materials
 def test_existing_st_program_body_only_edit_retains_nondefault_local_initial_value():
     from dataclasses import replace
     from gxw.fb_authoring import _context, st_program_authoring_plan, verify_st_program_readback
@@ -4797,6 +4946,7 @@ def background_st_program_witness(create=False):
     return before, saved, command, observed
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('st_only', [False, True])
 def test_current_project_context_reads_globals_local_program_fb_and_actual_task_owners(st_only):
     from gxw.st_program import project_context_snapshot
@@ -4816,6 +4966,7 @@ def test_current_project_context_reads_globals_local_program_fb_and_actual_task_
     assert project_context_snapshot(raw, 'ownedprogram_c2')['selected_source'] == selected['program']
 
 
+@pytest.mark.private_materials
 def test_current_project_context_uses_changed_source_and_global_rows_without_a_template_fallback():
     from gxw.fb_authoring import _context
     from gxw.declarations import edit_declarations, serialize_declarations
@@ -4840,6 +4991,7 @@ def test_current_project_context_uses_changed_source_and_global_rows_without_a_t
         project_context_snapshot(changed, 'A_Source_That_Does_Not_Exist')
 
 
+@pytest.mark.private_materials
 def test_current_project_context_retains_unreadable_fb_text_and_structure_array_address_gaps():
     from gxw.fb_authoring import _context
     from gxw.st_program import project_context_snapshot
@@ -4862,6 +5014,7 @@ def test_current_project_context_retains_unreadable_fb_text_and_structure_array_
     assert any(issue['code'] == 'global_member_address_gap' for issue in snapshot['issues'])
 
 
+@pytest.mark.private_materials
 def test_current_project_context_keeps_local_unknown_fields_and_an_unavailable_fb_interface():
     from dataclasses import replace
     from gxw.declarations import serialize_declarations
@@ -4935,6 +5088,7 @@ def test_current_project_context_keeps_current_ranges_options_and_private_parame
     assert internal['parameter_source_base64'] not in json.dumps(exposed)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('create', [False, True])
 def test_background_st_program_plan_and_readback_reuse_current_source_and_task_rules(create):
     from gxw.st_program import background_st_program_plan, verify_background_st_program_save
@@ -4957,6 +5111,7 @@ def test_background_st_program_plan_and_readback_reuse_current_source_and_task_r
     assert result.report['validation']['gx_compile'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_background_st_program_creation_keeps_nondefault_initial_values_and_source_bound_fb_types():
     from gxw.st_program import background_st_program_plan
     before, _, _ = st_program_semantic_witness(True)
@@ -4971,6 +5126,7 @@ def test_background_st_program_creation_keeps_nondefault_initial_values_and_sour
     assert rows[2]['kind'] == 'function_block' and rows[2]['data_type'] == 'MODULE_FB'
 
 
+@pytest.mark.private_materials
 def test_current_project_context_roundtrips_generated_st_text_with_frozen_unedited_owners():
     from hypothesis import given, settings, strategies as st
     from gxw.fb_authoring import _context
@@ -4994,6 +5150,7 @@ def test_current_project_context_roundtrips_generated_st_text_with_frozen_unedit
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('patch', [
     {'source_name': 'MissingProgram', 'operation': 'edit_st_program'},
     {'resource': 'MissingResource'}, {'task': 'MissingTask'},
@@ -5012,6 +5169,7 @@ def test_background_st_program_rejects_missing_source_type_task_and_unsupported_
         background_st_program_plan(before, {**command, **patch})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['cpu', 'version', 'compile', 'missing_getter', 'missing_append', 'hresult', 'boolean_code', 'missing_operation'])
 def test_background_st_program_requires_complete_version_bound_native_save_evidence(damage):
     from gxw.models import GXWFormatError
@@ -5032,6 +5190,7 @@ def test_background_st_program_requires_complete_version_bound_native_save_evide
         verify_background_st_program_save(before, command, saved, observed)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('suffix', ['.lnb', '.lns', '.lng'])
 def test_background_st_program_save_preserves_imported_library_bodies_structures_and_globals(suffix):
     from gxw.fb_authoring import _context
@@ -5069,6 +5228,7 @@ def test_background_st_program_save_preserves_imported_library_bodies_structures
         verify_background_st_program_save(raw, command, changed, observed)
 
 
+@pytest.mark.private_materials
 def test_background_st_program_save_rejects_unrequested_allocation_range_change():
     import struct
     from gxw.fb_authoring import _context
@@ -5099,6 +5259,7 @@ def background_st_program_retained_native_witness():
             json.loads(files[3].read_text(encoding='utf-8')), json.loads(files[2].read_text(encoding='utf-8')))
 
 
+@pytest.mark.private_materials
 def test_background_st_program_save_accepts_only_existing_role_bound_library_relocations():
     from gxw.fb_authoring import _context
     from gxw.st_program import verify_background_st_program_save
@@ -5114,6 +5275,7 @@ def test_background_st_program_save_accepts_only_existing_role_bound_library_rel
     assert result.report['validation']['gx_compile'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_visible_ide_restores_only_the_two_witnessed_role_bound_library_names():
     from gxw.fb_authoring import _context
     from gxw.container_writer import validate_cfb_streams
@@ -5132,6 +5294,7 @@ def test_visible_ide_restores_only_the_two_witnessed_role_bound_library_names():
         assert old[original] == new[current]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['swapped_names', 'missing', 'unknown_name', 'wrong_role',
                                     'duplicate_name', 'changed_byte'])
 def test_background_st_program_library_relocation_rejects_swapped_missing_or_changed_sources(damage):
@@ -5267,6 +5430,7 @@ def pure_st_compiled_checkpoint_witness():
     return (root / names[0]).read_bytes(), (root / names[1]).read_bytes(), response['_stage_context'], response['_stage_compile']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'no_compile', 'stale_compile', 'no_grid', 'grid_total',
     'grid_range', 'grid_unknown', 'already_initialized', 'retained_timer'])
 def test_pure_st_pointer_materialization_requires_current_compile_and_complete_native_grid(damage):
@@ -5517,6 +5681,7 @@ def test_visible_header_default_policy_still_requires_pending_one_after_changes(
         with pytest.raises(ValueError): normalize_visible_save_header(before,after,cpu='FX3U/FX3UC')
 
 
+@pytest.mark.private_materials
 def test_first_visible_save_populates_the_frozen_background_st_default_timestamp():
     from gxw.fb_authoring import _context
     from gxw.source_header import normalize_visible_save_header, source_payload_offset
@@ -5536,6 +5701,7 @@ def test_first_visible_save_populates_the_frozen_background_st_default_timestamp
         normalize_visible_save_header(after, cleared, cpu='FX3U/FX3UC', native_compiled=True)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('layer', ['node_flags', 'node_reserved', 'wire_prefix', 'wire_suffix', 'task_payload', 'st_envelope'])
 def test_current_compile_header_permission_keeps_other_source_storage_strict(layer):
     from dataclasses import replace
@@ -5613,7 +5779,8 @@ def test_live_change_refuses_unrelated_current_source_changes(layer):
         verify_live_change(before,after,command,prepared)
 
 
-@pytest.mark.parametrize('cpu', _blank_menu_cases())
+@pytest.mark.private_materials
+@pytest.mark.parametrize('cpu', private_cases(_blank_menu_cases))
 def test_global_declaration_plan_matches_saved_members_to_the_existing_native_menu(cpu):
     from gxw.callable_sources import ProjectCallableSources
     from gxw.fb_authoring import _global_plan
@@ -5685,6 +5852,7 @@ def test_live_stage_saved_readback_refuses_wrong_data_and_retained_unknown_field
         verify_active_saved_context(changed,context,raw,compilation=compilation)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('create', [False, True])
 def test_live_stage_save_keeps_current_st_body_tasks_and_unobserved_initializers(create):
     from gxw.live_context import prepare_live_command, verify_active_saved_context, verify_live_change
@@ -5810,6 +5978,7 @@ def _live_delete_st_source(context,owner,text):
         document_handle=700,document_title=owner+' [PRG] 程序本体 [ST]',editor_handle=701))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('data_type',['INT','BOOL'])
 def test_live_label_delete_checks_real_native_single_row_deletion_and_scalar_bool_core_variant(data_type):
     from gxw.live_context import prepare_live_command,verify_active_label_delete,verify_live_change
@@ -5833,6 +6002,7 @@ def test_live_label_delete_checks_real_native_single_row_deletion_and_scalar_boo
     assert sum(len(network['nodes']) for graph in after['graphs'] for network in graph['networks'])==8
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage',['global','fb','wrong_owner','missing_name','duplicate_name','constant','formal',
     'fb_instance','structure','array','dint','device','iec_address','missing_mapping_columns','row_order','incomplete_context'])
 def test_live_label_delete_rejects_unproven_scope_and_nonordinary_or_ambiguous_rows(damage):
@@ -5859,6 +6029,7 @@ def test_live_label_delete_rejects_unproven_scope_and_nonordinary_or_ambiguous_r
     with pytest.raises(ValueError):prepare_live_command(baseline,before,command,device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('syntax',['direct_st','direct_graph','qualified','indexing','pointer','indexed_device',
                                  'call','unknown_symbol','unclosed_comment','unknown_graph','nonempty_attribute'])
 def test_live_label_delete_refuses_current_reference_or_uncovered_indirect_source(syntax):
@@ -5879,6 +6050,7 @@ def test_live_label_delete_refuses_current_reference_or_uncovered_indirect_sourc
     with pytest.raises(ValueError):prepare_live_command(baseline,before,command,device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 def test_live_label_delete_ignores_comments_strings_and_identifier_prefixes_with_known_scope():
     from gxw.live_context import prepare_live_command
     baseline,original,_,command=live_label_delete_native_witness()
@@ -5903,6 +6075,7 @@ def test_live_label_delete_cannot_prove_absence_through_invalid_gx_source(source
         _label_delete_atoms(source, body=True)
 
 
+@pytest.mark.private_materials
 def test_live_label_delete_preserves_a_used_same_named_local_in_another_program_scope():
     from gxw.live_context import prepare_live_command,verify_live_change
     baseline,original,_,command=live_label_delete_native_witness()
@@ -5922,6 +6095,7 @@ def test_live_label_delete_preserves_a_used_same_named_local_in_another_program_
     assert any(row['name']=='LocalCounter' for row in retained['declarations'])
 
 
+@pytest.mark.private_materials
 def test_live_label_delete_refuses_ambiguous_global_local_name_before_dispatch():
     from gxw.live_context import prepare_live_command
     baseline,original,_,command=live_label_delete_native_witness()
@@ -5934,6 +6108,7 @@ def test_live_label_delete_refuses_ambiguous_global_local_name_before_dispatch()
         prepare_live_command(baseline,before,command,device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('column',['软元件','地址'])
 def test_live_label_delete_refuses_explicit_raw_mapping_even_with_a_conflicting_empty_projection(column):
     from gxw.live_context import prepare_live_command
@@ -5945,6 +6120,7 @@ def test_live_label_delete_refuses_explicit_raw_mapping_even_with_a_conflicting_
         prepare_live_command(baseline,before,command,device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('field,value',[('scope','fb'),('source_name','Live_ST_Program'),('name','Live_Inst')])
 def test_live_label_delete_readback_cannot_rebind_the_prepared_command_to_another_target(field,value):
     from gxw.live_context import prepare_live_command,verify_live_change
@@ -5954,6 +6130,7 @@ def test_live_label_delete_readback_cannot_rebind_the_prepared_command_to_anothe
         verify_live_change(before,after,{**command,field:value},prepared)
 
 
+@pytest.mark.private_materials
 def test_live_label_delete_keeps_every_non_target_native_csv_field_exact():
     from hypothesis import given,settings,strategies as st
     from gxw.live_context import prepare_live_command,verify_active_label_delete
@@ -5970,6 +6147,7 @@ def test_live_label_delete_keeps_every_non_target_native_csv_field_exact():
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage',['no_delete','wrong_row','extra_row','retained_field','reordered','identity','binding_owner',
                                   'columns','title','other_table','st','graph','ports','tasks','configuration'])
 def test_live_label_delete_readback_requires_exact_row_removal_and_preserves_all_other_pages(damage):
@@ -5996,6 +6174,7 @@ def test_live_label_delete_readback_requires_exact_row_removal_and_preserves_all
     with pytest.raises(ValueError):verify_live_change(before,after,command,prepared)
 
 
+@pytest.mark.private_materials
 def test_live_new_st_fb_then_instance_and_current_call_allows_incremental_body_edit():
     from gxw.live_context import prepare_live_command, verify_live_change
     baseline, original, original_command = live_new_st_fb_call_witness()
@@ -6032,6 +6211,7 @@ def test_live_new_st_fb_then_instance_and_current_call_allows_incremental_body_e
     assert verify_live_change(current,after,command,prepared)['status']=='matched'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('change', ['internal_add','internal_type','internal_order','formal_comment'])
 def test_live_called_st_fb_allows_internal_var_and_comment_edits_without_changing_ports(change):
     from gxw.live_context import prepare_live_command
@@ -6047,6 +6227,7 @@ def test_live_called_st_fb_allows_internal_var_and_comment_edits_without_changin
     assert prepared['plan']['write_declarations']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('change', ['input_name','input_type','input_class','input_order','output_order',
                                    'formal_order','formal_remove','input_add','inout_add','output_type'])
 def test_live_called_st_fb_rejects_interface_migration_before_native_apply(change):
@@ -6068,6 +6249,7 @@ def test_live_called_st_fb_rejects_interface_migration_before_native_apply(chang
         prepare_live_command(baseline,current,command,device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 def test_live_called_st_fb_signature_keeps_formal_order_independent_of_internal_var_position():
     from hypothesis import example, given, settings, strategies as st
     from gxw.live_context import prepare_live_command
@@ -6091,6 +6273,7 @@ def test_live_called_st_fb_signature_keeps_formal_order_independent_of_internal_
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage',['missing_instance','different_declared_type','different_native_type','unknown_port_type'])
 def test_live_st_fb_guard_rejects_unresolved_current_call_or_interface(damage):
     from gxw.live_context import prepare_live_command
@@ -6141,6 +6324,7 @@ def _live_fb_guard_other_definition(context):
         identity=context['identity'],document_handle=600,document_title='Other_ST_FB [FB] 程序本体 [ST]',editor_handle=601))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('same_definition',[False,True])
 def test_live_st_fb_guard_keeps_same_named_instances_in_distinct_program_scopes(same_definition):
     from gxw.live_context import prepare_live_command
@@ -6169,6 +6353,7 @@ def test_live_st_fb_guard_keeps_same_named_instances_in_distinct_program_scopes(
     assert ('Live_ST_Program/Live_Inst' in str(error.value)) is same_definition
 
 
+@pytest.mark.private_materials
 def test_live_st_fb_without_a_bound_call_keeps_existing_interface_edit_support():
     from gxw.live_context import prepare_live_command
     baseline, original, original_command = live_new_st_fb_call_witness()
@@ -6185,6 +6370,7 @@ def test_live_st_fb_without_a_bound_call_keeps_existing_interface_edit_support()
     assert prepared['plan']['rows'][0]['data_type']=='INT'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('hiding',[False,True])
 def test_live_st_fb_guard_uses_core_global_local_shadowing_option(hiding):
     import struct
@@ -6218,6 +6404,7 @@ def test_live_st_fb_guard_uses_core_global_local_shadowing_option(hiding):
             prepare_live_command(baseline,current,command,device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('change',['internal_var','formal_comment','formal_type','formal_class','formal_add'])
 def test_live_fb_labels_share_the_st_existing_call_interface_guard(change):
     from gxw.live_context import prepare_live_command
@@ -6236,6 +6423,7 @@ def test_live_fb_labels_share_the_st_existing_call_interface_guard(change):
             prepare_live_command(baseline,current,command,device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 def test_live_st_body_only_operation_does_not_allow_a_target_interface_change():
     from gxw.live_context import prepare_live_command,verify_live_change
     from gxw.models import GXWFormatError
@@ -6280,6 +6468,7 @@ def q03udv_english_full_saved_checkpoint_witness():
         json.loads((root/files[2]).read_text(encoding='utf-8-sig'), object_hook=decode))
 
 
+@pytest.mark.private_materials
 def test_q03udv_english_native_checkpoint_matches_all_pages_and_observed_pointer_default():
     from gxw.live_context import verify_active_saved_context
     before, saved, frozen = q03udv_english_full_saved_checkpoint_witness()
@@ -6295,6 +6484,7 @@ def test_q03udv_english_native_checkpoint_matches_all_pages_and_observed_pointer
     assert result['compiled_header_revision'] is None and result['execution'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['pointer_saved_range', 'retained_timer_range', 'pointer_ui_range',
     'pointer_ui_total', 'pointer_ui_unavailable', 'missing_pointer_grid', 'missing_append',
     'untouched_source_timestamp', 'compiled_flag', 'opaque_prefix'])
@@ -6335,6 +6525,7 @@ def test_q03udv_english_checkpoint_rejects_unobserved_defaults_or_source_save_ch
             verify_active_saved_context(saved, context, before)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'no_identity', 'language', 'version', 'menu', 'codepage',
                                   'other_measured_codepage', 'st', 'partial'])
 def test_q03udv_pointer_initialization_requires_exact_live_save_scope(damage):
@@ -6373,6 +6564,7 @@ def q03udv_english_native_stage_save_witness():
     return before, after, context, *tasks
 
 
+@pytest.mark.private_materials
 def test_q03udv_english_native_stage_save_matches_exact_current_inventory_and_task_append():
     from gxw.live_context import verify_active_saved_context
     from gxw.project_metadata import read_task_source
@@ -6398,6 +6590,7 @@ def test_q03udv_english_native_stage_save_matches_exact_current_inventory_and_ta
         verify_active_saved_context(before, context, after)
 
 
+@pytest.mark.private_materials
 def test_q03udv_english_task_header_normalization_preserves_every_existing_task_field():
     from gxw.fb_authoring import _visible_task_append_header
     from gxw.project_metadata import read_task_source, verify_task_source_append
@@ -6412,6 +6605,7 @@ def test_q03udv_english_task_header_normalization_preserves_every_existing_task_
         created_program='LiveCycle', created_line=2)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ('missing_identity', 'empty_identity', 'missing_language',
     'missing_version', 'foreign_menu', 'other_q_menu', 'l_menu', 'chinese', 'japanese',
     'locale_alias', 'old_version', 'unknown_operation', 'source_save', 'missing_operation'))
@@ -6438,6 +6632,7 @@ def test_q03udv_save_header_exception_requires_the_exact_native_operation_bindin
         normalize_visible_save_header(before, after, cpu=cpu, native_identity=identity, operation=operation)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ('before_flag_zero', 'before_flag_other', 'after_flag_zero',
     'after_flag_other', 'initial_unset_timestamp', 'final_unset_timestamp', 'prefix', 'extra_header_byte'))
 def test_q03udv_english_task_save_witness_does_not_grant_compile_clearing_or_unknown_metadata(damage):
@@ -6461,6 +6656,7 @@ def test_q03udv_english_task_save_witness_does_not_grant_compile_clearing_or_unk
             native_identity=context['identity'], operation='task_append')
 
 
+@pytest.mark.private_materials
 def test_q03udv_task_save_policy_keeps_every_uninterpreted_prefix_byte_exact():
     from hypothesis import given, settings, strategies as st
     from gxw.project_metadata import read_task_source
@@ -6480,6 +6676,7 @@ def test_q03udv_task_save_policy_keeps_every_uninterpreted_prefix_byte_exact():
     check()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ('opaque_task_word', 'task_suffix', 'retained_source_timestamp',
                                    'missing_task_append_receipt'))
 def test_q03udv_english_stage_save_still_rejects_unmeasured_storage_or_unconfirmed_append(damage):
@@ -6524,6 +6721,7 @@ def q03udv_english_compiled_checkpoint_witness():
         *(json.loads((root/leaf).read_text(encoding='utf-8-sig'), object_hook=decode) for leaf in files[2:]))
 
 
+@pytest.mark.private_materials
 def test_q03udv_english_cp932_native_compile_save_matches_current_pages_and_retained_fields():
     from gxw.live_context import verify_active_saved_context
     before, saved, frozen_context, frozen_compile = q03udv_english_compiled_checkpoint_witness()
@@ -6545,6 +6743,7 @@ def test_q03udv_english_cp932_native_compile_save_matches_current_pages_and_reta
     assert context == frozen_context and compilation == frozen_compile
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ('missing', 'failed', 'errors', 'boolean_errors', 'origin', 'source_changed',
     'foreign_process', 'foreign_language', 'foreign_codepage', 'old_revision', 'empty_run', 'control_run'))
 def test_q03udv_cp932_compiled_save_requires_a_current_independently_bound_native_compile(damage):
@@ -6567,6 +6766,7 @@ def test_q03udv_cp932_compiled_save_requires_a_current_independently_bound_nativ
         verify_active_saved_context(saved, context, before, compilation=compilation)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ('pointer_saved_range', 'retained_timer_range', 'pointer_ui_range',
     'pointer_ui_total', 'pointer_ui_unavailable', 'missing_pointer_grid', 'missing_append',
     'pou_prefix', 'task_prefix', 'task_suffix', 'before_flag', 'after_flag', 'initial_timestamp', 'weekday'))
@@ -6611,6 +6811,7 @@ def test_q03udv_cp932_native_compile_does_not_authorize_unobserved_saved_storage
             verify_active_saved_context(saved, context, before, compilation=compilation)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('operation', ('edited_source_save', 'compiled_task_save'))
 @pytest.mark.parametrize('damage', ('missing_compile', 'other_codepage', 'missing_codepage', 'other_cpu',
                                    'other_language', 'other_version', 'untouched_source'))
@@ -6647,6 +6848,7 @@ def sampled_native_saved_checkpoint_witness(directory):
         *(json.loads((root/leaf).read_text(encoding='utf-8-sig'), object_hook=decode) for leaf in files[2:]))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('directory,revision,run_id,header_operations,previous_flag', [
     ('s18-fx3s-en-save1-01', 8, '6fd4def0618b47c2a5fc8ef7ec78041c', [
         ('POU_01.Program.pou','edited_source_save'),('Task_01.tsk','compiled_task_save')], 1),
@@ -6704,6 +6906,7 @@ def test_sampled_english_current_native_compile_save_matches_full_saved_source(
         and row['native_compiled_permission_used'] for row in result['source_header_changes'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing_compile','stale_compile','different_run_identity','language',
     'version','codepage','cpu_menu','prefix','after_flag','untouched_source_operation'])
 @pytest.mark.parametrize('directory,cpu,previous_stage', [
@@ -6761,6 +6964,7 @@ def test_sampled_compiled_native_header_scope_does_not_grant_another_target_or_u
         verify_active_saved_context(saved,context,before,compilation=compilation)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None,'language','codepage','missing_codepage','version','cpu',
     'partial_range','explicit_range','st_program'])
 @pytest.mark.parametrize('directory,foreign_cpu,pointer_range', [
@@ -6807,6 +7011,7 @@ def _unchanged_st_compiled_save_case(directory):
     return baseline, saved, deepcopy(context), deepcopy(compilation), source
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('directory', [
     's18-fx3s-en-save2-01', 's18-fx3g-en-header-second-01',
     's18-fx3u-en-header-second-01', 's18-q00u-en-header-second-01',
@@ -6826,6 +7031,7 @@ def test_unchanged_st_current_compilation_allows_only_bound_save_metadata(direct
     assert result['compiled_header_run_id'] == compilation['compile_run_id']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [
     'missing_compile', 'failed_compile', 'compile_errors', 'source_changed', 'old_revision',
     'foreign_process', 'foreign_language', 'foreign_codepage', 'foreign_cpu', 'old_version',
@@ -6997,6 +7203,7 @@ def test_offline_fbd_general_function_constructor_binds_extensible_mux_and_intri
     assert [(p.local_x,p.local_y) for p in intrinsic.ports]==[(0,2),(0,3),(0,4),(5,2)]
 
 
+@pytest.mark.private_materials
 def test_offline_fbd_callable_resize_and_refresh_preview_use_the_encoded_connector_positions():
     from src.gxw.editor import edit_draft,presentation
     context=read_project_context(source_binding_baseline())
@@ -7014,6 +7221,7 @@ def test_offline_fbd_callable_resize_and_refresh_preview_use_the_encoded_connect
 
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index,expected_codes',[(30,{9:'jump',10:'return'}),(33,{19:'contact_rising_negated',20:'contact_falling_negated'})])
 def test_offline_fbd_original_control_records_support_move_insert_delete_without_semantic_promotion(index,expected_codes):
     from tests.test_gxw_structured_reader import offline_fbd_source,offline_fbd_corpus
@@ -7044,7 +7252,8 @@ def test_offline_fbd_original_control_records_support_move_insert_delete_without
 
 
 
-@pytest.mark.parametrize('row',json.loads(private_path('tests/fixtures/gxw_fbd_box_controls.json').read_text(encoding='utf-8'))['rows'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('row', private_cases(lambda: json.loads(private_path('tests/fixtures/gxw_fbd_box_controls.json').read_text(encoding='utf-8'))['rows']))
 def test_offline_fbd_primitive_constructors_match_independent_native_box_controls(row):
     from src.gxw.object_model import source_node_template
     keys={3:'contact',9:'jump',10:'return',15:'inout',19:'contact_rising_negated',20:'contact_falling_negated'}
@@ -7100,6 +7309,7 @@ def test_offline_fbd_explicit_unresolved_callable_connectors_save_as_draft_and_r
         prepare_object_project(model,baseline=context.raw,save_policy='draft')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index,offset,point,block',[(510,1941,[22,2],1),(603,3575,[13,3],6)])
 def test_offline_original_fbd_fixpoint_can_move_add_delete_and_change_network_in_two_saves(index,offset,point,block):
     import struct
@@ -7235,6 +7445,7 @@ def test_offline_fbd_source_checks_preserve_terminal_profile_and_retain_executio
     assert saved.declarations[table].rows[0].class_code==10
 
 
+@pytest.mark.private_materials
 def test_offline_fbd_instance_type_and_case_bind_to_the_existing_source_definition():
     from src.gxw.object_model import prepare_object_project
     from src.gxw.project_writer import write_prepared_project
@@ -7409,6 +7620,7 @@ def test_fbd_semantics_integer_range_domain_property():
     check()
 
 
+@pytest.mark.private_materials
 def test_fbd_semantics_actuals_keep_array_shape_member_owner_and_device_storage():
     context, _ = compound_structure_context('Q04UDV', local_formal=True)
     value = context.sources.actual_value('STATE[1].Spare')

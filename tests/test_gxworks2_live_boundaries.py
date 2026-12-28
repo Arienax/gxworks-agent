@@ -540,6 +540,7 @@ class _VisibleDriver:
         self.closed = True
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('version', ['v0002', 'v0005', 'v0006', 'v0008', 'v0010'])
 def test_visible_authoring_checks_frozen_saved_source_without_offline_call_logs(version):
     from application.native_engineering import NativeEngineeringSession
@@ -557,6 +558,7 @@ def test_visible_authoring_checks_frozen_saved_source_without_offline_call_logs(
     assert result['compile']['status'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_visible_session_rebuilds_each_plan_from_its_previous_saved_native_state():
     from application.native_engineering import NativeEngineeringSession
     from tests.test_gxw_object_model import authored_fb_witness
@@ -592,6 +594,7 @@ def test_visible_target_change_aborts_after_first_effect_and_does_not_replay(fie
     assert result['compile']['status'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_visible_claim_or_offline_call_log_cannot_replace_source_readback():
     from application.native_engineering import NativeEngineeringSession
     from tests.test_gxw_object_model import authored_fb_witness
@@ -604,6 +607,7 @@ def test_visible_claim_or_offline_call_log_cannot_replace_source_readback():
     assert 'readback' in result['error']['message'] or 'missing' in result['error']['message']
 
 
+@pytest.mark.private_materials
 def test_visible_label_plan_owns_default_and_constant_csv_values():
     from gxw.visible_engineering import prepare_authoring
     from gxw.models import GXWFormatError
@@ -673,6 +677,7 @@ def _native_cross_reference_record(query, address='D2999'):
         'visible_completion': {'completed': True, 'page': '交叉引用'}}
 
 
+@pytest.mark.private_materials
 def test_visible_addresses_come_from_the_same_gui_compilation_saved_snapshot():
     from application.native_engineering import NativeEngineeringSession
     from gxw.visible_engineering import saved_assignments
@@ -698,6 +703,7 @@ def test_visible_addresses_come_from_the_same_gui_compilation_saved_snapshot():
     assert not rejected['passed'] and not uncompiled.calls
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing', 'changed_address'])
 def test_visible_cold_reopen_rechecks_the_same_verified_compiler_mapping(monkeypatch, damage):
     import copy
@@ -731,6 +737,7 @@ def test_visible_cold_reopen_rechecks_the_same_verified_compiler_mapping(monkeyp
     assert result['reopen']['status'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('queries', [None, [], [{}],
     [{'scope': 'local', 'source': 'POU_01', 'name': 'Result'}],
     [{'scope': 'global', 'source': 'Global1.gh', 'name': 'Result'}] * 2,
@@ -742,6 +749,7 @@ def test_visible_cross_reference_display_requires_bounded_explicit_unique_global
         prepare_assignment_cross_references(_visible_cross_reference_witness(), queries)
 
 
+@pytest.mark.private_materials
 def test_visible_cross_reference_query_uses_the_global_declaration_and_one_compiler_candidate():
     import copy
     from gxw.models import GXWFormatError
@@ -760,6 +768,7 @@ def test_visible_cross_reference_query_uses_the_global_declaration_and_one_compi
         prepare_assignment_cross_references(raw, queries, assignments=assignments)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'duplicate_id', 'gap', 'reordered', 'missing_id', 'bool_id', 'foreign_address'])
 def test_visible_cross_reference_keeps_distinct_native_rows_for_repeated_st_references(damage):
     from copy import deepcopy
@@ -818,6 +827,7 @@ def test_native_graph_drag_is_confined_to_the_bound_editor_client(damage, monkey
         assert calls == [{'src': source, 'dst': target, 'absolute': False}]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['empty_results', 'duplicate_results', 'query', 'search', 'summary_count',
     'summary_name', 'empty_rows', 'duplicate_row', 'label', 'address', 'empty_address',
     'missing_pou', 'empty_location', 'invisible'])
@@ -862,6 +872,7 @@ def test_visible_cross_reference_rejects_stale_incomplete_or_wrong_native_grid_r
         verify_native_cross_references(raw, [query], observation)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('queries', [None, []])
 def test_visible_session_rejects_cross_reference_without_explicit_queries_before_showing(queries):
     from application.native_engineering import NativeEngineeringSession
@@ -876,6 +887,7 @@ def test_visible_session_rejects_cross_reference_without_explicit_queries_before
     assert result['assignments']['status'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_visible_session_does_not_upgrade_allocations_when_native_cross_reference_is_wrong():
     from application.native_engineering import NativeEngineeringSession
     driver = _VisibleDriver(_visible_cross_reference_witness())
@@ -895,6 +907,7 @@ def test_visible_session_does_not_upgrade_allocations_when_native_cross_referenc
     assert result['data_status'] == 'last_verified_source'
 
 
+@pytest.mark.private_materials
 def test_visible_compile_failure_retains_diagnostics_and_never_executes_next_step():
     from application.native_engineering import NativeEngineeringSession
     from gxw.fb_authoring import _context
@@ -916,6 +929,7 @@ def test_visible_compile_failure_retains_diagnostics_and_never_executes_next_ste
     assert 'unverified_data' not in result
 
 
+@pytest.mark.private_materials
 def test_visible_source_edit_invalidates_the_previous_gui_compile_and_assignments():
     from application.native_engineering import NativeEngineeringSession
     from gxw.fb_authoring import _context, definition_snapshot
@@ -976,6 +990,7 @@ def multiple_revision_native_result():
     return result, plan
 
 
+@pytest.mark.private_materials
 def test_visible_multiround_compile_queries_keep_each_observed_revision(multiple_revision_native_result):
     from application.native_engineering import verified_native_data
     result, plan = multiple_revision_native_result
@@ -985,6 +1000,7 @@ def test_visible_multiround_compile_queries_keep_each_observed_revision(multiple
     assert verified_native_data(result, plan) == result['data']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['historical_query', 'historical_revision', 'historical_unmatched',
     'historical_compile_revision', 'missing_historical_compile', 'final_layer_revision',
     'final_query_revision', 'final_query_result', 'incomplete_step', 'observed_data'])
@@ -1118,6 +1134,7 @@ def test_native_graph_move_syntax_bounds_are_independent_of_unresolved_node_geom
     check()
 
 
+@pytest.mark.private_materials
 def test_visible_baseline_mismatch_never_returns_an_unverified_final_artifact():
     from application.native_engineering import NativeEngineeringSession
     from tests.test_gxw_object_model import authored_fb_witness
@@ -1130,6 +1147,7 @@ def test_visible_baseline_mismatch_never_returns_an_unverified_final_artifact():
     assert result['unverified_data_status'] == 'observed_source_not_verified'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('stage', ['before_step', 'authoring_readback', 'snapshot_parse', 'cold_reopen'])
 def test_visible_failed_source_validation_keeps_the_last_verified_source_separate(stage):
     from application.native_engineering import NativeEngineeringSession
@@ -1178,6 +1196,7 @@ def _replace_visible_logical_stream(raw, logical, replacement):
     return saved
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['range', 'selector', 'retained_inactive_range'])
 def test_visible_configuration_requires_the_saved_gui_allocation_mirror(damage):
     from application.native_engineering import NativeEngineeringSession
@@ -1208,6 +1227,7 @@ def test_visible_configuration_requires_the_saved_gui_allocation_mirror(damage):
     assert result['data'] == before and result['unverified_data'] == damaged
 
 
+@pytest.mark.private_materials
 def test_visible_snapshot_projection_keeps_resource_task_settings_in_the_same_context():
     from application.native_engineering import NativeEngineeringSession, _project_projection
     from gxw.fb_authoring import _context
@@ -1230,6 +1250,7 @@ def test_visible_snapshot_projection_keeps_resource_task_settings_in_the_same_co
     assert result['data'] == before and result['unverified_data'] == damaged
 
 
+@pytest.mark.private_materials
 def test_visible_fx_gui_allocation_uses_the_observed_100ms_timer_and_selected_devices():
     from gxw.fb_authoring import _context
     from gxw.project_metadata import project_gui_configuration, read_gui_system_variables
@@ -1250,6 +1271,7 @@ def test_visible_fx_gui_allocation_uses_the_observed_100ms_timer_and_selected_de
     assert current['stored_ranges']['R'] == [512, 7999]
 
 
+@pytest.mark.private_materials
 def test_visible_fx_gui_allocation_requires_100t_and_does_not_use_generic_timer_fallback():
     from gxw.fb_authoring import _context
     from gxw.project_metadata import project_gui_configuration
@@ -1263,6 +1285,7 @@ def test_visible_fx_gui_allocation_requires_100t_and_does_not_use_generic_timer_
     assert result['stored_ranges']['T'] == [0xffffffff, 0xffffffff]
 
 
+@pytest.mark.private_materials
 def test_visible_fx_gui_unknown_selection_does_not_infer_a_device_profile():
     from gxw.fb_authoring import _context
     from gxw.project_metadata import project_gui_configuration
@@ -1275,6 +1298,7 @@ def test_visible_fx_gui_unknown_selection_does_not_infer_a_device_profile():
     assert 'D' not in result['effective_ranges'] and 'R' not in result['effective_ranges']
 
 
+@pytest.mark.private_materials
 def test_visible_inactive_gui_backup_changes_are_detected_during_plain_save():
     from application.native_engineering import NativeEngineeringSession
     from gxw.fb_authoring import _context
@@ -1291,6 +1315,7 @@ def test_visible_inactive_gui_backup_changes_are_detected_during_plain_save():
     assert not result['passed'] and result['data'] == raw and result['unverified_data'] == damaged
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'swap_inputs', 'wrong_output', 'disconnect_input'])
 def test_visible_fbd_call_verifies_actual_formal_connectivity_in_frozen_native_geometry(damage):
     import copy
@@ -1343,6 +1368,7 @@ def _visible_acceptance_sample():
     return runpy.run_path(str(script)), saved.read_bytes()
 
 
+@pytest.mark.private_materials
 def test_visible_acceptance_sample_query_uses_the_real_global_declaration_logical_source():
     from gxw.models import GXWFormatError
     from gxw.native_diagnostics import native_inspection_queries
@@ -1362,6 +1388,7 @@ def test_visible_acceptance_sample_query_uses_the_real_global_declaration_logica
         prepare_assignment_cross_references(raw, [{'source': 'Global1', 'name': 'Result', 'scope': 'global'}])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing_query_evidence', 'source_alias', 'wrong_address', 'wrong_saved_rows',
                                    'stale_revision', 'missing_step_verification'])
 def test_visible_acceptance_rechecks_complete_native_query_evidence_before_passing(tmp_path, damage):
@@ -1417,6 +1444,7 @@ def _visible_structure_witness():
             paths[3].read_bytes(), json.loads(paths[4].read_text(encoding='utf-8')))
 
 
+@pytest.mark.private_materials
 def test_visible_structure_default_members_match_native_save_and_cold_reopen_witness():
     from application.native_engineering import NativeEngineeringSession
     from gxw.fb_authoring import definition_snapshot
@@ -1447,6 +1475,7 @@ def test_visible_structure_default_members_match_native_save_and_cold_reopen_wit
         ('create_structure', 'completed'), ('save', 'completed'), ('reopen', 'completed')]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('member,value', [('Factor', '3'), ('Ready', 'TRUE')])
 def test_visible_structure_nondefault_initializer_is_rejected_before_native_edit(member, value):
     from gxw.models import GXWFormatError
@@ -1461,6 +1490,7 @@ def test_visible_structure_nondefault_initializer_is_rejected_before_native_edit
         prepare_authoring(before, command)
 
 
+@pytest.mark.private_materials
 def test_visible_structure_original_native_csv_ignored_nondefault_initializer_is_not_accepted_as_source_proof():
     import csv
     import io
@@ -2045,6 +2075,7 @@ def test_st_compile_grid_retains_complete_warning_with_dot_selection_column(lang
         _compile_diagnostic_rows(raw, native_ui_language=language)
 
 
+@pytest.mark.private_materials
 def test_actual_english_q_diagnostics_retain_both_native_duplicate_scope_errors():
     import json
     from copy import deepcopy
@@ -2261,6 +2292,7 @@ def test_completed_compile_reader_keeps_its_observed_diagnostic_rows_bound_to_th
     assert state.commands == [0x4A1] and state.saves == 0
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'foreign_resource'])
 def test_native_st_cross_reference_resource_binding_rejects_a_foreign_program(damage):
     import json
@@ -2481,6 +2513,7 @@ def test_visible_graph_node_selection_is_a_bound_client_click_without_menu_keys(
     assert state.keys == state.waits == []
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('stage', ['before_step', 'save', 'recompile', 'reopen_returned', 'reopen_snapshot'])
 @pytest.mark.parametrize('damage', ['changed_address', 'cleared_assignment'])
 def test_visible_session_later_saved_snapshots_cannot_reuse_a_different_compiler_mapping(stage, damage):
@@ -2550,6 +2583,7 @@ def test_visible_session_later_saved_snapshots_cannot_reuse_a_different_compiler
         verified_native_data(result, {'schema_version': 1, 'commands': commands})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case_name', ['grid_calibration_113', 'grid_calibration_093', 'grid_calibration_118'])
 @pytest.mark.parametrize('blurred', [False, True])
 def test_visible_grid_calibration_uses_frozen_native_two_dimensional_points(case_name, blurred):
@@ -2643,6 +2677,7 @@ def test_visible_grid_calibration_explains_harmonics_despite_a_hidden_fine_neigh
         'pitch': 24, 'x': 123, 'y': 3, 'width': 1200, 'height': 180}
 
 
+@pytest.mark.private_materials
 def test_visible_grid_calibration_bounds_the_actual_wide_native_raster_transition():
     from PIL import Image
     from tools.offline_inputs import private_path
@@ -3177,6 +3212,7 @@ def test_current_compile_reader_requires_this_driver_run_and_unchanged_native_ou
         assert driver._last_compile_run['identity'] == identity
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'missing_verdict', 'failed', 'wrong_run', 'wrong_revision',
     'no_current_compile', 'stale_after_query', 'wrong_query', 'empty_rows', 'mixed_local', 'local_only',
     'instance_only', 'unsupported_local', 'missing_allocation_context', 'old_allocation_run', 'foreign_allocation_identity'])
@@ -3265,6 +3301,7 @@ def test_active_assignment_reader_rejects_invalid_queries_before_any_native_read
         driver.read_assignments(queries, revision=revision)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'foreign_receipt', 'different_run', 'different_identity',
     'different_rows', 'different_summary', 'different_pid', 'different_revision', 'unconfirmed_page'])
 def test_current_assignment_completion_reopens_only_confirmed_rows_without_changing_the_original_receipt(damage):
@@ -3312,6 +3349,7 @@ def test_current_assignment_completion_reopens_only_confirmed_rows_without_chang
         assert len(searches) == 1
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', [0, 1, 2])
 def test_current_assignment_reader_and_completion_preserve_qualified_native_queries(index):
     from copy import deepcopy
@@ -3344,6 +3382,7 @@ def test_current_assignment_reader_and_completion_preserve_qualified_native_quer
     assert searches[1]['queries'] == queries and searches[1]['allocation_context'] == prepared
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('index', [0, 1, 2])
 def test_current_assignment_panel_sends_core_qualified_search_without_source_selector_or_save(monkeypatch, index):
     import sys
@@ -4779,6 +4818,7 @@ def test_localized_declaration_full_prepare_merge_and_readback_preserve_original
         verify_active_labels(prepared, forged)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('language', ['en', 'ja'])
 @pytest.mark.parametrize('damage', [None, 'raw_device', 'raw_name', 'foreign_semantic_metadata'])
 def test_localized_unused_label_delete_keeps_native_raw_fields_and_existing_fx_cpu_boundary(language, damage):

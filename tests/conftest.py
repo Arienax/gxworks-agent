@@ -8,13 +8,35 @@ from tools.offline_inputs import private_path, private_root
 import sys
 
 # Research modules are optional offline test inputs, never product imports.
-sys.path.extend([str(private_root()), str(private_path('research'))])
+sys.path.extend(str(path) for path in (private_root(), private_path('research')) if path.is_dir())
 
 import pytest
 
 pytest_plugins = ['tests.check_approval']
 
 from shared.i18n import set_language
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    root = private_root()
+    missing = not any((root / folder).is_dir() for folder in (
+        "research", "benchmarks", "resources/knowledge", "tests/fixtures",
+    ))
+    for item in items:
+        if {"private_manual_evidence", "private_manual_registry_state", "legacy_generation_context"}.intersection(
+                getattr(item, "fixturenames", ())):
+            item.add_marker(pytest.mark.private_materials)
+        if missing and item.get_closest_marker("private_materials"):
+            item.add_marker(pytest.mark.skip(reason="private materials unavailable (GXWORKS_AGENT_PRIVATE_ROOT)"))
+
+
+@pytest.fixture(scope='session')
+def legacy_generation_context():
+    from tests.private_materials import require_private_path
+    require_private_path("research/baselines/generation_context.py")
+    from research.baselines import generation_context
+    return generation_context
 
 
 @pytest.fixture(scope='session')

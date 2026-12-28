@@ -6,7 +6,6 @@ import json
 import pytest
 
 import application.generation_context as compact
-import research.baselines.generation_context as legacy
 
 
 def _rung(identifier):
@@ -36,9 +35,9 @@ def _forbidden(*_args, **_kwargs):
     raise AssertionError("repair prompt must not load normal generation context")
 
 
-def test_fixed_generation_kernels_are_small_and_have_no_base_few_shot():
-    assert len(compact.LADDER_SYSTEM_PROMPT) < len(legacy.LADDER_SYSTEM_PROMPT) * 0.25
-    assert len(compact.ST_SYSTEM_PROMPT) < len(legacy.ST_SYSTEM_PROMPT) * 0.40
+def test_fixed_generation_kernels_are_small_and_have_no_base_few_shot(legacy_generation_context):
+    assert len(compact.LADDER_SYSTEM_PROMPT) < len(legacy_generation_context.LADDER_SYSTEM_PROMPT) * 0.25
+    assert len(compact.ST_SYSTEM_PROMPT) < len(legacy_generation_context.ST_SYSTEM_PROMPT) * 0.40
     assert "经典多模范例" not in compact.LADDER_SYSTEM_PROMPT
     assert "M8029 正例" not in compact.LADDER_SYSTEM_PROMPT
     assert "工业常识模式库" not in compact.ST_SYSTEM_PROMPT

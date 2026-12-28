@@ -203,6 +203,7 @@ def test_current_request_keeps_all_exact_calls_of_same_opcode(old_instances):
     assert result["required_opcodes"] == ["SFTL"]
 
 
+@pytest.mark.private_materials
 def test_repaired_method_bans_and_exact_calls_reach_generation_without_reclassifying_frozen_scheme(monkeypatch):
     from pathlib import Path
     from application.analysis_repair import plan_analysis_repair, apply_analysis_repair

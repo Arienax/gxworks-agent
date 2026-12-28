@@ -3,6 +3,7 @@
 
 """Native snapshot checks and manual evidence retain their actual provenance."""
 
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import base64
 from copy import deepcopy
@@ -104,6 +105,7 @@ def test_native_inspection_queries_bind_current_declarations_before_native_io():
         native_inspection_queries(raw, {**queries, 'assignments': queries['assignments'] * 2})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('operation', ['validate', 'create'])
 def test_q_remote_io_parameter_project_reads_and_names_the_program_operation_limit(operation):
     from zipfile import ZipFile
@@ -325,6 +327,7 @@ def test_native_array_assignment_names_retain_exact_root_and_rank(name):
     assert result['assignments'][0]['status'] == ('resolved' if name in ('FirstScanWords[0]', 'FirstScanWords[1]') else 'unresolved')
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(st.booleans(), st.booleans(), st.integers(min_value=0, max_value=8191), st.booleans())
 def test_global_native_assignment_never_uses_same_named_local(current, local_first, address, global_assigned):
@@ -429,6 +432,7 @@ def q_native_sfc_programs():
     return result
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', [cpu for cpu in Q_CPUS if cpu not in PARAMETER_ONLY])
 def test_each_q_sfc_scope_inventory_keeps_its_native_graph_and_declaration_owner(cpu):
     from gxw.native_write import _native_project_source_inventory
@@ -457,6 +461,7 @@ def q_mixed_sfc_native_rejection():
             {name: base64.b64decode(data) for name, data in recorded['snapshots'].items()})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['none', 'missing-error', 'wrong-count', 'reader-version',
                                    'missing-owned-input', 'wrong-build-method', 'source-snapshot'])
 def test_mixed_q_sfc_counts_original_child_errors_and_requires_complete_current_inputs(damage):
@@ -504,6 +509,7 @@ def test_mixed_q_sfc_counts_original_child_errors_and_requires_complete_current_
         assert diagnostic['name']['text'].startswith('Block.') and diagnostic['name']['text'] != checked['completed_resource']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', [cpu for cpu in Q_CPUS if cpu not in PARAMETER_ONLY])
 def test_each_q_sfc_web_and_mcp_share_two_edits_download_and_reimport(tmp_path, monkeypatch, cpu):
     from agent_runtime.runtime import build_default_tool_runtime
@@ -561,6 +567,7 @@ def test_each_q_sfc_web_and_mcp_share_two_edits_download_and_reimport(tmp_path, 
         assert reopened.status_code == 200 and reopened.json()['model'] == current
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('menu', ['FX3G/FX3GC', 'FX0S/FX0'])
 def test_sfc_fx_measured_edit_profile_reaches_shared_preview_and_candidate(tmp_path, monkeypatch, menu):
     from zipfile import ZipFile
@@ -625,6 +632,7 @@ def test_sfc_fx_measured_edit_profile_reaches_shared_preview_and_candidate(tmp_p
     assert calls == ['read']
 
 
+@pytest.mark.private_materials
 def test_sfc_ql_web_and_mcp_swaps_publish_the_saved_cold_grid(tmp_path, monkeypatch):
     from zipfile import ZipFile
     import gxworks2.workspace_adapter as adapter
@@ -708,6 +716,7 @@ def test_sfc_native_graph_reader_does_not_infer_unmeasured_cpu_aliases_or_series
     assert native_sfc_graph_profile(cpu) is None
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(menu_index=st.integers(0, 56), byte_index=st.integers(0, 26), mask=st.integers(1, 255))
 def test_sfc_menu_current_check_does_not_survive_one_changed_native_child_read(menu_index, byte_index, mask):
@@ -747,6 +756,7 @@ def retained_sfc_diagnostic_witness():
                 'graph': json.loads(archive.read('retained-diagnostic/native-graph.json'))}
 
 
+@pytest.mark.private_materials
 def test_sfc_save_and_check_plans_use_the_paired_block_declaration_layout():
     import struct
     from gxw.declarations import serialize_declarations
@@ -773,6 +783,7 @@ def test_sfc_save_and_check_plans_use_the_paired_block_declaration_layout():
     assert plan['before_children'] == plan['after_children']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('stale_graph', [False, True])
 def test_sfc_native_name_normalization_keeps_shared_candidate_and_current_graph_binding(tmp_path, monkeypatch, stale_graph):
     from zipfile import ZipFile
@@ -858,6 +869,7 @@ def test_sfc_native_name_normalization_keeps_shared_candidate_and_current_graph_
     assert not calls
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('block,report_block', [(0, 0), (1, 1), (0, 1), (1, 0)])
 def test_sfc_instruction_report_requires_current_checker_provenance(block, report_block):
     import struct
@@ -885,6 +897,7 @@ def test_sfc_instruction_report_requires_current_checker_provenance(block, repor
     assert position['status'] == 'unresolved'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['before-child', 'after-child', 'checked-child', 'graph', 'selection',
     'phase-order', 'changed-child-id', 'missing-getter', 'imported-source', 'old-check-input', 'unfinished-check'])
 def test_sfc_referenced_diagnostic_requires_complete_current_phases_without_promoting_stored_source(damage):
@@ -928,6 +941,7 @@ def test_sfc_referenced_diagnostic_requires_complete_current_phases_without_prom
                for row in mapped['diagnostic_projection']['source_diagnostics'])
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(st.permutations(range(4)), st.sampled_from(('before-build', 'after-build', 'after-check')))
 def test_sfc_archived_read_order_cannot_restore_retired_checker_provenance(order, stage):
@@ -948,6 +962,7 @@ def test_sfc_archived_read_order_cannot_restore_retired_checker_provenance(order
 
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case,acceptance,public', [
     ('linear-native-compile', 'rejected', 'not_requested'),
     ('step10-native-compile', 'accepted', 'passed'),
@@ -977,6 +992,7 @@ def test_sfc_compiler_result_does_not_promote_incomplete_child_source_selection(
         assert result['owned_check_inputs']['correspondence'] == 'unresolved'
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, derandomize=True, deadline=None)
 @given(st.integers(0, 4), st.integers(1, 4))
 def test_sfc_child_edit_sequences_keep_retained_action_identity_bound_to_the_current_source(index, copies):
@@ -1006,6 +1022,7 @@ def test_sfc_child_edit_sequences_keep_retained_action_identity_bound_to_the_cur
             assert after[key] == before[key]
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, derandomize=True, deadline=None)
 @given(st.permutations(range(4)), st.sets(st.integers(0, 3)),
        st.sampled_from(('before-build', 'after-build', 'after-check')))
@@ -1036,6 +1053,7 @@ def test_sfc_partial_source_witness_order_and_loss_cannot_hide_missing_children(
     assert not result['source_scope']['native_check_promoted']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['unknown-graph', 'unbound-action', 'unbound-transition'])
 def test_sfc_unresolved_reference_inventory_does_not_classify_children_as_unused(damage):
     import struct
@@ -1061,6 +1079,7 @@ def test_sfc_unresolved_reference_inventory_does_not_classify_children_as_unused
     assert result['status'] == 'unresolved' and result['children'] == []
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['baseline', 'jump-closure'])
 def test_sfc_graph_web_preview_and_mcp_candidate_use_the_shared_current_source(tmp_path, monkeypatch, case):
     import zipfile
@@ -1155,6 +1174,7 @@ def test_sfc_graph_web_preview_and_mcp_candidate_use_the_shared_current_source(t
         assert calls == (['read'] if case == 'jump-closure' else [])
 
 
+@pytest.mark.private_materials
 def test_sfc_checked_graph_cell_is_shared_by_application_and_mcp(tmp_path, monkeypatch, fake_validation_provider):
     import zipfile
     from research.freeze_gxw_sfc_application_graph import ARCHIVE
@@ -1190,6 +1210,7 @@ def test_sfc_checked_graph_cell_is_shared_by_application_and_mcp(tmp_path, monke
     assert web['public_check'] == {'status':'rejected','completed':True} and calls == ['check','check']
 
 
+@pytest.mark.private_materials
 def test_sfc_agent_import_uses_the_shared_candidate_transaction(service):
     from tests.test_gxw_lossless import sfc_object_edit_witness
     raw = sfc_object_edit_witness()['shared-save/input.gxw']
@@ -1306,6 +1327,7 @@ def test_compiled_task_root_language_uses_its_actual_local_source(language, libr
     assert result[0]['status'] == expected
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', [cpu for cpu in Q_CPUS if cpu not in PARAMETER_ONLY])
 def test_q_candidate_binding_keeps_labels_titles_trailing_text_and_one_end(cpu):
     import struct
@@ -1365,7 +1387,8 @@ def native_body_envelope_cases():
     return json.loads(private_path('tests/fixtures/gxw_native_body_envelopes.json').read_text(encoding='utf-8'))
 
 
-@pytest.mark.parametrize('case', native_body_envelope_cases()['cases'], ids=lambda case: case['id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(lambda: native_body_envelope_cases()['cases']), ids=lambda case: case['id'])
 def test_ladder_native_body_accepts_independent_source_tails_and_retains_the_self_sized_header(case):
     from zipfile import ZipFile
     from gxw.diagnostic_sources import _native_validation_source_body
@@ -1379,7 +1402,8 @@ def test_ladder_native_body_accepts_independent_source_tails_and_retains_the_sel
     assert actual[:20] == expected[:20] and len(actual) > 20
 
 
-@pytest.mark.parametrize('case', native_body_envelope_cases()['cases'], ids=lambda case: case['id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(lambda: native_body_envelope_cases()['cases']), ids=lambda case: case['id'])
 @pytest.mark.parametrize('damage', ['tail', 'size', 'token'])
 def test_ladder_native_body_still_rejects_malformed_source_boundaries(case, damage):
     from zipfile import ZipFile
@@ -1397,6 +1421,7 @@ def test_ladder_native_body_still_rejects_malformed_source_boundaries(case, dama
         _native_validation_source_body(bytes(raw))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('language', ['st', 'fbd'])
 def test_ladder_tail_support_does_not_relax_other_native_source_envelopes(language):
     from zipfile import ZipFile
@@ -1414,9 +1439,18 @@ def test_ladder_tail_support_does_not_relax_other_native_source_envelopes(langua
         raw, = [value for name, value in project.streams.items() if name.endswith('.pou')
                 and value[source_payload_offset(value)] == 193]
     assert raw[source_payload_offset(raw)] == (193 if language == 'st' else 208)
-    assert _native_validation_source_body(raw)
-    with pytest.raises(GXWFormatError, match='outside the observed native body envelope'):
-        _native_validation_source_body(raw[:-4])
+    body = _native_validation_source_body(raw)
+    assert body
+    if language == 'st':
+        # The C1 envelope has its own 20-byte reserved tail and optional
+        # four-byte flag. Removing the whole flag preserves the same body.
+        assert _native_validation_source_body(raw[:-4]) == body
+        for truncated in (raw[:-1], raw[:-5]):
+            with pytest.raises(GXWFormatError, match='invalid ST source'):
+                _native_validation_source_body(truncated)
+    else:
+        with pytest.raises(GXWFormatError, match='outside the observed native body envelope'):
+            _native_validation_source_body(raw[:-4])
 
 
 @pytest.mark.parametrize('damage', [None, 'constant', 'condition', 'target', 'cpu', 'missing_ir', 'unknown_opcode'])
@@ -1700,6 +1734,7 @@ def test_layered_acceptance_requires_bound_current_complete_native_observations(
     assert all(r["status"] == "unverified" for r in native_acceptance_results(observed, cpu="FX3U/FX3UC", software_version="1.636.0.1").values())
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', [
     'sfc-passed', 'sfc-rejected', 'compile-rejected', 'diagnostic-recheck',
     'public-conversion', 'identity-conflict', 'nested-fbd-st', 'sfc-grid',

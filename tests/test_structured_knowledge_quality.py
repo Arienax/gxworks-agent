@@ -288,6 +288,7 @@ def test_authored_original_cases_have_independent_expected_observations():
         assert case['verification']['native_compile'] == 'not_performed'
 
 
+@pytest.mark.private_materials
 def test_authored_package_allowlist_excludes_all_original_evidence():
     from scripts.runtime_knowledge_resources import runtime_knowledge_data, assert_fact_database
     root = Path(__file__).resolve().parents[1]
@@ -368,6 +369,7 @@ def _flags(opcode: str, manual_id: str) -> list[str]:
     return json.loads(row[0] or "[]")
 
 
+@pytest.mark.private_materials
 def test_device_ranges_never_cross_device_families():
     pattern = re.compile(
         r"^(ER|SM|SD|TS|TC|CS|CC|[XYMSTCDRVZPIN])(\d+)-(ER|SM|SD|TS|TC|CS|CC|[XYMSTCDRVZPIN])(\d+)$",
@@ -385,6 +387,7 @@ def test_device_ranges_never_cross_device_families():
     assert bad == []
 
 
+@pytest.mark.private_materials
 def test_known_operand_placeholders_are_not_indexed_as_devices_in_same_instruction_chunk():
     cases = {
         ("fx3_programming_r", "RBFM"): {"M1", "M2", "N1", "N2"},
@@ -414,6 +417,7 @@ def test_known_operand_placeholders_are_not_indexed_as_devices_in_same_instructi
     assert bad == []
 
 
+@pytest.mark.private_materials
 def test_completion_flags_exclude_generic_status_relays():
     assert "M8067" not in _flags("ACOS", "fx3_programming_r")
     assert "M8067" not in _flags("ASIN", "fx3_programming_r")
@@ -425,10 +429,12 @@ def test_completion_flags_exclude_generic_status_relays():
     assert not {"M8329", "M8343", "M8350", "M8360", "M8370"}.intersection(positioning)
 
 
+@pytest.mark.private_materials
 def test_manual_specific_execution_complete_flag_is_preserved():
     assert "M8012" in _flags("ZRN", "fxcpu_basic_applied_m")
 
 
+@pytest.mark.private_materials
 def test_no_error_records_do_not_absorb_following_error_row_semantics():
     with sqlite3.connect(_database()) as connection:
         rows = connection.execute(
@@ -455,6 +461,7 @@ def test_no_error_records_do_not_absorb_following_error_row_semantics():
     assert bad == []
 
 
+@pytest.mark.private_materials
 def test_reserved_no_error_ranges_do_not_become_fake_error_rows():
     with sqlite3.connect(_database()) as connection:
         rows = connection.execute(
@@ -469,6 +476,7 @@ def test_reserved_no_error_ranges_do_not_become_fake_error_rows():
 
 
 
+@pytest.mark.private_materials
 def test_primary_structured_quality_audit_uses_semantic_device_evidence(tmp_path):
     import subprocess
     import sys
@@ -512,6 +520,7 @@ def refreshed_instruction_index(tmp_path_factory):
     return output, report
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('manual,opcode,page,symbols', [
     ('fx3_programming_r', 'ADD', 273, ['S1', 'S2', 'D']),
     ('fx3_programming_r', 'WSFL', 310, ['S', 'D', 'N1', 'N2']),
@@ -537,6 +546,7 @@ def test_rebuilt_index_uses_definition_page_and_explicit_operands(
     assert all(item['source_pages'] == [page] for item in operands)
 
 
+@pytest.mark.private_materials
 def test_rebuilt_index_preserves_all_frozen_source_tables(refreshed_instruction_index):
     from itertools import zip_longest
     output, report = refreshed_instruction_index
@@ -554,6 +564,7 @@ def test_rebuilt_index_preserves_all_frozen_source_tables(refreshed_instruction_
         assert refreshed.execute("SELECT COUNT(*) FROM instructions WHERE opcode='ST' AND manual_id='structured_fundamentals_o'").fetchone()[0] == 0
 
 
+@pytest.mark.private_materials
 def test_st_signature_does_not_inherit_native_call_order(refreshed_instruction_index):
     output, _ = refreshed_instruction_index
     with sqlite3.connect(output) as con:
@@ -565,6 +576,7 @@ def test_st_signature_does_not_inherit_native_call_order(refreshed_instruction_i
     assert all(item['extraction_status'] == 'unknown' for item in operands)
 
 
+@pytest.mark.private_materials
 def test_source_index_refresh_cannot_overwrite_frozen_database(tmp_path):
     from tools.build_fx3u_knowledge_v3 import refresh_instruction_index_copy
     with pytest.raises(ValueError, match='separate output'):
@@ -596,6 +608,7 @@ def device_source_pages():
     return json.loads((private_path('tests/fixtures/device_evidence_source_pages.json')).read_text(encoding='utf-8'))['pages']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('family,number,definition,other_heading', [
     ('X',59,'Provides the CPU module with commands','Output (Y)'),
     ('Y',59,'Outputs program control results','Provides the CPU module with commands'),
@@ -621,6 +634,7 @@ def test_unnumbered_source_outline_siblings_keep_independent_device_definitions(
     assert selected['table_binding_status']=='complete_source_section'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('family,number,good,bad',[
     ('S',46,'Initial state type','EEPROM'),
     ('T',50,'For 100 ms pulses','M8028'),
@@ -640,6 +654,7 @@ def test_selected_fx3u_row_keeps_headers_and_only_its_referenced_notes(device_so
     if family=='S':assert 'setting.' in selected['text']
 
 
+@pytest.mark.private_materials
 def test_same_page_multiple_families_use_their_actual_section(device_source_pages):
     from knowledge.device_evidence import build_device_sections
     page=next(p for p in device_source_pages if p['manual_id']=='sh080889engz')
@@ -654,6 +669,7 @@ def test_same_page_multiple_families_use_their_actual_section(device_source_page
     assert all(left[1]<=right[0] for left,right in zip(spans,spans[1:]))
 
 
+@pytest.mark.private_materials
 def test_device_list_cpu_scope_carries_only_the_current_subsection(device_source_pages):
     from knowledge.device_evidence import page_model_scope
     pages={p['pdf_page']:p for p in device_source_pages if p['manual_id']=='fx3_programming_r'}
@@ -679,6 +695,7 @@ def test_printed_page_uses_physical_footer_or_source_header(plain,layout,expecte
     assert printed_page_from_source(plain,layout)==expected
 
 
+@pytest.mark.private_materials
 def test_missing_cpu_row_note_is_not_delivered_as_complete(device_source_pages):
     import copy
     from knowledge.device_evidence import build_device_sections
@@ -688,6 +705,7 @@ def test_missing_cpu_row_note_is_not_delivered_as_complete(device_source_pages):
     assert not any(r['plc_models']=='FX3U,FX3UC' and r['table_binding_status']=='cpu_row_with_notes' for r in rows)
 
 
+@pytest.mark.private_materials
 def test_physical_reading_order_keeps_preceding_table_out_of_next_section(device_source_pages):
     import copy
     from knowledge.device_evidence import build_device_sections,word_lines
@@ -700,6 +718,7 @@ def test_physical_reading_order_keeps_preceding_table_out_of_next_section(device
     assert operation['source_excerpt']['text_basis']=='physical_word_reading_order'
 
 
+@pytest.mark.private_materials
 def test_retentive_family_is_owned_by_literal_st_instruction_reference(device_source_pages):
     from knowledge.device_evidence import build_device_sections,heading_families
     page=next(p for p in device_source_pages if p['manual_id']=='sh080807engaf')
@@ -711,6 +730,7 @@ def test_retentive_family_is_owned_by_literal_st_instruction_reference(device_so
     assert heading_families('Input/Output Relays [X and Y]')==['X','Y']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu,changeover,interrupt',[
     ('FX3S','\uf050','–'),('FX3U','–','\uf050'),('FX3UC','–','\uf050'),
 ])
@@ -730,6 +750,7 @@ def test_cpu_columns_keep_both_functions_of_the_same_merged_device_number(device
     assert row['source_excerpt']['excluded_cpu_cells'][0]['source_mark']=='–'
 
 
+@pytest.mark.private_materials
 def test_missing_column_geometry_keeps_mixed_cpu_functions_unresolved(device_source_pages):
     import copy
     from knowledge.device_evidence import build_device_sections
@@ -738,6 +759,7 @@ def test_missing_column_geometry_keeps_mixed_cpu_functions_unresolved(device_sou
     assert build_device_sections(page,page['tables'])==[]
 
 
+@pytest.mark.private_materials
 def test_device_evidence_refresh_requires_an_isolated_new_destination(tmp_path):
     from tools.build_fx3u_knowledge_v3 import refresh_device_evidence_copy
     with pytest.raises(ValueError,match='new output'):
@@ -749,6 +771,7 @@ def test_device_evidence_refresh_requires_an_isolated_new_destination(tmp_path):
     assert existing.read_bytes()==b'existing'
 
 
+@pytest.mark.private_materials
 def test_device_list_scope_is_consistent_in_source_metadata_and_occurrence_indexes():
     with sqlite3.connect(_database()) as db:
         db.row_factory=sqlite3.Row
@@ -1413,6 +1436,7 @@ def _core_accepts(owners):
 
 
 
+@pytest.mark.private_materials
 def test_applied_review_has_no_dead_code():
     from pathlib import Path
     text = private_path('research/review_tools/fact_applied_review.py').read_text(encoding='utf-8')

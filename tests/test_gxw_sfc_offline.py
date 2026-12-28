@@ -21,6 +21,9 @@ from gxw.sfc_pou import (SfcProjectContext, parse_sfc_pou, read_sfc_project_cont
 from tools.offline_inputs import private_path
 
 
+pytestmark = pytest.mark.private_materials
+
+
 @lru_cache(maxsize=3)
 def _fixture(name):
     return json.loads(private_path('tests/fixtures/' + name).read_text(encoding='utf-8'))
