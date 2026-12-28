@@ -10,6 +10,52 @@ from plc.st_semantics import literal_value
 from plc.st_validation import inspect_st_program
 
 
+def test_iqf_long_counter_current_value_is_dword_and_contact_is_bool():
+    for text in ("D20:UD := LCN0; M0 := LCN0 = DWORD#10; M1 := LC1;",
+                 "D20:D := DWORD_TO_DINT(LCN0); M0 := DWORD_TO_DINT(LCN0) = DINT#10;",
+                 "M0 := LCN0 = 10;", "M0 := LC0 = 10;", "M0 := LC0 = TRUE;",
+                 "LCN0 := D20:UD;", "LCN0 := 10;"):
+        assert inspect_st_program(text, plc_model="FX5U")["status"] == "passed"
+    for text in ("LCN0 := D20:U;", "LCN1 := D4;", "M0 := LCN0 = D0;",
+                 "M0 := D0 = LCN0;", "M0 := LCN0 = D2:U;"):
+        report = inspect_st_program(text, plc_model="FX5U")
+        assert report["valid"] and report["counts"] == {"error": 0, "warning": 1, "unverified": 0}
+        assert report["findings"][0]["code"] == "GX3_COUNTER_WIDTH"
+    for text in ("D20 := LCN0;", "D20:U := LCN0;", "D20:D := LCN0;", "D20:D := LC0;",
+                 "LCN0 := D20:D;", "LCN0 := INT#10;",
+                 "M0 := LC0 = DINT#10;", "M0 := LCN0 = INT#10;", "M0 := DINT#10 = LCN0;"):
+        report = inspect_st_program(text, plc_model="FX5U")
+        assert report["status"] == "failed" and report["findings"][0]["code"] == "GX3_COUNTER_TYPE"
+
+
+@pytest.mark.parametrize("op", ["+", "-", "*", "/", "MOD"])
+def test_iqf_counter_arithmetic_requires_compatible_operands_and_target(op):
+    ok = inspect_st_program(f"D20:UD := LCN0 {op} 1;", plc_model="FX5U")
+    assert ok["status"] == "passed"
+    for text in (f"D20 := LCN0 {op} 1;", f"D20:D := LCN0 {op} DINT#1;",
+                 f"D20:UD := LCN0 {op} DINT#1;"):
+        report = inspect_st_program(text, plc_model="FX5U")
+        assert not report["valid"] and report["counts"]["error"] == 1
+        assert report["findings"][0]["code"] == "GX3_COUNTER_TYPE"
+
+
+def test_iqf_nested_counter_results_and_explicit_conversions():
+    for text in ("D20:UD := (1 + LCN0) - 1;", "D20:UD := LCN0 + LCN1;",
+                 "D20:UD := LCN0 + D2:UD;", "M0 := (LCN0 + 1) > 10;", "M0 := LCN0 > DWORD#10;",
+                 "M0 := (LCN0 + 1) = D2:UD;",
+                 "D20:D := DWORD_TO_DINT(LCN0) + DINT#1;", "D20:D := DWORD_TO_DINT(LCN0 + 1);"):
+        assert inspect_st_program(text, plc_model="FX5U")["status"] == "passed", text
+    for text in ("D20 := (1 + LCN0) - 1;", "D20:D := LCN0 + 1;", "D20:UD := DINT#1 + LCN0;",
+                 "D20:UD := LCN0 + D2:D;", "D20:UD := LCN0 + DWORD#1;", "D20:UD := LCN0 + dword#1;",
+                 "D20:UD := LCN0 + WORD#1;", "D20:UD := LCN0 + word#1;", "D20:UD := LCN0 + INT#1;",
+                 "M0 := (LCN0 + 1) > DWORD#10;", "M0 := (LCN0 + 1) > dword#10;", "M0 := (LCN0 + 1) = DWORD#10;"):
+        report = inspect_st_program(text, plc_model="FX5U")
+        assert not report["valid"] and report["findings"][0]["code"] == "GX3_COUNTER_TYPE", text
+    report = inspect_st_program("D20:UD := LCN0 + D0;", plc_model="FX5U")
+    assert report["valid"] and report["counts"]["warning"] == 1
+    assert report["findings"][0]["code"] == "GX3_COUNTER_WIDTH"
+
+
 def test_generated_boolean_state_retains_read_order_and_leaves_external_reads_alone():
     from gx3.st_generation import lower_local_writes
 

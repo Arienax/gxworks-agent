@@ -9,6 +9,7 @@ import json
 import re
 
 from plc.identifiers import GX3_NAME, GX3_NAME_PART, gx3_name
+from plc.device_profiles import native_word_value_layout
 from plc.st_frontend import STParseError, parse_body
 
 from .ld_builder import (
@@ -179,6 +180,23 @@ def _operand(value, cpu, path, *, real=False, bits=32):
     return token
 
 
+def _check_counter_value(token, cpu, path, bits):
+    """bodyMLD uses LC for both the contact and the numeric operand."""
+    if cpu not in IQF_LD_CPUS:
+        return
+    match = re.fullmatch(r"(LCN?)([0-9]+)(?:L?Z[0-9]+)?", token.upper())
+    if not match:
+        return
+    prefix, number = match.groups()
+    if prefix == "LCN":
+        raise _InvalidRung(path, "GX3_LD_COUNTER_OPERAND", f"{token} 是 ST 当前值写法。",
+                           f"{cpu} 梯形图请在双字指令中使用 LC 编号。")
+    layout = native_word_value_layout(prefix, int(number), cpu)
+    if layout and bits < layout.get("minimum_operand_bits", 0):
+        raise _InvalidRung(path, "GX3_LD_COUNTER_WIDTH", f"{token} 的当前值需要 32 位操作数。",
+                           "比较触点请使用 width=32，数值指令请使用相应的双字形式。")
+
+
 def _conditions(node, cpu, path, depth=0):
     _require(depth <= _MAX_DEPTH, path, "GX3_LD_DEPTH_LIMIT", "条件树嵌套过深。", "请展平同类分组或拆成梯级。")
     _require(isinstance(node, dict), path, "GX3_LD_OBJECT_REQUIRED", "条件应为对象。", "请提供触点或条件分组。")
@@ -212,9 +230,13 @@ def _conditions(node, cpu, path, depth=0):
                               if type(width) is type(value) and width == value), None)
         _require(op in _COMPARISONS and data_type is not None, path, "GX3_LD_COMPARE_OP",
                  "比较符或位宽无效。", "请使用 16、32、float 或 string。")
-        return [dict(type="COMPARE", expression=op, comparison_data_type=data_type,
-                     comparison_operands=[_operand(node.get(key), cpu, path + "." + key, real=data_type == "float")
-                                          for key in ("left", "right")])]
+        operands = []
+        for key in ("left", "right"):
+            token = _operand(node.get(key), cpu, path + "." + key, real=data_type == "float")
+            if data_type in ("int16", "int32"):
+                _check_counter_value(token, cpu, path + "." + key, _COMPARISON_TYPES[data_type])
+            operands.append(token)
+        return [dict(type="COMPARE", expression=op, comparison_data_type=data_type, comparison_operands=operands)]
     _fields(node, {"kind", "device"}, path)
     _require(isinstance(kind, str) and kind in _CONTACTS, path + ".kind", "GX3_LD_CONTACT_KIND",
              "未知的触点类型。", "请使用 no、nc、rising、falling 或 compare。")
@@ -333,6 +355,21 @@ def _command(node, cpu, path, inline):
         if issue := operand_issue(signature.for_operand_count(len(operands)), operands, cpu):
             raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", "GX3_LD_ARGUMENTS",
                                f"{op} 常量超出当前操作数允许的格式或范围。", "请检查符号、位宽和常量前缀。")
+    if cpu in IQF_LD_CPUS:
+        # Use the grid operand widths for bodyMLD too. MUL/DIV have a
+        # double-word destination even when both sources are single words.
+        form = _LD_OUTPUT_FORMS[cpu].get(op.removesuffix("P"))
+        if form:
+            for i, (token, kind) in enumerate(zip(operands, form.types)):
+                if kind.startswith(("A16", "A32")):
+                    _check_counter_value(token, cpu, f"{path}.args[{i}]", int(kind[1:3]))
+        elif numeric := re.fullmatch(r"(D?)(CMP|ZCP)P?", op):
+            count = 3 if numeric[2] == "ZCP" else 2  # CMP/ZCP result is a bit group.
+            for i, token in enumerate(operands[:count]):
+                _check_counter_value(token, cpu, f"{path}.args[{i}]", 32 if numeric[1] else 16)
+        elif re.fullmatch(r"D(?:ADD|SUB|MUL|DIV|INC|DEC|[+*/-])P?", op):
+            for i, token in enumerate(operands):
+                _check_counter_value(token, cpu, f"{path}.args[{i}]", 32)
     return op, operands
 
 

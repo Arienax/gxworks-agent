@@ -23,6 +23,54 @@ END = ("_guid/00000000-0000-0000-0000-000000000099", 1000000.0, 5,
 LD_CPUS = sorted(IQF_LD_CPUS | IQR_LD_CPUS)
 
 
+def test_iqf_long_counter_contact_and_numeric_widths():
+    from gx3.ld_mld import plan_ladder_rungs
+
+    def plan(condition, output):
+        return plan_ladder_rungs([dict(conditions=condition, outputs=[output])], plc_model="FX5U")
+
+    contact = dict(kind="no", device="LC0")
+    coil = dict(op="OUT", device="Y0")
+    for left, right in (("LC0", 10), (10, "LC0")):
+        compare = dict(kind="compare", left=left, op="=", right=right)
+        report, body = plan(compare, coil)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+        report, body = plan(dict(compare, width=32), coil)
+        assert report["status"] == "passed" and body.instructions[0].startswith("LDD= ")
+    for op, args in (("MOV", ["LC0", "D0"]), ("MOVP", ["D0", "LC1"]), ("CMP", ["LC0", 10, "M0"])):
+        report, body = plan(contact, dict(op=op, args=args))
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+    report, body = plan(contact, dict(op="DMOV", args=["LC0", "D0"]))
+    assert report["write_path"] == "bodyMLD" and body.instructions == ("LD LC0", "DMOV LC0 D0")
+    report, body = plan(dict(kind="compare", left="LCN0", op="=", right=10, data_type="int32"), coil)
+    assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_OPERAND"
+
+
+@pytest.mark.parametrize("cpu", sorted(IQF_LD_CPUS))
+def test_iqf_long_counter_arithmetic_in_bodymld(cpu):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    def plan(op, *args):
+        return plan_ladder_rungs([dict(conditions=dict(kind="no", device="X1"),
+                                       outputs=[dict(op=op, args=list(args))])], plc_model=cpu)
+
+    for op in ("ADD", "SUB", "INC", "DEC", "ADDP", "SUBP", "INCP", "DECP", "+", "-"):
+        args = ["LC0"] if op.startswith(("INC", "DEC")) else ["LC0", 1, "D0"]
+        report, body = plan(op, *args)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+        report, body = plan("D" + op, *args)
+        assert report["status"] == "passed" and body.instructions[-1].startswith("D" + op + " LC0")
+    for op, args in (("ADD", ("D0", 1, "LC0")), ("MUL", ("D0", "LC0", "D2")),
+                     ("DIV", ("LC1", 2, "D0"))):
+        report, body = plan(op, *args)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+    for op, args in (("DMOV", ("LCN0", "D0")), ("DINC", ("LCN0",)), ("DADD", ("D0", 1, "LCN1"))):
+        report, body = plan(op, *args)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_OPERAND"
+    report, body = plan("MUL", "D0", 2, "LC0")
+    assert report["status"] == "passed"
+
+
 def blank_ladder(tmp_path, cpu="FX5U"):
     ld = db(tmp_path, "empty-ld", """CREATE TABLE LadderBlocks(
         id TEXT PRIMARY KEY, pos REAL, blocktype INTEGER, data TEXT,

@@ -2375,6 +2375,7 @@ _GX3_TYPED_CONVERSIONS = {
     'DINT_TO_REAL': ('DINT', 'REAL'), 'REAL_TO_DINT': ('REAL', 'DINT'),
 }
 _GX3_COMPARISONS = {'=', '<>', '<', '>', '<=', '>='}
+_GX3_ARITHMETIC = {'+', '-', '*', '/', 'MOD'}
 _GX3_COUNTER_FBS = {'CTU', 'CTD', 'CTUD'}
 _GX3_LONG_TIMER_CONTACT = re.compile(r'(LTS|LSTS)\d+', re.ASCII)
 _GX3_ST_CALLS = {
@@ -2427,6 +2428,7 @@ class GX3Inspector(Inspector):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.bit_writes = {}
+        self.counter_results = set()
 
     @property
     def fx5(self):
@@ -2486,6 +2488,9 @@ class GX3Inspector(Inspector):
                              severity='error' if words == () else 'unverified', offset=offset, device=address)
                 return None
             return _GX3_SUFFIX_TYPES[suffix][0]
+        # JY997D55701-M, ST device types. LC is the contact, LCN the current value.
+        if self.fx5 and prefix == 'LCN' and bit is None:
+            return 'DWORD'
         if bit is not None or is_bit_device(base, self.model):
             return 'BOOL'
         # A raw word device can be read as INT, but a destination has its own
@@ -2569,8 +2574,17 @@ class GX3Inspector(Inspector):
                                      offset=operand[-1], suggested_fix=operator_hint(self.model, operator))
                         return None
             if operator in _GX3_COMPARISONS:
+                self.check_counter_types(node[2], left, node[3], right, operator)
                 return 'BOOL'
-            if operator in {'+', '-', '*', '/', 'MOD'} and (left is None) != (right is None):
+            if (operator in _GX3_ARITHMETIC and 'DWORD' in (left, right)
+                    and self.has_counter_operand(node[2], node[3])):
+                result = self.check_counter_types(node[2], left, node[3], right, operator)
+                if result == 'DWORD':
+                    # Track only this expression. A conversion or comparison
+                    # above it supplies its own result type.
+                    self.counter_results.add(id(node))
+                return result
+            if operator in _GX3_ARITHMETIC and (left is None) != (right is None):
                 unknown, known = (node[2], right) if left is None else (node[3], left)
                 if unknown[0] == 'atom' and (literal := literal_value(unknown[1])) and type(literal[0]) is int:
                     return known
@@ -2585,6 +2599,52 @@ class GX3Inspector(Inspector):
 
     def value_type(self, node):
         return type_family(scalar_type(self.expression_type(node)))
+
+    def has_counter_operand(self, a, b):
+        return self.fx5 and any(
+            id(node) in self.counter_results or (
+                node[0] == 'atom' and re.fullmatch(r'LC[NS]?[0-9]+', node[1])
+                and not self.symbols.lookup(node[1])) for node in (a, b))
+
+    def check_counter_types(self, a, left, b, right, operator):
+        if operator not in _GX3_ARITHMETIC and not self.has_counter_operand(a, b):
+            return
+        if left is None and self.raw_d(a):
+            left = 'WORD'
+        if right is None and self.raw_d(b):
+            right = 'WORD'
+        if not left or not right:
+            # Only a plain integer literal inherits the other operand's type.
+            unknown = a if not left else b
+            if operator in _GX3_ARITHMETIC and unknown[0] == 'atom':
+                try:
+                    literal = literal_value(unknown[1])
+                except ValueError:
+                    return  # expression_type already diagnosed the literal.
+                if literal and type(literal[0]) is int:
+                    return left or right
+            return
+        # FX5U accepts LCN0 = DWORD#10, but rejects a typed bit-string
+        # literal in arithmetic or compared with the arithmetic result.
+        if (operator in _GX3_ARITHMETIC or operator in _GX3_COMPARISONS
+                and (id(a) in self.counter_results or id(b) in self.counter_results)):
+            for node in (a, b):
+                if node[0] == 'atom' and node[1].upper().startswith(('WORD#', 'DWORD#')):
+                    self.finding('GX3_COUNTER_TYPE', f'Typed literal {node[1]} in long counter arithmetic',
+                                 offset=node[-1], suggested_fix='Use a plain integer literal or a DWORD register.')
+                    return
+        if left == right:
+            return left
+        # FX5U warns on WORD extension. It rejects the reverse assignment.
+        if {left, right} == {'WORD', 'DWORD'} and (operator != ':=' or left == 'DWORD'):
+            self.finding('GX3_COUNTER_WIDTH', f'Implicit WORD extension in {left} {operator} {right}',
+                         offset=b[-1], severity='warning',
+                         suggested_fix='Use a DWORD operand or explicitly widen the WORD source.')
+            return 'DWORD'
+        else:
+            self.finding('GX3_COUNTER_TYPE', f'Incompatible long counter operands: {left} {operator} {right}',
+                         offset=b[-1], suggested_fix='Use LC for BOOL, LCN for DWORD, or convert explicitly '
+                         'with DWORD_TO_DINT(LCN0) for DINT.')
 
     def raw_d(self, node):
         return (node[0] == 'atom' and re.fullmatch(r'D\d+', node[1]) is not None
@@ -2605,6 +2665,7 @@ class GX3Inspector(Inspector):
             return
         left = self.expression_type(target, write=not initializing)
         right = self.expression_type(value)
+        self.check_counter_types(target, left, value, right, ':=')
         if not initializing and left == 'BOOL':
             if target[0] == 'atom':
                 self.bit_writes.setdefault(target[1], []).append(target.span.line)
@@ -3126,6 +3187,9 @@ class GX3Inspector(Inspector):
         elif instance is None and form == 'unavailable':
             self.finding('GX3_OUTHS_UNAVAILABLE', f'OUTHS is unavailable on {self.model}', offset=offset,
                          suggested_fix='Use OUT_T or OUTH with the appropriate timer time base.')
+        elif (instance is None and self.fx5 and name == 'DWORD_TO_DINT' and types == ['DWORD']
+              and args[0][0] != 'named'):
+            return 'DINT'
         elif (instance is None and self.model in {'FX5U', 'R04CPU'} and name in _GX3_TYPED_CONVERSIONS
               and len(args) == 1 and args[0][0] != 'named'):
             expected, destination = _GX3_TYPED_CONVERSIONS[name]
