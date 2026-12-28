@@ -54,6 +54,24 @@ def device_definitions():
     return copy.deepcopy(_definitions())
 
 
+def counter_direction_device(counter, plc_model):
+    """Use the reviewed counter range and confirm the relay on this exact CPU."""
+    match = re.fullmatch(r'C(\d+)', canonical_reference_device(counter))
+    if not match:
+        return None
+    number = int(match[1])
+    for row in _definitions():
+        facts = row.get('semantic_facts', {})
+        bounds = facts.get('counter_range')
+        if bounds and bounds['first'] <= number <= bounds['last']:
+            address = f"M{number + facts['direction_bit_offset']}"
+            resolved = resolve_device_definition(address, plc_model)
+            if (resolved['status'] == 'source_verified' and
+                    all(row['id'] in member['definition_ids'] for member in resolved['members'])):
+                return address
+    return None
+
+
 def _at_least(actual, minimum):
     if isinstance(minimum, int):
         if not re.fullmatch(r'\d+', str(actual)):

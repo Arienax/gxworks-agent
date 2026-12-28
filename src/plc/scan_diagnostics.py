@@ -20,7 +20,8 @@ SNAPSHOT = 'STATE_SNAPSHOT_DISCONNECTED'
 OVERLAP = 'PERSISTENT_STORAGE_OVERLAP'
 REPEAT = 'REPEATED_EVENT_ACCOUNTING'
 STEP = 'SINGLE_STEP_PERMIT_BYPASS'
-SCAN_RULES = (SNAPSHOT, OVERLAP, REPEAT, STEP)
+COUNTER_DIRECTION = 'COUNTER_DIRECTION_BIT_MISMATCH'
+SCAN_RULES = (SNAPSHOT, OVERLAP, REPEAT, STEP, COUNTER_DIRECTION)
 _MOVES = {'MOV', 'DMOV', 'MOVP', 'DMOVP'}
 _WORD = re.compile(r'(?:D|R|ZR|W|SD|SW)[0-9A-F]+$')
 _SINGLE = re.compile(r'单步|步进按钮|single[-_ ]?step|step[ _-]?(?:button|mode)|寸動|ステップ運転', re.I)
@@ -680,6 +681,62 @@ def _step_permits(view, writers, config, devices, decoded, *, legacy=False):
                                     *chains[:2]])
 
 
+def _counter_direction(view, writers, model):
+    """Flag an orphan direct relay write only with an unpaired counter coil."""
+    from plc.device_definitions import counter_direction_device
+    # C246..C255 report direction through read-only relays. For writable
+    # pairs, counter_direction_device verifies every member of the CPU menu.
+    relays = {name: rows for name, rows in writers.items()
+              if re.fullmatch(r'M82(?:[0-3]\d|4[0-5])', name)}
+    if not relays:
+        return
+    referenced, coils, possible_resets = set(), {}, set()
+    for step in view.steps:
+        if (set(step.unknown) & {'unbound_label', 'unresolved_storage', 'external_write_order'}
+                or any(r.space in {'M', 'C'} and (r.index or r.unknown) for r in step.regions)):
+            return
+        referenced.update(step.args)
+        referenced.update(step.reads | step.writes)
+        # Some source profiles report just the endpoints. A ZRST interval
+        # between them still prevents an inference of an unused C or M.
+        if step.op == 'ZRST' and len(step.args) == 2 and step.args[0].startswith(('C', 'M')):
+            start, end = step.args
+            prefix = start[0]
+            if not (start[1:].isdigit() and end.startswith(prefix) and end[1:].isdigit()):
+                return
+            offset = 8000 if prefix == 'M' else 0
+            possible_resets.update(f'{prefix}{i}' for i in range(
+                max(int(start[1:]), offset + 200), min(int(end[1:]), offset + 245) + 1))
+        for region in step.regions:
+            if region.space == 'C':
+                for lo, hi in region.intervals:
+                    referenced.update(f'C{i}' for i in range(max(lo, 200), min(hi, 245) + 1))
+        if step.op == 'OUT' and len(step.args) == 2 and re.fullmatch(r'C2(?:[0-3]\d|4[0-5])', step.args[0]):
+            coils[step.args[0]] = step
+    missing = {name: bit for name in coils if (bit := counter_direction_device(name, model))
+               and bit not in writers and bit not in possible_resets
+               and not any(_may_alias(step, bit) for step in view.steps)}
+    if len(missing) != 1:
+        return
+    counter, expected = next(iter(missing.items()))
+    unmatched = []
+    for relay, rows in relays.items():
+        owner = 'C' + str(int(relay[1:]) - 8000)
+        direct = [row for row in rows if row.op in {'OUT', 'SET', 'RST', 'PLS', 'PLF'} and row.args == (relay,)]
+        if (direct and owner not in referenced and owner not in possible_resets
+                and counter_direction_device(owner, model) == relay):
+            unmatched.append((relay, owner, direct))
+    if len(unmatched) != 1:
+        return
+    relay, owner, direct = unmatched[0]
+    yield _diagnostic(COUNTER_DIRECTION, [*direct, coils[counter]], [relay, owner, counter, expected],
+                      f'{relay} 控制 {owner} 的计数方向，程序未引用 {owner}。'
+                      f'{counter} 的方向位 {expected} 未写入。',
+                      f'按 C(n) ↔ M(8000+n) 核对计数目标。若要控制 {counter}，请使用 {expected}。',
+                      trigger='unpaired_counter_direction', unknown=['intended_counter'],
+                      evidence=[f'{owner}={relay}', f'{counter}={expected}'])
+
+
 def diagnose_scan(networks, *, plc_model, devices=None, config=None):
     view = build_scan_view(networks, plc_model=plc_model, config=config)
     if view.unknown:
@@ -708,4 +765,6 @@ def diagnose_scan(networks, *, plc_model, devices=None, config=None):
     findings = [*_snapshots(view, writers), *_overlaps(view, writers, scan, plc_model, reuse),
                 *_repeated_events(view, writers, decoded),
                 *_step_permits(view, writers, scan, devices or {}, decoded, legacy=legacy)]
+    if not legacy:
+        findings.extend(_counter_direction(view, writers, plc_model))
     return findings, reuse, ()

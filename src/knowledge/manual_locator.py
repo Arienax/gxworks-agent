@@ -18,6 +18,7 @@ from knowledge.fact_corpus import public_source_ref
 from knowledge.manual_instruction_tables import index_tables, page_candidates, take_symbols
 from knowledge.manual_vocabulary import query_vocabulary, words
 from knowledge.mode import MANUAL_LOCATOR_CORPUS
+from knowledge.query_vocabulary import UP_DOWN_COUNTER
 from knowledge.scope import query_is_out_of_scope, scope_matches
 from knowledge.text_matching import (
     ERROR_CODE_RE, alias_occurs, canonical_error_code, diagnostic_reference_text, error_terms, normalize_text,
@@ -567,7 +568,23 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             else:
                 add(row, 'instruction', target, (target, row['opcode'], row['section']),
                     preferred=key == authority.get(base), detail=detail)
+    counter_pages = {}
+    if "fx3_programming_r" in manuals:
+        for target in devices:
+            if re.fullmatch(r"C0*2(?:[0-2]\d|3[0-4])", target):
+                counter_pages[target] = ("4.6", [105, 106, 107, 108, 109])
+            elif re.fullmatch(r"C0*2(?:3[5-9]|4\d|5[0-5])", target):
+                if set(model.split("/")) <= {"FX3U", "FX3UC"}:
+                    counter_pages[target] = ("4.8", [119, 125])
+                elif set(model.split("/")) <= {"FX3S", "FX3G", "FX3GC"}:
+                    counter_pages[target] = ("4.7", [110, 113, 114])
+        if not counter_pages and re.search(UP_DOWN_COUNTER, query_text, re.I):
+            counter_pages["C"] = ("4.6", [105, 106, 107, 108, 109])
     for row in catalog["devices"]:
+        if row["manual_id"] == "fx3_programming_r" and row["family"] == "C":
+            for target, (section, pages) in counter_pages.items():
+                if row["section_number"] == section and row["pdf_pages"][0] in pages:
+                    add({**row, "pdf_pages": pages}, "device", target, (query, row["section"]), preferred=True)
         for target, family in devices.items():
             if row["family"] == family:
                 if row.get('control_device'):
@@ -604,6 +621,8 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     for row in catalog["chapters"]:
         if row["manual_id"] not in manuals:
             continue
+        if counter_pages and row["manual_id"] == "fx3_programming_r" and row["section_number"] == "28.1":
+            add(row, "search", query_text, (query, row["section"]), preferred=True)
         heading = row["section"].casefold()
         if fx_comparisons and (match := _FX_COMPARISON_HEADING.search(heading)):
             for target, family in fx_comparisons.items():
@@ -773,16 +792,25 @@ def manual_read_workflow(references):
     # Secondary manuals and sibling chapters remain available in references.
     # Start with the highest-ranked location per requested instruction.
     instructions = {}
+    counter_sections = {}
     for row in references:
         if row.get("reference_kind") == "instruction":
             instructions.setdefault(row["matched_targets"][0], row)
+        if row.get("manual_id") == "fx3_programming_r" and row.get("section_number") in {"4.6", "4.7", "4.8", "28.1"}:
+            counter_sections.setdefault(row["section_number"], row)
+    # Direction and operand width live in different chapters. Keep the pair
+    # together in the read plan even when no mnemonic was supplied.
+    paired = "28.1" in counter_sections and len(counter_sections) > 1
+    if paired:
+        instructions.update(counter_sections)
     pages = {}
     selected = list(instructions.values()) if instructions else references[:1]
     control_query = bool({'OUT_T', 'OUT_C', 'OUTH', 'OUTHS'}.intersection(instructions))
     selected.extend(r for r in references if r not in selected and (
         r.get('control_device') == 'INDEXED' or control_query and r.get('control_device') in {'T', 'C'}))
     for row in selected:
-        batch = pages.setdefault(row["manual_id"], [])
+        key = (row["manual_id"], row.get("section_number") if paired else None)
+        batch = pages.setdefault(key, [])
         for number in row["pdf_pages"][:MAX_PAGES]:
             if number not in batch:
                 batch.append(number)
@@ -800,7 +828,7 @@ def manual_read_workflow(references):
                         "参数顺序、宽度、地址和执行条件。长章节按 pdf_pages 续读。缺少定位时用 search_plc_manual "
                         "补查具体指令。定位结果不能代替原文，读不到时保留待核实项。",
         "page_requests": [{"manual_id": manual, "pdf_pages": numbers[i:i + MAX_PAGES]}
-                          for manual, numbers in pages.items() for i in range(0, len(numbers), MAX_PAGES)],
+                          for (manual, _), numbers in pages.items() for i in range(0, len(numbers), MAX_PAGES)],
     }
 
 

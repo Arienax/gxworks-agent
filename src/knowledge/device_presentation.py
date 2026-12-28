@@ -71,15 +71,45 @@ def _merge_family(target, incoming):
         target['addresses'] = unique
 
 
+def _counter_intervals(value):
+    for record in (value, *value.get('additional_records', ())):
+        for address in (record.get('address'), *record.get('addresses', ())):
+            if isinstance(address, str) and re.fullmatch(r'C[0-9]+', address, re.I):
+                number = int(address[1:])
+                yield number, number
+        # An up/down request can select a reviewed range without selecting
+        # any particular counter number.
+        bounds = record.get('direction_control', {}).get('counter_range', {})
+        if type(bounds.get('first')) is int and type(bounds.get('last')) is int:
+            yield bounds['first'], bounds['last']
+
+
 def merge_device_units(units, *, plc_model=None, origins=None):
     """Compose already copied model units and carry every contributing citation."""
-    result, families = [], {}
+    result, families, counter_ranges = [], {}, {}
+    # Range facts can precede the address-numbering record. Determine the
+    # requested C numbers before promoting any fields to the family level.
+    views = []
     for unit in units:
-        if not isinstance(unit, Mapping) or unit.get('kind') not in {'device', 'device_family'}:
-            result.append(unit)
-            continue
-        key = _device_view(unit, plc_model)
+        key = (_device_view(unit, plc_model) if isinstance(unit, Mapping)
+               and unit.get('kind') in {'device', 'device_family'} else None)
+        views.append((unit, key))
+        if key and key[1] == 'C':
+            counter_ranges.setdefault(key, set()).update(_counter_intervals(unit['value']))
+    for unit, key in views:
         if key is not None:
+            if intervals := counter_ranges.get(key):
+                value = unit['value']
+                first, last = value.get('first'), value.get('last')
+                if type(first) is int and type(last) is int:
+                    if not any(lo <= last and hi >= first for lo, hi in intervals):
+                        if origins is not None:
+                            origins.pop(id(unit), None)
+                        continue
+                    if not all(first <= lo and hi <= last for lo, hi in intervals):
+                        # Keep a relevant range separate in mixed-width queries.
+                        result.append(unit)
+                        continue
             # Conditions and qualifiers on the envelope cannot be promoted to
             # the entire family. Preserve distinctly qualified records.
             qualifier = json.dumps({k: v for k, v in unit.items() if k != 'value'}, sort_keys=True)

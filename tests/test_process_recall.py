@@ -64,7 +64,7 @@ def test_negations_and_ordinary_quantities_do_not_assign_roles(text):
 
 def test_plain_event_count_does_not_override_hardware_and_readout_requests():
     assert list(process_intents("不做移位，只需计数")) == ["counter"]
-    for text in ("对高速输入计数", "读取当前计数", "清除累计计数", "用C6计数", "递减计数"):
+    for text in ("对高速输入计数", "读取当前计数", "清除累计计数", "用C6计数", "递减计数", "可逆计数", "双向计数"):
         assert "counter" not in process_intents(text)
 
 
@@ -445,6 +445,39 @@ def scoped_recall():
 
 def _names(result):
     return [c["name"] for c in result["candidates"] if c["kind"] == "instruction"]
+
+
+def test_fx3_counter_exact_generation_delivers_width_and_direction(scoped_recall):
+    from application.generation_context import _build_knowledge_context
+    from knowledge.capability_discovery import process_behavior_preferences
+    from knowledge.fact_dependencies import related_device_facts
+    from knowledge.structured_facts import authored_packet, resolve_device_records
+    from shared.model_context import technical_context_units
+    assert process_behavior_preferences("可逆计数")["counter"] == {"counter:up_down"}
+    for cpu in ("FX3U", "FX3U/FX3UC"):
+        context = _build_knowledge_context("使用 C200 可逆计数", plc_model=cpu)
+        for term in ("word_value_regions", "minimum_operand_bits", "32", "M8200", "counter_direction_control",
+                     "down_counting", "up_counting"):
+            assert term in context
+        assert "M8234" not in context
+        values = [row["value"] for row in technical_context_units(context)
+                  if row.get("kind") == "device_family" and row.get("target") == "C"]
+        assert any(value.get("address") == "C200" and any(region.get("minimum_operand_bits") == 32
+                   for region in value.get("word_value_regions", [])) for value in values)
+        assert all(value.get("bits") != 16 and (value.get("first"), value.get("last")) != (0, 99)
+                   for value in values)
+    generic = _build_knowledge_context("可逆计数", plc_model="FX3U")
+    assert "counter_direction_control" in generic and "minimum_operand_bits" in generic
+    assert all(unit["value"].get("bits") != 16 for unit in technical_context_units(generic)
+               if unit.get("kind") == "device_family" and unit.get("target") == "C")
+    for number in (200, 234, 235, 245, 246, 255):
+        rows = resolve_device_records([f"C{number}"], plc_model="FX3U", task_type="generate")
+        values = [authored_packet(row)["value"] for row in rows]
+        assert any(region["minimum_operand_bits"] == region["bits"] == 32
+                   for value in values for region in value.get("word_value_regions", [])
+                   if region.get("minimum_operand_bits") == 32)
+        packets = [authored_packet(row) for row in related_device_facts(rows, plc_model="FX3U")]
+        assert [p["target"] for p in packets if p["kind"] == "device"] == [f"M{8000 + number}"]
 
 
 def test_no_arity_hint_does_not_authorize_an_ambiguous_or_oversized_form(monkeypatch):

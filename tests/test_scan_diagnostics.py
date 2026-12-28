@@ -31,6 +31,40 @@ def _one(program, code):
 _STATE = ('LD= D14 K3 | MOV K4 D80', 'LD= K4 D14 | MOV H3 D80')
 
 
+def test_mismatched_counter_direction_is_advisory_and_program_wide():
+    from plc.scan_diagnostics import COUNTER_DIRECTION, scan_warnings
+    from plc.validation import validate_ladder_full
+    rows = ('LD X0 | OUT M8234', 'LD X1 | OUT C200 K10')
+    source = _source(*rows)
+    validate_ladder_full(ir_to_ladder(source))
+    warning = _one(source, COUNTER_DIRECTION)
+    assert set(warning['addresses']) == {'M8234', 'C234', 'C200', 'M8200'}
+    assert scan_warnings([warning])['total_count'] == 1
+    for additional in ('LD C234 | OUT Y1', 'LD X2 | OUT C234 K10', 'LD X3 | SET M8200',
+                       'LD X4 | OUT C201 K10', 'LD X5 | OUT M8200Z0', 'LD X6 | SET M8233',
+                       'LD X7 | ZRST C230 C240'):
+        assert not _findings(_source(*rows, additional))
+    assert not _findings(_source('LD M8234 | OUT C200 K10'))
+    assert not _findings(_source('LD X0 | SET M8234', 'LD C200 | OUT Y1'))
+    assert not _findings(_source(*rows, cpu='FX5U'))
+
+
+@pytest.mark.parametrize('model', ['FX3S', 'FX3G', 'FX3GC', 'FX3G/FX3GC', 'FX3U', 'FX3UC', 'FX3U/FX3UC'])
+def test_direction_mapping_covers_high_speed_control_but_not_monitor_relays(model):
+    from plc.scan_diagnostics import COUNTER_DIRECTION
+    for orphan, active in ((234, 200), (245, 235), (235, 245)):
+        relay, expected = f'M{8000 + orphan}', f'M{8000 + active}'
+        rows = (f'LD X0 | OUT {relay}', f'LD X1 | OUT C{active} K10')
+        warning = _one(_source(*rows, cpu=model), COUNTER_DIRECTION)
+        assert set(warning['addresses']) == {relay, f'C{orphan}', f'C{active}', expected}
+        for extra in (f'LD C{orphan} | OUT Y1', f'LD X2 | SET {expected}', 'LD X2 | OUT C201 K10',
+                      'LD X2 | OUT M8200Z0', 'LD X2 | ZRST C230 C245', 'LD X2 | ZRST M8199 M8245'):
+            assert not _findings(_source(*rows, extra, cpu=model))
+        _one(_source(*rows, 'LD X2 | ZRST C210 C220', cpu=model), COUNTER_DIRECTION)
+    assert not _findings(_source('LD X0 | OUT M8245', 'LD X1 | OUT C246 K10', cpu=model))
+    assert not _findings(_source('LD X0 | OUT M8246', 'LD X1 | OUT C235 K10', cpu=model))
+
+
 def test_menu_control_facts_and_exact_legacy_reconstruction():
     from plc.runtime_semantics import control_runtime_facts, _scan_revision
     menu = 'FX3U/FX3UC'

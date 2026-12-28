@@ -600,6 +600,26 @@ def test_direct_generation_retains_explicit_manual_targets(cpu, request_text, op
     assert any(opcode in row["matched_targets"] for row in context.knowledge_context.manual_references)
 
 
+@pytest.mark.parametrize("query", ["可逆计数", "双向计数", "C200"])
+def test_fx3_counter_manual_requests_include_contact_and_width(query):
+    from application.generation_context import _build_knowledge_context, generation_lookup_requested
+    from knowledge.manual_locator import manual_read_workflow
+    assert generation_lookup_requested(query, "FX3U", target_mode="ladder")
+    refs = _build_knowledge_context(query, plc_model="FX3U").manual_references
+    assert refs[0]["section"] == "4.6 Counter [C]"
+    assert "Data Comparison" in refs[1]["section"]
+    requests = manual_read_workflow(refs)["page_requests"]
+    assert 105 in requests[0]["pdf_pages"] and requests[1]["pdf_pages"] == [656, 657]
+
+
+@pytest.mark.parametrize("cpu, pages", [("FX3U/FX3UC", [119, 125]), ("FX3G", [110, 113, 114])])
+def test_fx3_counter_high_speed_uses_the_model_direction_table(cpu, pages):
+    from knowledge.manual_locator import locate_manuals, manual_read_workflow
+    refs = locate_manuals("C246", plc_model=cpu, language="ladder")["references"]
+    requests = manual_read_workflow(refs)["page_requests"]
+    assert requests[0]["pdf_pages"] == pages and requests[1]["pdf_pages"] == [656, 657]
+
+
 def test_fx_comparison_contacts_select_operand_tables_instead_of_logical_operations():
     from knowledge.manual_locator import locate_manuals, manual_read_workflow
     for op, page in [('LD>=', 656), ('AND>=', 658), ('ANDD<>', 658), ('OR<=', 660)]:

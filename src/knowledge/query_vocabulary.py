@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from knowledge.mode import resolve_knowledge_resource
 
 
+UP_DOWN_COUNTER = r"加减计数|增减计数|双向计数|可逆计数|up[ /-]*down\s+count"
+
+
 def entries():
     path = resolve_knowledge_resource('knowledge/retrieval_vocabulary.json')
     return _read_entries(path) if path is not None else []
@@ -108,6 +111,7 @@ def _roles(clause):
     # An open tally can use a word increment. A hardware counter, a value
     # readout or a request to clear an existing count has different semantics.
     if (not math and re.search(r"(?:计件|计数|累计次数)\s*$", clause)
+            and not re.search(UP_DOWN_COUNTER, clause, re.I)
             and not re.search(r"高速|硬件|通道|环形|读取|显示|清除|清空|清零|复位|倒计|递减|减计数|计数器|[CT]\d+", clause, re.I)):
         yield "count"
     if _ZONE.search(clause) and not re.search(r"日期|时刻|时间段|时区|高速计数", clause):

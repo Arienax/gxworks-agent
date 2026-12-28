@@ -20,7 +20,16 @@ def related_device_facts(records, *, plc_model, task_type='generate', timer_coun
     families, devices = set(), set()
     for record in records:
         packet = authored_packet(record)
-        for item in nodes(packet.get('value', {})):
+        # Follow exact counter bindings even for a caller holding the original
+        # numbering packet. A family alone never requests all direction bits.
+        value = packet.get('value') or {}
+        if (packet.get('kind') == 'device_family' and packet.get('target') == 'C'
+                and value.get('numbering_status') != 'invalid'):
+            from plc.device_definitions import counter_direction_device
+            for address in ([value['address']] if value.get('address') else value.get('addresses', ())):
+                if relay := counter_direction_device(address, plc_model):
+                    devices.add(relay)
+        for item in nodes(value):
             if item.get('timer_counter_parameters') == 'separate_source_facts':
                 families.update(set(item.get('device_families', ())).intersection(timer_counter_families))
             for key in ('timer_device_range', 'device_range'):

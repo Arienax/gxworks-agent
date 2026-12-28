@@ -279,6 +279,7 @@ def process_behavior_preferences(requirement):
     counter direction, latch priority or comparison for an underspecified task.
     """
     from knowledge.analysis_router import positive_requirement_text
+    from knowledge.query_vocabulary import UP_DOWN_COUNTER
     text = positive_requirement_text(requirement)
     patterns = {
         'timer:on_delay': r'接通延时|通电延时|on[ -]?delay|持续.{0,16}(?:秒|ms|s\b).{0,10}(?:接通|开启|打开|有效)|(?:接通|有效|导通).{0,8}(?:延时|延迟).{0,16}(?:接通|开启|输出)',
@@ -286,7 +287,7 @@ def process_behavior_preferences(requirement):
         'timer:pulse': r'单稳|单次脉冲|脉冲定时|pulse\s+timer|定宽脉冲',
         'edge:rising': r'上升沿|rising\s+edge',
         'edge:falling': r'下降沿|falling\s+edge',
-        'counter:up_down': r'加减计数|增减计数|双向计数|up[ /-]*down\s+count',
+        'counter:up_down': UP_DOWN_COUNTER,
         'counter:down': r'减计数|向下计数|递减|down\s+count',
         'counter:up': r'加计数|向上计数|递增|up\s+count',
         'latch:set_dominant': r'置位优先|set[ -]dominant',

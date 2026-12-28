@@ -1955,6 +1955,11 @@ def _attach_instruction_contract(record, target, *, plc_model):
     value.update(copy.deepcopy(lanes))
 
     body = str(value.get("text") or "")
+    # A contract page can be a verbatim manual section without a structured
+    # instruction row. Keep its body intact and expose the contract as metadata.
+    if (value.get("instruction_lookup_basis") == "verified_contract_source_page"
+            and body == value.get("manual_text") and not body.startswith("[STRUCTURED INSTRUCTION RECORD]")):
+        return value
     details = "\n".join(instruction_lane_prompt_lines(lanes))
     if not details:
         return value
@@ -2648,7 +2653,7 @@ def _device_range_records(devices, *, plc_model, task_type, connection):
     requests = []
     for device in devices:
         parts = reference_device_parts(device)
-        if parts and parts[0] == 'T' and parts[1].isdigit():
+        if parts and parts[0] in {'T', 'C'} and parts[1].isdigit():
             requests.append((canonical_reference_device(device), parts[0], int(parts[1])))
     families = list(dict.fromkeys(family for _, family, _ in requests))
     rows = resolve('device_family', families, plc_model=plc_model, task_type=task_type, connection=connection, domain_results=True) or []
@@ -2673,7 +2678,7 @@ def _device_range_records(devices, *, plc_model, task_type, connection):
                 device_lookup_basis='reviewed_model_number_range',
                 device_range={**copy.deepcopy(matches[0]), 'family': family, 'address': address,
                               'basis': value['range_basis']},
-                fact_dimensions=['range', 'time_base', 'timer_class'])
+                fact_dimensions=['range', 'time_base', 'timer_class'] if family == 'T' else ['range'])
             results.append(selected)
     return results
 
@@ -2681,7 +2686,16 @@ def _device_range_records(devices, *, plc_model, task_type, connection):
 def _current_device_numbering_rows(rows, cpu):
     """Supplement stored numbering facts with the current Core numeric units."""
     from plc.device_profiles import device_address_rules
+    from plc.target_identity import target_identity_state
     families = device_address_rules(cpu).get('families', {})
+    members, error = target_identity_state(cpu)
+    if not error and len(members) > 1 and not families.get('C', {}).get('word_value_regions'):
+        # A menu identity may have its own numbering row but no value layout.
+        # Inherit the counter table only if every concrete member agrees.
+        regions = [device_address_rules(member)['families'].get('C', {}).get('word_value_regions')
+                   for member in members]
+        if regions[0] and all(region == regions[0] for region in regions):
+            families.setdefault('C', {})['word_value_regions'] = regions[0]
     results = []
     for row in rows:
         packet = authored_packet(row)
@@ -2699,6 +2713,8 @@ def _current_device_numbering_rows(rows, cpu):
 def _device_address_records(devices, *, plc_model, task_type, connection, query=None):
     """Deliver exact address-numbering facts, including a rejected boundary."""
     from knowledge.fact_corpus import resolve
+    from knowledge.query_vocabulary import UP_DOWN_COUNTER
+    from plc.device_definitions import counter_direction_device
     from plc.device_identity import canonical_reference_device
     from plc.validation import (DEVICE_ADDRESS_RE, INDEXED_DEVICE_TOKEN_RE, SOURCE_DEVICE_PROFILES,
                                 device_address_status, parse_device_address)
@@ -2712,13 +2728,38 @@ def _device_address_records(devices, *, plc_model, task_type, connection, query=
             requests.append((canonical_reference_device(text), match.groups()))
         elif text in {'V', 'Z'} and device_address_status(text, cpu) == 'valid':
             requests.append((text, (text, '0', None)))
+    # A direction request without an address needs the selection rule, not
+    # a made-up assignment of a particular counter or relay to the program.
+    direction = None
+    if (query and not any(parts[0] == 'C' for _, parts in requests)
+            and re.search(UP_DOWN_COUNTER, str(query), re.I)):
+        from knowledge.capability_discovery import process_behavior_preferences
+        from plc.device_definitions import resolve_device_definition
+        if ('counter:up_down' in process_behavior_preferences(query).get('counter', ())
+                and (relay := counter_direction_device('C200', cpu))):
+            definition, = resolve_device_definition(relay, cpu)['definitions']
+            direction = {**definition['semantic_facts'], 'access': definition['access'],
+                         'relay_range': [definition['devices'][0], definition['devices'][-1]],
+                         'sources': definition['sources']}
     # Resolve each explicit family independently: the broad candidate cap must
     # not discard a later address in a request containing many device classes.
-    rows = [row for family in dict.fromkeys(parts[0] for _, parts in requests)
+    families = dict.fromkeys(parts[0] for _, parts in requests)
+    if direction:
+        families['C'] = None
+    rows = [row for family in families
             for row in (resolve('device_family', [family], plc_model=cpu,
                         task_type=task_type, connection=connection, domain_results=True) or [])]
     rows = _current_device_numbering_rows(rows, cpu)
     results = []
+    if direction:
+        for row in rows:
+            packet = authored_packet(row)
+            value = packet.get('value') or {}
+            if (value.get('family') == 'C' and value.get('cpu') == cpu
+                    and value.get('range_basis') == 'model_address_numbering' and value.get('word_value_regions')):
+                packet['value'] = {**value, 'direction_control': direction}
+                results.append({**row, 'text': json.dumps(packet, ensure_ascii=False),
+                                'device_address_rule': packet['value'], 'fact_dimensions': ['range', 'direction']})
     group_ordinary = (task_type in {'generate', 'edit'}
                       and not INDEXED_DEVICE_TOKEN_RE.search(str(query or ''))
                       and not re.search(r'间接|变址|越界|跨界|indirect|indexed|boundary', str(query or ''), re.I))
@@ -2745,6 +2786,9 @@ def _device_address_records(devices, *, plc_model, task_type, connection, query=
             packet = copy.deepcopy(packet)
             packet['value'] = {**value, 'address': address,
                                'numbering_status': device_address_status(address, cpu)}
+            if (prefix == 'C' and packet['value']['numbering_status'] == 'valid'
+                    and (relay := counter_direction_device(address, cpu))):
+                packet['value']['related_devices'] = list(dict.fromkeys([*value.get('related_devices', ()), relay]))
             key = None
             # One source row owns the CPU, radix, allocation and region table.
             # Group only its ordinary interior addresses. Preserve per-address
@@ -2855,6 +2899,38 @@ def _permission_coverage(query, selected, model):
                 aspects=aspects, permission=copy.deepcopy(value), runtime_execution='not_established')
 
 
+def _core_direction_records(targets, authored, plc_model):
+    """Project new reviewed relay definitions when the mounted index predates them."""
+    from plc.device_definitions import resolve_device_definition
+    from plc.device_identity import canonical_reference_device
+    covered = {row['fact_target'] for row in authored}
+    for device in dict.fromkeys(map(canonical_reference_device, targets)):
+        if device in covered or not re.fullmatch(r'M82\d\d', device):
+            continue
+        resolved = resolve_device_definition(device, plc_model)
+        if resolved['status'] != 'source_verified' or len(resolved['definitions']) != 1:
+            continue
+        row = resolved['definitions'][0]
+        facts = row.get('semantic_facts', {})
+        if 'direction_bit_offset' not in facts:
+            continue
+        source = row['sources'][0]
+        counter = f"C{int(device[1:]) - facts['direction_bit_offset']}"
+        packet = dict(content_origin='authored_fact', kind='device', target=device,
+                      technical_status=row['status'], scope={'models': row['models']},
+                      sources=row['sources'], gaps=[], value=dict(devices=[device], access=row['access'],
+                      value_type=row['value_type'], conditions=row['conditions'],
+                      semantic_facts={**facts, 'counter': counter}))
+        yield dict(id=f"device-definition:{resolved['cpu']}:{device}", source=source['official_url'],
+                   page=source['pdf_pages'][0], pdf_page=source['pdf_pages'][0], section=row['id'],
+                   manual_id=source['manual_id'], manual_number=source['manual_number'], revision=source['revision'],
+                   text=json.dumps(packet, ensure_ascii=False), manual_type='structured_device',
+                   plc_models=[resolved['cpu']], source_evidence=row['sources'], content_origin='authored_fact',
+                   technical_status=row['status'], structured_lookup=True, match_type='structured_direct',
+                   fact_kind='device', structured_fact_kind='device', fact_target=device,
+                   structured_fact_target=device, device_lookup_basis='reviewed_source_definition')
+
+
 def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", query=None, hardware_context=None):
     """Resolve device definitions and explicit property questions, before RRF.
 
@@ -2870,10 +2946,16 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
     permissions = _special_permission_records(authored_targets, plc_model, hardware_context)
     authored = resolve("device", authored_targets, plc_model=plc_model, task_type=task_type, connection=connection, domain_results=True)
     if authored is not None:
+        authored.extend(_core_direction_records(authored_targets, authored, plc_model))
         for row in authored:
             resolved = resolve_device_definition(row['fact_target'], plc_model, context=hardware_context)
             clean = copy.deepcopy(resolved)
             for definition in clean.get('definitions', []):
+                if 'direction_bit_offset' in definition.get('semantic_facts', {}):
+                    # The range is already explicit. Keep only this relay in
+                    # the exact-address projection, not 34 unrelated siblings.
+                    definition['devices'] = [row['fact_target']]
+                    definition.pop('canonical_devices', None)
                 definition['description'] = json.dumps(definition.get('semantic_facts', {}), ensure_ascii=False)
                 definition['notes'] = []
                 for condition in definition.get('conditions', []):

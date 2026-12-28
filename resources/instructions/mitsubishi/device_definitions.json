@@ -1685,6 +1685,198 @@
       }
     },
     {
+      "id": "fx3_counter_direction_control",
+      "devices": [
+        "M8200",
+        "M8201",
+        "M8202",
+        "M8203",
+        "M8204",
+        "M8205",
+        "M8206",
+        "M8207",
+        "M8208",
+        "M8209",
+        "M8210",
+        "M8211",
+        "M8212",
+        "M8213",
+        "M8214",
+        "M8215",
+        "M8216",
+        "M8217",
+        "M8218",
+        "M8219",
+        "M8220",
+        "M8221",
+        "M8222",
+        "M8223",
+        "M8224",
+        "M8225",
+        "M8226",
+        "M8227",
+        "M8228",
+        "M8229",
+        "M8230",
+        "M8231",
+        "M8232",
+        "M8233",
+        "M8234"
+      ],
+      "models": [
+        "FX3S",
+        "FX3G",
+        "FX3GC",
+        "FX3U",
+        "FX3UC"
+      ],
+      "status": "source_verified",
+      "description": "Select the direction of C200 to C234 by matching counter number. ON means down, OFF means up.",
+      "access": "user",
+      "conditions": [],
+      "notes": [],
+      "search_terms": [],
+      "sources": [
+        {
+          "manual_id": "fx3_programming_r",
+          "manual_number": "JY997D16601",
+          "revision": "R",
+          "official_url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf",
+          "pdf_pages": [
+            105,
+            106,
+            107,
+            108,
+            109,
+            657
+          ]
+        }
+      ],
+      "value_type": "bit",
+      "semantic_facts": {
+        "function": "counter_direction_control",
+        "counter_range": {
+          "first": 200,
+          "last": 234
+        },
+        "direction_bit_offset": 8000,
+        "on_state": "down_counting",
+        "off_state": "up_counting",
+        "read_only": false
+      }
+    },
+    {
+      "id": "fx3_high_speed_counter_direction_control",
+      "devices": [
+        "M8235",
+        "M8236",
+        "M8237",
+        "M8238",
+        "M8239",
+        "M8240",
+        "M8241",
+        "M8242",
+        "M8243",
+        "M8244",
+        "M8245"
+      ],
+      "models": [
+        "FX3S",
+        "FX3G",
+        "FX3GC",
+        "FX3U",
+        "FX3UC"
+      ],
+      "status": "source_verified",
+      "description": "Select the direction of C235 to C245 by matching counter number. ON means down, OFF means up.",
+      "access": "user",
+      "conditions": [],
+      "notes": [],
+      "search_terms": [],
+      "sources": [
+        {
+          "manual_id": "fx3_programming_r",
+          "manual_number": "JY997D16601",
+          "revision": "R",
+          "official_url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf",
+          "pdf_pages": [
+            110,
+            113,
+            119,
+            125,
+            657
+          ]
+        }
+      ],
+      "value_type": "bit",
+      "semantic_facts": {
+        "function": "high_speed_counter_direction_control",
+        "counter_range": {
+          "first": 235,
+          "last": 245
+        },
+        "direction_bit_offset": 8000,
+        "on_state": "down_counting",
+        "off_state": "up_counting",
+        "read_only": false
+      }
+    },
+    {
+      "id": "fx3_high_speed_counter_direction_monitor",
+      "devices": [
+        "M8246",
+        "M8247",
+        "M8248",
+        "M8249",
+        "M8250",
+        "M8251",
+        "M8252",
+        "M8253",
+        "M8254",
+        "M8255"
+      ],
+      "models": [
+        "FX3S",
+        "FX3G",
+        "FX3GC",
+        "FX3U",
+        "FX3UC"
+      ],
+      "status": "source_verified",
+      "description": "Monitor the direction of C246 to C255 by matching counter number. ON means down, OFF means up.",
+      "access": "system",
+      "conditions": [],
+      "notes": [],
+      "search_terms": [],
+      "sources": [
+        {
+          "manual_id": "fx3_programming_r",
+          "manual_number": "JY997D16601",
+          "revision": "R",
+          "official_url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf",
+          "pdf_pages": [
+            110,
+            114,
+            119,
+            125,
+            657
+          ]
+        }
+      ],
+      "value_type": "bit",
+      "semantic_facts": {
+        "function": "high_speed_counter_direction_monitor",
+        "counter_range": {
+          "first": 246,
+          "last": 255
+        },
+        "direction_bit_offset": 8000,
+        "on_state": "down_counting",
+        "off_state": "up_counting",
+        "read_only": true
+      }
+    },
+    {
       "id": "fx3u_high_speed_counter_current_value",
       "devices": [
         "C235"
