@@ -960,6 +960,176 @@ def test_assertion_and_invariant_failures_are_reviewable():
     assert verification["program_repair_allowed"]
 
 
+@pytest.mark.parametrize("phase", ["expect", "wait_for"])
+def test_transient_mutex_violation_blocks_delivery_even_if_assertions_pass(phase):
+    from application.engineering_delivery import gx2_delivery, gx2_scenarios
+    from simulator.observation import recorded_observation
+
+    polls = []
+
+    class Transient(InMemoryTestBackend):
+        def read_many(self, addresses):
+            values = super().read_many(addresses)
+            if "D20" not in addresses:  # Complete samples are always normal.
+                polls.append(addresses)
+                values.update({key: int(len(polls) == 1) for key in addresses})
+            return values
+
+    step = {"expect": {"Y0": 1}} if phase == "expect" else {"wait_for": {"Y0": 0, "Y1": 0}}
+    suite = normalize_test_suite({"tests": [dict(name="mutex", trace_devices=["D20"], steps=[step],
+        invariants=[dict(type="mutual_exclusion", devices=["Y0", "Y1"])])]})
+    result = _result(suite, Transient())
+    case, = result["results"]
+    assert polls == [["Y0", "Y1"]] * (1 if phase == "expect" else 2)
+    assert all(item["passed"] for item in case["assertions"])
+    assert case["status"] == result["status"] == "failed"
+    assert not case["verified"] and not result["verified"]
+    violation, = case["invariant_violations"]
+    assert violation["values"] == {"Y0": 1, "Y1": 1}
+    trace = next(row for row in case["trace"] if row["event"] == phase)
+    assert trace["values"] == {"Y0": int(phase == "expect"), "Y1": int(phase == "expect")}
+    full = [row for row in case["trace"] if row["event"].endswith("sample")]
+    assert all(row["values"] == {"Y0": 0, "Y1": 0, "D20": 0} for row in full)
+    assert recorded_observation(suite, result)["sample_count"] == len(full)
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "failed" and verdict["category"] == "invariant"
+    assert verdict["program_repair_allowed"]
+    scenarios = gx2_scenarios(dict(binding={"run_id": "run"}, suite=suite, result=result,
+                                   verification=verdict), program=None)
+    assert scenarios[0]["failure"]["kind"] == "invariant"
+    assert gx2_delivery("p", {"id": "v"}, scenarios=scenarios)["goal_status"] == "failed"
+
+
+@pytest.mark.parametrize("fault", [
+    dict(type="stuck_off", device="X0", at_ms=100),
+    dict(type="signal_delay", device="X0", at_ms=10, delay_ms=5),
+    dict(type="signal_bounce", device="X0", at_ms=10, duration_ms=10, interval_ms=2),
+])
+def test_unapplied_fault_cannot_verify_a_successful_assertion(fault):
+    suite = normalize_test_suite({"tests": [dict(name="missing", initial={"X0": 0},
+        fault_injections=[fault], steps=[dict(at_ms=20, expect={"Y0": 0})])]})
+    result = _result(suite)
+    case, = result["results"]
+    assert result["status"] == case["status"] == "error" and case["code"] == "fault_not_applied"
+    assert not result["verified"] and not case["verified"] and "X0" in case["error"]
+    assert case["assertions"][0]["passed"] and any(row["event"] == "final_sample" for row in case["trace"])
+    execution, = case["fault_executions"]
+    assert execution["activated"] is (fault["at_ms"] == 10) and not execution["effective"]
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.missing.fault_injections"
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "extra", "ineffective", "wrong_device",
+                                    "wrong_type", "wrong_time", "not_activated", "no_write", "no_interception"])
+def test_fault_evidence_must_match_every_declaration_even_on_a_claimed_pass(damage):
+    suite = normalize_test_suite({"tests": [dict(name="injected", initial={"X0": 0, "X1": 0},
+        fault_injections=[dict(type="stuck_off", device="X0", at_ms=5),
+                          dict(type="signal_delay", device="X1", at_ms=5, delay_ms=2)],
+        steps=[dict(at_ms=10, set={"X1": 1}), dict(at_ms=20, expect={"Y0": 0})])]})
+    result = _result(suite)
+    assert result["verified"] and evaluate_suite_result(suite, result)["status"] == "passed"
+    case, = result["results"]
+    executions = case["fault_executions"]
+    if damage == "missing":
+        del case["fault_executions"]
+    elif damage == "duplicate":
+        executions[1] = executions[0]
+    elif damage == "extra":
+        executions.append(executions[0])
+    elif damage == "no_interception":
+        executions[1]["intercepted_writes"] = 0
+    else:
+        executions[0].update({
+            "ineffective": dict(effective=False), "wrong_device": dict(device="X2"),
+            "wrong_type": dict(type="stuck_on"), "wrong_time": dict(planned_at_ms=9),
+            "not_activated": dict(activated=False), "no_write": dict(applied_writes=0),
+        }[damage])
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.injected.fault_injections"
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+
+
+@pytest.mark.parametrize("expected", [0, 1])
+def test_saved_disconnect_error_overrides_pass_and_repair_claims(expected):
+    suite = normalize_test_suite({"tests": [dict(name="dirty", steps=[dict(expect={"Y0": expected})])]})
+    result = _result(suite)
+    assert result["status"] == ("failed" if expected else "passed")
+    result["results"][0]["trace"].append(dict(event="disconnect_error", at_ms=0, error="restore failed"))
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.dirty.disconnect_error"
+
+
+def test_missing_fault_execution_blocks_a_run_even_without_behavioral_checks():
+    suite = normalize_test_suite({"tests": [dict(name="no_checks", initial={"X0": 0},
+        fault_injections=[dict(type="stuck_on", device="X0", at_ms=5)],
+        steps=[dict(at_ms=10, sample=True)])]})
+    result = _result(suite)
+    assert result["status"] == "executed" and not result["verified"]
+    del result["results"][0]["fault_executions"]
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.no_checks.fault_injections"
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+
+
+@pytest.mark.parametrize("phase,category", [
+    ("connect", "environment"), ("initial_write", "setup"), ("stimulus_write", "setup"),
+    ("initial_and_cleanup", "setup"), ("disconnect", "environment"),
+])
+def test_fault_receipts_do_not_override_primary_failure(phase, category):
+    from simulator.gateway import GatewayUnavailableError
+
+    class Broken(InMemoryTestBackend):
+        def connect(self):
+            if phase == "connect":
+                raise GatewayUnavailableError("offline")
+            return super().connect()
+
+        def write_many(self, values):
+            if (phase in {"initial_write", "initial_and_cleanup"} and values.get("M0") == 0
+                    or phase == "stimulus_write" and values.get("M0") == 1):
+                raise RuntimeError("write rejected")
+            super().write_many(values)
+
+        def disconnect(self):
+            super().disconnect()
+            if phase == "disconnect":
+                raise GatewayUnavailableError("gateway closed")
+            if phase == "initial_and_cleanup":
+                raise RuntimeError("cleanup failed")
+
+    suite = normalize_test_suite({"tests": [dict(name="fault", initial={"X0": 0, "M0": 0},
+        fault_injections=[dict(type="stuck_on", device="X0", at_ms=10)],
+        steps=[dict(at_ms=5, set={"M0": 1}), dict(at_ms=15, expect={"Y0": 0})])]})
+    result = _result(suite, Broken())
+    case, = result["results"]
+    assert case["status"] == ("unavailable" if category == "environment" else "error")
+    assert case["fault_executions"][0]["effective"] is (phase == "disconnect")
+    if phase == "initial_and_cleanup":
+        assert case["setup_stage"] == "initial_write" and case["cleanup_error"] == "cleanup failed"
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert verdict["category"] == category and verdict["detail"] == ""
+
+
+@pytest.mark.parametrize("status,damage", [("failed", "fault_injections"), ("executed", "disconnect_error")])
+def test_invalid_fault_or_cleanup_evidence_blocks_nonpassing_claims(status, damage):
+    step = dict(at_ms=5, sample=True) if status == "executed" else dict(at_ms=5, expect={"Y0": 1})
+    suite = normalize_test_suite({"tests": [dict(name="fault", initial={"X0": 0},
+        fault_injections=[dict(type="stuck_off", device="X0")], steps=[step])]})
+    result = _result(suite)
+    assert result["status"] == status
+    case, = result["results"]
+    if damage == "disconnect_error":
+        case["trace"].append(dict(event="disconnect_error", at_ms=5, error="cleanup failed"))
+    else:
+        del case["fault_executions"]
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.fault." + damage
+
+
 @pytest.mark.parametrize("phase,category", [
     ("connect", "environment"), ("initial", "setup"), ("stimulus", "setup"), ("read", "runtime"),
 ])

@@ -9,6 +9,7 @@ from hashlib import sha256
 import os
 
 from application.workspace import canonical_hash
+from plc.scenario_evidence import failure_evidence
 
 
 def native_compile_summary(*, errors=None, warnings=None, check_warnings=None, check_program_enabled=None):
@@ -88,25 +89,25 @@ def gx3_delivery(cpu, *, source_id=None, output_id=None, compilation=None, publi
 
 
 def _gx2_failure(case, test, program):
-    for item in case.get("assertions", ()):
-        if item.get("passed") is False:
-            row = {k: item.get(k) for k in ("step_id", "at_ms", "address", "expected", "actual")}
-            row["kind"] = "wait_for" if item.get("wait_for") else "assertion"
-            row["step_number"] = next((i for i, step in enumerate(test["steps"], 1)
-                                       if step["id"] == item["step_id"]), None)
-            devices = {item["address"]}
-            break
+    failure = next(failure_evidence(case, allow_self_written_fallback=True), None)
+    if failure is None:
+        return None
+    item = failure.item
+    if failure.kind == "assertion":
+        row = {k: item.get(k) for k in ("step_id", "at_ms", "address", "expected", "actual")}
+        row["kind"] = "wait_for" if item.get("wait_for") else "assertion"
+        row["step_number"] = next((i for i, step in enumerate(test["steps"], 1)
+                                   if step["id"] == item["step_id"]), None)
+        devices = {item["address"]}
     else:
-        violations = case.get("invariant_violations") or []
-        if not violations:
-            return None
-        item = violations[0]
         invariant = test["invariants"][item["invariant_index"]]
         devices = set(invariant.get("devices") or [])
         if invariant.get("device"):
             devices.add(invariant["device"])
         row = {"kind": "invariant", "at_ms": item.get("at_ms"), "expected": invariant,
                "actual": item.get("values")}
+    if failure.self_written:
+        row["self_written"] = True
     row["writers"] = [{"network": n["id"], "address": addr} for n in (program or {}).get("networks", ())
                       for addr in n.get("writes", ()) if addr in devices][:8]
     return row
@@ -130,7 +131,8 @@ def gx2_scenarios(evidence, program):
             failure = _gx2_failure(case, tests[case["name"]], program)
             if failure:
                 row["failure"] = failure
-                row["repair_allowed"] = bool(case["backend_kind"] == "gx_simulator2_gateway"
+                row["repair_allowed"] = bool(not failure.get("self_written")
+                                             and case["backend_kind"] == "gx_simulator2_gateway"
                                              and verification["program_repair_allowed"] and failure["writers"])
         rows.append(row)
     return rows

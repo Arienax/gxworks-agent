@@ -5,7 +5,53 @@
 """Assertion provenance for Simulator2 and Simulator3, in execution order."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import NamedTuple
+
 from .device_identity import canonical_device
+
+
+class FailureEvidence(NamedTuple):
+    kind: str
+    index: int
+    item: Mapping
+    self_written: bool
+
+
+def self_written_invariants(checks):
+    return {item["invariant_index"] for item in checks if isinstance(item, Mapping)
+            and item.get("self_written") is True and type(item.get("invariant_index")) is int}
+
+
+def failure_evidence(case, *, allow_self_written_fallback=False):
+    """Yield independent assertions before invariants, preserving their original indexes.
+
+    A delivery summary can still show the first loopback failure if it is the
+    only evidence. Verification and repair never consume that fallback.
+    """
+    coverage = case.get("coverage")
+    checks = coverage.get("invariant_checks") if isinstance(coverage, Mapping) else None
+    direct = self_written_invariants(checks or ())
+    fallback = None
+    independent = False
+    for kind, key in (("assertion", "assertions"), ("invariant", "invariant_violations")):
+        for index, item in enumerate(case.get(key) or ()):
+            if not isinstance(item, Mapping):
+                continue
+            if kind == "assertion":
+                if item.get("passed") is not False:
+                    continue
+                self_written = item.get("self_written") is True
+            else:
+                self_written = item.get("invariant_index") in direct
+            evidence = FailureEvidence(kind, index, item, self_written)
+            if not self_written:
+                independent = True
+                yield evidence
+            elif fallback is None:
+                fallback = evidence
+    if allow_self_written_fallback and not independent and fallback is not None:
+        yield fallback
 
 
 def assertion_origin(written, addresses):

@@ -450,6 +450,47 @@ def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch,
     _run(tmp_path, exercise)
 
 
+@pytest.mark.parametrize("language", ["ladder", "st"])
+@pytest.mark.parametrize("failure", ["compile_failed", "cold_verification_failed", "GXWORKS3_UNAVAILABLE"])
+def test_create_compile_failure_keeps_output_free_for_retry(tmp_path, monkeypatch, language, failure):
+    destination = tmp_path / "ready.gx3"
+    if language == "ladder":
+        _mock_create(monkeypatch, blank_ladder(tmp_path))
+        body = dict(initial_rungs=[rung(contact("X0"), output("OUT", "Y0"))])
+    else:
+        _mock_create(monkeypatch, _raw(tmp_path, empty=True, fx5=True))
+        body = dict(st_text="Y0 := X0;")
+    if failure == "GXWORKS3_UNAVAILABLE":
+        def unavailable(self, source, **options):
+            options["save_output_path"].write_bytes(source.read_bytes())
+            raise GxWorks3Error("adapter_unavailable", "adapter stopped")
+
+        monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", unavailable)
+    else:
+        _mock_compile(monkeypatch, errors=int(failure == "compile_failed"), check_warnings=1,
+                      cold_pass=failure != "cold_verification_failed")
+
+    async def exercise(client, call, tools):
+        args = dict(plc_model="FX5U", language=language, output_path=str(destination), compile_after_create=True, **body)
+        failed = await call("create_gx3_project", **args)
+        assert failed["status"] == "failed" and failed["code"] == failed["compile"]["code"] == failure
+        assert failed["output_path"] is None and failed["gx3_ref"] is None and not destination.exists()
+        delivery = failed["engineering_delivery"]
+        assert delivery["checks"]["save"] == "not_run" and delivery["artifact"]["artifact_id"] is None
+        if failure == "GXWORKS3_UNAVAILABLE":
+            assert delivery["goal_status"] == "blocked"
+        else:
+            assert delivery["goal_status"] == "failed"
+            assert any("1 条 check_warnings" in text for text in failed["evidence_boundary"])
+        _mock_compile(monkeypatch)
+        retried = await call("create_gx3_project", **args)
+        assert retried["status"] == "passed" and retried["compile_state"] == "compiled"
+        assert retried["engineering_delivery"]["goal_status"] == "passed"
+        assert retried["gx3_ref"] and Path(retried["output_path"]) == destination and destination.is_file()
+
+    _run(tmp_path, exercise)
+
+
 def test_gx3_st_context_returns_local_examples_without_creating_an_engineering_project(tmp_path):
     async def exercise(client, call, tools):
         request = dict(plc_model="R04CPU", requirement="多台设备独立控制，按规定限幅")
@@ -872,6 +913,57 @@ def test_edit_without_registered_comments_uses_native_import(tmp_path, monkeypat
     _run(tmp_path, exercise)
 
 
+def test_extended_ladder_edit_with_first_native_comment_import_keeps_source_binding(tmp_path, monkeypatch):
+    monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
+    original = blank_ladder(tmp_path)
+    source = tmp_path / "original.gx3"
+    source.write_bytes(original)
+    destination = tmp_path / "with-comments.gx3"
+    comments = {"D28": "设定温度"}
+    assert not read_container(original).with_suffix("_DC.db")
+    calls = []
+
+    def import_comments(self, before, after, *, plc_model, device_comments):
+        assert before.read_bytes() == original and plc_model == "FX5U" and device_comments == comments
+        members = dict(read_container(before).members)
+        members["_Project.txc"] = b"synthetic native registration"
+        members[COMMENT_MEMBER] = db(after.parent, "native-comments", COMMENT_SCHEMA)
+        after.write_bytes(edit_device_comments(archive(members), device_comments, member=COMMENT_MEMBER).raw)
+        calls.append("comments")
+
+    def import_ladder(self, before, after, ladder, **options):
+        staged = read_container(before)
+        assert staged.fingerprint != read_container(original).fingerprint
+        target = options["target"]
+        assert target.snapshot == staged.fingerprint and target.member == LD_MEMBER and target.name == "ProgPou"
+        assert options["expected_comments"] == comments and options["plc_model"] == "FX5U"
+        assert ladder.instructions == ("LD SM400", "EMOV E60 D28")
+        after.write_bytes(archive({**staged.members, "compiled-metadata.txt": b"compiled"}))
+        calls.append("ladder")
+        return CompileAndReopenReceipt("passed", None,
+            CompileReceipt("passed", compiled_after=True, errors=0, warnings=0, check_program=True, check_warnings=0),
+            cold_reopen=ColdReopenReceipt("passed", compiled=True, cpu="FX5U", pous=("ProgPou",),
+                                          comment_visibility=CommentVisibilityReceipt("verified", 1, 1, 1)))
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_device_comments", import_comments)
+    monkeypatch.setattr(GxWorks3Adapter, "import_ladder_and_reopen", import_ladder)
+
+    async def exercise(client, call, tools):
+        reply = await call("edit_gx3_project", path=str(source), output_path=str(destination),
+                           ld_rungs=dict(rungs=[rung([], output("EMOV", 60, "D28"))]),
+                           device_comments=comments, verify_output=True)
+        assert reply["status"] == "passed" and reply["compile_state"] == "compiled"
+        assert reply["ladder_static_check"]["write_path"] == "bodyMLD"
+        assert reply["engineering_delivery"]["goal_status"] == "passed"
+        assert reply["comment_registration"] == "native_registered" and reply["device_comment_count"] == 1
+        assert reply["output_check"]["comment_differences"] == 0 and reply["applied_edits"] == 2
+        assert calls == ["comments", "ladder"] and source.read_bytes() == original
+        assert read_container(destination).members["compiled-metadata.txt"] == b"compiled"
+        assert (await call("trace_gx3_device", gx3_ref=reply["gx3_ref"], device="D28"))["comment"] == comments["D28"]
+
+    _run(tmp_path, exercise)
+
+
 def test_compile_only_publishes_verified_output_and_always_reports_static_findings(tmp_path, monkeypatch):
     source = tmp_path / "fx.gx3"
     source.write_bytes(_raw(tmp_path, fx5=True))
@@ -1073,6 +1165,49 @@ def test_delivery_self_written_output_never_proves_behavior_or_justifies_repair(
         detail = await call("get_gx3_compile_status", request_key="evidence", scenario_id="loopback")
         observation = detail["scenario"]["observation"]
         assert not observation["verified"] and observation["steps"][0]["actual_elapsed_ms"] == 12
+
+    _run(tmp_path, exercise)
+
+
+@pytest.mark.parametrize("same_step", [True, False])
+@pytest.mark.parametrize("independent", ["Y3", "Y40"])
+def test_delivery_prefers_independent_mismatch_across_all_steps(tmp_path, monkeypatch, same_step, independent):
+    from gxworks3.adapter import SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    source = tmp_path / "mixed.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch)
+    steps = [dict(label="first", writes={"M0": 1}, reads=["M0"], expect={"M0": 1})]
+    if not same_step:
+        steps.append(dict(label="second", reads=[], expect={}))
+    steps[-1]["reads"].append(independent)
+    steps[-1]["expect"][independent] = 1
+
+    def run(self, raw, steps, **options):
+        rows = tuple(SimulatorScenarioStepReceipt(index, step["label"], False,
+            {key: 0 for key in step["reads"]}, {key: dict(expected=1, actual=0) for key in step["reads"]}, None)
+            for index, step in enumerate(steps))
+        return SimulatorScenarioReceipt("failed", "assertion_mismatch",
+            SimulationReceipt("failed", "assertion_mismatch", active=True, stopped=True),
+            steps=rows, completed_writes=tuple(step.get("writes", {}) for step in steps))
+
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", run)
+
+    async def exercise(client, call, tools):
+        reply = await call("compile_gx3_project", path=str(source), save_output_path=str(tmp_path / "out.gx3"),
+                           request_key="mixed", scenarios=[dict(id="mixed", steps=steps)])
+        goal = reply["engineering_delivery"]
+        scenario, = goal["scenarios"]
+        assert goal["goal_status"] == scenario["status"] == "failed"
+        assert scenario["self_written_assertions"] == ["M0"]
+        failure = scenario["failure"]
+        assert failure["address"] == independent and failure["step_number"] == len(steps)
+        assert failure["label"] == steps[-1]["label"] and not failure.get("self_written")
+        assert scenario["repair_allowed"] is (independent == "Y3")
+        if independent == "Y3":
+            assert any(row["member"] == ST_MEMBER for row in failure["writers"])
+        else:
+            assert failure["writers"] == []
 
     _run(tmp_path, exercise)
 

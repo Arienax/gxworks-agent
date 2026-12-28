@@ -128,6 +128,48 @@ def test_delivery_selects_two_runs_of_one_version_and_locates_a_failed_step(vers
         wb.operation_status(pid, version_id=child, run_ids=[first])
 
 
+@pytest.mark.parametrize("independent", ["assertion", "invariant", None])
+def test_delivery_selects_independent_failure_before_loopback(independent):
+    from application.engineering_delivery import gx2_scenarios
+    from simulator import InMemoryTestBackend, PLCTestRunner, normalize_test_suite
+    from simulator.verification import evaluate_suite_result
+
+    program = {"networks": [dict(id="N1", writes=["M0"]), dict(id="N2", writes=["Y0"])]}
+    expected = {"M0": 0}
+    if independent == "assertion":
+        expected["Y0"] = 1
+    rules = [dict(type="state_constraint", device="M0", allowed=[0])]
+    if independent:
+        rules.append(dict(type="state_constraint", device="Y0", allowed=[1]))
+    suite = normalize_test_suite({"tests": [dict(name="mixed", initial={"M0": 1},
+        steps=[dict(expect=expected)], invariants=rules)]})
+    backend = InMemoryTestBackend()
+    backend.backend_kind = "gx_simulator2_gateway"
+    result = PLCTestRunner(backend).run_suite(suite)
+    verification = evaluate_suite_result(suite, result)
+    if independent:
+        assert verification["program_repair_allowed"] and verification["category"] == independent
+    else:
+        assert not verification["program_repair_allowed"]
+        # Even a caller presenting an overly permissive verdict must not enable repair.
+        verification = dict(status="failed", program_repair_allowed=True)
+    scenario, = gx2_scenarios(dict(binding={"run_id": "run"}, result=result, suite=suite,
+                                  verification=verification), program)
+    failure = scenario["failure"]
+    assert scenario["repair_allowed"] is bool(independent)
+    assert failure["kind"] == (independent or "assertion")
+    if independent:
+        assert failure["writers"] == [dict(network="N2", address="Y0")]
+        assert (failure["address"] if independent == "assertion" else failure["expected"]["device"]) == "Y0"
+    else:
+        assert failure["self_written"] is True and failure["address"] == "M0"
+        result["results"][0]["assertions"].clear()
+        scenario, = gx2_scenarios(dict(binding={"run_id": "run"}, result=result, suite=suite,
+                                      verification=verification), program)
+        assert scenario["failure"]["kind"] == "invariant" and scenario["failure"]["self_written"]
+        assert not scenario["repair_allowed"]
+
+
 def test_corrupted_trace_is_exported_as_unavailable_not_a_pass(version, tmp_path):
     store, pid, vid, _, folder = version
     execution = _execute(version)

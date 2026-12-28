@@ -305,6 +305,85 @@ def test_wall_clock_drift_excludes_cpu_reset_in_steps_assertions_and_progress(mo
         assert row["timing_drift_ms"] == 0
 
 
+def test_explicit_sample_survives_a_late_wall_clock_step(monkeypatch):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    class SlowRead(InMemoryTestBackend):
+        uses_wall_clock = True
+
+        def read_many(self, addresses):
+            self.now_ms += 55
+            return super().read_many(addresses)
+
+    backend = SlowRead()
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.now_ms / 1000))
+    case = _case(steps=[dict(expect={"Y0": 0}), dict(at_ms=35, sample=True)],
+                 invariants=[dict(type="state_constraint", device="Y0", allowed=[0])])
+    result = PLCTestRunner(backend).run(case)
+    sample, = [row for row in result["trace"] if row["event"] == "sample"]
+    assert sample["planned_at_ms"] == 35 and sample["at_ms"] == 110
+    assert result["verified"]
+
+    # A regular continuous read that already crossed the target still counts.
+    case["steps"] = [dict(at_ms=35, sample=True)]
+    result = PLCTestRunner(backend).run(case)
+    sample, = [row for row in result["trace"] if row["event"] == "sample"]
+    assert sample["at_ms"] == 60 and result["verified"]
+
+
+@pytest.mark.parametrize("poll", [1, 2, 3])
+def test_every_wait_poll_checks_unrelated_invariant_devices(poll):
+    class Polling(InMemoryTestBackend):
+        count = 0
+
+        def read_many(self, addresses):
+            values = super().read_many(addresses)
+            if "D20" not in addresses:
+                self.count += 1
+                values["Y0"] = int(self.count == 3)
+                if "D0" in addresses:
+                    values["D0"] = 9 if self.count == poll else 0
+            return values
+
+    case = _case(steps=[dict(wait_for={"Y0": 1}, poll_ms=5)],
+                 invariants=[dict(type="state_constraint", device="D0", allowed=[0])])
+    backend = Polling()
+    result = PLCTestRunner(backend).run(dict(case, trace_devices=["D20"]))
+    assert backend.count == 3 and result["assertions"][0]["passed"]
+    assert result["status"] == "failed" and not result["verified"]
+    violation, = result["invariant_violations"]
+    assert violation["at_ms"] == (poll - 1) * 5 and violation["values"]["D0"] == 9
+
+
+def test_expect_uses_read_completion_time_for_edge_and_duration_rules(monkeypatch):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    class TimedRead(InMemoryTestBackend):
+        uses_wall_clock = True
+
+        def read_many(self, addresses):
+            values = super().read_many(addresses)
+            if "D20" not in addresses:
+                self.now_ms += 12
+                if "Y1" in values:
+                    values["Y1"] = 1
+            return values
+
+    backend = TimedRead({"Y0": 1})
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.now_ms / 1000))
+    case = _case(steps=[dict(expect={"Y0": 1})], invariants=[
+        dict(type="maximum_on_time", device="Y0", duration_ms=10),
+        dict(type="minimum_off_time", device="Y1", duration_ms=15),
+        dict(type="sequence_constraint", devices=["Y2", "Y1"])])
+    result = PLCTestRunner(backend).run(dict(case, trace_devices=["D20"]))
+    assert result["status"] == "failed" and result["assertions"][0]["passed"]
+    assert [(item["type"], item["at_ms"]) for item in result["invariant_violations"]] == [
+        ("maximum_on_time", 12), ("minimum_off_time", 12), ("sequence_constraint", 12)]
+    assert all(item["values"] == {"Y0": 1, "Y1": 1, "Y2": 0} for item in result["invariant_violations"])
+
+
 def test_runner_resets_capable_simulator_cpu_before_each_test_case():
     class ResettingBackend(InMemoryTestBackend):
         supports_cpu_reset = True
@@ -538,6 +617,453 @@ def test_fault_wrapper_restores_original_device_values_on_disconnect():
 
     assert backend.values == {"X0": 0, "X1": 1}
     assert not backend.connected
+
+
+def test_zero_time_fault_is_applied_once_after_cpu_reset():
+    operations = []
+
+    class Resetting(InMemoryTestBackend):
+        supports_cpu_reset = True
+
+        def reset_cpu(self, devices=(), initial_values=None):
+            operations.append("reset")
+            self.values.update(initial_values)
+
+    backend = Resetting(on_write=lambda plc, values: operations.append(dict(values)))
+    result = PLCTestRunner(backend).run(_case(initial={"X0": 0},
+        faults=[dict(type="stuck_on", device="X0")], steps=[dict(expect={"Y0": 0})]))
+    assert result["verified"] and operations[0] == "reset"
+    assert operations[1:3] == [{"X0": 0}, {"X0": 1}]
+    assert [event["event"] for event in result["trace"]].count("fault_activated") == 1
+    assert result["fault_executions"][0]["applied_writes"] == operations.count({"X0": 1})
+    assert operations[-1] == {"X0": 0}
+
+
+@pytest.mark.parametrize("reset", [False, True])
+@pytest.mark.parametrize("kind", ["signal_delay", "signal_bounce"])
+def test_zero_time_interception_excludes_initial_write(kind, reset):
+    class Backend(InMemoryTestBackend):
+        supports_cpu_reset = reset
+
+        def reset_cpu(self, devices=(), initial_values=None):
+            self.values.update(initial_values)
+
+    backend = Backend({"X0": 0})
+    fault = dict(type=kind, device="X0", at_ms=0)
+    if kind == "signal_delay":
+        fault["delay_ms"] = 10
+    result = PLCTestRunner(backend).run(_case(initial={"X0": 1}, faults=[fault],
+        steps=[dict(at_ms=25, expect={"Y0": 0})]))
+    initial = next(row for row in result["trace"] if row["event"] == "initial_sample")
+    assert initial["values"]["X0"] == 1
+    execution, = result["fault_executions"]
+    assert execution["activated"] and execution["intercepted_writes"] == 0
+    assert execution["pending_writes"] == execution["flushed_writes"] == 0
+    assert execution["effective"] is False and result["code"] == "fault_not_applied"
+    assert result["status"] == "error" and not result["verified"]
+
+
+def test_zero_time_drop_restores_initial_value_before_disconnect_restores_original():
+    backend = InMemoryTestBackend({"X0": 0})
+    result = PLCTestRunner(backend).run(_case(initial={"X0": 1},
+        faults=[dict(type="drop_signal", device="X0", at_ms=0, duration_ms=10)],
+        steps=[dict(at_ms=10, sample=True)]))
+    samples = [row["values"]["X0"] for row in result["trace"] if row["event"].endswith("sample")]
+    assert samples == [0, 1, 1] and backend.values["X0"] == 0
+    assert result["fault_executions"][0]["intercepted_writes"] == 0
+
+
+def test_overslept_fault_boundary_uses_actual_clock_for_activation_and_dwell(monkeypatch):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    class Oversleep(InMemoryTestBackend):
+        uses_wall_clock = True
+
+        def advance_ms(self, milliseconds):
+            super().advance_ms(milliseconds + (40 if self.now_ms == 0 else 0))
+            self.values["Y0"] = self.values["X0"]
+
+    backend = Oversleep()
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.now_ms / 1000))
+    result = PLCTestRunner(backend).run(_case(initial={"X0": 0},
+        faults=[dict(type="stuck_on", device="X0", at_ms=15)], steps=[dict(at_ms=35, expect={"Y0": 0})]))
+    assert result["status"] == "failed" and not result["verified"]
+    assert result["fault_executions"][0]["activated_at_ms"] == 55
+    assert result["assertions"][0]["at_ms"] == 75 and result["assertions"][0]["actual"] == 1
+
+
+@pytest.mark.parametrize("phase", ["expect", "wait_for"])
+@pytest.mark.parametrize("kind", ["stuck_on", "drop_signal"])
+def test_late_fault_preserves_the_planned_scan_window(monkeypatch, phase, kind):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    initial = int(kind == "drop_signal")
+    writes, advances = [], []
+
+    class SlowPLC(InMemoryTestBackend):
+        uses_wall_clock = True
+
+        def read_many(self, addresses):
+            if addresses == ["D0"]:
+                self.now_ms += 55
+            return super().read_many(addresses)
+
+        def advance_ms(self, milliseconds):
+            super().advance_ms(milliseconds)
+            advances.append(milliseconds)
+            self.values["Y0"] = self.values["X0"]
+
+    backend = SlowPLC({"X0": initial, "Y0": initial},
+                      on_write=lambda plc, values: writes.append((plc.now_ms, values["X0"])))
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.now_ms / 1000))
+    fault = dict(type=kind, device="X0", at_ms=15)
+    if kind == "drop_signal":
+        fault["duration_ms"] = 30
+    step = dict(at_ms=35, **{phase: {"Y0": initial}})
+    if phase == "wait_for":
+        step.update(timeout_ms=5, poll_ms=5)
+    result = PLCTestRunner(backend).run(_case(initial={"X0": initial}, faults=[fault],
+        steps=[dict(expect={"D0": 0}), step]))
+    assert result["status"] == "failed" and not result["verified"]
+    assert result["assertions"][-1]["actual"] == 1 - initial
+    assert result["steps"][-1]["planned_at_ms"] == 35
+    assert result["assertions"][-1]["at_ms"] == (75 if phase == "expect" else 80)
+    assert advances[0] == 20 and (55, 1 - initial) in writes and (55, initial) not in writes
+    execution, = result["fault_executions"]
+    assert execution["activated"] and execution["effective"] and execution["applied_writes"] >= 1
+    assert execution["activated_at_ms"] == 55 and execution["timing_drift_ms"] == 40
+    assert any(event["event"] == "fault_activated" and event["at_ms"] == 55 for event in result["trace"])
+    assert backend.values["X0"] == initial
+
+
+def test_late_drop_uses_actual_activation_for_expiry_and_restores_new_value():
+    backend = InMemoryTestBackend({"X0": 1})
+    wrapper = FaultInjectingBackend(backend, [dict(type="drop_signal", device="X0", at_ms=15, duration_ms=10)])
+    wrapper.connect()
+    wrapper.sync_time(55)
+    wrapper.sync_time(20)
+    assert wrapper.now_ms == 55 and backend.values["X0"] == 0
+    wrapper.write_many({"X0": 1})
+    wrapper.advance_ms(9)
+    assert wrapper.read_many(["X0"]) == {"X0": 0} and backend.values["X0"] == 0
+    wrapper.advance_ms(1)
+    assert wrapper.read_many(["X0"]) == {"X0": 1} and backend.values["X0"] == 1
+    execution, = wrapper.fault_executions()
+    assert execution["restored"] and execution["restored_at_ms"] == 65
+    wrapper.write_many({"X0": 0})
+    assert backend.values["X0"] == 0
+    wrapper.disconnect()
+
+
+def test_write_crossing_drop_deadline_restores_before_delivering_numeric_value():
+    writes = []
+    clock = 0
+    backend = InMemoryTestBackend({"X0": 1}, on_write=lambda plc, values: writes.append(values["X0"]))
+    backend.uses_wall_clock = True
+    wrapper = FaultInjectingBackend(backend, [dict(type="drop_signal", device="X0", at_ms=0, duration_ms=10)],
+                                    clock_ms=lambda: clock)
+    wrapper.connect()
+    clock = 11
+    wrapper.sync_time(9)  # The acknowledgement crosses the deadline after the expiry check.
+    assert wrapper.now_ms == 11 and writes == [0]
+    wrapper.write_many({"X0": 0})
+    assert writes == [0, 1, 0] and backend.values["X0"] == 0
+    execution, = wrapper.fault_executions()
+    assert execution["restored"] and execution["intercepted_writes"] == 0
+    wrapper.disconnect()
+
+
+@pytest.mark.parametrize("observation,timeout", [("relative", 80), ("sample", 80), ("sample", 60)])
+def test_late_fault_dwell_for_relative_and_sample_steps(monkeypatch, observation, timeout):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    class SlowPLC(InMemoryTestBackend):
+        uses_wall_clock = True
+
+        def write_many(self, values):
+            if values.get("M0") == 1:
+                self.now_ms += 55
+            super().write_many(values)
+
+        def advance_ms(self, milliseconds):
+            super().advance_ms(milliseconds)
+            if self.now_ms >= 75:
+                self.values["Y0"] = self.values["X0"]
+
+    backend = SlowPLC()
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.now_ms / 1000))
+    relative = observation == "relative"
+    step = dict(after_ms=20, expect={"Y0": 1}) if relative else dict(at_ms=35, sample=True)
+    case = _case(initial={"X0": 0, "M0": 0}, timeout_ms=timeout,
+                 faults=[dict(type="stuck_on", device="X0", at_ms=15)],
+                 steps=[dict(at_ms=0, set={"M0": 1}), step],
+                 invariants=[] if relative else [dict(type="state_constraint", device="Y0", allowed=[0])])
+    case["sample_ms"] = 100
+    result = PLCTestRunner(backend).run(case)
+    assert result["fault_executions"][0]["activated_at_ms"] == 55
+    samples = [row for row in result["trace"] if row["event"] == "sample"]
+    if relative:
+        assert result["verified"] and result["assertions"][0]["at_ms"] == 75
+    elif timeout < 75:
+        assert result["status"] == "error" and result["code"] == "test_timeout" and not samples
+    else:
+        assert [(row["planned_at_ms"], row["at_ms"]) for row in samples] == [(35, 75)]
+        assert result["status"] == "failed" and result["invariant_violations"][0]["at_ms"] == 75
+
+
+def test_logical_advance_reasserts_displaced_input_on_wrapped_backend():
+    backend = InMemoryTestBackend(on_advance=lambda plc, ms: plc.values.update(X0=0))
+    wrapper = FaultInjectingBackend(backend, [dict(type="stuck_on", device="X0", at_ms=0)])
+    wrapper.connect()
+    wrapper.advance_ms(5)
+    assert backend.values["X0"] == 1
+    wrapper.disconnect()
+
+
+def test_fault_write_latency_does_not_consume_the_drop_or_scan_window(monkeypatch):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    writes = []
+
+    class SlowFaultIO(InMemoryTestBackend):
+        uses_wall_clock = True
+
+        def read_many(self, addresses):
+            if addresses == ["D0"]:
+                self.now_ms += 55
+            return super().read_many(addresses)
+
+        def write_many(self, values):
+            if values.get("X0") == 0:
+                self.now_ms += 40
+            writes.append((self.now_ms, values["X0"]))
+            super().write_many(values)
+
+        def advance_ms(self, milliseconds):
+            super().advance_ms(milliseconds)
+            self.values["Y0"] = self.values["X0"]
+
+    backend = SlowFaultIO({"X0": 1, "Y0": 1})
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.now_ms / 1000))
+    result = PLCTestRunner(backend).run(_case(initial={"X0": 1},
+        faults=[dict(type="drop_signal", device="X0", at_ms=15, duration_ms=30)],
+        steps=[dict(expect={"D0": 0}), dict(at_ms=35, expect={"Y0": 0}), dict(at_ms=55, expect={"Y0": 1})]))
+    assert result["verified"]
+    execution, = result["fault_executions"]
+    assert execution["activated_at_ms"] == 95
+    assert execution["restored_at_ms"] >= 125
+    assert result["assertions"][1]["at_ms"] >= 115
+    assert writes[1] == (95, 0) and min(at for at, value in writes[2:] if value == 1) >= 125
+    times = [event["at_ms"] for event in result["trace"]]
+    assert times == sorted(times)
+
+
+def test_delay_starts_after_another_faults_slow_write_on_the_same_sync(monkeypatch):
+    from types import SimpleNamespace
+    from simulator import runner
+
+    delivered = []
+
+    class SlowWrite(InMemoryTestBackend):
+        uses_wall_clock = True
+
+        def write_many(self, values):
+            if values.get("X1") == 1:
+                self.now_ms += 40
+            if values.get("X0") == 1:
+                delivered.append(self.now_ms)
+                self.values["Y0"] = 1
+            super().write_many(values)
+
+    backend = SlowWrite()
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: backend.now_ms / 1000))
+
+    def progress(update):
+        if update["event"] == "step_started" and update["step_index"] == 1:
+            backend.now_ms += 20
+
+    result = PLCTestRunner(backend, progress=progress).run(_case(initial={"X0": 0, "X1": 0},
+        faults=[dict(type="signal_delay", device="X0", at_ms=5, delay_ms=10),
+                dict(type="stuck_on", device="X1", at_ms=15)],
+        steps=[dict(at_ms=0, set={"X0": 1}, expect={"Y0": 0}), dict(after_ms=10, expect={"Y0": 1})]))
+    assert result["fault_executions"][1]["activated_at_ms"] == 60
+    assert delivered == [70] and result["verified"]
+
+
+@pytest.mark.parametrize("kind", ["signal_delay", "signal_bounce"])
+@pytest.mark.parametrize("finish", [12, 20])
+@pytest.mark.parametrize("activation", [0, 5])
+def test_intercepted_fault_receipts_count_pending_and_flushed_writes(kind, finish, activation):
+    fault = dict(type=kind, device="X0", at_ms=activation)
+    fault.update(dict(delay_ms=10) if kind == "signal_delay" else dict(duration_ms=10, interval_ms=5))
+    result = PLCTestRunner(InMemoryTestBackend()).run(_case(initial={"X0": 0}, faults=[fault],
+        steps=[dict(at_ms=10, set={"X0": 1}), dict(at_ms=finish, expect={"Y0": 0})]))
+    assert result["verified"] and result["fault_injections"] == [fault]
+    execution, = result["fault_executions"]
+    assert execution["effective"] is True and execution["intercepted_writes"] == 1
+    assert execution["flushed_writes"] == (int(finish == 20) if kind == "signal_delay" else (3 if finish == 20 else 1))
+    assert execution["pending_writes"] == (0 if finish == 20 else (1 if kind == "signal_delay" else 2))
+
+
+def test_failed_activation_does_not_retry_or_claim_a_fault_write():
+    writes = []
+
+    class Rejected(InMemoryTestBackend):
+        def write_many(self, values):
+            writes.append(dict(values))
+            if values.get("X0") == 1:
+                raise GatewayOperationError("rejected fault", code="SIMULATOR_WRITE_FAILED")
+            super().write_many(values)
+
+    result = PLCTestRunner(Rejected()).run(_case(initial={"X0": 0},
+        faults=[dict(type="stuck_on", device="X0", at_ms=5)], steps=[dict(at_ms=20, expect={"Y0": 0})]))
+    assert result["status"] == "unavailable" and result["code"] == "SIMULATOR_WRITE_FAILED"
+    assert writes.count({"X0": 1}) == 1
+    execution, = result["fault_executions"]
+    assert not execution["effective"] and execution["applied_writes"] == 0 and execution["error"] == "rejected fault"
+    assert any(row["event"] == "fault_error" for row in result["trace"])
+
+
+def test_partial_write_reports_actual_request_after_fault_interception():
+    class Partial(InMemoryTestBackend):
+        def write_many(self, values):
+            if values.get("X2") == 1:
+                assert list(values.items()) == [("X1", 1), ("X2", 1)]
+                raise GatewayOperationError("partial", code="SIMULATOR_WRITE_FAILED",
+                                            details={"completed_count": 1})
+            super().write_many(values)
+
+    result = PLCTestRunner(Partial()).run(_case(initial={"X0": 0, "X1": 0, "X2": 0}, faults=[
+        dict(type="signal_delay", device="X0", at_ms=5, delay_ms=10),
+        dict(type="stuck_on", device="X1", at_ms=5)],
+        steps=[dict(at_ms=10, set={"X0": 1, "X1": 0, "X2": 1})]))
+    assert result["status"] == "unavailable" and result["code"] == "SIMULATOR_WRITE_FAILED"
+    assert result["writes"] == {"X1": 1} and result["failed_device"] == "X2"
+    assert result["steps"][0]["writes"] == {"X1": 1} and result["partial_write"]
+
+
+class _RestoreFailure(InMemoryTestBackend):
+    def __init__(self, error, disconnect_error=None):
+        super().__init__({"X0": 0, "X1": 0})
+        self.restore_error = error
+        self.disconnect_error = disconnect_error
+        self.disconnects = 0
+
+    def write_many(self, values):
+        if values == {"X0": 0, "X1": 0}:
+            raise self.restore_error
+        super().write_many(values)
+
+    def disconnect(self):
+        super().disconnect()
+        self.disconnects += 1
+        if self.disconnect_error:
+            raise self.disconnect_error
+
+
+def _restore_case():
+    return _case(initial={"X0": 1, "X1": 1}, steps=[dict(expect={"Y0": 0})],
+                 faults=[dict(type="stuck_on", device=key, at_ms=0) for key in ("X0", "X1")])
+
+
+@pytest.mark.parametrize("also_disconnect", [False, True])
+def test_fault_restore_failure_propagates_after_releasing_connection(also_disconnect):
+    error = GatewayOperationError("restore rejected", code="SIMULATOR_WRITE_FAILED")
+    disconnect_error = RuntimeError("disconnect failed") if also_disconnect else None
+    backend = _RestoreFailure(error, disconnect_error)
+    wrapper = FaultInjectingBackend(backend, _restore_case()["fault_injections"])
+    wrapper.connect()
+    with pytest.raises(GatewayOperationError) as failure:
+        wrapper.disconnect()
+    assert failure.value is error and failure.value.__cause__ is disconnect_error
+    assert not backend.connected and backend.disconnects == 1
+    assert wrapper.restore_failed and wrapper.restore_targets == {"X0": 0, "X1": 0}
+    assert wrapper.restore_error == "restore rejected"
+
+
+@pytest.mark.parametrize("failure", ["ordinary", "partial", "unknown"])
+def test_fault_restore_failure_stops_suite_and_preserves_write_outcome(failure):
+    from simulator.gateway import GatewayWriteOutcomeUnknown
+    from simulator.verification import evaluate_suite_result
+
+    if failure == "unknown":
+        error = GatewayWriteOutcomeUnknown([{"key": "X0"}, {"key": "X1"}], "lost receipt")
+    elif failure == "partial":
+        error = GatewayOperationError("partial restore", code="SIMULATOR_WRITE_FAILED", details={"completed_count": 1})
+    else:
+        error = RuntimeError("restore rejected")
+        error.code = "SIMULATOR_WRITE_FAILED"
+    backend = _RestoreFailure(error)
+    suite = normalize_test_suite({"tests": [_restore_case(), dict(name="second", steps=[dict(expect={"Y1": 0})])]})
+    result = PLCTestRunner(backend).run_suite(suite)
+    case, = result["results"]
+    assert backend.disconnects == 1 and result["attempted_count"] == result["not_executed_count"] == 1
+    assert case["status"] == result["status"] == ("error" if failure == "ordinary" else "unavailable")
+    assert case["environment_failure"] is (failure != "ordinary")
+    assert not case["passed"] and not case["verified"] and not result["verified"]
+    assert case["setup_stage"] == "cleanup" and case["code"] == result["code"] == error.code
+    assert case["error"] == case["cleanup_error"] == str(error)
+    trace = case["trace"][-1]
+    assert trace["event"] == "disconnect_error" and trace["cleanup_stage"] == "fault_restore"
+    if failure == "partial":
+        assert case["partial_write"] and case["writes"] == {"X0": 0} and trace["failed_device"] == "X1"
+    if failure == "unknown":
+        for row in (case, trace, result):
+            assert row["outcome_unknown"] and not row["retry_safe"] and row["requested_devices"] == ["X0", "X1"]
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    if failure == "ordinary":
+        assert verdict["category"] == "runtime" and verdict["detail"] == "results.fixture.disconnect_error"
+    else:
+        assert verdict["category"] == "environment" and verdict["detail"] == ""
+
+
+@pytest.mark.parametrize("primary", [False, True])
+def test_disconnect_failure_blocks_success_and_keeps_prior_errors(primary):
+    class Broken(InMemoryTestBackend):
+        def read_many(self, addresses):
+            if primary:
+                raise RuntimeError("read failed")
+            return super().read_many(addresses)
+
+        def disconnect(self):
+            super().disconnect()
+            raise RuntimeError("close failed")
+
+    suite = {"tests": [dict(name=name, steps=[dict(expect={"Y0": 0})]) for name in ("first", "second")]}
+    result = PLCTestRunner(Broken()).run_suite(suite)
+    case, = result["results"]
+    assert case["status"] == "error" and not result["passed"] and not case["verified"]
+    assert case["cleanup_error"] == "close failed" and case["trace"][-1]["event"] == "disconnect_error"
+    assert case["setup_stage"] == ("initial_sample" if primary else "cleanup")
+    assert case["error"] == ("read failed" if primary else "close failed")
+    assert case["code"] == (None if primary else "disconnect_failed")
+
+
+def test_expired_drop_restore_failure_stops_suite_even_if_disconnect_cleanup_succeeds():
+    writes = []
+
+    class Dropped(InMemoryTestBackend):
+        def write_many(self, values):
+            writes.append(dict(values))
+            if self.now_ms == 15 and values == {"X0": 1}:
+                raise RuntimeError("drop restore rejected")
+            super().write_many(values)
+
+    backend = Dropped({"X0": 0})
+    suite = {"tests": [_case(initial={"X0": 1}, steps=[dict(at_ms=20, expect={"Y0": 0})],
+                            faults=[dict(type="drop_signal", device="X0", at_ms=5, duration_ms=10)]),
+                       dict(name="next", initial={"X1": 1}, steps=[dict(expect={"Y1": 0})])]}
+    result = PLCTestRunner(backend).run_suite(suite)
+    case, = result["results"]
+    assert not backend.connected and writes[-1] == {"X0": 0} and "X1" not in backend.values
+    assert case["status"] == "error" and case["setup_stage"] == "fault_restore" and not case["verified"]
+    assert case["code"] == "fault_restore_failed" and case["error"] == "drop restore rejected"
+    assert any(event["event"] == "fault_error" and event["at_ms"] == 15 for event in case["trace"])
 
 
 def test_unavailable_gateway_aborts_remaining_suite(monkeypatch):

@@ -9,6 +9,7 @@ from agent_runtime.tool_errors import ToolPreconditionError
 from application.engineering_delivery import engineering_delivery, gx3_file_id
 from application.workspace import canonical_hash
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
+from plc.scenario_evidence import failure_evidence
 
 
 def validate_scenarios(cpu, scenarios):
@@ -36,6 +37,14 @@ def validate_scenarios(cpu, scenarios):
             raise ToolPreconditionError("INVALID_ARGUMENTS", f"{name} 至少需要一项 expect 断言。")
 
 
+def _mismatches(steps):
+    for step in steps:
+        assertions = {item["address"]: item for item in step.get("assertions", ())}
+        for address, mismatch in step["mismatches"].items():
+            yield dict(step=step, address=address, mismatch=mismatch, passed=False,
+                       self_written=assertions.get(address, {}).get("self_written"))
+
+
 def _outcome(entry, plan, observation):
     steps = observation["steps"]
     simulation = observation["simulation"]
@@ -50,21 +59,18 @@ def _outcome(entry, plan, observation):
     if len(steps) != len(plan["steps"]):
         return dict(status="blocked", reason="incomplete_simulation", repair_allowed=False,
                     failed_step=observation.get("failed_step"))
-    for step in steps:
-        if not step["mismatches"]:
-            continue
-        address, mismatch = next(iter(step["mismatches"].items()))
+    evidence = next(failure_evidence({"assertions": _mismatches(steps)}, allow_self_written_fallback=True), None)
+    if evidence is not None:
+        step, address, mismatch = (evidence.item[key] for key in ("step", "address", "mismatch"))
         writers = [{key: ref[key] for key in ("member", "pou", "language", "block", "pos", "line", "column", "operator")
                     if key in ref} for ref in entry.xref["devices"].get(address, ())
                    if ref["access"] in {"write", "read_write"} and not ref.get("address_uncertain")]
         failure = dict(kind="assertion", step_number=step["index"] + 1, step_index=step["index"],
                        label=step["label"], address=address, expected=mismatch["expected"], actual=mismatch["actual"],
                        writers=writers[:4])
-        self_written = any(item.get("self_written") and item["address"] == address
-                           for item in step.get("assertions", []))
-        if self_written:
+        if evidence.self_written:
             failure["self_written"] = True
-        return dict(status="failed", failure=failure, repair_allowed=bool(writers) and not self_written)
+        return dict(status="failed", failure=failure, repair_allowed=bool(writers) and not evidence.self_written)
     if observation.get("verification_status") == "self_written_only":
         return dict(status="blocked", reason="self_written_only", repair_allowed=False)
     if observation["passed"] and not code and all(step["passed"] for step in steps):

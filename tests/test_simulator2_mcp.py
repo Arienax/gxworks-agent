@@ -147,6 +147,37 @@ def test_only_invariants_still_provide_behavioral_evidence(local):
         assert result["coverage"]["coverage_warnings"] and result["verified"] is independent
 
 
+@pytest.mark.parametrize("phase", ["expect", "wait_for"])
+def test_connected_transient_mutex_is_not_lost_between_complete_samples(local, monkeypatch, phase):
+    gateway, ref, call, _, _ = local
+    request = gateway._request
+    polls = []
+
+    def transient(method, path, payload=None):
+        response = request(method, path, payload)
+        values = response.get("values", {})
+        if "Y0" in values and "D20" not in values:
+            polls.append(values)
+            for key in ("Y0", "Y1"):
+                if key in values:
+                    values[key] = int(len(polls) == 1)
+        return response
+
+    monkeypatch.setattr(gateway, "_request", transient)
+    step = {"expect": {"Y0": 1}} if phase == "expect" else {"wait_for": {"Y0": 0, "Y1": 0}}
+    result = call("run_simulator_scenario", target_ref=ref, suite={"tests": [
+        dict(name="mutex", trace_devices=["D20"], steps=[step],
+             invariants=[dict(type="mutual_exclusion", devices=["Y0", "Y1"])])]})
+    case, = result["results"]
+    assert all(item["passed"] for item in case["assertions"])
+    assert result["status"] == case["status"] == "failed" and result["code"] == "invariant_violation"
+    assert not result["verified"] and not case["verified"]
+    assert case["invariant_violations"][0]["values"] == {"Y0": 1, "Y1": 1}
+    timeline = simulator_view.get_simulation_views().get(result["view_ref"]).snapshot()
+    assert timeline["status"] == "failed"
+    assert timeline["sample_count"] == 2 + int(phase == "wait_for")
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("expected", [0, 1])
 def test_mixed_suite_requires_evidence_in_each_case(local, reverse, expected):
@@ -224,6 +255,87 @@ def test_short_absolute_steps_report_io_lateness_without_aborting(local, monkeyp
     assert row["timing_overrun_ms"] == row["timing_drift_ms"] == 3 * latency - 20
     assertion, = result["results"][0]["assertions"]
     assert assertion["timing_drift_ms"] == 4 * latency - 20
+
+
+@pytest.mark.parametrize("timeout_ms", [60, 5000])
+def test_gateway_read_latency_cannot_skip_fault_or_its_scan_window(local, monkeypatch, timeout_ms):
+    gateway, ref, call, _, _ = local
+    _delay_gateway(gateway, monkeypatch, write_ms=0, read_ms=55)
+    fault = dict(type="stuck_on", device="X0", at_ms=15)
+    result = call("run_simulator_scenario", target_ref=ref, suite={"tests": [
+        dict(name="late", initial={"X0": 0}, timeout_ms=timeout_ms, fault_injections=[fault],
+             steps=[dict(expect={"Y0": 0}), dict(at_ms=35, expect={"Y0": 0})])]})
+    case, = result["results"]
+    assert not case["verified"] and not result["verified"] and not result["passed"]
+    assert {"X0": 1} in gateway.writes and gateway.writes[-1] == {"X0": 0}
+    assert case["fault_injections"] == [fault]
+    execution, = case["fault_executions"]
+    assert execution["activated"] and execution["effective"] and execution["applied_writes"] >= 1
+    assert execution["activated_at_ms"] >= 55 and execution["timing_drift_ms"] == execution["activated_at_ms"] - 15
+    if timeout_ms == 60:
+        assert result["status"] == "error" and result["code"] == "test_timeout"
+        assert len(case["assertions"]) == 1
+    else:
+        assert result["status"] == "failed" and result["code"] == "assertion_mismatch"
+        assert case["assertions"][-1]["actual"] == 1
+        assert case["assertions"][-1]["at_ms"] >= execution["activated_at_ms"] + 20
+
+
+@pytest.mark.parametrize("failure", ["partial", "unknown"])
+def test_connected_fault_restore_reports_incomplete_writes_and_stops(local, monkeypatch, failure):
+    gateway, ref, call, _, _ = local
+    request = gateway._request
+    restores = []
+
+    def fail_restore(method, path, payload=None):
+        if path == "/devices/write" and all(point["value"] == 0 for point in payload["devices"]):
+            restores.append([point["key"] for point in payload["devices"]])
+            if failure == "unknown":
+                raise ConnectionResetError("restore reply lost")
+            gateway.values["X0"] = 0
+            raise GatewayOperationError("partial restore", code="SIMULATOR_WRITE_FAILED",
+                                        details={"completed_count": 1})
+        return request(method, path, payload)
+
+    monkeypatch.setattr(gateway, "_request", fail_restore)
+    case = dict(name="restore", initial={"X0": 1, "X1": 1}, steps=[dict(expect={"Y0": 0})],
+                fault_injections=[dict(type="stuck_on", device=key) for key in ("X0", "X1")])
+    result = call("run_simulator_scenario", target_ref=ref, suite={"tests": [
+        case, dict(name="next", initial={"X2": 1}, steps=[dict(expect={"Y2": 0})])]})
+    row, = result["results"]
+    assert result["status"] == row["status"] == "unavailable" and not result["verified"]
+    assert row["setup_stage"] == "cleanup" and row["cleanup_stage"] == "fault_restore" and row["cleanup_error"]
+    assert restores == [["X0", "X1"]] and "X2" not in gateway.values
+    if failure == "unknown":
+        assert result["code"] == "SIMULATOR_WRITE_OUTCOME_UNKNOWN"
+        assert result["outcome_unknown"] and not result["retry_safe"]
+        assert result["next_actions"][-1]["arguments"]["addresses"] == ["X0", "X1"]
+        assert all(not entry["restored"] for entry in row["fault_executions"])
+    else:
+        assert result["code"] == "SIMULATOR_WRITE_FAILED" and result["partial_write"]
+        assert result["writes"] == row["writes"] == {"X0": 0} and row["failed_device"] == "X1"
+        assert [entry["restored"] for entry in row["fault_executions"]] == [True, False]
+
+
+def test_failed_stimulus_receipt_survives_successful_fault_cleanup(local, monkeypatch):
+    gateway, ref, call, _, _ = local
+    request = gateway._request
+
+    def lose_stimulus(method, path, payload=None):
+        reply = request(method, path, payload)
+        if path == "/devices/write" and gateway.writes[-1] == {"M1": 1}:
+            raise ConnectionResetError("stimulus reply lost")
+        return reply
+
+    monkeypatch.setattr(gateway, "_request", lose_stimulus)
+    case = dict(name="uncertain", initial={"X0": 0, "M1": 0}, steps=[dict(set={"M1": 1})],
+                fault_injections=[dict(type="stuck_on", device="X0")])
+    result = call("run_simulator_scenario", target_ref=ref, suite={"tests": [case]})
+    assert gateway.writes[-1] == {"X0": 0} and gateway.writes.count({"M1": 1}) == 1
+    assert result["code"] == "SIMULATOR_WRITE_OUTCOME_UNKNOWN"
+    assert not result["retry_safe"] and result["requested_devices"] == ["M1"]
+    assert result["results"][0]["outcome_unknown"] and result["results"][0]["setup_stage"] == "stimulus_write"
+    assert result["next_actions"][-1]["arguments"]["addresses"] == ["M1"]
 
 
 @pytest.mark.parametrize("wait_target", [20, 40, 60])

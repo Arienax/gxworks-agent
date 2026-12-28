@@ -222,15 +222,27 @@ class ConnectedSimulator:
                                                         "code", "verification_status", "verified", "coverage",
                                                         "clock_kind", "elapsed_ms", "setup_elapsed_ms",
                                                         "planned_at_ms", "timing_drift_ms",
+                                                        "fault_injections", "fault_executions",
                                                         "assertions", "invariant_violations", "execution_started")})
             if result["status"] in ("error", "unavailable"):
+                # Restoring fault inputs can replace the gateway's most recent
+                # write receipt. Keep the failed operation's original evidence.
+                failure = {key: result[key] for key in (
+                    "write_outcome", "outcome_unknown", "requested_devices", "retry_safe", "partial_write",
+                    "written_devices", "writes", "completed_count", "failed_device", "remaining_devices",
+                    "mx_return_code") if key in result}
+                if failure:
+                    self.write_failure = failure
                 results[-1].update(self.write_failure)
+                results[-1].update({key: result[key] for key in (
+                    "setup_stage", "environment_failure", "cleanup_stage", "cleanup_error", "cleanup_code",
+                    "cleanup_write_failure") if key in result})
                 break
         failed = next((row["index"] for row in rows if not row["passed"]), None)
         last = results[-1]
         status, code = suite_status_and_code(results)
         if status in ("error", "unavailable"):
-            code = self.error_code or code or "SIMULATOR_TEST_ERROR"
+            code = code or self.error_code or "SIMULATOR_TEST_ERROR"
         elif status == "failed":
             code = "invariant_violation" if any(r["invariant_violations"] for r in results) else "assertion_mismatch"
         coverage = self.coverage(

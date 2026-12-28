@@ -7691,6 +7691,12 @@ export interface components {
             assertions: components["schemas"]["SimulationAssertion"][];
             /** Backend Kind */
             backend_kind?: string | null;
+            /** Cleanup Code */
+            cleanup_code?: string | null;
+            /** Cleanup Error */
+            cleanup_error?: string | null;
+            /** Cleanup Stage */
+            cleanup_stage?: string | null;
             /** Description */
             description?: string | null;
             /** Display Name */
@@ -7703,6 +7709,8 @@ export interface components {
             error?: string | null;
             /** Execution Started */
             execution_started?: boolean | null;
+            /** Fault Executions */
+            fault_executions?: components["schemas"]["SimulationFaultExecution"][] | null;
             /** Fault Injections */
             fault_injections?: components["schemas"]["SimulationFault"][] | null;
             /** Invariant Violations */
@@ -7786,6 +7794,41 @@ export interface components {
             duration_ms?: number | null;
             /** Interval Ms */
             interval_ms?: number | null;
+            /** Type */
+            type: string;
+        } & {
+            [key: string]: components["schemas"]["JsonValue"];
+        };
+        /** SimulationFaultExecution */
+        SimulationFaultExecution: {
+            /** Activated */
+            activated: boolean;
+            /** Activated At Ms */
+            activated_at_ms: number | null;
+            /** Applied Writes */
+            applied_writes: number;
+            /** Device */
+            device: string;
+            /** Effective */
+            effective: boolean;
+            /** Error */
+            error: string;
+            /** Fault Index */
+            fault_index: number;
+            /** Flushed Writes */
+            flushed_writes: number;
+            /** Intercepted Writes */
+            intercepted_writes: number;
+            /** Pending Writes */
+            pending_writes: number;
+            /** Planned At Ms */
+            planned_at_ms: number;
+            /** Restored */
+            restored: boolean;
+            /** Restored At Ms */
+            restored_at_ms: number | null;
+            /** Timing Drift Ms */
+            timing_drift_ms: number | null;
             /** Type */
             type: string;
         } & {
@@ -8725,6 +8768,8 @@ export interface components {
             kind: string;
             /** Label */
             label: string;
+            /** Outcome Unknown */
+            outcome_unknown?: boolean | null;
             /** Partial Write */
             partial_write?: boolean | null;
             /** Passed */
@@ -8739,6 +8784,10 @@ export interface components {
             read_ms?: number | null;
             /** Remaining Devices */
             remaining_devices?: string[] | null;
+            /** Requested Devices */
+            requested_devices?: string[] | null;
+            /** Retry Safe */
+            retry_safe?: boolean | null;
             /** Self Written */
             self_written?: boolean | null;
             /** Seq */
@@ -8755,6 +8804,8 @@ export interface components {
             } | null;
             /** Write Ms */
             write_ms?: number | null;
+            /** Write Outcome */
+            write_outcome?: string | null;
             /** Written Devices */
             written_devices?: string[] | null;
         } & {

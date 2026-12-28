@@ -22200,6 +22200,39 @@
             ],
             "title": "Backend Kind"
           },
+          "cleanup_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Code"
+          },
+          "cleanup_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Error"
+          },
+          "cleanup_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Stage"
+          },
           "description": {
             "anyOf": [
               {
@@ -22265,6 +22298,20 @@
               }
             ],
             "title": "Execution Started"
+          },
+          "fault_executions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SimulationFaultExecution"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fault Executions"
           },
           "fault_injections": {
             "anyOf": [
@@ -22604,6 +22651,113 @@
           "at_ms"
         ],
         "title": "SimulationFault",
+        "type": "object"
+      },
+      "SimulationFaultExecution": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
+        },
+        "properties": {
+          "activated": {
+            "title": "Activated",
+            "type": "boolean"
+          },
+          "activated_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activated At Ms"
+          },
+          "applied_writes": {
+            "title": "Applied Writes",
+            "type": "integer"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "effective": {
+            "title": "Effective",
+            "type": "boolean"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "fault_index": {
+            "title": "Fault Index",
+            "type": "integer"
+          },
+          "flushed_writes": {
+            "title": "Flushed Writes",
+            "type": "integer"
+          },
+          "intercepted_writes": {
+            "title": "Intercepted Writes",
+            "type": "integer"
+          },
+          "pending_writes": {
+            "title": "Pending Writes",
+            "type": "integer"
+          },
+          "planned_at_ms": {
+            "title": "Planned At Ms",
+            "type": "integer"
+          },
+          "restored": {
+            "title": "Restored",
+            "type": "boolean"
+          },
+          "restored_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored At Ms"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fault_index",
+          "type",
+          "device",
+          "planned_at_ms",
+          "activated",
+          "activated_at_ms",
+          "timing_drift_ms",
+          "applied_writes",
+          "intercepted_writes",
+          "flushed_writes",
+          "pending_writes",
+          "restored",
+          "restored_at_ms",
+          "effective",
+          "error"
+        ],
+        "title": "SimulationFaultExecution",
         "type": "object"
       },
       "SimulationInvariant": {
@@ -26137,6 +26291,17 @@
             "title": "Label",
             "type": "string"
           },
+          "outcome_unknown": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Unknown"
+          },
           "partial_write": {
             "anyOf": [
               {
@@ -26218,6 +26383,31 @@
               }
             ],
             "title": "Remaining Devices"
+          },
+          "requested_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Devices"
+          },
+          "retry_safe": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Safe"
           },
           "self_written": {
             "anyOf": [
@@ -26301,6 +26491,17 @@
               }
             ],
             "title": "Write Ms"
+          },
+          "write_outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Outcome"
           },
           "written_devices": {
             "anyOf": [

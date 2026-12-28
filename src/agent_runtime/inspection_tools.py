@@ -426,7 +426,8 @@ def _register_gx3_authoring_tools(registry):
           **declarations, "initial_st_text": {**st, "description": "兼容字段，与 st_text 二选一。"},
           "st_text": {**st, "description": "沿用预检的 ST 正文，支持声明导入的 CPU 同时提交 structs、"
               "global_labels、local_labels、new_pous。" + ST_GUIDANCE}, "initial_rungs": rungs, "device_comments": comments,
-          "compile_after_create": flag(), "verify_output": verify_output},
+          "compile_after_create": {**flag(), "description": "创建后编译并冷重开成功后再发布。"},
+          "verify_output": verify_output},
          ["plc_model", "output_path"], {"not": {"required": ["st_text", "initial_st_text"]}}),
         ("edit_gx3_project", "仅 local 模式。写入 ST、Inline ST、LD 梯级（ld_rungs.mode=replace/append）、LD 操作数和软元件注释到新 .gx3。"
          "交付 LD/ST 时请用 device_comments 补齐所用软元件的中文短注释，并为 LD 梯级填写 ld_rungs.rungs[i].comment 行声明。"

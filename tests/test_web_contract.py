@@ -288,6 +288,39 @@ def test_parameter_system_metadata_stays_private_outside_its_user_value(key):
     _roundtrip(Specification, projected)
 
 
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_fault_receipts_survive_web_run_and_replay_without_extra_samples(restore_fails):
+    from application.projects import public
+    from integrations.web.workbench_contracts import SimulationRun, SimulationTimeline
+    from simulator import InMemoryTestBackend, PLCTestRunner, normalize_test_suite
+    from simulator.observation import recorded_observation
+    from simulator.verification import evaluate_suite_result
+
+    class Backend(InMemoryTestBackend):
+        def write_many(self, values):
+            if restore_fails and values == {"X0": 0}:
+                raise RuntimeError("failed to restore input")
+            super().write_many(values)
+
+    suite = normalize_test_suite({"tests": [dict(name="sensor", initial={"X0": 1},
+        steps=[dict(expect={"Y0": 0})], fault_injections=[dict(type="stuck_on", device="X0")])]})
+    result = PLCTestRunner(Backend()).run_suite(suite)
+    body = dict(schema_version=2, binding={"run_id": "sensor"}, suite=suite, result=result,
+                verification=evaluate_suite_result(suite, result))
+    data = _roundtrip(SimulationRun, public(body, document="simulation"))
+    case, = data.result.results
+    execution, = case.fault_executions
+    assert execution.effective and execution.restored is not restore_fails
+    assert case.cleanup_code == ("fault_restore_failed" if restore_fails else None)
+    assert data.verification.status == ("blocked" if restore_fails else "passed")
+    timeline = _roundtrip(SimulationTimeline, recorded_observation(suite, result))
+    assert timeline.sample_count == 2
+    events = {event.kind for event in timeline.events}
+    assert "fault_activated" in events
+    assert ("fault_error" if restore_fails else "fault_restored") in events
+    assert ("disconnect_error" in events) is restore_fails
+
+
 def test_recorded_timeline_preserves_named_signals_and_checks_its_system_metadata():
     from application.projects import public
     from integrations.web.simulation_contracts import SimulationTimeline

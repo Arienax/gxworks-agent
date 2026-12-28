@@ -94,12 +94,12 @@ class SimulationObservation:
             at = self._case_offset + int(trace.get("at_ms", 0))
             self._case_end = max(self._case_end, at)
             event = trace.get("event", "")
-            # Assertion reads request only their operands. They remain assertion
-            # events and must not replace a complete sample with partial values.
+            # Assertion reads include invariant devices but can still omit
+            # other trace signals. Only complete samples belong on the waveform.
             if "values" in trace and event in {"sample", "initial_sample", "post_write_sample", "final_sample"}:
                 self.sample(trace["values"], at_ms=at, case=self._case)
             if event in {"write", "initial_write", "initial_state", "cpu_reset", "runner_error", "disconnect_error",
-                         "timing_overrun"}:
+                         "fault_activated", "fault_restored", "fault_error", "timing_overrun"}:
                 raw = trace.get("values", trace.get("writes"))
                 requested, _errors = decode_values(self.config["signals"], raw or {}, case=self._case)
                 self.event(event, at_ms=at, label=self._case, raw=raw,
@@ -108,7 +108,8 @@ class SimulationObservation:
                            **{k: trace[k] for k in ("step_id", "planned_at_ms", "elapsed_ms", "timing_drift_ms",
                                                      "timing_overrun_ms", "write_ms", "partial_write", "written_devices",
                                                      "failed_device", "remaining_devices", "write_outcome",
-                                                     "outcome_unknown", "requested_devices", "retry_safe") if k in trace})
+                                                     "outcome_unknown", "requested_devices", "retry_safe", "cleanup_stage",
+                                                     "fault_index", "type", "device", "effective") if k in trace})
         elif kind == "assertion":
             at = self._case_offset + int(update.get("at_ms", 0))
             self._case_end = max(self._case_end, at)

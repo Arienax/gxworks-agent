@@ -29,6 +29,24 @@ class SimulationFault(ExtensibleResource):
     interval_ms: int | None = None
 
 
+class SimulationFaultExecution(ExtensibleResource):
+    fault_index: int
+    type: str
+    device: str
+    planned_at_ms: int
+    activated: bool
+    activated_at_ms: int | None
+    timing_drift_ms: int | None
+    applied_writes: int
+    intercepted_writes: int
+    flushed_writes: int
+    pending_writes: int
+    restored: bool
+    restored_at_ms: int | None
+    effective: bool
+    error: str
+
+
 class SimulationViolation(ExtensibleResource):
     invariant_index: int
     type: str
@@ -101,10 +119,14 @@ class SimulationCaseResult(ExtensibleResource):
     execution_started: bool | None = None
     environment_failure: bool | None = None
     setup_stage: str | None = None
+    cleanup_stage: str | None = None
+    cleanup_error: str | None = None
+    cleanup_code: str | None = None
     assertions: list[SimulationAssertion]
     invariant_violations: list[SimulationViolation]
     trace: list[SimulationTrace]
     fault_injections: list[SimulationFault] | None = None
+    fault_executions: list[SimulationFaultExecution] | None = None
     scan_monitor: ScanMonitor | None = None
 
 

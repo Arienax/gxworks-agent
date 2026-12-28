@@ -40,6 +40,22 @@ def test_completed_debug_runs_do_not_claim_behavioral_success(expect, status):
         assert check["self_written"] and check["written_devices"] == ["M0"]
 
 
+def test_cleanup_error_is_reported_alongside_the_primary_failure():
+    suite = {"tests": [dict(name="cleanup", steps=[dict(expect={"Y0": 0})])]}
+
+    class Broken(InMemoryTestBackend):
+        def disconnect(self):
+            super().disconnect()
+            raise RuntimeError("disconnect rejected")
+
+    result = PLCTestRunner(Broken()).run_suite(suite)
+    case, = build_simulator_report(_workflow(result), suite=suite)["cases"]
+    assert case["stage_label"] == "清理仿真环境" and case["issues"] == ["disconnect rejected"]
+    result["results"][0].update(setup_stage="initial_sample", error="observation failed")
+    case, = build_simulator_report(_workflow(result), suite=suite)["cases"]
+    assert case["stage_label"] == "读取初始状态" and case["issues"] == ["observation failed", "disconnect rejected"]
+
+
 def test_report_uses_confirmed_writes_and_omits_skipped_stimuli():
     suite = {"tests": [{"name": "pulse", "steps": [
         {"id": "first", "at_ms": 5, "set": {"M0": 1, "M1": 1, "M2": 1}},

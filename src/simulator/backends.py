@@ -9,6 +9,8 @@ from __future__ import annotations
 import heapq
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
+from .gateway import write_failure_details
+
 
 class InMemoryTestBackend:
     """Deterministic executor test double; it does not emulate PLC ladder."""
@@ -57,19 +59,68 @@ class InMemoryTestBackend:
             self.on_advance(self, milliseconds)
 
 
+def fault_effective(execution):
+    """A read overlay alone never proves a fault reached the simulator."""
+    counter = ("intercepted_writes" if execution.get("type") in {"signal_delay", "signal_bounce"}
+               else "applied_writes")
+    count = execution.get(counter)
+    return execution.get("activated") is True and type(count) is int and count > 0
+
+
 class FaultInjectingBackend:
     """Apply declared sensor faults without changing the wrapped backend API."""
 
-    def __init__(self, backend, faults):
+    def __init__(self, backend, faults, *, record=None, clock_ms=None):
         self.backend = backend
         self.faults = list(faults or [])
+        self._record = record
+        self._clock_ms = clock_ms
+        self._devices = sorted({item["device"] for item in self.faults})
+        self._original_values = {}
+        self._reset_faults()
+
+    def _reset_faults(self):
         self.now_ms = 0
         self._queue = []
         self._counter = 0
         self._drop_restore = {}
-        self._activated = set()
-        self._restored = set()
-        self._original_values = {}
+        self._displaced = set()
+        self.failed_write_targets = None
+        self.restore_failed = False
+        self.restore_targets = {}
+        self.restore_error = ""
+        self._executions = [
+            dict(fault_index=index, type=fault["type"], device=fault["device"],
+                 planned_at_ms=int(fault.get("at_ms", 0)), activated=False,
+                 activated_at_ms=None, timing_drift_ms=None, applied_writes=0,
+                 intercepted_writes=0, flushed_writes=0, pending_writes=0,
+                 restored=False, restored_at_ms=None, error="")
+            for index, fault in enumerate(self.faults)
+        ]
+
+    def fault_executions(self):
+        return [dict(row, effective=fault_effective(row)) for row in self._executions]
+
+    def _completion_ms(self):
+        # This timestamps an acknowledgement on the runner's clock. Only
+        # sync_time advances the fault schedule.
+        return max(self.now_ms, self._clock_ms()) if self._clock_ms else self.now_ms
+
+    def _event(self, event, row, at_ms):
+        if self._record is not None:
+            self._record(event, at_ms=at_ms, **row, effective=fault_effective(row))
+
+    def _failed(self, row, error):
+        row["error"] = str(error)
+        self._event("fault_error", row, self._completion_ms())
+
+    def _acknowledge(self, row, restoring):
+        if not restoring:
+            row["applied_writes"] += 1
+            self._displaced.discard(row["device"])
+        elif row["activated"] and not row["restored"]:
+            row.update(restored=True, restored_at_ms=self._completion_ms())
+            self._event("fault_restored", row, row["restored_at_ms"])
 
     @property
     def uses_wall_clock(self):
@@ -94,197 +145,218 @@ class FaultInjectingBackend:
 
     def connect(self):
         result = self.backend.connect()
-        devices = sorted(
-            {
-                str(item.get("device") or "").upper()
-                for item in self.faults
-                if str(item.get("device") or "").strip()
-            }
-        )
-        self._original_values = (
-            self.backend.read_many(devices) if devices else {}
-        )
-        self._activate_due()
-        self._flush()
+        # A reset-capable runner establishes the initial state in reset_cpu.
+        # Do not inject a zero-time fault into the preceding CPU state.
+        if not self.supports_cpu_reset:
+            self._start_faults()
         return result
+
+    def capture_original_values(self):
+        self._original_values = self.backend.read_many(self._devices) if self._devices else {}
+
+    def _start_faults(self):
+        self.capture_original_values()
+        self.sync_time(0)
 
     def reset_cpu(self, devices=(), initial_values=None):
         if not self.supports_cpu_reset:
             raise RuntimeError("wrapped backend does not support CPU reset")
         result = self.backend.reset_cpu(devices, initial_values=initial_values)
-        self.now_ms = 0
-        self._queue.clear()
-        self._drop_restore.clear()
-        self._activated.clear()
-        self._restored.clear()
-        devices = sorted(
-            {
-                str(item.get("device") or "").upper()
-                for item in self.faults
-                if str(item.get("device") or "").strip()
-            }
-        )
-        self._original_values = (
-            self.backend.read_many(devices) if devices else {}
-        )
-        self._activate_due()
-        self._flush()
-        self._enforce_active_faults()
+        self._reset_faults()
+        self._start_faults()
         return result
 
     def disconnect(self):
+        # Preserve the number of writes still pending at the end of the case.
+        self._queue.clear()
+        restore_error = None
         try:
-            # A fault is a test-local overlay.  Never leave stuck/bounced/
-            # delayed inputs in GX Simulator2 after the evidence run ends.
-            self._queue.clear()
             if self._original_values:
-                self.backend.write_many(self._original_values)
+                self._write(self._original_values, self._executions, restoring=True)
+        except Exception as exc:
+            restore_error = exc
         finally:
-            return self.backend.disconnect()
+            try:
+                result = self.backend.disconnect()
+            except Exception as disconnect_error:
+                if restore_error is not None:
+                    raise restore_error from disconnect_error
+                raise
+        if restore_error is not None:
+            raise restore_error
+        return result
 
-    def _active(self, fault):
-        return self.now_ms >= int(fault.get("at_ms", 0))
-
-    def _schedule(self, due_ms: int, values: Mapping[str, Any]):
+    def _schedule(self, row, due_ms, value):
         self._counter += 1
-        heapq.heappush(self._queue, (int(due_ms), self._counter, dict(values)))
+        heapq.heappush(self._queue, (due_ms, self._counter, row["fault_index"], value))
+        row["pending_writes"] += 1
+
+    def _write(self, values, affected, *, restoring=False):
+        """Keep the actual request order for partial and uncertain gateway writes."""
+        if restoring:
+            self.restore_failed = False
+        try:
+            self.backend.write_many(values)
+        except Exception as exc:
+            self.failed_write_targets = dict(values)
+            if restoring:
+                self.restore_failed = True
+                self.restore_targets = dict(values)
+                self.restore_error = str(exc)
+            confirmed = write_failure_details(values, exc).get("written_devices", ())
+            for row in affected:
+                if row["device"] in confirmed:
+                    self._acknowledge(row, restoring)
+                else:
+                    self._failed(row, exc)
+            raise
+        for row in affected:
+            self._acknowledge(row, restoring)
+
+    def _prior_value(self, row):
+        device = row["device"]
+        try:
+            return self.backend.read_many([device])[device]
+        except Exception as exc:
+            self._failed(row, exc)
+            raise
 
     def _flush(self):
         while self._queue and self._queue[0][0] <= self.now_ms:
-            _due, _order, values = heapq.heappop(self._queue)
-            self.backend.write_many(values)
+            _due, _order, index, value = heapq.heappop(self._queue)
+            row = self._executions[index]
+            row["pending_writes"] -= 1
+            self._write({row["device"]: value}, [row])
+            row["flushed_writes"] += 1
+
+    def _drop_deadline(self, row):
+        if row["type"] == "drop_signal" and row["activated"]:
+            duration = int(self.faults[row["fault_index"]].get("duration_ms", 0))
+            if duration > 0:
+                return row["activated_at_ms"] + duration
+        return None
+
+    def _forced_value(self, row):
+        if not row["activated"] or row["restored"]:
+            return None
+        if row["type"] == "stuck_on":
+            return 1
+        if row["type"] in {"stuck_off", "drop_signal"}:
+            deadline = self._drop_deadline(row)
+            if deadline is None or self.now_ms < deadline:
+                return 0
+        return None
 
     def _activate_due(self):
-        for index, fault in enumerate(self.faults):
-            if index in self._activated or not self._active(fault):
-                continue
-            self._activated.add(index)
-            device = fault["device"]
-            kind = fault["type"]
-            if kind == "stuck_on":
-                self.backend.write_many({device: 1})
-            elif kind == "stuck_off":
-                self.backend.write_many({device: 0})
-            elif kind == "drop_signal":
-                prior = self.backend.read_many([device]).get(device, 0)
-                self._drop_restore[device] = prior
-                self.backend.write_many({device: 0})
+        due = (row for row in self._executions if not row["activated"] and row["planned_at_ms"] <= self.now_ms)
+        for row in sorted(due, key=lambda item: item["planned_at_ms"]):
+            device = row["device"]
+            if row["type"] == "drop_signal":
+                self._drop_restore[device] = self._prior_value(row)
+            if row["type"] in {"stuck_on", "stuck_off", "drop_signal"}:
+                self._write({device: int(row["type"] == "stuck_on")}, [row])
+            activated = self._completion_ms()
+            row.update(activated=True, activated_at_ms=activated, timing_drift_ms=activated - row["planned_at_ms"])
+            self._event("fault_activated", row, activated)
 
     def _restore_expired_drops(self):
-        for index, fault in enumerate(self.faults):
-            if fault["type"] != "drop_signal" or index in self._restored:
+        for row in self._executions:
+            deadline = self._drop_deadline(row)
+            if row["restored"] or deadline is None or self.now_ms < deadline:
                 continue
-            duration = int(fault.get("duration_ms", 0))
-            if duration <= 0 or self.now_ms < int(fault["at_ms"]) + duration:
-                continue
-            self._restored.add(index)
-            device = fault["device"]
-            self.backend.write_many({device: self._drop_restore.get(device, 0)})
+            device = row["device"]
+            self._write({device: self._drop_restore[device]}, [row], restoring=True)
 
     def _enforce_active_faults(self):
-        values = {}
-        for index, fault in enumerate(self.faults):
-            if index not in self._activated:
-                continue
-            device = fault["device"]
-            kind = fault["type"]
-            if kind == "stuck_on":
-                values[device] = 1
-            elif kind == "stuck_off":
-                values[device] = 0
-            elif kind == "drop_signal":
-                duration = int(fault.get("duration_ms", 0))
-                if duration == 0 or self.now_ms < int(fault["at_ms"]) + duration:
-                    values[device] = 0
-        if values:
-            self.backend.write_many(values)
+        # Reassert a displaced input, not every clock tick. An unconditional
+        # write here makes synchronization itself add another gateway delay.
+        forced = [row for row in self._executions if row["device"] in self._displaced
+                  and self._forced_value(row) is not None]
+        if forced:
+            self._write({row["device"]: self._forced_value(row) for row in forced}, forced)
 
-    def write_many(self, values: Mapping[str, Any]) -> None:
-        self._activate_due()
-        self._restore_expired_drops()
-        immediate = dict(values)
-        for index, fault in enumerate(self.faults):
-            if index not in self._activated:
-                continue
-            device = fault["device"]
-            if device not in immediate:
-                continue
-            kind = fault["type"]
-            desired = immediate.pop(device)
-            if kind == "stuck_on":
-                immediate[device] = 1
-            elif kind == "stuck_off":
-                immediate[device] = 0
-            elif kind == "signal_delay":
-                self._schedule(self.now_ms + int(fault["delay_ms"]), {device: desired})
-            elif kind == "signal_bounce":
-                duration = int(fault["duration_ms"])
-                interval = int(fault["interval_ms"])
-                prior = self.backend.read_many([device]).get(device, 0)
-                value = desired
-                for offset in range(0, duration, interval):
-                    value = prior if value == desired else desired
-                    self._schedule(self.now_ms + offset, {device: value})
-                self._schedule(self.now_ms + duration, {device: desired})
-            elif kind == "drop_signal":
-                immediate[device] = 0
-                duration = int(fault.get("duration_ms", 0))
-                self._drop_restore[device] = desired
-                if duration > 0 and self.now_ms >= int(fault["at_ms"]) + duration:
-                    immediate[device] = desired
-        if immediate:
-            self.backend.write_many(immediate)
-        self._flush()
-
-    def read_many(self, addresses: Sequence[str]) -> Dict[str, Any]:
+    def sync_time(self, now_ms: int) -> None:
+        # A logical advance can run a full scan that overwrites forced inputs.
+        # Real gateway I/O advances time itself, so there reassert on observed
+        # displacement only, without forcing another write on each clock tick.
+        previous_ms = self.now_ms
+        self.now_ms = max(self.now_ms, int(now_ms))
+        if self.now_ms > previous_ms and not self.uses_wall_clock:
+            self._displaced.update(row["device"] for row in self._executions
+                                   if self._forced_value(row) is not None)
         self._activate_due()
         self._restore_expired_drops()
         self._flush()
         self._enforce_active_faults()
+        # A write in this synchronization can take longer than the next
+        # signal delay. Start subsequent interceptions at acknowledgement.
+        self.now_ms = self._completion_ms()
+
+    def write_many(self, values: Mapping[str, Any]) -> None:
+        # The previous synchronization can finish after a drop's deadline.
+        self._restore_expired_drops()
+        immediate = dict(values)
+        forced = []
+        for row, fault in zip(self._executions, self.faults):
+            device = row["device"]
+            if not row["activated"] or row["restored"] or device not in immediate:
+                continue
+            desired = immediate[device]
+            if row["type"] == "signal_delay":
+                del immediate[device]
+                self._schedule(row, self.now_ms + int(fault["delay_ms"]), desired)
+            elif row["type"] == "signal_bounce":
+                del immediate[device]
+                duration = int(fault["duration_ms"])
+                interval = int(fault["interval_ms"])
+                prior = self._prior_value(row)
+                value = desired
+                for offset in range(0, duration, interval):
+                    value = prior if value == desired else desired
+                    self._schedule(row, self.now_ms + offset, value)
+                self._schedule(row, self.now_ms + duration, desired)
+            else:
+                forced_value = self._forced_value(row)
+                if forced_value is None:
+                    continue
+                if row["type"] == "drop_signal":
+                    self._drop_restore[device] = desired
+                immediate[device] = forced_value
+                forced.append(row)
+            row["intercepted_writes"] += 1
+        if immediate:
+            self._write(immediate, forced)
+        self._flush()
+
+    def read_many(self, addresses: Sequence[str]) -> Dict[str, Any]:
         values = self.backend.read_many(addresses)
-        for fault in self.faults:
-            if not self._active(fault):
-                continue
-            device = fault["device"]
-            if device not in values:
-                continue
-            if fault["type"] == "stuck_on":
-                values[device] = 1
-            elif fault["type"] in {"stuck_off", "drop_signal"}:
-                duration = int(fault.get("duration_ms", 0))
-                if duration == 0 or self.now_ms < int(fault["at_ms"]) + duration:
-                    values[device] = 0
+        for row in self._executions:
+            forced = self._forced_value(row)
+            if forced is not None and row["device"] in values and values[row["device"]] != forced:
+                self._displaced.add(row["device"])
+                values[row["device"]] = forced
         return values
 
+    def next_boundary_ms(self, target_ms=float("inf")):
+        boundary = target_ms
+        for row in self._executions:
+            if not row["activated"]:
+                boundary = min(boundary, row["planned_at_ms"])
+            elif not row["restored"]:
+                deadline = self._drop_deadline(row)
+                if deadline is not None:
+                    boundary = min(boundary, deadline)
+        if self._queue:
+            boundary = min(boundary, self._queue[0][0])
+        return boundary
+
     def advance_ms(self, milliseconds: int) -> None:
+        """Standalone logical-clock clients use the same boundaries as the runner."""
         target_ms = self.now_ms + max(0, int(milliseconds))
         while self.now_ms < target_ms:
-            boundaries = [target_ms]
-            boundaries.extend(
-                int(fault["at_ms"])
-                for index, fault in enumerate(self.faults)
-                if index not in self._activated
-                and self.now_ms < int(fault["at_ms"]) <= target_ms
-            )
-            boundaries.extend(
-                int(fault["at_ms"]) + int(fault.get("duration_ms", 0))
-                for index, fault in enumerate(self.faults)
-                if fault["type"] == "drop_signal"
-                and index not in self._restored
-                and int(fault.get("duration_ms", 0)) > 0
-                and self.now_ms
-                < int(fault["at_ms"]) + int(fault.get("duration_ms", 0))
-                <= target_ms
-            )
-            if self._queue and self.now_ms < self._queue[0][0] <= target_ms:
-                boundaries.append(self._queue[0][0])
-            next_ms = min(boundaries)
+            next_ms = self.next_boundary_ms(target_ms)
             self.backend.advance_ms(next_ms - self.now_ms)
-            self.now_ms = next_ms
-            self._activate_due()
-            self._restore_expired_drops()
-            self._flush()
-            self._enforce_active_faults()
+            self.sync_time(next_ms)
 
 
 __all__ = ["FaultInjectingBackend", "InMemoryTestBackend"]

@@ -257,20 +257,16 @@ class PLCTestRunner:
             kind="测试项目",
             index=test_index,
         )
-        backend = (
-            FaultInjectingBackend(self.backend, case["fault_injections"])
-            if case["fault_injections"]
-            else self.backend
-        )
         trace: List[Dict[str, Any]] = []
         assertions: List[Dict[str, Any]] = []
         previous_writes = getattr(self.backend, "written", None)
         written = {canonical_device(key) for key in previous_writes} if isinstance(previous_writes, Mapping) else set()
         monitor = InvariantMonitor(case["invariants"])
+        invariant_addresses = set(monitor.addresses())
         scan_profile = scan_monitor_profile(case["plc_model"])
         scan_enabled = bool(
             scan_profile.get("available")
-            and getattr(backend, "supports_scan_monitor", False)
+            and getattr(self.backend, "supports_scan_monitor", False)
         )
         scan_addresses = sorted((scan_profile.get("devices") or {}).values())
         scan_samples: List[Dict[str, Any]] = []
@@ -278,10 +274,11 @@ class PLCTestRunner:
         now_ms = 0
         planned_ms = 0
         started = time.monotonic()
-        wall_clock = bool(getattr(backend, "uses_wall_clock", False))
+        wall_clock = bool(getattr(self.backend, "uses_wall_clock", False))
         setup_ms = None
         step_timings = []
         write_failure = {}
+        cleanup = {}
         code = None
         started_at = _utc_now()
         continuous_sampling = bool(case["invariants"] or case["metadata"].get("visualization")
@@ -304,12 +301,27 @@ class PLCTestRunner:
         def elapsed():
             return round((time.monotonic() - started) * 1000)
 
-        def sync():
-            nonlocal now_ms
+        def clock_ms():
             # The stimulus schedule starts when the target is ready. Include
             # all I/O and scheduling time thereafter on a real connection.
             if wall_clock and setup_ms is not None:
-                now_ms = max(now_ms, elapsed() - setup_ms)
+                return max(now_ms, elapsed() - setup_ms)
+            return now_ms
+
+        def sync():
+            nonlocal now_ms
+            if setup_ms is None and not faults:
+                return
+            now_ms = clock_ms()
+            while sync_time is not None:
+                sync_time(now_ms)
+                # Fault I/O can cross another deadline. Drain only due work,
+                # never advance a real target a second time for elapsed I/O.
+                if not (faults and wall_clock):
+                    break
+                now_ms = clock_ms()
+                if backend.next_boundary_ms() > now_ms:
+                    break
 
         def timing(target_ms=None):
             actual = elapsed()
@@ -325,17 +337,20 @@ class PLCTestRunner:
             trace.append(row)
             self._emit_progress("trace", "", test_name=case["name"], trace=row)
 
-        def sample(reason="sample"):
+        faults = case["fault_injections"]
+        backend = FaultInjectingBackend(self.backend, faults, record=record, clock_ms=clock_ms) if faults else self.backend
+        sync_time = getattr(backend, "sync_time", None)
+
+        def observe(addresses, *, include_scan=False):
+            """Check every functional read, including each individual wait poll."""
             nonlocal scan_enabled, scan_error
-            addresses = sorted(set(case["trace_devices"]) | set(monitor.addresses()))
-            requested = sorted(
-                set(addresses) | (set(scan_addresses) if scan_enabled else set())
-            )
-            read_start = elapsed()
+            addresses = sorted(set(addresses) | invariant_addresses)
+            requested = sorted(set(addresses) | set(scan_addresses)) if include_scan else addresses
+            sync()
             try:
                 sampled_values = backend.read_many(requested) if requested else {}
             except Exception as exc:
-                if not scan_enabled:
+                if not include_scan:
                     raise
                 # Some FX3-compatible targets/Simulator2 editions may reject
                 # one or more diagnostic registers. Retry only the functional
@@ -343,13 +358,17 @@ class PLCTestRunner:
                 # become a false program regression failure.
                 scan_error = str(exc)[:1000]
                 scan_enabled = False
+                sync()
                 sampled_values = backend.read_many(addresses) if addresses else {}
             sync()
-            values = {
-                address: sampled_values.get(address)
-                for address in addresses
-            }
+            values = {address: sampled_values.get(address) for address in addresses}
             monitor.sample(now_ms, values)
+            return values, sampled_values
+
+        def sample(reason="sample"):
+            nonlocal scan_enabled, scan_error
+            read_start = elapsed()
+            values, sampled_values = observe(case["trace_devices"], include_scan=scan_enabled)
             payload: Dict[str, Any] = {"values": values, "read_ms": elapsed() - read_start}
             if scan_enabled:
                 try:
@@ -381,26 +400,46 @@ class PLCTestRunner:
                 payload["scan_monitor_error"] = scan_error
             record(reason, **payload)
 
-        def advance_to(target_ms):
+        def advance_to(target_ms, *, defer_final_sample=False):
             nonlocal now_ms, planned_ms
+            sampled = False
             sync()
             while now_ms < target_ms:
                 planned_ms = min(now_ms + case["sample_ms"], target_ms) if continuous_sampling else target_ms
-                backend.advance_ms(planned_ms - now_ms)
-                now_ms = planned_ms
-                sync()
-                if continuous_sampling:
+                # Resume at each fault boundary with the actual clock, even
+                # when the simulator oversleeps or a gateway call was slow.
+                while now_ms < planned_ms:
+                    boundary = backend.next_boundary_ms(planned_ms) if faults else planned_ms
+                    self.backend.advance_ms(boundary - now_ms)
+                    now_ms = boundary
+                    sync()
+                if continuous_sampling and (not defer_final_sample or now_ms < target_ms):
                     sample()
+                    sampled = True
                     sync()
             planned_ms = target_ms
+            return sampled
+
+        def preserve_fault_dwell(target_ms, *, defer_final_sample=False):
+            nonlocal planned_ms, code
+            sync()
+            ready = max((row["activated_at_ms"] + (target_ms - row["planned_at_ms"])
+                         for row in backend.fault_executions()
+                         if row["activated"] and row["planned_at_ms"] < target_ms
+                         and row["timing_drift_ms"] > 0), default=target_ms)
+            if ready > case["timeout_ms"]:
+                code = "test_timeout"
+                raise TimeoutError(f"Late fault requires a scan window until {ready} ms, beyond test timeout")
+            if now_ms < ready:
+                advance_to(ready, defer_final_sample=defer_final_sample)
+                planned_ms = target_ms
 
         def read_expectations(expectations):
             from .signals import decode_signal, signal_addresses
             addresses = {a for item in expectations for a in
                          (signal_addresses(item["address"], item["data_type"], case["plc_model"])
                           if "data_type" in item else [item["address"]])}
-            raw = backend.read_many(sorted(addresses))
-            sync()
+            raw, _ = observe(addresses)
             return [decode_signal([raw.get(a) for a in signal_addresses(item["address"], item["data_type"], case["plc_model"])], item["data_type"])
                     if "data_type" in item else raw.get(item["address"]) for item in expectations], raw
 
@@ -412,7 +451,7 @@ class PLCTestRunner:
             return assertion_origin(written, keys)
 
         try:
-            connection = backend.connect()
+            connection = self.backend.connect()
             record(
                 "connected",
                 backend_kind=str(getattr(backend, "backend_kind", type(backend).__name__)),
@@ -429,7 +468,7 @@ class PLCTestRunner:
             )
             if bool(getattr(backend, "supports_cpu_reset", False)):
                 setup_stage = "cpu_reset"
-                reset_details = backend.reset_cpu(
+                reset_details = self.backend.reset_cpu(
                     self.reset_devices,
                     initial_values=case["initial"],
                 )
@@ -450,10 +489,14 @@ class PLCTestRunner:
                     test_name=case["name"],
                     test_display_name=case_display_name,
                 )
+            # Initialize the underlying target before the first observation's
+            # sync activates time-zero faults. Setup writes are not stimuli.
+            if faults:
+                backend.capture_original_values()
             if case["initial"]:
                 setup_stage = "initial_write"
                 write_start = elapsed()
-                backend.write_many(case["initial"])
+                self.backend.write_many(case["initial"])
                 written.update(map(canonical_device, case["initial"]))
                 record("initial_write", values=case["initial"], write_ms=elapsed() - write_start)
                 self._emit_progress(
@@ -492,7 +535,14 @@ class PLCTestRunner:
                 # An explicit wait can invalidate later absolute stimuli. Ordinary
                 # I/O and scheduler latency are measured, even for short slots.
                 expired = "at_ms" in step and wait_completed_ms > target
-                advance_to(target)
+                # A relative target already includes any earlier clock drift.
+                absolute_fault_step = bool(faults) and "at_ms" in step
+                sample_requested = step.get("sample", False)
+                sampled = advance_to(target, defer_final_sample=absolute_fault_step and sample_requested)
+                if sample_requested and (absolute_fault_step or not sampled):
+                    if absolute_fault_step:
+                        preserve_fault_dwell(target, defer_final_sample=True)
+                    sample()
                 step_time = dict(step_id=step["id"], **timing(), started_at_ms=now_ms,
                                  timing_overrun_ms=max(0, now_ms - target), passed=False)
                 step_timings.append(step_time)
@@ -511,6 +561,7 @@ class PLCTestRunner:
                 )
                 # A visualization can sample right at timeout_ms. Let its
                 # final read finish, but never start a new stimulus past it.
+                sync()
                 if expired or (step["set"] and now_ms > case["timeout_ms"]):
                     code = "timing_overrun" if expired else "test_timeout"
                     step_time.update(completed_at_ms=now_ms, code=code, skipped=True)
@@ -525,10 +576,10 @@ class PLCTestRunner:
                     write_start = elapsed()
                     backend.write_many(step["set"])
                     written.update(map(canonical_device, step["set"]))
+                    setup_stage = "steps"
                     sync()
                     step_time.update(writes=step["set"], write_ms=elapsed() - write_start,
                                      write_completed_at_ms=now_ms)
-                    setup_stage = "steps"
                     record("write", step_id=step["id"], values=step["set"], write_ms=step_time["write_ms"])
                     self._emit_progress(
                         "device_write",
@@ -550,6 +601,8 @@ class PLCTestRunner:
                         values=step["set"],
                     )
                     sample("post_write_sample")
+                if absolute_fault_step and not sample_requested and (step["expect"] or step["wait_for"]):
+                    preserve_fault_dwell(target)
                 if step["expect"]:
                     read_start = elapsed()
                     typed_values, values = read_expectations(step["expect"])
@@ -700,6 +753,12 @@ class PLCTestRunner:
                 )
 
             sample("final_sample")
+            if faults:
+                unapplied = [f'{row["type"]}({row["device"]})' for row in backend.fault_executions()
+                             if not row["effective"]]
+                if unapplied:
+                    code = "fault_not_applied"
+                    raise RuntimeError("Declared faults were not applied: " + ", ".join(unapplied))
             violations = monitor.public_violations()
             failed_assertions = [item for item in assertions if not item["passed"]]
             status = "passed" if not failed_assertions and not violations else "failed"
@@ -712,18 +771,27 @@ class PLCTestRunner:
             )
             status = "unavailable" if environment_failure else "error"
             error = str(exc)
-            sync()
-            if setup_stage in {"initial_write", "stimulus_write"}:
+            # Synchronization can itself have failed during a write. Never
+            # retry a fault or queued write while handling that exception.
+            now_ms = clock_ms()
+            code = getattr(exc, "code", "") or code
+            if faults and backend.restore_failed:
+                setup_stage = "fault_restore"
+                code = code or "fault_restore_failed"
+                error = error or code
+            values = backend.failed_write_targets if faults else None
+            if values is None and setup_stage in {"initial_write", "stimulus_write"}:
                 values = case["initial"] if setup_stage == "initial_write" else step["set"]
-                write_failure = write_failure_details(values, exc)
+            write_failure = write_failure_details(values or {}, exc)
+            if setup_stage in {"initial_write", "stimulus_write"}:
                 written.update(map(canonical_device, write_failure.get("writes", {})))
-                code = getattr(exc, "code", "") or code
                 if setup_stage == "stimulus_write":
                     step_time.update(**timing(), completed_at_ms=now_ms, write_ms=elapsed() - write_start,
                                      code=code, **write_failure)
             record(
                 "runner_error",
                 error=error,
+                code=code,
                 setup_stage=setup_stage,
                 environment_failure=environment_failure,
                 **write_failure,
@@ -742,7 +810,23 @@ class PLCTestRunner:
             try:
                 backend.disconnect()
             except Exception as exc:
-                record("disconnect_error", error=str(exc))
+                now_ms = clock_ms()
+                restoring = faults and backend.restore_failed
+                cleanup_stage = "fault_restore" if restoring else "disconnect"
+                cleanup_code = getattr(exc, "code", "") or cleanup_stage + "_failed"
+                cleanup_error = str(exc) or cleanup_code
+                details = write_failure_details(backend.restore_targets, exc) if restoring else {}
+                cleanup = dict(cleanup_stage=cleanup_stage, cleanup_error=cleanup_error, cleanup_code=cleanup_code)
+                record("disconnect_error", error=cleanup_error, code=cleanup_code, cleanup_stage=cleanup_stage, **details)
+                if status not in {"error", "unavailable"}:
+                    environment_failure = is_gateway_environment_error(exc)
+                    status = "unavailable" if environment_failure else "error"
+                    setup_stage, code, error = "cleanup", cleanup_code, cleanup_error
+                    write_failure.update(details)
+                elif details:
+                    cleanup["cleanup_write_failure"] = details
+                    if details.get("outcome_unknown") and not write_failure.get("outcome_unknown"):
+                        write_failure.update(details)
 
         latest_current = next(
             (
@@ -786,6 +870,7 @@ class PLCTestRunner:
         result = {
             "schema_version": TEST_RESULT_SCHEMA_VERSION,
             **write_failure,
+            **cleanup,
             "test_sha256": canonical_sha256(case),
             "name": case["name"],
             "description": case.get("description") or "",
@@ -807,7 +892,8 @@ class PLCTestRunner:
             "assertions": assertions,
             "invariant_violations": violations,
             "trace": trace,
-            "fault_injections": copy.deepcopy(case["fault_injections"]),
+            "fault_injections": copy.deepcopy(faults),
+            "fault_executions": backend.fault_executions() if faults else [],
             "scan_monitor": {
                 "supported": bool(scan_profile.get("available")),
                 "backend_capable": bool(
@@ -887,7 +973,10 @@ class PLCTestRunner:
                     _progress_context=progress_context,
                 )
             )
-            if results[-1].get("environment_failure") or results[-1]["status"] == "unavailable":
+            last = results[-1]
+            if (last.get("environment_failure") or last["status"] == "unavailable"
+                    or last.get("cleanup_error") or last.get("setup_stage") in {"cleanup", "fault_restore"}
+                    or last.get("outcome_unknown")):
                 break
         counts = {"passed": 0, "failed": 0, "error": 0, "unavailable": 0}
         for result in results:

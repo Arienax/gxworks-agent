@@ -46,6 +46,8 @@ STAGE_LABELS = {
     "initial_write": tr('写入测试初始值'),
     "initial_sample": tr('读取初始状态'),
     "steps": tr('执行测试步骤'),
+    "cleanup": tr('清理仿真环境'),
+    "fault_restore": tr('恢复故障注入前的设备值'),
     "complete": tr('测试完成'),
     "preflight": tr('检查仿真环境'),
     "mx_component": tr('检查 MX Component'),
@@ -383,6 +385,10 @@ def _case_report(
     if exact_error:
         issues.append(exact_error)
         friendly_issues.append(naturalize_display_text(exact_error))
+    cleanup_error = _text(case.get("cleanup_error"))
+    if cleanup_error and cleanup_error != exact_error:
+        issues.append(cleanup_error)
+        friendly_issues.append(naturalize_display_text(cleanup_error))
     for assertion in _items(case.get("assertions")):
         if assertion.get("passed") is False:
             issues.append(_assertion_issue(assertion))
