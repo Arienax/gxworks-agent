@@ -63,3 +63,11 @@ jobs:
           python -m pytest -q
           tests/test_mcp_service.py tests/test_mcp.py tests/test_web_contract.py
           -k 'paging or paged or complete_read or multi_page or cursor or business_result or largecoverage or openapi or schema'
+      - name: Verify simulator execution, evidence and delivery
+        env:
+          GXW2_KNOWLEDGE_MODE: references_only
+        run: >-
+          python -m pytest -q
+          tests/test_simulator.py tests/test_simulator_verification.py
+          tests/test_simulator2_mcp.py tests/test_simulator_reporting.py
+          tests/test_delivery_summary.py tests/test_plc_debug_loop.py

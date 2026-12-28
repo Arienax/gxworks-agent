@@ -820,7 +820,7 @@ def manual_read_workflow(references):
             body = [req['module_table'], *(b['pdf_page'] for b in req['branches'])]
             for key, extra in ((req['instruction_manual'], body),
                                (req['hardware_manual'], req['hardware_pages'])):
-                collected = pages.setdefault(key, [])
+                collected = pages.setdefault((key, None), [])
                 collected.extend(page for page in extra if page not in collected)
     return {
         "mode": "references_only",
