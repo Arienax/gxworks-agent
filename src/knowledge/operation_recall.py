@@ -224,7 +224,9 @@ class OperationRecall:
             for start in (0, 12):
                 resolve(lexical[start:start + 12], 12)
                 ordered = _ordered(effects, intent, self.model, self.excluded)
-                if ordered:
+                # A related role (e.g. a register chain for a scalar
+                # shift) may fill the first batch before the exact form.
+                if any(effect.role == intent.role for effect in ordered.values()):
                     break
         return [{**primary[op], "_effect_match": effect._asdict()}
                 for op, effect in list(ordered.items())[:12]]

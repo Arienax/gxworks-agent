@@ -136,6 +136,20 @@ def test_relation_interface_separates_axis_numbers_from_pulse_outputs():
     assert not same_relation_interface(axis, {'value': {'instruction_variant': 'pulse'}})
 
 
+def test_blank_variant_matches_an_omitted_label_but_not_a_named_overload():
+    operation = _fact("effects.shift", {"direction": "left"})
+    table = _table("in_out", "input")
+    owner = {"facts": [operation, table]}
+    original = verified_effects(owner, "FX3U", "TEST")
+    assert original and original[0].direction == "left"
+    table["value"]["instruction_variant"] = ""
+    assert verified_effects(owner, "FX3U", "TEST") == original
+    operation["value"]["instruction_variant"] = "pulse"
+    assert not verified_effects(owner, "FX3U", "TEST")
+    table["value"]["instruction_variant"] = "pulse"
+    assert verified_effects(owner, "FX3U", "TEST") == original
+
+
 def test_relation_intersection_separates_device_identity_from_state():
     from plc.instruction_relations import fact_context_intersection
 
@@ -264,6 +278,29 @@ def test_simple_word_shift_beats_an_equal_width_register_chain():
     intent = ProcessIntent("shift", direction="left")
     assert _rank(word, intent, "FX3U") > _rank(chain, intent, "FX3U")
     assert _rank(word, ProcessIntent("range_shift"), "FX3U") is None
+
+
+def test_related_shift_in_first_batch_does_not_hide_the_scalar_form(monkeypatch):
+    from knowledge import operation_recall as recall
+    from knowledge.query_vocabulary import ProcessIntent
+
+    hints = ["WSFL"] + [f"unused{i}" for i in range(11)] + ["SFL"]
+    monkeypatch.setattr(recall, "_lexical_hints", lambda *args: hints)
+    data = {
+        "SFL": Effect("SFL", "shift", 16, "BI", "level", "left", "binary"),
+        "WSFL": Effect("WSFL", "range_shift", 16, "IBII", "level", "left", "binary"),
+    }
+    monkeypatch.setattr(recall, "_profiles", lambda rows, members:
+                        [data[r["instruction_opcode"]] for r in rows])
+    request = SimpleNamespace(needs={"left": ProcessIntent("shift", direction="left")},
+                              model="FX3U", members=("FX3U",), index={}, excluded=set(),
+                              lanes={}, satisfied=set())
+
+    def lookup(names):
+        return [{"instruction_opcode": name} for name in names if name in data]
+
+    records = recall.OperationRecall.recall(request, "left", [], lookup)
+    assert [r["instruction_opcode"] for r in records] == ["SFL", "WSFL"]
 
 
 def test_region_and_expression_evidence_describe_distinct_operations():

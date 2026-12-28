@@ -116,7 +116,10 @@ def fact_context_intersection(left, right):
 def same_relation_interface(effect, signature):
     """An overload qualifier belongs to its own interface, not its namesake."""
     left, right = effect.get('value', {}), signature.get('value', {})
-    if left.get('instruction_variant') != right.get('instruction_variant'):
+    # Older operand tables can encode the absence of a variant as an
+    # empty string. Preserve any actual overload label on either side.
+    a, b = left.get('instruction_variant'), right.get('instruction_variant')
+    if a != b and (a not in (None, '') or b not in (None, '')):
         return False
     for key in ('declaration_kind', 'operand_specification'):
         a, b = left.get(key), right.get(key)
