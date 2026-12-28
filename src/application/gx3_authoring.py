@@ -18,6 +18,7 @@ from application.engineering_delivery import gx3_delivery, gx3_file_id, native_c
 from gx3.fbd_catalog import fbd_capability
 from application.gx3_inspection import _fbd_node, _part, _select_source, _short, _size
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
+from plc.scenario_evidence import assertion_coverage, scenario_outcome, step_assertions
 
 
 _NATIVE_LOCK = Lock()
@@ -819,8 +820,10 @@ class GX3Authoring:
 
     @staticmethod
     def _simulate_scenario(entry, source, steps, timeout, action=None):
+        from gxworks3.adapter import validate_scenario_steps
         cpu = entry.project["cpu"]
         with _native_adapter() as adapter:
+            plan = validate_scenario_steps(cpu, steps)
             result = adapter.simulate_scenario(source, steps, plc_model=cpu, timeout=timeout)
         if result.code == "uncompiled_project":
             raise ToolPreconditionError("GX3_SIMULATOR_REQUIRES_COMPILE", "GX Works3 确认该工程尚未编译。",
@@ -831,16 +834,29 @@ class GX3Authoring:
             return dict(asdict(row), sm0=bool(row.k4sm0 & 1), sm1=bool(row.k4sm0 & 2), sm403=row.sm403) if row else None
 
         last = simulation.diagnostics
-        reply = dict(cpu=cpu, status=result.status, code=result.code, passed=result.status == "passed",
-                     steps=[dict(asdict(step), diagnostics=diagnostics(step.diagnostics)) for step in result.steps],
+        rows, written = [], set()
+        for step in result.steps:
+            requested = plan[step.index]
+            writes = (result.completed_writes[step.index]
+                      if step.index < len(result.completed_writes) else {})
+            written.update(writes)
+            rows.append(dict(asdict(step), diagnostics=diagnostics(step.diagnostics), writes=writes,
+                             requested_wait_ms=requested.wait_ms, actual_elapsed_ms=step.milliseconds,
+                             assertions=step_assertions(written, requested.expect, step.values)))
+        coverage = _scenario_coverage(entry.project, entry.xref, result)
+        coverage.update(assertion_coverage(written, (a for row in rows for a in row["assertions"]),
+                                           warnings=coverage["coverage_warnings"]))
+        outcome = scenario_outcome(result.status, result.code, coverage)
+        reply = dict(cpu=cpu, **outcome, steps=rows,
                      failed_step=result.failed_step,
-                     coverage=_scenario_coverage(entry.project, entry.xref, result),
+                     coverage=coverage,
                      simulation=dict(active=simulation.active, already_running=simulation.already_running,
                                      stopped=simulation.stopped, run_status=last.run_status if last else None,
                                      error_code=last.error_code if last else None, diagnostics=diagnostics(last)),
-                     evidence_boundary=["写入和采样仅发生在本次独立 Simulator3 的工程副本中。"])
+                     evidence_boundary=["写入和采样仅发生在本次独立 Simulator3 的工程副本中。",
+                                        "DeviceWriteRun 批量写入未确认在同一扫描周期生效。"])
         worker = result.worker
-        if worker is not None and result.code and result.code != "assertion_mismatch":
+        if worker is not None and result.code and result.code not in {"assertion_mismatch", "no_behavioral_assertions"}:
             failed = next((call for call in worker.calls if call.hresult < 0 or call.return_code not in {None, 0}), None)
             if failed is None and result.code in {"simulator_cpu_error", "simulator_plc_stopped"}:
                 phase = "diagnostics" if result.failed_step is None else f"diagnostics:{result.failed_step}"

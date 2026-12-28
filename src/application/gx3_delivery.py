@@ -60,7 +60,13 @@ def _outcome(entry, plan, observation):
         failure = dict(kind="assertion", step_number=step["index"] + 1, step_index=step["index"],
                        label=step["label"], address=address, expected=mismatch["expected"], actual=mismatch["actual"],
                        writers=writers[:4])
-        return dict(status="failed", failure=failure, repair_allowed=bool(writers))
+        self_written = any(item.get("self_written") and item["address"] == address
+                           for item in step.get("assertions", []))
+        if self_written:
+            failure["self_written"] = True
+        return dict(status="failed", failure=failure, repair_allowed=bool(writers) and not self_written)
+    if observation.get("verification_status") == "self_written_only":
+        return dict(status="blocked", reason="self_written_only", repair_allowed=False)
     if observation["passed"] and not code and all(step["passed"] for step in steps):
         return dict(status="passed")
     return dict(status="blocked", reason="incomplete_simulation", repair_allowed=False)
@@ -114,10 +120,15 @@ def verify_published(authoring, result, scenarios, checkpoint):
                 entry, raw, plan["steps"], plan.get("timeout", SIMULATOR_SCENARIO_TIMEOUT))
             evidence[plan["id"]] = observation
             row.update(_outcome(entry, plan, observation))
+            coverage = observation.get("coverage", {})
+            if coverage.get("self_written_assertions"):
+                row.update(self_written_assertions=coverage["self_written_assertions"],
+                           independent_assertions=coverage["independent_assertions"],
+                           written_outputs=coverage["written_outputs"], coverage_warnings=coverage["coverage_warnings"])
         except ToolPreconditionError as error:
             row.update(status="blocked", reason=error.code, repair_allowed=False)
             evidence[plan["id"]] = {"error": error.payload()}
-        if row["status"] == "blocked":
+        if row["status"] == "blocked" and row.get("reason") != "self_written_only":
             for remaining in rows[index + 1:]:
                 remaining.update(status="not_run", reason="previous_scenario_blocked")
             update()

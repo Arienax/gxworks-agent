@@ -475,7 +475,8 @@ def _register_gx3_authoring_tools(registry):
          ["plc_model", "requirement", "candidate", "output_path"], fbd_selectors),
         (GX3_SCENARIO_TOOL, "仅 local 模式。用已编译的可编程非安全 iQ-F/iQ-R 工程 gx3_ref 或 path 启动独立 Simulator3，"
          "按步骤写 X/M/Y/B/L 位或 D/W/R 字、等待、读取并断言。只在适配器自建的仿真会话写入，禁止写 SM/SD 或连接真实 PLC。"
-         "每步等待最多 15000 ms，累计最多 45000 ms。检查 steps、failed_step、simulation.stopped 和 coverage。"
+         "每步等待最多 15000 ms，累计最多 45000 ms。原生超时默认 180 秒、上限 300 秒，客户端应留足余量，独立场景无恢复查询。"
+         "无断言时为 executed，仅读回自己写入的值为 self_written_only。检查 verified、steps、failed_step、simulation.stopped 和 coverage。"
          "先验证正常流程，再依据覆盖缺口安排独立的联锁与故障响应场景。",
          {**handle, "steps": scenario_steps, "timeout": scenario_timeout},
          ["steps"], source_choice),

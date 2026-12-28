@@ -371,7 +371,8 @@ def test_simulator_requests_do_not_depend_on_installed_versions(fake_adapter, tm
     source = tmp_path / "source.gx3"
     source.write_bytes(b"compiled")
     result = controller.simulate_scenario(source, [{"writes": {"D0": 2}}], plc_model="FX5U")
-    assert result.status == "passed"
+    assert result.status == "executed" and result.code == "no_behavioral_assertions"
+    assert result.steps[0].milliseconds == result.worker.call("ScenarioStep").milliseconds
     request, = requests()
     assert request["operation"] == "simulate_scenario" and "include_download_files" not in request
 

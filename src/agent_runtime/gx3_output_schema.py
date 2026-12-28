@@ -205,12 +205,18 @@ _SIMULATOR_NATIVE_DIAGNOSTIC = {"type": "object", "properties": {
 }}
 _SCENARIO_STEP = {
     "index": _COUNT, "label": _NULLABLE_TEXT, "passed": _FLAG, "values": _SIMULATION["values"],
+    "writes": _OBJECT, "assertions": _OBJECTS, "requested_wait_ms": _COUNT,
+    "milliseconds": {"type": ["number", "null"], "minimum": 0},
+    "actual_elapsed_ms": {"type": ["number", "null"], "minimum": 0},
     "mismatches": {"type": "object", "maxProperties": 64, "additionalProperties": {
         "type": "object", "required": ["expected", "actual"], "properties": {"expected": _COUNT, "actual": _COUNT}}},
     "diagnostics": _SIMULATION["simulation"]["properties"]["diagnostics"],
 }
 _SCENARIO_COVERAGE = dict.fromkeys(("exercised_inputs", "constant_inputs", "unexercised_inputs",
-                                  "unexercised_outputs", "coverage_warnings"), _TEXTS)
+                                  "unexercised_outputs", "coverage_warnings", "written_outputs",
+                                  "self_written_assertions", "independent_assertions"), _TEXTS)
+_SCENARIO_COVERAGE.update(dict.fromkeys(("assertion_count", "invariant_count", "self_written_assertion_count",
+                                         "independent_assertion_count"), _COUNT))
 
 
 def gx3_output_schema(name):
@@ -224,7 +230,9 @@ def gx3_output_schema(name):
                                "properties": {**_SIMULATION, "native_diagnostic": _SIMULATOR_NATIVE_DIAGNOSTIC}})
     if name == "run_gx3_simulator_scenario":
         detail = {key: _SIMULATION[key] for key in ("cpu", "status", "code", "simulation", "evidence_boundary")}
-        detail.update(passed=_FLAG, failed_step={"type": ["integer", "null"], "minimum": 0, "maximum": 31},
+        detail.update(passed=_FLAG, verified=_FLAG, verification_status=_TEXT,
+                      status={"enum": ["passed", "failed", "executed"]},
+                      failed_step={"type": ["integer", "null"], "minimum": 0, "maximum": 31},
                       coverage={"type": "object", "required": list(_SCENARIO_COVERAGE),
                                 "properties": _SCENARIO_COVERAGE},
                       steps={"type": "array", "maxItems": 32, "items": {

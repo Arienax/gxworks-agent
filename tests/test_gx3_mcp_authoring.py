@@ -333,6 +333,12 @@ def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
     seen = []
 
     def scenario(self, source, inputs, *, plc_model, timeout):
+        if len(inputs) == 1:
+            wrote = bool(inputs[0].get("writes"))
+            return SimulatorScenarioReceipt("passed", None,
+                SimulationReceipt("passed", None, active=True, stopped=True, diagnostics=diagnostics),
+                steps=(SimulatorScenarioStepReceipt(0, None, True, {"Y0": 1} if wrote else {}, {}, diagnostics, 17.25),),
+                completed_writes=({"Y0": 1} if wrote else {},))
         seen.append((source, inputs, plc_model, timeout))
         return result
 
@@ -357,12 +363,26 @@ def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
         assert reply["simulation"]["stopped"] and reply["failed_step"] is None
         assert reply["steps"][0]["mismatches"] == {"Y9": {"expected": 1, "actual": 0}}
         coverage = reply["coverage"]
-        assert {key: value for key, value in coverage.items() if key != "coverage_warnings"} == {
+        assert coverage["independent_assertions"] == ["Y9"] and not coverage["self_written_assertions"]
+        assert {key: coverage[key] for key in ("exercised_inputs", "constant_inputs", "unexercised_inputs",
+                                              "unexercised_outputs")} == {
             "exercised_inputs": ["XB"], "constant_inputs": ["X1"],
             "unexercised_inputs": ["X2"], "unexercised_outputs": ["YA"],
         }
         assert any("X1" in warning for warning in coverage["coverage_warnings"])
         assert any("X2" in warning for warning in coverage["coverage_warnings"])
+        observed = await call(GX3_SCENARIO_TOOL, path=str(path), steps=[{"wait_ms": 1}])
+        assert observed["status"] == "executed" and observed["code"] == "no_behavioral_assertions"
+        assert not observed["passed"] and observed["verification_status"] == "unverified"
+        row, = observed["steps"]
+        assert row["actual_elapsed_ms"] == row["milliseconds"] == 17.25 and row["requested_wait_ms"] == 1
+        self_check = await call(GX3_SCENARIO_TOOL, path=str(path), steps=[
+            dict(writes={"Y00": 1}, wait_ms=0, reads=["Y0"], expect={"y00": 1})])
+        assert self_check["verification_status"] == "self_written_only" and not self_check["verified"]
+        assert self_check["steps"][0]["assertions"][0]["self_written"]
+        assert self_check["coverage"]["self_written_assertions"] == ["Y0"]
+        assert self_check["coverage"]["written_outputs"] == ["Y0"]
+        assert any("Y0" in item for item in self_check["coverage"]["coverage_warnings"])
         assert (await call(GX3_SCENARIO_TOOL, path=str(path), steps=steps))["simulation"]["stopped"]
         assert (await call(GX3_SCENARIO_TOOL, path=str(path), steps=steps, timeout=300))["simulation"]["stopped"]
         async with Client(_server()) as restricted:
@@ -1014,6 +1034,47 @@ def test_delivery_compares_two_scenarios_against_compiled_bytes_and_keeps_prior_
 
     _run(tmp_path, submit)
     _run(tmp_path, reconnect)
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_delivery_self_written_output_never_proves_behavior_or_justifies_repair(tmp_path, monkeypatch, matches):
+    from gxworks3.adapter import SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    source = tmp_path / "input.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch)
+
+    def run(self, raw, steps, **options):
+        writes = steps[0]["writes"]
+        passed = matches or "Y3" not in writes
+        status, code = ("passed", None) if passed else ("failed", "assertion_mismatch")
+        mismatch = {} if passed else {"Y3": {"expected": 1, "actual": 0}}
+        return SimulatorScenarioReceipt(status, code, SimulationReceipt(status, code, active=True, stopped=True),
+            steps=(SimulatorScenarioStepReceipt(0, None, passed, {"Y3": int(passed)}, mismatch, None,
+                                               milliseconds=12),), completed_writes=(writes,))
+
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", run)
+    plans = [{"id": key, "steps": [{"writes": {address: 1}, "wait_ms": 0, "reads": ["Y3"], "expect": {"Y3": 1}}]}
+             for key, address in (("loopback", "Y3"), ("independent", "X0"))]
+
+    async def exercise(client, call, tools):
+        reply = await call("compile_gx3_project", path=str(source), save_output_path=str(tmp_path / "out.gx3"),
+                           request_key="evidence", scenarios=plans)
+        assert reply["status"] == "passed"
+        goal = reply["engineering_delivery"]
+        assert goal["goal_status"] == ("blocked" if matches else "failed")
+        first, second = goal["scenarios"]
+        assert not first["repair_allowed"] and first["self_written_assertions"] == ["Y3"]
+        assert second["status"] == "passed"
+        if matches:
+            assert first["reason"] == "self_written_only"
+        else:
+            assert first["failure"]["self_written"] and first["failure"]["writers"]
+        detail = await call("get_gx3_compile_status", request_key="evidence", scenario_id="loopback")
+        observation = detail["scenario"]["observation"]
+        assert not observation["verified"] and observation["steps"][0]["actual_elapsed_ms"] == 12
+
+    _run(tmp_path, exercise)
 
 
 @pytest.mark.parametrize("failure", ["timeout", "not_started", "stop_unconfirmed", "cold_reopen", "interrupted"])

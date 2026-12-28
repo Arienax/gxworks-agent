@@ -320,6 +320,7 @@ class SimulatorScenarioStepReceipt:
     values: dict[str, int]
     mismatches: dict[str, dict[str, int]]
     diagnostics: SimulatorDiagnostics | None
+    milliseconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -822,8 +823,8 @@ def _scenario_values(cpu, values, *, writing=False):
 
 
 def validate_scenario_steps(plc_model, steps):
-    """Validate a proposed run without launching a native worker."""
-    _scenario_plan(_simulator_cpu(plc_model, scenario=True), steps)
+    """Return the normalized plan without launching a native worker."""
+    return _scenario_plan(_simulator_cpu(plc_model, scenario=True), steps)
 
 
 def _scenario_plan(cpu, steps):
@@ -922,7 +923,7 @@ def _scenario_receipt(worker, plan, directory):
         mismatches = {device: {"expected": value, "actual": values[device]}
                       for device, value in step.expect.items() if completed and values[device] != value}
         results.append(SimulatorScenarioStepReceipt(index, step.label, completed and not mismatches,
-                                                   values, mismatches, step_diagnostics))
+                                                   values, mismatches, step_diagnostics, call.milliseconds))
         if not completed:
             failed_step = index
             code = code or "invalid_worker_result"
@@ -935,6 +936,8 @@ def _scenario_receipt(worker, plan, directory):
     if code is None and any(step.mismatches for step in results):
         code = "assertion_mismatch"
     status = "failed" if code else "passed"
+    if code is None and not any(step.expect for step in plan):
+        status, code = "executed", "no_behavioral_assertions"
     simulation = SimulationReceipt(status, code, active, _passed(start, _ALREADY_SIMULATING),
                                    stopped=stopped, diagnostics=diagnostics)
     return SimulatorScenarioReceipt(status, code, simulation, worker, directory, tuple(results), failed_step,
