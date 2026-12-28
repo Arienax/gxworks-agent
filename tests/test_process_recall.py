@@ -62,6 +62,20 @@ def test_negations_and_ordinary_quantities_do_not_assign_roles(text):
     assert _instruction_alias_occurs("原位加一", "加一")
 
 
+def test_parallel_moves_and_shifts_keep_their_own_qualifiers_and_targets():
+    text = "把D0按16位传送到D10，并把D20按32位双字传送到D30；同时把M0向左移位且把M20向右移位"
+    intents = process_intents(text)
+    assert [(i.role, i.bits, i.target, i.direction) for i in intents.values()] == [
+        ("move", 16, "D10", ""), ("move", 32, "D30", ""),
+        ("shift", 0, "", "left"), ("shift", 0, "", "right")]
+    assert set(intents) <= {q["function"] for q in functional_queries(text)}
+    for join in ("和将", "与把", "及将", "并把", "且将", "以及 将"):
+        moves = process_intents(f"将D0按16位传送到D10{join}D20按32位双字传送到D30")
+        assert [(i.bits, i.target) for i in moves.values()] == [(16, "D10"), (32, "D30")]
+    assert list(process_intents("计算 D0 和 D1 之和")) == ["addition"]
+    assert list(process_intents("计算 D0 与 D1 之差")) == ["subtraction"]
+
+
 def test_plain_event_count_does_not_override_hardware_and_readout_requests():
     assert list(process_intents("不做移位，只需计数")) == ["counter"]
     for text in ("对高速输入计数", "读取当前计数", "清除累计计数", "用C6计数", "递减计数", "可逆计数", "双向计数"):
@@ -445,6 +459,28 @@ def scoped_recall():
 
 def _names(result):
     return [c["name"] for c in result["candidates"] if c["kind"] == "instruction"]
+
+
+@pytest.mark.parametrize("first, second, keys, names", [
+    ("16 位传送", "32 位双字传送", ("move:16", "move:32"), ("MOV", "DMOV")),
+    ("左移", "右移", ("shift:left", "shift:right"), ("SFL", "SFR")),
+])
+def test_repeated_process_intents_get_separate_forms(scoped_recall, first, second, keys, names):
+    from application.capability_context import augment_generation_knowledge
+    from shared.model_context import technical_context_units
+    for parts, order in (((first, second), keys), ((second, first), keys[::-1])):
+        text = " + ".join(parts)
+        assert tuple(process_intents(text)) == order
+        assert [row["function"] for row in functional_queries(text)] == list(order)
+        result = scoped_recall(text)
+        matches = {c["name"]: c["functions"] for c in result["candidates"] if c["kind"] == "instruction"}
+        for name, key in zip(names, keys):
+            assert matches[name] == [key]
+        units = technical_context_units(augment_generation_knowledge(text, plc_model="FX3U"))
+        delivered = {op for unit in units if unit.get("kind") == "instruction"
+                     for op in unit.get("targets", [unit["target"]])}
+        assert set(names) <= delivered
+    assert len(process_intents(first + " + " + first)) == 1
 
 
 def test_fx3_counter_exact_generation_delivers_width_and_direction(scoped_recall):

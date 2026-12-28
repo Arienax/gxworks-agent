@@ -79,11 +79,12 @@ _ZONE = re.compile(r"区间|上[、和与]?下限|范围(?:内|外|判定)|越�
 _SCALAR = re.compile(r"寄存器|数据|当前值|累计值|累积值|总量|数值|采样值|测量值|存储区|字值|单字|双字|另一区|[DRW]\d+|\b(?:value|register|word)\b", re.I)
 _PAIR = (r"(?:两|二|2)\s*个?\s*(?:(?:单字|双字|(?:16|32|64)\s*位)\s*)?(?:无符号|有符号)?\s*"
          r"(?:数值?|字|寄存器|整数|实数|浮点数|变量|操作数)\s*(?:的|之)?")
+_DEVICE_PAIR = r"[DRW]\d+\s*[和与及]\s*[DRW]\d+\s*[的之]"
 _MATH = {
     "increment": re.compile(r"(?:加|递增)\s*(?:一|1)(?![\d.个次条段秒分时套台份种组行点])|自增|原位递增|\bincrement\b", re.I),
     "decrement": re.compile(r"(?:减|减少|递减)\s*(?:一|1)(?![\d.个次条段秒分时套台份种组行点])|自减|原位递减|\bdecrement\b", re.I),
-    "addition": re.compile(r"求和|相加|加法|加起来|" + _PAIR + r"和|\b(?:sum|addition)\b", re.I),
-    "subtraction": re.compile(r"求差|相减|减法|" + _PAIR + r"差|\b(?:difference|subtraction)\b", re.I),
+    "addition": re.compile(r"求和|相加|加法|加起来|" + _PAIR + r"和|" + _DEVICE_PAIR + r"和|\b(?:sum|addition)\b", re.I),
+    "subtraction": re.compile(r"求差|相减|减法|" + _PAIR + r"差|" + _DEVICE_PAIR + r"差|\b(?:difference|subtraction)\b", re.I),
 }
 _SELECTION = re.compile(r"对比(?!度|数值|大小|上下限)|选型|备选|替代(?:方案|指令|写法|品)?|"
                         r"比较.{0,15}(?:方案|选项|优劣|优缺点|适用性|区别|其他指令|同类指令)|(?:方案|选项).{0,6}比较|"
@@ -104,7 +105,7 @@ def _roles(clause):
     elif _COPY.search(clause):
         if _BLOCK.search(clause):
             yield "block_move"
-        elif _SCALAR.search(clause):
+        elif _SCALAR.search(clause) or re.search(r"(?:16|32|64)\s*位", clause):
             yield "move"
     math = [role for role, pattern in _MATH.items() if pattern.search(clause)]
     yield from math
@@ -171,18 +172,32 @@ def _intent(role, text, excluded_trigger=""):
 
 def process_intents(query):
     """Keep one operation's execution/width qualifiers out of other clauses."""
+    from collections import Counter
     from knowledge.analysis_router import positive_requirement_text
-    intents = {}
+    distinct = {}
     for raw in re.split(r"[。；;!！\n]", str(query or "")):
         sentence = positive_requirement_text(raw)
-        clauses = re.split(r"[,，]|然后|接着|同时|并且|再(?=原位|把|将|求|递[增减])", sentence)
+        clauses = re.split(r"[,，]|然后|接着|同时|并?且|再(?=原位|求|递[增减])|"
+                           r"(?:[+＋、]|以及|[和与及并再])\s*(?=[把将]|向?[左右]移|(?:16|32|64)\s*位|单字|双字)", sentence)
         matches = [(role, clause) for clause in clauses for role in _roles(clause)]
         prohibited = set(re.findall(r"(?:禁止|避免使用|不用|不使用|不要|不允许|不采用)\s*(?:使用)?(脉冲|电平)", raw))
         for role, clause in matches:
             text = sentence if len(matches) == 1 else clause
             exclusion = next(iter(prohibited)) if len(matches) == len(prohibited) == 1 else ""
             intent = _intent(role, text, exclusion)
-            intents.setdefault(intent.function, intent)
+            distinct[intent] = None
+    counts = Counter(intent.function for intent in distinct)
+    intents = {}
+    for intent in distinct:
+        name = intent.function
+        if counts[name] > 1:
+            # Only repeated operations need a distinct selection key. Keep the
+            # semantic function on the intent for resource and vocabulary lookup.
+            parts = (intent.bits, intent.direction, intent.trigger, intent.encoding, intent.target)
+            name = ':'.join([name, *(str(part) for part in parts if part)])
+            if name in intents:
+                name += f':{len(intents) + 1}'
+        intents[name] = intent
     return intents
 
 

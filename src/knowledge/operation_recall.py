@@ -167,6 +167,9 @@ class OperationRecall:
                 if effect.role not in intent.roles:
                     continue
                 if _rank(effect, intent, self.model) is None:
+                    if any(other.function == intent.function and _rank(effect, other, self.model) is not None
+                           for other in self.needs.values()):
+                        continue
                     self.gaps.append({"target": effect.opcode, "function": name,
                                       "reason": "named_form_conflicts_with_request"})
                 else:

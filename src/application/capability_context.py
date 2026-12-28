@@ -200,8 +200,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     brief_only = {c['name'] for c in advisory if comparison and c['kind'] == 'instruction'
                   and set(c['functions']) <= named_roles}
     if open_ladder:
-        # Deliver one complete source per specific data operation. An
-        # alternative width can be selected from the card and looked up.
+        # Distinct width/direction requests have separate selection keys.
+        # Only alternatives for an already covered request can share a brief.
         delivered_roles = set()
         for candidate in advisory:
             if candidate.get('_effect_match'):
@@ -264,6 +264,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
             related_seeds.append(row)
     from knowledge.fact_dependencies import related_device_facts
     functions = set(discovery['functions'])
+    functions.update(query['semantic_function'] for query in discovery.get('queries', ())
+                     if query.get('semantic_function'))
     timer_counter_families = [family for family, uses in (
         ('T', {'timer', 'off_delay'}), ('C', {'counter', 'counter_read', 'counter_range_write'}),
     ) if explicit or uses & functions]

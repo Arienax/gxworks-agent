@@ -1035,13 +1035,13 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
         satisfied.update(operations.satisfied)
     terms = list(dict.fromkeys(term for query in queries if query['function'] not in satisfied
                               and not (operations and operations.handles(query['function']))
-                              for term in (query['query'], *resource_queries(query['function']))))
+                              for term in (query['query'], *resource_queries(query.get('semantic_function', query['function'])))))
     scope = {'_excluded_instructions': sorted(excluded)}
     supplemental = (retrieve_fact_aware_knowledge(
         " ".join(terms), plc_model=plc_model, task_type="generate", top_k=64,
         source_lanes=("fact", "example"), targets=scope) if terms and not seeds else ())
     resource_terms = list(dict.fromkeys(term for query in queries
-                                       for term in resource_queries(query['function'])))
+                                       for term in resource_queries(query.get('semantic_function', query['function']))))
     resources = (core.retrieve_broad_knowledge(
         " ".join(resource_terms), plc_model=plc_model, task_type="generate", top_k=12,
         source_lanes=("fact",), exclude_structured_kinds=("instruction", "language", "example", "error"))

@@ -239,9 +239,10 @@ def functional_queries(requirement):
             continue
         queries[name] = queries.get(name, 'PLC') + ' ' + terms
     needs = process_intents(text)
-    if "range_shift" in needs and "shift" not in needs:
+    functions = {intent.function for intent in needs.values()}
+    if "range_shift" in functions and "shift" not in functions:
         queries.pop("shift", None)
-    if "block_move" not in needs and ({"move", "fill"} & needs.keys() or "bulk_reset" in queries):
+    if "block_move" not in functions and ({"move", "fill"} & functions or "bulk_reset" in queries):
         queries.pop("block_move", None)
     # An execution qualifier on a data operation need not consume a separate
     # edge-detector slot. Keep independent detection and falling-edge requests.
@@ -250,10 +251,10 @@ def functional_queries(requirement):
         queries.pop("edge", None)
     if selection_requested(text) and not re.search(r"区间|范围|大小|数值|上下限|比较触点", text):
         queries.pop("compare", None)
-    specific = {name: "PLC " + ROLE_TERMS[intent.role] for name, intent in needs.items()}
-    for name, query in queries.items():
-        specific.setdefault(name, query)
-    return [{'function': name, 'query': query} for name, query in specific.items()]
+    specific = [{'function': name, 'query': 'PLC ' + ROLE_TERMS[intent.role],
+                 **({'semantic_function': intent.function} if name != intent.function else {})}
+                for name, intent in needs.items()]
+    return specific + [{'function': name, 'query': query} for name, query in queries.items() if name not in functions]
 
 
 def coverage_order(candidates, functions):
@@ -456,7 +457,8 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
     def recall(query):
         from knowledge.evidence import KnowledgeQuery
         function = query['function']
-        recall_function = _RECALL_FUNCTION.get(function, function)
+        role = query.get('semantic_function', function)
+        recall_function = _RECALL_FUNCTION.get(role, role)
         scoped_query = KnowledgeQuery(query['query'], metadata={'semantic_function': recall_function,
                                                                'requested_function': function})
         return retrieve(scoped_query, plc_model=plc_model, task_type="generate",
@@ -470,8 +472,9 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
     aliases = set()
     for query, hits in zip(queries, query_hits):
         function = query['function']
-        recall_function = _RECALL_FUNCTION.get(function, function)
-        ranked.append((function, hits))
+        role = query.get('semantic_function', function)
+        recall_function = _RECALL_FUNCTION.get(role, role)
+        ranked.append((function, role, hits))
         for record in hits:
             opcode = str(record.get('instruction_opcode') or '').upper()
             if not opcode or target_mode == 'fbd' or record.get('_effect_match'):
@@ -490,24 +493,24 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
             if matched is not None:
                 purposes.setdefault(record['instruction_opcode'], set()).update(matched)
 
-    for function, hits in ranked:
+    for function, role, hits in ranked:
         before = set(seen)
         for record in hits:
             op = str(record.get("instruction_opcode") or "").upper()
             if record.get('fact_kind') in {'device', 'device_family', 'process'}:
                 if (record.get('technical_status') != 'candidate_evidence'
-                        and _support_matches(function, record, authored_packet(record))):
+                        and _support_matches(role, record, authored_packet(record))):
                     supporting_evidence.setdefault(str(record['id']), record)
                 continue
-            if _conflicts_with_purpose(function, record.get('section')):
+            if _conflicts_with_purpose(role, record.get('section')):
                 continue
             if record.get('_effect_match'):
                 matched = True
             elif op in purposes:
-                matched = function in purposes[op]
+                matched = role in purposes[op]
             else:
-                matched = (function in (record.get('semantic_functions') or ())
-                           or _matches_purpose(function, record.get('section')))
+                matched = (role in (record.get('semantic_functions') or ())
+                           or _matches_purpose(role, record.get('section')))
             if not matched:
                 continue
             source_records.append(record)
@@ -559,8 +562,9 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
         for query in queries:
             # A name alone is not proof of a user FB's behavior. Match the
             # supplied description only; exact calls preserve all owners.
-            if (query['function'] in entry.get('semantic_functions', ())
-                    or entry.get('description_source') and _matches_purpose(query["function"], entry.get("description"))):
+            role = query.get('semantic_function', query['function'])
+            if (role in entry.get('semantic_functions', ())
+                    or entry.get('description_source') and _matches_purpose(role, entry.get("description"))):
                 add(card, query["function"])
     if target_mode == "fbd":
         names = {str(c["name"]).upper() for c in candidates if c["kind"] == "project_callable"}
