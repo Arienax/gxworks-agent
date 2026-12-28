@@ -2610,6 +2610,16 @@ export interface components {
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
+        /** FBDParameterLeftRail */
+        FBDParameterLeftRail: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "left_rail";
+        };
         /** FBDParameterModel */
         FBDParameterModel: {
             /** Declaration Edits */
@@ -2636,7 +2646,7 @@ export interface components {
             /** Name */
             name?: string | null;
             /** Nodes */
-            nodes?: components["schemas"]["FBDParameterNode"][] | null;
+            nodes?: (components["schemas"]["FBDParameterNode"] | components["schemas"]["FBDParameterLeftRail"])[] | null;
             /** Source Block */
             source_block?: number | null;
             /** Wires */

@@ -1059,18 +1059,18 @@ def analyze_static_program(
     for assessment in (timing or {}).get("pulse_capture_assessments") or []:
         if not isinstance(assessment, Mapping) or assessment.get("status") != "pulse_loss_risk":
             continue
-        devices = list(assessment.get("devices") or [])
+        pulse_devices = list(assessment.get("devices") or [])
         findings.append(
             _finding(
                 "PULSE_LOSS_WARNING",
                 "warning",
-                f"输入 {', '.join(devices)} 的明确脉宽 {assessment.get('pulse_width_ms')} ms "
+                f"输入 {', '.join(pulse_devices)} 的明确脉宽 {assessment.get('pulse_width_ms')} ms "
                 f"不大于扫描比较上界 {assessment.get('comparison_bound_ms')} ms，脉冲可能完整落在两次采样之间。",
                 (
                     "校验 GX Works2 中断任务配置并实测扫描时间，或采用对应型号支持的高速输入/硬件捕获；"
                     "不要仅依赖普通扫描触点或软件边沿指令。"
                 ),
-                addresses=devices,
+                addresses=pulse_devices,
                 networks=list(assessment.get("network_refs") or []),
                 evidence=[
                     f"pulse_width_ms={assessment.get('pulse_width_ms')}",

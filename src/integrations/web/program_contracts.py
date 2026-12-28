@@ -912,6 +912,11 @@ class FBDParameterNode(ExtensibleResource):
     port_edits: EngineeringMap[FBDPortEdit] | None = None
 
 
+class FBDParameterLeftRail(PublicResource):
+    id: str
+    kind: Literal["left_rail"]
+
+
 class FBDParameterWire(ExtensibleResource):
     model_config = ConfigDict(serialize_by_alias=True)
     from_: str = Field(alias="from")
@@ -923,7 +928,7 @@ class FBDParameterNetwork(ExtensibleResource):
     comment: str | None = None
     source_block: int | None = None
     calls: list[FBDParameterCall] | None = None
-    nodes: list[FBDParameterNode] | None = None
+    nodes: list[FBDParameterNode | FBDParameterLeftRail] | None = None
     wires: list[FBDParameterWire] | None = None
 
 

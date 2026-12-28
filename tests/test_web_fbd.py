@@ -1180,14 +1180,15 @@ def test_current_explicit_native_save_normalizes_source_aliases_and_keeps_v2(ser
     assert [p['name'] for p in updated['ports']] == ['SIGNAL', 'in.STATE', 'RESULT', 'out.STATE']
 
 
-@pytest.mark.parametrize('changed', ['project', 'version', 'baseline', 'model', 'policy', 'json_type', 'expired', 'save_policy'])
+@pytest.mark.parametrize('changed', ['project', 'version', 'baseline', 'model', 'policy', 'json_type', 'expired',
+                                     'save_policy', 'target_model'])
 def test_prepared_preview_reuse_requires_the_exact_source_request_and_policy(monkeypatch, changed):
     import application.fbd as fbd
     from gxw.project_writer import ProjectWriteResult
     now, calls = [10.0], []
     monkeypatch.setattr(fbd.time, 'monotonic', lambda: now[0])
-    def write(model, baseline=None, *, native_save=False, save_policy='checked'):
-        calls.append(deepcopy((model, baseline, native_save)))
+    def write(model, baseline=None, *, native_save=False, save_policy='checked', target_model=None):
+        calls.append(deepcopy((model, baseline, native_save, save_policy, target_model)))
         return ProjectWriteResult(b'checked output', {'values': [1]})
     monkeypatch.setattr(fbd, '_write_candidate', write)
     service = fbd.FBDService(None)
@@ -1205,10 +1206,12 @@ def test_prepared_preview_reuse_requires_the_exact_source_request_and_policy(mon
     elif changed == 'policy': changed_request[4] = False
     elif changed == 'json_type': changed_request[3]['nodes'][0]['x'] = True
     elif changed=='expired': now[0] = 311.0
+    elif changed == 'target_model': changed_keywords['target_model'] = 'Q03UDV'
     assert service._preview_result(*changed_request,**changed_keywords) is None
     assert len(calls) == 1
     service._preview_result(*changed_request, create=True,**changed_keywords)
     assert len(calls) == 2
+    assert calls[-1][-1] == changed_keywords.get('target_model')
 
 
 def test_prepared_preview_keeps_generated_drafts_and_input_mutations_separate(monkeypatch):
@@ -2141,6 +2144,8 @@ def test_program_resource_fixed_ir_sections_preserve_actual_analysis_and_unknown
     assert parsed.logic.state_machines and parsed.logic.state_machines[0].transitions
     assert parsed.timing.timers['T0'].preset == 'K2'
     assert parsed.timing.coverage and parsed.timing.pulse_capture_assessments
+    assert any(finding.code == "PULSE_LOSS_WARNING" and finding.addresses == ["X2"]
+               for finding in parsed.analysis.findings)
     assert parsed.analysis.dependency_graph.writers['D100'] and parsed.analysis.findings
     assert parsed.timing.performance.estimate.is_exact is False
     assert parsed.timing.performance.supported is (plc_model == 'FX3U')
@@ -2220,6 +2225,10 @@ def test_program_resource_named_parameter_maps_and_json_schema_properties_are_da
     catalog['parameter_schema'] = {'type': 'object', 'properties': {
         'token': {'type': 'string'}, '_state': {'type': 'object', 'properties': {'password': {'type': 'integer'}}}}}
     _roundtrip_program_resource(FBDCatalog, catalog)
+    from pydantic import ValidationError
+    for invalid in ({"id": "node"}, {"id": "rail", "kind": "other_rail"}):
+        with pytest.raises(ValidationError):
+            FBDParameterModel.model_validate({"networks": [{"nodes": [invalid]}]})
 
 
 @pytest.mark.parametrize('cpu,expected', [('unverified-cpu', {'unverified-cpu-connection-profile'}),

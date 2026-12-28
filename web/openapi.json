@@ -3755,6 +3755,26 @@
         "title": "FBDParameterCall",
         "type": "object"
       },
+      "FBDParameterLeftRail": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "left_rail",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "title": "FBDParameterLeftRail",
+        "type": "object"
+      },
       "FBDParameterModel": {
         "additionalProperties": {
           "$ref": "#/components/schemas/JsonValue"
@@ -3869,7 +3889,14 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/FBDParameterNode"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FBDParameterNode"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FBDParameterLeftRail"
+                    }
+                  ]
                 },
                 "type": "array"
               },
