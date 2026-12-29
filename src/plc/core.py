@@ -58,6 +58,27 @@ class PLCCorePort(Protocol):
     ) -> Mapping[str, Any]: ...
 
 
+def _include_motion(diagnostics, motion):
+    diagnostics["motion_diagnostics"] = motion
+    for item in motion:
+        diagnostics["findings"].append(item)
+        counts = diagnostics["counts"]
+        counts[item["severity"]] = counts.get(item["severity"], 0) + 1
+    return diagnostics
+
+
+def _only_motion_configuration_missing(validation):
+    """Allow an edit without certifying hardware or bypassing other checks."""
+    if (validation.get("status") != "unverified" or validation.get("available") is False
+            or validation.get("error") or validation.get("profile") == "unavailable_target"):
+        return False
+    counts = validation["counts"]
+    # A supplied wiring description still needs a physical routing check.
+    # Its field list is empty, but the source of the uncertainty is unchanged.
+    pending = sum(item["severity"] == "unverified" for item in validation.get("motion_diagnostics", ()))
+    return pending > 0 and not counts["error"] and counts.get("unverified") == pending
+
+
 def _network_map(program: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
     return {
         str(item.get("id") or ""): item
@@ -173,6 +194,10 @@ class PLCCore:
     def get_diagnostics(self, program: Mapping[str, Any]) -> Mapping[str, Any]:
         from plc.ir import _validated_ir
         analysis = _validated_ir(program, validate_ladder=False)['analysis']
+        return self._analysis_diagnostics(analysis)
+
+    @staticmethod
+    def _analysis_diagnostics(analysis):
         return {
             **{k: copy.deepcopy(analysis[k]) for k in ('scan_order_unknown', 'storage_reuse') if k in analysis},
             "counts": copy.deepcopy(analysis.get("counts") or {}),
@@ -185,27 +210,28 @@ class PLCCore:
         program: Mapping[str, Any],
         confirmed_spec: Optional[Mapping[str, Any]] = None,
     ) -> Mapping[str, Any]:
-        from plc.validation import ValidationProfileUnavailableError
+        from plc.ir import _validated_ir
+        from plc.validation import MotionValidationError, ValidationProfileUnavailableError, validate_ladder_full
 
         context_diagnostics = None
+        motion = []
         try:
             ordered = (program.get('source') or {}).get('format') in {
                 'instruction_sequence_v1', 'instruction_sequence_v2'}
             rejected_context = any(isinstance(f, Mapping) and f.get('code') in {'BREAK_PROGRAM_CONTEXT', 'CHK_PROGRAM_CONTEXT', 'CJ_PROGRAM_CONTEXT'} and f.get('severity') == 'error'
                                    for f in (program.get('analysis') or {}).get('findings', []))
-            validate_plc_ir(program, confirmed_spec=confirmed_spec,
-                            require_catalogued_instructions=not ordered, validate_ladder=not rejected_context)
+            analysis = _validated_ir(program, validate_ladder=False)['analysis']
+            ladder = ir_to_ladder(program)
             if rejected_context:
                 # The existing IR pass has now proved this analysis fresh.
                 # Keep its per-record findings if full validation rejects it;
                 # do not rebuild the same analysis again in the error path.
-                analysis = program.get('analysis') or {}
-                context_diagnostics = {'counts': copy.deepcopy(analysis.get('counts') or {}),
-                    'findings': copy.deepcopy(analysis.get('findings') or []),
-                    'rules_checked': list(analysis.get('rules_checked') or [])}
-                from plc.validation import validate_ladder_full
-                validate_ladder_full(ir_to_ladder(program), plc_model=program['plc']['cpu'],
-                    confirmed_spec=confirmed_spec, require_catalogued_instructions=not ordered)
+                context_diagnostics = self._analysis_diagnostics(analysis)
+            validate_ladder_full(ladder, plc_model=program['plc']['cpu'], confirmed_spec=confirmed_spec,
+                                 require_catalogued_instructions=not ordered, motion_diagnostics=motion)
+        except MotionValidationError as error:
+            return {"valid": False, "status": "failed", "error": str(error),
+                    **_include_motion(self._analysis_diagnostics(analysis), motion)}
         except ValidationProfileUnavailableError as error:
             from plc.device_definitions import ladder_device_findings
             known = ladder_device_findings(ir_to_ladder(program), (program.get('plc') or {}).get('cpu'),
@@ -216,10 +242,16 @@ class PLCCore:
                     "counts": {"error": 0, "unverified": len(known)}, "findings": known,
                     "native": "unverified", "runtime": "unverified"}
         except (TypeError, ValueError) as error:
+            if motion:
+                diagnostics = _include_motion(context_diagnostics or self._analysis_diagnostics(analysis), motion)
+                if context_diagnostics is None:
+                    counts = diagnostics["counts"]
+                    counts["error"] = counts.get("error", 0) + 1
+                return {"valid": False, "status": "failed", "error": str(error), **diagnostics}
             if context_diagnostics is not None:
                 return {'valid': False, 'error': str(error), **context_diagnostics}
             return {"valid": False, "error": str(error), "counts": {"error": 1}}
-        diagnostics = self.get_diagnostics(program)
+        diagnostics = _include_motion(self._analysis_diagnostics(analysis), motion)
         from plc.instruction_constraints import inspect_ladder_constraints
         from plc.validation import _confirmed_instruction_versions
         context = {**(confirmed_spec or {}),
@@ -228,14 +260,14 @@ class PLCCore:
         for key in ('cpu_version', 'software_version'):
             context.pop(key, None)
         context.update(_confirmed_instruction_versions(confirmed_spec))
-        for report in inspect_ladder_constraints(ir_to_ladder(program), plc_model=program['plc']['cpu'],
+        for report in inspect_ladder_constraints(ladder, plc_model=program['plc']['cpu'],
                 context=context, root_dimensions={'constraints.documented_requirements'}):
             for finding in report['findings']:
                 diagnostics['findings'].append({**finding, 'path': report['path']})
                 severity = finding['severity']
                 diagnostics['counts'][severity] = diagnostics['counts'].get(severity, 0) + 1
         from plc.device_definitions import ladder_device_findings
-        known = ladder_device_findings(ir_to_ladder(program), (program.get('plc') or {}).get('cpu'),
+        known = ladder_device_findings(ladder, (program.get('plc') or {}).get('cpu'),
             context=(confirmed_spec or {}).get('hardware_profile'))
         if known:
             diagnostics = {**diagnostics,
@@ -258,7 +290,7 @@ class PLCCore:
     ) -> Mapping[str, Any]:
         candidate = apply_network_patch(program, patch)
         validation = self.validate_project(candidate, confirmed_spec)
-        if not validation.get("valid"):
+        if not validation.get("valid") and not _only_motion_configuration_missing(validation):
             raise ValueError(
                 "候选补丁未通过 PLC 校验：" + str(validation.get("error") or validation.get("counts"))
             )
@@ -303,9 +335,15 @@ class PLCCore:
             previous_ladder=previous_ladder,
         )
         program_ir = prepared["program_ir"]
-        validation = {"valid": True, "profile": prepared["validation_profile"],
+        from plc.motion_diagnostics import motion_validation_status
+        motion = prepared["motion_diagnostics"]
+        status = motion_validation_status(motion)
+        validation = {"valid": status != "failed", "profile": prepared["validation_profile"],
+                      "structural_checks_passed": True,
                       "messages": prepared["validation_messages"],
-                      **self.get_diagnostics(program_ir)}
+                      **_include_motion(self.get_diagnostics(program_ir), motion)}
+        if status:
+            validation["status"] = status
         devices_by_kind: Dict[str, int] = {}
         for device in program_ir["devices"].values():
             kind = device["kind"]
@@ -426,6 +464,8 @@ def accept_candidate_patch(store: Any, action: Mapping[str, Any]) -> Mapping[str
                 "lifecycle_status": "accepted",
             }
         )
+        if action.get("diagnostics", {}).get("motion_diagnostics"):
+            metadata["validation"].update(copy.deepcopy(action["diagnostics"]))
         if action.get('_construction_binding'):
             metadata.setdefault('generation_metadata', {})['construction_binding'] = copy.deepcopy(action['_construction_binding'])
         if 'program_size' in compiled:

@@ -114,6 +114,12 @@ class LadderCandidateFlow:
         if self.issues:
             return
         self._check_behavior()
+        conflicts = [{**item, "rung_ids": [item["rung_id"]]}
+                     for item in self.prepared.get("motion_diagnostics", []) if item["severity"] == "error"]
+        if conflicts:
+            self.issues.extend(conflicts)
+            self.repair_base, self.scope = None, set()
+            self._scope_ladder(self.issues)
         try:
             self.rendered = self.candidates.compile(self.prepared["program_ir"], self.output_dir)
         except GXNativeLoweringError as error:
@@ -255,6 +261,7 @@ class LadderCandidateFlow:
 
         metadata = {"target_mode": "ladder", "plc_model": self.plc_model, "program_name": self.program_name,
                     "revision": self.revision, "artifacts": dict(self.rendered["artifacts"]),
+                    "confirmed_spec_snapshot": self.spec,
                     "validation": {"status": "candidate_ready"}}
         with delivery_progress(lambda _kind, payload: self.on_stage(payload.get("stage", "native_check"),
                                                                     payload.get("message", ""))):

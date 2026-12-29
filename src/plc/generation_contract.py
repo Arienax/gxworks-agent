@@ -250,7 +250,7 @@ _CONTRACT_FIELDS["unverified_constraints"] = {
     **{key: [[None]] for key in ("any_of_opcode_groups", "any_of_structure_groups")},
 }
 _HARDWARE_FIELDS = dict.fromkeys((
-    "plc_family", "cpu_full_model", "output_type", "firmware", "drive_model",
+    "plc_family", "cpu_full_model", "output_type", "firmware", "drive_model", "modules_state", "pulse_adapter_absent",
     "control_method", "control_method_label", "wiring_mapping", "motion_drive_model",
     "motion_control_method", "motion_control_method_label", "motion_wiring_mapping",
     "positioning_implementation", "positioning_module_model", "positioning_module_quantity",

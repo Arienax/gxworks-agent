@@ -707,6 +707,7 @@ class GenerationWorkflow:
                     raise GenerationValidationError([error], attempts=0, max_attempts=0, language=self.response_language, stop_reason="final_validation") from error
 
             if self.target_mode == "ladder":
+                from plc.motion_diagnostics import motion_validation_status
                 program_ir = prepared_candidate["program_ir"]
                 self._emit("progress", {
                     "stage": "parsed",
@@ -715,6 +716,9 @@ class GenerationWorkflow:
                 rendered = (candidate_flow.rendered if candidate_flow is not None and candidate_flow.rendered is not None
                             else self.candidates.compile(program_ir, self.output_dir))
                 delivery = candidate_flow.delivery if candidate_flow is not None else {}
+                motion = (delivery.get("validation", {}).get("motion_diagnostics")
+                          or prepared_candidate.get("motion_diagnostics", []))
+                motion_status = motion_validation_status(motion)
                 artifacts = delivery.get("artifacts", rendered["artifacts"])
                 program_size = delivery.get("program_size") or rendered.get("program_size")
                 candidate_receipt = generation_handoff.get("candidate_flow", {})
@@ -737,7 +741,7 @@ class GenerationWorkflow:
                     **{key: copy.deepcopy(delivery[key]) for key in ("delivery", "generation_metadata") if key in delivery},
                     **({"behavior_result": behavior} if behavior is not None else {}),
                     **({"activation_blocked": True, "lifecycle_status": "diagnostic"}
-                       if candidate_receipt.get("diagnostics") or delivery.get("activation_blocked")
+                       if motion_status == "failed" or candidate_receipt.get("diagnostics") or delivery.get("activation_blocked")
                        or (behavior or {}).get("status") == "mismatch" else {}),
                     "first_pass_pipeline": generation_agent_metadata or {
                         "mode": "edit" if is_edit_mode else "direct",
@@ -794,7 +798,9 @@ class GenerationWorkflow:
                     "contract_mismatch": None,
                     "validation": {
                         **delivery.get("validation", {}),
-                        "status": "candidate_ready",
+                        "status": motion_status or "candidate_ready",
+                        "motion_diagnostics": motion,
+                        "structural_checks_passed": True,
                         "profile": "generation_structural",
                         "messages": [*delivery.get("validation", {}).get("messages", []), *(validation_messages or [
                             tr('候选结构与可机检的用户声明已通过；工艺行为仍需核对') if self.direct_generation

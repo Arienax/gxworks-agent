@@ -3494,6 +3494,10 @@
       "mnemonic": "PLSV",
       "category": "action",
       "semantic_kind": "vendor",
+      "arity": {
+        "min": 3,
+        "max": 3
+      },
       "operands": [
         {
           "name": "frequency",
@@ -3501,6 +3505,10 @@
         },
         {
           "name": "pulse_output",
+          "role": "write"
+        },
+        {
+          "name": "direction_output",
           "role": "write"
         }
       ]

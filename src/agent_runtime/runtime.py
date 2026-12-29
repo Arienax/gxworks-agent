@@ -74,6 +74,16 @@ def _model_tool_value(name, value):
         if is_live_engineering_receipt(projected.get("data")):
             return projected
     reviewed = model_review_view(projected)
+    if name in {"get_diagnostics", "validate_project", "validate_current_program"}:
+        # Missing installation facts are an operational result. Preserve the
+        # public status and count even when knowledge review labels are hidden.
+        source = projected.get("data", projected)
+        target = reviewed.get("data", reviewed)
+        if isinstance(source, Mapping) and source.get("motion_diagnostics") and isinstance(target, dict):
+            if source.get("status") == "unverified":
+                target["status"] = "unverified"
+            if "unverified" in source.get("counts", {}):
+                target["counts"]["unverified"] = source["counts"]["unverified"]
     if name == "read_st_project" and isinstance(value, Mapping) and isinstance(reviewed, dict):
         # This snapshot has a scalar outcome, not the debug compilation report.
         source = value.get("data", value)
@@ -114,6 +124,12 @@ def _model_tool_document(name, value):
         data = public.get('data') if enveloped else public
         if isinstance(data, dict) and isinstance(data.get('diagnostics'), Mapping):
             from plc.scan_diagnostics import scan_warnings
+            # The generation model can act on confirmed violations. Keep
+            # configuration questions in the saved report and read-only tools.
+            errors = [row for row in data['diagnostics'].get('motion_diagnostics', [])
+                      if row['severity'] == 'error']
+            if errors:
+                data['motion_diagnostics'] = errors
             warnings = scan_warnings(data['diagnostics'].get('findings') or ())
             if warnings['total_count']:
                 data['scan_warnings'] = warnings

@@ -56,6 +56,47 @@ def _combined_reports(reports, *, target, model):
             'findings': [row for report in reports for row in report['findings']]}
 
 
+def _shared_pulse_constraints(reports, members, opcode, values, registry):
+    """Keep the member checks as evidence. A sibling-only violation needs a CPU selection."""
+    from plc.motion_diagnostics import verified_pulse_definitions
+    operands = values.get('$OPERANDS') if isinstance(values, Mapping) else None
+    if not isinstance(operands, (list, tuple)):
+        return
+    definitions = verified_pulse_definitions(registry, members, opcode, len(operands))
+    if not definitions:
+        return
+    frequencies = definitions[0].pulse_output.frequency_operand_indexes
+    facts = {group.id: group for spec in definitions for group in spec.definition_facts
+             if group.dimension in {'constraints.numeric_ranges', 'constraints.core_contract'}}
+    # Qualify only a frequency that actually passed on the other member.
+    # Distance, pulse count and any unrelated literal errors remain blocking.
+    passed = {bound.get('operand_index') for report in reports if report['status'] != 'failed'
+              for check in report['checks'] if check['status'] == 'passed' and check.get('fact_id') in facts
+              for bound in facts[check['fact_id']].value.get('ranges', [])}
+
+    def conditional(row):
+        if row.get('severity') != 'error':
+            return False
+        rule = facts.get(row.get('fact_id'))
+        if rule and rule.dimension == 'constraints.core_contract':
+            return rule.value.get('checker') == 'pulse_hardware'
+        if not rule or row.get('reason') != 'operand_outside_numeric_range':
+            return False
+        failed = {b.get('operand_index') for b in rule.value.get('ranges', [])
+                  if _numeric_range_check({'ranges': [b]}, values)[0] == 'failed'}
+        return bool(failed) and failed <= passed.intersection(frequencies)
+
+    for report in reports:
+        if report['status'] != 'failed':
+            continue
+        report['findings'] = [
+            {**row, 'status': 'unverified', 'severity': 'unverified',
+             'reason': 'pulse_cpu_required', 'message': 'pulse_cpu_required'}
+            if conditional(row) else row for row in report['findings']]
+        if not any(row.get('severity') == 'error' for row in report['findings']):
+            report['status'] = 'unverified'
+
+
 def _context_value(context, path):
     value = context
     for part in path.split('.'):
@@ -313,16 +354,22 @@ def _address(token, model):
 
 def _documented_pulse_output_path(rule, values, context, model):
     """Check documented output paths without certifying wiring or motion state."""
-    from plc.validation import (parse_device_address, _profile_output_is_transistor,
-                                _profile_output_is_relay, _profile_has_high_speed_output_adapter,
-                                _profile_high_speed_output_adapter_count)
+    from plc.validation import parse_device_address
+    from plc.hardware_profiles import pulse_adapter_configuration
+    from plc.motion_diagnostics import (
+        FX3_DIRECTION_DEVICES, adapter_direction_output, direction_destination, output_kind,
+    )
     profile = context.get('hardware') or context.get('hardware_profile')
     if not isinstance(profile, Mapping) or not profile:
         return 'unverified', 'pulse_hardware_context_required'
     family = profile.get('plc_family')
-    if family and str(family).upper() != model:
+    if family and str(family).upper() != model and not (
+            model in {'FX3U', 'FX3UC'} and str(family).upper() == 'FX3U/FX3UC'):
         return 'failed', 'pulse_hardware_model_mismatch'
-    adapter_present = _profile_has_high_speed_output_adapter(profile)
+    installation = pulse_adapter_configuration(profile)
+    if installation.state == 'conflict':
+        return 'unverified', 'pulse_adapter_configuration_conflict'
+    adapter_present = installation.state in {'quantity_unknown', 'configured'}
     adapter = rule.get('high_speed_output_adapter')
     if not isinstance(adapter, Mapping):
         if adapter_present:
@@ -330,7 +377,6 @@ def _documented_pulse_output_path(rule, values, context, model):
         adapter = {}
     if adapter_present and adapter.get('allowed') is False:
         return 'failed', 'pulse_output_adapter_not_supported_by_model'
-    adapter_count = _profile_high_speed_output_adapter_count(profile)
     tokens = values.get('$OPERANDS', ())
     pulse_index, direction_index = rule['pulse_output_operand_index'], rule['direction_output_operand_index']
     if max(pulse_index, direction_index) >= len(tokens):
@@ -339,29 +385,34 @@ def _documented_pulse_output_path(rule, values, context, model):
     if pulse is None or pulse[0] != 'Y':
         return 'unverified', 'pulse_output_address_binding_required'
     pulse_name = 'Y' + format(pulse[1], 'o')
-    direction = parse_device_address(tokens[direction_index], model)
+    # K pp. 166–167, 187–188 distinguish software D2 (including Dn.b)
+    # from the physical direction output on a selected adapter.
+    destination, direction = direction_destination(tokens[direction_index], model)
     allowed_directions = rule.get('software_direction_destinations')
-    if direction is not None and allowed_directions and direction[0] not in allowed_directions:
+    if not allowed_directions and model in {'FX3U', 'FX3UC'}:
+        allowed_directions = FX3_DIRECTION_DEVICES
+    if destination is None:
+        return 'unverified', 'pulse_direction_address_binding_required'
+    if allowed_directions and destination not in allowed_directions:
         return 'failed', 'pulse_direction_device_not_source_supported'
+    if direction == pulse_name:
+        return 'failed', 'pulse_direction_output_conflict'
     main = rule['main_unit']
     needed = adapter.get('adapter_count_required', {}).get(pulse_name)
-    use_adapter = adapter_present and type(needed) is int and adapter_count >= needed
+    use_adapter = installation.covers(needed) if type(needed) is int else False
+    if use_adapter is None and adapter_present:
+        return 'unverified', 'pulse_output_adapter_quantity_required'
     if use_adapter:
         path = adapter
-        expected = adapter.get('direction_output_pairs', {}).get(pulse_name)
-        if direction is not None and direction[0] == 'Y' and expected:
-            if 'Y' + format(direction[1], 'o') != expected:
-                return 'failed', 'pulse_adapter_direction_output_pair_mismatch'
+        expected = adapter.get('direction_output_pairs', {}).get(pulse_name) or adapter_direction_output(model, pulse[1])
+        if expected and direction != expected:
+            return 'failed', 'pulse_adapter_direction_output_pair_mismatch'
     else:
-        # An omitted module list does not establish that no adapter is fitted.
-        absence_known = (profile.get('positioning_module_quantity') == 0
-                         or 'modules' in profile and profile['modules'] == []
-                         or adapter_present)
-        relay_or_triac = (_profile_output_is_relay(profile)
-                          or 'triac' in str(profile.get('output_type', '')).casefold())
-        if relay_or_triac and absence_known:
+        if installation.state == 'unknown' and adapter.get('allowed') is not False:
+            return 'unverified', 'pulse_output_type_and_adapter_configuration_required'
+        if output_kind(profile) in {'relay', 'triac'}:
             return 'failed', 'pulse_transistor_output_or_adapter_required'
-        if not _profile_output_is_transistor(profile) or not absence_known:
+        if output_kind(profile) != 'transistor':
             return 'unverified', 'pulse_output_type_and_adapter_configuration_required'
         if pulse_name not in main['pulse_devices']:
             return 'failed', ('pulse_output_adapter_count_insufficient' if adapter_present
@@ -1947,7 +1998,7 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 okay = number % value['divisor'] == 0
                 return outcome(group, 'passed' if okay else 'failed', '' if okay else value['rule'])
             if group.dimension == 'constraints.core_contract' and value.get('checker') == 'pulse_hardware':
-                if plc_model != 'FX3U':
+                if plc_model not in {'FX3U', 'FX3UC'}:
                     return outcome(group, 'unverified', 'pulse_hardware_model_profile_required')
                 profile = context.get('hardware') or context.get('hardware_profile')
                 if not profile:
@@ -1955,22 +2006,19 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 tokens = values.get('$OPERANDS')
                 if tokens is None or any(token is None for token in tokens):
                     return outcome(group, 'unverified', 'operand_device_binding_required')
-                from plc.validation import _validate_fx3u_pulse_hardware, PLCJsonValidationError
-                from plc.validation import _profile_output_is_transistor, _profile_output_is_relay, _profile_high_speed_output_adapter_count
-                if (not _profile_output_is_transistor(profile) and not _profile_output_is_relay(profile)
-                        and not _profile_high_speed_output_adapter_count(profile)):
-                    return outcome(group, 'unverified', 'pulse_output_type_or_adapter_required')
+                from plc.motion_diagnostics import fx3_pulse_findings
                 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
                 form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(target, cpu=plc_model)
-                if form is None or form.spec.contract_coverage().get('hardware_applicability') != 'source_verified':
+                if (form is None or not form.spec.pulse_output or
+                        form.spec.contract_coverage().get('hardware_applicability') != 'source_verified'):
                     return outcome(group, 'unverified', 'pulse_hardware_contract_not_source_checked')
                 actual = [f"K{values['$' + str(i)]}" if type(values.get('$' + str(i))) is int else token
                           for i, token in enumerate(tokens)]
-                rungs = [{'branches': [{'outputs': [{'type': 'APP_INSTR', 'opcode': target, 'operands': actual}]}]}]
-                try:
-                    _validate_fx3u_pulse_hardware(rungs, {'hardware_profile': profile})
-                except PLCJsonValidationError as error:
-                    return outcome(group, 'failed', str(error))
+                findings = fx3_pulse_findings(form.spec, target, actual, profile, plc_model)
+                if findings:
+                    finding = findings[0]
+                    return outcome(group, 'failed' if finding['severity'] == 'error' else 'unverified',
+                                   finding['reason'])
                 return outcome(group, 'passed')
             if group.dimension == 'constraints.shift_count':
                 return outcome(group, *_fx_shift_count(group, values, target, plc_model, language))
@@ -2102,12 +2150,19 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
         registry = DEFAULT_INSTRUCTION_REGISTRY
     opcode, plc_model = str(opcode).strip().upper(), str(plc_model).strip().upper()
+    if language == 'ladder' and plc_model == 'FX3U/FX3UC':
+        from plc.motion_diagnostics import fx3_validation_target
+        plc_model = fx3_validation_target(plc_model, context)
     members = _cpu_members(plc_model)
     if len(members) > 1:
-        return _combined_reports([check_instruction_constraints(opcode, values, plc_model=model, language=language,
+        reports = [check_instruction_constraints(opcode, values, plc_model=model, language=language,
             version=version, context=context, phase=phase, registry=registry,
             root_dimensions=root_dimensions, signature_cache=signature_cache)
-            for model in members], target=opcode, model=plc_model)
+            for model in members]
+        if (plc_model == 'FX3U/FX3UC' and language == 'ladder' and phase == 'input'
+                and len({r['status'] == 'failed' for r in reports}) > 1):
+            _shared_pulse_constraints(reports, members, opcode, values, registry)
+        return _combined_reports(reports, target=opcode, model=plc_model)
     if not registry.fact_bundle_current():
         return _stale_report(opcode)
     native_input = (str(language).lower() == 'ladder' and phase == 'input'
@@ -2567,6 +2622,8 @@ def instruction_program_accesses(ladder, *, plc_model):
 def inspect_ladder_constraints(ladder, *, plc_model, context=None, root_dimensions=None):
     from plc.ir import lower_rung_instructions
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    from plc.motion_diagnostics import fx3_validation_target
+    plc_model = fx3_validation_target(plc_model, context)
     reports = []
     context = {**(context or {}), 'project_mode': 'native_ladder', 'program_context': 'ladder',
                'program_accesses': instruction_program_accesses(ladder, plc_model=plc_model)}

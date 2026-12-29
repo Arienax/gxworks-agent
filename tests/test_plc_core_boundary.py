@@ -1426,6 +1426,8 @@ def test_shared_ladder_tools_report_missing_profile_without_counting_a_program_e
     assert report['available'] is False and report['valid'] is False
     assert report['status'] == 'unverified' and report['plc_model'] == cpu
     assert report['counts']['error'] == 0 and report['reason'] == 'validation_profile_unavailable'
+    with pytest.raises(ValidationProfileUnavailableError):
+        core.patch_program(program, _modify_patch(program))
     # Direct compilation still fails closed and creates no compiled program.
     with pytest.raises(ValidationProfileUnavailableError):
         core.compile_project(program, tmp_path / 'compiled')
@@ -1489,6 +1491,69 @@ def test_network_patch_supports_add_modify_and_delete_with_structured_diff():
         "~",
     ]
     assert candidate["diagnostics"]["valid"] is True
+
+
+@pytest.mark.parametrize("direction", ["Y4", "Y0"])
+def test_patch_unrelated_network_preserves_missing_motion_configuration_but_rejects_conflict(direction):
+    move = _rung(1, "X0", "Y0", "")
+    move["branches"][0]["outputs"] = [
+        {"type": "APP_INSTR", "opcode": "DRVI", "operands": ["K5000", "K2000", "Y0", direction]}]
+    program = build_plc_ir({"device_comments": {}, "rungs": [move, _rung(2, "X1", "Y10", "")]},
+                           plc_model="FX3U")
+    patch = _modify_patch(program)
+    patch["operations"][0].update(network="N0002", ladder=_rung(2, "X2", "Y10", ""))
+    core = PLCCore()
+    if direction == "Y0":
+        with pytest.raises(ValueError, match="must not reuse pulse output"):
+            core.patch_program(program, patch, confirmed_spec=None)
+        return
+    result = core.patch_program(program, patch, confirmed_spec=None)
+    assert result["diff"]["modified"] == ["N0002"]
+    assert result["candidate_ir"]["networks"][0]["ladder"] == program["networks"][0]["ladder"]
+    validation = result["diagnostics"]
+    assert validation == core.validate_project(result["candidate_ir"])
+    assert not validation["valid"] and validation["status"] == "unverified"
+    assert validation["counts"]["error"] == 0
+    pending, = validation["motion_diagnostics"]
+    assert pending["severity"] == "unverified" and pending["rung_id"] == 1
+    assert set(pending["missing_fields"]) == {"modules", "output_type"}
+
+
+@pytest.mark.parametrize("mapping", ["", "M0 drives Y4"])
+def test_patch_unrelated_coil_preserves_physical_direction_review_with_or_without_mapping(mapping):
+    move = _rung(1, "X0", "Y0", "")
+    move["branches"][0]["outputs"] = [
+        {"type": "APP_INSTR", "opcode": "DRVI", "operands": ["K5000", "K2000", "Y0", "M0"]}]
+    program = build_plc_ir({"device_comments": {}, "rungs": [move, _rung(2, "X1", "Y10", "")]},
+                           plc_model="FX3U")
+    spec = {"hardware_profile": {"output_type": "transistor", "modules_state": "none",
+                                 "motion_wiring_mapping": mapping}}
+    patch = _modify_patch(program)
+    patch["operations"][0].update(network="N0002", ladder=_rung(2, "X2", "Y10", ""))
+    core = PLCCore()
+    original = core.validate_project(program, spec)
+    result = core.patch_program(program, patch, confirmed_spec=spec)
+    assert result["diff"]["modified"] == ["N0002"]
+    validation = result["diagnostics"]
+    assert not validation["valid"] and validation["status"] == "unverified" and validation["counts"]["error"] == 0
+    assert validation["motion_diagnostics"] == original["motion_diagnostics"]
+    row, = validation["motion_diagnostics"]
+    assert row["severity"] == "unverified" and row["rung_id"] == 1
+    assert row["reason"] == "pulse_physical_direction_routing_and_axis_configuration_required"
+    assert row["missing_fields"] == ([] if mapping else ["motion_wiring_mapping"])
+
+
+@pytest.mark.parametrize("extra", [
+    {"status": "failed"}, {"available": False}, {"error": "independent validation failure"},
+    {"counts": {"error": 1, "unverified": 1}}, {"counts": {"error": 0, "unverified": 2}},
+])
+def test_motion_missing_fields_cannot_mask_other_patch_failures(monkeypatch, extra):
+    program, core = _program(), PLCCore()
+    validation = {"valid": False, "status": "unverified", "counts": {"error": 0, "unverified": 1},
+                  "motion_diagnostics": [{"severity": "unverified", "missing_fields": ["modules"]}], **extra}
+    monkeypatch.setattr(core, "validate_project", lambda *_: validation)
+    with pytest.raises(ValueError, match="候选补丁未通过"):
+        core.patch_program(program, _modify_patch(program))
 
 
 def test_tool_runtime_hides_candidate_ir_from_model_but_keeps_it_for_ui():
@@ -1769,7 +1834,89 @@ def test_create_program_candidate_defers_hardware_heuristics_to_review():
     core = PLCCore()
     candidate = core.create_program_candidate(ladder, plc_model="FX3U", confirmed_spec=spec)
     assert candidate["diagnostics"]["valid"]
+    assert candidate["diagnostics"]["motion_diagnostics"][0]["missing_fields"] == ["modules"]
     assert not core.validate_project(candidate["candidate_ir"], spec)["valid"]
+
+
+@pytest.mark.parametrize("pulse,direction,first,conflict", [
+    ("Y0", "Y0", True, True), ("Y0", "Y4", True, False),
+    ("Y1", "Y6", False, False), ("Y1", "Y1", False, True),
+])
+def test_candidate_motion_matches_full_validation_at_materialized_location(pulse, direction, first, conflict):
+    from plc.validation import PLCJsonValidationError, validate_ladder_full
+    from plc.hardware_profiles import build_hardware_profile
+
+    spec = {"hardware_profile": build_hardware_profile({"parameters": [
+        {"id": "output_type", "value": "transistor"}, {"id": "modules", "value": []},
+    ]}, "FX3U")}
+    assert spec["hardware_profile"]["modules_state"] == "none"
+    motion = _rung(42, "X0", pulse, "axis")
+    motion["branches"][0]["outputs"] = [
+        {"type": "APP_INSTR", "opcode": "DRVI", "operands": ["K5000", "K2000", pulse, direction]}]
+    lamp = _rung(7, "X1", "Y10", "DRVI Y0 Y0")
+    ladder = {"device_comments": {}, "rungs": [motion, lamp] if first else [lamp, motion]}
+    core = PLCCore()
+    candidate = core.create_program_candidate(ladder, plc_model="FX3U", confirmed_spec=spec)
+    result = candidate["diagnostics"]
+    full = core.validate_project(candidate["candidate_ir"], spec)
+    assert candidate["validation_profile"] == "generation_structural" and result["structural_checks_passed"]
+    assert result["valid"] == full["valid"] == (not conflict)
+    assert result["motion_diagnostics"] == full["motion_diagnostics"]
+    assert result["counts"]["error"] == full["counts"]["error"] == int(conflict)
+    if not conflict:
+        assert result["motion_diagnostics"] == [] and not result["counts"]["warning"]
+        return
+    item, = result["motion_diagnostics"]
+    assert item in result["findings"] and item in full["findings"]
+    assert item["reason"] == "pulse_direction_output_conflict"
+    assert item["path"] == f"$.rungs[{0 if first else 1}].branches[0].outputs[0].operands[3]"
+    assert (item["rung_id"], item["branch_id"], item["operand_index"]) == (42, 1, 3)
+    assert item["opcode"] == "DRVI" and item["operands"][-2:] == [pulse, direction]
+    with pytest.raises(PLCJsonValidationError) as raised:
+        validate_ladder_full(ir_to_ladder(candidate["candidate_ir"]), "FX3U", spec)
+    assert raised.value.path == item["path"]
+    assert str(raised.value) == full["error"] == f"{item['path']}: {item['message']}"
+
+
+def test_motion_findings_survive_an_independent_full_validation_failure():
+    core = PLCCore()
+    spec = {"hardware_profile": {"output_type": "transistor", "modules_state": "none"}}
+    motion = _rung(3, "X2", "Y0", "")
+    motion["branches"][0]["outputs"] = [
+        {"type": "APP_INSTR", "opcode": "DRVI", "operands": ["K20", "K500", "Y0", "Y0"]}]
+    ladder = {"device_comments": {}, "rungs": [
+        _rung(1, "X0", "Y10", ""), _rung(2, "X1", "Y10", ""), motion]}
+    candidate = core.create_program_candidate(ladder, plc_model="FX3U", confirmed_spec=spec)
+    full = core.validate_project(candidate["candidate_ir"], spec)
+    assert "duplicate COIL Y10" in full["error"]
+    assert full["motion_diagnostics"] == candidate["diagnostics"]["motion_diagnostics"]
+    assert full["motion_diagnostics"][0]["rung_id"] == 3
+    assert full["counts"]["error"] >= 2
+
+
+def test_motion_partial_edits_recheck_changed_and_untouched_rungs_without_mutation():
+    spec = {"hardware_profile": {"output_type": "transistor", "modules_state": "none"}}
+    core = PLCCore()
+    old = _program(two_networks=True)
+    before = copy.deepcopy(old)
+    changed = _rung(2, "X1", "Y1", "")
+    changed["branches"][0]["outputs"] = [
+        {"type": "APP_INSTR", "opcode": "DRVI", "operands": ["K20", "K500", "Y1", "Y1"]}]
+
+    def edit(program, rung):
+        return core.create_program_candidate({"mode": "partial", "rungs": [rung], "device_comments": {},
+                                              "delete_rung_ids": []}, plc_model="FX3U",
+                                             previous_program=program, confirmed_spec=spec)
+
+    invalid = edit(old, changed)
+    row, = invalid["diagnostics"]["motion_diagnostics"]
+    assert old == before and row["rung_id"] == 2 and row["path"].startswith("$.rungs[1].")
+    unrelated = edit(invalid["candidate_ir"], _rung(1, "X0", "Y10", "lamp"))
+    assert unrelated["diagnostics"]["motion_diagnostics"] == [row]
+    changed["branches"][0]["outputs"][0]["operands"][-1] = "Y6"
+    corrected = edit(unrelated["candidate_ir"], changed)
+    assert corrected["diagnostics"]["motion_diagnostics"] == []
+    assert core.validate_project(corrected["candidate_ir"], spec)["valid"]
 
 
 def test_create_program_candidate_retains_nonblocking_static_diagnostics(monkeypatch):

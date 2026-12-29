@@ -14,7 +14,7 @@ from inspection.models import (
     normalize_inspection_report,
     normalize_plc_model,
 )
-from plc.validation import ApproachContractValidationError, PLCJsonValidationError, validate_ladder_full
+from plc.validation import ApproachContractValidationError, MotionValidationError, PLCJsonValidationError, validate_ladder_full
 from plc.review import findings_to_dicts, review_ladder
 
 
@@ -178,7 +178,7 @@ _STATIC_TO_LEGACY_CATEGORY = {
 }
 
 
-def _static_findings(ladder, confirmed_spec, plc_model):
+def _static_findings(ladder, confirmed_spec, plc_model, motion=()):
     """Return P4/P5 findings, suppressing equivalent legacy report rows."""
 
     from plc.ir import build_plc_ir
@@ -199,9 +199,21 @@ def _static_findings(ladder, confirmed_spec, plc_model):
     for key in ('cpu_version', 'software_version'):
         context.pop(key, None)
     context.update(_confirmed_instruction_versions(confirmed_spec))
+    # Several owner facts can invoke the same pulse checker. The located
+    # motion entry already carries its verdict. Keep independent constraints
+    # and the same violation on another output or rung.
+    reported = {
+        (row["path"].rsplit(".", 1)[0], row["opcode"], reason, row["severity"] == "error")
+        for row in motion
+        for reason in (row["reason"], *row["conditions"].get("member_reasons", {}).values())
+    }
     for report in inspect_ladder_constraints(ladder, plc_model=plc_model,
             context=context):
         for finding in report['findings']:
+            if (finding.get("dimension") in {"constraints.core_contract", "constraints.numeric_ranges"}
+                    and (report["path"], report["target"], finding["message"], finding["severity"] == "error")
+                    in reported):
+                continue
             findings.append({'source': 'local', 'code': finding['code'],
                 'severity': 'error' if finding['severity'] == 'error' else 'info',
                 'category': 'instruction_constraints_' + report['status'],
@@ -297,12 +309,18 @@ def run_local_inspection(
 
     findings = list(source_findings)
     hard_validation_passed = True
+    motion = []
     try:
         validate_ladder_full(
             ladder,
             plc_model=model,
             confirmed_spec=confirmed_spec,
+            motion_diagnostics=motion,
         )
+    except MotionValidationError:
+        # This is a well-formed program. Report every located conflict below
+        # and retain the independent read-only review.
+        pass
     except ApproachContractValidationError as error:
         # The full validator checks the strategy contract after structural and
         # instruction checks. Keep this error while inspecting valid logic.
@@ -310,6 +328,16 @@ def run_local_inspection(
     except (PLCJsonValidationError, TypeError, ValueError) as error:
         hard_validation_passed = False
         findings.append(_hard_validation_finding(error, ladder))
+
+    for item in motion:
+        severity = item["severity"]
+        findings.append({
+            "source": "local", "code": item["code"], "category": "motion",
+            "severity": "info" if severity == "unverified" else severity,
+            "title": {"error": "运动输出冲突", "warning": "运动配置待核对", "unverified": "运动输出条件未验证"}[severity],
+            "message": item["message"], "rung_ids": [item["rung_id"]], "json_paths": [item["path"]],
+            "evidence": [json.dumps(item, ensure_ascii=False)], "motion_diagnostic": item, "fixable": False,
+        })
 
     # Structural/instruction failures would produce secondary warnings; a
     # strategy mismatch leaves valid logic available for independent checks.
@@ -324,7 +352,7 @@ def run_local_inspection(
             )
         )
         _program, deterministic_findings = _static_findings(
-            ladder, confirmed_spec, model
+            ladder, confirmed_spec, model, motion
         )
         static_signatures = {
             (

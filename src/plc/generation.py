@@ -4,8 +4,8 @@
 
 """Model-free generation acceptance shared by the API and engineering tools.
 
-The API fast path is authoritative: representation checks are blocking;
-engineering findings belong to review and do not trigger model retries.
+Representation errors block the structural fast path. Motion findings
+travel separately so callers can scope a correction or retain a draft.
 """
 from __future__ import annotations
 
@@ -266,11 +266,13 @@ def prepare_ladder_candidate(
                     raise PLCJsonValidationError("$.rungs: contract repair introduced out-of-scope devices " + ", ".join(sorted(outside_devices)))
             _enforce_structural_repair_semantics(previous_ladder, submitted)
 
+    from plc.motion_diagnostics import analyze_motion, fx3_validation_target
+    validation_cpu = fx3_validation_target(plc_model, confirmed_spec)
     normalization_scope = None
     if parsed.get("mode") == "partial":
         if previous_ladder is None:
             raise PLCJsonValidationError('$.mode: received "partial" without a previous ladder')
-        validate_ladder_partial_structure(parsed, plc_model=plc_model)
+        validate_ladder_partial_structure(parsed, plc_model=validation_cpu)
         normalization_scope = {rung["rung_id"] for rung in parsed.get("rungs", [])}
         parsed = materialize_partial(previous_ladder, parsed)
     elif previous_ladder is not None:
@@ -291,7 +293,7 @@ def prepare_ladder_candidate(
             messages.append(tr('已规范为 Q 系原生整数算术形式：') + '；'.join(native_forms))
     progress(tr('程序已生成，开始验证。将按已有规格和验收用例检查逻辑与动作时序。'))
     try:
-        validate_ladder_candidate_structure(parsed, plc_model=plc_model, require_catalogued_instructions=True)
+        validate_ladder_candidate_structure(parsed, plc_model=validation_cpu, require_catalogued_instructions=True)
     except PLCJsonValidationError as error:
         # Only this pass still addresses the submitted networks. Normalization
         # below may split or merge them, even when their total count is stable.
@@ -301,7 +303,7 @@ def prepare_ladder_candidate(
         raise
     from plc.condition_normalizer import normalize_shared_conditions
     parsed, normalization = normalize_shared_conditions(parsed, allowed_rung_ids=normalization_scope, plc_model=plc_model)
-    validate_ladder_candidate_structure(parsed, plc_model=plc_model, require_catalogued_instructions=True)
+    validate_ladder_candidate_structure(parsed, plc_model=validation_cpu, require_catalogued_instructions=True)
 
     if candidate_origin == CONFIRMED_AGENT_ORIGIN:
         from plc.specification.semantic_validation import validate_confirmed_semantics
@@ -337,6 +339,8 @@ def prepare_ladder_candidate(
                            semantic_requirements=semantics,
                            _canonicalize_devices=previous_ladder is None and not repair_mode)
     validate_plc_ir(program, validate_ladder=False)
+    motion = analyze_motion(parsed["rungs"], plc_model, confirmed_spec)
+    messages.extend(f"{row['path']}: {row['message']}" for row in motion if row["severity"] == "error")
     from simulator.bounded import check_confirmed_behavior
     behavior_check = check_confirmed_behavior(program, confirmed_spec, traces=behavior_traces)
     return {
@@ -345,6 +349,7 @@ def prepare_ladder_candidate(
         "validation_messages": messages,
         "normalization": normalization_summary(normalization),
         "validation_profile": GENERATION_VALIDATION_PROFILE,
+        "motion_diagnostics": motion,
         "semantic_validation": semantic_validation,
         "behavior_check": behavior_check,
         "candidate_origin": candidate_origin,

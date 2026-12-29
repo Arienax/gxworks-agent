@@ -181,7 +181,8 @@ def validate_ladder_candidate(artifacts):
     return current
 
 
-def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程', revision=1, write_report=None):
+def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程', revision=1, write_report=None,
+                      confirmed_spec=None):
     """Freeze the original whole project and a selected source projection."""
     if not isinstance(raw, (bytes, bytearray)) or not 0 < len(raw) <= 30 * 1024 * 1024:
         raise GXWFormatError('GXW source candidate must contain 1 byte to 30 MiB')
@@ -211,7 +212,7 @@ def prepare_candidate(output, *, raw, program=None, summary='导入 GXW 工程',
             'validation': {'native_compile': 'not_run', 'runtime': 'not_run'}}
         if write_report is not None:
             report.update(copy.deepcopy(write_report))
-        validation = dict(PLCCore().validate_project(ir))
+        validation = dict(PLCCore().validate_project(ir, confirmed_spec))
         validation.update(offline_write='passed' if write_report is not None else 'source_preserved',
             write_backend='offline', source_format=ir['source']['format'], st_translation='unavailable',
             source_readback='matched', gx_compile='not_run', native_save='not_run',

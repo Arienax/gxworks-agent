@@ -48,12 +48,12 @@ class ProjectSession(SessionStore):
             parent = self.get_version(project_id, metadata['parent_version_id']) or {}
             if parent.get('source_program_bindings'):
                 metadata.setdefault('source_program_bindings', copy.deepcopy(parent['source_program_bindings']))
+        spec = metadata.setdefault('confirmed_spec_snapshot', copy.deepcopy(project.get('confirmed_spec')))
         if metadata.get('source_candidate_id') or metadata.get('delivery_requested'):
             from application.gxw_delivery import finalize_saved
             finalize_saved(self.version_dir(project_id, version_id), metadata)
-            if metadata.get('activation_blocked'):
-                activate = False
-        spec = metadata.setdefault('confirmed_spec_snapshot', copy.deepcopy(project.get('confirmed_spec')))
+        if metadata.get('activation_blocked'):
+            activate = False
         if spec:
             from plc.ir import canonical_sha256
             metadata.setdefault('confirmed_spec_hash', canonical_sha256(spec))

@@ -237,8 +237,7 @@ def _validate_current_program(
         context.ladder,
         report_type="program_review",
         request={"review_focus": "Agent 请求校验当前程序"},
-        confirmed_spec=(context.version or {}).get("confirmed_spec_snapshot")
-        or context.project.get("confirmed_spec"),
+        confirmed_spec=_confirmed_spec(context),
         plc_model=context.plc_model,
         base_version_id=context.version_id or None,
         trigger="agent_tool",
@@ -262,6 +261,7 @@ def _validate_current_program(
                     "suggestion",
                     "rung_ids",
                     "devices",
+                    *(("motion_diagnostic", "json_paths") if "motion_diagnostic" in finding else ()),
                     *(("addresses", "network_refs", "json_paths", "evidence")
                       if finding.get("code") in SCAN_RULES else ()),
                 )
@@ -269,8 +269,12 @@ def _validate_current_program(
             }
         )
     counts = {"error": 0, "warning": 0, "info": 0, "unverified": 0}
+    motion = []
     for finding in report.get("findings") or []:
         severity = str((finding or {}).get("severity") or "").lower()
+        if diagnostic := finding.get("motion_diagnostic"):
+            motion.append(diagnostic)
+            severity = diagnostic["severity"]
         if severity in counts:
             counts[severity] += 1
     from plc.validation import SUPPORTED_PLC_MODELS
@@ -290,6 +294,7 @@ def _validate_current_program(
         "summary": str(report.get("summary") or ""),
         "counts": counts,
         "finding_count": len(report.get("findings") or []),
+        "motion_diagnostics": motion,
         "findings": findings,
         "findings_truncated": len(report.get("findings") or []) > len(findings),
         "base_json_hash": report.get("base_json_hash")
