@@ -128,6 +128,43 @@ def test_delivery_selects_two_runs_of_one_version_and_locates_a_failed_step(vers
         wb.operation_status(pid, version_id=child, run_ids=[first])
 
 
+@pytest.mark.parametrize("gateway", [True, False])
+@pytest.mark.parametrize("expected", [1, 0])
+def test_simulator2_delivery_with_fault_injection(gateway, expected):
+    from application.engineering_delivery import gx2_delivery, gx2_scenarios
+    from simulator import InMemoryTestBackend, PLCTestRunner, normalize_test_suite
+    from simulator.verification import evaluate_suite_result
+    from tests.test_simulator_verification import _logic
+
+    backend = InMemoryTestBackend(on_write=_logic)
+    if gateway:
+        backend.backend_kind = "gx_simulator2_gateway"
+    suite = normalize_test_suite({"tests": [dict(name="fault", initial={"X0": 0},
+        fault_injections=[dict(type="stuck_on", device="X0", at_ms=15)],
+        steps=[dict(at_ms=35, expect={"Y0": expected})])]})
+    result = PLCTestRunner(backend).run_suite(suite)
+    evidence = dict(binding={"run_id": "run"}, suite=suite, result=result,
+                    verification=evaluate_suite_result(suite, result))
+    scenarios = gx2_scenarios(evidence, {"networks": [dict(id="N1", writes=["Y0"])]})
+    row, = scenarios
+    assert row["environment"] == ["fault_injection_wrapper:" + backend.backend_kind]
+    assert row["status"] == ("passed" if expected == 1 else "failed")
+    if expected == 0:
+        assert row["failure"]["writers"] == [dict(network="N1", address="Y0")]
+        assert row["repair_allowed"] is gateway
+    goal = gx2_delivery("p", {"id": "v"}, scenarios=scenarios, required_checks=["simulator2"])
+    assert goal["checks"]["simulator2"] == goal["goal_status"] == (row["status"] if gateway else "blocked")
+
+
+@pytest.mark.parametrize("environment", [[], ["gx_simulator2_gateway", "test_memory_not_plc_simulator"]])
+def test_simulator2_delivery_blocks_empty_or_mixed_backends(environment):
+    from application.engineering_delivery import gx2_delivery
+
+    goal = gx2_delivery("p", {"id": "v"}, scenarios=[dict(status="passed", environment=environment)],
+                        required_checks=["simulator2"])
+    assert goal["checks"]["simulator2"] == goal["goal_status"] == "blocked"
+
+
 @pytest.mark.parametrize("independent", ["assertion", "invariant", None])
 def test_delivery_selects_independent_failure_before_loopback(independent):
     from application.engineering_delivery import gx2_scenarios

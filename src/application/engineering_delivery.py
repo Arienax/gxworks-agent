@@ -11,6 +11,8 @@ import os
 from application.workspace import canonical_hash
 from plc.scenario_evidence import failure_evidence
 
+_SIMULATOR2_BACKENDS = frozenset({"gx_simulator2_gateway", "fault_injection_wrapper:gx_simulator2_gateway"})
+
 
 def native_compile_summary(*, errors=None, warnings=None, check_warnings=None, check_program_enabled=None):
     """Keep native counters independent of delivery status and truncated diagnostic rows."""
@@ -132,7 +134,7 @@ def gx2_scenarios(evidence, program):
             if failure:
                 row["failure"] = failure
                 row["repair_allowed"] = bool(not failure.get("self_written")
-                                             and case["backend_kind"] == "gx_simulator2_gateway"
+                                             and case["backend_kind"] in _SIMULATOR2_BACKENDS
                                              and verification["program_repair_allowed"] and failure["writers"])
         rows.append(row)
     return rows
@@ -154,7 +156,8 @@ def gx2_delivery(project_id, version, *, scenarios=(), required_checks=None, hel
         required.append("scenarios")
     if "simulator2" in required:
         checks["simulator2"] = _verdict(
-            row["status"] if row.get("environment") == ["gx_simulator2_gateway"] else "blocked"
+            row["status"] if bool(row.get("environment")) and set(row["environment"]) <= _SIMULATOR2_BACKENDS
+            else "blocked"
             for row in scenarios) if scenarios else "not_run"
     if held_out is not None:
         required.append("held_out")
