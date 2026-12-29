@@ -42,13 +42,24 @@ def test_cpu_profile_scope_does_not_hide_duplicate_output_writers(model):
 
 @pytest.mark.parametrize('model', ['Q02', 'L06', 'FX2N'])
 def test_multiple_latch_writers_preserve_cpu_profile_scope(model):
+    from knowledge.mode import is_references_only
+    from plc.instruction_constraints import check_instruction_constraints
     program = ladder(rung(1, [{'type': 'NO', 'address': 'M0'}], [instruction('SET', ['M21'])]),
                      rung(2, [{'type': 'NC', 'address': 'M0'}], [instruction('RST', ['M21'])]))
     report = run_local_inspection(program, plc_model=model)
     assert report['plc_model'] == model
     assert report['status'] == 'local_only'
     categories = {(finding['category'], finding['severity']) for finding in report['findings']}
-    assert categories == ({('instruction_constraints_unverified', 'info')} if model == 'FX2N' else set())
+    if model == 'FX2N' and is_references_only():
+        # A missing fact is visible on explicit lookup. Review aggregates
+        # actual checks and must not emit one empty report per latch.
+        for op in ('SET', 'RST'):
+            result = check_instruction_constraints(op, {'$OPERANDS': ['M21']}, plc_model=model, language='ladder')
+            assert result['status'] == 'unverified' and result['checks'] == []
+            assert result['findings'][0]['code'] == 'PLC_RULE_COVERAGE'
+        assert categories == set()
+    else:
+        assert categories == ({('instruction_constraints_unverified', 'info')} if model == 'FX2N' else set())
 
 
 def rung(rung_id, inputs=None, outputs=None, header=None, shared=None, note=""):

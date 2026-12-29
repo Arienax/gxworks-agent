@@ -427,10 +427,10 @@ def test_engineering_platform_rejects_unregistered_composites_and_aliases(invali
 
 @pytest.mark.parametrize('cpu,valid,invalid', [
     ('FX5U', {'X10': ('X', 8, None), 'Y1777': ('Y', 1023, None),
-              'SM400': ('SM', 400, None), 'SD0': ('SD', 0, None),
+              'SM400': ('SM', 400, None), 'SM5000': ('SM', 5000, None), 'SD0': ('SD', 0, None),
               'D0.0': ('D', 0, 0), 'LC1023': ('LC', 1023, None), 'LZ11': ('LZ', 11, None),
               'LCC0': ('LCC', 0, None), 'W0.F': ('W', 0, 15)},
-     ('X8', 'Y2000', 'LC1024', 'LZ12', 'D0.10', 'X0.0', 'SM5000')),
+     ('X8', 'Y2000', 'LC1024', 'LZ12', 'D0.10', 'X0.0', 'SM5000.A')),
     ('R04CPU', {'X2FFF': ('X', 12287, None), 'Y1A': ('Y', 26, None),
                 'DXF': ('DX', 15, None), 'DY5E': ('DY', 94, None), 'SM4095': ('SM', 4095, None),
                 'SD0': ('SD', 0, None), 'D0.0': ('D', 0, 0), 'LT0': ('LT', 0, None),
@@ -694,7 +694,8 @@ def test_small_q_device_profile_keeps_model_and_access_boundaries(cpu):
     with pytest.raises(HardwareError):
         normalize_read_addresses(['D0'], cpu)
     contract = DEFAULT_INSTRUCTION_REGISTRY.describe_contract('MOV', cpu=cpu)
-    assert not any(source.get('target_model') == cpu for source in contract['sources'])
+    assert any(source.get('target_model') == cpu and 'operand_roles' in source['verified_fields']
+               and source['manual_id'] == 'sh080809engx' for source in contract['sources'])
 
 
 @pytest.mark.parametrize("cpu", ["Q00UJ", "Q00U"])
@@ -906,7 +907,21 @@ def test_reviewed_io_numbering_does_not_authorize_native_io_access(cpu):
 @pytest.mark.parametrize('source', ['X0 := TRUE;', 'MOV(TRUE,K1,X0);'])
 def test_partial_address_coverage_does_not_weaken_the_input_write_rejection(cpu, source):
     from plc.st_validation import inspect_st_program
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     result = inspect_st_program(source, plc_model=cpu)
+    if source.startswith('MOV'):
+        # Both registries expose a native-only signature for these targets.
+        # It does not establish the ST output position.
+        assert DEFAULT_INSTRUCTION_REGISTRY.resolve_st_call('MOV', cpu=cpu) is None
+        assert DEFAULT_INSTRUCTION_REGISTRY.resolve('MOV', cpu=cpu).native_signature_only
+        assert result['status'] == 'unverified'
+        assert {item['code'] for item in result['findings']} == {'ST_CALL_COVERAGE'}
+        from plc.validation import PLCJsonValidationError, validate_ladder_full
+        rung = _rung(1, 'X1', 'Y1', '')
+        rung['branches'][0]['outputs'] = [{'type': 'APP_INSTR', 'opcode': 'MOV', 'operands': ['K1', 'K4X0']}]
+        with pytest.raises(PLCJsonValidationError, match='input device X0'):
+            validate_ladder_full({'device_comments': {}, 'rungs': [rung]}, cpu)
+        return
     assert result['status'] == 'failed'
     assert any(row['code'] == 'ST_OPERAND' and 'input device X0' in row['message']
                for row in result['findings'])
@@ -948,7 +963,8 @@ def test_q06udv_address_profile_does_not_promote_other_cpus_or_instruction_facts
     assert device_address_rules('Q06UDV')['default_allocations']['D'] == 22528
     assert normalize_plc_model("Q06UDH") == "Q06UDH"
     contract = DEFAULT_INSTRUCTION_REGISTRY.describe_contract("MOV", cpu="Q06UDV")
-    assert not any(source.get("target_model") == "Q06UDV" for source in contract["sources"])
+    assert any(source.get("target_model") == "Q06UDV" and 'operand_roles' in source['verified_fields']
+               and source['manual_id'] == 'sh080809engx' for source in contract['sources'])
 
 
 def test_q06udv_native_read_plan_preserves_hex_addresses_and_blocks_word_bit_views():
@@ -1152,6 +1168,9 @@ def test_missing_hardware_condition_is_visible_in_ladder_project_validation():
     ("L02", 'ICCNTRD1(M0); DMOV(M0,SD1880,D0);', 'passed', None),
 ])
 def test_st_shared_tools_check_the_bound_source_without_claiming_native_compile(cpu, source, status, code):
+    from knowledge.mode import is_references_only
+    if is_references_only():
+        status, code = 'unverified', 'PLC_RULE_COVERAGE'
     context = build_tool_context({'id': 'isolated', 'plc_model': cpu, 'target_mode': 'st'},
                                  version={'id': 'v1', 'plc_model': cpu}, st_text=source)
     registry = build_default_tool_registry()
@@ -1199,6 +1218,9 @@ def test_st_diagnostics_separate_known_errors_from_missing_coverage(cpu, source,
 ])
 def test_valid_st_mutations_are_not_claimed_as_requirement_or_runtime_failures(cpu, source, status, code):
     from plc.st_validation import inspect_st_program
+    from knowledge.mode import is_references_only
+    if is_references_only():
+        status, code = 'unverified', 'PLC_RULE_COVERAGE'
     report = inspect_st_program(source, plc_model=cpu)
     assert report['status'] == status
     assert not any(item['severity'] == 'error' for item in report['findings'])
