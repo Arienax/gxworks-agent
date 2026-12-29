@@ -71,6 +71,83 @@ def _language_aliases(entry, feature_lang, requested_languages):
     return aliases
 
 
+def _instruction_query_text(query):
+    """Do not turn a lookalike in a compound mnemonic into an indexed alias."""
+    text = str(query or '')
+    # Case-insensitive ASCII character classes also match four Unicode letters.
+    # Catch the whole identifier before NFKC converts long s or the Kelvin sign.
+    # Keep ordinary translated terms and the existing full-width normalization.
+    if re.search(r'[İıſK]', text):
+        text = re.sub('[！-～]', lambda m: chr(ord(m[0]) - 0xFEE0), text)
+        def mask(match):
+            token = match[0]
+            return ' ' if not token.isascii() and re.search(r'[._+-]', token) else token
+        text = re.sub(r'[a-z0-9_.$@+*/<>=!\-]+', mask, text, flags=re.I)
+    return diagnostic_reference_text(text)
+
+
+_OWNER_TOKEN = r'[A-Za-z0-9_$.:/@+*<>=!&%~?\-]'
+
+
+def _owner_tokens(text):
+    # A ST assignment separates the function from its result even without spaces.
+    clean = re.sub(r'\.(?=\s|$)', ' ', text.replace(':=', ' '))
+    return list(dict.fromkeys(t.upper() for t in re.findall(_OWNER_TOKEN + '+', clean, re.I)
+                              if t.isascii()))
+
+
+def _owner_spellings(connection, tokens, plc_model):
+    """Exact model-scoped index lookups. Don't guess when family members disagree."""
+    from plc.target_identity import target_members
+
+    members = sorted(target_members(plc_model)) if plc_model else []
+    sql = ('SELECT DISTINCT e.entity,f.target FROM entity_index e '
+           "CROSS JOIN facts f ON f.id=e.chunk_id WHERE f.kind='instruction'")
+    if members:
+        sql += ' AND f.plc_model IN (' + ','.join('?' for _ in members) + ')'
+    owners = {}
+    for start in range(0, len(tokens), 128):
+        parts = tokens[start:start + 128]
+        where = ' AND e.entity IN (' + ','.join('?' for _ in parts) + ')'
+        for spelling, target in connection.execute(sql + where, [*members, *parts]):
+            owners.setdefault(spelling, set()).add(target)
+    return {name: name if name in targets else next(iter(targets)) for name, targets in owners.items()
+            if len(targets) == 1 or name in targets}
+
+
+def _merge_owner_spellings(instructions, aliases, excluded, *, plc_model, query, positive, has_spec):
+    """Canonicalize indexed spellings without promoting a selected instance to an explicit request."""
+    from knowledge.analysis_router import negative_requirement_text
+
+    mapping = {item['requested_alias']: item for item in aliases
+               if item.get('target_resolution') == 'declared_source_opcode'
+               and item.get('requested_alias') and item['requested_alias'] != item['opcode']}
+    selected = [r['opcode'] for r in instructions if '_' in r['opcode']] if has_spec else []
+    negative = _owner_tokens(negative_requirement_text(query))
+    if selected or negative:
+        _, _, db, _, meta = _runtime('instruction')
+        if db is not None and meta.get('owner_store_serialization') == 'instruction-owner-store-v1':
+            current = _owner_tokens(positive) if negative else []
+            names = _owner_spellings(db, list(dict.fromkeys(selected + current + negative)), plc_model)
+            for name in selected:
+                if name in names and name != names[name]:
+                    mapping.setdefault(name, {'opcode': names[name], 'base_opcode': names[name]})
+            blocked = {names[n] for n in negative if n in names}
+            wanted = {names[n] for n in current if n in names}
+            excluded = (excluded | blocked) - wanted
+    if not mapping:
+        return [r for r in instructions if r['opcode'] not in excluded], excluded
+    merged, seen = [], set()
+    for original in instructions:
+        row = {**original, **mapping.get(original['opcode'], {})}
+        key = row['opcode'], tuple(row['operands']) if 'operands' in row else None
+        if key not in seen and row['opcode'] not in excluded:
+            merged.append(row)
+            seen.add(key)
+    instances = {row['opcode'] for row in merged if 'operands' in row}
+    return [row for row in merged if 'operands' in row or row['opcode'] not in instances], excluded
+
+
 def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, language=None):
     """Return exact fact identities without retrieving any manual prose."""
     from knowledge.analysis_router import excluded_instruction_names, route_analysis_request
@@ -91,11 +168,11 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     if plc_model and re.match(r'^\s*' + re.escape(str(plc_model)) + r'\s*[:：]', str(query), re.I):
         scoped_query = re.sub(r'^\s*' + re.escape(str(plc_model)) + r'\s*[:：]\s*', '', str(query), count=1, flags=re.I)
     route = route_analysis_request(
-        diagnostic_reference_text(scoped_query),
+        _instruction_query_text(scoped_query),
         confirmed_context=None,
         resolve_opcode=DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form,
     )
-    entity_query = diagnostic_reference_text(query)
+    entity_query = _instruction_query_text(query)
     if hasattr(query, 'metadata'):
         from knowledge.evidence import KnowledgeQuery
         entity_query = KnowledgeQuery(entity_query, precompiled=getattr(query, 'precompiled', False),
@@ -103,9 +180,11 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     excluded = excluded_instruction_names(scoped_query)
     instructions = [target for target in instruction_fact_targets(entity_query, spec)
                     if target['opcode'] not in excluded]
-    identified = {str(row.get("opcode") or "").upper() for row in instructions}
     try:
         alias_targets = _declared_instruction_alias_targets(route.query_text, plc_model=plc_model)
+        instructions, excluded = _merge_owner_spellings(
+            instructions, alias_targets, excluded, plc_model=plc_model, query=_instruction_query_text(scoped_query),
+            positive=route.query_text, has_spec=bool(spec))
     except (OSError, sqlite3.Error):
         # Alias enrichment is optional during query planning. A missing,
         # corrupt, or unhydrated index must not discard explicit identities or
@@ -113,6 +192,8 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         # existing diagnostic boundary; it is not made successful here.
         index_access.close_thread_connection()
         alias_targets = []
+    identified = {str(row.get("opcode") or "").upper() for row in instructions}
+    named_owners = {t['opcode'] for t in alias_targets if t.get('target_resolution') == 'declared_source_opcode'}
     for target in alias_targets:
         # A descriptive alias identifies a family; it does not add its base
         # form when the request already names a literal form of that family.
@@ -201,7 +282,8 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         "instructions": copy.deepcopy(instructions),
         # Host selection metadata stays separate from the public target shape.
         "_instruction_origins": {
-            target["opcode"]: "named" if target["opcode"] in route.opcodes or target.get("requested_alias")
+            target["opcode"]: "named" if target["opcode"] in route.opcodes or target["opcode"] in named_owners
+            or target.get("requested_alias")
             else "selected" for target in instructions
         },
         "_excluded_instructions": sorted(excluded),
@@ -1656,40 +1738,24 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
     targets = []
     _index, _path, connection, schema, _meta = _runtime('instruction')
     if connection is not None and _meta.get('owner_store_serialization') == 'instruction-owner-store-v1':
-        from plc.target_identity import target_members
-        # This publication stores literal forms (including punctuation) in
-        # entity_index. Seek whole tokens by its leading key, not all owners
-        # of a CPU. Descriptive aliases live in the mixed catalogue below.
-        sql = ('SELECT DISTINCT e.entity AS alias,f.target AS opcode FROM entity_index e '
-               "CROSS JOIN facts f ON f.id=e.chunk_id WHERE f.kind='instruction'")
-        members = sorted(target_members(plc_model)) if plc_model else []
-        if members:
-            sql += ' AND f.plc_model IN (' + ','.join('?' for _ in members) + ')'
+        # Look up complete tokens, keeping technical names out of the prose alias catalogue.
         scoped = re.sub(r'^\s*' + re.escape(str(plc_model)) + r'\s*[:：]?\s*', '', query,
                         count=1, flags=re.I) if plc_model else query
-        boundary = r'[A-Za-z0-9_$.:/+*<>=!&%~?\-]'
-        tokens = list(dict.fromkeys(re.findall(boundary + '+', scoped.upper())))
-        rows = []
-        for start in range(0, len(tokens), 128):
-            parts = tokens[start:start + 128]
-            where = ' AND e.entity IN (' + ','.join('?' for _ in parts) + ')'
-            rows.extend(dict(row) for row in connection.execute(sql + where, [*members, *parts]))
-        literals = {row['alias'] for row in rows}
+        owners = _owner_spellings(connection, _owner_tokens(scoped), plc_model)
         listed = [token.strip('`\"\'') for token in re.split(r'[\s,，;；]+', scoped.strip()) if token]
-        literal_list = bool(listed) and all(token.upper() in literals for token in listed)
-        for row in rows:
-            alias = row['alias']
-            # Word-shaped known opcodes already passed the context-aware
-            # router. Only its unsupported literal spellings need this path.
+        literal_list = bool(listed) and all(token.upper() in owners for token in listed)
+        for alias, opcode in owners.items():
+            # Keep the router's contextual treatment of words and operators.
+            # Punctuated catalogue names may be absent from the loaded registry.
             if (re.fullmatch(r'(?:[$A-Z][A-Z0-9_.$@+<>!=\-]{0,63}|' + LITERAL_ARITHMETIC_MNEMONIC_PATTERN + ')', alias, re.I)
-                    and alias.upper() == row['opcode'].upper()):
-                continue
-            if not re.search(r'(?<!' + boundary + ')' + re.escape(alias) + r'(?!' + boundary + ')', scoped, re.I):
+                    and alias.upper() == opcode.upper()
+                    and (not re.fullmatch(r'[A-Z][A-Z0-9_]*(?:[.+-][A-Z0-9_]+)+', alias)
+                         or DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form(alias) is not None)):
                 continue
             if (not re.search(r'[A-Za-z0-9_]', alias) and not literal_list
                     and not re.search(r'指令|运算符|算子|使用|采用|\b(?:instruction|operator|opcode)\b', scoped, re.I)):
                 continue
-            targets.append({'opcode': row['opcode'], 'base_opcode': row['opcode'],
+            targets.append({'opcode': opcode, 'base_opcode': opcode,
                 'target_resolution': 'declared_source_opcode', 'requested_alias': alias})
         # The mixed corpus remains the existing alias catalogue. Its aliases
         # identify owners; instruction evidence still comes from this v4 store.

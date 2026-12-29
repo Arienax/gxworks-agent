@@ -89,6 +89,76 @@ def test_selection_is_distinct_from_comparing_numbers():
     assert not selection_requested("不要对比选型，直接生成")
 
 
+@pytest.fixture
+def spelling_index(monkeypatch):
+    from knowledge import structured_facts
+    from knowledge.runtime_fact_publication import _SCHEMA_SQL
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+
+    with closing(sqlite3.connect(':memory:')) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript(_SCHEMA_SQL)
+        for cpu, op, token in [('FX5U', 'CHECK.ONE', 'CHECK_ONE'), ('FX5U', 'CHECK.TWO', 'CHECK_TWO'),
+                               ('FX5UC', 'CHECK.OTHER', 'CHECK_ONE'), ('FX5UC', 'CHECK.TWO', 'CHECK_TWO')]:
+            key = cpu + ':' + op
+            db.execute('INSERT INTO facts VALUES (?,?,?,?,?,?)', (key, 'instruction', op, cpu, key, '{}'))
+            db.executemany('INSERT INTO entity_index VALUES (?,?)', [(name, key) for name in (token, op)])
+        # Simulate an unscoped catalogue recognizing the spelling on another CPU.
+        original = DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form
+
+        def resolve(name, *, cpu=None):
+            if name.upper() == 'CHECK_ONE' and not cpu:
+                return SimpleNamespace(base_mnemonic='CHECK_ONE')
+            return original(name, cpu=cpu)
+
+        monkeypatch.setattr(DEFAULT_INSTRUCTION_REGISTRY, 'resolve_fact_form', resolve)
+        monkeypatch.setattr(structured_facts, '_runtime', lambda kind=None: (
+            (None, None, db, {}, {'owner_store_serialization': 'instruction-owner-store-v1'})
+            if kind == 'instruction' else (None, None, None, None, {})))
+        yield structured_facts
+
+
+@pytest.mark.parametrize('text, cpu, expected', [
+    ('CHECK_ONE', 'FX5U', ['CHECK.ONE']), ('check_one', 'FX5UC', ['CHECK.OTHER']),
+    ('CHECK.ONE CHECK_ONE', 'FX5U', ['CHECK.ONE']), ('CHECK.ONE.', 'FX5U', ['CHECK.ONE']),
+    ('不要 CHECK_ONE，改用 CHECK_TWO', 'FX5U', ['CHECK.TWO']),
+    ('CHECK_TWO', 'FX3U', []), ('CHECK_TWO_MORE', 'FX5U', []), ('CHECK.I', 'FX5U', []),
+    ('CHECK_ONE', 'FX5U', []), ('CHECK.TWO', 'FX5U', []), ('ＣＨＥＣＫ＿ＴＷＯ', 'FX5U', ['CHECK.TWO']),
+    ('CHECK＿ONE', 'FX5U', []), ('ok:=check_two(EN)', 'FX5U', ['CHECK.TWO']),
+    ('ok:=CHECK.ONE(EN)', 'FX5U', ['CHECK.ONE']),
+    ('CHECK_ONE CHECK_TWO', 'FX5U', ['CHECK.ONE', 'CHECK.TWO']),
+])
+def test_declared_owner_spelling_matches_whole_names_per_model(spelling_index, text, cpu, expected):
+    result = spelling_index.structured_fact_targets(text, plc_model=cpu, language='st')
+    assert sorted(row['opcode'] for row in result['instructions']) == expected
+
+
+def test_alias_does_not_pick_an_arbitrary_model_or_drop_operands(spelling_index):
+    assert not spelling_index._declared_instruction_alias_targets('CHECK_ONE')
+    assert len(spelling_index._declared_instruction_alias_targets('CHECK_TWO')) == 1
+    instances = [{'opcode': 'CHECK_ONE', 'operands': ['D0']}, {'opcode': 'CHECK.ONE', 'operands': ['D2']}]
+    spec = {'selected_approach': {'generation_contract': {'instruction_instances': instances}}}
+    query = spelling_index.structured_fact_targets('CHECK_ONE CHECK.ONE', spec, plc_model='FX5U')
+    assert [(r['opcode'], r['operands'], r['instance_source']) for r in query['instructions']] == [
+        ('CHECK.ONE', ['D0'], 'generation_contract'), ('CHECK.ONE', ['D2'], 'generation_contract')]
+
+
+@pytest.mark.parametrize('query, expected', [
+    ('', ['CHECK.ONE']), ('CHECK.ONE', ['CHECK.ONE']),
+    ('不要 CHECK.ONE，改用 CHECK_TWO', ['CHECK.TWO']),
+    ('不要 CHECK_ONE，改用 CHECK_TWO', ['CHECK.TWO']),
+    ('不要 CHECK.ONE，改用 CHECK_ONE', ['CHECK.ONE']),
+])
+def test_confirmed_alias_keeps_its_instance_and_honors_exclusions(spelling_index, query, expected):
+    spec = {'selected_approach': {'generation_contract': {
+        'instruction_instances': [{'opcode': 'CHECK_ONE', 'operands': ['D0']}]}}}
+    result = spelling_index.structured_fact_targets(query, spec, plc_model='FX5U')
+    assert [row['opcode'] for row in result['instructions']] == expected
+    if expected == ['CHECK.ONE']:
+        assert result['instructions'][0]['operands'] == ['D0']
+        assert result['_instruction_origins']['CHECK.ONE'] == ('named' if query else 'selected')
+
+
 def test_alias_is_not_a_width_decision_and_explicit_calls_stay_named():
     alias = {"opcode": "A", "requested_alias": "加一", "target_resolution": "declared_manual_alias"}
     named = {"opcode": "B"}

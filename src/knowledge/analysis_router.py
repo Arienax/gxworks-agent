@@ -28,6 +28,10 @@ def instruction_reference_tokens(text, *, resolve_opcode):
             listed.update(part.upper() for part in parts)
     for token in _TOKEN.finditer(text):
         raw = token.group()
+        # re.I also treats long s and dotless i as ASCII letters. Reject the
+        # whole matched mnemonic before uppercasing, without splitting its tail.
+        if not raw.isascii():
+            continue
         if raw in {'+', '-', '*', '/'} and raw not in listed:
             before, after = text[:token.start()], text[token.end():]
             quoted = bool(before[-1:] in {'`', '\"', "'"} and after[:1] == before[-1:])
@@ -49,6 +53,11 @@ _NEGATED = re.compile(
 def positive_requirement_text(value):
     """Text that requests capabilities; prohibitions remain in the full spec."""
     return _NEGATED.sub("", str(value or ""))
+
+
+def negative_requirement_text(value):
+    """Return the excluded clauses for model-scoped literal spelling lookup."""
+    return "\n".join(match[0] for match in _NEGATED.finditer(str(value or "")))
 
 
 def discovery_requirement(user_request, confirmed_context):
@@ -74,7 +83,7 @@ def excluded_instruction_names(value):
         return {token[0].upper() for token in instruction_reference_tokens(part, resolve_opcode=resolve)
                 if resolve(token[0]) is not None}
 
-    negative = "\n".join(match[0] for match in _NEGATED.finditer(text))
+    negative = negative_requirement_text(text)
     return names(negative) - names(positive_requirement_text(text))
 
 
@@ -273,7 +282,7 @@ def route_analysis_request(user_request, confirmed_context=None, *, analysis_mod
         mode, reason = "direct", "direct_single_implementation"
     families = tuple(name for name, members in _FAMILIES.items() if bases & members)
     topics = []
-    negated = "\n".join(match.group() for match in _NEGATED.finditer(current))
+    negated = negative_requirement_text(current)
     if _VFD.search(positive) or (_VFD.search(baseline) and not _VFD.search(negated)):
         topics.append("vfd")
     if (families or _MOTION.search(instruction_reference_text(text))) and not (_MOTION.search(negated) and not _MOTION.search(positive)):
