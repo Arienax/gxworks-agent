@@ -15,6 +15,16 @@ _FORM_ID = re.compile(r"([^:]+):(.+):(\d{1,2})\Z")
 _CONDITION_FIELDS = {"active": "active_when", "inactive": "inactive_when", "run_permit": "run_permit_when"}
 
 
+def _verified_order(spec):
+    return {"arity", "operand_order"}.issubset(spec.verified_fields) and bool(spec.contract_sources)
+
+
+def _merge_serial_minimum(requirements, condition):
+    key = "cpu_serial_first_five_minimum"
+    if key in condition:
+        requirements[key] = max(requirements.get(key, 0), condition[key])
+
+
 class CompactBindingError(CompactProtocolError):
     def __init__(self, path, reason, *, actual=None, expected=None, opcode=None):
         super().__init__(f"{path}: {reason}", reason=reason)
@@ -113,20 +123,17 @@ class CompactBindings:
             signature = CompactBindings(cpu)._signature(opcode, count)
             if signature is None:
                 return None
-            if "applicability" in signature:
-                key = "cpu_serial_first_five_minimum"
-                if key in signature["applicability"]:
-                    requirements[key] = max(requirements.get(key, 0), signature["applicability"][key])
+            _merge_serial_minimum(requirements, signature.get("applicability", {}))
             params = [{**param, "name": param["name"].upper()} for param in signature["parameters"]]
             if len({param["name"] for param in params}) != count or (common is not None and params != common):
                 return None
             common = params
         return common
 
-    def _fact_names(self, opcode, spec, requirements):
+    def _fact_names(self, opcode, spec, requirements, *, model=None):
         from plc.instruction_constraints import bind_operand_signature
 
-        return bind_operand_signature(spec.definition_facts, target=opcode, plc_model=self.plc_model,
+        return bind_operand_signature(spec.definition_facts, target=opcode, plc_model=model or self.plc_model,
             language="ladder", context={"project_mode": "native_ladder_instruction"},
             structural_requirements=requirements)
 
@@ -159,16 +166,23 @@ class CompactBindings:
         if key in self._forms:
             return self._forms[key]
         form = self._form(opcode, count)
-        if form is None:
+        if form is None or not form.spec.accepts_arity(count):
             return None
         spec = form.spec
         requirements = {}
-        if {"arity", "operand_order"} <= set(spec.verified_fields) and spec.contract_sources:
+        if _verified_order(spec):
+            # The catalogue owns the order. Merged definitions still scope
+            # hardware requirements to individual CPUs and operand counts.
             names = spec.native_operand_order
+            if spec.definition_facts:
+                from plc.target_identity import target_members
+                for cpu in target_members(self.plc_model):
+                    condition = {}
+                    bound = self._fact_names(opcode, spec, condition, model=cpu)
+                    if bound is not None and len(bound) == count:
+                        _merge_serial_minimum(requirements, condition)
         else:
             names = self._fact_names(opcode, spec, requirements)
-        if not spec.accepts_arity(count):
-            return None
         if names is None:
             params = self._member_parameters(opcode, count, requirements) if "/" in self.plc_model else None
             if params is None:
@@ -217,7 +231,22 @@ class CompactBindings:
                     result.append(signature)
         return result
 
-    def positional_binding(self, opcode, count):
+    def _can_use_arity(self, form, count):
+        spec = form.spec
+        if spec.definition_facts:
+            return False
+        if "/" not in self.plc_model or _verified_order(spec):
+            return True
+        # Purely positional instructions (e.g. SET) have no named signature.
+        # A shared arity cannot override a member's distinct contract.
+        from plc.target_identity import target_identity_state
+        members, reason = target_identity_state(self.plc_model)
+        if reason or not members or spec.native_operand_order:
+            return False
+        return all((member := CompactBindings(cpu)._form(form.opcode, count)) is not None
+                   and member.spec == spec for cpu in members)
+
+    def positional_binding(self, opcode, count, *, literal=False):
         """Return structural acceptance and any separate hardware conditions."""
         form = self._form(opcode, count)
         if form is None:
@@ -226,12 +255,12 @@ class CompactBindings:
         # Existing complete positional contracts remain callable. An opcode
         # entry with no arity does not authorize arbitrary operands.
         bounded = spec.min_operands is not None and spec.max_operands is not None
-        if bounded and not spec.definition_facts:
+        if (bounded or literal) and self._can_use_arity(form, count):
             return spec.accepts_arity(count), self._applicability(opcode, {})
         signature = self._signature(opcode, count)
         if signature:
             return True, signature.get("applicability")
-        return bounded and spec.accepts_arity(count), self._applicability(opcode, {})
+        return False, self._applicability(opcode, {})
 
     def accepts_positional(self, opcode, count):
         accepted, condition = self.positional_binding(opcode, count)
@@ -245,7 +274,7 @@ class CompactBindings:
         if not is_references_only():
             return False
         form = self._form(opcode, count)
-        if (form is None or form.spec.definition_facts or not form.spec.operands
+        if (form is None or not self._can_use_arity(form, count) or not form.spec.operands
                 or not form.spec.accepts_arity(count)):
             return False
         return source_instruction_arities(opcode, self.plc_model) == {count}
@@ -353,11 +382,11 @@ def positional_form_issues(ladder, spec, bindings, *, previous=None):
                 opcode, operands = output.get("opcode"), output.get("operands", [])
                 if not isinstance(opcode, str) or not isinstance(operands, list):
                     continue
-                accepted, condition = bindings.positional_binding(opcode, len(operands))
-                accepted = accepted or any(
+                literal = any(
                     row.get("opcode") == opcode and row.get("operands") == operands
                     for row in explicit if isinstance(row, dict)
                 )
+                accepted, condition = bindings.positional_binding(opcode, len(operands), literal=literal)
                 reason, actual = "instruction_form_unresolved", operands
                 if condition:
                     bindings.applicability[opcode] = condition

@@ -1058,6 +1058,12 @@ def test_other_model_is_not_given_fx3u_examples():
 
 
 def test_all_examples_are_current_valid_ir_and_round_trip_exactly():
+    from plc.ir import lower_rung_instructions
+
+    def system_devices(addresses):
+        return {address for address in addresses
+                if address.startswith(("SM", "SD", "M8", "D8")) and address != "M8002"}
+
     items = examples.construction_examples_ir()
     assert len(items) == 8
     assert len({item["id"] for item in items}) == len(items)
@@ -1074,11 +1080,23 @@ def test_all_examples_are_current_valid_ir_and_round_trip_exactly():
             {"address": address, "label": label}
             for address, label in ladder["device_comments"].items()
         ]}
-        from plc.ir import lower_rung_instructions
         restored = expand_compact_ladder(compact, projected)
         assert restored["device_comments"] == ladder["device_comments"]
-        assert [lower_rung_instructions(r) for r in restored["rungs"]] == [lower_rung_instructions(r) for r in ladder["rungs"]]
-        assert not any(address.startswith(("SM", "SD", "M8", "D8")) and address != "M8002" for address in program["devices"])
+        instructions = [lower_rung_instructions(r) for r in ladder["rungs"]]
+        assert [lower_rung_instructions(r) for r in restored["rungs"]] == instructions
+        assert not system_devices(ladder["device_comments"])
+        assert not system_devices(arg for rung in instructions for row in rung for arg in row["args"])
+
+        # FX3U ADD updates these flags without naming them in the ladder.
+        writers = [network["id"] for network in program["networks"]
+                   if any(row["op"] == "ADD" for row in network["instructions"])]
+        flags = system_devices(program["devices"])
+        assert flags == ({"M8020", "M8021", "M8022"} if writers else set())
+        for address in flags:
+            device = program["devices"][address]
+            assert device["access"] == "write" and device["written_by"] == writers
+            assert device["read_by"] == []
+            assert device["comment_declared"] is False
 
 
 @pytest.mark.parametrize("structure,expected", [("bit_state_machine", "timed_bit_sequence"),

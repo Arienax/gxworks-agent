@@ -187,6 +187,20 @@ class IndexedMergeTest(unittest.TestCase):
         # A dependency on a row that had to become a variant follows the remap.
         self.assertEqual(['f4:variant:2', 'f4:variant:7', 'unknown'], added['depends_on'])
 
+    def test_reused_index_compares_remapped_dependencies(self):
+        rng = random.Random(7)
+        base = sample_fact(rng, 'base', payload={'rule': 'a'})
+        variant = dict(base, value={'rule': 'b'})
+        dependent = sample_fact(rng, 'child', depends_on=['base'])
+        actual, expected = [copy.deepcopy(base)], [copy.deepcopy(base)]
+        index = _FactMergeIndex(actual)
+        # Compare the child in the first batch before its dependency is remapped.
+        for batch in ([dependent, dependent, variant],
+                      [dict(dependent, depends_on=['base:variant:2']), dependent]):
+            _reference_merge(expected, batch)
+            _merge_fact_rows(actual, batch, _index=index)
+            self.assertEqual(canonical(expected), canonical(actual))
+
     def test_empty_identifiers_do_not_break_the_index(self):
         rng = random.Random(8)
         left = [{'id': None, 'value': {'rule': 'a'}, 'dimension': 'identity.form'}]
@@ -240,13 +254,15 @@ class IndexedMergeTest(unittest.TestCase):
         left = [sample_fact(rng, family) for family in families for _ in range(4)]
         incoming = [sample_fact(rng, rng.choice(families)) for _ in range(4000)]
         slow_list, fast_list = copy.deepcopy(left), copy.deepcopy(left)
+        slow_incoming = copy.deepcopy(incoming)
+        fast_incoming = copy.deepcopy(incoming)
 
         start = time.perf_counter()
-        _reference_merge(slow_list, copy.deepcopy(incoming))
+        _reference_merge(slow_list, slow_incoming)
         reference_seconds = time.perf_counter() - start
 
         start = time.perf_counter()
-        _merge_fact_rows(fast_list, copy.deepcopy(incoming))
+        _merge_fact_rows(fast_list, fast_incoming)
         indexed_seconds = time.perf_counter() - start
 
         self.assertEqual(canonical(slow_list), canonical(fast_list))

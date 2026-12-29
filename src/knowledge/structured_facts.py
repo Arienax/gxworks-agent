@@ -361,10 +361,11 @@ def _merge_comparable_fact(fact):
     return {key: value for key, value in fact.items()
             if key not in _MERGE_COMPARISON_IGNORED}
 
+
 class _FactMergeIndex:
     """Per-accumulator lookup; store references, not copies of the facts."""
 
-    __slots__ = ('by_id', 'by_family', 'next_suffix', 'transient_ids')
+    __slots__ = ('by_id', 'by_family', 'comparisons', 'next_suffix', 'transient_ids')
 
     def __init__(self, facts):
         # Match the legacy dict's last-value/first-key-order behavior if the
@@ -375,8 +376,16 @@ class _FactMergeIndex:
             if isinstance(identity, str):
                 family = identity.split(':variant:')[0]
                 self.by_family.setdefault(family, []).append(fact)
+        self.comparisons = {}
         self.next_suffix = {}
         self.transient_ids = set()
+
+    def comparable(self, fact):
+        # Witness and conflict updates change only ignored fields.
+        identity = fact['id']
+        if identity not in self.comparisons:
+            self.comparisons[identity] = _merge_comparable_fact(fact)
+        return self.comparisons[identity]
 
     def begin_batch(self):
         # The legacy routine rebuilt by_id from the accumulator and excluded
@@ -385,6 +394,7 @@ class _FactMergeIndex:
             return
         for identity in self.transient_ids:
             self.by_id.pop(identity, None)
+            self.comparisons.pop(identity, None)
         if '' in self.transient_ids and '' in self.by_family:
             self.by_family[''] = [fact for fact in self.by_family['']
                                   if fact.get('id')]
@@ -427,8 +437,7 @@ def _merge_fact_rows(left, incoming, *, _index=None):
             family = identity.split(':variant:')[0]
             siblings = index.by_family.get(family, ())
             comparable = _merge_comparable_fact(original)
-            equal = next((row for row in siblings
-                          if _merge_comparable_fact(row) == comparable), None)
+            equal = next((row for row in siblings if index.comparable(row) == comparable), None)
             if equal is not None:
                 if identity != equal['id']:
                     remap[identity] = equal['id']
@@ -465,6 +474,8 @@ def _merge_fact_rows(left, incoming, *, _index=None):
     for fact in added:
         if fact.get('depends_on'):
             fact['depends_on'] = [remap.get(key, key) for key in fact['depends_on']]
+            if isinstance(fact.get('id'), str):
+                index.comparisons.pop(fact['id'], None)
     left.extend(added)
 
 
