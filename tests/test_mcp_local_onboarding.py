@@ -14,6 +14,59 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolated_codex_config(monkeypatch, tmp_path):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.delenv("GXWORKS_MCP_TOOL_TIMEOUT_SEC", raising=False)
+
+
+def test_local_check_probes_the_existing_directory_and_lock_without_creating_files(tmp_path, monkeypatch, capsys):
+    from application.engineering_session import EngineeringSession
+    from application.workspace import WorkspaceWriterLock
+    from integrations.mcp.__main__ import main
+
+    workspace = tmp_path / "new" / "workspace"
+    state = tmp_path / "state"
+    args = ["--local", "--check", "--workspace", str(workspace), "--state-dir", str(state)]
+    assert main(args) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert not checked["workspace_exists"] and checked["workspace_writable"]
+    assert checked["writer_lock_status"] == "available" and checked["ready_for_writes"] and not checked["warnings"]
+    assert WorkspaceWriterLock.probe(workspace, tmp_path / "absent-lock-dir") == "available"
+    assert not (tmp_path / "absent-lock-dir").exists()
+    assert not workspace.parent.exists() and not state.exists()
+    with WorkspaceWriterLock(workspace) as lock:
+        before = lock.lock_path.read_bytes() if sys.platform != 'win32' else None
+        assert main(args) == 1
+        checked = json.loads(capsys.readouterr().out)
+        assert not checked["ok"] and checked["writer_lock_status"] == "busy" and not checked["ready_for_writes"]
+        assert checked["warnings"] and not workspace.parent.exists() and not state.exists()
+        if before is not None:
+            assert lock.lock_path.read_bytes() == before
+    before = lock.lock_path.read_bytes()
+    assert WorkspaceWriterLock.probe(workspace) == "available" and lock.lock_path.read_bytes() == before
+    workspace.parent.write_text("not a directory", encoding="utf-8")
+    assert main(args) == 1
+    assert not json.loads(capsys.readouterr().out)["ok"]
+    with EngineeringSession(workspace, state_dir=state) as session:
+        checked = session.check()
+        assert not checked["workspace_writable"] and not checked["ready_for_writes"]
+        assert checked["writer_lock_status"] == "unwritable" and checked["warnings"]
+    assert not state.exists()
+
+
+def test_local_install_reports_busy_workspace_separately_from_config_write(tmp_path, monkeypatch, capsys):
+    from application.workspace import WorkspaceWriterLock
+    from integrations.mcp.__main__ import main
+
+    monkeypatch.setattr("application.mcp_integrations.launcher_invocation", lambda: ["gxworks-agent-mcp"])
+    workspace = tmp_path / "workspace"
+    args = ["--local", "--install-codex", "--workspace", str(workspace), "--state-dir", str(tmp_path / "state")]
+    with WorkspaceWriterLock(workspace):
+        code = main(args)
+        result = json.loads(capsys.readouterr().out)
+        assert not result["ok"] and code == 1 and result["writer_lock_status"] == "busy"
+        assert result["codex_configured"] and not result["ready_for_writes"] and result["warnings"]
+        assert "[mcp_servers.gxworks]" in (tmp_path / "codex" / "config.toml").read_text(encoding="utf-8")
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
 
 
 def test_windows_service_binding_roundtrip(monkeypatch):
@@ -257,17 +310,91 @@ def test_codex_table_replacement_preserves_following_server():
     import application.mcp_integrations as integrations
 
     original = (
-        "[mcp_servers.gxworks]\ncommand='old'\n\n"
-        "[mcp_servers.gxworks.env]\nOLD='1'\n\n"
-        "[mcp_servers.other]\ncommand='other'\n"
+        "# keep preamble\n[mcp_servers.gxworks]\n# stale command\ncommand='old'\n\n"
+        "[mcp_servers.gxworks.env]\nOLD='1'\n# stale env\n\n"
+        "[mcp_servers.other]\n# keep other\ncommand='other'\n"
     )
     updated, replaced = integrations._replace_gxworks_table(
         original, "[mcp_servers.gxworks]\ncommand='new'\n"
     )
     assert replaced
     assert "OLD='1'" not in updated
+    assert "# stale" not in updated and "# keep preamble" in updated and "# keep other" in updated
     assert "command='other'" in updated
     assert updated.count("[mcp_servers.gxworks]") == 1
+
+
+@pytest.mark.parametrize("declaration", [
+    '[mcp_servers.gxworks]\ncommand="old"',
+    '[mcp_servers."gxworks"]\ncommand="old"',
+    "[mcp_servers.'gxworks']\ncommand='old'",
+    '[ mcp_servers . gxworks ] # old\ncommand="old"',
+    '[mcp_servers]\ngxworks = { command = "old" }\nkeep.command = "keep"',
+    '[mcp_servers]\ngxworks.command = "old"\nkeep.command = "keep"\ngxworks.args = [\n"arg",\n]',
+    'mcp_servers.gxworks.command = "old"\nmcp_servers.keep.command = "keep"',
+    '[mcp_servers.gxworks]\ncommand="old"\n[mcp_servers.gxworks.env]\nA="x"',
+    '[mcp_servers.gxworks]\ncommand="old"\n[other]\nx=3\n[mcp_servers.gxworks.env]\nA="x"',
+    '[mcp_servers.gxworks]\ncommand="old"\n[[mcp_servers.gxworks.nested]]\na=2',
+])
+def test_codex_replaces_decoded_server_without_changing_other_toml(declaration, monkeypatch):
+    import application.mcp_integrations as integrations
+    from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT_RANGE
+    from simulator.models import MAX_TEST_DURATION_MS
+    config = integrations._codex_config_path()
+    config.parent.mkdir()
+    original = ('notes = """ignore\n[mcp_servers.gxworks]\n[[skills.config]]\n"""\n'
+                + declaration + '\n[[skills.config]]\npath="k"\nenabled=true\n'
+                '[[skills.config]]\npath="other"\n[mcp_servers."keep.other"]\ncommand="unchanged"\n')
+    config.write_bytes(original.replace("\n", "\r\n").encode())
+    monkeypatch.setattr(integrations, 'load_service_binding', lambda: None)
+    assert integrations.status('pid', 'http://127.0.0.1:8765')['codex_configured']
+    expected = integrations.tomllib.loads(original)
+    del expected['mcp_servers']['gxworks']
+    for _ in range(2):
+        assert integrations._write_codex_config(['new', '--local'])
+        raw = config.read_bytes()
+        assert b'[[skills.config]]\r\npath="k"' in raw
+        updated = integrations.tomllib.loads(raw.decode())
+        server = updated['mcp_servers'].pop('gxworks')
+        assert updated == expected
+        assert server['command'] == 'new' and server['args'] == ['--local'] and 'env' not in server
+        if integrations.os.name == 'nt':
+            assert server['env_vars'] == ['CommonProgramFiles(x86)']
+        assert server['tool_timeout_sec'] >= max(180 * 3 + 8 * SIMULATOR_SCENARIO_TIMEOUT_RANGE[1],
+                                                 MAX_TEST_DURATION_MS // 1000)
+
+
+@pytest.mark.parametrize('original', [
+    '[mcp_servers.gxworks]\ncommand = "broken',
+    'mcp_servers = {gxworks = {command="old"}, other = {command="keep"}}',
+    'mcp_servers = 42', '[mcp_servers]\ngxworks = "bad"',
+    '[mcp_servers.gxworks]\n[mcp_servers."gxworks"]',
+])
+def test_codex_rejects_unsafe_update_before_writing(original):
+    import application.mcp_integrations as integrations
+    config = integrations._codex_config_path()
+    config.parent.mkdir()
+    config.write_bytes(original.encode())
+    with pytest.raises(integrations.MCPIntegrationError):
+        integrations._write_codex_config(['new'])
+    assert config.read_bytes() == original.encode() and list(config.parent.iterdir()) == [config]
+
+
+def test_codex_status_ignores_comments_and_validates_timeout(monkeypatch):
+    import application.mcp_integrations as integrations
+    config = integrations._codex_config_path()
+    config.parent.mkdir()
+    config.write_text('# [mcp_servers.gxworks]\n', encoding='utf-8')
+    monkeypatch.setattr(integrations, 'load_service_binding', lambda: None)
+    assert not integrations.status('pid', 'http://127.0.0.1:8765')['codex_configured']
+    monkeypatch.setenv('GXWORKS_MCP_TOOL_TIMEOUT_SEC', '900')
+    assert not integrations._write_codex_config(['new'])
+    before = config.read_bytes()
+    assert integrations.tomllib.loads(before.decode())['mcp_servers']['gxworks']['tool_timeout_sec'] == 900
+    monkeypatch.setenv('GXWORKS_MCP_TOOL_TIMEOUT_SEC', '0')
+    with pytest.raises(integrations.MCPIntegrationError, match='GXWORKS_MCP_TOOL_TIMEOUT_SEC'):
+        integrations._write_codex_config(['new'])
+    assert config.read_bytes() == before
 
 
 def test_integrations_ui_does_not_require_token_copy():

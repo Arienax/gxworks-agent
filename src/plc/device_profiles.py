@@ -6,12 +6,69 @@
 import json
 
 
+def _structured_views(cpu, profile):
+    """Publish the three names of one timer/counter, without allocating extra cells."""
+    import copy
+    from plc.target_identity import SERIES_FX, SERIES_Q, SERIES_L, target_family, target_members
+
+    series = target_family(cpu)
+    if series in (SERIES_Q, SERIES_L, SERIES_FX):
+        # SH-080782ENG-O p.4 lists FX1S, but not FX1. The device columns
+        # on pp.56–57 distinguish Q/L retentive timers from FX timers.
+        if cpu == 'FX1':
+            return
+        page = 57 if series == SERIES_FX else 56
+        source = dict(manual_id='structured_fundamentals_o', manual='SH-080782ENG',
+                      revision='O', pdf_page=page, related_pdf_pages=[4],
+                      target_model=cpu, covered_models=list(target_members(cpu)))
+        profile['sources'].append(source)
+        bases = ('T', 'C') if series == SERIES_FX else ('T', 'C', 'ST')
+    else:
+        # Standard program device names as distinct from label member syntax.
+        pages = {('SH-081264ENG', 'AR'): 425, ('SH-082493ENG', 'G'): 512,
+                 ('SH-082503ENG', 'B'): 341, ('SH-082170CHN', 'H'): 529,
+                 ('SH-082641ENG', 'E'): 475, ('SH-082634ENG', 'F'): 537,
+                 ('SH-082728ENG', 'A'): 477, ('JY997D55401', 'AH'): 58}
+        source = next((s for s in profile['sources'] if (s['manual'], s['revision']) in pages), None)
+        if source is None:
+            return
+        page = pages[source['manual'], source['revision']]
+        if page != source['pdf_page'] and page not in source.get('related_pdf_pages', ()):
+            source.setdefault('related_pdf_pages', []).append(page)
+        bases = ('T', 'ST', 'C', 'LC', 'LT', 'LST')
+
+    limits = profile['device_limits']
+    for base in bases:
+        if base not in limits:
+            continue
+        for suffix, role in (('S', 'contact'), ('C', 'coil'), ('N', 'current_value')):
+            name = base + suffix
+            limits[name] = limits[base]
+            profile['allocation_rules'][name] = dict(
+                kind='structured_device_view', view=role, device_family=base, base_prefix=base,
+                shares_allocation_with=base, source={'manual_id': source['manual_id'], 'pdf_page': page,
+                                                     'revision': source['revision']})
+            for kind in ('device_regions', 'default_allocations'):
+                if base in profile.get(kind, {}):
+                    profile[kind][name] = copy.deepcopy(profile[kind][base])
+            if suffix != 'N':
+                if name not in profile['bit_prefixes']:
+                    profile['bit_prefixes'].append(name)
+            elif base in profile.get('word_value_regions', {}):
+                profile['word_value_regions'][name] = copy.deepcopy(profile['word_value_regions'][base])
+
+
 def _source_device_profiles():
+    from plc.gx3_device_tables import apply_gx3_numbering
     from shared.paths import resource_path
     models = json.loads(resource_path("plc_models.json").read_text(encoding="utf-8"))
-    return {cpu: model["validation"] for cpu, model in models.items()
-            if isinstance(model, dict) and model.get("validation", {}).get("status") in {
-                "source_subset", "source_verified"}}
+    profiles = {cpu: model["validation"] for cpu, model in models.items()
+                if isinstance(model, dict) and model.get("validation", {}).get("status") in {
+                    "source_subset", "source_verified"}}
+    apply_gx3_numbering(profiles)
+    for cpu, profile in profiles.items():
+        _structured_views(cpu, profile)
+    return profiles
 
 
 SOURCE_DEVICE_PROFILES = _source_device_profiles()
@@ -29,7 +86,7 @@ def program_pointer_domain(plc_model):
     import copy
     from plc.target_identity import target_identity_state, target_family
     members, reason = target_identity_state(plc_model)
-    if reason is not None or not members or target_family(plc_model) not in {'Q', 'L'}:
+    if reason is not None or not members or target_family(plc_model) not in {'Q', 'L', 'FX'}:
         return None
     domains = []
     for member in members:
@@ -54,9 +111,17 @@ def program_pointer_domain(plc_model):
         domains.append(domain)
     if len({(d['minimum_number'], d['maximum_number']) for d in domains}) != 1:
         return None
+    if any(d.get(key) != domains[0].get(key) for key in ('direct_branch_operands', 'end_jump_number')
+           for d in domains[1:]):
+        return None
     result = copy.deepcopy(domains[0])
     result['sources'] = [copy.deepcopy(s) for d in domains for s in d['sources']]
     return result
+
+
+def has_current_value(prefix, plc_model):
+    """A timer/counter base has a contact and an independent numeric value."""
+    return prefix in SOURCE_DEVICE_PROFILES.get(plc_model, {}).get('dual_view_prefixes', ())
 
 
 def native_word_value_layout(prefix, number, plc_model):
@@ -183,6 +248,47 @@ READ_ONLY_SPECIAL_DEVICE_RANGES = {
     },
     "FX5U": {},
 }
+
+
+def timer_counter_allocation(value, plc_model, *, context=None, count=1):
+    """Report a numeric point outside known/default allocation. Never shrink numbering."""
+    from collections.abc import Mapping
+    from plc.validation import parse_device_address
+    profile = SOURCE_DEVICE_PROFILES.get(plc_model)
+    if not profile or not isinstance(value, str):
+        return None
+    token = value.strip().upper()
+    if not token.startswith(('T', 'C', 'ST', 'LT', 'LST', 'LC')):
+        return None
+    address = parse_device_address(token, plc_model)
+    if not address:
+        return None
+    kind, number = address
+    allocation = profile.get('allocation_rules', {}).get(kind, {})
+    prefix = allocation.get('base_prefix', kind)
+    rule = profile.get('allocation_rules', {}).get(prefix, {})
+    if not has_current_value(prefix, plc_model) or not rule.get('current_project_points_required'):
+        return None
+    points = context.get('device_points') if isinstance(context, Mapping) else None
+    explicit = isinstance(points, Mapping) and type(points.get(prefix)) is int and points[prefix] >= 0
+    limit = points[prefix] if explicit else profile.get('default_allocations', {}).get(prefix)
+    if type(limit) is not int or limit < 0 or type(count) is not int or count < 1 or number + count <= limit:
+        return None
+    origin = 'project' if explicit else 'default'
+    sources = profile.get('sources', ())
+    evidence = []
+    if sources:
+        source = sources[0]
+        evidence.append(dict(manual_number=source['manual'], revision=source['revision'],
+                             pdf_pages=[source['pdf_page'], *source.get('related_pdf_pages', ())]))
+    if view := allocation.get('source'):
+        evidence.append(dict(manual_id=view['manual_id'], revision=view['revision'], pdf_pages=[view['pdf_page']]))
+    return dict(code='PLC_TC_ALLOCATION', dimension='constraints.operand_range',
+                severity='error' if explicit else 'unverified', status='failed' if explicit else 'unverified',
+                operand=token, device_family=prefix, required_points=number+count, allocation_points=limit,
+                allocation_source=origin, sources=evidence,
+                message=f'{token} 需要 {prefix} 至少分配 {number + count} 点。'
+                        f'{"给定工程" if explicit else "默认"}分配为 {limit} 点，请核对当前工程的软元件设置。')
 
 # FX3U M8000-M8511 is a CPU-owned special-device area.  Numbers that the
 # bundled Mitsubishi reference marks as reserved/unavailable are invalid for

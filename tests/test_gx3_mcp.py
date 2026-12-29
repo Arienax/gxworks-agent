@@ -318,6 +318,74 @@ def test_inspect_gx3_warns_about_multiple_comment_members(tmp_path, with_orphan)
     anyio.run(exercise)
 
 
+@pytest.mark.parametrize("mode", ["direct", "compact"])
+def test_shared_scan_warnings_reach_mcp_and_fit_both_gx3_limits(tmp_path, mode):
+    from integrations.mcp.discovery import DiscoveryAdapter, DISCOVER
+    from integrations.mcp.tool_adapter import MCPToolAdapter
+    from plc.ir import ir_to_ladder
+    from plc.scan_diagnostics import SNAPSHOT
+    from tests.test_scan_flow import _source
+
+    ir = _source("LD= D19 K1 | MOV K2 D23", "LD= D19 K2 | MOV K3 D23")
+    context = build_tool_context(dict(id="p", plc_model="FX3U"), version=dict(id="v1", target_mode="ladder"),
+                                 program_ir=ir, ladder=ir_to_ladder(ir))
+    direct = MCPToolAdapter(build_default_tool_runtime(), StaticToolContextProvider(context))
+    compact = DiscoveryAdapter(direct, mode="standalone")
+    tools = {tool.name: tool for tool in direct.list_tools()}
+
+    def call(name, **arguments):
+        if mode == "direct":
+            reply = direct.call_tool(name, arguments, name)
+        else:
+            detail = compact.call_tool(DISCOVER, dict(name=name), "describe")
+            route = json.loads(detail.content[0].text)["data"]["via"]
+            reply = compact.call_tool(route, dict(name=name, arguments=arguments), name)
+        text = reply.content[0].text
+        assert not reply.is_error, text
+        payload = json.loads(text)
+        if name.endswith("gx3_ladder") or name == "lint_gx3_project":
+            Draft202012Validator(tools[name].output_schema).validate(payload)
+            serialized = reply.model_dump_json(by_alias=True, exclude_none=True)
+            size = len((text if name == "validate_gx3_ladder" else serialized).encode("utf-8"))
+            assert size < (8000 if name == "validate_gx3_ladder" else 16000)
+            print(mode, name, size)
+        return payload["data"]
+
+    for tool in ("get_diagnostics", "validate_project", "validate_current_program"):
+        result = call(tool)
+        assert result["counts"]["error"] == 0
+        row, = [r for r in result["findings"] if r["code"] == SNAPSHOT]
+        assert row["severity"] == "warning" and row["addresses"] == ["D19", "D23"]
+        assert "flow=D23->D19" in row["evidence"]
+
+    rungs = [rung(dict(kind="compare", op="=", left="D19", right=k), output("MOV", k+1, "D23"))
+             for k in (1, 2)]
+    for candidate in (rungs, [dict(conditions=r["conditions"], branches=[dict(outputs=r["outputs"])])
+                               for r in rungs]):
+        report = call("validate_gx3_ladder", plc_model="FX5U", rungs=candidate)
+        assert report["status"] == "passed" and report["error_count"] == 0
+        assert report["warning_count"] == 1 and report["diagnostics"][0]["code"] == SNAPSHOT
+    invalid = call("validate_gx3_ladder", plc_model="FX5U", rungs=[
+        rung(contact("X8"), output("OUT", "Y0"))])
+    assert invalid["status"] == "failed" and invalid["diagnostics"][0]["code"] == "GX3_LD_DEVICE_RADIX"
+    source = tmp_path / "snapshot.gx3"
+    source.write_bytes(write_ld_rungs(blank_ladder(tmp_path), rungs).raw)
+    lint = call("lint_gx3_project", path=str(source), include_st_validation=False)
+    row, = [f for f in lint["findings"] if f["code"] == SNAPSHOT]
+    assert row["severity"] == "warning" and "flow=D23->D19" in row["note"]
+    assert [r["rung_pos"] for r in row["rungs"]] == [1, 2]
+    many = [dict(rung(dict(kind="compare", op="=", left=f"D{10*i+1}", right=k),
+                      output("MOV", k+1, f"D{10*i+2}")), comment="生产记录" * 24)
+            for i in range(4) for k in range(1, 17)]
+    batch = call("validate_gx3_ladder", plc_model="FX5U", rungs=many)
+    assert batch["truncated"] and batch["warning_count"] == 4 and batch["diagnostics"]
+    large = tmp_path / "many.gx3"
+    large.write_bytes(write_ld_rungs(blank_ladder(tmp_path / "large"), many).raw)
+    page = call("lint_gx3_project", path=str(large), include_st_validation=False)
+    assert page["truncated"] and page["next_offset"] > 0
+    assert any(f["code"] == SNAPSHOT and f.get("rung_count") == 16 for f in page["findings"])
+
+
 def test_gx3_lint_writer_pairs_and_scan_order(tmp_path):
     source = tmp_path / "scan-order.gx3"
     rungs = [

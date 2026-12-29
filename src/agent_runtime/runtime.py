@@ -11,7 +11,10 @@ import json
 from typing import Any, List, Mapping, Protocol
 
 from agent_runtime.messages import ToolCall, ToolResult
-from agent_runtime.tool_policy import BUS_MOTION_TOOLS, GX3_TOOL_NAMES, LIVE_EDITOR_TOOL_NAMES
+from agent_runtime.tool_policy import (
+    BUS_MOTION_TOOLS, GX2_REQUEST_TOOLS, GX3_FILE_TOOL_NAMES, GX3_TOOL_NAMES, LIVE_EDITOR_TOOL_NAMES,
+    SIMULATOR2_WRITE_TOOLS,
+)
 from shared.i18n import tr
 from shared.public_results import public_result_field
 
@@ -50,12 +53,13 @@ _DEBUG_TOOLS = frozenset({
 def _model_tool_value(name, value):
     from shared.model_context import model_review_view
     from application.read_delivery import PreparedReadEnvelope
-    if name == "read_official_manual_pages":
+    if name in {"read_official_manual_pages", "gxworks_read_context_unit"}:
         # This tool returns an explicit public publication and its page data.
         return _public_value(value)
-    if name in (*GX3_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS):
+    if name in (*GX3_TOOL_NAMES, *LIVE_EDITOR_TOOL_NAMES, *BUS_MOTION_TOOLS, *SIMULATOR2_WRITE_TOOLS):
         # These application views already project and size only source evidence.
         # Here sources and source_id refer to the supplied program, not citations.
+        # Simulator verification_status is an execution result, not citation metadata.
         return _public_value(value)
     projected = _model_tool_document(name, value)
     # The measured paged document was projected before pagination. Preserve
@@ -106,6 +110,13 @@ def _model_tool_document(name, value):
                 "get_generation_context": "generation_context",
                 "get_fbd_catalog": "catalog"}.get(name)
     enveloped = isinstance(value, Mapping) and value.get("tool") == name and "data" in value
+    if name in {'create_program_candidate', 'patch_program'}:
+        data = public.get('data') if enveloped else public
+        if isinstance(data, dict) and isinstance(data.get('diagnostics'), Mapping):
+            from plc.scan_diagnostics import scan_warnings
+            warnings = scan_warnings(data['diagnostics'].get('findings') or ())
+            if warnings['total_count']:
+                data['scan_warnings'] = warnings
     if document:
         from shared.engineering_documents import project_document
         source = value["data"] if enveloped else value
@@ -170,7 +181,18 @@ def public_tool_result_data(result: ToolResult) -> Mapping[str, Any]:
     confirmation flow. Transport adapters must use this projection instead.
     """
 
-    return _model_tool_value(result.name, result.data)
+    public = _model_tool_value(result.name, result.data)
+    if (result.name not in GX2_REQUEST_TOOLS and result.name not in GX3_FILE_TOOL_NAMES
+            or not isinstance(result.data, Mapping) or result.name != result.data.get('tool')):
+        return public
+    data = result.data.get('data')
+    if isinstance(data, Mapping) and isinstance(data.get('normalization'), Mapping):
+        from application.normalization_receipts import project_normalization, public_normalization
+        # These are operation records, not knowledge-review annotations.
+        public['data']['normalization'] = public_normalization(data['normalization'])
+        if not result.is_error:
+            return project_normalization(result.data, public)
+    return public
 
 
 class InProcessToolRuntime:
@@ -184,13 +206,29 @@ class InProcessToolRuntime:
         return self.registry.schemas()
 
     def invoke(self, tool_call: ToolCall, context: Any) -> ToolResult:
-        envelope = self.registry.call(
-            tool_call.name,
-            tool_call.arguments,
-            context,
-            **({'defer_read': True} if tool_call.defer_read else {}),
-        )
-        public = _model_tool_value(tool_call.name, envelope)
+        receipts = getattr(context, 'normalization_receipts', None)
+        if receipts is not None and tool_call.name == 'gxworks_read_context_unit':
+            from application.context_units import restore_detail
+            envelope = restore_detail(tool_call.arguments, lambda args: receipts.restore(
+                args, subject=context.receipt_subject, project_id=context.project_id,
+                version_id=context.version_id, inspection=context.inspection))
+        else:
+            envelope = self.registry.call(
+                tool_call.name,
+                tool_call.arguments,
+                context,
+                **({'defer_read': True} if tool_call.defer_read else {}),
+            )
+            if (receipts is not None and isinstance(envelope.get('data'), Mapping)
+                    and envelope['data'].get('normalization')):
+                from agent_runtime.tool_registry import ToolRegistry
+                from application.normalization_receipts import bind_normalization
+                envelope = bind_normalization(receipts, envelope, subject=context.receipt_subject,
+                    project_id=context.project_id, base_version_id=context.version_id,
+                    operation_id=tool_call.id, arguments=ToolRegistry._decode_arguments(tool_call.arguments),
+                    inspection=context.inspection)
+        public = public_tool_result_data(ToolResult(tool_call.id, tool_call.name, '', envelope,
+                                                   is_error=not bool(envelope.get('ok'))))
         return ToolResult(
             call_id=tool_call.id,
             name=tool_call.name,

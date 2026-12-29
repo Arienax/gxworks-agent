@@ -91,7 +91,15 @@ class DesignSession:
                     and arguments.get('workflow') == 'direct_generation'
                     and str(arguments.get('user_requirement') or '').strip()
                     and not project.get('confirmed_spec')):
-                path.unlink(missing_ok=True)
+                # Switching an unfinished design to direct generation mutates
+                # its durable marker, unlike an ordinary generation read.
+                if self.separate_tasks:
+                    self.service.start()
+                self.service.writable()
+                with self.service.lock.thread_lock:
+                    if not path.is_file() or read_json(path) != state or self.service.projects.raw_project(project_id) != project:
+                        raise ToolPreconditionError("DESIGN_CHANGED", "设计状态已改变，请重新读取。")
+                    path.unlink()
                 return
             raise ToolPreconditionError(
                 'DESIGN_PENDING',

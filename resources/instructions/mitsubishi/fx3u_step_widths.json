@@ -45,6 +45,10 @@
       "WDT",
       0
     ],
+    "066101000206": [
+      "WDTP",
+      0
+    ],
     "031203": [
       "MEP",
       0
@@ -2059,6 +2063,17 @@
     ]
   },
   "supplemental_encodings": {
+    "0563052605": ["LOADR", 2],
+    "066305260206": ["LOADRP", 2],
+    "0563072705": ["SAVER", 3],
+    "0563052805": ["INITR", 2],
+    "066305280206": ["INITRP", 2],
+    "05630b2905": ["LOGR", 5],
+    "06630b290206": ["LOGRP", 5],
+    "0563052c05": ["RWER", 2],
+    "0663052c0206": ["RWERP", 2],
+    "0563052d05": ["INITER", 2],
+    "0663052d0206": ["INITERP", 2],
     "0553072105": [
       "ANR",
       0
@@ -2341,10 +2356,18 @@
           "RST"
         ],
         "arity": 1,
-        "operands": "T[0-9]+|C(?:[0-9]{1,2}|1[0-9]{2})",
+        "operands": "T[0-9]+|C(?:[0-9]{1,2}|[01][0-9]{2}|2[0-4][0-9]|25[0-5])",
         "steps": 2,
         "scope": "family",
-        "evidence": "native encoding observation"
+        "evidence": "RST clears both 16- and 32-bit counters in two steps. JY992D48301-J p.44, JY992D59101-C p.75, JY992D88101-E p.42 and JY997D16601-R p.221. Device availability is a separate CPU check."
+      },
+      {
+        "opcodes": ["RST"],
+        "arity": 1,
+        "operands": "C2(?:[0-4][0-9]|5[0-5])",
+        "steps": 2,
+        "scope": "FX3",
+        "evidence": "JY997D16601-R section 7.16, printed page 219 (PDF 221), direct C200-C255 row, RST column. GX Works2 1.635.0.1 compiled and saved RST C200 on FX3U/FX3UC. Cold reopen preserved its 2-step header and the generated code matched."
       },
       {
         "opcodes": [
@@ -2355,6 +2378,14 @@
         "steps": 3,
         "evidence": "native encoding observation",
         "scope": "family"
+      },
+      {
+        "opcodes": ["RST"],
+        "arity": 1,
+        "operands": "R[0-9]+",
+        "steps": 3,
+        "evidence": "JY997D16601-R pp.216,221. Direct extension register reset.",
+        "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"]
       },
       {
         "opcodes": [
@@ -2371,10 +2402,18 @@
           "OUT"
         ],
         "arity": 2,
-        "operands": "T10Z0 K10",
+        "operands": "(?:T[0-9]+|C(?:[0-9]{1,2}|[01][0-9]{2}))[ZV][0-7] (?:K[+]?[0-9]+|[DR][0-9]+(?:[VZ][0-7])?)",
         "steps": 4,
-        "evidence": "native encoding observation",
-        "scope": "family"
+        "evidence": "JY997D16601-R pp.164,187,189,221. Indexed ordinary timer or 16-bit counter coil.",
+        "models": ["FX3U", "FX3UC"]
+      },
+      {
+        "opcodes": ["OUT"],
+        "arity": 2,
+        "operands": "(?:T[0-9]+|C(?:[0-9]{1,2}|[01][0-9]{2})) [DR][0-9]+[VZ][0-7]",
+        "steps": 3,
+        "evidence": "JY997D16601-R pp.164,187,188,221. Only the preset of an ordinary coil is indexed.",
+        "models": ["FX3U", "FX3UC"]
       }
     ],
     "variable_forms": [
@@ -2722,6 +2761,50 @@
         "evidence": "native encoding observation: the stored headers were read from the FX3 native compiler (FX3U/FX3UC programme headers), and the FX applied instruction header is one format across the FX series. A per-series re-measurement of the stored width on FX0/FX1/FX2 is still outstanding"
       },
       "overrides": {
+        "LOADR": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 717 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "LOADRP": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 717 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "SAVER": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 720 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "INITR": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 728 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "INITRP": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 728 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "LOGR": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 731 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "LOGRP": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 731 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "RWER": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 735 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "RWERP": {
+          "models": ["FX3G", "FX3GC", "FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 735 and GX Works2 offline conversion on CPU 520 and 521 using the corresponding shared project menus."
+        },
+        "INITER": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 741 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
+        "INITERP": {
+          "models": ["FX3U", "FX3UC"],
+          "evidence": "JY997D16601-R PDF 741 and GX Works2 offline conversion on CPU 520 using the corresponding shared project menus."
+        },
         "DDEG": {
           "models": [
             "FX3U"

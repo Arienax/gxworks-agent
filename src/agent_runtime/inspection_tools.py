@@ -107,15 +107,20 @@ def register_inspection_tools(registry):
         ("prepare_simulator_scenario", "按 signals 定义类型化仿真方案，initial/steps 使用信号 id 和类型化数值，expect 支持绝对容差。返回测试 DSL suite、execution_started=false、view_ref 和 Web 时间轴 URL；用 run_simulator_scenario 传 target_ref 和 view_ref 执行。RAW 信号用于观察。",
          {"config": config}, ("config",), "prepare_simulator_scenario"),
         ("write_simulator_devices", "仅 local。向已连接的 GX Simulator2 写入 1–64 个普通 X/Y/M/S 位、D 字或 T/C 当前值，随后回读。"
-         "values 为地址到数值的映射，位用 0/1 或布尔值。扫描程序可覆盖写入。特殊软元件只读，不访问真机。",
+         "values 为地址到数值的映射，位用 0/1 或布尔值。SetDevice 逐点写，不保证同一扫描，扫描程序可覆盖写入。"
+         "明确失败时检查 written_devices、failed_device 和 remaining_devices。outcome_unknown=true 时禁止直接重放，"
+         "用 list_simulator_targets 核对目标，再用 read_simulator_devices 读回 requested_devices。特殊软元件只读，不访问真机。",
          {"target_ref": ref, "values": {**values, "minProperties": 1}}, ("target_ref", "values"), "write_simulator_devices"),
         ("run_simulator_scenario", "仅 local。在 connect_simulator 返回的 target_ref 上执行 Simulator2 测试，CPU 需处于 RUN。保留连接和最终状态。"
          "传 steps 逐步写入、等待、读取和断言（默认 150 ms，累计最多 45000 ms），或传 prepare_simulator_scenario 的 view_ref、suite 或原始 config。"
-         "四选一。steps 可写普通 X/Y/M/S/D 和 T/C 当前值，类型化计划可写 X/M/D。先检查 passed、code、failed_step，再看 steps、results 和 coverage。不复位、不下载、不访问真机。",
+         "四选一。steps 可写普通 X/Y/M/S/D 和 T/C 当前值，类型化计划可写 X/M/D。逐点 SetDevice 不保证单扫描原子写入。"
+         "无断言或不变量时为 executed，仅读回自己写入的值为 self_written_only。检查 verified、code、failed_step 和 coverage。"
+         "outcome_unknown=true 时禁止重放步骤或套件，先核对目标并读回 requested_devices。"
+         "单次调用没有恢复查询，客户端超时应覆盖各用例与通信总耗时。不复位、不下载、不访问真机。",
          {"target_ref": ref, "steps": steps, "view_ref": ref, "config": config,
           "suite": {"type": "object", "required": ["tests"], "properties": {
               "tests": {"type": "array", "minItems": 1, "maxItems": MAX_TESTS_PER_SUITE, "items": {"type": "object"}}},
-              "description": "prepare_simulator_scenario 返回的完整测试套件，含 initial、at_ms、set 和 expect。"}},
+              "description": "步骤使用 at_ms（从测试就绪起）或 after_ms（上一步完成后延迟），二选一。wait_for 越过后续 at_ms 时终止测试，普通通信延迟记录在 timing_overrun_ms。"}},
          ("target_ref",), "run_simulator_scenario"),
         ("start_simulator_trace", "按已连接 Simulator2 target_ref 的实际型号进行有限时长只读采样；按 data_type 解码位值或 D 字值，返回 view_ref、最新数值和 Web 时间轴 URL。sample_ms 默认100，duration_ms 默认10000。initial/steps 表达计划，采样期间不执行写入或断言；无需选择 Agent 工程。",
          {"target_ref": ref, "config": config}, ("target_ref", "config"), "start_simulator_trace"),
@@ -421,7 +426,8 @@ def _register_gx3_authoring_tools(registry):
           **declarations, "initial_st_text": {**st, "description": "兼容字段，与 st_text 二选一。"},
           "st_text": {**st, "description": "沿用预检的 ST 正文，支持声明导入的 CPU 同时提交 structs、"
               "global_labels、local_labels、new_pous。" + ST_GUIDANCE}, "initial_rungs": rungs, "device_comments": comments,
-          "compile_after_create": flag(), "verify_output": verify_output},
+          "compile_after_create": {**flag(), "description": "创建后编译并冷重开成功后再发布。"},
+          "verify_output": verify_output},
          ["plc_model", "output_path"], {"not": {"required": ["st_text", "initial_st_text"]}}),
         ("edit_gx3_project", "仅 local 模式。写入 ST、Inline ST、LD 梯级（ld_rungs.mode=replace/append）、LD 操作数和软元件注释到新 .gx3。"
          "交付 LD/ST 时请用 device_comments 补齐所用软元件的中文短注释，并为 LD 梯级填写 ld_rungs.rungs[i].comment 行声明。"
@@ -453,7 +459,8 @@ def _register_gx3_authoring_tools(registry):
          ["output_path"], {**source_choice, "anyOf": [{"required": [key]} for key in
              ("st_edits", "inline_st_edits", "ld_operand_edits", "ld_rungs", "device_comments", *declarations)]}),
         ("compile_gx3_project", "仅 local 模式。隔离编译并冷重开 .gx3，默认启用 check_program。给 save_output_path 才发布成品。"
-         "指定输出路径时可传 request_key，保存输入副本和回执，断线后用 get_gx3_compile_status 查询。"
+         "长任务建议指定 save_output_path 和 request_key，保存输入副本和回执，断线后先用 get_gx3_compile_status 查询。"
+         "场景需 request_key，按编译各阶段和各场景的总时长设置客户端超时或减少单次场景数。"
          "明确要求行为验证时可随 request_key 传 scenarios。每组 id 唯一且至少有一项断言，在冷重开通过的成品上分别启动 Simulator3。"
          "原场景复测传 recheck_of=原 request_key，改变场景传 scenarios，二者互斥。两者均用新 request_key 和新 save_output_path。"
          "按 engineering_delivery.goal_status 判断交付目标，status 只反映编译。"
@@ -474,7 +481,8 @@ def _register_gx3_authoring_tools(registry):
          ["plc_model", "requirement", "candidate", "output_path"], fbd_selectors),
         (GX3_SCENARIO_TOOL, "仅 local 模式。用已编译的可编程非安全 iQ-F/iQ-R 工程 gx3_ref 或 path 启动独立 Simulator3，"
          "按步骤写 X/M/Y/B/L 位或 D/W/R 字、等待、读取并断言。只在适配器自建的仿真会话写入，禁止写 SM/SD 或连接真实 PLC。"
-         "每步等待最多 15000 ms，累计最多 45000 ms。检查 steps、failed_step、simulation.stopped 和 coverage。"
+         "每步等待最多 15000 ms，累计最多 45000 ms。原生超时默认 180 秒、上限 300 秒，客户端应留足余量，独立场景无恢复查询。"
+         "无断言时为 executed，仅读回自己写入的值为 self_written_only。检查 verified、steps、failed_step、simulation.stopped 和 coverage。"
          "先验证正常流程，再依据覆盖缺口安排独立的联锁与故障响应场景。",
          {**handle, "steps": scenario_steps, "timeout": scenario_timeout},
          ["steps"], source_choice),
@@ -626,11 +634,13 @@ def output_schema(name):
     if name in {"write_simulator_devices", "run_simulator_scenario"}:
         common = {"target_ref": {"type": "string"}, "route": {"const": "GX Simulator2"},
                   "plc_model": {"type": "string"}, "physical_plc": {"const": False},
-                  "program_correspondence": {"const": "unverified"}}
+                  "program_correspondence": {"const": "unverified"}, "evidence_boundary": {"type": "string"}}
         data_properties["write_simulator_devices"] = {
             **common, "writes": {"type": "object"}, "written": {"type": "integer"}, "values": {"type": "object"}}
         data_properties["run_simulator_scenario"] = {
-            **common, "status": {"enum": ["passed", "failed", "error", "unavailable"]},
+            **common, "status": {"enum": ["passed", "failed", "error", "unavailable", "executed"]},
+            "verification_status": {"enum": ["passed", "failed", "blocked", "unverified", "self_written_only"]},
+            "verified": {"type": "boolean"},
             "passed": {"type": "boolean"}, "code": {"type": ["string", "null"]},
             "failed_step": {"type": ["integer", "null"]}, "steps": {"type": "array"},
             "results": {"type": "array"}, "coverage": {"type": "object"}}
@@ -663,11 +673,21 @@ def output_schema(name):
         properties = {"snapshot": {"type": "object"}, "compilation": {"type": "object"},
                       "public_check": {"type": "object"}, "diagnostic_projection": {"type": "object"},
                       "inspection": {"type": "object", "required": ["source_context", "execution_correspondence", "assignments", "locations", "saved_code"]}}
+    required = list(properties)
+    optional = {}
+    if name in {"write_simulator_devices", "run_simulator_scenario"}:
+        optional = {
+            "write_outcome": {"const": "unknown"},
+            "outcome_unknown": {"const": True, "description": "丢失写入回执，可能已有部分或全部写入生效。"},
+            "retry_safe": {"const": False, "description": "禁止自动重放，核对仿真目标后读回。"},
+            "requested_devices": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "next_actions": {"type": "array"},
+        }
     return {"type": "object", "required": ["ok", "tool"], "properties": {
         "ok": {"type": "boolean"}, "tool": {"type": "string"},
-        "data": {"type": "object", "properties": properties},
+        "data": {"type": "object", "properties": {**properties, **optional}},
         "error": {"type": "object", "required": ["code", "message"], "properties": {
-            "code": {"type": "string"}, "message": {"type": "string"}, "next_actions": {"type": "array"}}}},
+            "code": {"type": "string"}, "message": {"type": "string"}, "next_actions": {"type": "array"}, **optional}}},
         "allOf": [{"if": {"properties": {"ok": {"const": True}}},
-                   "then": {"required": ["data"], "properties": {"data": {"required": list(properties)}}},
+                   "then": {"required": ["data"], "properties": {"data": {"required": required}}},
                    "else": {"required": ["error"]}}]}

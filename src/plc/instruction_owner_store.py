@@ -70,6 +70,7 @@ class OwnerDefinitionStore:
                 or (verify_integrity and _digest(self.database_path) != database['sha256'])):
             raise ValueError('Owner database integrity mismatch')
         self._manifest_identity, self._database_identity = before, db_before
+        self.database_sha256 = database['sha256']
         self._lock = threading.RLock()
         if any(Path(str(self.database_path)+suffix).exists() for suffix in ('-wal','-journal')):
             raise ValueError('Owner database must be a sealed snapshot without write journals')

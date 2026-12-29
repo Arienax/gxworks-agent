@@ -19,7 +19,7 @@ from .native_support import IQF_LD_CPUS, IQR_LD_CPUS, IQR_PLAIN_PULSE_CPUS
 from .stdb import parse_st
 
 _DEVICE = re.compile(r"d\{s=#:a=(-?\d+):vt=nn\}")
-_LITERAL = re.compile(r"c\{s=#:v=(-?\d+)(?::t=(#))?(?::si=s)?\}")
+_LITERAL = re.compile(r"c\{s=#:v=(-?\d+)(?::t=(#))?(?::si=([su]))?\}")
 _REAL_LITERAL = re.compile(r"c\{s=#:v=([0-9A-F]{1,8})\}")
 _STRING_LITERAL = "c{s=#:v=#:t=#}"
 _BIT = re.compile(r"M\{b=(d\{[^{}]+\}):m=(c\{[^{}]+\})\}")
@@ -271,6 +271,10 @@ def _operand(raw, offset, take, cpu, access, labels=None, comparison_type=None):
         value = int(literal[1])
         result = dict(kind="constant", symbol=token, value=value, access=access,
                       value_span=(offset + literal.start(1), offset + literal.end(1)), raw=raw)
+        if literal[3] == "u" and not 0 <= value < 1 << (16 if token == "K_1" else 32):
+            raise GX3FormatError("LD unsigned constant outside its stored width")
+        if literal[3]:
+            result.update(literal_sign=literal[3], sign_span=(offset + literal.start(3), offset + literal.end(3)))
         if literal[2]:
             if cpu not in _TESTED_GRID_CPUS:
                 raise GX3FormatError(f"LD constants with an alternate text field are unsupported for {cpu}")
@@ -303,6 +307,9 @@ def _operand(raw, offset, take, cpu, access, labels=None, comparison_type=None):
 
 def parse_ladder(raw, cpu, *, labels=None):
     """Decode V1 grid source, in original cell and operand order."""
+    from plc.native_queue import ladder_roles
+    from plc.native_block_compare import ladder_roles as comparison_roles
+    from plc.native_inplace import ladder_roles as inplace_roles
     if not isinstance(raw, str):
         raise GX3FormatError("LD block source is not SQLite text")
     prefix, sep, grid_text = raw.partition("cb{")
@@ -407,6 +414,14 @@ def parse_ladder(raw, cpu, *, labels=None):
             elif category == "cl" and (form := _LD_OUTPUT_DECODERS.get(cpu, {}).get((op, flag, tuple(argtypes)))):
                 info.update(kind="instruction", operator=op, width=form.width)
                 access = form.directions
+            elif category == "cl" and (access := inplace_roles(cpu, op, flag, argtypes)):
+                info.update(kind="instruction", operator=op, width=len(args) + 1)
+            elif category == "cl" and (access := comparison_roles(cpu, op, flag, argtypes)):
+                info.update(kind="instruction", operator=op, width=len(args) + 1)
+                reasons.append(f"LD {op} compares device ranges and updates comparison flags")
+            elif category == "cl" and (access := ladder_roles(cpu, op, flag, argtypes)):
+                info.update(kind="instruction", operator=op, width=len(args) + 1)
+                reasons.append(f"LD {op} table access depends on its stored count")
             elif category == "cl" and (directions := _APP_OPERANDS.get(op)) is not None and len(args) == len(directions):
                 info.update(kind="instruction", operator=op, width=len(args) + 1)
                 access = directions
@@ -473,7 +488,11 @@ def verify_lddb_roundtrip(raw, decoded, cpu):
             and all(raw[start:end] == str(operand.get("raw_address", operand.get("value")))
                     for cell in original["cells"] for operand in cell["operands"]
                     if "value_span" in operand
-                    for start, end in (operand["value_span"],)))
+                    for start, end in (operand["value_span"],))
+            and all(raw[start:end] == operand["literal_sign"]
+                    for cell in original["cells"] for operand in cell["operands"]
+                    if "sign_span" in operand
+                    for start, end in (operand["sign_span"],)))
 
 
 def _read_mil(container, keys):
@@ -566,7 +585,8 @@ def read_lddb(data, member, cpu, metadata, interfaces, container, *, labels=None
                 if not isinstance(source, str):
                     raise GX3FormatError(f"{member}: Inline ST block {key} source is not SQLite text")
                 guid = normalize_guid(key)
-                inline[guid] = dict(id=guid, row_id=key, pos=pos, source=source, **parse_st(source, interfaces))
+                inline[guid] = dict(id=guid, row_id=key, pos=pos, source=source,
+                                    **parse_st(source, interfaces, cpu=cpu))
         for row in db.execute("SELECT id, pos, blocktype, data, rowsize, translated, ConvTarget "
                               "FROM LadderBlocks ORDER BY pos, id"):
             block = dict(row)

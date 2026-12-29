@@ -28,7 +28,8 @@ DEVICE_TOKEN_RE = re.compile(
 # Read-only manual references include Q/L hexadecimal I/O/link devices and
 # their additional device classes. This lexer grants neither an address range
 # nor writability/execution support; the generation validator stays separate.
-REFERENCE_DEVICE_PATTERN = r'(?:(?:SB|SW|DX|DY|[XYBW])[0-9A-F]+|(?:ZR|SM|SD|ST|TS|TC|TN|CS|CC|CN|ER|[MLFSTCDRVZPI])\d+)(?:\.[0-9A-F]+)?'
+_VALUE_PREFIX = r'(?:L?(?:ST|T|C)[SCN]|LST|LT|LC|LZ)'
+REFERENCE_DEVICE_PATTERN = rf'(?:(?:SB|SW|DX|DY|[XYBW])[0-9A-F]+|(?:{_VALUE_PREFIX}|ZR|SM|SD|ST|ER|[MLFSTCDRVZPI])\d+)(?:\.[0-9A-F]+)?'
 REFERENCE_DEVICE_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9_])' + REFERENCE_DEVICE_PATTERN + r'(?![A-Za-z0-9_])', re.I)
 
 
@@ -40,14 +41,14 @@ def reference_device_tokens(value):
 def canonical_reference_device(value):
     if not isinstance(value, str) or not REFERENCE_DEVICE_TOKEN_RE.fullmatch(value.strip()):
         return value
-    match = re.fullmatch(r'(ZR|SM|SD|ST|SB|SW|DX|DY|TS|TC|TN|CS|CC|CN|ER|[A-Z])([0-9A-F]+)(.*)', value.strip().upper())
+    match = re.fullmatch(rf'({_VALUE_PREFIX}|ZR|SM|SD|ST|SB|SW|DX|DY|ER|[A-Z])([0-9A-F]+)(.*)', value.strip().upper())
     return match[1] + (match[2].lstrip('0') or '0') + match[3] if match else value
 
 
 def reference_device_parts(value):
     if not isinstance(value, str) or not REFERENCE_DEVICE_TOKEN_RE.fullmatch(value.strip()):
         return None
-    match = re.fullmatch(r'(ZR|SM|SD|ST|SB|SW|DX|DY|TS|TC|TN|CS|CC|CN|ER|[A-Z])([0-9A-F]+)', value.strip().upper())
+    match = re.fullmatch(rf'({_VALUE_PREFIX}|ZR|SM|SD|ST|SB|SW|DX|DY|ER|[A-Z])([0-9A-F]+)', value.strip().upper())
     return match.groups() if match else None
 INDEXABLE_HEX_PREFIXES = ("SB", "SW", "X", "Y", "B", "W")
 INDEXABLE_DEC_PREFIXES = (
@@ -132,6 +133,32 @@ def word_region_addresses(base, words, plc_model):
     return addresses
 
 
+def word_value_addresses(base, bits, plc_model):
+    """Concrete storage of one numeric operand, low part first.
+
+    JY992D48301-J p.112, JY992D88101-E p.107 and JY997D16601-R
+    pp.151, 165–166 pair Z with V. In other families two Z registers
+    are consecutive. A wide counter or long register has one numeric
+    value of its own, separate from any contact at the same address.
+    """
+    from plc.device_profiles import native_word_value_bits
+    from plc.target_identity import SERIES_FX, target_family
+    from plc.validation import parse_device_address
+
+    parsed = parse_device_address(base, plc_model)
+    if (not parsed or '.' in base or type(bits) is not int or bits <= 0 or bits % 16):
+        raise ValueError('word_device_region_unverified:' + str(base))
+    prefix, number = parsed
+    if bits == 32 and prefix in {'Z', 'V'} and target_family(plc_model) == SERIES_FX:
+        suffix = str(number) if len(base) != 1 else ''
+        if prefix != 'Z' or parse_device_address('V' + suffix, plc_model) is None:
+            raise ValueError('invalid_index_pair:' + base)
+        return 'Z' + suffix, 'V' + suffix
+    if native_word_value_bits(prefix, number, plc_model) == bits and bits > 16:
+        return (prefix + str(number),)
+    return word_region_addresses(base, bits // 16, plc_model)
+
+
 def digit_specified_devices(value, plc_model="FX3U"):
     """Exact FX3U 16-bit digit specification; X/Y use the CPU's octal radix.
 
@@ -170,7 +197,9 @@ def digit_specified_operand_devices(value, plc_model, *, maximum_groups):
         raise ValueError('Digit-specified operand exceeds the source-verified width')
     from plc.validation import parse_device_address, is_bit_device, device_address_radix
     head = parse_device_address(match[2], plc_model)
-    if head is None or '.' in match[2] or not is_bit_device(match[2], plc_model) or head[0] in {'T', 'C', 'ST'}:
+    from plc.device_profiles import has_current_value
+    if (head is None or '.' in match[2] or not is_bit_device(match[2], plc_model)
+            or has_current_value(head[0], plc_model)):
         raise ValueError('Digit specification needs a supported bit device head')
     prefix, start = head
     radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, plc_model)]
@@ -193,7 +222,9 @@ def digit_specified_operand_reference(value, plc_model, *, maximum_groups):
     indexed = parse_indexed_device_address(match[2], plc_model)
     head = indexed['base_text'] if indexed else match[2]
     address = parse_device_address(head, plc_model)
-    if address is None or '.' in head or not is_bit_device(head, plc_model) or address[0] in {'T', 'C', 'ST'}:
+    from plc.device_profiles import has_current_value
+    if (address is None or '.' in head or not is_bit_device(head, plc_model)
+            or has_current_value(address[0], plc_model)):
         raise ValueError('Digit specification needs a supported bit device head')
     prefix, first = address
     radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, plc_model)]
@@ -307,6 +338,46 @@ def direct_access_output_reference(value, plc_model):
             'text': base + (index or ''), 'index': index}
 
 
+def _bind_point_counts(descriptions, spec):
+    """Resolve the literal point-count notation used by reviewed declarations.
+
+    An n stored inside a table is not a formal input. Restrict this to the
+    explicit multiplier syntax and a named input of this exact signature.
+    The caller has already excluded literal data and module selectors.
+    """
+    order = spec.native_operand_order
+    names = {name.upper(): name for name, operand in zip(order, spec.operands)
+             if operand.role.value in {'read', 'control'}}
+    integer = {'kind': 'int', 'bits': 64, 'signed': True}
+    for parameter in descriptions:
+        layout = parameter.get('word_device_layout') or {}
+        bits = 'occupied_bit_count' in parameter
+        raw = parameter.get('occupied_bit_count') if bits else layout.get('word_count')
+        if (not isinstance(raw, str) or 'region_span' in parameter or layout.get('head_storage_only')
+                or len(order) != len(spec.operands)):
+            yield parameter
+            continue
+        # DBK+/- describe the same second input as either repeated literal
+        # data or consecutive words. Only a storage operand reaches here.
+        text = raw.strip()
+        if not bits and text in ('2*n words or a constant', '2 * n for a device block'):
+            text = '2*n'
+        match = re.fullmatch(r'(?:(1|2|3|4|8|16|2048)\s*\*\s*)?([mn][123]?)', text, re.I)
+        name = names.get(match[2].upper()) if match else None
+        if not name or name.upper() == str(parameter.get('name', '')).upper():
+            yield parameter
+            continue
+        count = {'op': 'parameter', 'type': integer, 'name': name}
+        if match[1] and match[1] != '1':
+            count = {'op': 'mul', 'type': integer, 'args': [
+                {'op': 'constant', 'type': integer, 'value': int(match[1])}, count]}
+        if bits:
+            yield dict(parameter, occupied_bit_count=count)
+        else:
+            yield dict(parameter, word_device_layout={
+                'device_unit_bits': 16, **layout, 'word_count': count, 'single_scalar': False})
+
+
 def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters=None):
     """Resolve only source-declared storage extents, keeping dynamic ones symbolic.
 
@@ -316,12 +387,18 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
     """
     from plc.instructions import (reviewed_native_operand_parameters, reviewed_remote_device_identity,
                                   reviewed_direct_access_output_identity, reviewed_module_selector_value)
+    from plc.device_profiles import has_current_value
     from plc.instruction_constraints import literal_operand_values
     from plc.instruction_definition import DefinitionError, Expression, UnknownInstructionSemantics, evaluate_expression
     from plc.validation import parse_device_address, parse_indexed_device_address, is_bit_device, device_address_radix
     from plc.ordered_source import buffer_memory_reference
     if spec is None:
         return []
+    from plc.fx_registers import areas as file_areas
+    if areas := file_areas(spec, opcode, operands, plc_model):
+        return [area.region(expand=True) for area in areas]
+    from plc.fx5_positioning import specialize
+    spec = specialize(spec, opcode, operands, plc_model)
     if parameters is None:
         parameters = reviewed_native_operand_parameters(spec, opcode, operands, plc_model)
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode)
@@ -341,6 +418,7 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                 digit = digit_specified_operand_reference(head, plc_model, maximum_groups=definition.digit_groups_max)
             except ValueError:
                 pass
+        descriptions = list(_bind_point_counts(descriptions, spec))
         claims, bit_layouts = [], []
         for parameter in descriptions:
             if reviewed_direct_access_output_identity(parameter):
@@ -405,6 +483,15 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                                       and not intrinsic_group)
         if intrinsic_group:
             claims.append(('bits', 4 * group_reference['digit_groups']))
+        if digit:
+            from plc.native_data import grouped_bit_count
+            group_bits = grouped_bit_count(spec, opcode, plc_model, index, digit['digit_groups'])
+            if group_bits is None:
+                from plc.fx_drum_keys import grouped_bits
+                group_bits = grouped_bits(spec, opcode, plc_model, index, digit['digit_groups'])
+            if group_bits is not None:
+                claims = [('bits', group_bits)]
+                group_sequence_unknown = False
         if not claims:
             continue
         for unit, count in claims:
@@ -486,7 +573,7 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
             if address and unit == 'bits' and resolved is not None:
                 bit_form = (bool(digit) or '.' in head or definition.data_type in {'bit', 'bool'}
                             or is_bit_device(head, plc_model) and (
-                                sequence_known or address[0] not in {'T', 'C', 'ST'}))
+                                sequence_known or not has_current_value(address[0], plc_model)))
                 if not bit_form:
                     from plc.device_profiles import native_word_value_bits
                     bits = native_word_value_bits(address[0], address[1], plc_model)
@@ -494,6 +581,7 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
             if external and unit == 'bits' and resolved is not None:
                 bit_form = definition.data_type in {'bit', 'bool'} or external.get('bit_device', False)
                 points = resolved if bit_form else (resolved + 15) // 16
+            first_invalid = None
             if resolved == 0 and not plain_word_unknown:
                 addresses, points = [], 0
                 requirements = []
@@ -513,7 +601,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                             candidate = [prefix + format(first + (bit + offset) // 16, radix)
                                          + '.' + format((bit + offset) % 16, 'X')
                                          for offset in range(resolved)]
-                            if all(parse_device_address(device, plc_model) is not None for device in candidate):
+                            first_invalid = next((device for device in candidate
+                                                  if parse_device_address(device, plc_model) is None), None)
+                            if first_invalid is None:
                                 addresses = candidate
                                 physical = {'address_space': prefix, 'start_bit': first * 16 + bit,
                                             'bit_count': resolved}
@@ -525,7 +615,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                     prefix, first = address
                     radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, plc_model)]
                     candidate = [prefix + format(first + offset, radix) for offset in range(points)]
-                    if all(parse_device_address(device, plc_model) is not None for device in candidate):
+                    first_invalid = next((device for device in candidate
+                                          if parse_device_address(device, plc_model) is None), None)
+                    if first_invalid is None:
                         for layout in matching_word_layouts:
                             if any(native_word_value_bits(*parse_device_address(device, plc_model), plc_model)
                                    != layout['device_unit_bits'] for device in candidate):
@@ -547,7 +639,9 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                         candidate = [external['prefix'] + '\\' + external['device_prefix']
                                      + format(external['address'] + offset, 'X' if external['radix'] == 16 else 'd')
                                      for offset in range(points)]
-                        if all(external_operand_reference(device, plc_model) is not None for device in candidate):
+                        first_invalid = next((device for device in candidate
+                                              if external_operand_reference(device, plc_model) is None), None)
+                        if first_invalid is None:
                             addresses = candidate
                         else:
                             requirements.append('storage_region_exceeds_device_range')
@@ -563,6 +657,8 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
                       'access': 'read' if definition.role.value == 'control' else definition.role.value,
                       'unit': unit, 'count': copy.deepcopy(count),
                       'dependencies': sorted(dependencies)}
+            if first_invalid is not None:
+                region['first_invalid_address'] = first_invalid
             if unmatched_word_layout is not None:
                 region['source_layout'] = copy.deepcopy(unmatched_word_layout)
             if resolved is not None and not plain_word_unknown:
@@ -570,10 +666,11 @@ def instruction_operand_regions(spec, opcode, operands, plc_model, *, parameters
             if addresses is not None and len(claims) == 1:
                 region['addresses'] = addresses
                 # Only resolved, unindexed storage gets a shared physical view.
-                # T/ST/C coil and current-value storage are different views;
+                # Timer/counter coil and current-value storage are different views;
                 # no physical alias mapping between them is established here.
                 if not requirements and resolved is not None:
-                    if physical is None and address and '.' not in head and address[0] not in {'T', 'ST', 'C'}:
+                    if (physical is None and address and '.' not in head
+                            and not has_current_value(address[0], plc_model)):
                         prefix, first = address
                         bit_device = is_bit_device(head, plc_model)
                         if unit == 'words' and not bit_device or unit == 'bits' and bit_device:
@@ -724,15 +821,20 @@ def _conditional_head_payload_regions(spec, opcode, operands, plc_model, index, 
         return [{**unresolved, 'dependencies': sorted(base_dependencies),
                  'requires': ['head_payload_span_not_established']}]
     selector = layout.get('selector')
-    if (not isinstance(selector, str) or parse_device_address(selector, plc_model) is None
-            or not is_bit_device(selector, plc_model)):
+    channel = layout.get('serial_channel') if opcode == 'RS2' and len(operands) == 5 else None
+    if not channel and (not isinstance(selector, str) or parse_device_address(selector, plc_model) is None
+                        or not is_bit_device(selector, plc_model)):
         return [{**unresolved, 'dependencies': sorted(base_dependencies), 'source_layout': copy.deepcopy(layout),
                  'requires': ['conditional_layout_selector_not_resolved']}]
     results = []
     for state in ('OFF', 'ON'):
         branch = layout.get(state)
-        condition = {'context': 'device_state', 'device': selector, 'equals': state == 'ON'}
-        requirements = {'device_value:' + selector}
+        if channel:
+            condition = {'context': 'serial_data_bits', 'channel': channel, 'equals': 8 if state == 'ON' else 16}
+            requirements = {'serial_data_bits:' + channel}
+        else:
+            condition = {'context': 'device_state', 'device': selector, 'equals': state == 'ON'}
+            requirements = {'device_value:' + selector}
         if indexed:
             requirements.add('indexed_effective_address')
         if (not isinstance(branch, Mapping) or 'word_count' not in branch
@@ -765,7 +867,8 @@ def _conditional_head_payload_regions(spec, opcode, operands, plc_model, index, 
             if isinstance(branch, Mapping) and branch.get('general_destination_upper_byte_policy_verified') is False:
                 pending.add('destination_upper_byte_policy_not_established')
             results.append({**region, 'condition': condition, 'source_layout': copy.deepcopy(branch),
-                'dependencies': sorted(set(region.get('dependencies', [])) | base_dependencies | {selector}),
+                'dependencies': sorted(set(region.get('dependencies', [])) | base_dependencies
+                                       | (set() if channel else {selector})),
                 'requires': sorted(pending)})
     return results
 

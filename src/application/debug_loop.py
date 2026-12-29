@@ -27,6 +27,7 @@ from shared.i18n import language_scoped
 
 from plc.artifacts import render_candidate_artifacts
 from plc.errors import DebugLoopError
+from plc.scenario_evidence import failure_evidence
 from knowledge.retriever import retrieve_fact_aware_knowledge
 from plc.ir import (
     PLCIRValidationError,
@@ -40,7 +41,7 @@ from plc.st_renderer import (
     render_optional_plc_ir_to_st,
     validate_st_traceability,
 )
-from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, trace_upstream
+from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, dependency_edge_count, trace_upstream
 from plc.timing import TIMING_ANALYSIS_SCHEMA_VERSION
 from plc.semantics import SEMANTICS_SCHEMA_VERSION
 from simulator.models import normalize_test_suite
@@ -109,48 +110,38 @@ def _failure_records(
             continue
         test_name = str(test_result.get("name") or "")
         case = tests.get(test_name, {})
-        for index, assertion in enumerate(test_result.get("assertions", []) or []):
-            if not isinstance(assertion, Mapping) or assertion.get("passed") is not False:
-                continue
-            address = _device(assertion.get("address"))
-            if address:
-                devices.add(address)
-            at_ms = int(assertion.get("at_ms") or 0)
-            if isinstance(case, Mapping):
-                stimulus_devices.update(
-                    _device(address) for address in (case.get("initial") or {})
-                )
-                for step in case.get("steps", []) or []:
-                    if isinstance(step, Mapping) and int(step.get("at_ms") or 0) <= at_ms:
-                        stimulus_devices.update(
-                            _device(address) for address in (step.get("set") or {})
-                        )
-                stimulus_devices.update(
-                    _device(item.get("device"))
-                    for item in case.get("fault_injections", []) or []
-                    if isinstance(item, Mapping)
-                    and int(item.get("at_ms") or 0) <= at_ms
-                )
+        observed_steps = test_result.get("steps", case.get("steps", []))
+        invariants = case.get("invariants", [])
+        for failure in failure_evidence(test_result):
+            item = failure.item
+            at_ms = int(item.get("at_ms") or 0)
+            stimulus_devices.update(_device(address) for address in (case.get("initial") or {}))
+            for step in observed_steps or []:
+                if isinstance(step, Mapping) and int(step.get("at_ms") or 0) <= at_ms:
+                    stimulus_devices.update(
+                        _device(address) for address in (step.get("writes") or step.get("set") or {})
+                    )
+            stimulus_devices.update(
+                _device(fault.get("device")) for fault in case.get("fault_injections", []) or []
+                if isinstance(fault, Mapping) and int(fault.get("at_ms") or 0) <= at_ms
+            )
             failure_times.setdefault(test_name, []).append(at_ms)
-            failures.append(
-                {
-                    "ref": f"assertion:{test_name}:{assertion.get('step_id') or index}:{address}",
+            if failure.kind == "assertion":
+                address = _device(item.get("address"))
+                if address:
+                    devices.add(address)
+                failures.append({
+                    "ref": f"assertion:{test_name}:{item.get('step_id') or failure.index}:{address}",
                     "kind": "assertion",
                     "test": test_name,
-                    "step_id": str(assertion.get("step_id") or ""),
+                    "step_id": str(item.get("step_id") or ""),
                     "at_ms": at_ms,
                     "address": address,
-                    "detail": str(assertion.get("detail") or ""),
-                    "wait_for": bool(assertion.get("wait_for")),
-                }
-            )
-        invariants = case.get("invariants", []) if isinstance(case, Mapping) else []
-        for index, violation in enumerate(
-            test_result.get("invariant_violations", []) or []
-        ):
-            if not isinstance(violation, Mapping):
+                    "detail": str(item.get("detail") or ""),
+                    "wait_for": bool(item.get("wait_for")),
+                })
                 continue
-            invariant_index = int(violation.get("invariant_index") or 0)
+            invariant_index = int(item.get("invariant_index") or 0)
             invariant = (
                 invariants[invariant_index]
                 if 0 <= invariant_index < len(invariants)
@@ -158,39 +149,26 @@ def _failure_records(
                 else {}
             )
             invariant_devices = {
-                _device(item) for item in invariant.get("devices", []) or []
+                _device(device) for device in invariant.get("devices", []) or []
             }
             if invariant.get("device"):
                 invariant_devices.add(_device(invariant.get("device")))
             invariant_devices.discard("")
             devices.update(invariant_devices)
-            at_ms = int(violation.get("at_ms") or 0)
-            if isinstance(case, Mapping):
-                stimulus_devices.update(
-                    _device(address) for address in (case.get("initial") or {})
-                )
-                for step in case.get("steps", []) or []:
-                    if isinstance(step, Mapping) and int(step.get("at_ms") or 0) <= at_ms:
-                        stimulus_devices.update(
-                            _device(address) for address in (step.get("set") or {})
-                        )
-            failure_times.setdefault(test_name, []).append(at_ms)
-            failures.append(
-                {
-                    "ref": f"invariant:{test_name}:{invariant_index}:{index}",
-                    "kind": "invariant",
-                    "test": test_name,
-                    "at_ms": at_ms,
-                    "type": str(violation.get("type") or invariant.get("type") or ""),
-                    "name": str(violation.get("name") or invariant.get("name") or ""),
-                    "devices": sorted(invariant_devices),
-                    "message": str(violation.get("message") or ""),
-                    "observed": {
-                        address: (violation.get("values") or {}).get(address)
-                        for address in sorted(invariant_devices)
-                    },
-                }
-            )
+            failures.append({
+                "ref": f"invariant:{test_name}:{invariant_index}:{failure.index}",
+                "kind": "invariant",
+                "test": test_name,
+                "at_ms": at_ms,
+                "type": str(item.get("type") or invariant.get("type") or ""),
+                "name": str(item.get("name") or invariant.get("name") or ""),
+                "devices": sorted(invariant_devices),
+                "message": str(item.get("message") or ""),
+                "observed": {
+                    address: (item.get("values") or {}).get(address)
+                    for address in sorted(invariant_devices)
+                },
+            })
     stimulus_devices.discard("")
     return failures, devices, stimulus_devices, failure_times
 
@@ -269,7 +247,7 @@ def _related_networks(
         traced_devices.update(traced.get("devices") or [])
         network_ids.update(
             str(edge.get("network") or "")
-            for edge in traced.get("edges", []) or []
+            for edge in traced["edges"] + traced.get("edge_groups", [])
             if isinstance(edge, Mapping)
         )
     for address in traced_devices:
@@ -660,7 +638,7 @@ def _version_metadata(
             "counts": copy.deepcopy(analysis.get("counts") or {}),
             "rules_checked": list(analysis.get("rules_checked") or []),
             "dependency_nodes": len((analysis.get("dependency_graph") or {}).get("nodes") or []),
-            "dependency_edges": len((analysis.get("dependency_graph") or {}).get("device_edges") or []),
+            "dependency_edges": dependency_edge_count(analysis),
         },
         "timing_analysis_schema_version": TIMING_ANALYSIS_SCHEMA_VERSION,
         "timing_summary": {

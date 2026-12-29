@@ -5,6 +5,7 @@
 """Application commands shared by the HTTP operator and connected MCP agents."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -22,7 +23,8 @@ from application.workspace import (
     canonical_hash,
     read_json,
 )
-from agent_runtime.messages import ToolCall
+from agent_runtime.messages import ToolCall, ToolResult
+from application.context_units import RESTORE_TOOL, restore_detail, restore_tool_schema
 from agent_runtime.runtime import public_tool_result_data
 from agent_runtime.tool_errors import ToolPreconditionError
 from agent_runtime.tool_policy import GX2_REQUEST_TOOLS, REQUEST_KEY_SCHEMA
@@ -46,8 +48,9 @@ class WorkbenchService:
     def __init__(self, workspace, state_dir, *, read_only=False, exclusive_workspace=False,
                  settings=None, model_factory=None, generation_runtime=None, dsh_runtime_factory=None):
         self.state_dir = Path(state_dir).resolve()
-        from application.generation_receipts import ToolReceiptStore
+        from application.generation_receipts import NormalizationReceipts, ToolReceiptStore
         self.receipt_store = None if read_only else ToolReceiptStore(self.state_dir / "tool_receipts")
+        self.normalization_receipts = NormalizationReceipts(self.receipt_store)
         self.projects = ProjectService(workspace, receipt_store=self.receipt_store)
         self.store = self.projects.store
         from application.gx2_operation_requests import GX2OperationRequests
@@ -397,7 +400,7 @@ class WorkbenchService:
                     if variant.get("additionalProperties") is False:
                         variant["properties"]["request_key"] = dict(REQUEST_KEY_SCHEMA)
                 tool["description"] += " 可用 request_key 重试并通过 get_operation_status 查询原请求。"
-        return tools
+        return [*tools, restore_tool_schema()]
 
     def _requested_agent_call(self, command, *, observe_client, before_write, direct_input):
         arguments = dict(command["arguments"])
@@ -405,8 +408,8 @@ class WorkbenchService:
         identifiers = ("proposal_id", "execution_job_id", "version_id")
 
         def dispatch(task_id):
-            result = self.agent_call(dict(command, call_id=task_id, arguments=arguments),
-                                     observe_client=observe_client, before_write=before_write, direct_input=direct_input)
+            result = self._raw_agent_call(dict(command, call_id=task_id, arguments=arguments),
+                                          observe_client=observe_client, before_write=before_write, direct_input=direct_input)
             return {**result["data"], **{k: result[k] for k in identifiers if result.get(k)}}
 
         try:
@@ -420,7 +423,71 @@ class WorkbenchService:
                 "is_error": not envelope["ok"], "call_id": command["call_id"], "name": command["name"],
                 **{k: envelope[k] for k in identifiers if envelope.get(k)}}
 
-    def agent_call(self, command, *, observe_client=True, direct_request=False, before_write=None, direct_input=None):
+    def restore_normalization(self, arguments, *, subject, project_id, version_id=None, inspection=None):
+        def authorized(binding, result):
+            receipt = self.operation_receipts.get(project_id, proposal_id=binding['operation_id'])
+            proposal = receipt['proposal']
+            return (proposal['action'] == 'accept_local' and proposal['status'] == 'accepted'
+                    and (proposal.get('result') or {}).get('status') == 'accepted'
+                    and receipt.get('base_version_id') == binding.get('base_version_id')
+                    and receipt.get('version_id') == result['version_id'])
+
+        active = self.projects.raw_project(project_id).get('active_version_id') if project_id else None
+        return self.normalization_receipts.restore(arguments, subject=subject, project_id=project_id or '',
+            version_id=version_id or active, active_version_id=active, inspection=inspection,
+            verify_operation=authorized)
+
+    def candidate_receipt(self, envelope, *, project_id, subject, proposal_id=None):
+        """Resolve the proposal on both first delivery and replay, without repeating acceptance."""
+        from application.normalization_receipts import apply_saved_version, bind_normalization
+        from application.engineering_delivery import evaluate_gx2_version
+        data = envelope.get('data')
+        proposal_id = proposal_id or envelope.get('proposal_id')
+        if (not proposal_id or not isinstance(data, dict) or not data.get('normalization')
+                or 'skipped_summary' in data['normalization']):
+            return envelope
+        proposal = self.operation_receipts.get(project_id, proposal_id=proposal_id)['proposal']
+        if proposal['action'] != 'accept_local':
+            return envelope
+        envelope = copy.deepcopy(envelope)
+        envelope['proposal_id'] = proposal_id
+        data = envelope['data']
+        data.update(proposal_id=proposal_id, proposal_status=proposal['status'])
+        result = proposal.get('result') or {}
+        if proposal['status'] == 'accepted' and result.get('version_id') and data.get('requires_confirmation'):
+            saved = self.projects.raw_version(project_id, result['version_id'])
+            apply_saved_version(envelope, result, saved)
+            data['engineering_delivery'] = evaluate_gx2_version(self.projects, project_id, saved)
+        elif proposal['status'] not in ('pending', 'accepted'):
+            envelope.update(status=proposal['status'], ok=False)
+            data['requires_confirmation'] = False
+            envelope['error'] = {'code': proposal.get('error_code') or 'PROPOSAL_NOT_ACCEPTED',
+                                 'message': 'The candidate was not accepted.'}
+        return bind_normalization(self.normalization_receipts, envelope, subject=subject,
+            project_id=project_id, base_version_id=proposal.get('base_version_id'), operation_id=proposal_id)
+
+    def agent_call(self, command, *, observe_client=True, direct_request=False, before_write=None,
+                   direct_input=None, receipt_subject='workbench'):
+        if command['name'] == RESTORE_TOOL:
+            envelope = restore_detail(command.get('arguments'), lambda args: self.restore_normalization(
+                args, subject=receipt_subject, project_id=command['project_id'], version_id=command.get('version_id')))
+            return {'data': envelope, 'content': json.dumps(envelope, ensure_ascii=False),
+                    'is_error': not envelope['ok'], 'call_id': command['call_id'], 'name': RESTORE_TOOL}
+        response = self._raw_agent_call(command, observe_client=observe_client, direct_request=direct_request,
+                                       before_write=before_write, direct_input=direct_input)
+        # The local session adds artifacts and the final job outcome before projection.
+        if direct_request or not response.get('proposal_id'):
+            return response
+        envelope = self.candidate_receipt(response['data'], project_id=command['project_id'],
+                                          subject=receipt_subject, proposal_id=response['proposal_id'])
+        if envelope is response['data']:
+            return response
+        public = public_tool_result_data(ToolResult(command['call_id'], command['name'], '', envelope,
+                                                   is_error=not envelope['ok']))
+        return {**response, 'data': public, 'content': json.dumps(public, ensure_ascii=False),
+                'is_error': not public['ok'], **({'version_id': public['version_id']} if public.get('version_id') else {})}
+
+    def _raw_agent_call(self, command, *, observe_client=True, direct_request=False, before_write=None, direct_input=None):
         self.writable()
         if (not direct_request and command.get("name") in GX2_REQUEST_TOOLS
                 and "request_key" in (command.get("arguments") or {})):

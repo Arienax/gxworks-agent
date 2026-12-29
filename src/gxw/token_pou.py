@@ -19,16 +19,21 @@ import struct
 
 from .models import GXWFormatError
 from .template_data import template_bytes
+from plc.fx_registers import FORMS as _REGISTER_FORMS
 from plc.instruction_steps import native_lexical_overrides, native_token_encodings
 
 
 # Exact observations from the native converter. A subset also has full native
 # project/CSV checks. This is binary grammar, not PLC execution support.
 _NATIVE_ENCODINGS = native_token_encodings()
+# The same witnessed FX3 extension-register headers supply the stored
+# width and the source grammar. Do not import unrelated lexical aliases.
+_REGISTER_ENCODINGS = {h: form for h, form in native_token_encodings(True).items()
+                       if form[0] in _REGISTER_FORMS}
 # Independent author sources in the FX2N and FX1S corpus include these
 # ordinary MC/MCR/NEXT forms. Keep their stored grammar identities separate
 # from CPU instruction admission and execution semantics.
-_SOURCE_ENCODINGS = {**json.loads(template_bytes('fx-token-encoder-forms.json')).get(
+_SOURCE_ENCODINGS = {**_REGISTER_ENCODINGS, **json.loads(template_bytes('fx-token-encoder-forms.json')).get(
     'additional_source_forms', {}).get('headers', {}),
     '0202': ('NOP', 0), '042c0304': ('MC', 2), '04300204': ('MCR', 1),
     '0553072105': ('ANR', 0), '065307210206': ('ANRP', 0),

@@ -371,7 +371,8 @@ def test_simulator_requests_do_not_depend_on_installed_versions(fake_adapter, tm
     source = tmp_path / "source.gx3"
     source.write_bytes(b"compiled")
     result = controller.simulate_scenario(source, [{"writes": {"D0": 2}}], plc_model="FX5U")
-    assert result.status == "passed"
+    assert result.status == "executed" and result.code == "no_behavioral_assertions"
+    assert result.steps[0].milliseconds == result.worker.call("ScenarioStep").milliseconds
     request, = requests()
     assert request["operation"] == "simulate_scenario" and "include_download_files" not in request
 
@@ -412,6 +413,51 @@ def test_unverified_import_versions_require_round_trip(fake_adapter, tmp_path, m
     assert warm["pid"] != cold["pid"] and warm["xml_path"] and cold["xml_path"]
     assert not any(row.get("include_download_files") for row in requests())
     assert output.exists() == (mode == "import_ok") and source.read_bytes() == b"uncompiled"
+
+
+@pytest.mark.parametrize("options", [{}, {"check_program": False}, {"check_program": None}])
+def test_ladder_import_program_check_is_explicit_and_reported(fake_adapter, tmp_path, monkeypatch, options):
+    from gx3.ld_mld import LadderMld
+
+    controller, requests = fake_adapter
+    monkeypatch.setenv("GX3_FAKE_MODE", "import_ok")
+    source, output = tmp_path / "original.gx3", tmp_path / "out.gx3"
+    source.write_bytes(b"uncompiled")
+    ladder = LadderMld(("LD M0", "OUT Y0"), ())
+    check = options.get("check_program", True)
+    if check is None:
+        with pytest.raises(adapter.GxWorks3Error) as failure:
+            controller.import_ladder_and_reopen(source, output, ladder, plc_model="FX5U", **options)
+        assert failure.value.code == "invalid_check_program" and not requests()
+        return
+    result = controller.import_ladder_and_reopen(source, output, ladder, plc_model="FX5U", **options)
+    assert result.status == result.cold_reopen.status == "passed" and output.exists()
+    warm, = [row for row in requests() if row["operation"] == "compile_and_verify"]
+    assert warm["check_program"] is check and result.compile.check_program is check
+    assert source.read_bytes() == b"uncompiled"
+
+
+@pytest.mark.parametrize("model, error", [("FX5UC", None), ("FX5UJ", "ladder_export_failed"),
+                                         ("UnknownCPU", "invalid_ladder_import")])
+def test_ladder_import_matches_native_menu_without_merging_iqf_owners(fake_adapter, tmp_path, monkeypatch,
+                                                                    model, error):
+    from gx3.ld_mld import LadderMld
+    from plc.target_identity import target_members
+
+    controller, requests = fake_adapter
+    monkeypatch.setenv("GX3_FAKE_MODE", "import_ok")
+    source, output = tmp_path / "source.gx3", tmp_path / "out.gx3"
+    source.write_bytes(b"uncompiled")
+    ladder = LadderMld(("LD M0", "OUT Y0"), ())
+    if error:
+        with pytest.raises(adapter.GxWorks3Error) as failure:
+            controller.import_ladder_and_reopen(source, output, ladder, plc_model=model)
+        assert failure.value.code == error and not output.exists()
+        assert not any(row["operation"] == "compile_and_verify" for row in requests())
+    else:
+        result = controller.import_ladder_and_reopen(source, output, ladder, plc_model=model)
+        assert result.status == "passed" and result.cold_reopen.cpu == "FX5U"
+        assert target_members(model) == ("FX5UC",)
 
 
 def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, tmp_path, monkeypatch):

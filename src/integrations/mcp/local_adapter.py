@@ -29,8 +29,9 @@ class LocalMCPToolAdapter:
 
     def list_tools(self, *, read_budget_tokens=None):
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
-        tools = [mcp_tool(schema, read_budget_tokens=budget)
-                 for schema in [*self.session.list_tools(), restore_tool_schema()]]
+        tools = [mcp_tool(schema, read_budget_tokens=budget) for schema in self.session.list_tools()
+                 if schema['function']['name'] != RESTORE_TOOL]
+        tools.append(mcp_tool(restore_tool_schema(), read_budget_tokens=budget))
         self._available_names = frozenset(tool.name for tool in tools)
         return tools
 
@@ -38,16 +39,20 @@ class LocalMCPToolAdapter:
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
         call = ToolCall(call_id, name, arguments)
         if name == RESTORE_TOOL:
-            return restore_context_units(self.read_units, call, budget)
+            return restore_context_units(self.read_units, call, budget,
+                                         detail_reader=getattr(self.session, 'restore_detail', None))
         try:
             logical_id = self._call_ids.setdefault(str(call_id), self._session_id + "_" + uuid.uuid4().hex)
-            result = invoke_host_read(ToolCall(logical_id, name, arguments), self.session.invoke,
-                                      budget, read_units=self.read_units,
-                                      finish_read=getattr(self.session, 'finish_host_read', None))
-            if self._available_names is None:
-                self._available_names = frozenset(schema['function']['name'] for schema in self.session.list_tools()) | {RESTORE_TOOL}
-            return to_mcp_result(ToolResult(call_id, name, result.content, result.data, result.is_error),
-                                 read_units=self.read_units, available_tools=self._available_names)
+
+            def render(result):
+                if self._available_names is None:
+                    self._available_names = frozenset(schema['function']['name'] for schema in self.session.list_tools()) | {RESTORE_TOOL}
+                return to_mcp_result(ToolResult(call_id, name, result.content, result.data, result.is_error),
+                                     available_tools=self._available_names)
+
+            return invoke_host_read(ToolCall(logical_id, name, arguments), self.session.invoke,
+                                    budget, read_units=self.read_units, render=render,
+                                    finish_read=getattr(self.session, 'finish_host_read', None))
         except Exception:
             logger.exception("Independent MCP call failed: tool=%s call_id=%s", name, call_id)
             return _error(call, "TOOL_FAILED", "Engineering operation failed; check the MCP server logs and saved receipt before retrying.")

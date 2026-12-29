@@ -11,6 +11,14 @@ from gxworks2.csv_export import generate_gx_works2_csv
 from plc.ir import build_plc_ir
 
 
+def test_short_counter_usage_names_survive_csv(tmp_path):
+    from plc.comments import normalize_generated_device_comments
+    source = _ladder()
+    source["device_comments"] = normalize_generated_device_comments({"M3": "批次清零", "M8000": "常ON运行"})
+    _, rows = _export(source, tmp_path, infer=False)
+    assert rows == [["M3", "批次清零"], ["M8000", "常ON运行"]]
+
+
 def _ladder():
     return {
         "device_comments": {"M0": "系统运行"},

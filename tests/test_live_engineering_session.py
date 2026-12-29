@@ -168,6 +168,7 @@ def test_sampled_default_live_evidence_names_completed_cells_and_keeps_delete_un
     assert actual['delete_label']['status'] == 'unverified'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu,language', _RECORDED_SAMPLED_LIVE_CELLS)
 def test_registered_sampled_cell_has_a_complete_independent_native_audit(cpu,language):
     import json
@@ -505,6 +506,7 @@ def test_live_baseline_exact_saved_menus_keep_unobserved_and_uninitialized_gui_m
     assert raw == blank_fbd_baseline(profile.cpu)
 
 
+@pytest.mark.private_materials
 def test_live_baseline_verified_fx3u_source_remains_available_in_both_modes():
     from application.native_engineering import validate_native_baseline
     from tests.test_gxworks2_live_boundaries import _visible_cross_reference_witness
@@ -522,6 +524,7 @@ def test_live_baseline_observation_still_rejects_a_different_actual_saved_cpu(se
         validate_native_baseline(blank_fbd_baseline(actual), plc_model=selected, live=True)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mode', (False, True))
 @pytest.mark.parametrize('damage', ('uninitialized', 'different_range', 'unverified_selector'))
 def test_live_baseline_keeps_fx3u_uninitialized_or_inconsistent_gui_mirrors_rejected(mode, damage):

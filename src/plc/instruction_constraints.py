@@ -115,6 +115,46 @@ def version_condition_bounds(condition, *, model=None):
     return path, minimum, maximum, minimum_exclusive
 
 
+def _device_kind_matches(condition, roles, tokens, model):
+    """Evaluate only a concrete device family, without resolving a label or an index value."""
+    from plc.validation import is_bit_device, parse_device_address, parse_indexed_device_address
+
+    name, kinds = condition['operand'], condition['device_kind']
+    if not (isinstance(name, str) and name and isinstance(roles, (list, tuple))
+            and name.upper() in roles and isinstance(tokens, (list, tuple)) and len(roles) == len(tokens)
+            and isinstance(kinds, (list, tuple)) and kinds and all(isinstance(k, str) for k in kinds) and model):
+        raise UnknownInstructionSemantics('operand_device_binding_required')
+    raw = tokens[roles.index(name.upper())]
+    base = raw.strip().upper() if isinstance(raw, str) else ''
+    if len(kinds) == 1 and kinds[0] in {'Y', 'axis_number_word_or_literal'} and re.fullmatch(
+            r'K[+-]?[0-9]{1,10}|H[0-9A-F]{1,8}', base):
+        return kinds[0] == 'axis_number_word_or_literal'
+    address = parse_device_address(base, model) if base else None
+    if address is None:
+        indexed = parse_indexed_device_address(base, model) if base else None
+        if not indexed:
+            raise UnknownInstructionSemantics('operand_device_binding_required')
+        address, base = indexed['base'], indexed['base_text']
+    prefix = address[0]
+    special = {'T', 'ST', 'LT', 'LST', 'C', 'LC', 'F'}
+    if set(kinds) <= special:
+        return prefix in kinds
+    if len(kinds) == 1:
+        if kinds[0] == 'Y':
+            return prefix == 'Y'
+        if kinds[0] == 'axis_number_word_or_literal':
+            return prefix != 'Y' and '.' not in base and not is_bit_device(base, model)
+        if kinds[0] == 'ordinary_bit_excluding_F_T_ST_C_LC':
+            return prefix not in special and is_bit_device(base, model)
+        if kinds[0] == 'bit_excluding_F':
+            return prefix != 'F' and is_bit_device(base, model)
+        if kinds[0] == 'bit_word_timer_counter_excluding_F':
+            return prefix != 'F' and (is_bit_device(base, model)
+                                      or prefix in {'T', 'ST', 'LT', 'LST', 'C', 'LC', 'D', 'W', 'R', 'SD', 'SW',
+                                                    'ZR', 'RD', 'FD'})
+    raise UnknownInstructionSemantics('device_class_not_formalized')
+
+
 def _condition(condition, values, context):
     if not isinstance(condition, Mapping):
         raise UnknownInstructionSemantics('condition_not_formalized')
@@ -139,6 +179,12 @@ def _condition(condition, values, context):
         if roles is None:
             raise UnknownInstructionSemantics('operand_form_binding_required')
         return all(str(name).upper() in roles for name in condition['required_operands'])
+    if set(condition) == {'device_kind', 'operand'}:
+        if context.get('$LANGUAGE') != 'ladder' or context.get('project_mode') not in (
+                'native_ladder', 'native_ladder_instruction'):
+            raise UnknownInstructionSemantics('native_operand_signature_context_required')
+        return _device_kind_matches(condition, context.get('$OPERAND_ROLES'), values.get('$OPERANDS'),
+                                    context.get('$PLC_MODEL'))
     if (condition.get('addressing') == 'SFC_step_group'
             and set(condition) == {'addressing', 'device_kind', 'operand'}
             and condition['device_kind'] in (['S'], ('S',))):
@@ -150,8 +196,14 @@ def _condition(condition, values, context):
                 token = operands[index].strip().upper()
                 if re.fullmatch(r'(?:K[+-]?\d+|H[0-9A-F]+)', token):
                     return False
-                from plc.validation import parse_device_address
+                from plc.validation import parse_device_address, parse_indexed_device_address
                 address = parse_device_address(token, context['$PLC_MODEL'])
+                # Indexing changes the device number, never its family. A DnZm
+                # operand cannot select the SFC step-group form of MOV.
+                if address is None:
+                    indexed = parse_indexed_device_address(token, context['$PLC_MODEL'])
+                    if indexed:
+                        address = indexed['base']
                 if address is not None and address[0] != 'S':
                     return False
         raise UnknownInstructionSemantics('sfc_step_group_binding_required')
@@ -519,11 +571,72 @@ def _documented_analog_module_io(rule, values, context, model):
     return 'failed', outcomes[0][1] if outcomes else 'analog_module_configuration_mismatch'
 
 
+def _native_token_range(group, by_id, signature, values, model, language):
+    """Apply a spelling constraint only to the exact native input pin named by the source."""
+    from plc.validation import parse_device_address, parse_indexed_device_address
+
+    rule = group.value
+    binding, ranges = rule.get('parameter_binding'), rule.get('ranges')
+    tokens = values.get('$OPERANDS')
+    unknown = ('unverified', 'numeric_range_operand_binding_missing')
+    if not (language == 'ladder' and signature and isinstance(tokens, (list, tuple))
+            and len(tokens) == len(signature) and isinstance(binding, Mapping)
+            and binding.get('language') == language and binding.get('basis') == 'reviewed_language_signature'
+            and binding.get('direction') == 'input' and isinstance(binding.get('signature_fact'), str)
+            and binding['signature_fact'] in group.depends_on and isinstance(ranges, list)
+            and len(ranges) == 1 and isinstance(ranges[0], Mapping)):
+        return unknown
+    index, ref = binding.get('operand_index'), by_id.get(binding['signature_fact'])
+    if (type(index) is not int or not 0 <= index < len(signature)
+            or type(ranges[0].get('operand_index')) is not int or ranges[0]['operand_index'] != index
+            or not isinstance(binding.get('parameter_name'), str)
+            or signature[index] != binding['parameter_name'].upper()
+            or ref is None or ref.dimension != 'parameters.typed_operands'
+            or ref.value.get('representation') != 'native_ladder_instruction'):
+        return unknown
+    pins = ref.value.get('operands')
+    if (not isinstance(pins, list) or len(pins) != len(signature)
+            or not all(isinstance(p, Mapping) and isinstance(p.get('name'), str) for p in pins)
+            or tuple(p['name'].upper() for p in pins) != signature or pins[index].get('direction') != 'input'
+            or not isinstance(tokens[index], str)):
+        return unknown
+    token = tokens[index].strip().upper()
+    kind = rule['native_token']
+    if kind not in ('nesting_number', 'decimal_or_word'):
+        return unknown
+    expected = r'N([0-9]+)' if kind == 'nesting_number' else r'K([+-]?[0-9]+)'
+    match = re.fullmatch(expected, token)
+    if match:
+        # Parse the token itself. A supplied value cannot override a literal.
+        try:
+            number = int(match[1])
+        except ValueError:
+            return unknown
+        return _numeric_range_check(rule, {**values, '$' + str(index): number})
+    incompatible = ('failed', 'operand_not_allowed_for_' + kind)
+    if re.fullmatch(r'(?:K[+-]?[0-9]+|H[0-9A-F]+|N[+-]?[0-9]+|E[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?)', token):
+        return incompatible
+    if re.fullmatch(r'K[1-8](?:[XYMLBS]|S[MB])[0-9A-F]+(?:Z[0-9]+)?', token):
+        return incompatible
+    address = parse_device_address(token, model)
+    if address is None:
+        indexed = parse_indexed_device_address(token, model)
+        if indexed:
+            address = indexed['base']
+    if not address:
+        return 'unverified', 'native_operand_not_bound'
+    if kind == 'nesting_number' or address[0] not in {'D', 'W', 'SD', 'SW', 'R'} or '.' in token:
+        return incompatible
+    # This checks the value only. Module-buffer forms and unresolved labels
+    # require an independent binding. A missing register value stays unknown.
+    return _numeric_range_check(rule, values)
+
+
 def _numeric_range_check(rule, values):
     ranges = rule.get('ranges')
     if not isinstance(ranges, list) or not ranges:
         return 'unverified', 'numeric_range_operand_binding_missing'
-    unknown = False
+    unknown = disputed = False
     for boundary in ranges:
         if not isinstance(boundary, Mapping):
             return 'unverified', 'numeric_range_operand_binding_missing'
@@ -535,6 +648,12 @@ def _numeric_range_check(rule, values):
                 return 'unverified', str(error)
         if type(index) is not int or index < 0:
             return 'unverified', 'numeric_range_operand_binding_missing'
+        if 'disputed_values' in boundary:
+            disputed_values = boundary['disputed_values']
+            if (not isinstance(disputed_values, (list, tuple)) or not disputed_values
+                    or any(type(value) is not int and (type(value) is not float or not math.isfinite(value))
+                           for value in disputed_values)):
+                return 'unverified', 'numeric_range_operand_binding_missing'
         alternatives = boundary.get('by_hardware_path', [boundary])
         def has_numeric_bound(item):
             return any(item.get(key) is not None for key in ('minimum', 'maximum'))
@@ -566,10 +685,164 @@ def _numeric_range_check(rule, values):
                     and checked not in item.get('excluded_values', ()))
         if checked in boundary.get('excluded_values', ()) or not any(contains(item) for item in alternatives):
             return 'failed', 'operand_outside_numeric_range'
+        # Some editions disagree on one endpoint between the operand table
+        # and the operation text. Still check independent limits for failures.
+        disputed |= checked in boundary.get('disputed_values', ())
         # This union only proves that some documented path can accept it.
         # The output-path constraint checks the actual hardware selection.
         unknown |= 'by_hardware_path' in boundary
+    if disputed:
+        return 'unverified', 'numeric_boundary_sources_disagree'
     return ('unverified', 'constraint_input_or_path_selection_required') if unknown else ('passed', '')
+
+
+def _native_count_ranges(groups, signature, *, target, model, language, version, context):
+    """Bind reviewed count facets to their own native operand table, never to a display card."""
+    if (language != 'ladder' or context.get('project_mode') not in ('native_ladder', 'native_ladder_instruction')
+            or not signature):
+        return {}
+    result = {}
+    for group in groups.values():
+        if not group.dimension.endswith('.range'):
+            continue
+        value = group.value
+        position = value.get('position')
+        scope = group.scope or {}
+        if (type(position) is not int or not 1 <= position <= len(signature)
+                or group.dimension != f'parameters.{position}.range'
+                or value.get('symbol') != signature[position - 1]
+                or set(value) != {'position', 'symbol', 'value'} or not isinstance(value['value'], Mapping)
+                or tuple(scope.get('models', ())) != (model,) or tuple(scope.get('forms', ())) != (target,)
+                or tuple(scope.get('languages', ())) != (language,)
+                or _scope(group, target=target, model=model, language=language, version=version) != 'passed'
+                or not any(c in ({'context': 'project_mode', 'equals': 'native_ladder_instruction'},
+                                 {'context': 'project_mode', 'equals': 'native_ladder'}) for c in group.conditions)):
+            continue
+        # Use the same witnesses, conditions and prerequisites as the range.
+        # A signature with the same arity in another mode cannot bind this facet.
+        types, conflicting_order = set(), False
+        for table in groups.values():
+            if (table.dimension not in ('parameters.typed_operands', 'parameters.order')
+                    or table.status != 'source_verified'
+                    or table.verification != 'source_checked' or table.scope != group.scope
+                    or table.conditions != group.conditions or table.depends_on != group.depends_on
+                    or not any(source and source in table.sources for source in group.sources)
+                    or any(s.get('conditions') or s.get('applicability') for s in table.sources)
+                    or table.value.get('representation') != 'native_ladder_instruction'):
+                continue
+            if table.dimension == 'parameters.order':
+                if table.value.get('symbols') != list(signature):
+                    conflicting_order = True
+                continue
+            pins = table.value.get('operands')
+            if (not isinstance(pins, list) or table.value.get('operand_count') != len(signature)
+                    or len(pins) != len(signature) or any(not isinstance(pin, Mapping)
+                    or pin.get('name') != name for name, pin in zip(signature, pins))):
+                continue
+            pin = pins[position - 1]
+            raw_type = pin.get('type')
+            if (pin.get('direction') != 'input' or pin.get('role') not in ('transfer_count', 'element_count')
+                    or not isinstance(raw_type, Mapping) or raw_type.get('kind') != 'int'
+                    or type(raw_type.get('signed')) is not bool or pin.get('unit')):
+                continue
+            try:
+                value_type = ValueType.from_mapping(raw_type)
+            except DefinitionError:
+                continue
+            if value_type.encoding == 'binary' and not value_type.unit:
+                types.add(value_type)
+        if types:
+            # An explicit unavailability record is never a positive prerequisite.
+            unavailable = any(dep in groups and groups[dep].dimension == 'identity.applicability'
+                              and (groups[dep].value.get('available') is False
+                                   or groups[dep].value.get('model_states', {}).get(model) == 'unsupported')
+                              for dep in group.depends_on)
+            unique = len(types) == 1 and not unavailable and not conflicting_order
+            result[group.id] = next(iter(types)) if unique else None
+    return result
+
+
+def _count_range_check(group, value_type, values, signature, context):
+    """Only a violation shared by disagreeing encodings is conclusive."""
+    index = group.value['position'] - 1
+    operands = values.get('$OPERANDS')
+    if value_type is None or not isinstance(operands, (list, tuple)) or len(operands) != len(signature):
+        return 'unverified', 'numeric_range_operand_binding_missing', {}
+    token = operands[index]
+    details = {'operand_index': index, 'symbol': signature[index], 'operand': token}
+    number = values.get('$' + str(index))
+    text = token.strip().upper() if isinstance(token, str) else ''
+    unknown = 'unverified', 'constraint_input_unknown_or_unrepresentable', details
+    if type(number) is not int:
+        return unknown
+    if re.fullmatch(r'K[+-]?[0-9]+|H[0-9A-F]+', text):
+        base = 16 if text.startswith('H') else 10
+        details['literal_base'] = base
+        try:
+            observed = int(text[1:], base)
+            if base == 16:
+                observed = value_type.decode_bits(observed)
+        except (DefinitionError, ValueError):
+            return unknown
+    else:
+        # JY997D16601-R p.258 permits a D word for n. Do not apply this
+        # to FMOV (p.262), to a label or to an unbound device value.
+        from plc.native_storage import register_count_device
+        op, = group.scope['forms']
+        model, = group.scope['models']
+        reader = context.get('memory_reader')
+        if (not callable(reader) or value_type.bits != 16 or not register_count_device(op, model, text)):
+            return unknown
+        try:
+            if context.get('consume_step'):
+                context['consume_step']()
+            observed = reader(text, 0)
+        except (DefinitionError, ValueError, KeyError, TypeError, OverflowError):
+            return unknown
+        if type(observed) is not int or not value_type.bounds[0] <= observed <= value_type.bounds[1]:
+            return unknown
+        base = None
+        details.update(count_device=text, count_value=observed)
+    if observed != number or values.get(signature[index], number) != number:
+        return 'unverified', 'numeric_range_operand_binding_conflict', details
+
+    rule = group.value['value']
+    bounds = {'minimum', 'maximum'}
+
+    def valid(bound):
+        return (bool(bound) and not set(bound) - bounds
+                and all(type(v) is int and value_type.bounds[0] <= v <= value_type.bounds[1]
+                        for v in bound.values())
+                and bound.get('minimum', value_type.bounds[0]) <= bound.get('maximum', value_type.bounds[1]))
+
+    def evaluate(bound):
+        return _numeric_range_check({'ranges': [{'operand_index': index, **bound}]}, values)
+
+    if valid(rule):
+        details['range'] = dict(rule)
+        if number < 0 and 'minimum' not in rule:
+            return 'unverified', 'count_lower_bound_not_documented', details
+        return (*evaluate(rule), details)
+    encoded = rule.get('encoded_ranges')
+    if (not isinstance(encoded, list) or not encoded or set(rule) - {'encoded_ranges', 'source_range_disagreement'}
+            or rule.get('source_range_disagreement', 'preserved') != 'preserved'):
+        return 'unverified', 'numeric_range_not_formalized', details
+    by_base = {}
+    for part in encoded:
+        if not isinstance(part, Mapping) or type(part.get('base')) is not int or part['base'] not in (10, 16):
+            return 'unverified', 'numeric_range_not_formalized', details
+        bound = {key: value for key, value in part.items() if key != 'base'}
+        if not valid(bound) or part['base'] in by_base:
+            return 'unverified', 'numeric_range_not_formalized', details
+        by_base[part['base']] = bound
+    details['encoded_ranges'] = copy.deepcopy(encoded)
+    if base not in by_base:
+        return 'unverified', 'literal_base_not_documented', details
+    selected = evaluate(by_base[base])
+    details['literal_range_status'] = selected[0]
+    if any(evaluate(bound) != selected for bound in by_base.values()):
+        return 'unverified', 'source_range_disagreement', details
+    return (*selected, details)
 
 
 def _expt_operand_values(values):
@@ -804,6 +1077,22 @@ def _documented_operand_relations(rule, values, context, model):
         if index >= len(operands) or not isinstance(operands[index], str):
             raise UnknownInstructionSemantics('operand_device_binding_required:' + key)
         return re.sub(r'\s+', '', operands[index]).upper()
+
+    if (set(rule) == {'operands', 'digit_counts', 'when'} and rule['when'] == 'digit_specified_bit_devices'
+            and rule['digit_counts'] == 'must_match' and isinstance(rule['operands'], list)
+            and len(rule['operands']) == 2):
+        from plc.ordered_source import source_grouped_reference, source_label_reference
+        widths = set()
+        for name in rule['operands']:
+            text = token(name)
+            group = source_grouped_reference(text)
+            if group:
+                widths.add(int(group['digits']))
+            elif source_label_reference(text) or re.match(r'K\d+[A-Z]', text) or not text:
+                raise UnknownInstructionSemantics('operand_device_binding_required:' + name)
+        if len(widths) > 1:
+            return 'failed', 'digit_specification_count_mismatch'
+        return 'passed', ''
 
     if set(rule) == {'ordered_bounds'} and isinstance(rule['ordered_bounds'], list) and rule['ordered_bounds']:
         for bound in rule['ordered_bounds']:
@@ -1229,7 +1518,7 @@ def _serial_minimum(condition):
 
 
 def bind_operand_signature(groups, *, target, plc_model, language=None, version=None, context=None,
-                           signature_cache=None, structural_requirements=None):
+                           signature_cache=None, structural_requirements=None, operand_tokens=None):
     """Bind names from a source-checked, applicable signature and its closure.
 
     This is structural binding, not evaluation of operand values or memory.
@@ -1250,7 +1539,7 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
     bound_context['$LANGUAGE'] = language
     bound_context['$CHECK_CPU_VERSION'] = (bool(bound_context.get('check_cpu_version'))
                                           or bound_context.get('cpu_version') is not None)
-    def available(group, minimums):
+    def available(group, minimums, names):
         if (_scope(group, target=target, model=plc_model, language=language, version=version) != 'passed'
                 or any(source.get('conditions') or source.get('applicability') for source in group.sources)):
             return False
@@ -1266,6 +1555,11 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
                         continue
                     serial = bound_context.get('cpu_serial_first_five')
                     if type(serial) is not int or not minimum <= serial <= 99999:
+                        return False
+                    continue
+                if set(condition) == {'device_kind', 'operand'}:
+                    if not _condition(condition, {'$OPERANDS': operand_tokens},
+                                      {**bound_context, '$OPERAND_ROLES': names}):
                         return False
                     continue
                 if not (set(condition) == {'context', 'equals'}
@@ -1288,7 +1582,23 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
     signatures = {}
     for group in parsed:
         minimums = []
-        if group.dimension != 'parameters.typed_operands' or not available(group, minimums):
+        if group.dimension != 'parameters.typed_operands':
+            continue
+        operands = group.value.get('operands')
+        if not (isinstance(operands, list) and (operands or group.value.get('operand_count') == 0)
+                and all(isinstance(item, Mapping) and isinstance(item.get('name'), str) and item['name']
+                        for item in operands)):
+            continue
+        names = tuple(item['name'].upper() for item in operands)
+        # A native diagram describes an exact number of positional operands.
+        # A two-address and a three-address operation can share a mnemonic.
+        if (language == 'ladder' and isinstance(operand_tokens, (list, tuple))
+                and bound_context.get('project_mode') in ('native_ladder_instruction', 'native_ladder')
+                and group.value.get('representation') == 'native_ladder_instruction'
+                and type(group.value.get('operand_count')) is int and len(names) != len(operand_tokens)):
+            continue
+        if (len(names) != len(set(names)) or group.value.get('operand_count', len(names)) != len(names)
+                or not available(group, minimums, names)):
             continue
         if group.id not in dependencies:
             closure = select_fact_dependencies(parsed, [group.id], opcode=target, model=plc_model,
@@ -1296,21 +1606,48 @@ def bind_operand_signature(groups, *, target, plc_model, language=None, version=
             dependencies[group.id] = (tuple(by_id[fact['id']] for fact in closure['groups'])
                                       if closure['source_verification_complete'] and not closure['gaps'] else ())
         required = dependencies[group.id]
-        if not required or not all(available(dependency, minimums) for dependency in required):
+        if not required or not all(available(dependency, minimums, names) for dependency in required):
             continue
-        operands = group.value.get('operands')
-        if isinstance(operands, list) and (operands or group.value.get('operand_count') == 0) and all(
-                isinstance(item, Mapping) and isinstance(item.get('name'), str) and item['name'] for item in operands):
-            names = tuple(item['name'].upper() for item in operands)
-            if len(names) == len(set(names)) and group.value.get('operand_count', len(names)) == len(names):
-                # All dependencies must hold. Equivalent declarations are alternatives.
-                signatures.setdefault(names, []).append(max(minimums, default=None))
+        # All dependencies must hold. Equivalent declarations are alternatives.
+        signatures.setdefault(names, []).append(max(minimums, default=None))
     if len(signatures) != 1:
         return None
     names, bounds = next(iter(signatures.items()))
     if structural_requirements is not None and None not in bounds:
         structural_requirements['cpu_serial_first_five_minimum'] = min(bounds)
     return names
+
+
+def _fx_shift_count(group, values, target, model, language):
+    """JY997D34801-K pp.178-181. The constraint describes the ANY_BIT input only."""
+    page = {'SHL': 178, 'SHL_E': 178, 'SHR': 180, 'SHR_E': 180}.get(target)
+    if (not page or not model.startswith('FX') or model.startswith('FX5')
+            or language not in ('st', 'fbd', 'ladder')
+            or group.value != {'selector': 'n', 'data_type': 'ANY_BIT'}
+            or not any(source.get('manual_number') == 'JY997D34801' and source.get('revision') == 'K'
+                       and page in (source.get('pdf_pages') or [source.get('pdf_page')])
+                       for source in group.sources)):
+        return 'unverified', 'shift_count_contract_unknown'
+    # The plain SHR diagram uses _K. All other FX forms, including SHR_E,
+    # use _N. The lower-case n is the manual's operand marker.
+    name = '_K' if target == 'SHR' else '_N'
+    supplied = [values[key] for key in (name, 'N') if key in values]
+    if not supplied:
+        return 'unverified', 'shift_count_value_required:' + name
+    count = supplied[0]
+    if len(supplied) > 1 and (type(count) is not type(supplied[1]) or count != supplied[1]):
+        return 'unverified', 'shift_count_bindings_disagree'
+    if type(count) is int:
+        if count < 0 or count > 0xFFFFFFFF:
+            return 'failed', 'shift_count_outside_unsigned_bit_string'
+        # K does not document saturation or masking for shifts wider than
+        # the source. Only the representability check is established here.
+        return 'passed', ''
+    if type(count) is bool:
+        return 'passed', ''
+    if type(count) is float:
+        return 'failed', 'shift_count_requires_any_bit'
+    return 'unverified', 'shift_count_type_unknown'
 
 
 def check_fact_constraints(groups, values, *, target, plc_model, language=None, version=None,
@@ -1340,7 +1677,7 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
     requirements = {}
     signature = bind_operand_signature(groups if signature_cache is not None else list(by_id.values()),
         target=target, plc_model=plc_model, language=language, version=version, context=context,
-        signature_cache=signature_cache, structural_requirements=requirements)
+        signature_cache=signature_cache, structural_requirements=requirements, operand_tokens=values.get('$OPERANDS'))
     minimum = requirements.get('cpu_serial_first_five_minimum')
     serial = context.get('cpu_serial_first_five')
     serial_known = type(serial) is int and 0 <= serial <= 99999
@@ -1368,12 +1705,16 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 if group.id in by_id and by_id[group.id] != group:
                     raise DefinitionError('Conflicting derived PWM constraint identity')
                 by_id[group.id] = group
+    count_ranges = _native_count_ranges(by_id, signature, target=target, model=plc_model,
+        language=language, version=version, context=context) if phase == 'input' else {}
     checks, findings, visiting, cached = [], [], set(), {}
 
-    def outcome(group, status, reason=''):
+    def outcome(group, status, reason='', details=None):
         row = {'fact_id': group.id, 'dimension': group.dimension, 'status': status, 'reason': reason,
                'target': target, 'phase': phase, 'scope': copy.deepcopy(group.scope or {}),
                'sources': copy.deepcopy(list(group.sources))}
+        if details:
+            row.update(details)
         if status in {'failed', 'unverified'}:
             code = group.value.get('code')
             if not code:
@@ -1393,6 +1734,18 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
             row.update(code=code,
                        severity='error' if status == 'failed' else 'unverified',
                        message=reason or group.value.get('rule', group.id))
+            if status == 'failed' and group.id in count_ranges:
+                bounds = row.get('range') or next(item for item in row['encoded_ranges']
+                                                   if item['base'] == row['literal_base'])
+                def limit(number):
+                    if 'count_device' in row:
+                        return str(number)
+                    if row['literal_base'] == 16 and number >= 0:
+                        return f'H{number:X}'
+                    return f'K{number}'
+                limits = ', '.join(f"{key} {limit(bounds[key])}" for key in ('minimum', 'maximum') if key in bounds)
+                reading = f" ({row['count_value']})" if 'count_device' in row else ''
+                row['message'] = f"{reason}: {target} {row['symbol']}={row['operand']}{reading} ({limits})"
             for key in ('error_code', 'error_domain'):
                 if group.value.get(key):
                     row[key] = group.value[key]
@@ -1474,6 +1827,13 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
             if any(status not in {'passed', 'not_checked'} for status in dependencies):
                 return outcome(group, 'unverified', 'constraint_dependency_unresolved')
             value = group.value
+            if identity in count_ranges and (root_ids is None or identity in root_ids):
+                if any(status != 'passed' for status in dependencies):
+                    return outcome(group, 'unverified', 'constraint_dependency_unresolved')
+                if any(other != identity and by_id[other].dimension == group.dimension
+                       and by_id[other].value != value for other in count_ranges):
+                    return outcome(group, 'unverified', 'source_range_disagreement')
+                return outcome(group, *_count_range_check(group, count_ranges[identity], values, signature, context))
             if not group.dimension.startswith('constraints.'):
                 return outcome(group, 'passed')
             if 'predicate' in value:
@@ -1612,6 +1972,8 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                 except PLCJsonValidationError as error:
                     return outcome(group, 'failed', str(error))
                 return outcome(group, 'passed')
+            if group.dimension == 'constraints.shift_count':
+                return outcome(group, *_fx_shift_count(group, values, target, plc_model, language))
             if group.dimension == 'constraints.shift_lengths':
                 length = values.get('$' + str(value['length_position']), UNKNOWN)
                 shift = values.get('$' + str(value['shift_position']), UNKNOWN)
@@ -1645,6 +2007,8 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
                         okay = False
                 return outcome(group, 'passed' if okay else 'failed', '' if okay else value['rule'])
             if group.dimension == 'constraints.numeric_ranges':
+                if 'native_token' in value:
+                    return outcome(group, *_native_token_range(group, by_id, signature, values, plc_model, language))
                 return outcome(group, *_numeric_range_check(value, values))
             evaluated = _evaluate_power_or_expt_constraint(
                 group, values, context, by_id=by_id, phase=phase, target=target, visit=visit)
@@ -1656,6 +2020,7 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
 
     roots = [g.id for g in by_id.values() if g.dimension.startswith('constraints.')
              and g.value.get('phase', 'input') in {phase, 'both'}]
+    roots.extend(count_ranges)
     if root_ids is not None:
         selected = list(root_ids) if isinstance(root_ids, (list, tuple)) else []
         if (not selected or any(not isinstance(i, str) for i in selected)
@@ -1688,6 +2053,48 @@ def check_fact_constraints(groups, values, *, target, plc_model, language=None, 
             'cpu_version_check': 'enabled' if context['$CHECK_CPU_VERSION'] else 'not_requested'}
 
 
+def numeric_boundary_finding(spec, operands):
+    """Apply a reviewed literal bound to its native operand position."""
+    if not spec.numeric_operand_boundaries or (
+            spec.contract_coverage().get('numeric_and_memory_boundaries') != 'source_verified'):
+        return None
+    for rule in spec.numeric_operand_boundaries:
+        index = rule.operand_index
+        if index >= len(operands) or not isinstance(operands[index], str):
+            continue
+        value = operands[index].strip().upper()
+        if re.fullmatch(r'K[+-]?\d+', value):
+            number = int(value[1:])
+        elif re.fullmatch(r'H[0-9A-F]+', value):
+            # A device address or an untyped signed bit pattern cannot be
+            # treated as a positive decimal constant. Use the slot width.
+            number = int(value[1:], 16)
+            kind = numeric_operand_type(spec, index)
+            if kind is not None and kind.kind == 'int' and number < 1 << kind.bits:
+                number = kind.decode_bits(number)
+            elif number >= 32768:
+                continue
+        else:
+            continue
+        checked = abs(number) if rule.absolute else number
+        if ((rule.minimum is None or checked >= rule.minimum)
+                and (rule.maximum is None or checked <= rule.maximum)):
+            continue
+        if rule.minimum is not None and rule.maximum is not None:
+            limit = f"between {rule.minimum} and {rule.maximum}"
+        elif rule.minimum is not None:
+            limit = f">= {rule.minimum}"
+        else:
+            limit = f"<= {rule.maximum}"
+        unit = f" {rule.unit}" if rule.unit else ""
+        return {'severity': 'error', 'code': 'PLC_NATIVE_OPERAND_RANGE',
+                'operand_index': index, 'dimension': 'constraints.operand_range',
+                'minimum': rule.minimum, 'maximum': rule.maximum, 'actual': number,
+                'sources': list(spec.contract_sources),
+                'message': f"{spec.mnemonic} {rule.label} constant must be {limit}{unit}"}
+    return None
+
+
 def check_instruction_constraints(opcode, values, *, plc_model, language=None, version=None,
                                   context=None, phase='input', registry=None, root_dimensions=None,
                                   signature_cache=None):
@@ -1703,6 +2110,141 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
             for model in members], target=opcode, model=plc_model)
     if not registry.fact_bundle_current():
         return _stale_report(opcode)
+    native_input = (str(language).lower() == 'ladder' and phase == 'input'
+                    and not (context or {}).get('stored_source_review')
+                    and (context or {}).get('project_mode', 'native_ladder')
+                    in ('native_ladder', 'native_ladder_instruction'))
+    operands = values.get('$OPERANDS') if isinstance(values, Mapping) else None
+    requirement = None
+    if native_input and (root_dimensions is None or 'constraints.cpu_availability' in root_dimensions):
+        from plc.native_scope import native_exclusion, native_requirement, shared_memory_target
+        head = shared_memory_target(opcode, plc_model, operands)
+        if head is not None:
+            context = {**(context or {}), 'selected_cpu_shared_memory_target': 0x3E0 <= head <= 0x3E3}
+        requirement = (native_exclusion(opcode, plc_model, operands=operands)
+                       or native_requirement(opcode, plc_model, context or {}, operands=operands))
+        if requirement and requirement['status'] == 'failed':
+            detail = {**requirement, 'phase': phase}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'native_cpu_failure'}
+
+    if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
+        from plc.fx5_positioning import positioning_issue
+        if motion := positioning_issue(opcode, operands, plc_model, context or {}):
+            motion['phase'] = phase
+            if motion['status'] == 'failed':
+                return {'status': 'failed', 'target': opcode, 'phase': phase,
+                        'checks': [motion], 'findings': [motion], 'coverage': 'native_operand_failure'}
+            requirement = requirement or motion
+
+    cautions = []
+    if native_input and (root_dimensions is None or 'constraints.operand_range' in root_dimensions):
+        from plc.fx_drum_keys import drum_cautions
+        from plc.native_pid import operand_findings as pid_findings
+        from plc.native_queue import cautions as queue_cautions
+        from plc.native_inplace import span_cautions
+        from plc.ql_network import cautions as network_cautions
+        cautions.extend(network_cautions(opcode, operands, plc_model, context or {}))
+        cautions.extend(span_cautions(opcode, operands, plc_model))
+        from plc.scan_operands import tc_allocations
+        cautions.extend(queue_cautions(opcode, operands, plc_model))
+        cautions.extend(drum_cautions(opcode, operands, plc_model))
+        cautions.extend(pid_findings(opcode, operands, plc_model))
+        cautions.extend(tc_allocations(opcode, operands, plc_model, context=context))
+
+    def with_requirement(report):
+        if requirement and not any(r.get('code') == requirement['code'] and r.get('minimum') == requirement.get('minimum')
+                                   for r in report['checks']):
+            report['checks'].append(requirement)
+            report['findings'].append(requirement)
+            if report['status'] == 'passed':
+                report['status'] = 'unverified'
+        for item in cautions:
+            detail = {**item, 'phase': phase}
+            report['checks'].append(detail)
+            report['findings'].append(detail)
+            if detail.get('status') == 'failed':
+                report['status'] = 'failed'
+            elif report['status'] == 'passed':
+                report['status'] = 'unverified'
+        return report
+
+    if (native_input and isinstance(operands, (list, tuple))
+            and (root_dimensions is None or 'parameters.arity' in root_dimensions)
+            and hasattr(registry, 'resolve_catalog_form')):
+        # An empty set of active fact constraints cannot legitimize an
+        # impossible signature. Only use an independently reviewed LD arity.
+        form = registry.resolve_catalog_form(opcode, cpu=plc_model)
+        spec = form.spec if form else None
+        if (spec and 'arity' in spec.verified_fields and spec.contract_sources
+                and spec.supports_cpu(plc_model) and not spec.accepts_arity(len(operands))):
+            detail = {'fact_id': 'native_arity:' + opcode, 'status': 'failed', 'severity': 'error',
+                      'target': opcode, 'phase': phase, 'cpu': plc_model, 'dimension': 'parameters.arity',
+                      'code': 'PLC_NATIVE_ARITY', 'actual': len(operands),
+                      'minimum': spec.min_operands, 'maximum': spec.max_operands,
+                      'sources': list(spec.contract_sources),
+                      'message': spec.arity_error(len(operands), opcode=opcode)}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'native_signature_failure'}
+    if native_input and (root_dimensions is None or 'constraints.operand_devices' in root_dimensions):
+        from plc.native_storage import transfer_issue
+        if issue := transfer_issue(opcode, operands, plc_model):
+            detail = {**issue, 'fact_id': 'native:' + issue['code'], 'status': 'failed',
+                      'target': opcode, 'phase': phase, 'cpu': plc_model}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'native_operand_failure'}
+    if ((native_input or (phase == 'input' and str(language).lower() == 'ladder'
+                          and (context or {}).get('stored_source_review')))
+            and (root_dimensions is None or 'constraints.operand_range' in root_dimensions)):
+        from plc.scan_operands import tc_finding
+        from plc.fx_tables import table_issue
+        from plc.native_storage import rotation_issue, shift_issue
+        from plc.ql_data import data_issue
+        from plc.native_data import operand_issue as native_data_issue
+        from plc.native_timing import operand_issue as timing_issue
+        from plc.native_bytes import operand_issue as byte_issue
+        from plc.native_comparison import operand_issue as compare_issue
+        from plc.fx_registers import operand_issue as file_issue
+        from plc.fx_drum_keys import operand_issue as drum_issue
+        from plc.native_bcd import operand_issue as decimal_issue
+        from plc.native_counters import operand_issue as counter_issue
+        from plc.native_queue import operand_issue as queue_issue
+        from plc.native_block_compare import operand_issue as block_issue
+        from plc.native_inplace import operand_issue as inplace_issue
+        from plc.fx_strings import operand_issue as string_issue
+        from plc.ql_network import operand_issue as network_issue
+        issue = shift_issue(opcode, operands, plc_model)
+        if native_input and not issue:
+            issue = (tc_finding(opcode, operands, plc_model) or table_issue(opcode, operands, plc_model)
+                     or rotation_issue(opcode, operands, plc_model)
+                     or data_issue(opcode, operands, plc_model)
+                     or native_data_issue(opcode, operands, plc_model)
+                     or timing_issue(opcode, operands, plc_model)
+                     or file_issue(opcode, operands, plc_model)
+                     or drum_issue(opcode, operands, plc_model)
+                     or decimal_issue(opcode, operands, plc_model)
+                     or counter_issue(opcode, operands, plc_model)
+                     or queue_issue(opcode, operands, plc_model)
+                     or block_issue(opcode, operands, plc_model)
+                     or inplace_issue(opcode, operands, plc_model)
+                     or string_issue(opcode, operands, plc_model)
+                     or network_issue(opcode, operands, plc_model)
+                     or compare_issue(opcode, operands, plc_model)
+                     or byte_issue(opcode, operands, plc_model))
+        if (native_input and not issue and isinstance(operands, (list, tuple))
+                and hasattr(registry, 'resolve_catalog_form')):
+            form = registry.resolve_catalog_form(opcode, cpu=plc_model)
+            if (form and form.spec.contract_sources and form.spec.supports_cpu(plc_model)
+                    and form.spec.accepts_arity(len(operands))):
+                from plc.native_arithmetic import operand_issue as arithmetic_issue
+                exact = form.spec.for_operand_count(len(operands))
+                issue = (numeric_boundary_finding(exact, operands)
+                         or arithmetic_issue(exact, operands, plc_model))
+        if issue:
+            detail = {**issue, 'fact_id': 'scan:' + issue['code'], 'status': 'failed',
+                      'target': opcode, 'phase': phase, 'cpu': plc_model}
+            return {'status': 'failed', 'target': opcode, 'phase': phase,
+                    'checks': [detail], 'findings': [detail], 'coverage': 'scan_operand_failure'}
     store = getattr(registry, '_definition_owner_store', None)
     cache = None
     if store is not None:
@@ -1719,27 +2261,40 @@ def check_instruction_constraints(opcode, values, *, plc_model, language=None, v
         facts = cache[3][key]
     else:
         entry = registry.definition_entry(opcode, cpu=plc_model)
-        if entry is None:
-            return {'status': 'unverified', 'target': opcode, 'checks': [], 'findings': [
-                {'code': 'PLC_RULE_COVERAGE', 'severity': 'unverified', 'message': 'instruction_facts_missing:' + opcode}]}
-        facts = entry.get('facts', [])
-        if getattr(registry, '_family_knowledge', ()):
+        if entry is None and opcode in {'EXPT', 'EXPT_E'}:
+            from plc.st_power import bundled_expt_constraints
+            guards = bundled_expt_constraints(registry, opcode, plc_model, language)
+            if guards:
+                entry = {'facts': guards}
+        from plc.fx_tables import table_facts
+        supplemental = entry is None and native_input and table_facts(opcode, plc_model)
+        if entry is None and not supplemental:
+            return with_requirement({'status': 'unverified', 'target': opcode, 'checks': [], 'findings': [
+                {'code': 'PLC_RULE_COVERAGE', 'severity': 'unverified', 'message': 'instruction_facts_missing:' + opcode}]})
+        facts = entry.get('facts', []) if entry is not None else supplemental
+        if entry is not None and getattr(registry, '_family_knowledge', ()):
             from plc.instruction_knowledge import compose_programming_facts
-            facts, _ = compose_programming_facts(registry, opcode, cpu=plc_model, existing=facts)
+            facts, _ = compose_programming_facts(registry, opcode, cpu=plc_model, existing=facts,
+                                                 superseded=entry.get('superseded_facts', ()))
         facts = tuple(fact if isinstance(fact, InstructionFactGroup) else InstructionFactGroup.from_mapping(fact)
                       for fact in facts)
-        if cache is not None:
+        if cache is not None and entry is not None:
             cache[3][key] = facts
     roots = None
+    if native_input:
+        from plc.fx_tables import table_facts
+        extra = table_facts(opcode, plc_model, facts)
+        if extra:
+            facts += tuple(InstructionFactGroup.from_mapping(f) for f in extra)
     if root_dimensions is not None:
         roots = [f.id for f in facts if f.dimension in root_dimensions
                  and f.value.get('phase', 'input') in {phase, 'both'}]
         if not roots:
-            return {'status': 'passed', 'target': opcode, 'checks': [], 'findings': []}
-    return check_fact_constraints(facts, values, target=opcode, plc_model=plc_model,
-                                  language=language, version=version, context=context, phase=phase,
-                                  registry=registry, root_ids=roots,
-                                  signature_cache=signature_cache if cache is not None else None)
+            return with_requirement({'status': 'passed', 'target': opcode, 'checks': [], 'findings': []})
+    return with_requirement(check_fact_constraints(
+        facts, values, target=opcode, plc_model=plc_model, language=language, version=version,
+        context=context, phase=phase, registry=registry, root_ids=roots,
+        signature_cache=signature_cache if cache is not None else None))
 
 
 def check_language_constraints(target, values, *, plc_model, version=None, context=None,
@@ -1778,12 +2333,6 @@ def check_language_constraints(target, values, *, plc_model, version=None, conte
     for reference in entry.get('references', []):
         if plc_model not in reference.get('models', [plc_model]):
             continue
-        if (target == 'ST.OPERATOR.POWER' and reference['opcode'] == 'EXPT'
-                and not registry.has_selected_owner_store
-                and registry.definition_entry('EXPT', cpu=plc_model) is None):
-            # The bundled numeric profile and its own constraints execute **.
-            # The EXPT reference adds checks when its separate owner is installed.
-            continue
         bound = {name.upper(): values.get(source, UNKNOWN) for name, source in reference['parameters'].items()}
         child = check_instruction_constraints(reference['opcode'], bound, plc_model=plc_model, language=language,
             version=version, context=context, phase=phase, registry=registry)
@@ -1804,15 +2353,25 @@ def require_constraints(report):
 
 def require_simulator_constraints(opcode, values, *, registry, bundled_core=False, bundled_facts=(), **scope):
     """Use the bundled execution contract when a Core instruction has no owner."""
-    if ((bundled_core or bundled_facts) and not registry.has_selected_owner_store
-            and registry.fact_bundle_current()
-            and registry.definition_entry(opcode, cpu=scope['plc_model']) is None):
+    if ((bundled_core or bundled_facts) and registry.fact_bundle_current()
+            and registry.definition_entry(opcode, cpu=scope['plc_model']) is None
+            and (not registry.has_selected_owner_store or
+                 (bundled_core and scope.get('language') == 'ladder'
+                  and _reviewed_scan_transfer(opcode, scope['plc_model'])))):
         if bundled_facts:
             options = {key: value for key, value in scope.items() if key != 'signature_cache'}
             require_constraints(check_fact_constraints(bundled_facts, values, target=opcode,
                                                        registry=registry, **options))
         return
     require_constraints(check_instruction_constraints(opcode, values, registry=registry, **scope))
+
+
+def _reviewed_scan_transfer(opcode, model):
+    # A mounted corpus can cover a different set of CPUs. Reuse only the
+    # independently documented ladder transfers of the exact target.
+    from plc.runtime_semantics import control_runtime_facts
+    facts = control_runtime_facts(model)
+    return bool(facts.get('control', {}).get('standard_scan') and opcode in facts.get('transfers', {}))
 
 
 def evaluate_language_numeric(target, left, right, *, plc_model, precision, version=None, registry=None, stage='stored'):
@@ -1876,6 +2435,11 @@ def evaluate_language_numeric(target, left, right, *, plc_model, precision, vers
 
 
 def numeric_operand_type(spec, index):
+    if 'operand_types' in spec.verified_fields and 0 <= index < len(spec.operands):
+        operand = spec.operands[index]
+        if operand.integer_signed is not None:
+            bits = 32 if operand.data_type == 'dword' else 16
+            return ValueType.from_mapping({'kind': 'int', 'bits': bits, 'signed': operand.integer_signed})
     # A reviewed record's storage extent is not one wide scalar value.
     integer_layouts = []
     for group in spec.definition_facts:
@@ -1949,17 +2513,23 @@ def literal_operand_values(spec, operands, *, plc_model=None, opcode=None):
                     or 'operand_roles' not in spec.verified_fields or index >= len(spec.operands)
                     or spec.operands[index].role.value not in {'read', 'read_write'}):
                 continue
-            try:
-                from plc.storage.tables import storage_profile
-                if storage_profile(plc_model) in {'fx', 'fx1s', 'fx3g', 'fx3u'} and value_type.bits == 32:
-                    from plc.storage.operands_fx import real_literal_value as fx_real_literal_value
-                    number = fx_real_literal_value(text)
-                else:
-                    from plc.storage.q_encoder import real_literal_value
-                    number = value_type.decode_bits(real_literal_value(
-                        text, op=opcode or spec.mnemonic, index=index, cpu=plc_model))
-            except (StorageRuleError, DefinitionError):
-                continue
+            from plc.native_arithmetic import gx3_real_input, gx3_real_value
+            if gx3_real_input(plc_model, value_type.bits):
+                number = gx3_real_value(text, plc_model, value_type.bits)
+                if number is None:
+                    continue
+            else:
+                try:
+                    from plc.storage.tables import storage_profile
+                    if storage_profile(plc_model) in {'fx', 'fx1s', 'fx3g', 'fx3u'} and value_type.bits == 32:
+                        from plc.storage.operands_fx import real_literal_value as fx_real_literal_value
+                        number = fx_real_literal_value(text)
+                    else:
+                        from plc.storage.q_encoder import real_literal_value
+                        number = value_type.decode_bits(real_literal_value(
+                            text, op=opcode or spec.mnemonic, index=index, cpu=plc_model))
+                except (StorageRuleError, DefinitionError):
+                    continue
         else:
             continue
         values['$' + str(index)] = number
@@ -2005,7 +2575,8 @@ def inspect_ladder_constraints(ladder, *, plc_model, context=None, root_dimensio
         context['program_accesses_complete'] = False
     for index, rung in enumerate(ladder.get('rungs', [])):
         for instruction in lower_rung_instructions(rung):
-            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(instruction['op'], cpu=plc_model)
+            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(instruction['op'], cpu=plc_model,
+                                                             operand_count=len(instruction['args']))
             if form is None:
                 continue
             report = check_instruction_constraints(form.opcode,

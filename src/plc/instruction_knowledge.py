@@ -616,6 +616,23 @@ def _modifier_knowledge(registry, mnemonic, *, cpu, language=None, facts=None, c
 
 def _bind_owner_cpu_source(fact, existing, *, opcode, cpu):
     """Link a repeated family CPU claim to its exact, same-source owner claim."""
+    if (fact.get('dimension') == 'constraints.cpu_availability'
+            and fact.get('scope') == {'models': [cpu], 'forms': [opcode], 'languages': ['ladder']}):
+        # A table covering multiple CPU generations can have different entries
+        # in the same row. A checked, exact correction must survive rebinding
+        # of that family, including a later edition and its version guard.
+        for own in existing:
+            if (own.get('id') == fact['id'] and own.get('scope') == fact['scope']
+                    and own.get('dimension') == fact['dimension']
+                    and own.get('status') == 'source_verified' and own.get('verification') == 'source_checked'
+                    and own.get('value', {}).get('basis') == 'native_instruction_format_table'
+                    and set(own['value'].get('model_states', {})) == {cpu}
+                    and {'context': 'project_mode', 'equals': 'native_ladder_instruction'}
+                    in own.get('conditions', [])
+                    and any(s.get('opcode') == opcode and s.get('target_model') == cpu
+                            and s.get('manual_id') and s.get('revision') and s.get('source_ref')
+                            and s.get('pdf_pages') for s in own.get('sources', []))):
+                return copy.deepcopy(own)
     if (fact.get('dimension') != 'constraints.cpu_availability'
             or fact.get('status') != 'source_verified'
             or fact.get('verification') != 'source_checked'):
@@ -735,10 +752,15 @@ def family_fact_groups(registry, mnemonic, *, cpu, existing=()):
     The same adapter is used by compilation and retrieval. It never admits a
     missing form or changes a source fact's status or declared model scope.
     """
-    from plc.instruction_definition import InstructionFactGroup
     form = _knowledge_form(registry, mnemonic, cpu=cpu)
+    rows, interfaces = _family_declarations(registry, form, cpu, existing)
+    return _bind_family_interfaces(existing, rows, interfaces)
+
+
+def _family_declarations(registry, form, cpu, existing):
+    from plc.instruction_definition import InstructionFactGroup
     if form is None:
-        return []
+        return [], []
     bits = form['data_bits']
     replacements = {'$opcode': form['opcode'], '$data_bits': bits, '$data_words': bits // 16,
                     '$bcd_digits': bits // 4, '$bcd_max': 10 ** (bits // 4) - 1,
@@ -795,6 +817,11 @@ def family_fact_groups(registry, mnemonic, *, cpu, existing=()):
                 bound = _retain_native_parameter_source_qualifications(bound, existing)
                 InstructionFactGroup.from_mapping(bound)
                 result.append(bound)
+    return result, interfaces
+
+
+def _bind_family_interfaces(existing, result, interfaces):
+    from plc.instruction_definition import InstructionFactGroup
     if interfaces:
         # Apply reviewed declaration corrections before deriving relations from
         # those declarations. Compilation and retrieval each need one pass.
@@ -1157,7 +1184,304 @@ def normalize_rotation_claims(facts):
     return result, originals
 
 
-def compose_programming_facts(registry, mnemonic, *, cpu, existing):
+def _independent_call_declaration(fact, existing, cpu, opcode):
+    """Recognize separately published ST/FBD/structured LD declarations.
+
+    A single authored row ID can be reused by different widths or models.
+    Require a second verified statement about this exact call and the same
+    source section. A retrieved identifier or language tag alone is not proof.
+    """
+    if (not fact['id'].startswith('authored:') or fact.get('status') != 'source_verified'
+            or fact.get('verification') != 'source_checked'
+            or fact.get('dimension') not in ('parameters.st_signature', 'parameters.typed_operands')
+            or fact.get('value', {}).get('call_form') != opcode
+            or fact['scope'].get('models') != [cpu] or fact['scope'].get('forms') != [opcode]
+            or fact['scope'].get('languages') not in (['st'], ['fbd'], ['ladder'])):
+        return False
+    for witness in existing:
+        if (witness.get('scope') != fact['scope'] or witness.get('conditions', ()) != fact.get('conditions', ())
+                or witness.get('status') != 'source_verified' or witness.get('verification') != 'source_checked'):
+            continue
+        value = witness.get('value', {})
+        if witness['dimension'] == 'identity.call_scope':
+            if (value.get('source_documented_call') is not True
+                    or fact['dimension'] == 'parameters.st_signature' and fact['id'] not in witness.get('depends_on', ())):
+                continue
+        elif witness['dimension'] == 'identity.language_availability':
+            if value.get('call_form') != opcode or value.get('available') is not True:
+                continue
+        else:
+            continue
+        if any(s.get('manual_id') and s.get('revision') and s.get('pdf_pages') and s.get('source_ref')
+               and s.get('target_model', cpu) == cpu and s.get('opcode', opcode) == opcode
+               and s in witness.get('sources', ()) for s in fact.get('sources', ())):
+            return True
+    return False
+
+
+def _source_is_covered(source, known, *, cpu, opcode):
+    """Match model-specific evidence even when a row ID became a page locator."""
+    if source in known:
+        return True
+
+    def locator(item):
+        if (not item.get('manual_id') or not item.get('revision') or not item.get('pdf_pages')
+                or item.get('target_model', cpu) != cpu or item.get('opcode', opcode) != opcode):
+            return None
+        # Preserve conditional evidence, applicability and other source qualifiers.
+        return {k: v for k, v in item.items() if k not in
+                ('id', 'source_ref', 'opcode', 'target_model', 'pdf_pages')}
+
+    key = locator(source)
+    return key is not None and any(
+        locator(item) == key and set(source['pdf_pages']).issubset(item['pdf_pages']) for item in known)
+
+
+def _published_declarations(incoming, existing):
+    """Carry reviewed storage detail through a declared family replacement.
+
+    A single template may replace several declarations, including ST and FBD.
+    Join by the declared replacement IDs, exact scope, form and ordered ports.
+    Never combine mutually exclusive device states into a single interface.
+    """
+    replaced = {identity for f in incoming for identity in f.get('replaces', ())}
+    if not replaced:
+        return set()
+
+    def ports(f):
+        v = f.get('value', {})
+        return v.get('operands') or v.get('parameters') or ()
+
+    def key(f):
+        pins = ports(f)
+        if (not str(f.get('dimension')).startswith('parameters.') or not isinstance(pins, list)
+                or f.get('status') != 'source_verified' or f.get('verification') != 'source_checked'
+                or not all(isinstance(p, Mapping) and isinstance(p.get('name'), str) and p['name'] for p in pins)):
+            return None
+        return (f['dimension'], tuple(p['name'].upper() for p in pins),
+                json.dumps(f['scope'], sort_keys=True),
+                tuple(c.get('equals') for c in f.get('conditions', ()) if isinstance(c, Mapping) and c.get('context') == 'project_mode'))
+
+    candidates = {}
+    for own in existing:
+        if own['id'] in replaced and (signature := key(own)):
+            candidates.setdefault(signature, []).append(own)
+    skip, keep = set(), set()
+    for fact in incoming:
+        # One replacement list may cover the entire group, even when it is
+        # recorded only on its first ST row. Require the same source section.
+        matching = [own for own in candidates.get(key(fact), ()) if any(
+            a.get('manual_id') and a.get('revision') and a['manual_id'] == b.get('manual_id')
+            and a['revision'] == b.get('revision')
+            and set(a.get('pdf_pages', ())).intersection(b.get('pdf_pages', ()))
+            for a in own.get('sources', ()) for b in fact.get('sources', ()))]
+        if not matching:
+            continue
+        conditions = fact.get('conditions', ())
+        if (any(c.get('context') == 'device_state' for row in matching for c in row.get('conditions', ()))
+                and not any(c.get('context') == 'device_state' for c in conditions)):
+            skip.add(fact['id'])
+            keep.update(row['id'] for row in matching)
+            continue
+        compatible = [row for row in matching if all(c in conditions for c in row.get('conditions', ()))]
+        if not compatible or any(ports(row) != ports(compatible[0]) for row in compatible[1:]):
+            continue
+        own = compatible[0]
+        changed = False
+        for pin, reviewed in zip(ports(fact), ports(own)):
+            if not any(k in reviewed and k not in pin for k in (
+                    'semantic_access', 'encoding', 'components', 'result_value_type',
+                    'word_device_layout', 'value_type')):
+                continue
+            # A field such as the result type of DIV is inseparable from the
+            # component offsets and physical width. Keep that whole pin.
+            pin.update(copy.deepcopy(reviewed))
+            changed = True
+        if changed:
+            for row in compatible:
+                fact['sources'].extend(copy.deepcopy(s) for s in row['sources'] if s not in fact['sources'])
+    # The replacement list may be repeated on order, arity and execution
+    # rows. These siblings cannot retire the still-applicable declarations.
+    if keep:
+        for fact in incoming:
+            if 'replaces' in fact:
+                fact['replaces'] = [i for i in fact['replaces'] if i not in keep]
+    return skip
+
+
+def _published_overrides(incoming, existing, history, *, cpu, opcode):
+    """Exclude obsolete templates when reading an already compiled owner.
+
+    Bindings in the catalogue can predate an exact owner review. It may
+    retire a row altogether, or keep the ID and refine its value or scope.
+    Only a row with the same model, spelling and source material qualifies.
+    A different edition or new evidence must still go through normal binding.
+    """
+    def exact(row):
+        scope = row.get('scope', {})
+        return (scope.get('models') == [cpu] and scope.get('forms') == [opcode]
+                and row.get('sources'))
+
+    def covers(row, fact):
+        return (fact.get('sources') and all(
+            _source_is_covered(source, row['sources'], cpu=cpu, opcode=opcode) for source in fact['sources']))
+
+    # Some templates reuse an authored ID verbatim. Match the materialized
+    # record, not a prefix. 'replaces' is a directive, not a published field.
+    def payload(row):
+        return json.dumps({k: v for k, v in row.items() if k not in ('replaces', 'sources')}, sort_keys=True)
+
+    prior = {}
+    for row in history:
+        if row.get('id') and exact(row):
+            prior.setdefault(row['id'], []).append(row)
+    active = {f['id']: f for f in existing if exact(f) and f.get('status') == 'source_verified'
+              and f.get('verification') == 'source_checked'}
+    # A checked manual diagram can have a pending CPU qualification. Keep
+    # its physical access annotation without promoting its review status.
+    declared = {f['id']: f for f in existing if exact(f) and f.get('status') == 'declared_unverified'
+                and f.get('verification') == 'source_checked' and f['dimension'] == 'parameters.typed_operands'}
+    archived, protected = {}, _published_declarations(incoming, existing)
+    for fact in incoming:
+        identity = fact['id']
+        if not exact(fact):
+            continue
+        if any(covers(row, fact) and payload(row) == payload(fact) for row in prior.get(identity, ())):
+            archived[identity] = fact
+            continue
+        own = active.get(identity)
+        if own is None and identity in declared:
+            prior_pin = declared[identity]
+            if (all(fact.get(k) == prior_pin.get(k) for k in
+                    ('dimension', 'scope', 'conditions', 'status', 'verification', 'depends_on'))
+                    and covers(prior_pin, fact)):
+                pins, new = (x['value'].get('operands', ()) for x in (prior_pin, fact))
+                if (pins and [(p.get('name'), p.get('type')) for p in pins]
+                        == [(p.get('name'), p.get('type')) for p in new]
+                        and any(p.get('semantic_access') and 'semantic_access' not in q for p, q in zip(pins, new))):
+                    protected.add(identity)
+        if not own or not covers(own, fact) or own['dimension'] != fact['dimension']:
+            continue
+        a, b = own['scope'], fact['scope']
+        if a != b and not (a.get('languages') and set(a['languages']) <= set(b.get('languages', ()))
+                           and {**b, 'languages': a['languages']} == a):
+            continue
+        # Preserve a checked narrower language declaration and the exact
+        # reviewed access, width, conditions and hardware prerequisites.
+        # Merely adding sources/dependencies is still allowed.
+        if any(own.get(k) != fact.get(k) for k in ('status', 'scope', 'conditions', 'value')):
+            protected.add(identity)
+    # An ST declaration may use the same instruction as a structured LD
+    # table, even when its only purpose is to rule out a named ST call.
+    # Do not reattach a prerequisite narrowed to LD and FBD by a review.
+    effective = {**active, **{r['id']: r for r in incoming
+                             if r['id'] not in protected and r['id'] not in archived}}
+    for fact in incoming:
+        own = active.get(fact['id'])
+        if (not own or own['dimension'] != 'parameters.st_signature'
+                or own['scope'].get('languages') != ['st'] or not own.get('depends_on')
+                or own['scope'] != fact['scope'] or own['value'] != fact['value']
+                or not covers(own, fact)):
+            continue
+        for key in fact.get('depends_on', ()):
+            languages = effective.get(key, {}).get('scope', {}).get('languages')
+            if languages and 'st' not in languages and key not in own['depends_on']:
+                protected.add(own['id'])
+                break
+    return archived, protected
+
+
+def _reviewed_assemblies(incoming, existing, history, *, cpu, opcode):
+    """An interface rule can reproduce an old released result.
+
+    Restore a separately reviewed result only when the original template
+    payload is in the owner's archive and the input declarations are intact.
+    Recomputing a rule on a new signature must not inherit old conclusions.
+    """
+    records = {f['id']: f for f in existing}
+    replaced = {i for f in incoming for i in f.get('replaces', ())}
+    current = {i: f for i, f in records.items() if i not in replaced}
+    current.update((f['id'], f) for f in incoming)
+
+    def claim(row):
+        return {k: v for k, v in row.items() if k not in ('sources', 'replaces')}
+
+    def covered(row, sources):
+        return row.get('sources') and all(_source_is_covered(s, sources, cpu=cpu, opcode=opcode)
+                                          for s in row['sources'])
+
+    def same_inputs(own, new):
+        prior, fresh = own['depends_on'], new.get('depends_on', ())
+        if prior == fresh:
+            return True
+        # An unqualified family list may have been replaced by a copy
+        # attached to the reviewed CPU range. The signature must be intact.
+        if len(prior) != len(fresh):
+            return False
+        for earlier, later in zip(prior, fresh):
+            if earlier == later:
+                continue
+            scoped, unqualified = records.get(earlier), current.get(later)
+            if (not scoped or not unqualified or unqualified['status'] != 'unknown'
+                    or scoped['status'] != 'source_verified' or scoped.get('verification') != 'source_checked'
+                    or scoped['dimension'] != 'parameters.variant_family'
+                    or scoped['dimension'] != unqualified['dimension'] or scoped['value'] != unqualified['value']
+                    or scoped['scope'] != own['scope'] or unqualified['scope'] != scoped['scope']
+                    or scoped.get('conditions') != own.get('conditions') or not scoped.get('depends_on')
+                    or not covered(unqualified, scoped.get('sources', ()))):
+                return False
+        return True
+
+    previous = {}
+    for row in history:
+        if row.get('id', '').startswith('assembly:definition:'):
+            previous.setdefault(row['id'], []).append(row)
+    for i, new in enumerate(incoming):
+        own = records.get(new['id'])
+        if (not own or new['id'] not in previous or own == new
+                or own.get('status') != 'source_verified' or own.get('verification') != 'source_checked'
+                or own['scope'] != new['scope'] or own['dimension'] != new['dimension']
+                or own['scope'].get('models') != [cpu] or own['scope'].get('forms') != [opcode]
+                or not own.get('depends_on') or not same_inputs(own, new)
+                or not covered(new, own['sources'])):
+            continue
+        if any(k not in current or k not in records or claim(current[k]) != claim(records[k])
+               for k in own['depends_on']):
+            continue
+        if any(claim(new) == claim(row) and covered(row, new['sources']) for row in previous[new['id']]):
+            incoming[i] = own
+
+
+def _reviewed_specialization(fact, archived):
+    """Keep a documented owner refinement of a retired, still-shipped row."""
+    if fact.get('status') != 'source_verified' or fact.get('verification') != 'source_checked':
+        return False
+    for old in archived.values():
+        if old['scope'] != fact['scope']:
+            continue
+        before, after = old['value'], fact['value']
+        same_claim = (fact['id'].startswith(old['id'] + ':')
+                      and fact['dimension'] == old['dimension']
+                      and (before == after or (old.get('status') == 'conflict'
+                           and after.get('source_resolution')
+                           and before == {k: v for k, v in after.items() if k != 'source_resolution'})))
+        # A hardware disagreement can be resolved under a new ID. Match the
+        # actual configuration and competing source claims, not just the family.
+        requirement = (old['dimension'] == 'resources.hardware_source_disagreement'
+                       and old.get('status') == 'conflict'
+                       and fact['dimension'] == 'resources.hardware_requirement'
+                       and all(before.get(k) and before[k] == after.get(k)
+                               for k in ('hardware_context', 'source_claims')))
+        if (same_claim or requirement) and any(
+                a.get('manual_id') and a.get('revision')
+                and a['manual_id'] == b.get('manual_id') and a['revision'] == b.get('revision')
+                and set(a.get('pdf_pages', ())).intersection(b.get('pdf_pages', ()))
+                for a in fact.get('sources', ()) for b in old['sources']):
+            return True
+    return False
+
+
+def compose_programming_facts(registry, mnemonic, *, cpu, existing, superseded=None):
     """Compile ordinary family facts and source-bound modifier knowledge."""
     from plc.instruction_relations import (DERIVED_PREFIXES, bind_relation_facts, interface_relation_facts,
                                            normalize_precision_claims, normalize_declared_form_labels, normalize_native_interface_facts, normalize_interface_parameters, call_boundary_facts)
@@ -1190,6 +1514,8 @@ def compose_programming_facts(registry, mnemonic, *, cpu, existing):
         scope = fact.get('scope', {})
         if scope.get('models') != [cpu] or scope.get('forms') != [form['opcode']]:
             return False
+        if superseded is not None and _independent_call_declaration(fact, existing, cpu, form['opcode']):
+            return True
         return any(
             source.get('opcode') == form['opcode']
             and source.get('target_model') == cpu
@@ -1210,7 +1536,20 @@ def compose_programming_facts(registry, mnemonic, *, cpu, existing):
         and not has_exact_owner_source(fact)]
     retired_ids = {fact['id'] for fact in retired}
     current = [fact for fact in current if fact['id'] not in retired_ids]
-    incoming = family_fact_groups(registry, mnemonic, cpu=cpu, existing=current)
+    incoming, interfaces = _family_declarations(registry, form, cpu, current)
+    if superseded is not None and incoming:
+        archived, protected = _published_overrides(incoming, current, superseded, cpu=cpu, opcode=form['opcode'])
+        if archived or protected:
+            retired = [fact for fact in retired if fact['id'] in templates
+                       or not _reviewed_specialization(fact, archived)]
+            retired_ids = {fact['id'] for fact in retired}
+            current = [fact for fact in existing if fact['id'] not in stale_ids and fact['id'] not in retired_ids]
+            incoming = [f for f in incoming if f['id'] not in protected and f['id'] not in archived]
+    # Bind derived relations only after the owner and template agree on the
+    # final interfaces. Otherwise they can depend on a retired declaration.
+    incoming = _bind_family_interfaces(current, incoming, interfaces)
+    if superseded and interfaces:
+        _reviewed_assemblies(incoming, existing, superseded, cpu=cpu, opcode=form['opcode'])
     dangling = {identity for fact in [*current, *incoming] for identity in fact.get('depends_on', [])
                 if identity in retired_ids}
     if dangling:

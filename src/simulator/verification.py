@@ -15,7 +15,9 @@ import math
 from typing import Any, Mapping
 
 from plc.ir import canonical_sha256
+from plc.scenario_evidence import failure_evidence, self_written_invariants
 
+from .backends import fault_effective
 from .models import normalize_test_suite
 
 
@@ -71,6 +73,29 @@ def blocked_verification(category, detail=""):
     }
 
 
+def _faults_applied(faults, executions):
+    if not isinstance(executions, list) or len(executions) != len(faults):
+        return False
+    seen = set()
+    for row in executions:
+        if not isinstance(row, Mapping):
+            return False
+        index = row.get("fault_index")
+        if type(index) is not int or not 0 <= index < len(faults) or index in seen:
+            return False
+        seen.add(index)
+        fault = faults[index]
+        activated = row.get("activated_at_ms")
+        if (row.get("type") != fault["type"] or row.get("device") != fault["device"]
+                or type(row.get("planned_at_ms")) is not int or row["planned_at_ms"] != fault["at_ms"]
+                or type(activated) is not int or activated < fault["at_ms"]
+                or type(row.get("timing_drift_ms")) is not int
+                or row.get("timing_drift_ms") != activated - fault["at_ms"]
+                or row.get("error") or row.get("effective") is not True or not fault_effective(row)):
+            return False
+    return True
+
+
 def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
     """Accept only a complete, consistent run of the supplied normalized suite.
 
@@ -83,7 +108,7 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
     if result.get("schema_version") != SUPPORTED_RESULT_SCHEMA_VERSION:
         return blocked_verification("evidence_invalid", "result.schema_version")
     status = result.get("status")
-    if not isinstance(status, str) or status not in {"passed", "failed", "error", "unavailable"}:
+    if not isinstance(status, str) or status not in {"passed", "failed", "executed", "error", "unavailable"}:
         return blocked_verification("evidence_invalid", "result.status")
     if result.get("name") != suite["name"] or result.get("plc_model") != suite["plc_model"]:
         return blocked_verification("evidence_invalid", "result.name/plc_model")
@@ -94,23 +119,53 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
         return blocked_verification("evidence_invalid", "result.results.name/status")
     # Failed setup may have no case rows at all. Preserve it as environment
     # evidence instead of mislabelling it as a program or coverage failure.
-    if status == "unavailable" or any(
+    if status == "unavailable" or result.get("environment_failure") is True or any(
         row.get("environment_failure") is True or row.get("status") == "unavailable"
         for row in rows
     ):
         return blocked_verification("environment")
-    if status == "error" or any(row.get("status") == "error" for row in rows):
+    if any(row.get("code") == "timing_overrun" for row in rows):
+        return blocked_verification("runtime", "timing_overrun")
+    has_error = status == "error" or any(row.get("status") == "error" for row in rows)
+    if has_error:
         setup_failed = any(
             row.get("status") == "error" and (
                 row.get("execution_started") is False or row.get("setup_stage") == "stimulus_write"
             )
             for row in rows
         )
-        return blocked_verification("setup" if setup_failed else "runtime")
+        if setup_failed:
+            return blocked_verification("setup")
 
+    # A failed setup may never reach the first scheduled fault. Check receipts
+    # for completed cases before accepting even an assertion-free execution.
     tests = suite["tests"]
+    faults_by_name = {test["name"]: test["fault_injections"] for test in tests if test.get("fault_injections")}
+    for row in rows:
+        trace = row.get("trace")
+        disconnect_error = bool(row.get("cleanup_error"))
+        for event in trace if isinstance(trace, list) else ():
+            if not isinstance(event, Mapping):
+                continue
+            if event.get("event") == "timing_overrun":
+                return blocked_verification("runtime", "timing_overrun")
+            if event.get("event") == "disconnect_error":
+                disconnect_error = True
+        if disconnect_error:
+            return blocked_verification("runtime", "results." + row["name"] + ".disconnect_error")
+        faults = faults_by_name.get(row["name"])
+        if row.get("code") == "fault_not_applied" or (
+                not has_error and faults and not _faults_applied(faults, row.get("fault_executions"))):
+            return blocked_verification("runtime", "results." + row["name"] + ".fault_injections")
+    if has_error:
+        return blocked_verification("runtime")
+
     if result.get("suite_sha256") != canonical_sha256(suite):
         return blocked_verification("evidence_invalid", "result.suite_sha256")
+    if status == "executed" or any(row["status"] == "executed" for row in rows):
+        if result.get("code") == "self_written_only":
+            return blocked_verification("incomplete", "self_written_only")
+        return blocked_verification("incomplete", "no behavioral checks")
     names = [test["name"] for test in tests]
     if Counter(row.get("name") for row in rows) != Counter(names):
         return blocked_verification("incomplete", "result.results: test identities")
@@ -204,8 +259,20 @@ def evaluate_suite_result(suite: Mapping[str, Any], result: Mapping[str, Any]):
         case_failed = case_assertion_failure or bool(violations)
         if row.get("status") != ("failed" if case_failed else "passed") or row.get("passed") is not (not case_failed):
             return blocked_verification("evidence_invalid", path + ".status")
-        assertion_failure |= case_assertion_failure
-        invariant_failure |= bool(violations)
+        # Loopback checks are useful for debugging I/O, but cannot justify a
+        # program repair or independently establish the program's response.
+        checks = row.get("coverage", {}).get("invariant_checks", []) if isinstance(row.get("coverage"), Mapping) else []
+        if not isinstance(checks, list) or any(not isinstance(item, Mapping) for item in checks):
+            return blocked_verification("evidence_invalid", path + ".coverage.invariant_checks")
+        if case_failed:
+            failure = next(failure_evidence(row), None)
+            if failure is None:
+                return blocked_verification("incomplete", path + ": self_written_only")
+            assertion_failure |= failure.kind == "assertion"
+            invariant_failure |= failure.kind == "invariant"
+        elif (all(item.get("self_written") is True for item in assertions)
+              and set(range(len(test["invariants"]))) <= self_written_invariants(checks)):
+            return blocked_verification("incomplete", path + ": self_written_only")
 
     failed = assertion_failure or invariant_failure
     return {

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from shared.paths import resource_path
+from knowledge.mode import resolve_knowledge_resource
 
 
 @pytest.fixture(scope='module')
@@ -219,16 +219,35 @@ def test_authored_runtime_rejects_renamed_original_database(tmp_path, monkeypatc
     with sqlite3.connect(path) as db:
         db.execute('CREATE TABLE meta(key TEXT,value TEXT)')
         db.execute("INSERT INTO meta VALUES('schema_version','4')")
-    monkeypatch.setattr(index_access, 'resource_path', lambda name: path)
+    monkeypatch.setattr(index_access, 'resolve_knowledge_resource', lambda name: path)
     assert index_access.index_path() is None
+
+
+@pytest.mark.parametrize('model', ['FX3U', 'Q03UDV', 'L02', 'FX5U'])
+def test_qualified_language_alias_reaches_cpu_scoped_feature(model):
+    from knowledge.structured_facts import structured_fact_targets
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    if not DEFAULT_INSTRUCTION_REGISTRY.selected_owner_database_path():
+        pytest.skip('CPU-scoped language records require an installed owner database')
+
+    def targets(query, language):
+        return set(structured_fact_targets(query, plc_model=model, language=language)['language_features'])
+
+    assert targets('EN/ENO', 'st') == {'ST.CALL.ENENO'}
+    assert targets('EN/ENO', 'fbd') == {'FBD.EXECUTION'}
+    assert targets('FBD 与 ST 的 EN/ENO', 'fbd') == {'FBD.EXECUTION', 'ST.CALL.ENENO'}
+    assert targets('FBD 主程序调用 ST FB 的 EN/ENO', 'fbd') == {
+        'FBD.CALL.BINDING', 'FBD.EXECUTION', 'ST.CALL.ENENO'}
+    assert not targets('EN/ENO', 'ladder')
 
 
 def test_authored_runtime_manifest_cases_and_exact_model_boundaries():
     from knowledge.fact_corpus import resolve, CORPUS_KIND
     from knowledge.retriever import retrieve_fact_aware_knowledge, build_knowledge_context
     from knowledge.structured_facts import authored_packet
-    path = Path(resource_path('knowledge/runtime/plc_facts.sqlite'))
-    with sqlite3.connect(path) as db:
+    path = resolve_knowledge_resource('knowledge/runtime/plc_facts.sqlite')
+    assert path and path.is_file()
+    with sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True) as db:
         assert db.execute("SELECT value FROM meta WHERE key='corpus_kind'").fetchone()[0] == CORPUS_KIND
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert not tables.intersection({'page_artifacts', 'tables', 'device_sections'})
@@ -269,6 +288,7 @@ def test_authored_original_cases_have_independent_expected_observations():
         assert case['verification']['native_compile'] == 'not_performed'
 
 
+@pytest.mark.private_materials
 def test_authored_package_allowlist_excludes_all_original_evidence():
     from scripts.runtime_knowledge_resources import runtime_knowledge_data, assert_fact_database
     root = Path(__file__).resolve().parents[1]
@@ -349,6 +369,7 @@ def _flags(opcode: str, manual_id: str) -> list[str]:
     return json.loads(row[0] or "[]")
 
 
+@pytest.mark.private_materials
 def test_device_ranges_never_cross_device_families():
     pattern = re.compile(
         r"^(ER|SM|SD|TS|TC|CS|CC|[XYMSTCDRVZPIN])(\d+)-(ER|SM|SD|TS|TC|CS|CC|[XYMSTCDRVZPIN])(\d+)$",
@@ -366,6 +387,7 @@ def test_device_ranges_never_cross_device_families():
     assert bad == []
 
 
+@pytest.mark.private_materials
 def test_known_operand_placeholders_are_not_indexed_as_devices_in_same_instruction_chunk():
     cases = {
         ("fx3_programming_r", "RBFM"): {"M1", "M2", "N1", "N2"},
@@ -395,6 +417,7 @@ def test_known_operand_placeholders_are_not_indexed_as_devices_in_same_instructi
     assert bad == []
 
 
+@pytest.mark.private_materials
 def test_completion_flags_exclude_generic_status_relays():
     assert "M8067" not in _flags("ACOS", "fx3_programming_r")
     assert "M8067" not in _flags("ASIN", "fx3_programming_r")
@@ -406,10 +429,12 @@ def test_completion_flags_exclude_generic_status_relays():
     assert not {"M8329", "M8343", "M8350", "M8360", "M8370"}.intersection(positioning)
 
 
+@pytest.mark.private_materials
 def test_manual_specific_execution_complete_flag_is_preserved():
     assert "M8012" in _flags("ZRN", "fxcpu_basic_applied_m")
 
 
+@pytest.mark.private_materials
 def test_no_error_records_do_not_absorb_following_error_row_semantics():
     with sqlite3.connect(_database()) as connection:
         rows = connection.execute(
@@ -436,6 +461,7 @@ def test_no_error_records_do_not_absorb_following_error_row_semantics():
     assert bad == []
 
 
+@pytest.mark.private_materials
 def test_reserved_no_error_ranges_do_not_become_fake_error_rows():
     with sqlite3.connect(_database()) as connection:
         rows = connection.execute(
@@ -450,6 +476,7 @@ def test_reserved_no_error_ranges_do_not_become_fake_error_rows():
 
 
 
+@pytest.mark.private_materials
 def test_primary_structured_quality_audit_uses_semantic_device_evidence(tmp_path):
     import subprocess
     import sys
@@ -493,6 +520,7 @@ def refreshed_instruction_index(tmp_path_factory):
     return output, report
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('manual,opcode,page,symbols', [
     ('fx3_programming_r', 'ADD', 273, ['S1', 'S2', 'D']),
     ('fx3_programming_r', 'WSFL', 310, ['S', 'D', 'N1', 'N2']),
@@ -518,6 +546,7 @@ def test_rebuilt_index_uses_definition_page_and_explicit_operands(
     assert all(item['source_pages'] == [page] for item in operands)
 
 
+@pytest.mark.private_materials
 def test_rebuilt_index_preserves_all_frozen_source_tables(refreshed_instruction_index):
     from itertools import zip_longest
     output, report = refreshed_instruction_index
@@ -535,6 +564,7 @@ def test_rebuilt_index_preserves_all_frozen_source_tables(refreshed_instruction_
         assert refreshed.execute("SELECT COUNT(*) FROM instructions WHERE opcode='ST' AND manual_id='structured_fundamentals_o'").fetchone()[0] == 0
 
 
+@pytest.mark.private_materials
 def test_st_signature_does_not_inherit_native_call_order(refreshed_instruction_index):
     output, _ = refreshed_instruction_index
     with sqlite3.connect(output) as con:
@@ -546,6 +576,7 @@ def test_st_signature_does_not_inherit_native_call_order(refreshed_instruction_i
     assert all(item['extraction_status'] == 'unknown' for item in operands)
 
 
+@pytest.mark.private_materials
 def test_source_index_refresh_cannot_overwrite_frozen_database(tmp_path):
     from tools.build_fx3u_knowledge_v3 import refresh_instruction_index_copy
     with pytest.raises(ValueError, match='separate output'):
@@ -577,6 +608,7 @@ def device_source_pages():
     return json.loads((private_path('tests/fixtures/device_evidence_source_pages.json')).read_text(encoding='utf-8'))['pages']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('family,number,definition,other_heading', [
     ('X',59,'Provides the CPU module with commands','Output (Y)'),
     ('Y',59,'Outputs program control results','Provides the CPU module with commands'),
@@ -602,6 +634,7 @@ def test_unnumbered_source_outline_siblings_keep_independent_device_definitions(
     assert selected['table_binding_status']=='complete_source_section'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('family,number,good,bad',[
     ('S',46,'Initial state type','EEPROM'),
     ('T',50,'For 100 ms pulses','M8028'),
@@ -621,6 +654,7 @@ def test_selected_fx3u_row_keeps_headers_and_only_its_referenced_notes(device_so
     if family=='S':assert 'setting.' in selected['text']
 
 
+@pytest.mark.private_materials
 def test_same_page_multiple_families_use_their_actual_section(device_source_pages):
     from knowledge.device_evidence import build_device_sections
     page=next(p for p in device_source_pages if p['manual_id']=='sh080889engz')
@@ -635,6 +669,7 @@ def test_same_page_multiple_families_use_their_actual_section(device_source_page
     assert all(left[1]<=right[0] for left,right in zip(spans,spans[1:]))
 
 
+@pytest.mark.private_materials
 def test_device_list_cpu_scope_carries_only_the_current_subsection(device_source_pages):
     from knowledge.device_evidence import page_model_scope
     pages={p['pdf_page']:p for p in device_source_pages if p['manual_id']=='fx3_programming_r'}
@@ -660,6 +695,7 @@ def test_printed_page_uses_physical_footer_or_source_header(plain,layout,expecte
     assert printed_page_from_source(plain,layout)==expected
 
 
+@pytest.mark.private_materials
 def test_missing_cpu_row_note_is_not_delivered_as_complete(device_source_pages):
     import copy
     from knowledge.device_evidence import build_device_sections
@@ -669,6 +705,7 @@ def test_missing_cpu_row_note_is_not_delivered_as_complete(device_source_pages):
     assert not any(r['plc_models']=='FX3U,FX3UC' and r['table_binding_status']=='cpu_row_with_notes' for r in rows)
 
 
+@pytest.mark.private_materials
 def test_physical_reading_order_keeps_preceding_table_out_of_next_section(device_source_pages):
     import copy
     from knowledge.device_evidence import build_device_sections,word_lines
@@ -681,6 +718,7 @@ def test_physical_reading_order_keeps_preceding_table_out_of_next_section(device
     assert operation['source_excerpt']['text_basis']=='physical_word_reading_order'
 
 
+@pytest.mark.private_materials
 def test_retentive_family_is_owned_by_literal_st_instruction_reference(device_source_pages):
     from knowledge.device_evidence import build_device_sections,heading_families
     page=next(p for p in device_source_pages if p['manual_id']=='sh080807engaf')
@@ -692,6 +730,7 @@ def test_retentive_family_is_owned_by_literal_st_instruction_reference(device_so
     assert heading_families('Input/Output Relays [X and Y]')==['X','Y']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu,changeover,interrupt',[
     ('FX3S','\uf050','–'),('FX3U','–','\uf050'),('FX3UC','–','\uf050'),
 ])
@@ -711,6 +750,7 @@ def test_cpu_columns_keep_both_functions_of_the_same_merged_device_number(device
     assert row['source_excerpt']['excluded_cpu_cells'][0]['source_mark']=='–'
 
 
+@pytest.mark.private_materials
 def test_missing_column_geometry_keeps_mixed_cpu_functions_unresolved(device_source_pages):
     import copy
     from knowledge.device_evidence import build_device_sections
@@ -719,6 +759,7 @@ def test_missing_column_geometry_keeps_mixed_cpu_functions_unresolved(device_sou
     assert build_device_sections(page,page['tables'])==[]
 
 
+@pytest.mark.private_materials
 def test_device_evidence_refresh_requires_an_isolated_new_destination(tmp_path):
     from tools.build_fx3u_knowledge_v3 import refresh_device_evidence_copy
     with pytest.raises(ValueError,match='new output'):
@@ -730,6 +771,7 @@ def test_device_evidence_refresh_requires_an_isolated_new_destination(tmp_path):
     assert existing.read_bytes()==b'existing'
 
 
+@pytest.mark.private_materials
 def test_device_list_scope_is_consistent_in_source_metadata_and_occurrence_indexes():
     with sqlite3.connect(_database()) as db:
         db.row_factory=sqlite3.Row
@@ -912,7 +954,10 @@ def test_replacing_fact_resource_invalidates_existing_core_context(tmp_path):
     from plc.instruction_constraints import check_language_constraints
     import gzip
     resource = tmp_path / 'facts.json.gz'
-    resource.write_bytes(Path(resource_path('instructions/mitsubishi/instruction_definitions.json.gz')).read_bytes())
+    # Replacing a mounted resource must invalidate a context independently
+    # of the installed release's transport (legacy gzip or SQLite).
+    payload = {'schema_version': 1, 'method': 'instruction-material-compiler-v1', 'entries': []}
+    resource.write_bytes(gzip.compress(json.dumps(payload).encode('utf-8')))
     registry = InstructionRegistry()
     registry.load_instruction_definitions(resource)
     assert registry.fact_bundle_current()
@@ -1063,6 +1108,132 @@ def _coverage_instruction(facts=(), *, call=None, models=('FX3U',)):
               'registry_contract': {'st_call': call, 'native_operand_order': ['S1', 'S2'],
                                     'verification': {'st_call': 'source_verified'}}}}
     return {'fact_kind': 'instruction', 'fact_target': 'SAMPLE', 'text': json.dumps(packet)}
+
+
+def _disabled_facts():
+    common = {'status': 'source_verified', 'verification': 'source_checked',
+              'sources': [{'manual_id': 'synthetic'}]}
+    return [
+        dict(common, id='pins', dimension='parameters.typed_operands', value={'operands': [
+            {'name': 'EN', 'direction': 'input', 'type': 'BOOL'},
+            {'name': 'ENO', 'direction': 'output', 'type': 'BOOL'},
+            {'name': 'Q', 'direction': 'output', 'type': 'INT'},
+            {'name': 'R', 'direction': 'output_variable', 'type': 'INT'}]}),
+        dict(common, id='binding', dimension='execution.form', value={'operand_binding': {
+            'execution_arguments': [{'parameter': 'EN', 'role': 'execution_condition'},
+                                    {'parameter': 'ENO', 'role': 'execution_status'}]}}),
+        dict(common, id='off', dimension='execution.disabled',
+             value={'when_disabled': 'retain', 'outputs': [{'parameter': 'Q', 'target': 'unused'}]}),
+        dict(common, id='cases', dimension='execution.outcome', value={'cases': [
+            {'EN': False, 'ENO': False, 'result': 0, 'output': {'target': {'parameter': 'R'}}}]}),
+    ]
+
+
+def _disabled_answer(facts):
+    from knowledge.structured_facts import retrieval_coverage
+    entry, = retrieval_coverage('disabled', [_coverage_instruction(facts)], plc_model='FX3U',
+                               targets={'instructions': ['SAMPLE']}, language='fbd', aspects=['disabled'])['targets']
+    return next(row for row in entry['aspects'] if row['aspect'] == 'disabled')
+
+
+@pytest.mark.parametrize('binding', [{}, {'operand_binding': 'source_parameter'}, {'operand_binding': None}])
+def test_disabled_coverage_ignores_non_execution_bindings_and_keeps_each_output(binding):
+    facts = _disabled_facts()
+    facts.append(dict(facts[1], id='other', dimension='constraints.operation_error', value=binding))
+    assert _disabled_answer(facts) == {'aspect': 'disabled', 'status': 'answered'}
+    # A scalar result cannot identify either of two data outputs.
+    del facts[3]['value']['cases'][0]['output']
+    assert _disabled_answer(facts) == {'aspect': 'disabled', 'status': 'unresolved',
+                                       'gap_reasons': ['disabled_output_state_missing']}
+    assert _disabled_answer([facts[2], facts[4]])['status'] == 'answered'
+
+
+@pytest.mark.parametrize('index,update,reason', [
+    (0, {'operands': None}, 'invalid_typed_operands'),
+    (0, {'operands': 'EN'}, 'invalid_typed_operands'),
+    (0, {'operands': [[{'name': 'EN'}]]}, 'invalid_typed_operands'),
+    (0, {'operands': [{'name': 'EN'}, 'Q']}, 'invalid_typed_operands'),
+    (1, {'operand_binding': [[]]}, 'invalid_operand_binding'),
+    (1, {'operand_binding': {'execution_arguments': None}}, 'invalid_execution_arguments'),
+    (1, {'operand_binding': {'execution_arguments': 'EN'}}, 'invalid_execution_arguments'),
+    (1, {'operand_binding': {'execution_arguments': [{'parameter': []}]}}, 'invalid_execution_arguments'),
+    (2, {'outputs': 'Q'}, 'invalid_disabled_outputs'),
+    (2, {'outputs': [{'target': 'Q'}]}, 'invalid_disabled_outputs'),
+    (2, {'outputs': [['Q']]}, 'invalid_disabled_outputs'),
+    (3, {'cases': None}, 'invalid_disabled_cases'),
+    (3, {'cases': 'EN'}, 'invalid_disabled_cases'),
+    (3, {'cases': [[{'EN': False}]]}, 'invalid_disabled_cases'),
+])
+def test_disabled_coverage_rejects_malformed_execution_shapes(index, update, reason):
+    facts = _disabled_facts()
+    facts[index]['value'].update(update)
+    result = _disabled_answer(facts)
+    assert result['status'] == 'unresolved' and reason in result['gap_reasons']
+
+
+def test_disabled_coverage_does_not_infer_a_single_output_from_a_malformed_target():
+    facts = _disabled_facts()
+    facts[0]['value']['operands'].pop(2)
+    facts[2]['value'] = {'when_disabled': 'retain'}
+    case = facts[3]['value']['cases'][0]
+    case['output'] = {'target': ['R']}
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+    del case['output']
+    assert _disabled_answer(facts)['status'] == 'answered'
+    del case['ENO']
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+
+
+@pytest.mark.parametrize('change', [
+    {'status': 'conflict'}, {'conditions': ['mode']}, {'selection_applicability': 'unverified'},
+    {'sources': [{'manual_id': 'synthetic', 'conditions': ['mode']}]}, {'depends_on': ['absent']},
+])
+def test_disabled_coverage_keeps_conditional_or_conflicting_evidence_unresolved(change):
+    facts = _disabled_facts()
+    facts[1].update(change)
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+    facts = _disabled_facts()
+    facts[3].update(change)
+    assert _disabled_answer(facts)['status'] == 'unresolved'
+
+
+def test_process_list_keeps_the_technical_value_and_package_source_only():
+    from knowledge.evidence import citation_origin
+    from shared.model_context import technical_knowledge_results
+    packet = {'content_origin': 'authored_fact', 'kind': 'process', 'target': 'ALWAYS_ON',
+              'value': ['M8000'], 'sources': [{'manual_id': 'process'}]}
+    row = {'id': 'process:ALWAYS_ON', 'text': json.dumps(packet)}
+    origin = citation_origin(row)
+    assert origin['sources'] == packet['sources']
+    assert 'source_claims' not in origin and 'source_gaps' not in origin
+    assert technical_knowledge_results([row], origins={})[0]['knowledge'][0]['value'] == ['M8000']
+
+
+@pytest.mark.parametrize('value', [None, ['bad instruction'], {'facts': []}, {'facts': 'EN'},
+                                   {'facts': [['not a group']]},
+                                   {'facts': [{'id': 'off', 'dimension': 'execution.disabled', 'scope': []}]},
+                                   {'facts': [{'id': 'off', 'dimension': 'execution.disabled', 'value': [1]}]}])
+def test_bad_instruction_envelope_cannot_hide_behind_valid_claims(value):
+    from knowledge.evidence import citation_origin
+    from knowledge.structured_facts import retrieval_coverage
+    row = _coverage_instruction(_disabled_facts())
+    packet = json.loads(row['text'])
+    bad = dict(row, id='bad', text=json.dumps({**packet, 'value': value}))
+    reason = 'instruction_fact_groups_missing_or_invalid'
+    assert citation_origin(bad)['source_gaps'] == [reason]
+    answer = retrieval_coverage('SAMPLE', [row, bad], plc_model='FX3U',
+                                targets={'instructions': ['SAMPLE']})['targets'][0]
+    assert answer['status'] == 'incomplete'
+    assert all(a['status'] == 'unresolved' and reason in a['gap_reasons'] for a in answer['aspects'])
+
+
+def test_citation_prefers_valid_definition_groups_and_falls_back_to_packet_groups():
+    from knowledge.evidence import citation_origin
+    row = dict(_coverage_instruction(), id='sample')
+    row['definition_fact_groups'] = [{'id': 'direct', 'sources': [{'manual_id': 'direct'}]}]
+    assert citation_origin(row)['source_claims'][0]['id'] == 'direct'
+    row['definition_fact_groups'] = ['bad']
+    assert citation_origin(row)['source_claims'][0]['id'] == 'cpu'
 
 
 @pytest.mark.parametrize('second_status,dependency,complete', [
@@ -1265,9 +1436,10 @@ def _core_accepts(owners):
 
 
 
+@pytest.mark.private_materials
 def test_applied_review_has_no_dead_code():
     from pathlib import Path
-    text = Path('tools/fact_applied_review.py').read_text(encoding='utf-8')
+    text = private_path('research/review_tools/fact_applied_review.py').read_text(encoding='utf-8')
     assert 'if False' not in text and 'TODO' not in text
 
 

@@ -196,7 +196,11 @@ class SimulatorVersionWorkflowService:
         result = execution.get("result") or {}
         status = str(result.get("status") or "error")
         messages = {
-            "passed": "全部仿真测试已通过。",
+            "passed": ("仅核对了测试自身的写入，尚未验证程序响应。"
+                       if result.get("verification_status") == "self_written_only" else "全部仿真测试已通过。"),
+            "executed": ("部分用例仅核对了测试自身的写入，尚未验证整套程序响应。"
+                         if result.get("code") == "self_written_only" else
+                         "仿真已执行，存在没有行为断言或不变量检查的测试。"),
             "failed": "仿真发现逻辑不符合测试期望，失败证据已保存。",
             "unavailable": "仿真环境尚未就绪，环境证据已保存。",
             "error": "仿真测试执行出错，运行证据已保存。",

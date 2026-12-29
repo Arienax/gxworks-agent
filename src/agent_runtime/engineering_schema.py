@@ -300,14 +300,16 @@ def _source_instruction_schema(*, expected=False):
     return _engineering_object(properties, ['op', 'args'])
 
 
-def _source_instruction_edit_schema(*, bound=False):
+def _source_instruction_edit_schema(*, bound=False, condition_refs=True):
     record = _source_record_schema()
     if bound:
         from application.compact_protocol import bound_output_schemas
         condition = _engineering_object({'op': {'enum': ['LD', 'AND', 'OR']},
             'condition_ref': _engineering_text(maximum=160),
             'when': {'enum': ['active', 'inactive', 'run_permit']}}, ['op', 'condition_ref', 'when'])
-        record['oneOf'].extend([*bound_output_schemas(), condition])
+        record['oneOf'].extend(bound_output_schemas())
+        if condition_refs:
+            record['oneOf'].append(condition)
     return _engineering_object({
         'operation': {'enum': ['replace', 'insert_before', 'delete', 'move_before']},
         'record_index': {'type': 'integer', 'minimum': 0, 'description': 'Original source record index.'},

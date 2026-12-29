@@ -31,9 +31,9 @@ class EngineeringRequests:
         self.platform = platform
         account = (os.getuid() if hasattr(os, "getuid") else
                    [os.environ.get("USERDOMAIN", "").casefold(), getpass.getuser().casefold()])
-        scope = canonical_hash([os.path.normcase(str(self.workspace)), account,
-                                os.environ.get("GXWORKS_MCP_CALLER_SCOPE", "")])
-        self.root = contained(Path(state_dir) / directory / scope[:32], state_dir)
+        self.caller_scope = canonical_hash([os.path.normcase(str(self.workspace)), account,
+                                            os.environ.get("GXWORKS_MCP_CALLER_SCOPE", "")])
+        self.root = contained(Path(state_dir) / directory / self.caller_scope[:32], state_dir)
 
     def _directory(self, key):
         if not isinstance(key, str) or not key.strip() or len(key) > 128:

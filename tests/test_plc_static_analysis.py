@@ -166,8 +166,9 @@ def test_repeated_guard_does_not_guess_beyond_its_local_proof(mode):
     ("FX3U", "T0", "COIL", "NC", True), ("FX3U", "T200", "COIL", "NC", True),
     ("FX3U", "T250", "COIL", "NC", False), ("FX3U", "T0", "PLS", "NC", False),
     ("FX3U", "T0", "COIL", "NO", False), ("FX5U", "T0", "COIL", "NC", True),
-    ("FX3G", "T0", "COIL", "NC", False), ("FX5UC", "T0", "COIL", "NC", False),
-    ("Q03UDV", "T0", "COIL", "NC", False),
+    ("FX3G", "T0", "COIL", "NC", True), ("FX5UC", "T0", "COIL", "NC", True),
+    ("Q03UDV", "T0", "COIL", "NC", True), ("FX1N", "T250", "COIL", "NC", False),
+    ("L02", "T0", "COIL", "NC", True), ("R04CPU", "T0", "COIL", "NC", True),
 ])
 def test_timer_output_feedback_uses_known_disable_behavior_and_explicit_contacts(model, timer_address, output_type, timer_kind, expected):
     data = ladder(rung(1, inputs=[contact(timer_kind, "M10")], outputs=[timer(timer_address, "K20")]),
@@ -186,8 +187,8 @@ def test_timer_feedback_does_not_assume_a_contact_resets_with_another_timer_writ
 
 
 @pytest.mark.parametrize("model,source", [
-    ("FX3U", "JY997D16601-Rev.R:pdf100"),
-    ("FX5U", "JY997D55801-Rev.AB:pdf136,137"),
+    ("FX3U", "JY997D16601-Rev.R:pdf100,101,102"),
+    ("FX5U", "JY997D55801-Rev.AC:pdf138,139,140"),
 ])
 def test_timer_feedback_cites_the_exact_cpu_runtime_source(model, source):
     data = ladder(
@@ -366,3 +367,60 @@ def test_network_patch_recomputes_dependency_graph_and_findings():
 
     assert "M0" not in updated["analysis"]["dependency_graph"]["nodes"]
     assert updated["analysis"]["dependency_graph"]["forward"]["X0"] == ["Y0"]
+
+
+def test_grouped_edges_keep_mixed_paths_feedback_and_verify_older_graphs(monkeypatch):
+    from plc import static_analysis as static
+    from plc.ir import PLCIRValidationError, validate_plc_ir
+
+    source = ladder(
+        rung(1, inputs=[contact("NO", "X0")], outputs=[coil("M0")]),
+        rung(2, inputs=[contact("NO", "M0")], outputs=[instruction("BMOV", ["D0", "D2", "K4"])]),
+        rung(3, header=compare("= D5 K1"), outputs=[coil("Y0")]))
+    old = build_plc_ir(source)
+    before = old["analysis"]["dependency_graph"]
+    assert "device_edge_groups" not in before
+    monkeypatch.setattr(static, "_MAX_EXPLICIT_PAIRS", 8)
+    new = build_plc_ir(source)
+    graph = new["analysis"]["dependency_graph"]
+    assert graph["adjacency_encoding"] == "explicit_plus_groups"
+    assert len(graph["device_edges"]) == 2
+    assert static.dependency_edge_count(new["analysis"]) == len(before["device_edges"])
+    for device in graph["nodes"]:
+        assert static.adjacent_devices(graph, {device}) == set(before["forward"].get(device, ()))
+        assert static.adjacent_devices(graph, {device}, reverse=True) == set(before["reverse"].get(device, ()))
+        for depth in range(5):
+            full = trace_upstream(before, device, max_depth=depth)
+            grouped = trace_upstream(graph, device, max_depth=depth)
+            for key in ("devices", "roots", "layers"):
+                assert full[key] == grouped[key]
+    assert trace_upstream(graph, "Y0")["edge_groups"][0]["network"] == "N0002"
+    validate_plc_ir(new, validate_ladder=False)
+    validate_plc_ir(old, validate_ladder=False)
+    for key, action in [
+        ("device_edges", lambda value: value[1].update(precision="approximate")),
+        ("reverse", lambda value: value["D3"].pop()),
+        ("forward", lambda value: value["D0"].pop()),
+        ("writers", lambda value: value["D4"][0].update(reads=["D1"])),
+        ("network_edges", lambda value: value.pop()),
+    ]:
+        changed = copy.deepcopy(old)
+        action(changed["analysis"]["dependency_graph"][key])
+        with pytest.raises(PLCIRValidationError, match="analysis"):
+            validate_plc_ir(changed, validate_ladder=False)
+
+
+def test_large_block_graph_does_not_repeat_addresses_or_materialize_all_pairs():
+    import json
+    from plc.static_analysis import build_device_dependency_graph, dependency_edge_count
+
+    graph = build_device_dependency_graph([{
+        "id": "N0001", "order": 0, "rung_id": 1,
+        "reads": ["M0"] + [f"D{i}" for i in range(1024)],
+        "writes": [f"D{i + 2000}" for i in range(1024)],
+        "instructions": [{"op": "LD", "args": ["M0"]}, {"op": "BMOV", "args": ["D0", "D2000", "K1024"]}]}])
+    assert dependency_edge_count({"dependency_graph": graph}) == 1025 * 1024
+    assert not graph["device_edges"]
+    assert len(json.dumps(graph)) < 500_000
+    assert "D1023" in graph["writer_read_groups"][graph["writers"]["D3023"][0]["read_group"]]
+    assert set(trace_upstream(graph, "D3023")["roots"]) == {"M0", *(f"D{i}" for i in range(1024))}

@@ -178,7 +178,9 @@ class SimulationWorkbenchService:
                         or not isinstance(at, (int, float)) or not math.isfinite(at)
                         or not isinstance(event.get("values"), dict)):
                     continue
-                observations.append({"at_ms": at, "event": event.get("event"), "values": copy.deepcopy(event["values"])})
+                observations.append({"at_ms": at, "event": event.get("event"), "values": copy.deepcopy(event["values"]),
+                                     **{key: event[key] for key in ("planned_at_ms", "elapsed_ms", "timing_drift_ms",
+                                                                    "read_ms") if key in event}})
             observations.sort(key=lambda e: e["at_ms"])
             test = tests.get(row.get("name"), {})
             meta = (test.get("metadata") or {}).get("workbench") or {}
@@ -206,6 +208,7 @@ class SimulationWorkbenchService:
                 assertions.append({**assertion, "actual": actual,
                                    "expected": {k: expected[k] for k in ("operator", "value", "tolerance") if k in expected}})
             cases.append({"name": row.get("name"), "status": row.get("status"), "backend_kind": row.get("backend_kind"),
+                          **{key: row[key] for key in ("verification_status", "verified") if key in row},
                           "duration_ms": row.get("duration_ms"), "observations": observations,
                           "assertions": assertions, "invariant_violations": row.get("invariant_violations") or [],
                           "requirement_ids": meta.get("requirement_ids") or [], "issue_ids": meta.get("issue_ids") or [],
@@ -213,5 +216,6 @@ class SimulationWorkbenchService:
         from simulator.observation import recorded_observation
         timeline = recorded_observation(saved["suite"], saved["result"], binding={"project_id": project_id, "version_id": version_id})
         return public({"run_id": run_id, "version_id": version_id, "binding": saved["binding"],
+                       **{key: saved["result"][key] for key in ("verification_status", "verified") if key in saved["result"]},
                        "verification": saved["verification"], "status": saved["result"].get("status"), "cases": cases,
                        "timeline": timeline}, document="simulation")

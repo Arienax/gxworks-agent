@@ -15,7 +15,7 @@ from agent_runtime.tool_discovery import category, effect, next_tools, platform,
 from agent_runtime.tool_policy import FORBIDDEN_TOOL_NAMES, LOCAL_TOOL_NAMES
 from agent_runtime.tool_schema import validate_schema
 
-from .tool_adapter import MCP_READ_ONLY_TOOL_NAMES, _error, _sdk_field
+from .tool_adapter import MCP_READ_ONLY_TOOL_NAMES, _error, _sdk_field, compact_route
 
 
 DISCOVER = "gxworks_discover"
@@ -60,7 +60,7 @@ def compact_instructions(instructions):
             "Use each result's via with {name, arguments}. Reuse inline inputSchema without another lookup. "
             "For a GX3 build use compile_gx3_project with path, save_output_path for publishing, and request_key "
             "for recovery. Omit scenarios unless requested. "
-            "Follow next_actions the same way. "
+            "Follow next_actions the same way. Use actions already routed to gxworks_read as given. "
             "Never route a change through the read tool. " + instructions)
 
 
@@ -127,8 +127,12 @@ class DiscoveryAdapter:
             via = _via(tools[target])
             if via != name:
                 return _error(call, "WRONG_TOOL_ROUTE", f"Use {via} for this operation.")
-            return self.adapter.call_tool(target, arguments["arguments"], call_id,
-                                          read_budget_tokens=read_budget_tokens)
+            token = compact_route.set(True)
+            try:
+                return self.adapter.call_tool(target, arguments["arguments"], call_id,
+                                              read_budget_tokens=read_budget_tokens)
+            finally:
+                compact_route.reset(token)
         if target is not None:
             tool = tools[target]
             data = _summary(tool, tools, self.mode)

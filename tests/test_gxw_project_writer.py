@@ -26,6 +26,7 @@ from tests.test_gxw_container_writer import _directory_entry, _header
 from tests.test_gxw_structured_writer import _simple_x1_y1_baseline_from_sample_51
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('changed', [False, True])
 def test_st_workspace_export_uses_proven_offline_save_without_an_envelope(changed):
     from gxw.fb_authoring import _context
@@ -55,6 +56,7 @@ def test_st_workspace_export_uses_proven_offline_save_without_an_envelope(change
         write_prepared_project(foreign)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['foreign_source', 'missing_source'])
 def test_st_workspace_export_still_rejects_foreign_or_missing_current_source(damage):
     from gxw.fb_authoring import _context
@@ -163,6 +165,7 @@ def project_fixture():
     return cfb_fixture(ordinary_project_streams(nested, mapping=mapping, history=history)), program
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("change", [{}, {"initial_value": "124"}, {"comment": "Q" * 3000}])
 def test_native_partial_nested_container_declaration_edits_preserve_other_payloads(change):
     archive = private_path('research/' + 'evidence/gxw-partial-sector-20260927.zip')
@@ -233,6 +236,7 @@ def test_history_invalid_mapping_fails_closed(damage):
         synchronize_history(raw, {"p.Program.pou": ("83", b"old", b"new")})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16le", "utf-16be"])
 def test_edit_native_renamed_program_preserves_history_alias_and_other_streams(encoding):
     # Native SetObjectName + SaveProject changes the live POU name while its
@@ -281,6 +285,7 @@ def test_history_alias_requires_unique_current_directory_identity(mapping, histo
         synchronize_history(raw, {"new.Program.pou": ("83", b"old", b"new")}, current_mapping=mapping)
 
 
+@pytest.mark.private_materials
 def test_project_noop_is_byte_identical():
     raw, model = project_fixture()
     result = build_gxw_project(raw, model)
@@ -288,6 +293,7 @@ def test_project_noop_is_byte_identical():
     assert result.report["metadata_changes"] == []
 
 
+@pytest.mark.private_materials
 def test_project_growth_preserves_other_streams_and_reports_real_offsets():
     raw, model = project_fixture()
     edited = build_series_program(model, ["X0", "X100"], "Y0")
@@ -311,6 +317,7 @@ def test_project_growth_preserves_other_streams_and_reports_real_offsets():
     assert replayed == actual
 
 
+@pytest.mark.private_materials
 def test_stale_model_and_invalid_output_do_not_write(tmp_path):
     raw, model = project_fixture()
     source, output = tmp_path / "base.gxw", tmp_path / "new.gxw"
@@ -327,6 +334,7 @@ def test_stale_model_and_invalid_output_do_not_write(tmp_path):
     assert output.read_bytes() == b"existing"
 
 
+@pytest.mark.private_materials
 def test_repeated_series_symbols_and_parallel_nets():
     _, model = project_fixture()
     series = parse_structured_pou(serialize_structured_pou(build_series_program(model, ["X0", "X0", "X2"], "Y0")))
@@ -340,6 +348,7 @@ def test_repeated_series_symbols_and_parallel_nets():
     assert a.execution_in.net_index != a.execution_out.net_index
 
 
+@pytest.mark.private_materials
 def test_roundtrip_detects_lost_wire_and_ignores_offset_noise():
     _, model = project_fixture()
     series = parse_structured_pou(serialize_structured_pou(build_series_program(model, ["X0", "X1"], "Y0")))
@@ -351,6 +360,7 @@ def test_roundtrip_detects_lost_wire_and_ignores_offset_noise():
     assert checks["devices"] and not checks["topology"] and not checks["wires"] and not checks["semantic_graph"]
 
 
+@pytest.mark.private_materials
 def test_existing_ladder_json_and_ir_generate_same_object_model():
     _, template = project_fixture()
     model = json.loads(private_path('research/models/series.json').read_text())
@@ -361,6 +371,7 @@ def test_existing_ladder_json_and_ir_generate_same_object_model():
     assert [n.symbol for n in plain.nodes] == ["X0", "X1", "Y0"]
 
 
+@pytest.mark.private_materials
 def test_regression_suite_a_to_f_and_original_hash(tmp_path):
     raw, _ = project_fixture()
     baseline = tmp_path / "base.gxw"
@@ -376,6 +387,7 @@ def test_regression_suite_a_to_f_and_original_hash(tmp_path):
     assert baseline.read_bytes() == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("count", [1, 3, 7, 13])
 def test_sizes_follow_serialized_program_not_experiment_constants(count):
     raw, model = project_fixture()
@@ -388,6 +400,7 @@ def test_sizes_follow_serialized_program_not_experiment_constants(count):
     assert len(parsed.nodes) == count + 1 and len(parsed.wires) == count + 2
 
 
+@pytest.mark.private_materials
 def test_series_insertion_rejects_hidden_tap_on_wire_interior():
     from src.gxw.structured_pou_writer import insert_series_contact_after
     from src.gxw.models import Point
@@ -411,6 +424,7 @@ def test_cfb_preflight_rejects_aliased_ministreams():
         validate_cfb_streams(bytes(damaged))
 
 
+@pytest.mark.private_materials
 def test_multiple_programs_use_distinct_mapping_and_history_ids():
     _, model = project_fixture()
     nested = {"83": model.raw, "917": model.raw, "opaque": b"preserve"}
@@ -433,6 +447,7 @@ def test_multiple_programs_use_distinct_mapping_and_history_ids():
         assert int(fields["iFileSize"].text) == len(payloads[fields["iProjectdataID"].text])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('storage', ['47', '917'])
 def test_compacted_project_uses_current_history_storage_id_without_rebinding_directory(storage):
     # Original Calculator uses project ID 53 and storage ID 47. The physical
@@ -473,6 +488,7 @@ def test_renamed_source_and_library_history_keep_old_names_only_with_unique_stor
                             current_mapping={current: '47', historical: '48'})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("tool", ["gxw_patch_symbol.py", "gxw_patch_symbol_same_size.py", "gxw_insert_series_contact.py"])
 def test_legacy_commands_sync_history_and_never_overwrite(tmp_path, tool):
     import subprocess
@@ -490,6 +506,7 @@ def test_legacy_commands_sync_history_and_never_overwrite(tmp_path, tool):
     assert output.read_bytes() == saved
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("case_index", range(3))
 @pytest.mark.parametrize("localized", [False, True])
 def test_compile_pending_matches_native_setter_payloads(case_index, localized):
@@ -510,6 +527,7 @@ def test_compile_pending_matches_native_setter_payloads(case_index, localized):
     assert mark_observed_source_compile_pending(actual, logical_name=logical) == native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case_index', range(4))
 def test_zero_prefix_ordinary_and_library_pending_matches_native_save_and_cold_get(case_index):
     from src.gxw.source_header import source_payload_offset
@@ -530,6 +548,7 @@ def test_zero_prefix_ordinary_and_library_pending_matches_native_save_and_cold_g
     assert [index for index in range(offset) if original[index] != changed[index]] == case['header_changes'] == [50]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case_index', [2, 3])
 def test_library_source_and_labels_transaction_marks_the_native_pending_word(case_index):
     from gxw.offline_project import read_offline_project
@@ -563,6 +582,7 @@ def test_library_source_and_labels_transaction_marks_the_native_pending_word(cas
     assert all(value == saved.streams[logical] for logical, value in project.streams.items() if logical != name)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("variant", ["unknown-header", "unknown-marker", "resource", "truncated"])
 def test_compile_pending_does_not_reinterpret_other_payloads(variant):
     fixture = json.loads((private_path('tests/fixtures/gxw_compile_pending.json')).read_text(encoding="utf-8"))
@@ -583,6 +603,7 @@ def test_compile_pending_does_not_reinterpret_other_payloads(variant):
     assert raw == before
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('logical', ['POU_01.Program.pou', 'POU_01.Labels.lh'])
 def test_nonempty_description_pending_matches_independent_native_setter(logical):
     from gxw.integrity import read_project_hdb
@@ -596,6 +617,7 @@ def test_nonempty_description_pending_matches_independent_native_setter(logical)
     assert original != native
 
 
+@pytest.mark.private_materials
 def test_described_fbd_source_roundtrips_and_grows_with_native_body_unchanged(tmp_path):
     from gxw.integrity import read_project_hdb
     from src.gxw.structured_pou_writer import serialize_structured_pou

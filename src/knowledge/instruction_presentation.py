@@ -133,6 +133,169 @@ def _merge_components(components, *, default_forms, parameter_tables=False):
     return [{**{key: value for key, value in item.items() if key != 'value'}, **item['value']} for item in output]
 
 
+def _documented_relation(dimension, rule):
+    """Recognize a complete result within the stated domain of a manual rule.
+
+    This is a check on an explanation. It neither implements an instruction
+    nor makes a restricted case (e.g. positive counts) unconditional.
+    """
+    def name(item):
+        return isinstance(item, str) and item.strip().casefold() not in (
+            '', 'unknown', 'unresolved', 'not_established', 'not_specified')
+
+    def binds(*keys):
+        return all(name(rule.get(key)) for key in keys)
+
+    def equals(**items):
+        return all(type(rule.get(k)) is type(v) and rule[k] == v for k, v in items.items())
+
+    if not isinstance(dimension, str) or not dimension.startswith('effects.'):
+        return False
+    kind = dimension.removeprefix('effects.')
+    op = rule.get('operation')
+    direction = rule.get('direction')
+    width = rule.get('width_bits')
+    word = type(width) is int and width in (16, 32)
+    if kind == 'contact':
+        return (binds('operand') and rule.get('test') in ('on', 'off', 'rising_edge', 'falling_edge')
+                and isinstance(rule.get('negate_test', False), bool)
+                and rule.get('combine') in ('replace', 'and', 'or')
+                and rule.get('combines_with') == 'preceding_ladder_operation_result')
+    if kind == 'pulse_output':
+        return (binds('target') and rule.get('edge') in ('rising', 'falling')
+                and equals(trigger_object='execution_command', normal_on_duration_scans=1, otherwise=False))
+    if kind == 'coil':
+        return binds('target') and equals(operation='assign', value='preceding_operation_result')
+    if kind == 'annunciator':
+        # OUT F dropping the coil does not delete its recorded number.
+        # Require an actual operation and the matching table policy.
+        return (binds('target') and op in ('assign_command', 'set', 'reset')
+                and equals(count_register='SD63', number_table='SD64..SD79', table_capacity=16,
+                           remove_table_entry=op == 'reset'))
+    if kind == 'device_state':
+        return (binds('target') and equals(when_disabled='unchanged') and (
+            equals(operation='set', bit_value=True)
+            or equals(operation='reset', bit_value=False, word_value=0)
+            and rule.get('timer_counter') == {'contact': False, 'current_value': 0}))
+    if kind == 'timer':
+        off = rule.get('when_disabled')
+        return (binds('target', 'preset', 'retentive_reset_instruction')
+                and rule.get('done_comparison') == 'current_greater_or_equal_preset'
+                and isinstance(off, Mapping) and off.get('T') == 'clear_value_and_contact'
+                and off.get('ST') == 'hold_value_and_contact')
+    if kind == 'counter':
+        return (binds('target', 'preset') and rule.get('device_kind') in ('C', 'LC')
+                and equals(count_event='execution_command_rising_edge', increment=1,
+                           preset_zero_effective_value=1, while_command_on='no_additional_count',
+                           after_count_up='hold_value_and_contact_until_reset'))
+    if kind == 'reset':
+        return (binds('first', 'last')
+                and equals(operation='clear', inclusive=True, same_device_type_required=True,
+                           nonascending='reset_first_only'))
+    if kind == 'arithmetic':
+        return (binds('target') and op in ('increment', 'decrement') and word
+                and equals(amount=1) and isinstance(rule.get('signed'), bool))
+    if kind == 'exchange':
+        operands = rule.get('operands')
+        return word and isinstance(operands, list) and len(operands) == 2 and all(map(name, operands))
+    if kind == 'rotation' and direction in ('left', 'right') and word:
+        if 'data_operand' in rule:
+            return (binds('data_operand', 'count_operand', 'carry_device')
+                    and rule.get('carry_flag') in ('included', 'excluded')
+                    and equals(operation='rotate', carry_result='last_shifted_bit', bits_per_digit=4,
+                               operand_width_policy='word_width_or_digit_specified_bits',
+                               count_policy='modulo_effective_operand_bits',
+                               reference_domain='positive_effective_count'))
+        return binds('target', 'distance') and isinstance(rule.get('includes_carry'), bool)
+    if kind == 'shift' and direction in ('left', 'right'):
+        if op == 'shift_device_span':
+            return (binds('data_operand', 'range_count_operand', 'carry_device')
+                    and equals(shift_units=1, element_bits=1, fill_value=0,
+                               fill_position='first_element' if direction == 'left' else 'last_element',
+                               carry_result='last_shifted_out_element',
+                               source_state='before_instruction_evaluation', reference_domain='positive_span_count'))
+        return (binds('start', 'source', 'region_length', 'distance') and rule.get('unit') in ('bit', 'word')
+                and rule.get('fill_start') == ('start' if direction == 'left' else 'start_plus_length_minus_distance'))
+    if kind == 'population_count':
+        return word and binds('source', 'target') and equals(counted_bit=1)
+    if kind == 'bit_judgment':
+        return (word and binds('source', 'target', 'bit_position')
+                and equals(result='selected_bit_state', least_significant_bit=0))
+    if kind == 'aggregate' and binds('source_start', 'target', 'count'):
+        if op == 'mean':
+            return word and rule.get('remainder') == 'discard'
+        return (op == 'sum' and isinstance(rule.get('signed'), bool) and equals(reads_destination_before_write=False)
+                and (rule.get('source_width_bits'), rule.get('result_width_bits')) in ((16, 32), (32, 64)))
+    if kind == 'character_string':
+        if not equals(destination='D', terminator_byte=0, first_byte='low',
+                      transfer_through='first_nul', zero_unused_high_byte=True):
+            return False
+        if op == 'copy_string':
+            return equals(sources=['S'], overlap_allowed=True)
+        return op == 'concatenate' and equals(sources=['S1', 'S2'], remove_first_terminator=True,
+                                               when_both_empty='write_zero_word')
+    if kind == 'in_place':
+        if not word or rule.get('trigger') not in ('pulse', 'continuous'):
+            return False
+        keys = ['D1', 'D2'] if op == 'exchange' else ['D']
+        if not equals(operands=keys, reads=keys, writes=keys):
+            return False
+        if op == 'exchange':
+            if not equals(normal_operation='exchange_original_values'):
+                return False
+            if 'byte_mode' not in rule:
+                return True
+            mode = rule['byte_mode']
+            return (isinstance(mode, Mapping) and mode.get('when_device') == 'M8160'
+                    and mode.get('when_equals') is True and mode.get('requires_same_device') is True
+                    and mode.get('operation') == 'swap_bytes_separately_in_each_word'
+                    and mode.get('on_different_devices') == dict(error_flag='M8067', error_register='D8067'))
+        return (op in ('increment', 'decrement') and equals(delta=1 if op == 'increment' else -1)
+                and isinstance(rule.get('unsigned'), bool))
+    if kind == 'counted_table':
+        # Copying a word is insufficient. The count and shifts are also
+        # observable, and a read can write back into the formal input.
+        if (not binds('table') or not equals(element_bits=16, count_at_offset=0, first_data_offset=1,
+                apply_delta='successful_operation_only', table_access='read_write')):
+            return False
+        if op in ('append', 'insert'):
+            if not binds('value') or not equals(pointer_delta=1) or rule['value'] == rule['table']:
+                return False
+        elif not binds('transfer_to') or not equals(pointer_delta=-1) or rule['transfer_to'] == rule['table']:
+            return False
+        if op == 'append':
+            return equals(write_offset='previous_count_plus_one')
+        if op == 'read_oldest':
+            return equals(read_offset=1, remaining='compact_forward_one_word')
+        if op == 'read_newest':
+            return equals(read_offset='previous_count')
+        return (binds('position') and equals(position_origin=1) and (
+            op == 'insert' and equals(following='move_back_one_word', upper_bound='previous_count_plus_one')
+            or op == 'delete' and equals(following='compact_forward_one_word', upper_bound='previous_count')))
+    if (kind == 'documented_processing' and rule.get('declaration_kind') == 'standard_function'
+            and binds('source', 'destination') and equals(output_type='same_as_data_input')):
+        if op in ('left_shift', 'right_shift', 'left_rotate', 'right_rotate'):
+            return (binds('count') and rule.get('low_bits') == {'WORD': 4, 'DWORD': 5}
+                    and rule.get('data_types') == ['WORD', 'DWORD']
+                    and (op.endswith('_rotate') or equals(vacant_bits=0)))
+        if op in ('bitwise_and', 'bitwise_or', 'bitwise_xor', 'bitwise_not'):
+            return (rule.get('data_types') == ['BOOL', 'WORD', 'DWORD'] and (
+                op == 'bitwise_not' or binds('inputs') and equals(minimum=2)
+                and (equals(maximum=2, inputs='s1..s2') or equals(maximum=28, inputs='s1..sN'))
+                and (op != 'bitwise_xor' or equals(set_bit_when='odd_count_of_set_input_bits'))))
+    if kind == 'queue' and binds('source', 'target', 'span_including_pointer'):
+        if op == 'read_oldest':
+            return equals(order='FIFO', pointer=rule['source'], read_offset=1, pointer_delta=-1,
+                          remaining_data='shift_toward_pointer_one_word', when_empty='unchanged')
+        if op == 'read_newest':
+            return equals(order='LIFO', pointer=rule['source'], read_offset='previous_count', pointer_delta=-1,
+                          when_empty='unchanged', zero_flag='SM8020_on_empty_or_last_read')
+        if op == 'append':
+            return equals(pointer=rule['target'], write_offset='previous_count_plus_one', pointer_delta=1,
+                          reference_domain='space_available')
+    return False
+
+
 def substantive_effect(fact):
     """An operation name or operand role alone is not a result definition."""
     value = fact.get('value') or {}
@@ -163,6 +326,13 @@ def substantive_effect(fact):
             return True
         except (DefinitionError, TypeError, ValueError, KeyError):
             return False
+    dimension = fact.get('dimension') or ''
+    if _documented_relation(dimension, value):
+        return True
+    if dimension in ('effects.queue', 'effects.counted_table', 'effects.in_place'):
+        # Generic copy patterns cannot establish pointer updates,
+        # in-place changes or the two directions of an exchange.
+        return False
     # These are source-authored relation structures, not mnemonic heuristics.
     # Each needs both its input/state binding and a concrete result relation.
     shapes = (
@@ -270,7 +440,8 @@ def enrich_instruction_records(records, *, plc_model):
             owner_models = (packet.get('scope') or {}).get('models') or []
             owner_model = value.get('target_model') or (owner_models[0] if len(owner_models) == 1 else plc_model)
             value['facts'], replaced = compose_programming_facts(DEFAULT_INSTRUCTION_REGISTRY,
-                packet.get('target'), cpu=owner_model, existing=value['facts'])
+                packet.get('target'), cpu=owner_model, existing=value['facts'],
+                superseded=value.get('superseded_facts', ()))
             if replaced:
                 value.setdefault('superseded_facts', []).extend(replaced)
             lines[index] = json.dumps(packet, ensure_ascii=False, separators=(',', ':'))
@@ -881,12 +1052,132 @@ def merge_instruction_units(units, *, origins=None):
     return [*modules.values(), *merged]
 
 
+_SINGLE_WORD = _key(dict(device_unit_bits=16, high_words_follow=True, low_word_offset=0,
+                         value_bits=16, word_count=1))
+
+
+def _compact_parameter(parameter):
+    if 'word_device_layout' in parameter and _key(parameter['word_device_layout']) == _SINGLE_WORD:
+        parameter.pop('word_device_layout')
+    alternatives = parameter.get('facet_alternatives')
+    if isinstance(alternatives, dict):
+        for facet, entries in list(alternatives.items()):
+            if isinstance(entries, list):
+                alternatives[facet] = _unique(entry for entry in entries
+                    if facet not in parameter or _key(entry) != _key(parameter[facet]))
+                if not alternatives[facet]:
+                    del alternatives[facet]
+        if not alternatives:
+            del parameter['facet_alternatives']
+
+
+def _qualification_rules(claim):
+    """Flatten source envelopes, leaving negative CPU restrictions and unresolved rules intact."""
+    rules = []
+    for entry in claim if isinstance(claim, list) else [claim]:
+        if not isinstance(entry, Mapping):
+            return None
+        if set(entry) == {'qualifications'}:
+            rows = entry['qualifications']
+        elif 'rule' in entry and 'qualifications' not in entry:
+            rows = [entry]
+        else:
+            return None  # Keep the envelope if it carries its own qualifications.
+        for row in rows if isinstance(rows, list) else [rows]:
+            if not isinstance(row, Mapping):
+                return None
+            if row == {'role': 'source_navigation', 'status': 'not_applicable'}:
+                continue
+            rule = dict(row)
+            if rule.get('status') == 'formalized':
+                rule.pop('status')
+            if rule.get('role') in ('device_cpu_scope', 'operand_constraint'):
+                rule.pop('role')
+            if rule:
+                rules.append(rule)
+    return rules
+
+
+def _structural_echo(dimension, entry, tables, forms, mode):
+    if not isinstance(entry, Mapping):
+        return False
+    if dimension in {'execution.form', 'execution.source_form'}:
+        if not forms or set(entry) - {'form', 'width_bits'} or entry.get('form') not in ('continuous', 'pulse'):
+            return False
+        return all(form.get('modifiers', {}).get('pulse') is (entry['form'] == 'pulse')
+                   and ('width_bits' not in entry or entry['width_bits'] == form.get('data_bits'))
+                   for form in forms)
+    if dimension == 'parameters.operand_roles':
+        operands = entry.get('operands')
+        if set(entry) != {'operands'} or not isinstance(operands, list) or not operands:
+            return False
+        return any(all(isinstance(item, Mapping) and set(item) == {'name', 'purpose_class'}
+                       and item['purpose_class'] == 'operand' and item['name']
+                       and any(p.get('name') == item['name'] for p in table.get('parameters', []))
+                       for item in operands) for table in tables)
+    # The generic EN/ENO wrapper adds no operand to a native ladder instruction.
+    # Structured calls can have real enable pins with their own qualifications.
+    symbols = entry.get('symbols')
+    if (mode != 'native_ladder_instruction' or not isinstance(symbols, list)
+            or not all(isinstance(s, str) for s in symbols)
+            or entry != dict(symbols=symbols, binding='documented_structured_block_ports',
+                             argument_order='not_inferred', types_and_directions='separate_facts')):
+        return False
+    names = sorted(s.upper() for s in symbols if s not in ('EN', 'ENO'))
+    if symbols.count('EN') != 1 or symbols.count('ENO') != 1:
+        return False
+    return bool(names) and any(names == sorted(str(p.get('name', '')).upper() for p in table.get('parameters', []))
+                               for table in tables)
+
+
+def _compact_effect_bindings(effect, covers):
+    """Keep operand identity and ordering unless the effect itself spells them out."""
+    if isinstance(effect, list):
+        for row in effect:
+            _compact_effect_bindings(row, covers)
+    if not isinstance(effect, dict):
+        return
+    for child in effect.values():
+        if isinstance(child, (dict, list)):
+            _compact_effect_bindings(child, covers)
+    if isinstance(effect.get('expression_parameters'), list):
+        remaining = [row for row in effect['expression_parameters'] if not (
+            isinstance(row, Mapping) and set(row) == {'kind', 'name', 'type'} and row['kind'] == 'parameter'
+            and covers(row['name'], {'type': row['type']}))]
+        if remaining:
+            effect['expression_parameters'] = remaining
+        else:
+            effect.pop('expression_parameters')
+    binding = effect.get('operand_binding')
+    if not isinstance(binding, dict):
+        return
+    for key in ('inputs', 'output', 'outputs'):
+        if key not in binding:
+            continue
+        items = binding[key]
+        rows = items if isinstance(items, list) else [items]
+        for row in rows:
+            if not isinstance(row, dict) or 'parameter' not in row:
+                continue
+            _compact_parameter(row)
+            if set(row) == {'parameter', 'type'} and covers(row['parameter'], {'type': row['type']}):
+                row.pop('type')
+        if rows and all(isinstance(row, Mapping) and set(row) == {'parameter'} for row in rows):
+            names = [row['parameter'] for row in rows]
+            if effect.get(key) == (names if isinstance(items, list) else names[0]):
+                binding.pop(key)
+    if not binding:
+        effect.pop('operand_binding')
+
+
 def model_instruction_view(unit):
     """Deliver effective interfaces and unique programming claims, not their DAG."""
     if unit.get('kind') != 'instruction' or 'family' not in (unit.get('value') or {}):
         return copy.deepcopy(unit)
     unit = expand_semantic_references(unit)
     value, context = unit['value'], unit.get('context') or {}
+    if isinstance(context.get('aspects'), list):
+        context['aspects'] = _unique(context['aspects'])
     languages = context.get('languages') or [context.get('language') or 'ladder']
     mode = context.get('project_mode') or ('native_ladder_instruction' if languages == ['ladder'] else None)
     forms = [row['opcode'] for row in value.get('forms', [])]
@@ -905,6 +1196,9 @@ def model_instruction_view(unit):
             if key in metadata:
                 continue
             if key == 'forms' and child == forms:
+                continue
+            if key == 'word_device_layout':
+                result[key] = copy.deepcopy(child)
                 continue
             if key == 'word_device_convention' and child == {'applies_to': '16_bit_word_devices',
                     'device_unit_bits': 16, 'high_words_follow': True, 'low_word_offset': 0}:
@@ -941,9 +1235,9 @@ def model_instruction_view(unit):
                 continue
             table = clean(source)
             table.pop('id', None)
-            table.pop('forms', None)
             table['language'] = language
             for parameter in table.get('parameters', []):
+                _compact_parameter(parameter)
                 if 'role' in parameter and parameter.get('role') == parameter.get('purpose'):
                     parameter.pop('role')
             tables.append(table)
@@ -974,6 +1268,13 @@ def model_instruction_view(unit):
         return container == claim
     def parameter_covers(name, claim):
         matches = [parameter for parameter in parameters if parameter.get('name') == name]
+        if set(claim) == {'type'}:
+            # A purpose-only interface does not contradict a typed one. A
+            # narrower table or a conflicting type cannot prove a binding.
+            typed = [p for p in matches if 'type' in p]
+            return bool(name and any(p in covered for p in typed)) and all(
+                _key(p['type']) == _key(claim['type']) and not p.get('facet_alternatives', {}).get('type')
+                for p in typed)
         return bool(matches) and all(contains(parameter, claim) for parameter in matches)
     def is_table_reference(item):
         if isinstance(item, list):
@@ -985,6 +1286,10 @@ def model_instruction_view(unit):
         if not selected_group(original):
             continue
         group = clean({key: child for key, child in original.items() if key != 'semantics'})
+        matching_tables = [table for table in tables if all(
+            not table.get(key) or table[key] == group.get(key)
+            for key in ('conditions', 'scope', 'forms', 'applicability_conditions', 'knowledge_status'))]
+        covered = [p for table in matching_tables for p in table.get('parameters', [])]
         semantics = {}
         for dimension, original_claim in original.get('semantics', {}).items():
             if is_table_reference(original_claim):
@@ -992,8 +1297,10 @@ def model_instruction_view(unit):
             claim = clean(original_claim)
             if dimension in {'identity.instruction_class', 'parameters.variant_family'}:
                 continue
-            if complete_table and dimension in {'parameters.connection_role', 'parameters.operand_roles'}:
-                continue
+            if dimension in {'parameters.connection_role', 'parameters.operand_roles',
+                              'execution.form', 'execution.source_form'}:
+                claim = [row for row in (claim if isinstance(claim, list) else [claim])
+                         if not _structural_echo(dimension, row, matching_tables, value.get('forms', []), mode)]
             if complete_table and dimension in {'parameters.fbd_signature', 'parameters.st_signature', 'parameters.ladder_signature'}:
                 if isinstance(claim, Mapping) and any(len(claim.get('parameters', [])) == len(table.get('parameters', []))
                         and all(contains(actual, expected) for actual, expected in zip(table['parameters'], claim['parameters'])) for table in tables):
@@ -1022,8 +1329,6 @@ def model_instruction_view(unit):
                     if usage['parameter_usage']:
                         retained.append(usage)
                 claim = retained
-            if dimension in {'execution.form', 'execution.source_form'} and complete_table:
-                continue
             if dimension == 'parameters.source_width' and isinstance(claim, Mapping) and any(
                     isinstance(parameter.get('type'), Mapping) and parameter['type'].get('kind') == 'int' for parameter in parameters) and all(
                     parameter.get('type', {}).get('bits') == claim.get('bits') for parameter in parameters
@@ -1038,16 +1343,16 @@ def model_instruction_view(unit):
                     clean(entry).get('value', clean(entry)).get('available') is True for entry in form.get('applicability', []))
                     for form in value.get('forms', [])):
                 continue
-            if dimension == 'identity.applicability' and all(any(
-                    clean(entry).get('value', clean(entry)) == claim and clean(entry).get('conditions', []) == group.get('conditions', [])
-                    for entry in form.get('applicability', [])) for form in value.get('forms', [])):
-                continue
-            if dimension == 'effects.documented_processing' and isinstance(claim, Mapping):
-                claim['expression_parameters'] = [parameter for parameter in claim.get('expression_parameters', [])
-                    if not parameter_covers(parameter.get('name'), {'type': parameter.get('type')})
-                    and not parameter_covers(parameter.get('name'), {'operation_value_type': parameter.get('type')})]
-                if not claim['expression_parameters']:
-                    claim.pop('expression_parameters')
+            if dimension == 'identity.applicability' and value.get('forms'):
+                # Compare each qualified claim with every literal form. Different
+                # variants and conditional model marks remain separate.
+                common = set.intersection(*[
+                    {_key(clean(entry)) for entry in form.get('applicability', [])}
+                    for form in value['forms']])
+                claim = [row for row in (claim if isinstance(claim, list) else [claim])
+                         if _key({**group, 'value': row}) not in common and (group or _key(row) not in common)]
+            if dimension.startswith('effects.'):
+                _compact_effect_bindings(claim, parameter_covers)
             if dimension == 'memory.result_layout' and isinstance(claim, Mapping) and not group.get('conditions') and not group.get('scope'):
                 if parameter_covers(claim.get('head_operand'), {'occupied_bit_count': claim.get('bit_count')}) and set(claim) <= {'head_operand', 'bit_count', 'exclusive_use'}:
                     if 'exclusive_use' in claim:
@@ -1055,12 +1360,17 @@ def model_instruction_view(unit):
                             if parameter.get('name') == claim.get('head_operand'):
                                 parameter['exclusive_use'] = claim['exclusive_use']
                     continue
-            if dimension == 'parameters.source_qualifications' and isinstance(claim, Mapping):
-                claim = [{key: child for key, child in row.items() if key in {'allowed_models', 'code', 'device_kinds', 'rule'}}
-                         for row in claim.get('qualifications', [])]
-                dimension = 'constraints.device_models'
+            if dimension == 'parameters.source_qualifications':
+                rules = _qualification_rules(claim)
+                if rules is not None:
+                    dimension, claim = 'constraints.device_models', rules
             if claim not in (None, {}, []):
-                semantics[dimension] = claim
+                semantics.setdefault(dimension, []).extend(claim if isinstance(claim, list) else [claim])
+        if not semantics and group:
+            # Never orphan a condition or unresolved status by removing its last claim.
+            semantics = {key: clean(item) for key, item in original.get('semantics', {}).items()
+                         if key in {'parameters.operand_roles', 'parameters.connection_role',
+                                    'execution.form', 'execution.source_form'}}
         if semantics:
             group['semantics'] = semantics
             groups.append(group)
@@ -1094,6 +1404,8 @@ def model_instruction_view(unit):
             minimum = claim.get('minimum_cpu_versions')
             if minimum and any(condition.get('minimum_by_model') == minimum for condition in applicable.get('conditions', [])):
                 claim.pop('minimum_cpu_versions')
+        if compact.get('applicability'):
+            compact['applicability'] = _unique(compact['applicability'])
         compact_forms.append(compact)
     value['forms'] = _unique(compact_forms)
     return unit

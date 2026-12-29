@@ -238,6 +238,34 @@ def test_failure_evidence_is_version_bound_scoped_and_citation_bearing(tmp_path)
     assert evidence["device_trace"]
 
 
+@pytest.mark.parametrize("independent", ["assertion", "invariant", "both"])
+def test_mixed_failure_keeps_loopback_as_stimulus_outside_patch_networks(independent):
+    from simulator import PLCTestRunner, normalize_test_suite
+    from simulator.verification import evaluate_suite_result, execution_binding
+
+    program = build_plc_ir({"device_comments": {}, "rungs": [
+        _rung(1, [_contact("NO", "X0")], "M0"), _rung(2, [_contact("NO", "X1")], "Y0")]})
+    expected = {"M0": 0}
+    if independent != "invariant":
+        expected["Y0"] = 1
+    rules = [dict(type="state_constraint", device="M0", allowed=[0])]
+    if independent != "assertion":
+        rules.append(dict(type="state_constraint", device="Y0", allowed=[1]))
+    suite = normalize_test_suite({"tests": [dict(name="mixed", initial={"M0": 0},
+        steps=[dict(set={"M0": 1}, expect=expected)], invariants=rules)]})
+    result = PLCTestRunner(InMemoryTestBackend()).run_suite(suite)
+    binding = dict(execution_binding("p", "v", program, suite), binding_scope="execution_snapshot",
+                   result_sha256=canonical_sha256(result))
+    run = dict(binding=binding, suite=suite, result=result, verification=evaluate_suite_result(suite, result))
+    evidence = build_failure_evidence(program, run, project_id="p", version_id="v", retriever=_knowledge)
+    assert evidence["affected_devices"] == ["Y0"] and evidence["related_networks"] == ["N0002"]
+    assert [row["kind"] for row in evidence["failures"]] == (
+        ["assertion", "invariant"] if independent == "both" else [independent])
+    assert all(row.get("devices", [row.get("address")]) == ["Y0"] for row in evidence["failures"])
+    assert evidence["stimulus_devices"] == ["M0"]
+    assert any(event["values"].get("M0") == 1 for event in evidence["device_trace"])
+
+
 @pytest.mark.parametrize("status", ["passed", "error", "unavailable"])
 def test_only_assertion_or_invariant_failures_may_trigger_patch(tmp_path, status):
     store, project_id, version_id, program, run_id = _project_with_failure(tmp_path)

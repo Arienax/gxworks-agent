@@ -140,7 +140,8 @@ class ApplicationServiceClient:
         return response.get('ok') is True
 
     def call_tool(self, name, arguments, call_id, *, project_id, version_id=None, defer_read=False):
-        if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
+        from application.context_units import RESTORE_TOOL
+        if (name != RESTORE_TOOL and name not in SAFE_TOOL_NAMES) or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
             raise ValueError("Tool is not in the shared safe tool list.")
         payload = {"project_id": project_id, "name": name, "arguments": arguments, "call_id": call_id}
         if version_id is not None:
@@ -216,7 +217,13 @@ class ServiceMCPToolAdapter:
         budget = self.read_budget_tokens if read_budget_tokens is None else read_budget_tokens
         call = ToolCall(call_id, name, arguments)
         if name == RESTORE_TOOL:
-            return restore_context_units(self.read_units, call, budget)
+            def read_detail(args):
+                return self.client.call_tool(name, args, self._session_id + '_' + uuid.uuid4().hex,
+                                             project_id=self.project_id, version_id=self.version_id).data
+            try:
+                return restore_context_units(self.read_units, call, budget, detail_reader=read_detail)
+            except ServiceConnectionError:
+                return _error(call, 'SERVICE_UNAVAILABLE', 'Cannot reach the receipt owner.')
         if name not in SAFE_TOOL_NAMES or name in FORBIDDEN_TOOL_NAMES or name in LOCAL_TOOL_NAMES:
             return _error(call, "UNKNOWN_TOOL", "Tool is not in the shared safe tool list.")
         try:
@@ -224,13 +231,14 @@ class ServiceMCPToolAdapter:
             # Give each logical call a stable UUID within this server session;
             # a failed response retried with the same id keeps its backend key.
             logical_id = self._call_ids.setdefault(str(call_id), self._session_id + "_" + uuid.uuid4().hex)
-            result = invoke_host_read(ToolCall(logical_id, name, arguments),
+            return invoke_host_read(ToolCall(logical_id, name, arguments),
                 lambda request: self.client.call_tool(request.name, request.arguments, request.id,
                     project_id=self.project_id, version_id=self.version_id,
                     **({'defer_read': True} if request.defer_read else {})), budget,
-                read_units=self.read_units, finish_read=lambda tool, document_id, accepted:
+                read_units=self.read_units,
+                render=lambda result: to_mcp_result(ToolResult(call_id, result.name, result.content,
+                                                               result.data, result.is_error)),
+                finish_read=lambda tool, document_id, accepted:
                     self.client.finish_host_read(tool, document_id, accepted, project_id=self.project_id))
-            return to_mcp_result(ToolResult(call_id, result.name, result.content, result.data, result.is_error),
-                                 read_units=self.read_units)
         except (ServiceConnectionError, ValueError):
             return _error(call, "SERVICE_UNAVAILABLE", "Local application service call failed; inspect the existing operation receipt before submitting a new action.")

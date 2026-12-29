@@ -62,13 +62,22 @@ def fact_context_intersection(left, right):
                     return None
         else:
             scope[key] = copy.deepcopy(a or b)
-    assignments = {}
+    assignments, device_classes = {}, {}
     for fact in (left, right):
         for condition in fact.get('conditions', []):
             if condition not in conditions:
                 conditions.append(copy.deepcopy(condition))
             if not isinstance(condition, Mapping):
                 continue
+            operand, kinds = condition.get('operand'), condition.get('device_kind')
+            if (isinstance(operand, str) and operand and isinstance(kinds, (tuple, list)) and kinds
+                    and all(isinstance(kind, str) and kind for kind in kinds)):
+                remaining = {kind.upper() for kind in kinds}
+                if operand.casefold() in device_classes:
+                    remaining &= device_classes[operand.casefold()]
+                if not remaining:
+                    return None
+                device_classes[operand.casefold()] = remaining
             if isinstance(condition.get('predicate'), Mapping):
                 try:
                     expression = Expression.from_mapping(condition['predicate'])
@@ -79,15 +88,25 @@ def fact_context_intersection(left, right):
                         record(expression)
                         if positive.intersection(negative):
                             return None
+            value = condition.get('equals')
             if set(condition) == {'context', 'equals'}:
                 path = (condition['context'],)
+            elif (set(condition) == {'type', 'device', 'state'}
+                  and condition['type'] == 'device_state'
+                  and isinstance(condition['device'], str)
+                  and condition['state'] in ('ON', 'OFF')):
+                path = ('device_state', condition['device'].casefold())
+                value = condition['state'] == 'ON'
+            elif (set(condition) == {'context', 'device', 'equals'}
+                  and condition['context'] == 'device_state'
+                  and isinstance(condition['device'], str)):
+                path = ('device_state', condition['device'].casefold())
             elif (set(condition) == {'context', 'parameter', 'equals'}
                   and condition['context'] == 'operand_value'
                   and isinstance(condition['parameter'], str)):
                 path = ('operand_value', condition['parameter'].casefold())
             else:
                 continue
-            value = condition['equals']
             if path in assignments and (type(assignments[path]) is not type(value) or assignments[path] != value):
                 return None
             assignments[path] = value
@@ -97,10 +116,16 @@ def fact_context_intersection(left, right):
 def same_relation_interface(effect, signature):
     """An overload qualifier belongs to its own interface, not its namesake."""
     left, right = effect.get('value', {}), signature.get('value', {})
-    if left.get('instruction_variant') != right.get('instruction_variant'):
+    # Older operand tables can encode the absence of a variant as an
+    # empty string. Preserve any actual overload label on either side.
+    a, b = left.get('instruction_variant'), right.get('instruction_variant')
+    if a != b and (a not in (None, '') or b not in (None, '')):
         return False
-    a, b = left.get('declaration_kind'), right.get('declaration_kind')
-    return not (a and b and a != b)
+    for key in ('declaration_kind', 'operand_specification'):
+        a, b = left.get(key), right.get(key)
+        if a and b and a != b:
+            return False
+    return True
 
 
 def _source_related(a, b):

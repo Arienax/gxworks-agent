@@ -3,6 +3,7 @@
 
 """Actual generation-path measurement contract; all providers here are offline."""
 
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import copy
 import json
@@ -22,6 +23,7 @@ from scripts.benchmark_agent_b import (
 )
 
 
+@pytest.mark.private_materials
 def test_composition_corpus_keeps_source_splits_and_unconstrained_counts():
     path = private_path('benchmarks/capability_composition_cases.json')
     cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
@@ -59,6 +61,7 @@ def test_composition_contrast_rejects_conflicting_source_or_split_metadata():
     assert report["cases"] == [] and report["unscored"][0]["reason"] == "source_or_split_missing_or_conflicting"
 
 
+@pytest.mark.private_materials
 def test_composition_offline_replay_keeps_native_environment_failures_separate(monkeypatch):
     from scripts.benchmark_capability_discovery import composition_verification
     from gxworks2.workspace_adapter import WorkspaceValidationError
@@ -258,6 +261,7 @@ def test_repair_export_redacts_records_and_excludes_private_config(tmp_path):
         assert verification["passed"] == 17 and verification["api_key"] == "<redacted>"
 
 
+@pytest.mark.private_materials
 def test_measured_patch_replay_keeps_original_record_and_uses_no_model(tmp_path, monkeypatch):
     from scripts.benchmark_analysis_repair import replay_repairs
     from application import model_api
@@ -374,6 +378,7 @@ def test_user_journey_rag_comparison_preserves_everything_except_observed_eviden
         request_without_rag(actual, "unobserved evidence")
 
 
+@pytest.mark.private_materials
 def test_no_rag_actual_generation_skips_retriever_and_sqlite_planner_and_forces_examples_off(monkeypatch):
     from scripts.benchmark_agent_b import PreviewProvider
     from scripts.benchmark_user_path import assert_no_rag_request
@@ -396,6 +401,7 @@ def test_no_rag_actual_generation_skips_retriever_and_sqlite_planner_and_forces_
     assert case == before
 
 
+@pytest.mark.private_materials
 def test_no_rag_workbench_journey_restores_retrieval_for_the_next_arm(tmp_path, monkeypatch):
     from scripts.benchmark_agent_b import PreviewProvider
     from scripts.benchmark_user_path import Journey
@@ -490,6 +496,7 @@ def _mapping_ladder(case, operands=None):
     return expand_compact_ladder({'r':[{'b':[{'i':[contact+' '+gate['args'][0]],'o':[instruction]}]}]})
 
 
+@pytest.mark.private_materials
 def test_cmp_four_factor_preflight_uses_identical_specs_and_distinct_delivery(private_manual_evidence):
     from scripts.benchmark_agent_b import FACTORIAL_ARMS,preflight_factorial
     from application.generation_wire import expand_context_document
@@ -521,6 +528,7 @@ def test_cmp_four_factor_preflight_uses_identical_specs_and_distinct_delivery(pr
             assert set(delivered.values())==({'unresolved'} if row['arm'] in FACTORIAL_ARMS[:2] else {'candidate_evidence'})
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('removed_arms', [('usage_bound_no_relations',), ('usage_bound_no_relations', 'usage_bound')])
 def test_factorial_preflight_rejects_missing_or_unequal_usage_treatment(monkeypatch, removed_arms):
     import scripts.benchmark_agent_b as benchmark
@@ -563,7 +571,8 @@ def test_cmp_reference_retention_one_hot_and_swap_properties(left,right):
         if left==right:assert active==(False,True,False)
 
 
-@pytest.mark.parametrize('case',[c for c in _challenge_cases() if c['evaluation'].get('opcode')=='CMP'],ids=lambda c:c['case_id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(lambda: [c for c in _challenge_cases() if c['evaluation'].get('opcode')=='CMP']),ids=lambda c:c['case_id'])
 def test_cmp_truth_traces_reject_direction_swap_and_preserve_disabled_states(case):
     from scripts.benchmark_agent_b import evaluate_cmp_behavior
     expectation=case['evaluation']['cmp_behavior']
@@ -576,6 +585,7 @@ def test_cmp_truth_traces_reject_direction_swap_and_preserve_disabled_states(cas
     assert all(t['passed'] for t in bad['traces'] if t['id'].startswith('disabled-'))
 
 
+@pytest.mark.private_materials
 def test_cmp_task_paraphrase_and_direction_change_have_independent_expectations():
     from scripts.benchmark_agent_b import evaluate_cmp_behavior
     case=copy.deepcopy(next(c for c in _challenge_cases() if c['case_id']=='cmp-negative-reference'))
@@ -593,6 +603,7 @@ def test_cmp_task_paraphrase_and_direction_change_have_independent_expectations(
     assert evaluate_cmp_behavior(opposite,_mapping_ladder(case,operands))['status']=='verified'
 
 
+@pytest.mark.private_materials
 def test_cmp_behavior_cannot_pass_without_independent_truth_traces():
     from scripts.benchmark_agent_b import evaluate_cmp_behavior
     case=next(c for c in _challenge_cases() if c['case_id']=='cmp-negative-reference')
@@ -619,6 +630,7 @@ def test_usage_ablation_preserves_native_slots_verified_owner_and_manual_bytes()
     assert context == original
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("case_id", ["wsfl-a", "wsfl-b", "ivck-a", "tcmp-b", "hold-control"])
 def test_paired_preflight_compares_real_final_requests_and_does_not_use_transport(case_id):
     from knowledge import core
@@ -661,7 +673,8 @@ def test_paired_preflight_compares_real_final_requests_and_does_not_use_transpor
         assert raw == bound and pair['candidate_counts'] == {'manual_text':0,'usage_bound':0}
 
 
-@pytest.mark.parametrize("case", _challenge_cases()[:-1], ids=lambda case:case['case_id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(lambda: _challenge_cases()[:-1]), ids=lambda case:case['case_id'])
 def test_challenge_preflight_compares_final_requests_without_prefilled_parameters(case):
     provider = OpenAICompatibleProvider(offline_runtime_profile(), 'fixture-key', client=object())
     result = preflight_pairs([case], provider=provider, evidence_cache={})
@@ -671,7 +684,8 @@ def test_challenge_preflight_compares_final_requests_without_prefilled_parameter
         assert ' '.join([case['evaluation']['opcode'],*case['evaluation']['operands']]) not in supplied
 
 
-@pytest.mark.parametrize("case", _purpose_cases()[:-1]+_challenge_cases()[:-1], ids=lambda case:case['case_id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(lambda: _purpose_cases()[:-1]+_challenge_cases()[:-1]), ids=lambda case:case['case_id'])
 def test_independent_mapping_answers_reject_swapped_values(case):
     expected = case['evaluation']
     assert evaluate_synthetic_case(case,{'ladder':_mapping_ladder(case)})['status'] == 'verified'
@@ -680,6 +694,7 @@ def test_independent_mapping_answers_reject_swapped_values(case):
     assert evaluate_synthetic_case(case,{'ladder':_mapping_ladder(case,swapped)})['status'] == 'failed'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('location', ['same_branch','parallel_branch','later_rung'])
 @pytest.mark.parametrize('copies', [1,3])
 def test_mapping_evaluator_counts_equal_call_occurrences(location,copies):
@@ -701,6 +716,7 @@ def test_mapping_evaluator_counts_equal_call_occurrences(location,copies):
     assert len(result['actual'])==copies+1
 
 
+@pytest.mark.private_materials
 def test_mapping_evaluator_rejects_missing_designated_call():
     case = next(row for row in _purpose_cases() if row['case_id']=='cmp-b')
     ladder = _mapping_ladder(case)
@@ -710,6 +726,7 @@ def test_mapping_evaluator_rejects_missing_designated_call():
     assert result['checks']['exactly_one_designated_call'] is False
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('extra', [
     {'type':'COIL','address':'M480'},
     {'type':'COIL','address':'Y2'},
@@ -732,6 +749,7 @@ def test_mapping_evaluator_rejects_any_additional_output_even_in_the_result_regi
     assert result['checks']['no_additional_outputs'] is False
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('wrong', ['address','polarity','ungated','duplicate_contact'])
 def test_mapping_evaluator_uses_independent_gate_expectation(wrong):
     case = next(row for row in _challenge_cases() if row['case_id']=='cmp-low-limit-off')
@@ -747,6 +765,7 @@ def test_mapping_evaluator_uses_independent_gate_expectation(wrong):
     assert result['checks']['specified_direct_gate'] is False
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('extra,verified', [('NC M8024', True), ('NO M8024', False),
                                            ('NC M10', False)])
 def test_independent_mapping_gate_honors_only_explicit_case_assumptions(extra, verified):
@@ -775,6 +794,7 @@ def test_binding_summary_preserves_matched_first_failures_and_stage_use():
     assert receipt['groups']['core_binding']['total_tokens']['median'] is None
 
 
+@pytest.mark.private_materials
 def test_native_direction_failure_is_rebound_and_original_model_error_stays_measurable(monkeypatch):
     from knowledge.evidence import KnowledgeContext
     from pathlib import Path
@@ -814,7 +834,8 @@ def _reviewed_effect_cases():
     return load_cases(private_path('benchmarks/agent_b_instruction_effect_cases.jsonl'))
 
 
-@pytest.mark.parametrize('case', _reviewed_effect_cases(), ids=lambda c: c['case_id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(_reviewed_effect_cases), ids=lambda c: c['case_id'])
 def test_every_reviewed_effect_case_executes_independent_fixed_traces(case):
     evaluation = case['evaluation']
     assert evaluation['effect_traces'] and evaluation['reference']['expected_source']
@@ -825,6 +846,7 @@ def test_every_reviewed_effect_case_executes_independent_fixed_traces(case):
                    for row in evaluation['effect_traces'])
 
 
+@pytest.mark.private_materials
 def test_reviewed_effect_coverage_requires_all_forms_and_independent_traces():
     from scripts.benchmark_agent_b import reviewed_effect_case_coverage
     cases = _reviewed_effect_cases()
@@ -861,6 +883,7 @@ def test_reference_trace_sequence_preserves_state_and_previous_enable():
     assert evaluate_effect_traces(damaged, [call], 'FX3U')['status'] == 'failed'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('contacts,valid', [
     (['NC M8024', 'NC X5'], True), (['NC X5', 'NC M8024'], True),
     (['NO M8024', 'NC X5'], False), (['NC M8024', 'NO X5'], False),
@@ -876,6 +899,7 @@ def test_independent_gate_oracle_accepts_confirmed_true_conditions_in_either_ord
     assert (receipt['status'] == 'verified') == valid
 
 
+@pytest.mark.private_materials
 def test_operation_reference_raw_candidate_requires_Core_instead_of_counting_as_a_native_failure(monkeypatch):
     from knowledge.evidence import KnowledgeContext
     import application.generation_agent as agent
@@ -892,7 +916,8 @@ def test_operation_reference_raw_candidate_requires_Core_instead_of_counting_as_
     assert totals['raw_model_semantic_correct'] == totals['raw_model_native_evaluated_runs'] == 0
 
 
-@pytest.mark.parametrize('case', _effect_challenge_cases(), ids=lambda case: case['case_id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(_effect_challenge_cases), ids=lambda case: case['case_id'])
 def test_effect_challenges_execute_independent_fixed_result_traces(case):
     from application.compact_protocol import expand_compact_ladder
     expected = case['evaluation']
@@ -905,6 +930,7 @@ def test_effect_challenges_execute_independent_fixed_result_traces(case):
     assert receipt['effect_traces']['hardware_effect'] == 'not_tested'
 
 
+@pytest.mark.private_materials
 def test_independent_result_traces_detect_a_bad_definition_even_when_operand_mapping_matches(monkeypatch):
     from copy import deepcopy
     from dataclasses import replace
@@ -929,6 +955,7 @@ def test_independent_result_traces_detect_a_bad_definition_even_when_operand_map
     assert not receipt['checks']['effect_traces'] and receipt['status'] == 'failed'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case_id,position,literal,correct', [
     ('cmp-negative-reference',0,'HFFDB',True),
     ('cmp-negative-reference',0,'h0ffdb',True),
@@ -948,6 +975,7 @@ def test_mapping_evaluator_uses_only_reviewed_constant_aliases(case_id,position,
     assert (result['status']=='verified') is correct
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('outputs', [[],['CMP K215 D610 M480','COIL M480'],['CMP K215 D610 M480','CMP K215 D610 M480']])
 def test_first_candidate_applies_single_call_and_side_effect_checks(monkeypatch,outputs):
     from knowledge.evidence import KnowledgeContext
@@ -965,6 +993,7 @@ def test_first_candidate_applies_single_call_and_side_effect_checks(monkeypatch,
     assert not record['first_candidate']['usable']
 
 
+@pytest.mark.private_materials
 def test_mapping_fixture_refuses_prepopulated_operands(tmp_path):
     case = _purpose_cases()[0]
     case['confirmed_spec']['selected_approach']['instruction_instances'] = [{'opcode':'SFTL','operands':case['evaluation']['operands']}]
@@ -974,6 +1003,7 @@ def test_mapping_fixture_refuses_prepopulated_operands(tmp_path):
         load_cases(path)
 
 
+@pytest.mark.private_materials
 def test_first_candidate_does_not_count_a_later_duplicate_as_a_repair(monkeypatch):
     from knowledge.evidence import KnowledgeContext
     import application.generation_agent as agent
@@ -1324,6 +1354,7 @@ def test_curated_evidence_rejects_leakage_wrong_cpu_missing_conditions_and_false
         curated_evidence_context({"plc_model": "FX3U", "curated_evidence": packet})
 
 
+@pytest.mark.private_materials
 def test_evidence_preflight_real_compiler_keeps_core_and_suppresses_examples():
     from scripts.benchmark_user_path import evidence_preflight
     from application.generation_wire import expand_context_document
@@ -1588,6 +1619,7 @@ def _construction_measurement_fixture():
     return case
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('model',['FX3U','FX5U'])
 def test_construction_preflight_keeps_real_compiled_requests_equal_except_mechanism(model):
     from scripts.benchmark_construction import construction_preflight, common_construction_request
@@ -1610,6 +1642,7 @@ def test_construction_preflight_keeps_real_compiled_requests_equal_except_mechan
             common_construction_request(incomplete)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage,message',[
     ('relation','Complete confirmed relations'),
     ('plan','Complete confirmed relations'),
@@ -1655,6 +1688,7 @@ def test_construction_schedule_excludes_all_started_tasks_and_preserves_worker_p
     with pytest.raises(ValueError): pending_construction_tasks(tmp_path,frozen,worker_index=2,workers=2)
 
 
+@pytest.mark.private_materials
 def test_construction_offline_recheck_retains_original_observations_and_separates_reference_gate(tmp_path,monkeypatch):
     import zipfile
     from application.compact_protocol import expand_compact_ladder
@@ -1909,6 +1943,7 @@ def test_construction_worker_stops_on_quota_and_never_restarts_started_jobs(tmp_
     runner.run_construction_experiment(source,provider)
     assert len(calls)==1
     assert len(runner.pending_construction_tasks(source,frozen))==1
+@pytest.mark.private_materials
 def test_composition_live_pack_keeps_language_gaps_and_frozen_source_splits():
     import json
     from pathlib import Path
@@ -1962,6 +1997,7 @@ def test_Codex_experiment_retains_metering_and_rejects_tool_activity(monkeypatch
         assert "shell" not in captured["kwargs"]
 
 
+@pytest.mark.private_materials
 def test_frozen_composition_oracle_rejects_extra_output_and_retains_missing_feedback():
     from pathlib import Path
     from scripts.benchmark_agent_b import evaluate_composition_execution, load_cases
@@ -1981,6 +2017,7 @@ def test_frozen_composition_oracle_rejects_extra_output_and_retains_missing_feed
     assert result["incomplete_requirements"] == ["cylinder_b_completion_not_confirmed"]
 
 
+@pytest.mark.private_materials
 def test_composition_acceptance_replays_original_bytes_without_model_transport(tmp_path, monkeypatch):
     from scripts.benchmark_agent_b import (CodexExecExperimentProvider, replay_composition_acceptance,
         evaluate_composition_execution)

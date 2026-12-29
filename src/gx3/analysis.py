@@ -44,14 +44,71 @@ def _st_entries(context, source, scope, block):
         device = canonical_device(context.cpu, binding["device"]) if binding.get("device") else None
         inputs, unresolved = [], []
         for name in ref.get("inputs", ()):
-            address = analysis.resolve(ref, name).get("device") if analysis else None
+            source_binding = analysis.resolve(ref, name) if analysis else {}
+            address = source_binding.get("device")
             address = canonical_device(context.cpu, address) if address else None
             if address:
-                inputs.append(address)
+                for word in source_binding.get("occupied_devices", (address,)):
+                    if word not in inputs:
+                        inputs.append(word)
             else:
                 unresolved.append(name)
-        yield dict(ref, **scope, block=block["id"], device=device, binding=binding, input_devices=inputs,
+        row = dict(ref, **scope, block=block["id"], device=device, binding=binding, input_devices=inputs,
                    unresolved_inputs=unresolved)
+        yield row
+        for offset, word in enumerate(binding.get("occupied_devices", ())[1:], 1):
+            key = 'bit_offset' if binding.get('device_unit') == 'bit' else 'word_offset'
+            yield dict(row, symbol=word, device=word, base_device=device,
+                       binding=dict(binding, device=word), **{key: offset})
+
+
+def _long_preset_high_word(cell, cpu):
+    if cell.get("operator") != "OUT__32" or len(cell["operands"]) != 2:
+        return None
+    from plc.scan_operands import preset_parameters
+    from plc.validation import parse_device_address
+    coil, source = cell["operands"]
+    if (source["kind"] != "device" or source.get("address_uncertain") or source.get("index_device")
+            or not preset_parameters([coil.get("device"), source.get("device")], cpu)):
+        return None
+    word = format_device(cpu, source["symbol"], source["raw_address"] + 1)
+    if word and parse_device_address(word, cpu):
+        return word
+
+
+def _block_references(cell, cpu, index, reference):
+    """Return extra direct xrefs for verified multiword and bit spans."""
+    from plc.native_block_compare import NAMES, comparison_addresses
+    from plc.native_inplace import ROOTS, bits, double_words
+    if (cell.get('kind') == 'instruction' and cell.get('operator') in ROOTS
+            and bits(cell['operator']) == 32):
+        base = reference['device']
+        cells = None if reference.get('address_uncertain') else double_words(cell['operator'], cpu, base)
+        if not cells:
+            reference['block_extent'] = 'unresolved'
+        elif len(cells) == 2:
+            row = dict(reference, symbol=cells[1], device=cells[1], base_device=base, word_offset=1)
+            if 'raw_address' in row:
+                row['raw_address'] += 1
+            yield row
+        return
+    if (index > 2 or cell.get('kind') != 'instruction' or cell.get('operator') not in NAMES
+            or len(cell['operands']) != 4):
+        return
+    n = cell['operands'][3]
+    count = n.get('value') if n['kind'] == 'constant' and not n.get('literal_uncertain') else None
+    base = reference['device']
+    cells = None if reference.get('address_uncertain') else comparison_addresses(
+        cpu, cell['operator'], index, base, count)
+    if not cells:
+        reference['block_extent'] = 'unresolved'
+        return
+    offset_key = 'bit_offset' if index == 2 else 'word_offset'
+    for offset, address in enumerate(cells[1:], 1):
+        row = dict(reference, symbol=address, device=address, base_device=base, **{offset_key: offset})
+        if 'raw_address' in row and '.' not in base:
+            row['raw_address'] += offset
+        yield row
 
 
 def build_gx3_xref(project, *, st_context=None):
@@ -67,21 +124,28 @@ def build_gx3_xref(project, *, st_context=None):
         if pou["language"] == "LD":
             for rung in pou.get("blocks", ()):
                 for cell in rung["cells"]:
-                    for operand in cell["operands"]:
+                    for index_in_cell, operand in enumerate(cell["operands"]):
                         if operand["kind"] == "device":
                             references.append(dict(scope, block=rung["id"], pos=cell["pos"],
                                                    symbol=operand["device"], device=operand["device"],
                                                    access=operand["access"], operator=cell["operator"],
                                                    address_uncertain=operand["address_uncertain"],
                                                    raw_address=operand["raw_address"]))
+                            references.extend(_block_references(cell, project["cpu"], index_in_cell, references[-1]))
                             if index := operand.get("index_device"):
                                 references.append(dict(scope, block=rung["id"], pos=cell["pos"],
                                                        symbol=index, device=index, access="read", operator=cell["operator"]))
+                            elif operand["access"] == "read" and (high := _long_preset_high_word(cell, project["cpu"])):
+                                references.append(dict(scope, block=rung["id"], pos=cell["pos"],
+                                                       symbol=high, device=high, access="read", operator=cell["operator"],
+                                                       address_uncertain=False, raw_address=operand["raw_address"] + 1,
+                                                       word_offset=1, base_device=operand["device"]))
                         elif operand["kind"] == "label":
                             references.append(dict(scope, block=rung["id"], pos=cell["pos"],
                                                    symbol=operand["symbol"], device=operand["device"],
                                                    access=operand["access"], operator=cell["operator"],
                                                    address_uncertain=operand["address_uncertain"]))
+                            references.extend(_block_references(cell, project["cpu"], index_in_cell, references[-1]))
             scope["language"] = "Inline ST"
             for block in pou.get("inline_st", {}).values():
                 if block["rung_ids"]:
@@ -122,6 +186,9 @@ def build_gx3_xref(project, *, st_context=None):
     if any(ref["access"] != "call" and "binding" in ref and ref["binding"]["status"] != "bound"
            for ref in references):
         coverage = project_coverage([coverage, AnalysisState("partial", ("ST references have unresolved bindings",))])
+    if any(ref.get("block_extent") == "unresolved" or ref.get("binding", {}).get("block_extent") == "unresolved"
+           for ref in references):
+        coverage = project_coverage([coverage, AnalysisState("partial", ("Unresolved operand extent",))])
     return dict(analysis_state=coverage, references=references, devices=dict(devices))
 
 
@@ -274,7 +341,7 @@ def trace_gx3_device(project, device, *, xref=None, max_depth=64, max_writers=No
     return result
 
 
-_TIMER_COUNTER = {"T", "ST", "LT", "C", "LC"}
+_TIMER_COUNTER = {"T", "ST", "LT", "LST", "C", "LC"}
 _TIMER_COUNTER_OUTPUTS = {"OUT__16", "OUTH__16", "OUTHS__16", "OUT__32"}
 _EXTERNAL_INPUTS = {"X", "DX", "FX"}
 _WRITES = {"write", "read_write"}
@@ -565,6 +632,72 @@ def _scan_delay(device, reads, writes, rungs, graph):
                            note="该软元件在更早梯级被读取、在更晚梯级才首次写入，状态变化可能滞后 1 个扫描周期生效。")
 
 
+def _grid_contact(contact):
+    if contact.get("comparison"):
+        args = [o.get("device") or "K" + str(o.get("constant")) for o in contact["operands"]]
+        return dict(type="COMPARE", expression=contact["comparison"], comparison_operands=args,
+                    comparison_data_type=contact.get("comparison_data_type"))
+    kind = {"rising": "P", "falling": "F"}.get(contact.get("edge"),
+                                             "NC" if contact["polarity"] == _CLOSED else "NO")
+    return dict(type=kind, address=contact["device"])
+
+
+def _scan_lint(project, writes, comments):
+    """One checked LD grid. Do not serialize tasks or re-evaluate branch taps."""
+    from plc.ir import lower_rung_instructions
+    from plc.scan_diagnostics import diagnose_scan
+    from plc.validation import SUPPORTED_PLC_MODELS
+
+    if (project["cpu"] not in SUPPORTED_PLC_MODELS or len(project["sources"]) != 1
+            or len(project.get("metadata", {}).get("programs", ())) > 1 or not writes):
+        return
+    source = project["sources"][0]
+    if source.get("inline_st") or source["analysis_state"].status != "checked":
+        return
+    by_block = defaultdict(dict)
+    for w in writes:
+        by_block[w.rung][w.cell["pos"]] = w
+    networks, locations = [], {}
+    last_position = None
+    for rung in source["blocks"]:
+        if rung["kind"] in {"statement", "end"}:
+            continue
+        key = (source["member"], rung["id"])
+        group = sorted(by_block[key].values(), key=lambda w: w.cell["pos"][1])
+        if (not group or last_position is not None and group[0].rung_pos <= last_position or not group[0].paths
+                or any(w.paths != group[0].paths for w in group)
+                or any(c["kind"] not in {"wire", "contact"} and c["pos"] not in by_block[key]
+                       for c in rung["cells"])):
+            return
+        last_position = group[0].rung_pos
+        paths = [[_grid_contact(c) for c in path] for path in group[0].paths]
+        inputs = paths[0] if len(paths) == 1 else [dict(type="parallel_block", branches=paths)]
+        outputs = []
+        for w in group:
+            args = []
+            for item in w.cell["operands"]:
+                if item.get("literal_uncertain") or item.get("address_uncertain"):
+                    return
+                if item["kind"] == "constant" and type(item.get("value")) is int:
+                    args.append("K" + str(item["value"]))
+                elif item.get("device"):
+                    args.append(item["device"] + (item.get("index_device") or ""))
+                else:
+                    return
+            op = w.cell["operator"]
+            outputs.append(dict(type="APP_INSTR", opcode="OUT" if op == "c" else op, operands=args))
+        rows = lower_rung_instructions(dict(shared_inputs=inputs, branches=[dict(outputs=outputs)]))
+        idx = len(networks) + 1
+        locations[idx] = group
+        networks.append(dict(order=idx-1, rung_id=idx, id=f"N{idx:04d}", instructions=rows))
+    findings, _, _ = diagnose_scan(networks, plc_model=project["cpu"],
+                                    devices={k: {"comment": " ".join(v)} for k, v in comments.items()})
+    for finding in findings:
+        affected = [w for i in finding["rung_ids"] for w in locations[i]]
+        yield _safety_finding(finding["code"], finding["addresses"][0], finding["message"],
+                              *affected, note=" | ".join(finding["evidence"]))
+
+
 def lint_gx3_project(project, *, xref=None):
     """Review decoded source for write conflicts, scan order and interlock patterns."""
     if xref is None:
@@ -592,6 +725,7 @@ def lint_gx3_project(project, *, xref=None):
     findings.extend(_unguarded_resets(moves, resets, {(write.rung[0], write.device) for write in latches}))
     findings.extend(_same_scan_cascades(moves))
     findings.extend(_word_pair_overlaps(project, ladder_writes))
+    findings.extend(_scan_lint(project, ladder_writes, comments))
     findings.extend(_unused_commented_io(project, xref, comments))
     for device, references in xref["devices"].items():
         references = [ref for ref in references if not ref.get("address_uncertain")]

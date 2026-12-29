@@ -64,8 +64,35 @@ def condition_connector(opcode):
     name = str(opcode or '').strip().upper()
     if name in {'ANI', 'ORI'}:
         return 'AND' if name == 'ANI' else 'OR'
-    match = re.fullmatch(r'(LD|AND|OR)(?:I|P|F|PI|FI|PCHK|(?:ED|DT|TM|D|E|\$)?(?:<>|>=|<=|=|>|<))?', name)
+    match = re.fullmatch(r'(LD|AND|OR)(?:I|P|F|PI|FI|PCHK|(?:ED|DT|TM|D|E|\$)?(?:<>|>=|<=|=|>|<)'
+                         r'|D?(?:<>|>=|<=|=|>|<)_U)?', name)
     return match[1] if match else None
+
+
+def _comparison_contracts(catalog):
+    """Expand the two widths in each reviewed contact table, scoped by CPU."""
+    table = catalog.get('comparison_contacts')
+    if not table:
+        return
+    source = {field: table[field] for field in ('models', 'manual_id', 'manual', 'revision', 'url')}
+    for item in catalog['instructions']:
+        if item.get('category') != 'condition' or item.get('semantic_kind') != 'comparison':
+            continue
+        connector = condition_connector(item['mnemonic'])
+        if connector not in table['pages']:
+            continue
+        symbol = item['mnemonic'][len(connector):]
+        if symbol not in {'=', '<>', '<', '>', '<=', '>='}:
+            continue
+        for modifier, width in table['forms'].items():
+            operands = [{**operand, **width, 'optional': False} for operand in item['operands']]
+            yield dict(method='reviewed-manual-contract-v1', cpus=table['models'],
+                       instruction={**item, 'mnemonic': connector + modifier + symbol,
+                                    'cpu_support': table['models'], 'arity': {'min': 2, 'max': 2},
+                                    'operands': operands},
+                       native_order=[operand['name'] for operand in operands], execution_form='continuous',
+                       verified_fields=table['verified_fields'],
+                       sources=[{**source, 'pdf_page': table['pages'][connector]}])
 
 
 @lru_cache(maxsize=4096)
@@ -154,6 +181,7 @@ class OperandSpec:
     integer_literal_widths: Tuple[Tuple[str, int], ...] = ()
     address_forms: Tuple[str, ...] = ()
     address_form_limits: Tuple[Tuple[str, Tuple[Tuple[str, int | Tuple[str, ...]], ...]], ...] = ()
+    integer_signed: Optional[bool] = None
 
     @property
     def device_point_count(self) -> int:
@@ -190,6 +218,9 @@ class OperandSpec:
                 or bit_count != 1 and data_type not in {'bit', 'bool'}):
             raise ValueError('Invalid operand bit extent')
         literal_widths = payload.get('integer_literal_widths', {})
+        signed = payload.get('integer_signed')
+        if signed is not None and (type(signed) is not bool or data_type not in ('word', 'dword')):
+            raise ValueError('Invalid integer operand signedness')
         if (not isinstance(literal_widths, Mapping) or set(literal_widths) - {'K', 'H'}
                 or any(type(width) is not int or width not in {16, 32} for width in literal_widths.values())
                 or literal_widths and (data_type not in {'any', 'word', 'dword'} or role != OperandRole.READ)):
@@ -235,6 +266,7 @@ class OperandSpec:
             digit_groups_max=digits,
             bit_count=bit_count,
             integer_literal_widths=tuple(sorted(literal_widths.items())),
+            integer_signed=signed,
             address_forms=tuple(address_forms),
             address_form_limits=tuple(sorted((form, tuple(sorted((key, tuple(value) if isinstance(value, list) else value)
                                                                for key, value in limits.items())))
@@ -331,6 +363,11 @@ class InstructionSpec:
     uninterpreted_content: Tuple[Mapping[str, Any], ...] = ()
     st_call: Optional[Mapping[str, Any]] = None
     modifier_cpu_support: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
+
+    @property
+    def native_signature_only(self) -> bool:
+        """A reviewed LD parameter list cannot supply the ST argument order."""
+        return bool(self.contract_sources and not self.st_call and 'operand_order' in self.verified_fields)
 
     def contract_coverage(self) -> Dict[str, str]:
         declared = {
@@ -510,6 +547,18 @@ class InstructionSpec:
             return False
         return True
 
+    def arity_error(self, actual_count: int, *, opcode: str = "") -> str:
+        mnemonic = opcode or self.mnemonic
+        minimum = self.min_operands
+        maximum = self.max_operands
+        if minimum is not None and maximum is not None and minimum == maximum:
+            return f"{mnemonic} requires exactly {minimum} operands; received {actual_count}"
+        if minimum is not None and actual_count < minimum:
+            return f"{mnemonic} requires at least {minimum} operands; received {actual_count}"
+        if maximum is not None and actual_count > maximum:
+            return f"{mnemonic} accepts at most {maximum} operands; received {actual_count}"
+        return f"{mnemonic} operand count {actual_count} is not supported"
+
     def for_operand_count(self, count: Optional[int]) -> "InstructionSpec":
         if count is not None:
             for signature in self.native_overloads:
@@ -614,6 +663,34 @@ def reviewed_native_fact_groups(spec, opcode, operands, plc_model, *, dimensions
 
 def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
     """Return independently qualified native parameter descriptions per slot."""
+    if opcode == 'OUT' and spec is not None and len(spec.operands) == 2:
+        from plc.scan_operands import preset_parameters
+        if preset := preset_parameters(operands, plc_model):
+            return preset
+    from plc.fx5_positioning import parameters as positioning_parameters
+    if motion := positioning_parameters(spec, opcode, operands, plc_model):
+        return motion
+    from plc.ql_data import parameters as ql_parameters
+    if data := ql_parameters(spec, opcode, operands, plc_model):
+        return data
+    from plc.native_timing import parameters as timing_parameters
+    if timing := timing_parameters(spec, opcode, operands, plc_model):
+        return timing
+    from plc.fx_drum_keys import parameters as drum_parameters
+    if payload := drum_parameters(spec, opcode, operands, plc_model):
+        return payload
+    from plc.fx_strings import parameters as string_parameters
+    if payload := string_parameters(spec, opcode, operands, plc_model):
+        return payload
+    from plc.ql_network import parameters as network_parameters
+    if payload := network_parameters(spec, opcode, operands, plc_model):
+        return payload
+    from plc.native_bcd import parameters as decimal_parameters
+    if payload := decimal_parameters(spec, opcode, operands, plc_model):
+        return payload
+    from plc.native_bytes import parameters as byte_parameters
+    if payload := byte_parameters(spec, opcode, operands, plc_model):
+        return payload
     result = [[] for _ in operands]
     if spec is None or len(spec.native_operand_order) != len(operands):
         return result
@@ -631,6 +708,52 @@ def reviewed_native_operand_parameters(spec, opcode, operands, plc_model):
         for index, parameter in enumerate(parameters):
             if parameter not in result[index]:
                 result[index].append(copy.deepcopy(parameter))
+    from plc.ql_operations import parameters as operation_parameters
+    from plc.native_data import parameters as native_parameters
+    from plc.native_block_compare import parameters as block_parameters
+    comparison = block_parameters(spec, opcode, operands, plc_model)
+    if operations := (operation_parameters(spec, opcode, operands, plc_model)
+                      or comparison
+                      or native_parameters(spec, opcode, operands, plc_model)):
+        for slot, qualified in zip(result, operations):
+            if not slot:
+                slot.extend(qualified)
+                continue
+            # Preserve setting tables, types and terminal annotations. A
+            # scalar head cannot override a reviewed block count.
+            for item in slot:
+                for claim in qualified:
+                    for field, value in claim.items():
+                        if field == 'region_span' and operations is comparison:
+                            # Use the physical unit of the actual source. This also
+                            # unifies n*2 and 2*n from two independent diagrams.
+                            item[field] = value
+                        elif field == 'word_device_layout':
+                            item[field] = {**item.get(field, {}), **value}
+                            # A BIN64 sum in D..D+3 has two equivalent
+                            # size descriptions. Keep the reviewed unit so
+                            # it does not become a conflicting bit sequence.
+                            count = value.get('word_count')
+                            if (type(count) is int and value.get('device_unit_bits') == 16
+                                    and item.get('occupied_bit_count') == count * 16
+                                    and not item.get('bit_sequence_layout')):
+                                item.pop('occupied_bit_count')
+                        else:
+                            item.setdefault(field, value)
+    from plc.native_storage import add_native_spans
+    add_native_spans(spec, opcode, plc_model, result)
+    if opcode in {'SORT', 'SORT2', 'DSORT2'}:
+        from plc.fx_tables import table_layout
+        if layout := table_layout(order, opcode, plc_model):
+            for index in (0, 3):
+                for item in result[index]:
+                    region = item.get('word_device_layout') or {}
+                    text = region.get('word_count')
+                    expected = '2*m1*m2' if opcode == 'DSORT2' else 'm1*m2'
+                    if isinstance(text, str) and ''.join(text.split()).lower() == expected:
+                        region.update(copy.deepcopy(layout))
+                if not any('word_count' in item.get('word_device_layout', {}) for item in result[index]):
+                    result[index].append({'name': order[index], 'word_device_layout': copy.deepcopy(layout)})
     return result
 
 
@@ -825,6 +948,79 @@ class _DefinitionOwnerView(Mapping):
     def __len__(self):
         return len(self.materialize())
 
+
+
+def _standard_cpu_pages(item):
+    """Require the same CPU roster and edition as the programming manual."""
+    if 'standard_cpu_groups' not in item:
+        return []
+    from plc.runtime_semantics import gx3_scan_groups
+    groups = item['standard_cpu_groups']
+    publications = {g['id']: g for g in gx3_scan_groups()}
+    if (not isinstance(groups, list) or not groups or not all(isinstance(g, str) for g in groups)
+            or len(set(groups)) != len(groups) or not set(groups) <= publications.keys()):
+        raise ValueError('Unknown or duplicate standard-control CPU group')
+    cpus = [cpu for name in groups for cpu in publications[name]['models']]
+    if sorted(cpus) != sorted(item['cpus']):
+        raise ValueError('Word logic CPU scope differs from the reviewed standard program')
+    pages = []
+    for name in groups:
+        book = publications[name]['instructions']
+        if (book['manual_id'] != item['source']['manual_id'] or book['revision'] != item['source']['revision']
+                or not book['pdf_pages'] or any(type(p) is not int or p < 1 for p in book['pdf_pages'])):
+            raise ValueError('Expected the exact programming manual and CPU reference pages')
+        pages.extend(book['pdf_pages'])
+    return list(dict.fromkeys(pages))
+
+
+def _word_logic_contracts(rows):
+    """Expand only the named native forms and their reviewed page pairs.
+
+    The older FX format has three operands. On other CPUs the two-operand
+    form uses D for both the left-hand input and the result. The first page
+    of a pair documents that form, the last page the three-operand form.
+    """
+    for item in rows:
+        cpus = item['cpus']
+        source = item['source']
+        if not isinstance(item['pulse'], bool):
+            raise ValueError('Word logic pulse support must be explicit')
+        cpu_pages = _standard_cpu_pages(item)
+        # Per-form widths and interfaces are also useful on models with
+        # serial restrictions. Only the reviewed standard-control groups
+        # below supply the additional model evidence for native admission.
+        fields = ['form_identity', 'arity', 'operand_order', 'operand_roles',
+                  'operand_types', 'instruction_width', 'execution_form']
+        if cpu_pages:
+            fields.append('cpu_applicability')
+        for op, pages in item['pages'].items():
+            if (op not in {'WAND', 'DAND', 'WOR', 'DOR', 'WXOR', 'DXOR'}
+                    or not isinstance(pages, list) or len(pages) not in (1, 2)):
+                raise ValueError('Word logic needs exact instruction format pages')
+            words = 2 if op.startswith('D') else 1
+
+            def operand(name, role):
+                return dict(name=name, role=role, data_type='dword' if words == 2 else 'word',
+                            word_count=words, digit_groups_max=words * 4, optional=False)
+
+            three = dict(native_order=['S1', 'S2', 'D'], operands=[
+                operand('S1', 'read'), operand('S2', 'read'), operand('D', 'write')])
+            if len(pages) == 1:
+                signature = dict(operands=three['operands'])
+            else:
+                two = dict(native_order=['S', 'D'], operands=[operand('S', 'read'), operand('D', 'read_write')])
+                signature = dict(native_overloads=[two, three])
+            for suffix in (('', 'P') if item['pulse'] else ('',)):
+                yield dict(method='reviewed-manual-contract-v1', cpus=cpus,
+                           instruction=dict(mnemonic=op + suffix, category='action', semantic_kind='function',
+                                            canonical_op='BIT_' + op[1:], cpu_support=cpus, contract_level='signature',
+                                            arity=dict(min=4 - len(pages), max=3), **signature),
+                           native_order=three['native_order'] if len(pages) == 1 else [],
+                           execution_form='pulse' if suffix else 'continuous', instruction_width=16 * words,
+                           verified_fields=list(fields),
+                           sources=[dict(source, pdf_page=p, models=cpus) for p in pages] +
+                                   [dict(source, pdf_page=p, models=cpus, program_scope='standard_control')
+                                    for p in cpu_pages])
 
 
 class InstructionRegistry:
@@ -1085,8 +1281,56 @@ class InstructionRegistry:
         token = str(mnemonic or '').strip().upper()
         source = self._source_forms.get((target_family(cpu), token, operand_count))
         if source is not None and operand_count in source_instruction_arities(token, cpu):
+            if token in ('RS', 'RS2', 'CCD', 'CCDP'):
+                from plc.native_bytes import matches as byte_matches
+                scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
+                if byte_matches(scoped, token, cpu):
+                    return scoped
+            if token in ('STMR', 'TTMR', 'TO', 'TOP', 'DTO', 'DTOP'):
+                from plc.ql_data import matching
+                from plc.native_timing import matches as timing_matches
+                scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
+                if matching(scoped, token, cpu) or timing_matches(scoped, token, cpu):
+                    return scoped
+            if token in ('SFL', 'SFR', 'SFLP', 'SFRP'):
+                from plc.ql_operations import matches
+                from plc.native_data import matches as native_matches
+                scoped = self.resolve(token, cpu=cpu, operand_count=operand_count)
+                if matches(scoped, token, cpu) or native_matches(scoped, token, cpu):
+                    return scoped
+            # A lexical row can identify the tokens but omit storage widths
+            # (e.g. Q/L E+ uses three REALs). Only refine the same roles
+            # from an exact reviewed form. Keep control operands as control,
+            # and never weaken a known type to the generic 'any' category.
+            scoped = self._target_contract("mitsubishi", token, cpu)
+            if (scoped is not None and scoped.contract_sources and scoped.supports_cpu(cpu)
+                    and scoped.accepts_arity(operand_count) and not source.native_operand_order
+                    and {"arity", "operand_order", "operand_roles", "operand_types"}.issubset(scoped.verified_fields)):
+                scoped = scoped.for_operand_count(operand_count)
+                if (len(scoped.native_operand_order) == len(scoped.operands) == operand_count
+                        and all(a.role == b.role and (a.data_type == "any" or b.data_type != "any")
+                                for a, b in zip(source.operands, scoped.operands))):
+                    return scoped
             return source
-        return self.resolve(token, cpu=cpu, operand_count=operand_count)
+        resolved = self.resolve(token, cpu=cpu, operand_count=operand_count)
+        if resolved is None:
+            # A declaration may admit ST or FBD calls only. That policy
+            # cannot remove the physical layout of an exact native diagram
+            # when reading saved LD. Do not admit any additional calls.
+            scoped = self._target_contract("mitsubishi", token, cpu)
+            if (scoped and scoped.contract_sources
+                    and scoped.supports_cpu(cpu) and scoped.accepts_arity(operand_count)
+                    and {"arity", "operand_order", "operand_roles", "operand_types"}.issubset(scoped.verified_fields)):
+                from plc.native_scope import native_exclusion
+                exact = scoped.for_operand_count(operand_count)
+                if (len(exact.native_operand_order) == len(exact.operands) == operand_count
+                        and not native_exclusion(token, cpu, stored=True)):
+                    return exact
+        # A first registered CPU owner can provide the default catalogue
+        # spelling. It must never supply another model's storage contract.
+        if resolved and resolved.contract_sources and cpu and not resolved.supports_cpu(cpu):
+            return None
+        return resolved
 
     def load_target_contracts(self, entries) -> None:
         """Build-time reviewed manual contracts, scoped to a literal CPU/form.
@@ -1129,7 +1373,11 @@ class InstructionRegistry:
             if not isinstance(row, Mapping) or row.get("method") != "reviewed-manual-contract-v1":
                 raise ValueError("Unsupported target contract source method")
             model = row.get("cpu")
-            if not isinstance(model, str) or not re.fullmatch(r"(?:FX|Q|L)[0-9A-Z/-]+", model):
+            from plc.target_identity import gx3_target_identity, is_parameter_only
+            gx3 = gx3_target_identity(model)
+            if (not isinstance(model, str) or not (
+                    re.fullmatch(r"(?:FX|Q|L)[0-9A-Z/-]+", model)
+                    or gx3 and gx3[1] == model and not is_parameter_only(model))):
                 raise ValueError("Target contract needs a literal uppercase CPU")
             spec = InstructionSpec.from_mapping(row.get("instruction") or {})
             key = (spec.vendor, spec.mnemonic, model)
@@ -1154,6 +1402,10 @@ class InstructionRegistry:
                     or spec.min_operands != len(order) or spec.max_operands != len(order)):
                 raise ValueError("Target contract needs an exact native signature")
             execution = row.get("execution_form")
+            width = row.get('instruction_width')
+            if ('instruction_width' in fields) != (width is not None) or (
+                    width is not None and (type(width) is not int or width not in (16, 32, 64))):
+                raise ValueError('Target contract needs a verified native instruction width')
             if execution not in {"continuous", "pulse"}:
                 raise ValueError("Invalid source execution form")
             call = row.get("st_call")
@@ -1168,7 +1420,7 @@ class InstructionRegistry:
                 raise ValueError("Invalid target operand boundary")
             evidence = tuple({**copy.deepcopy(s), "verified_fields": list(fields)} for s in sources)
             spec = replace(spec, verified_fields=tuple(fields), native_operand_order=tuple(order),
-                           execution_form=execution, contract_sources=evidence,
+                           execution_form=execution, instruction_width=width, contract_sources=evidence,
                            numeric_operand_boundaries=boundaries, st_call=copy.deepcopy(dict(call)) if call else None)
             pending[key] = spec
             default_key = (spec.vendor, spec.mnemonic)
@@ -1192,7 +1444,8 @@ class InstructionRegistry:
             if form and form.spec.supports_cpu(cpu):
                 return form
         form = self.resolve_form(token, cpu=cpu)
-        if form is None or not form.spec.supports_cpu(cpu) or form.spec.st_call and form.spec.st_call["name"] != token:
+        if (form is None or not form.spec.supports_cpu(cpu) or form.spec.native_signature_only
+                or form.spec.st_call and form.spec.st_call["name"] != token):
             return None
         return form
 
@@ -1341,6 +1594,13 @@ class InstructionRegistry:
         if not store.current():
             raise ValueError('Selected instruction owner bundle changed; reload the checking context')
         return store.database_path
+
+    def selected_owner_signature(self):
+        """Bind optional search indexes to the already selected manifest."""
+        if self.selected_owner_database_path() is None:
+            return None
+        store = self._definition_owner_store
+        return store.fact_bundle_version, store.database_sha256
 
     def fact_bundle_current(self):
         if self._compiled_catalog is not None and not self._compiled_catalog.current():
@@ -2380,6 +2640,7 @@ class InstructionRegistry:
                        **({"word_count": operand.word_count} if operand.word_count != 1 else {}),
                        **({"bit_count": operand.bit_count} if operand.bit_count != 1 else {}),
                        **({"integer_literal_widths": dict(operand.integer_literal_widths)} if operand.integer_literal_widths else {}),
+                       **({"integer_signed": operand.integer_signed} if operand.integer_signed is not None else {}),
                        **({"address_forms": list(operand.address_forms)} if operand.address_forms else {}),
                        **({"address_form_limits": {form: dict(limits) for form, limits in operand.address_form_limits}}
                           if operand.address_form_limits else {}),
@@ -2518,6 +2779,7 @@ class InstructionRegistry:
                     **({"word_count": o.word_count} if o.word_count != 1 else {}),
                     **({"bit_count": o.bit_count} if o.bit_count != 1 else {}),
                     **({"integer_literal_widths": dict(o.integer_literal_widths)} if o.integer_literal_widths else {}),
+                    **({"integer_signed": o.integer_signed} if o.integer_signed is not None else {}),
                     **({"address_forms": list(o.address_forms)} if o.address_forms else {}),
                     **({"address_form_limits": {form: dict(limits) for form, limits in o.address_form_limits}}
                        if o.address_form_limits else {}),
@@ -2611,6 +2873,52 @@ class InstructionRegistry:
             if not isinstance(contracts, list):
                 raise ValueError(f"{path}: cpu_contracts must be an array")
             target_contracts.extend(contracts)
+            target_contracts.extend(_comparison_contracts(payload))
+            target_contracts.extend(_word_logic_contracts(payload.get("word_logic_contracts", [])))
+            if "native_storage_manuals" in payload:
+                from plc.native_storage import add_move_widths, storage_contracts
+                add_move_widths(contracts, payload["native_storage_manuals"])
+                target_contracts.extend(storage_contracts(payload["native_storage_manuals"]))
+                from plc.native_arithmetic import contracts as arithmetic
+                target_contracts.extend(arithmetic(payload["native_storage_manuals"]))
+                from plc.native_contacts import contracts as contacts
+                target_contracts.extend(contacts(payload["native_storage_manuals"], target_contracts))
+                from plc.native_comparison import contracts as comparisons
+                target_contracts.extend(comparisons(payload["native_storage_manuals"], target_contracts))
+                from plc.fx5_positioning import positioning_contracts
+                target_contracts.extend(positioning_contracts(payload["native_storage_manuals"]["iqf"]))
+                from plc.ql_data import data_contracts
+                target_contracts.extend(data_contracts(payload["native_storage_manuals"]["ql"]))
+                from plc.ql_operations import contracts as ql_operations
+                target_contracts.extend(ql_operations(payload["native_storage_manuals"]["ql"]))
+                from plc.native_data import contracts as native_data
+                target_contracts.extend(native_data(payload["native_storage_manuals"]))
+                from plc.native_timing import contracts as timing
+                target_contracts.extend(timing(payload["native_storage_manuals"]))
+                from plc.native_bytes import contracts as byte_contracts
+                target_contracts.extend(byte_contracts(payload["native_storage_manuals"]))
+                from plc.fx_registers import contracts as file_contracts
+                target_contracts.extend(file_contracts(payload["native_storage_manuals"]["fx3"]))
+                from plc.fx_drum_keys import contracts as drum_keys
+                target_contracts.extend(drum_keys(payload["native_storage_manuals"]))
+                from plc.native_bcd import contracts as decimals
+                target_contracts.extend(decimals(payload["native_storage_manuals"], target_contracts))
+                from plc.gx3_conversion import contracts as gx3_conversions
+                target_contracts.extend(gx3_conversions(payload["native_storage_manuals"]))
+                from plc.native_sequence import contracts as sequence_contracts
+                target_contracts.extend(sequence_contracts(payload["native_storage_manuals"]))
+                from plc.native_counters import contracts as counter_contracts
+                target_contracts.extend(counter_contracts(payload["native_storage_manuals"]))
+                from plc.native_queue import contracts as queue_contracts
+                target_contracts.extend(queue_contracts(payload["native_storage_manuals"]))
+                from plc.native_block_compare import contracts as block_comparisons
+                target_contracts.extend(block_comparisons(payload["native_storage_manuals"]))
+                from plc.native_inplace import contracts as inplace_contracts
+                target_contracts.extend(inplace_contracts(payload["native_storage_manuals"]))
+                from plc.fx_strings import contracts as fx_string_contracts
+                target_contracts.extend(fx_string_contracts(payload["native_storage_manuals"]["fx3"]))
+                from plc.ql_network import contracts as network_contracts
+                target_contracts.extend(network_contracts(payload["native_storage_manuals"]["ql"]))
             raw_rules = payload.get("modifier_rules") or {}
             if not isinstance(raw_rules, Mapping):
                 raise ValueError(f"{path}: modifier_rules must be an object")
@@ -2835,6 +3143,7 @@ GENERATION_FORBIDDEN_APP_INSTR_CATEGORIES = frozenset(
 
 def generation_app_instr_mnemonics(cpu=None):
     """Opcodes the model may emit as APP_INSTR for the selected CPU."""
+    from plc.native_scope import native_exclusion
     registry = _default_registry()
     model = str(cpu or "").strip().upper() or None
     availability = {}
@@ -2861,7 +3170,7 @@ def generation_app_instr_mnemonics(cpu=None):
             continue
         if spec.category in GENERATION_FORBIDDEN_APP_INSTR_CATEGORIES:
             continue
-        if model and not spec.supports_cpu(model):
+        if model and (not spec.supports_cpu(model) or native_exclusion(mnemonic, model)):
             continue
         if model:
             # A form the compiled build did not admit as a call must not be offered

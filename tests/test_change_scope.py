@@ -363,3 +363,25 @@ def test_explicit_structural_repair_inherits_original_scope(engineering, monkeyp
     assert completed["status"] == "completed", completed
     assert completed["result"]["status"] == "saved"
     assert len(store.get_project(project_id)["versions"]) == 3
+
+
+@pytest.mark.parametrize("cpu,start,next_address", [
+    ("FX2N", "X7", "X10"), ("FX3G", "Y7", "Y10"), ("FX5U", "X7", "X10"),
+    ("FX5UC", "Y7", "Y10"), ("Q03UDV", "X9", "XA"), ("L02", "YF", "Y10"),
+    ("R04CPU", "XF", "X10"), ("L04HCPU", "X9", "XA"),
+    ("MXR300-16", "YF", "Y10"), ("MXF100-8", "Y9", "YA"),
+])
+def test_change_scope_and_condition_expansion_preserve_member_radix(cpu, start, next_address):
+    from plc.condition_analysis import ConditionAnalysis
+
+    values = [start, next_address]
+    padded = [s[0].lower() + '00' + s[1:].lower() for s in values]
+    scope = normalize_change_scope({"addresses": padded + values}, plc_model=cpu)
+    assert scope["addresses"] == values
+    assert normalize_change_scope(scope, plc_model=cpu) == scope
+    assert ConditionAnalysis(cpu)._region(start, 0, 2) == set(values)
+
+
+def test_scope_of_a_word_bit_does_not_become_authorization_for_the_whole_word():
+    scope = normalize_change_scope({"addresses": ["d0001.a", "D1.B"]}, plc_model="FX3U")
+    assert scope == {"addresses": ["D1.A", "D1.B"]}

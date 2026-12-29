@@ -742,6 +742,7 @@ def test_visible_label_csv_rejects_unrepresented_address_fields(change):
         _merge_label_csv(source, [row])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("relative", ["grid-empty.png", "acceptance-02-run3/fbd-unbound.png"])
 def test_visible_fbd_grid_matches_independently_observed_native_capture(relative):
     from PIL import Image
@@ -784,6 +785,7 @@ def _native_structure_csv_witness():
     return (directory / 'before.csv').read_bytes(), (directory / 'change.csv').read_bytes()
 
 
+@pytest.mark.private_materials
 def test_visible_structure_csv_matches_native_four_column_default_member_table():
     from gxworks2.engineering_driver import NativeEngineeringDriverError, _merge_label_csv
 
@@ -836,6 +838,7 @@ def _read_active_csv(raw, *, owner='Global1', scope='global', type_sources=None)
         document_handle=200, document_title=title, type_sources=type_sources)
 
 
+@pytest.mark.private_materials
 def test_active_label_csv_reads_frozen_native_types_explicit_addresses_and_unassigned_result():
     import zipfile
     from tools.offline_inputs import private_path

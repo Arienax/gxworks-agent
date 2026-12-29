@@ -103,6 +103,7 @@ def test_saved_version_compare_and_activate_do_not_create_jobs(tmp_path):
         assert client.get("/api/jobs", params={"project_id": project_id}).json()["jobs"] == []
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mode', ['ladder', 'st', 'fbd', 'sfc'])
 def test_gxw_file_http_inspection_import_download_and_idempotency_without_native(tmp_path, monkeypatch, mode):
     import base64
@@ -174,6 +175,7 @@ def _app(workspace, state, **kwargs):
     return create_app(workspace, state_dir=state, origin=ORIGIN, agent_token=AGENT, **kwargs)
 
 
+@pytest.mark.private_materials
 def test_gxw_project_http_joint_draft_previews_all_sources_and_saves_a_repair(tmp_path, monkeypatch):
     import base64
     import ctypes

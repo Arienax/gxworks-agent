@@ -728,7 +728,7 @@ class GenerationWorkflow:
                 from plc.st_renderer import ST_RENDERER_SCHEMA_VERSION
 
                 from plc.semantics import SEMANTICS_SCHEMA_VERSION
-                from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION
+                from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, dependency_edge_count
                 from plc.timing import TIMING_ANALYSIS_SCHEMA_VERSION
                 return {
                     "target_mode": "ladder",
@@ -775,7 +775,7 @@ class GenerationWorkflow:
                         "counts": program_ir["analysis"].get("counts", {}),
                         "rules_checked": program_ir["analysis"].get("rules_checked", []),
                         "dependency_nodes": len(program_ir["analysis"].get("dependency_graph", {}).get("nodes", [])),
-                        "dependency_edges": len(program_ir["analysis"].get("dependency_graph", {}).get("device_edges", [])),
+                        "dependency_edges": dependency_edge_count(program_ir["analysis"]),
                     },
                     "timing_analysis_schema_version": TIMING_ANALYSIS_SCHEMA_VERSION,
                     "timing_summary": {

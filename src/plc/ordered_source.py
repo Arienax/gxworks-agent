@@ -82,7 +82,7 @@ def native_real_literal(value):
                         value.strip(), re.I)
 
 
-def indexed_literal_register(value):
+def indexed_literal_register(value, plc_model=None):
     """Return the index dependency of one stored integer operand.
 
     This identifies source syntax only. It does not establish the indexed
@@ -91,7 +91,14 @@ def indexed_literal_register(value):
     if not isinstance(value, str):
         return None
     match = re.fullmatch(r'(?:K[+-]?[0-9]+|H[0-9A-F]+)([ZV])([0-9]+)', value.strip(), re.I)
-    return match[1].upper() + str(int(match[2])) if match else None
+    if match is None:
+        return None
+    if plc_model and match[1].upper() == 'V':
+        # FX3 V is an index register. Q/L and R use V for edge relays.
+        from plc.validation import _index_register_prefixes
+        if 'V' not in _index_register_prefixes(plc_model):
+            return None
+    return match[1].upper() + str(int(match[2]))
 
 
 def buffer_memory_reference(value):
@@ -375,11 +382,23 @@ def ordered_source_format(rungs):
             for row in rung.get('ordered_instructions', [])) else 'instruction_sequence_v1')
 
 
+def _requires_execution_contact(spec, op, args, plc_model):
+    from plc.instructions import InstructionCategory, reviewed_native_fact_groups
+    if spec is None or op in {'END', 'FEND', 'SRET', 'IRET', 'NEXT', 'FOR', 'EI', 'DI', 'RET', 'STL', 'MCR', 'NOP'}:
+        return False
+    conditions = reviewed_native_fact_groups(spec, op, args, plc_model,
+                                             dimensions={'execution.operation_condition'})
+    if any(group.value.get('execution_input') == 'none' for group in conditions):
+        return False
+    return (spec.category == InstructionCategory.ACTION or
+            any(group.value.get('ordinary_contact_execution') is True for group in conditions))
+
+
 def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_only=False, check_stack=True):
-    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, source_instruction_arities
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY, InstructionCategory, source_instruction_arities
     from plc.device_profiles import SOURCE_DEVICE_PROFILES, DEVICE_LIMITS
     from plc.validation import (DEVICE_ADDRESS_RE, INDEXED_DEVICE_ADDRESS_RE,
-        _validate_operand_token, _validate_instruction_boundaries,
+        _fail, _validate_operand_token, _validate_instruction_boundaries,
         _validate_source_operand_types, _validate_app_instruction_write_targets,
         _validate_device_address, _validate_indexed_device_address, _validate_reviewed_program_pointer,
         _validate_program_pointer_number_domain, _validate_reviewed_remote_operand)
@@ -417,10 +436,24 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
             continue
         if not op or op != op.strip().upper() or any(not isinstance(arg, str) for arg in args):
             raise ValueError(path + ' has invalid opcode or operands')
+        if require_catalogued and not syntax_only:
+            from plc.native_scope import native_exclusion
+            from plc.scan_operands import tc_finding
+            from plc.fx_tables import table_issue
+            if issue := (native_exclusion(op, plc_model, operands=args) or tc_finding(op, args, plc_model)
+                         or table_issue(op, args, plc_model)):
+                index = issue.get('operand_index')
+                location = f'{path}.args[{index}]' if type(index) is int and 0 <= index < len(args) else path
+                _fail(location, issue['message'], observed_opcode=op)
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
-        if spec is None:
-            if require_catalogued:
+        if require_catalogued and spec is None:
+            # AND also names an ST function. Its interface filter must not
+            # shadow the registered single-contact form in native LD source.
+            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(op, cpu=plc_model)
+            if (op not in {'LD', 'LDI', 'AND', 'ANI', 'OR', 'ORI', 'LDP', 'LDF', 'ANDP', 'ANDF', 'ORP', 'ORF'}
+                    or not form or form.spec.category != InstructionCategory.CONDITION):
                 raise ValueError(path + ': instruction is not catalogued for ' + plc_model + ': ' + op)
+            spec = form.spec
         if not require_catalogued:
             spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(args), cpu=plc_model)
         if require_catalogued and spec is not None and not spec.supports_cpu(plc_model):
@@ -442,7 +475,6 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 uncovered.add(operand)
         for operand_index, operand in enumerate(args):
             from plc.device_identity import INDEXED_BASE_PATTERN, external_operand_reference
-            from plc.validation import _fail
             external = (external_operand_reference(operand, plc_model)
                         if not str(plc_model).upper().startswith('FX') else None)
             if not (buffer_memory_reference(operand) or external or source_label_reference(operand) or source_extended_reference(operand)):
@@ -454,6 +486,13 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 ):
                     _fail(path, f'bit-of-word operand {operand!r} cannot be combined with index modification')
             if not syntax_only:
+                # Group size depends on the operand width alone. It remains
+                # checkable even if another address needs project settings.
+                if (spec and 'operand_types' in spec.verified_fields and operand_index < len(spec.operands)
+                        and (maximum := spec.operands[operand_index].digit_groups_max)
+                        and (grouped := source_grouped_reference(operand)) and grouped['digits'] > maximum):
+                    _fail(f'{path}.args[{operand_index}]',
+                          'Digit-specified operand exceeds the source-verified width', observed_opcode=op)
                 _validate_program_pointer_number_domain(spec, args, operand_index, path, plc_model)
                 if _validate_reviewed_program_pointer(spec, args, operand_index, path, plc_model):
                     continue
@@ -464,11 +503,19 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 elif DEVICE_ADDRESS_RE.fullmatch(operand) and not (partial and operand in uncovered):
                     _validate_device_address(operand, path, plc_model)
         if not syntax_only and spec is not None and not (partial and uncovered):
-            _validate_instruction_boundaries(spec, args, path, plc_model, opcode=op)
+            _validate_instruction_boundaries(spec, args, path, plc_model, opcode=op,
+                                             stored_source=not require_catalogued)
             _validate_source_operand_types(spec, args, path, plc_model, allow_indexed_literals=True,
                                            allow_buffer_references=True, allow_stored_text_form=True)
             _validate_app_instruction_write_targets(op, args, path, plc_model, allow_unverified=True, source_spec=spec, allow_buffer_references=True)
-        if not check_stack or logic is None or saved is None:
+        if not check_stack:
+            continue
+        if op in {'END', 'FEND', 'SRET', 'IRET', 'RET'}:
+            if saved or logic is not None and logic > 1:
+                raise ValueError(path + ': unbalanced logic or shared stack at program boundary')
+            logic, saved = 0, 0
+            continue
+        if logic is None or saved is None:
             continue
         if op in {'CHKST', 'CHK', 'CHKCIR', 'CHKEND'} and _chk_context_rule(op, plc_model) is not None:
             # CHK's preceding contacts describe checks, not an ordinary action
@@ -489,6 +536,8 @@ def validate_ordered_rung(rung, *, plc_model, require_catalogued=True, syntax_on
                 raise ValueError(path + ': shared stack underflow')
             if op == 'MPP':
                 saved -= 1
+        elif not logic and _requires_execution_contact(spec, op, args, plc_model):
+            raise ValueError(f'{path}: {op} requires a preceding execution contact (LD or comparison)')
     if check_stack and (saved or logic is not None and logic > 1):
         raise ValueError('ordered network has an unbalanced logic or shared stack')
     return rung
@@ -559,7 +608,10 @@ def source_coverage_findings(networks, *, plc_model):
     result = []
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     from plc.instruction_constraints import fx_out_preset_error, check_instruction_constraints
+    from plc.scan_operands import tc_finding
+    from plc.fx_tables import table_issue
     from plc.static_analysis import _finding
+    from plc.native_comparison import reversed_integer_band
     for network in networks:
         for region in network.get('access_regions', ()):
             if region.get('address_space') != 'direct_access_output':
@@ -580,6 +632,14 @@ def source_coverage_findings(networks, *, plc_model):
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_syntax', 'record_index': row.get('record_index'),
                     'kind': kind, 'operands': list(row['args'])})
+            if kind == 'instruction' and not error and (issue := (
+                    tc_finding(row.get('op'), row.get('args'), plc_model)
+                    or table_issue(row.get('op'), row.get('args'), plc_model))):
+                result.append({**_finding(issue['code'], 'error', issue['message'],
+                    'Check the instruction operands against the selected CPU manual.',
+                    rung_ids=[network['rung_id']], networks=[network['id']]),
+                    'category': 'source_syntax', 'record_index': row.get('record_index'),
+                    'kind': kind, 'operands': list(row['args']), 'source': issue['source']})
             if kind == 'instruction' and row.get('op') == 'RST' and str(plc_model).upper().startswith('Q'):
                 resets = [value for value in row.get('args', []) if re.fullmatch(r'X[0-9A-F]+', value, re.I)]
                 if resets:
@@ -596,8 +656,19 @@ def source_coverage_findings(networks, *, plc_model):
                 contact = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(row['op'], cpu=plc_model)
                 if contact is not None and contact.base_spec.supports_cpu(plc_model):
                     unresolved = False
-            unavailable = []
-            if unresolved:
+            from plc.native_scope import native_exclusion
+            scope = (native_exclusion(row['op'], plc_model, stored=True, operands=row['args'])
+                     if kind == 'instruction' else None)
+            if scope and scope['severity'] == 'warning':
+                result.append({**_finding('SOURCE_INSTRUCTION_INEFFECTIVE', 'warning', scope['message'],
+                    'Check the external input hardware before relying on this stored instruction.',
+                    rung_ids=[network['rung_id']], networks=[network['id']]),
+                    'category': 'source_applicability', 'opcode': row['op'],
+                    'record_index': row.get('record_index'), 'source_offset': row.get('source_offset'),
+                    'constraint_findings': [scope], 'kind': kind})
+                continue
+            unavailable = [scope] if scope else []
+            if unresolved and not unavailable:
                 report = check_instruction_constraints(row['op'], {}, plc_model=plc_model,
                     language='ladder', context={'project_mode': 'native_ladder_instruction'})
                 unavailable = [finding for finding in report.get('findings', [])
@@ -619,13 +690,23 @@ def source_coverage_findings(networks, *, plc_model):
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_semantics_unverified',
                     'record_index': row.get('record_index'), 'kind': kind})
-            indexed = [operand for operand in row.get('args', []) if indexed_literal_register(operand)]
+            if kind == 'instruction' and (band := reversed_integer_band(row['op'], row['args'], plc_model)):
+                effective = band['effective_upper']
+                detail = (f"The effective upper bound is {effective}." if effective is not None
+                          else "The result for reversed bounds is unverified on this CPU.")
+                result.append({**_finding('SOURCE_REVERSED_COMPARISON_LIMITS', 'warning',
+                    f"{row['op']} lower limit {band['lower']} exceeds upper limit {band['upper']}. " + detail,
+                    'Check the intended limits without reordering the stored operands.',
+                    rung_ids=[network['rung_id']], networks=[network['id']]),
+                    'category': 'source_applicability', 'opcode': row['op'],
+                    'record_index': row.get('record_index'), 'kind': kind, **band})
+            indexed = [operand for operand in row.get('args', []) if indexed_literal_register(operand, plc_model)]
             if kind == 'instruction' and indexed:
                 result.append({**_finding('SOURCE_INDEXED_LITERAL_SEMANTICS_UNVERIFIED', 'unverified',
                     'Indexed integer source is preserved; its value and execution semantics are unverified: '
                     + ', '.join(indexed),
                     'Verify indexed integer execution for the saved CPU independently.',
-                    addresses=sorted({indexed_literal_register(operand) for operand in indexed}),
+                    addresses=sorted({indexed_literal_register(operand, plc_model) for operand in indexed}),
                     rung_ids=[network['rung_id']], networks=[network['id']]),
                     'category': 'source_semantics_unverified', 'record_index': row.get('record_index'),
                     'kind': kind, 'operands': indexed})

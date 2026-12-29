@@ -158,6 +158,7 @@ def test_saved_source_readback_keeps_every_exact_menu_and_retained_configuration
     assert result['compilation'] == 'not_requested' and result['execution'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('menu,stored_cpu', [
     ('L02S/L02S-P', 'L02S'), ('L02/L02-P', 'L02'), ('L06/L06-P', 'L06'),
     ('L26/L26-P', 'L26'), ('L26-BT/L26-PBT', 'L26-BT'),
@@ -344,6 +345,7 @@ def _set_grid_interval(grids, device, pair):
         row['cells'][column]['value'] = str(value)
 
 
+@pytest.mark.private_materials
 def test_allocation_grid_frozen_q_rows_bind_ranges_without_checkbox_or_static_id_inference():
     grids = _q_allocation_grids()
     original = deepcopy(grids)
@@ -392,6 +394,7 @@ _GRID_CONTROLLED_TRANSLATIONS = {
 }
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('language', ('en', 'ja'))
 def test_allocation_grid_controlled_resource_aligned_languages_preserve_original_captions(language):
     grids = _q_allocation_grids()
@@ -408,6 +411,7 @@ def test_allocation_grid_controlled_resource_aligned_languages_preserve_original
         read_native_allocation_grids(grids, native_ui_language='zh-CN')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', (
     'missing_row', 'duplicate_row', 'reordered_row', 'bool_row', 'extra_row_field',
     'short_row', 'extra_cell_field', 'missing_cell_field', 'bool_state', 'negative_state',
@@ -472,6 +476,7 @@ def test_allocation_grid_rejects_corrupted_or_foreign_native_rows(damage):
         read_native_allocation_grids(grids)
 
 
+@pytest.mark.private_materials
 def test_allocation_grid_consistent_decimal_intervals_follow_independent_integer_oracle():
     from hypothesis import given, settings, strategies as st
 
@@ -498,6 +503,7 @@ def test_allocation_grid_consistent_decimal_intervals_follow_independent_integer
     assert read_native_allocation_grids(grids)['ranges']['D'] == [13311, 13311]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('state', (1, 8, 16, 32, 64, 0x20000000, 0xffffffff))
 def test_allocation_grid_state_projection_masks_only_selected_and_focused_bits(state):
     grids = _q_allocation_grids()
@@ -510,6 +516,7 @@ def test_allocation_grid_state_projection_masks_only_selected_and_focused_bits(s
     assert grids == original
 
 
+@pytest.mark.private_materials
 def test_allocation_grid_state_and_observation_projection_retain_opaque_values_and_ignore_transient_selection():
     grids = _q_allocation_grids()
     grids['allocation'][4]['cells'][7]['value'] = 'opaque retained text'
@@ -559,6 +566,7 @@ def _reparse_grid_configuration(configuration):
         native_ui_language=configuration['identity']['native_ui_language'])}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('edits', ({'D': [6657, 13311]}, {'M': [4609, 9215]},
                                   {'D': [6000, 10000], 'M': [5000, 7000]}))
 def test_allocation_grid_core_live_change_allows_only_requested_range_cells_and_total(edits):
@@ -578,6 +586,7 @@ def test_allocation_grid_core_live_change_allows_only_requested_range_cells_and_
     assert result['save_performed'] is False and before == fixture
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', (
     'checkbox_text', 'checkbox_checked', 'unavailable_bit', 'p_interval', 't_interval',
     'c_interval', 'other_device_text', 'parameter_interval', 'parameter_state',
@@ -625,6 +634,7 @@ def test_allocation_grid_core_live_change_rejects_unrequested_raw_or_metadata_ch
         verify_live_change(before, after, command, prepared)
 
 
+@pytest.mark.private_materials
 def test_allocation_grid_core_repeated_observation_ignores_focus_but_preserves_other_raw_state():
     from gxw.live_context import live_context_state, verify_live_observations
     _, fixture = _q_controlled_grid_context()
@@ -642,6 +652,7 @@ def test_allocation_grid_core_repeated_observation_ignores_focus_but_preserves_o
         verify_live_observations(before, after)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('state', (1, 64, 65))
 def test_allocation_grid_core_plan_refuses_unavailable_or_readonly_target_fields(state):
     from gxw.live_context import prepare_live_command
@@ -653,6 +664,7 @@ def test_allocation_grid_core_plan_refuses_unavailable_or_readonly_target_fields
         prepare_live_command(raw, before, _grid_live_command(raw, {'D': [6657, 13311]}), device_profile='Q03UDV')
 
 
+@pytest.mark.private_materials
 def test_allocation_grid_core_plan_obeys_current_plc_parameter_interval_without_inventing_capacity():
     from gxw.live_context import prepare_live_command
     raw, fixture = _q_controlled_grid_context()

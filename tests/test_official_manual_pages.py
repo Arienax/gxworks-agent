@@ -135,3 +135,39 @@ def test_real_official_pdf(cache, manual_id, name, expectations):
     for page in response["pages"]:
         assert all(term in page["text"] for term in expectations[page["pdf_page"]])
         assert Path(page["image_path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.parametrize("key,number,version,suffix", [
+    ("sh080782engo", "SH-080782ENG", "O", "sh080782engo.pdf"),
+    ("jy997d34701m", "JY997D34701", "M", "jy997d34701m.pdf"),
+    ("jy997d55401ag", "JY997D55401", "AG", "jy997d55401ag.pdf"),
+    ("sh080049t", "SH080049", "T", "/plc/sh080049/sh080049t.pdf"),
+    ("sh080904chna", "SH080904CHN", "A", "/plc/sh080904chn/sh080904chna.pdf"),
+    ("ib0300202f", "IB0300202", "F", "/ssc/ib0300202/ib0300202f.pdf"),
+    ("sh082625engh", "SH082625ENG", "H", "/plcf/sh082625eng/sh082625engh.pdf"),
+    ("t090009", "T09-0009", "2002-05", "/plc/t09-0009/t090009.pdf"),
+    ("plcd454", "PLC-D-454", "2003-05", "/plc/plc-d-454/plcd454.pdf"),
+    ("fam_a_0025a", "FAM-A-0025-A", "A", "/plc_fx/fam-a-0025/fama0025a.pdf"),
+    ("fx3_programming_zh_p", "JY997D19401", "P", "WFPSourceManualModel&id=800"),
+])
+def test_resolve_cited_manual_by_registered_id(key, number, version, suffix):
+    item = reader._registered_publication(key)
+    assert (item['manual_number'], item['revision']) == (number, version)
+    assert item['official_url'].endswith(suffix)
+    assert bool(item.get('cache_only')) == (key == "fx3_programming_zh_p")
+
+
+def test_cited_revisions_cannot_follow_an_alias_upgrade_or_other_bulletin(monkeypatch):
+    from knowledge.cited_publications import cited_publication
+
+    assert not cited_publication('sh080782engo', {
+        'structured_fundamentals_o': dict(manual_number='SH080782ENG', revision='P')})
+    for key in ('sh080010c_zh', 'plcd455', 'ib0300202'):
+        with pytest.raises(reader.ManualReadError) as error:
+            reader._registered_publication(key)
+        assert error.value.code == 'UNKNOWN_MANUAL_ID'
+    other = reader._registered_publication('plcd454')
+    monkeypatch.setattr(reader, 'official_manual', lambda _: other)
+    with pytest.raises(reader.ManualReadError) as error:
+        reader._registered_publication('t090009')
+    assert error.value.code == 'INVALID_MANUAL_URL'

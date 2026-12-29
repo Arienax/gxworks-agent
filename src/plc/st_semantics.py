@@ -10,6 +10,9 @@ from copy import copy
 import re
 from plc.identifiers import GX2_NAME, GX3_NAME
 from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+from plc.gx3_st_devices import (BOOLEAN_EN, START_EDGES, TYPES as _GX3_SUFFIX_TYPES, bit_function_accesses,
+                                instruction_accesses, sequence_accesses, tc_base, tc_support, typed_words)
+from plc.gx3_conversion import qualified as gx3_conversion
 from plc.target_identity import SERIES_IQF, gx3_target_identity, target_members, target_series
 from plc.validation import (DEVICE_ADDRESS_RE, PLCJsonValidationError, is_bit_device,
     SUPPORTED_PLC_MODELS, parse_device_address, device_address_status, _validate_device_address,
@@ -474,7 +477,7 @@ def constant_expression(node, symbols=None, seen=(), *, numeric_evaluator=None):
 def _literal(node):
     if node[0] == 'atom':
         text = node[1]
-        if re.fullmatch(r'\d+', text):
+        if re.fullmatch(r'[+-]?[0-9]+', text):
             return 'K' + text
         base = re.fullmatch(r'(2|8|16)\#([0-9A-F_]+)', text, re.I)
         if base:
@@ -506,9 +509,15 @@ class _DeviceInspector:
 
     def device_fact(self, text, *, write=False):
         from plc.device_definitions import device_access_finding
+        from plc.device_profiles import timer_counter_allocation
         key = (text,write)
         if key not in self.device_fact_seen:
             self.device_fact_seen.add(key)
+            context = getattr(getattr(self, 'symbols', None), 'context', None)
+            if issue := timer_counter_allocation(text, self.model, context=context):
+                detail = dict(issue, offset=0, device=text)
+                if detail not in self.findings:
+                    self.findings.append(detail)
             finding = device_access_finding(text,self.model,write=write,context=self.context)
             if finding:
                 self.findings.append({**finding,'offset':0})
@@ -577,10 +586,19 @@ class _DeviceInspector:
         form = DEFAULT_INSTRUCTION_REGISTRY.resolve_st_call(name, cpu=self.model)
         if form is None:
             native = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(name, cpu=self.model)
-            self.finding('ST_CALL_FORM' if native else 'ST_CALL_COVERAGE',
-                (f'{name} has no direct ST call form for {self.model}' if native else
+            # A native-only declaration says nothing about the ST pin order.
+            # Inspect nested expressions and devices without designating a
+            # positional LD output (e.g. SFL d,n vs SFL(EN,n,d)).
+            wrong_form = native and not (native.spec.supports_cpu(self.model)
+                                         and native.spec.native_signature_only)
+            self.finding('ST_CALL_FORM' if wrong_form else 'ST_CALL_COVERAGE',
+                (f'{name} has no direct ST call form for {self.model}' if wrong_form else
                  f'ST call form for {name} is unverified for {self.model}'), offset=offset,
-                severity='error' if native else 'unverified', suggested_fix=call_hint(self.model, name))
+                severity='error' if wrong_form else 'unverified', suggested_fix=call_hint(self.model, name))
+            if native and not wrong_form:
+                # A known native spelling can identify a missing ST executor.
+                # It cannot supply the ST parameter binding.
+                self.findings[-1]['opcode'] = native.opcode
             for arg in args:
                 self.value_type(arg[3] if arg[0] == 'named' else arg)
             return 'unknown'
@@ -672,8 +690,10 @@ def bind_arguments(definition, args):
             named = True
             name, direction, value = argument[1:4]
         else:
-            if named or positional >= len(inputs):
-                raise ValueError('Positional arguments must precede named arguments and match the interface')
+            if named:
+                raise ValueError(f'{definition.name}: Positional arguments must precede named arguments')
+            if positional >= len(inputs):
+                raise ValueError(f'{definition.name} accepts at most {len(inputs)} positional argument(s)')
             name, direction, value = inputs[positional].name.upper(), ':=', argument
             positional += 1
         if name not in by_name:
@@ -718,6 +738,8 @@ class Inspector(_DeviceInspector):
 
     def constraints(self, report, offset):
         for check in report.get('checks', []):
+            if check.get('target') in {'ST.OPERATOR.POWER', 'EXPT', 'EXPT_E'}:
+                check = dict(check, source_offset=offset)
             if check not in self.constraint_checks:
                 self.constraint_checks.append(check)
         for finding in report.get('findings', []):
@@ -729,7 +751,11 @@ class Inspector(_DeviceInspector):
 
     def native_constraints(self, node, form):
         from plc.instruction_constraints import check_instruction_constraints
-        entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(form.opcode, cpu=self.model) or {}
+        opcode = form.opcode if form else node[1].upper()
+        entry = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(opcode, cpu=self.model) or {}
+        if not entry and opcode in {'EXPT', 'EXPT_E'}:
+            from plc.st_power import bundled_expt_constraints
+            entry = {'facts': bundled_expt_constraints(DEFAULT_INSTRUCTION_REGISTRY, opcode, self.model, 'st')}
         sig_facts = [f for f in entry.get('facts', [])
                      if f['dimension'] == 'parameters.st_signature' and f['status'] == 'source_verified']
         flat_sigs = [f['value'] for f in sig_facts
@@ -744,7 +770,7 @@ class Inspector(_DeviceInspector):
             signature = flat_sigs[0]
         else:
             signature = sig_facts[0]['value'] if len(sig_facts) == 1 else None
-        described = DEFAULT_INSTRUCTION_REGISTRY.describe_call(form.opcode, cpu=self.model)
+        described = DEFAULT_INSTRUCTION_REGISTRY.describe_call(opcode, cpu=self.model) if form else {}
         parameters = signature['parameters'] if signature else described.get('st_parameters')
         if not parameters:
             return None
@@ -785,7 +811,7 @@ class Inspector(_DeviceInspector):
         values['$OPERANDS'] = [tokens.get(name.upper()) for name in order]
         for index, name in enumerate(order):
             values['$' + str(index)] = values.get(name.upper())
-        self.constraints(check_instruction_constraints(form.opcode, values, plc_model=self.model, language='st',
+        self.constraints(check_instruction_constraints(opcode, values, plc_model=self.model, language='st',
             version=self.symbols.context.get('software_version'), context=self.constraint_context()), node[-1])
         return signature
 
@@ -2127,14 +2153,15 @@ class Inspector(_DeviceInspector):
                 self.value_type(argument[3] if argument[0] == 'named' else argument)
             return 'unknown'
         identified = form or DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form(name, cpu=self.model)
-        signature = self.native_constraints(node, identified) if identified else None
+        signature = self.native_constraints(node, identified) if identified or name in {'EXPT', 'EXPT_E'} else None
         # GX Works2 1.635 compiled both forms in an FX3U ST project. Keep
         # project declarations and registry contracts ahead of this fallback.
         if (not identified and not entry and not self.symbols.gx3 and self.model == 'FX3U'
                 and name in {'INT_TO_DINT', 'DINT_TO_INT'}):
             return self._integer_conversion(node, statement_context)
         if signature and not form:
-            self.calls.append({'name': name, 'opcode': identified.opcode, 'source': 'source_signature', 'call_available': False})
+            self.calls.append({'name': name, 'opcode': identified.opcode if identified else name,
+                               'source': 'source_signature', 'call_available': False})
             self.finding('ST_CALL_COVERAGE', name + ' is catalogued but has not been admitted as an executable call',
                          offset=offset, severity='unverified', suggested_fix=call_hint(self.model, name))
             if signature.get('call_kind') == 'statement':
@@ -2335,13 +2362,11 @@ _GX3_TON = Unit('TON', 'function_block', declarations=[
     Declaration('IN', 'BOOL', 'VAR_INPUT'), Declaration('PT', 'TIME', 'VAR_INPUT'),
     Declaration('Q', 'BOOL', 'VAR_OUTPUT'), Declaration('ET', 'TIME', 'VAR_OUTPUT'),
 ])
-_GX3_SUFFIX_TYPES = {'E': 'REAL', 'D': 'DINT', 'U': 'WORD'}
 _GX3_CONVERSIONS = {'WORD_TO_INT': 'INT', 'INT_TO_DINT': 'DINT', 'INT_TO_REAL': 'REAL'}
 # GX Works3 1.128.0.1, FX5U and R04CPU. Keep other overloads open for verification.
 _GX3_INPUT_FUNCTIONS = {
     'MIN': (('INT', 'INT'), 'INT'), 'MAX': (('INT', 'INT'), 'INT'),
     'LIMIT': (('INT', 'INT', 'INT'), 'INT'), 'SEL': (('BOOL', 'INT', 'INT'), 'INT'),
-    'SHL': (('WORD', 'count'), 'WORD'), 'SHR': (('WORD', 'count'), 'WORD'),
 }
 # Native GX Works3 1.128.0.1 witnesses for one typed positional input.
 _GX3_TYPED_CONVERSIONS = {
@@ -2350,11 +2375,11 @@ _GX3_TYPED_CONVERSIONS = {
     'DINT_TO_REAL': ('DINT', 'REAL'), 'REAL_TO_DINT': ('REAL', 'DINT'),
 }
 _GX3_COMPARISONS = {'=', '<>', '<', '>', '<=', '>='}
+_GX3_ARITHMETIC = {'+', '-', '*', '/', 'MOD'}
 _GX3_COUNTER_FBS = {'CTU', 'CTD', 'CTUD'}
-_GX3_TIMER_CALLS = {'OUT_T', 'OUTH', 'OUTHS'}
 _GX3_LONG_TIMER_CONTACT = re.compile(r'(LTS|LSTS)\d+', re.ASCII)
 _GX3_ST_CALLS = {
-    'OUT_T': {3}, 'OUTH': {3}, 'OUTHS': {3}, 'MOV': {3},
+    'MOV': {3},
     'ADD': {2, 3}, 'ADD_E': {4}, 'MOVE_E': {3}, 'ABS': {1},
     **dict.fromkeys(_GX3_CONVERSIONS, {1}),
 }
@@ -2367,13 +2392,19 @@ def gx3_input_signature(cpu, name):
 
 def gx3_call_form(cpu, name, arity, positional):
     """Classify the instruction form, separately from operand validation."""
-    if cpu == 'R04CPU' and name == 'OUTHS':
+    if roles := instruction_accesses(cpu, name):
+        return 'bound' if positional and arity in (len(roles), len(roles) - 1) else 'unverified'
+    if name == 'PID':
+        from plc.native_pid import st_support
+        return 'unavailable' if st_support(cpu) is False else 'unverified'
+    if (accesses := bit_function_accesses(cpu, name, arity)) is not None:
+        return 'bound' if positional and accesses else 'unverified'
+    if tc_support(cpu, name) is False:
         return 'unavailable'
     signature = gx3_input_signature(cpu, name)
     if positional and signature and arity == len(signature[0]):
         return 'bound'
-    if (positional and arity in _GX3_ST_CALLS.get(name, ())
-            and (name != 'OUTHS' or gx3_target_identity(cpu)[0] == SERIES_IQF)):
+    if positional and arity in _GX3_ST_CALLS.get(name, ()):
         return 'bound'
     return 'unverified'
 
@@ -2381,6 +2412,11 @@ def gx3_call_form(cpu, name, arity, positional):
 def gx3_device_unavailable(cpu, base):
     # JY997D55401-AG pp. 58–67 / SH-082488ENG-J pp. 422–439.
     word = base.split('.')[0]
+    if match := re.fullmatch(r'(SM|SD)([0-9]+)(?:\.([0-9A-F]))?', base):
+        from plc.gx3_special import special_access
+        access = special_access(cpu, match[1], int(match[2]), bit=int(match[3], 16) if match[3] else None)
+        if access and access['access'] == 'not_applicable':
+            return True
     if gx3_target_identity(cpu)[0] == SERIES_IQF:
         return word in {'M8000', 'D8000'} or word.rstrip('0123456789') in {'LT', 'LST', 'LTS', 'LSTS'}
     return cpu == 'R04CPU' and word in {'SM8000', 'SD8000'}
@@ -2392,6 +2428,7 @@ class GX3Inspector(Inspector):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.bit_writes = {}
+        self.counter_results = set()
 
     @property
     def fx5(self):
@@ -2406,16 +2443,25 @@ class GX3Inspector(Inspector):
         if gx3_device_unavailable(self.model, base):
             self.finding('GX3_DEVICE_UNAVAILABLE', f'{base} is unavailable on {self.model}', offset=offset, device=base)
             return None
+        from plc.device_profiles import timer_counter_allocation
+        context = self.symbols.context
+        points_by_device = context.get('device_points')
         if r04 and prefix in {'LST', 'LSTS'}:
-            context = self.symbols.context
-            points = (context.get('device_points') or {}).get('LST', context.get('lst_points', 0))
+            points = (points_by_device.get('LST', context.get('lst_points', 0)) if isinstance(points_by_device, dict)
+                      else context.get('lst_points', 0))
             if type(points) is int and points == 0:
                 self.finding('GX3_LST_UNALLOCATED', f'{base} requires LST points. The project allocation is 0 (the default).',
                              offset=offset, suggested_fix='Configure the project LST point allocation and verify the address in GX Works3.')
+            elif allocation := timer_counter_allocation(base, self.model, context={'device_points': {'LST': points}}):
+                self.findings.append(dict(allocation, offset=offset, device=base))
             else:
                 self.finding('GX3_LST_ALLOCATION_COVERAGE', f'{base} with a nondefault LST allocation needs native verification',
                              offset=offset, severity='unverified')
             return None
+        if allocation := timer_counter_allocation(base, self.model, context=context):
+            detail = dict(allocation, offset=offset, device=base)
+            if detail not in self.findings:
+                self.findings.append(detail)
         # These spellings represent contacts in the tested ST read contexts.
         if ((self.fx5 or r04) and base == 'LC0') or (r04 and base in {'LT0', 'LTS0'}):
             if not write:
@@ -2429,8 +2475,22 @@ class GX3Inspector(Inspector):
             return None
         if write and (prefix == 'X' or _is_read_only_special_device(base, self.model)):
             self.finding('ST_WRITE_TARGET', f'{base} is a read-only device', offset=offset)
+        elif prefix in ('SM', 'SD'):
+            from plc.device_definitions import device_access_finding
+            finding = device_access_finding(base, self.model, write=write, context=self.context)
+            if finding:
+                self.findings.append({**finding, 'offset': offset})
         if suffix:
-            return _GX3_SUFFIX_TYPES[suffix]
+            words = typed_words(self.model, base, suffix)
+            if not words:
+                self.finding('GX3_TYPED_DEVICE_RANGE', f'{address} requires an available {suffix} form and '
+                             f'{_GX3_SUFFIX_TYPES[suffix][1]} contiguous word(s) on {self.model}',
+                             severity='error' if words == () else 'unverified', offset=offset, device=address)
+                return None
+            return _GX3_SUFFIX_TYPES[suffix][0]
+        # JY997D55701-M, ST device types. LC is the contact, LCN the current value.
+        if self.fx5 and prefix == 'LCN' and bit is None:
+            return 'DWORD'
         if bit is not None or is_bit_device(base, self.model):
             return 'BOOL'
         # A raw word device can be read as INT, but a destination has its own
@@ -2514,8 +2574,17 @@ class GX3Inspector(Inspector):
                                      offset=operand[-1], suggested_fix=operator_hint(self.model, operator))
                         return None
             if operator in _GX3_COMPARISONS:
+                self.check_counter_types(node[2], left, node[3], right, operator)
                 return 'BOOL'
-            if operator in {'+', '-', '*', '/', 'MOD'} and (left is None) != (right is None):
+            if (operator in _GX3_ARITHMETIC and 'DWORD' in (left, right)
+                    and self.has_counter_operand(node[2], node[3])):
+                result = self.check_counter_types(node[2], left, node[3], right, operator)
+                if result == 'DWORD':
+                    # Track only this expression. A conversion or comparison
+                    # above it supplies its own result type.
+                    self.counter_results.add(id(node))
+                return result
+            if operator in _GX3_ARITHMETIC and (left is None) != (right is None):
                 unknown, known = (node[2], right) if left is None else (node[3], left)
                 if unknown[0] == 'atom' and (literal := literal_value(unknown[1])) and type(literal[0]) is int:
                     return known
@@ -2530,6 +2599,52 @@ class GX3Inspector(Inspector):
 
     def value_type(self, node):
         return type_family(scalar_type(self.expression_type(node)))
+
+    def has_counter_operand(self, a, b):
+        return self.fx5 and any(
+            id(node) in self.counter_results or (
+                node[0] == 'atom' and re.fullmatch(r'LC[NS]?[0-9]+', node[1])
+                and not self.symbols.lookup(node[1])) for node in (a, b))
+
+    def check_counter_types(self, a, left, b, right, operator):
+        if operator not in _GX3_ARITHMETIC and not self.has_counter_operand(a, b):
+            return
+        if left is None and self.raw_d(a):
+            left = 'WORD'
+        if right is None and self.raw_d(b):
+            right = 'WORD'
+        if not left or not right:
+            # Only a plain integer literal inherits the other operand's type.
+            unknown = a if not left else b
+            if operator in _GX3_ARITHMETIC and unknown[0] == 'atom':
+                try:
+                    literal = literal_value(unknown[1])
+                except ValueError:
+                    return  # expression_type already diagnosed the literal.
+                if literal and type(literal[0]) is int:
+                    return left or right
+            return
+        # FX5U accepts LCN0 = DWORD#10, but rejects a typed bit-string
+        # literal in arithmetic or compared with the arithmetic result.
+        if (operator in _GX3_ARITHMETIC or operator in _GX3_COMPARISONS
+                and (id(a) in self.counter_results or id(b) in self.counter_results)):
+            for node in (a, b):
+                if node[0] == 'atom' and node[1].upper().startswith(('WORD#', 'DWORD#')):
+                    self.finding('GX3_COUNTER_TYPE', f'Typed literal {node[1]} in long counter arithmetic',
+                                 offset=node[-1], suggested_fix='Use a plain integer literal or a DWORD register.')
+                    return
+        if left == right:
+            return left
+        # FX5U warns on WORD extension. It rejects the reverse assignment.
+        if {left, right} == {'WORD', 'DWORD'} and (operator != ':=' or left == 'DWORD'):
+            self.finding('GX3_COUNTER_WIDTH', f'Implicit WORD extension in {left} {operator} {right}',
+                         offset=b[-1], severity='warning',
+                         suggested_fix='Use a DWORD operand or explicitly widen the WORD source.')
+            return 'DWORD'
+        else:
+            self.finding('GX3_COUNTER_TYPE', f'Incompatible long counter operands: {left} {operator} {right}',
+                         offset=b[-1], suggested_fix='Use LC for BOOL, LCN for DWORD, or convert explicitly '
+                         'with DWORD_TO_DINT(LCN0) for DINT.')
 
     def raw_d(self, node):
         return (node[0] == 'atom' and re.fullmatch(r'D\d+', node[1]) is not None
@@ -2550,6 +2665,7 @@ class GX3Inspector(Inspector):
             return
         left = self.expression_type(target, write=not initializing)
         right = self.expression_type(value)
+        self.check_counter_types(target, left, value, right, ':=')
         if not initializing and left == 'BOOL':
             if target[0] == 'atom':
                 self.bit_writes.setdefault(target[1], []).append(target.span.line)
@@ -2571,9 +2687,395 @@ class GX3Inspector(Inspector):
         if left == 'REAL' and right == 'INT':
             self.finding('GX3_IMPLICIT_INT_REAL', 'Implicit INT to REAL conversion', offset=value[-1],
                          severity='warning', suggested_fix='Convert the expression with INT_TO_REAL(...).')
-        elif (left, right) in {('WORD', 'INT'), ('INT', 'WORD'), ('INT', 'DINT')}:
+        elif (left, right) in {('WORD', 'INT'), ('INT', 'WORD'), ('INT', 'DINT'), ('WORD', 'DWORD')}:
             self.finding('GX3_ASSIGNMENT_TYPE', f'Cannot implicitly assign {right} to {left}', offset=value[-1],
                          suggested_fix=f'Convert the expression with {right}_TO_{left}(...).')
+
+    def sequence_call(self, name, roles, values, types, offset):
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+        if standard_scan_issue(control_runtime_facts(self.model), self.symbols.context or {}):
+            self.finding('GX3_CALL_COVERAGE', f'Check {name} in this program context',
+                         offset=offset, severity='unverified')
+            return None
+        if name in START_EDGES and len(values) == 2:
+            en = values[0]
+            # SH-081266ENG-AF pp.160,163 / SH-082172CHN-C pp.147,150 /
+            # MX pp.209,212 and 215,218 require an always-on input.
+            # An unknown label could still be a constant.
+            if en[0] != 'atom' or en[1] not in {'TRUE', 'BOOL#TRUE', 'SM400'}:
+                rejected = (en[0] == 'atom' and (en[1] in {'FALSE', 'BOOL#FALSE', 'SM401'}
+                            or re.fullmatch(r'(?:M[0-9]+|X[0-9A-F]+)', en[1]) and not self.symbols.lookup(en[1])))
+                self.finding('GX3_EDGE_START_ENABLE', f'{name} starts a new operation. Use TRUE as EN.',
+                             offset=en[-1], severity='error' if rejected else 'unverified',
+                             suggested_fix=f'{name}(TRUE, M1)')
+        if (name in {'ORP', 'ORF', 'ORPI', 'ORFI'} and values[0][0] == 'atom'
+                and values[0][1] in {'TRUE', 'BOOL#TRUE', 'SM400'}):
+            self.finding('GX3_EDGE_PARALLEL_ENABLE', f'{name} uses EN as a logical input. It is always on.',
+                         offset=values[0][-1], severity='warning',
+                         suggested_fix='Pass the preceding Boolean result or use the corresponding LD pulse.')
+        for value, actual, role in zip(values, types, roles):
+            if role == 'write':
+                try:
+                    constant = value[0] == 'atom' and literal_value(value[1]) is not None
+                except ValueError:
+                    continue
+                if constant or value[0] not in {'atom', 'member', 'index'}:
+                    self.finding('ST_WRITE_TARGET', f'{name} needs a writable destination', offset=value[-1])
+                    continue
+            if actual != 'BOOL':
+                message = ('Check the device or word overload for RST' if name == 'RST' and role == 'write'
+                           else f'Check the BOOL operands of {name}')
+                self.finding('GX3_CALL_COVERAGE', message, severity='unverified', offset=value[-1])
+        return 'BOOL'
+
+    def inplace_call(self, name, values, types, offset):
+        from plc.native_inplace import bits, operand_issue, ROOTS, EXCHANGE
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+        if standard_scan_issue(control_runtime_facts(self.model), self.symbols.context or {}):
+            self.finding('GX3_CALL_COVERAGE', f'{name} requires a standard program context',
+                         severity='unverified', offset=offset)
+            return None
+        if types[0] != 'BOOL':
+            self.finding('GX3_CALL_COVERAGE', f'{name} requires a BOOL enable',
+                         severity='unverified', offset=values[0][-1])
+        operands = [_literal(v) or '' for v in values[1:]]
+        if issue := operand_issue(name, operands, self.model):
+            idx = issue['operand_index'] + 1
+            self.findings.append(dict(issue, offset=values[idx][-1],
+                                      operand_index=idx - int(self.calls[-1].get('implicit_en', False))))
+            return None
+        size = bits(name)
+        valid = ('INT','UINT','WORD') if size == 16 else ('DINT','UDINT','DWORD')
+        if ROOTS[name] not in EXCHANGE:
+            valid = (valid[1 if name.endswith('_U') else 0], valid[2])
+        for node, kind in zip(values[1:], types[1:]):
+            try:
+                if node[0] not in ('atom','member','index') or node[0] == 'atom' and literal_value(node[1]):
+                    self.finding('ST_WRITE_TARGET', f'{name} requires writable storage', offset=node[-1])
+                    return None
+            except ValueError:
+                return None
+            if not self.raw_d(node) and kind not in valid:
+                self.finding('GX3_CALL_COVERAGE', f'Check {name} storage type and {size}-bit extent',
+                             severity='unverified', offset=node[-1])
+        self.calls[-1]['in_place'] = dict(width_bits=size, access='read_write')
+        return 'BOOL'
+
+    def block_comparison_call(self, name, values, types, offset):
+        from plc.native_block_compare import ST_NAMES, qualified, operand_issue
+        from plc.native_scope import _tool_release
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+
+        op = ST_NAMES[name]
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            self.finding('GX3_CALL_COVERAGE', f'{name} needs a verified standard program context',
+                         severity='unverified', offset=offset)
+            return None
+        if qualified(op, self.model) in ('iqf', 'iqr'):
+            version = _tool_release(context.get('software_version'), '1.035M')
+            if version is not True:
+                self.finding('GX3_BLOCK_COMPARE_VERSION', f'{name} requires GX Works3 1.035M or later',
+                             severity='unverified' if version is None else 'error', offset=offset)
+        double, unsigned = op.startswith('D'), op.endswith('_U')
+        width = 32 if double else 16
+        kinds = ('DWORD', 'UDINT' if unsigned else 'DINT') if double else ('WORD', 'UINT' if unsigned else 'INT')
+        order = (1, 2, 4, 3)
+        tokens = [_literal(values[i]) or '' for i in order]
+        for pos in (0, 1, 3):
+            node = values[order[pos]]
+            if node[0] != 'atom':
+                continue
+            try:
+                literal = literal_value(node[1])
+            except ValueError:
+                return None
+            if literal is not None:
+                if pos == 1:
+                    self.finding('GX3_BLOCK_COMPARE_SOURCE', f'{name} requires a device or label for s2',
+                                 offset=node[-1])
+                    return None
+                if type(literal[0]) is int and '#' in node[1]:
+                    tokens[pos] = 'K' + str(literal[0])
+        if problem := operand_issue(op, tokens, self.model):
+            idx = order[problem['operand_index']]
+            self.findings.append(dict(problem, offset=values[idx][-1],
+                                      operand_index=idx - int(self.calls[-1].get('implicit_en', False))))
+            return None
+        if types[0] != 'BOOL':
+            self.finding('GX3_CALL_COVERAGE', f'{name} expects a BOOL execution condition',
+                         severity='unverified', offset=values[0][-1])
+        for idx, valid in enumerate((kinds, kinds, ('WORD', 'INT', 'UINT'), ('BOOL',)), 1):
+            node = values[idx]
+            text = _literal(node) or ''
+            try:
+                constant_target = idx == 4 and node[0] == 'atom' and literal_value(node[1]) is not None
+            except ValueError:
+                return None
+            if idx == 4 and (node[0] not in ('atom', 'member', 'index') or constant_target):
+                self.finding('ST_WRITE_TARGET', f'{name} requires a writable bit', offset=node[-1])
+                return None
+            if idx in (1, 3) and re.fullmatch(r'K[+-]?[0-9]{1,16}', text):
+                if idx == 1:
+                    n = int(text[1:])
+                    lower = 0 if unsigned else -(1 << (width - 1))
+                    if not lower <= n < lower + (1 << width):
+                        self.finding('GX3_BLOCK_COMPARE_RANGE', f'{name} comparison value exceeds its numeric range',
+                                     offset=node[-1])
+                continue
+            if idx != 4 and self.raw_d(node):
+                continue
+            if types[idx] not in valid:
+                self.finding('GX3_CALL_COVERAGE', f'Check the {name} operand type for {("EN","s1","s2","n","d")[idx]}',
+                             severity='unverified', offset=node[-1])
+        self.calls[-1]['block_comparison'] = dict(native_opcode=op, element_bits=width,
+                                                  count=tokens[3], destination_unit='bits')
+        return 'BOOL'
+
+    def queue_call(self, name, values, types, offset):
+        from plc.native_queue import cautions, operand_issue, st_roles
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+
+        def check(i, message):
+            self.finding('GX3_CALL_COVERAGE', f'{name} {message}', severity='unverified', offset=values[i][-1])
+
+        if standard_scan_issue(control_runtime_facts(self.model), self.symbols.context or {}):
+            check(0, 'needs a verified standard program context')
+            return None
+        if types[0] != 'BOOL':
+            check(0, 'requires a BOOL execution condition')
+        accesses = st_roles(self.model, name)
+        for i, role in enumerate(accesses[1:], 1):
+            value = values[i]
+            try:
+                literal = value[0] == 'atom' and literal_value(value[1]) is not None
+            except ValueError:
+                return None
+            if role != 'read' and (literal or value[0] not in {'atom', 'member', 'index'}):
+                self.finding('ST_WRITE_TARGET', f'{name} requires a writable word', offset=value[-1])
+                return None
+            if role == 'read' and literal and re.fullmatch(r'[0-9]{1,5}', value[1]):
+                continue
+            if not self.raw_d(value) and types[i] not in ('WORD', 'INT', 'UINT'):
+                check(i, 'requires a 16-bit word')
+        # Native diagram S,D,n. ST returns ENO and takes [EN,] S,n,D.
+        order = (1, 3, 2) if len(values) == 4 else (1, 2)
+        tokens = [_literal(values[i]) or '' for i in order]
+        findings = cautions(name, tokens, self.model)
+        if issue := operand_issue(name, tokens, self.model):
+            findings.append(issue)
+        for issue in findings:
+            index = order[issue['operand_index']]
+            self.findings.append(dict(issue, offset=values[index][-1],
+                                      operand_index=index - int(self.calls[-1].get('implicit_en', False))))
+        self.calls[-1]['table_extent'] = 'depends_on_stored_count'
+        return 'BOOL'
+
+    def counter_call(self, name, values, types, offset):
+        from plc.native_counters import UP_DOWN, input_pair, operand_issue
+        from plc.native_scope import native_requirement
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+
+        def check(message, i):
+            self.finding('GX3_CALL_COVERAGE', f'{name} {message}', offset=values[i][-1], severity='unverified')
+
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            check('needs a verified standard program context', 0)
+            return None
+        if need := native_requirement(name, self.model, context):
+            self.findings.append(dict(need, offset=offset))
+        if types[0] != 'BOOL':
+            check('requires a BOOL execution condition', 0)
+        if values[3][0] not in {'atom', 'member', 'index'} or (
+                values[3][0] == 'atom' and re.fullmatch(r'(?:TRUE|FALSE|[KH]?[0-9]+)', values[3][1])):
+            self.finding('ST_WRITE_TARGET', f'{name} requires a writable result', offset=values[3][-1])
+            return None
+        head, setting, dest = (_literal(value) or '' for value in values[1:])
+        if name in UP_DOWN:
+            if self.symbols.lookup(head) or self.symbols.lookup(dest):
+                check('needs labels assigned to physical X and C devices', 1)
+                return 'BOOL'
+            if not (pair := input_pair(self.model, head)):
+                check('needs two adjacent assigned X inputs', 1)
+            else:
+                self.calls[-1]['count_inputs'] = pair
+            if not re.fullmatch(r'C[0-9]+', dest):
+                check('needs an assigned C device', 3)
+            if not (re.fullmatch(r'K[+-]?[0-9]+', setting) or self.raw_d(values[2])
+                    or types[2] in ('INT', 'UINT', 'WORD')):
+                check('needs a signed 16-bit preset', 2)
+        else:
+            if not ((types[1] == types[3] and types[1] in ('BOOL', 'DINT', 'DWORD'))):
+                check('needs a bit or signed 32-bit transfer', 1)
+            if not (re.fullmatch(r'K[+-]?[0-9]+', setting) or types[2] in ('WORD', 'UINT')):
+                check('needs a 16-bit clear flag', 2)
+        if issue := operand_issue(name, [head, dest, setting], self.model):
+            index = (1, 3, 2)[issue['operand_index']]
+            self.findings.append(dict(issue, offset=values[index][-1],
+                                      operand_index=index - int(self.calls[-1].get('implicit_en', False))))
+        return 'BOOL'
+
+    def pid_call(self, values, types, offset):
+        from plc.native_pid import storage, operand_findings
+        from plc.native_scope import native_requirement
+        from plc.runtime_semantics import standard_scan_issue, control_runtime_facts
+
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            self.finding('GX3_CALL_COVERAGE', 'PID requires a verified standard program context',
+                         severity='unverified', offset=offset)
+            return None
+        if need := native_requirement('PID', self.model, context):
+            self.findings.append(dict(need, offset=offset, fact_id='st:PID'))
+        operands = [_literal(v) for v in values[1:]]
+        if types[0] != 'BOOL':
+            self.finding('GX3_CALL_COVERAGE', 'Check PID execution condition (BOOL)',
+                         severity='unverified', offset=values[0][-1])
+        for index, raw in enumerate(operands, 1):
+            if raw and DEVICE_ADDRESS_RE.fullmatch(raw) and not self.symbols.lookup(raw):
+                continue
+            # A local scalar or formal of matching value type does not
+            # establish a consecutive PID data area at a device address.
+            self.finding('GX3_CALL_COVERAGE', 'Check PID device binding and contiguous storage',
+                         severity='unverified', offset=values[index][-1])
+            if raw and self.symbols.lookup(raw):
+                operands[index - 1] = None
+        for f in operand_findings('PID', operands, self.model):
+            index = f['operand_index'] + 1
+            self.findings.append(dict(f, offset=values[index][-1],
+                                      operand_index=index - int(self.calls[-1].get('implicit_en', False))))
+        if block := storage(self.model, operands[2]):
+            self.calls[-1].update(control_area=block)
+        elif not any(item.get('offset') == values[3][-1] for item in self.findings):
+            self.finding('GX3_CALL_COVERAGE', 'PID control data area requires verification',
+                         severity='unverified', offset=values[3][-1])
+        return 'BOOL'
+
+    def conversion_call(self, name, conversion, values, types, offset):
+        from plc.gx3_conversion import TYPES
+        from plc.native_scope import _tool_release
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+        family, root, _ = conversion
+        context = self.symbols.context or {}
+        if standard_scan_issue(control_runtime_facts(self.model), context):
+            self.finding('GX3_CALL_COVERAGE', f'Check {name} for this program context',
+                         offset=offset, severity='unverified')
+            return None
+        if family in {'iqf', 'iqr'}:
+            version = _tool_release(context.get('software_version'), '1.035M')
+            if version is not True:
+                self.finding('GX3_CONVERSION_VERSION', f'{name} in ST requires GX Works3 1.035M or later',
+                             offset=offset, severity='error' if version is False else 'unverified')
+        source, target = root.split('2')
+        self.calls[-1].update(source_bits=TYPES[source][1] * 16, target_bits=TYPES[target][1] * 16)
+        for index, (value, actual, expected) in enumerate(zip(values, types, ('BOOL', TYPES[source][3], TYPES[target][3]))):
+            try:
+                literal = value[0] == 'atom' and literal_value(value[1]) is not None
+            except ValueError:
+                continue  # expression_type already diagnosed this literal
+            if index == 2 and (value[0] not in {'atom', 'member', 'index'} or literal):
+                self.finding('ST_WRITE_TARGET', f'{name} requires a writable result', offset=value[-1])
+                continue
+            if actual == expected or (expected == 'INT' and self.raw_d(value)):
+                continue
+            # An implicit conversion of a literal or a raw word requires
+            # separate evidence. A conflicting explicit device suffix is
+            # different from an untyped argument.
+            explicit = value[0] == 'atom' and GX3_TYPED_DEVICE.fullmatch(value[1])
+            position = index + 1 - int(self.calls[-1].get('implicit_en', False))
+            self.finding('GX3_CONVERSION_TYPE', f'{name} argument {position} expects {expected}',
+                         severity='error' if actual and (explicit or actual == 'BOOL') else 'unverified',
+                         offset=value[-1])
+        return 'BOOL'
+
+    def timer_counter_call(self, name, values, types, offset):
+        from plc.runtime_semantics import control_runtime_facts, standard_scan_issue
+        from plc.scan_operands import tc_finding
+
+        def uncovered(message, where):
+            self.finding('GX3_CALL_COVERAGE', message, offset=where, severity='unverified')
+
+        if standard_scan_issue(control_runtime_facts(self.model), self.symbols.context or {}):
+            uncovered(f'{name} in this program context needs verification', offset)
+            return None
+        enable, target, preset = values
+        if types[0] != 'BOOL':
+            uncovered(f'Check the BOOL execution condition of {name}', enable[-1])
+        coil = target[1] if target[0] == 'atom' else ''
+        if not coil or self.symbols.lookup(coil):
+            uncovered(f'{name} needs a bound timer or counter coil', target[-1])
+            return None
+        base = tc_base(coil)
+        if not base:
+            if DEVICE_ADDRESS_RE.fullmatch(coil) or coil.isdecimal() or types[1] == 'BOOL':
+                self.finding('PLC_TC_COIL_FORM', f'{name} cannot use {coil} as its coil', offset=target[-1])
+            else:
+                uncovered(f'Check the coil of {name}', target[-1])
+            return None
+        kind = base.rstrip('0123456789')
+        if (kind in {'C', 'LC'}) != (name == 'OUT_C') or self.fx5 and kind in {'LT', 'LST'}:
+            self.finding('PLC_TC_COIL_FORM', f'{name} cannot use {coil} on {self.model}', offset=target[-1])
+            return None
+        # Check decimal presets against the common instruction table, not
+        # the maximum signed literal width inferred by the ST parser. ANY_INT
+        # arguments can be expressions. A raw ST argument does not prove the
+        # consecutive-device layout of a ladder word pair.
+        op = 'OUT' if name in {'OUT_T', 'OUT_C'} else name
+        token = _literal(preset) or ''
+        literal = re.fullmatch(r'K[+-]?[0-9]+', token)
+        data = re.fullmatch(r'(?:(?:D|SD|R|ZR|RD)[0-9]+|W[0-9A-F]+)(?::D)?', token)
+        if issue := tc_finding(op, [base, token if literal else ''], self.model):
+            self.findings.append(dict(issue, operand_index=issue['operand_index'] +
+                                      (0 if self.calls[-1].get('implicit_en') else 1),
+                                      offset=values[issue['operand_index'] + 1][-1]))
+        elif not literal and not data and types[2] not in {'INT', 'UINT', 'DINT', 'UDINT'}:
+            if types[2] in {'BOOL', 'REAL', 'LREAL', 'STRING', 'TIME'}:
+                self.finding('PLC_TC_PRESET_DEVICE', f'{name} requires an integer preset', offset=preset[-1])
+            else:
+                uncovered(f'Check the integer preset of {name}', preset[-1])
+        self.calls[-1].update(coil=coil, base_device=base, preset_bits=32 if kind.startswith('L') else 16)
+        return 'BOOL'
+
+    def bit_function_call(self, name, values, types, offset):
+        enabled = name.endswith('_E')
+        if enabled:
+            eno = values[1]
+            try:
+                constant = eno[0] == 'atom' and literal_value(eno[1]) is not None
+            except ValueError:
+                return None  # expression_type has reported the malformed literal
+            if eno[0] not in {'atom', 'index', 'member'} or constant:
+                self.finding('ST_WRITE_TARGET', f'{name} ENO requires a writable BOOL', offset=eno[-1])
+                return None
+            if types[:2] != ['BOOL', 'BOOL']:
+                self.finding('GX3_CALL_COVERAGE', f'{name} requires BOOL for EN and ENO',
+                             offset=offset, severity='unverified')
+                return None
+            values, types = values[2:], types[2:]
+        if name in BOOLEAN_EN:
+            if types[0] in {'BOOL', 'WORD', 'DWORD'} and len(set(types)) == 1:
+                return types[0]
+        else:
+            source, count = values
+            width = {'WORD': 16, 'DWORD': 32}.get(types[0])
+            if (width and source[0] in {'atom', 'member', 'index', 'call'}
+                    and (source[0] != 'atom' or '#' not in source[1])):
+                # Only the low four or five bits select the shift or rotation.
+                # Never fold a run-time count to a literal.
+                if count[0] == 'atom' and re.fullmatch(r'[0-9]{1,5}', count[1]) and int(count[1]) <= 32767:
+                    self.calls[-1].update(source_bits=width, effective_count=int(count[1]) % width)
+                    return types[0]
+                if types[1] == 'WORD' and count[0] in {'atom', 'member', 'index'}:
+                    self.calls[-1].update(source_bits=width)
+                    return types[0]
+        example = ('M2' if name == 'NOT_E' else 'M2, M3') if name in BOOLEAN_EN else 'D0:U, 1'
+        if enabled:
+            example = 'M0, M1, ' + example
+        self.finding('GX3_CALL_COVERAGE', f'{name} operand types need native verification',
+                     offset=offset, severity='unverified',
+                     suggested_fix=f'Checked positional form: {name}({example})')
+        return None
 
     def call(self, node, *, statement_context=False):
         _, name, args, offset = node
@@ -2609,20 +3111,85 @@ class GX3Inspector(Inspector):
             return (definition.return_type or '').upper() or None
 
         values = [arg[3] if arg[0] == 'named' else arg for arg in args]
+        positional = all(arg[0] != 'named' for arg in args)
+        bit_roles = (bit_function_accesses(self.model, name, len(values))
+                     if instance is None and not definition and positional else None)
         types = []
+        tc = tc_support(self.model, name) if instance is None and not definition else None
+        conversion = gx3_conversion(name, self.model) if instance is None and not definition else None
+        roles = (instruction_accesses(self.model, name)
+                 if positional and instance is None and not definition else None)
+        implicit = bool(roles and len(values) == len(roles) - 1)
+        if implicit:
+            roles = roles[1:]
+        elif roles and len(values) != len(roles):
+            roles = None
+        pid = name == 'PID' and instance is None and not definition
         for index, value in enumerate(values):
-            if (instance is None and self.model == 'R04CPU' and name in _GX3_TIMER_CALLS
-                    and index == 1 and value[:2] == ('atom', 'TC0')):
-                self.devices.add('TC0')
-                types.append(None)
-            else:
-                types.append(self.expression_type(value))
+            write = (roles and roles[index] in {'write', 'read_write'} or bit_roles and bit_roles[index] == 'write')
+            types.append(self.expression_type(value, write=bool(write)))
         self.calls.append(dict(name=name, kind='unbound' if instance or definition else 'instruction',
                                operands=[_literal(v) for v in values], offset=offset))
-        form = gx3_call_form(self.model, name, len(args), all(arg[0] != 'named' for arg in args))
-        if instance is None and form == 'unavailable':
-            self.finding('GX3_OUTHS_UNAVAILABLE', 'OUTHS is unavailable on R04CPU', offset=offset,
+        form = gx3_call_form(self.model, name, len(args), positional)
+        if implicit:
+            from plc.native_scope import _tool_release
+            version = _tool_release((self.symbols.context or {}).get('software_version'), '1.105K')
+            if version is not True:
+                self.finding('GX3_IMPLICIT_EN_VERSION', f'{name} without EN requires GX Works3 1.105K or later',
+                             offset=offset, severity='error' if version is False else 'unverified',
+                             suggested_fix='Pass TRUE as the first instruction argument.')
+            self.calls[-1]['implicit_en'] = True
+            # Keep source operands and references unchanged. Restore the
+            # logical positions only for type, role and range validation.
+            values = [('atom', 'TRUE', offset), *values]
+            types.insert(0, 'BOOL')
+        if roles is not None and (sequence := sequence_accesses(self.model, name)):
+            return self.sequence_call(name, sequence, values, types, offset)
+        if roles and name in {'UDCNT1', 'UDCNT2', 'DHCMOV', 'DHCMOVP'}:
+            return self.counter_call(name, values, types, offset)
+        if roles:
+            from plc.native_queue import ROOTS
+            if name in ROOTS:
+                return self.queue_call(name, values, types, offset)
+            from plc.native_block_compare import ST_NAMES
+            if name in ST_NAMES:
+                return self.block_comparison_call(name, values, types, offset)
+            from plc.native_inplace import ROOTS as updates
+            if name in updates:
+                return self.inplace_call(name, values, types, offset)
+        if roles and name == 'MOV':
+            try:
+                constant = values[2][0] == 'atom' and literal_value(values[2][1]) is not None
+            except ValueError:
+                return None
+            if constant or values[2][0] not in {'atom', 'member', 'index'}:
+                self.finding('ST_WRITE_TARGET', 'MOV requires a writable destination', offset=values[2][-1])
+            if types[0] != 'BOOL' or any(t not in ('INT', 'UINT', 'WORD') and not self.raw_d(v)
+                                         for t, v in zip(types[1:], values[1:])):
+                self.finding('GX3_CALL_COVERAGE', 'Check the MOV enable and word operands',
+                             offset=offset, severity='unverified')
+            return 'BOOL'
+        if bit_roles:
+            return self.bit_function_call(name, values, types, offset)
+        elif conversion and form == 'bound':
+            return self.conversion_call(name, conversion, values, types, offset)
+        elif conversion and positional:
+            self.finding('GX3_CONVERSION_ARITY', f'{name} takes [EN,] source and destination and returns ENO',
+                         offset=offset)
+        elif pid and form == 'bound':
+            return self.pid_call(values, types, offset)
+        elif pid and form == 'unavailable':
+            self.finding('GX3_PID_UNAVAILABLE', f'PID is unavailable on {self.model}', offset=offset)
+        elif pid and positional:
+            self.finding('GX3_PID_ARITY', 'PID takes [EN,] S1, S2, S3 and D and returns ENO.', offset=offset)
+        elif tc and form == 'bound':
+            return self.timer_counter_call(name, values, types, offset)
+        elif instance is None and form == 'unavailable':
+            self.finding('GX3_OUTHS_UNAVAILABLE', f'OUTHS is unavailable on {self.model}', offset=offset,
                          suggested_fix='Use OUT_T or OUTH with the appropriate timer time base.')
+        elif (instance is None and self.fx5 and name == 'DWORD_TO_DINT' and types == ['DWORD']
+              and args[0][0] != 'named'):
+            return 'DINT'
         elif (instance is None and self.model in {'FX5U', 'R04CPU'} and name in _GX3_TYPED_CONVERSIONS
               and len(args) == 1 and args[0][0] != 'named'):
             expected, destination = _GX3_TYPED_CONVERSIONS[name]
@@ -2635,8 +3202,6 @@ class GX3Inspector(Inspector):
             inputs, result = signature
             def matches(expected, actual, value):
                 decimal = value[0] == 'atom' and value[1].isdecimal() and len(value[1]) <= 5
-                if expected == 'count':
-                    return decimal and int(value[1]) < 16
                 return (actual == expected or (expected == 'INT' and actual is None and
                         (self.raw_d(value) or decimal and int(value[1]) <= 32767)))
             if form == 'bound' and all(matches(*arg) for arg in zip(inputs, types, values)):

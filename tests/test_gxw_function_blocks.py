@@ -26,6 +26,9 @@ from src.gxw import (
 )
 
 
+pytestmark = pytest.mark.private_materials
+
+
 _FIXTURE_DIR = private_path('tests/fixtures')
 _FIXTURE_PATHS = (
     _FIXTURE_DIR / "gxw_structured_72_75.json",

@@ -179,7 +179,7 @@ class ProjectSession(SessionStore):
 
         from plc.ir import canonical_sha256
         from plc.semantics import SEMANTICS_SCHEMA_VERSION
-        from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION
+        from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, dependency_edge_count
         from plc.timing import TIMING_ANALYSIS_SCHEMA_VERSION
 
         logic = program.get("logic") or {}
@@ -214,9 +214,7 @@ class ProjectSession(SessionStore):
                 "dependency_nodes": len(
                     (analysis.get("dependency_graph") or {}).get("nodes") or []
                 ),
-                "dependency_edges": len(
-                    (analysis.get("dependency_graph") or {}).get("device_edges") or []
-                ),
+                "dependency_edges": dependency_edge_count(analysis),
             },
             "timing_analysis_schema_version": TIMING_ANALYSIS_SCHEMA_VERSION,
             "timing_summary": {

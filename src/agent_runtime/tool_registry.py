@@ -179,6 +179,10 @@ class ToolRegistry:
                     raise ValueError('Provide st_text (do not pass both st_text and st_code)')
                 decoded['st_text'] = decoded.pop('st_code')
             self._validate_arguments(definition.parameters, decoded)
+            if definition.name == 'search_plc_manual' and 'aspects' in decoded:
+                aspects = decoded['aspects']
+                if len(aspects) != len(set(aspects)):
+                    raise ValueError('arguments.aspects must not contain duplicate entries')
             if definition.name in {'execute_native_engineering', 'create_fbd_candidate', 'create_st_candidate'} | NATIVE_INSPECTION_TOOL_NAMES:
                 _validate_engineering_input(definition.name, definition.parameters, decoded)
         except ValueError as error:
@@ -206,7 +210,8 @@ class ToolRegistry:
                 binding = (manual_binding(context, decoded.get('language')) if name == 'search_plc_manual'
                            else read_binding(context, durable=self._read_delivery.durable))
                 if decoded.get('cursor'):
-                    return self._read_delivery.resume(definition.name, decoded, binding)
+                    return self._read_delivery.resume(definition.name, decoded, binding,
+                        project_id=(project_context or context).project_id, defer_read=defer_read)
             review = None
             patch = decoded['patch'] if name == 'patch_program' else {}
             needs_patch_context = (name == 'patch_program' and
@@ -266,6 +271,9 @@ class ToolRegistry:
                     or (name == 'patch_program' and isinstance(error, GXWFormatError)
                         and ('instructions[' in str(error) or 'operands[' in str(error)))):
                 details['input_validation'] = True
+                if name == 'create_program_candidate' and getattr(error, 'source_network_indexes', None):
+                    original = {**decoded, 'implementation_review': review} if review is not None else decoded
+                    self._candidate_edits.offer_validation(original, error, context.plc_model, details)
             binding_diagnostic = getattr(error, 'binding_diagnostic', None)
             if isinstance(binding_diagnostic, dict):
                 details['binding_diagnostic'] = copy.deepcopy(binding_diagnostic)
@@ -299,8 +307,11 @@ class ToolRegistry:
                 except ValueError as error:
                     raise ToolPreconditionError('INVALID_TOOL_RESULT', '工具业务结果结构无效。') from error
                 public = _model_tool_value(definition.name, envelope)
-                from knowledge.mode import is_references_only
-                if name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only():
+                from knowledge.mode import is_references_only, manual_fact_gap
+                gap = (manual_fact_gap(context.plc_model)
+                       if name in {'get_generation_context', 'get_design_context'} else None)
+                if (gap or (name in {'get_generation_context', 'get_design_context', 'search_plc_manual'} and is_references_only())
+                        or (name == 'search_plc_manual' and public['data'].get('references'))):
                     from knowledge.manual_locator import manual_read_workflow
                     document = public['data']
                     inputs = document.get('generation_input') or {}
@@ -318,6 +329,8 @@ class ToolRegistry:
                     refs = (document.get('references') if name == 'search_plc_manual' else
                             document.get('manual_references') or inputs.get('manual_references'))
                     document['manual_workflow'] = manual_read_workflow(refs or [])
+                    if gap:
+                        document['manual_workflow']['fact_corpus'] = gap
                 elif (name == 'get_generation_context' and not context.version_id
                         and (decoded.get('user_requirement') or data.get('has_confirmed_spec'))
                         and data.get('output_contract', {}).get('tool') in CANDIDATE_TOOLS):

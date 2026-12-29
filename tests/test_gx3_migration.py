@@ -63,4 +63,6 @@ def test_migration_skips_unrelated_targets_and_declared_shadows():
     assert check_gx3_migration('M10 := M8000;', source_cpu='Q03UDV', target_cpu='FX5U') == []
     assert check_gx3_migration('M10 := M8000;', source_cpu='FX3U', target_cpu='Q03UDV') == []
     assert check_gx3_migration('VAR M8000 : BOOL; END_VAR M10 := M8000;', source_cpu='FX3U', target_cpu='FX5U') == []
-    assert check_gx3_migration('M10 := SM8000; OUTHS(X1, TC0, 25);', source_cpu='Q03UDV', target_cpu='R08CPU') == []
+    # SH-081266ENG-AF pp.174–175. GX Works3 1.130 also rejects OUTHS on R08CPU.
+    items = check_gx3_migration('M10 := SM8000; OUTHS(X1, TC0, 25);', source_cpu='Q03UDV', target_cpu='R08CPU')
+    assert [x['code'] for x in items] == ['GX3_OUTHS_UNAVAILABLE']

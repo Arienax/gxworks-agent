@@ -40,6 +40,14 @@ class ReviewFinding:
         return asdict(self)
 
 
+@dataclass
+class ScanReviewFinding(ReviewFinding):
+    code: str = ""
+    addresses: List[str] = field(default_factory=list)
+    network_refs: List[str] = field(default_factory=list)
+    json_paths: List[str] = field(default_factory=list)
+
+
 WRITE_OPCODES = {"SET", "RST", "MOV", "DMOV", "ZRST"}
 BIT_OWNER_RE = re.compile(r"^(?:Y|M)\d+$", re.IGNORECASE)
 STATE_REGISTER_RE = re.compile(r"^D\d+$", re.IGNORECASE)
@@ -91,6 +99,10 @@ CATEGORY_LABELS = {
     "motion_completion": "运动完成信号",
     "alarm_logic": "故障/报警逻辑",
     "online_observation": "在线观测可读性",
+    "state_snapshot_disconnected": "状态快照同步",
+    "persistent_storage_overlap": "持久区写入冲突",
+    "repeated_event_accounting": "单次事件重复入账",
+    "single_step_permit_bypass": "单步许可消费",
 }
 
 SEVERITY_LABELS = {
@@ -100,7 +112,7 @@ SEVERITY_LABELS = {
 }
 
 
-def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None):
+def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None, *, include_scan=True):
     """Return advisory findings for a ladder dictionary.
 
     The original one-argument API remains valid and defaults to FX3U.
@@ -112,13 +124,14 @@ def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None):
     rungs = data.get("rungs", [])
     if not isinstance(rungs, list):
         return []
-    from plc.ir import lower_rung_instructions
-    from plc.static_analysis import initial_reset_coil_owners
-    initialized_coils = initial_reset_coil_owners([
-        {"id": f"N{index:04d}", "order": index, "rung_id": rung.get("rung_id"),
+    from plc.ir import _network_id, lower_rung_instructions
+    from plc.static_analysis import initial_reset_coil_owners, normalize_analysis_config
+    networks = [
+        {"id": _network_id(rung.get("rung_id") or index + 1), "order": index, "rung_id": rung.get("rung_id"),
          "ladder": rung, "instructions": lower_rung_instructions(rung)}
         for index, rung in enumerate(rungs)
-    ], plc_model=model)
+    ]
+    initialized_coils = initial_reset_coil_owners(networks, plc_model=model)
     findings = []
     findings.extend(_review_model_compatibility(data, model))
     findings.extend(_review_confirmed_io(data, confirmed_spec))
@@ -126,16 +139,33 @@ def review_ladder(data, confirmed_spec=None, plc_model="FX3U", request=None):
     findings.extend(_review_set_reset_ownership(data, initialized_coils, plc_model=model))
     findings.extend(_review_same_scan_set_reset_toggle(rungs))
     findings.extend(_review_state_machine(data, model))
-    findings.extend(_review_timer_and_counter_paths(data))
+    findings.extend(_review_timer_and_counter_paths(data, model))
     findings.extend(_review_instruction_completion(rungs, model))
     findings.extend(_review_alarm_logic(data, confirmed_spec))
     findings.extend(_review_online_observations(data, request))
+    if include_scan:
+        from plc.scan_diagnostics import diagnose_scan
+        devices = {d: {"comment": text} for d, text in (data.get("device_comments") or {}).items()}
+        config = normalize_analysis_config(confirmed_spec=confirmed_spec)
+        diagnostics, _, _ = diagnose_scan(networks, plc_model=model, devices=devices, config=config)
+        for row in diagnostics:
+            findings.append(ScanReviewFinding(**row, address=next(iter(row["addresses"]), None),
+                                              json_path=next(iter(row["json_paths"]), None)))
     return _deduplicate_findings(findings)
 
 
-def _iter_elements(data):
+def _iter_elements(data, plc_model='FX3U'):
+    from plc.ir import _device_tokens
     for rung_idx, rung in enumerate(data.get("rungs", []) or []):
         if not isinstance(rung, dict):
+            continue
+        if 'ordered_instructions' in rung:
+            for index, row in enumerate(rung['ordered_instructions']):
+                if not isinstance(row, dict) or row.get('kind', 'instruction') != 'instruction':
+                    continue
+                devices = [d for arg in row.get('args', ()) for d in _device_tokens(arg, plc_model)]
+                element = {'opcode': row.get('op'), 'ordered_devices': devices}
+                yield rung_idx, rung, None, None, element, f'$.rungs[{rung_idx}].ordered_instructions[{index}]'
             continue
         header = rung.get("header_element")
         if isinstance(header, dict):
@@ -177,6 +207,10 @@ def _iter_elements(data):
 
 
 def _element_devices(element):
+    if 'ordered_devices' in element:
+        from plc.device_identity import REFERENCE_DEVICE_TOKEN_RE
+        yield from (d for d in element['ordered_devices'] if REFERENCE_DEVICE_TOKEN_RE.fullmatch(d))
+        return
     address = element.get("address")
     if isinstance(address, str) and address:
         yield address.upper()
@@ -200,7 +234,7 @@ def _all_used_devices(data):
 
 def _review_model_compatibility(data, plc_model):
     findings = []
-    for _, rung, _, _, element, path in _iter_elements(data):
+    for _, rung, _, _, element, path in _iter_elements(data, plc_model):
         for address in _element_devices(element):
             if parse_device_address(address, plc_model) is not None:
                 continue
@@ -501,6 +535,7 @@ def _state_writes_and_compares(rungs):
                                 "path": path,
                                 "labels": labels,
                                 "rung": rung,
+                                "branch": branch,
                             }
                         )
         for element, path in elements:
@@ -526,21 +561,10 @@ def _state_writes_and_compares(rungs):
     return writes, compares
 
 
-def _rung_has_initial_pulse(rung, plc_model):
-    valid = {"M8002"} if plc_model == "FX3U" else {"SM8002", "SM402"}
-    candidates = list(rung.get("shared_inputs", []) or [])
-    header = rung.get("header_element")
-    if isinstance(header, dict):
-        candidates.append(header)
-    for branch in rung.get("branches", []) or []:
-        candidates.extend(branch.get("inputs", []) or [])
-    for element in candidates:
-        if isinstance(element, dict) and str(element.get("address", "")).upper() in valid:
-            return True
-    return False
-
-
 def _review_state_machine(data, plc_model):
+    from plc.ladder_facts import first_scan_branch
+    from plc.runtime_semantics import control_runtime_facts
+    first = control_runtime_facts(plc_model).get('first_scan', {})
     rungs = data.get("rungs", []) or []
     comments = {
         str(address).upper(): str(label)
@@ -575,7 +599,7 @@ def _review_state_machine(data, plc_model):
             }
         )
         initialized = any(
-            _rung_has_initial_pulse(item["rung"], plc_model) for item in write_entries
+            first_scan_branch(item["rung"], item["branch"], first) for item in write_entries
         )
         if not initialized:
             findings.append(
@@ -656,7 +680,9 @@ def _timer_review_text(data, timer_address):
     return timer_descriptive_text(data, timer_address, branch_scoped=True)
 
 
-def _review_timer_and_counter_paths(data):
+def _review_timer_and_counter_paths(data, plc_model):
+    from plc.runtime_semantics import control_runtime_facts
+    monitors = set(control_runtime_facts(plc_model).get('always_on', ()))
     rungs = data.get("rungs", []) or []
     devices = {}
     for rung_idx, rung in enumerate(rungs):
@@ -678,7 +704,7 @@ def _review_timer_and_counter_paths(data):
                             "edge_only": edge_only_inputs(input_elements),
                             "always_on_only": (
                                 rung.get("header_element") is None
-                                and always_on_inputs(input_elements, {"M8000", "SM8000"})
+                                and always_on_inputs(input_elements, monitors)
                             ),
                             "cyclic_intent": bool(
                                 CYCLIC_TIMER_RE.search(_timer_review_text(data, address))

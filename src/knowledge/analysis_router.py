@@ -40,8 +40,8 @@ def instruction_reference_tokens(text, *, resolve_opcode):
 _DEVICE = DEVICE_TOKEN_RE
 _NEGATED = re.compile(
     r"(?:不要|不用|不能|不得|不添加|不增加|不使用|不采用|不进行|不修改|不改变|不刷新|不读取|不写入|不复位|不清零|"
-    r"不自保持|不锁存|不移位|不入队|不出队|没有(?!(?:[^，,。；;\n]{0,24})(?:型号|参数|地址|信息))|"
-    r"无需|不需要|不涉及|不包含|不是|不比较|不讨论|禁止|without\b|do not\b|don't\b|no\b)"
+    r"不做|不执行|不允许|别用|避免使用|排除使用|不自保持|不锁存|不移位|不入队|不出队|没有(?!(?:[^，,。；;\n]{0,24})(?:型号|参数|地址|信息))|"
+    r"无需|不需要|不涉及|不包含|不是|不比较|不讨论|禁止|禁用|without\b|do not\b|don't\b|no\b)"
     r"(?:(?!改用|改为|改成|而是|但是|\bbut\b|\binstead\b)[^，,。；;\n])*", re.I,
 )
 
@@ -49,6 +49,33 @@ _NEGATED = re.compile(
 def positive_requirement_text(value):
     """Text that requests capabilities; prohibitions remain in the full spec."""
     return _NEGATED.sub("", str(value or ""))
+
+
+def discovery_requirement(user_request, confirmed_context):
+    """Keep current prohibitions for selection, even when the lookup is narrowed."""
+    baseline = positive_requirement_text(_selected_text(confirmed_context))
+    return "\n".join(part for part in (str(user_request or ""), baseline) if part.strip())
+
+
+def excluded_instruction_names(value):
+    """Keep an explicitly excluded name out of aliases and supplemental recall."""
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    text = str(value or "")
+    if not _NEGATED.search(text):
+        return set()
+    resolve = DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form
+
+    # Commas between two bare mnemonics can continue one prohibition. A new
+    # clause such as “改用 ...” still terminates it.
+    text = re.sub(r'([A-Za-z$][A-Za-z0-9_.$]*)\s*[,，]\s*(?=([A-Za-z$][A-Za-z0-9_.$]*))',
+                  lambda m: m[1] + '、' if resolve(m[1]) and resolve(m[2]) else m[0], text)
+
+    def names(part):
+        return {token[0].upper() for token in instruction_reference_tokens(part, resolve_opcode=resolve)
+                if resolve(token[0]) is not None}
+
+    negative = "\n".join(match[0] for match in _NEGATED.finditer(text))
+    return names(negative) - names(positive_requirement_text(text))
 
 
 def generation_fact_query(query, specification, plc_model):
@@ -284,6 +311,9 @@ def has_generation_fact_target(query, *, plc_model=None):
     route = route_analysis_request(query, resolve_opcode=DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form)
     if (route.opcodes or route.devices or route.topics
             or _GENERATION_FACT_TOPIC.search(str(query or ""))):
+        return True
+    from knowledge.query_vocabulary import process_intents
+    if process_intents(query):
         return True
     from knowledge.structured_facts import structured_fact_targets
     targets = structured_fact_targets(query, plc_model=plc_model)

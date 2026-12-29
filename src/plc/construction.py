@@ -207,7 +207,12 @@ def compile_constructions(spec, *, occupied_devices=()):
                 if result['initialization']:
                     raise UnknownInstructionSemantics('multiple_initialization_owners')
                 packed = set()
-                for prefix in ('M', 'D'):
+                # Q/L, iQ-R and MX do not share FX's ZRST. Even an FX
+                # selection must have an available native form for generation.
+                from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+                zone = (DEFAULT_INSTRUCTION_REGISTRY.resolve('ZRST', cpu=model)
+                        if 'ZRST' in facts['control']['forms'] else None)
+                for prefix in (('M', 'D') if zone and zone.supports_cpu(model) else ()):
                     zeros = sorted(int(d[1:]) for d,v in values.items() if d.startswith(prefix) and v == 0)
                     for _, run in itertools.groupby(enumerate(zeros), lambda pair: pair[1]-pair[0]):
                         contiguous = [pair[1] for pair in run]

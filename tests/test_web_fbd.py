@@ -3,7 +3,7 @@
 
 """FBD approval, persistence and desktop boundaries, using isolated workspaces."""
 
-from tools.offline_inputs import private_path
+from tests.private_materials import require_private_path
 import base64
 from copy import deepcopy
 import json
@@ -89,6 +89,7 @@ def test_internal_topology_candidate_reports_layers_without_claiming_native_or_b
     assert payload["metadata"]["validation"]["gx_compile"] == "not_run"
 
 
+@pytest.mark.private_materials
 def test_imported_l_fbd_export_initializes_missing_pointer_range_through_shared_save(service, monkeypatch):
     import zipfile
     from pathlib import Path
@@ -96,7 +97,7 @@ def test_imported_l_fbd_export_initializes_missing_pointer_range_through_shared_
     from gxw.native_write import native_source_plan, verify_native_save
     from research.fbd_projection_replay import project_recorded_graph
     root = Path(__file__).resolve().parents[1]
-    with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-fbd-ui-entry-20261013.zip')) as archive:
+    with zipfile.ZipFile(require_private_path('research/' + 'evidence/gxw-fbd-ui-entry-20261013.zip')) as archive:
         prefix = 'l-pointer-allocation/application-pointer-L02S-fixed/'
         entries = {name.removeprefix(prefix): archive.read(name) for name in archive.namelist() if name.startswith(prefix)}
     original, candidate = entries['original.gxw'], entries['candidate.gxw']
@@ -196,6 +197,7 @@ def visible_native_plan():
         {'operation': 'save'}, {'operation': 'reopen'}]}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mode', ['ask', 'auto', 'full'])
 def test_native_engineering_shared_action_freezes_approval_and_commits_one_verified_version(service, monkeypatch, mode):
     from concurrent.futures import Future
@@ -244,6 +246,7 @@ def test_native_engineering_shared_action_freezes_approval_and_commits_one_verif
     assert len(calls) == 1 and service.projects.project(pid)['version_count'] == 2
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['failed_compile', 'unverified_bytes', 'stale_reopen'])
 def test_native_engineering_failed_delivery_never_activates_observed_bytes(service, monkeypatch, damage):
     from concurrent.futures import Future
@@ -274,6 +277,7 @@ def test_native_engineering_failed_delivery_never_activates_observed_bytes(servi
     assert 'private' not in json.dumps(saved) and 'data' not in saved['result']
 
 
+@pytest.mark.private_materials
 def test_http_native_engineering_accepts_only_explicit_saved_version_plan_with_operator_approval(tmp_path, monkeypatch):
     from tests.test_web_api import AGENT
     from concurrent.futures import Future
@@ -309,6 +313,7 @@ def test_http_native_engineering_accepts_only_explicit_saved_version_plan_with_o
         assert service.execution._thread is None
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('language,rejected', [('ladder', False), ('st', False), ('sfc', False), ('sfc', True)])
 def test_http_background_receipt_preserves_saved_source_and_language(service, monkeypatch, language, rejected):
     """Exercise receipt handling with a supplied result, without invoking a GX2 backend."""
@@ -407,6 +412,7 @@ def program_creation_native_replay(monkeypatch, tmp_path):
     return states, after, case, calls
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('scope_mode', ['existing_task', 'new_task', 'new_resource'])
 def test_program_candidate_creates_and_registers_native_objects_under_one_lock(service, tmp_path, monkeypatch, scope_mode):
     states, after, case, calls = program_creation_native_replay(monkeypatch, tmp_path)
@@ -440,6 +446,7 @@ def test_program_candidate_creates_and_registers_native_objects_under_one_lock(s
     assert len(report['stages']) == len(calls) and report['validation']['gxworks_check'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('entry', ['web', 'connected_agent'])
 def test_program_creation_http_and_connected_agent_reuse_the_shared_candidate(tmp_path, monkeypatch, entry):
     from tests.test_web_api import AGENT
@@ -499,6 +506,7 @@ def test_program_creation_http_and_connected_agent_reuse_the_shared_candidate(tm
         assert current['programs'] == [{'name': 'OwnedProgram_Core_C4', 'line': 1}]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('extra', [dict(source_name=None), dict(model={}), dict(program='FBD_MATRIX.Program.pou'),
                                  dict(data_base64='AA=='), dict(resource=None), dict(task=None),
                                  dict(scope_mode=None), dict(scope_mode='unknown')])
@@ -517,6 +525,7 @@ def test_program_creation_rejects_incomplete_or_mixed_requests_before_native_cal
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
 
 
+@pytest.mark.private_materials
 def test_program_creation_registration_failure_and_busy_lock_leave_the_base_version_intact(service, tmp_path, monkeypatch):
     import application.execution as execution
     from application.fbd import FBDValidationError
@@ -671,6 +680,7 @@ def test_generation_uses_model_contract_and_freezes_gxw_before_worker(service, m
         service._check_snapshot(snapshot)
 
 
+@pytest.mark.private_materials
 def test_fbd_generation_commits_st_interface_body_and_all_callers_in_one_model_response(tmp_path, monkeypatch):
     from agent_runtime.plc_tools import build_tool_context
     from application.gxw_files import generate_candidate
@@ -750,6 +760,7 @@ def test_fbd_target_mismatch_is_rejected_before_model_or_native_write(tmp_path, 
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.private_materials
 def test_fbd_imported_baseline_keeps_merged_cpu_menu_scope():
     from application.fbd import _target_context, inspect_upload
     from gxw.container_writer import replace_project_stream
@@ -803,6 +814,7 @@ def test_shared_fbd_entry_creates_edits_and_saves_without_importing_a_baseline(s
 def test_english_fbd_summary_is_allowed_but_dangling_connection_is_rejected(service, invalid_connection, monkeypatch):
     from application import gxw_delivery
     from gxw.project_templates import blank_fbd_baseline
+    from knowledge.mode import is_references_only, manual_fact_gap
     from model_runtime.provider import ReasoningDelta, TextDelta
     monkeypatch.setattr(gxw_delivery, 'create_blank', lambda _output, _mode, cpu, **_: blank_fbd_baseline(cpu))
     model = fresh_two_timers()
@@ -831,7 +843,13 @@ def test_english_fbd_summary_is_allowed_but_dangling_connection_is_rejected(serv
         version = service.projects.version(project["id"], proposals[0]["result"]["version_id"])
         assert version["maintainability_review"]["model_calls"] == 0
         assert version["maintainability_review"]["used_capabilities"]
-        assert version["generation_handoff"]["capability_discovery"]["model_calls"] == 0
+        handoff = version["generation_handoff"]
+        if is_references_only() or manual_fact_gap(project["plc_model"]):
+            assert "capability_discovery" not in handoff
+            assert handoff["generation_evidence"]["status"] == "located"
+            assert handoff["generation_evidence"]["records"] == []
+        else:
+            assert handoff["capability_discovery"]["model_calls"] == 0
 
 
 def test_approved_gx_import_uses_own_copy_on_com_queue(service, tmp_path, gx_ready):
@@ -864,6 +882,7 @@ def test_approved_gx_import_uses_own_copy_on_com_queue(service, tmp_path, gx_rea
     assert service.projects.svg_preview(p["id"], vid, theme="dark") == svg
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('endpoint', ['in.STATE', 'out.STATE'])
 def test_source_bound_custom_fb_edit_preview_save_and_reread_preserve_opaque_records(service, endpoint):
     import struct
@@ -929,6 +948,7 @@ def test_source_bound_custom_fb_edit_preview_save_and_reread_preserve_opaque_rec
     assert not graph.ports_connected(block.offset, other, terminal.offset, 0)
 
 
+@pytest.mark.private_materials
 def test_native_project_member_types_survive_import_preview_candidate_and_reread(service):
     raw = flat_project_structure_baseline()
     project = service.create_project(name='Native structure source', target_mode='fbd', plc_model='FX0N')
@@ -952,6 +972,7 @@ def test_native_project_member_types_survive_import_preview_candidate_and_reread
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('created',[False,True])
 def test_selected_fb_local_array_rename_survives_preview_save_and_current_source_reread(service,created):
     import struct
@@ -1004,6 +1025,7 @@ def test_selected_fb_local_array_rename_survives_preview_save_and_current_source
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
 
 
+@pytest.mark.private_materials
 def test_project_fb_type_selection_updates_draft_interface_declaration_preview_and_candidate(service):
     from tests.test_gxw_object_model import flat_project_structure_witnesses
     control = flat_project_structure_witnesses()['created_fbd_controls']['core_edit_control']
@@ -1038,6 +1060,7 @@ def test_project_fb_type_selection_updates_draft_interface_declaration_preview_a
     assert preview['gx_compile']=='not_run' and service.projects.artifact(project['id'],base,'gxw').read_bytes()==raw
 
 
+@pytest.mark.private_materials
 def test_http_and_connected_agent_share_source_catalog_and_candidate_validation(tmp_path):
     from tests.test_web_api import AGENT
     with TestClient(_app(tmp_path / 'workspace', tmp_path / 'state'), base_url=ORIGIN) as client:
@@ -1101,6 +1124,7 @@ def test_http_and_connected_agent_share_source_catalog_and_candidate_validation(
         assert client.get('/api/projects/' + project['id']).json()['version_count'] == 1
 
 
+@pytest.mark.private_materials
 def test_current_explicit_native_save_normalizes_source_aliases_and_keeps_v2(service, monkeypatch):
     import application.execution as execution
     native_lock = execution.DesktopResourceLock
@@ -1156,14 +1180,15 @@ def test_current_explicit_native_save_normalizes_source_aliases_and_keeps_v2(ser
     assert [p['name'] for p in updated['ports']] == ['SIGNAL', 'in.STATE', 'RESULT', 'out.STATE']
 
 
-@pytest.mark.parametrize('changed', ['project', 'version', 'baseline', 'model', 'policy', 'json_type', 'expired', 'save_policy'])
+@pytest.mark.parametrize('changed', ['project', 'version', 'baseline', 'model', 'policy', 'json_type', 'expired',
+                                     'save_policy', 'target_model'])
 def test_prepared_preview_reuse_requires_the_exact_source_request_and_policy(monkeypatch, changed):
     import application.fbd as fbd
     from gxw.project_writer import ProjectWriteResult
     now, calls = [10.0], []
     monkeypatch.setattr(fbd.time, 'monotonic', lambda: now[0])
-    def write(model, baseline=None, *, native_save=False, save_policy='checked'):
-        calls.append(deepcopy((model, baseline, native_save)))
+    def write(model, baseline=None, *, native_save=False, save_policy='checked', target_model=None):
+        calls.append(deepcopy((model, baseline, native_save, save_policy, target_model)))
         return ProjectWriteResult(b'checked output', {'values': [1]})
     monkeypatch.setattr(fbd, '_write_candidate', write)
     service = fbd.FBDService(None)
@@ -1181,10 +1206,12 @@ def test_prepared_preview_reuse_requires_the_exact_source_request_and_policy(mon
     elif changed == 'policy': changed_request[4] = False
     elif changed == 'json_type': changed_request[3]['nodes'][0]['x'] = True
     elif changed=='expired': now[0] = 311.0
+    elif changed == 'target_model': changed_keywords['target_model'] = 'Q03UDV'
     assert service._preview_result(*changed_request,**changed_keywords) is None
     assert len(calls) == 1
     service._preview_result(*changed_request, create=True,**changed_keywords)
     assert len(calls) == 2
+    assert calls[-1][-1] == changed_keywords.get('target_model')
 
 
 def test_prepared_preview_keeps_generated_drafts_and_input_mutations_separate(monkeypatch):
@@ -1207,6 +1234,7 @@ def test_prepared_preview_keeps_generated_drafts_and_input_mutations_separate(mo
     check()
 
 
+@pytest.mark.private_materials
 def test_native_save_failure_or_busy_resource_leaves_base_version_unchanged(service, monkeypatch):
     import application.execution as execution
     from application.execution import DesktopResourceLock
@@ -1239,6 +1267,7 @@ def test_native_save_failure_or_busy_resource_leaves_base_version_unchanged(serv
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['Q04UDV', 'L02', 'FX1N/FX1NC', 'FX3U/FX3UC'])
 def test_http_created_fb_uses_saved_roles_then_rebinds_formals_and_caller(tmp_path, monkeypatch, cpu):
     import application.execution as execution
@@ -1385,6 +1414,7 @@ def test_create_fb_offline_registration_without_desktop_lock_rejects_duplicates(
     assert service.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
 
 
+@pytest.mark.private_materials
 def test_library_import_shared_candidate_rebuilds_catalog_and_reviews_definitions(service, monkeypatch):
     from gxw.library_transfer import verify_library_import
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
@@ -1419,6 +1449,7 @@ def test_library_import_shared_candidate_rebuilds_catalog_and_reviews_definition
     assert service.projects.version(project['id'], version)['validation']['native_source_save_required'] is False
 
 
+@pytest.mark.private_materials
 def test_http_definition_authoring_reviews_structure_and_keeps_base_bytes(tmp_path,monkeypatch):
     import application.execution as execution
     from gxw.fb_authoring import verify_authoring
@@ -1454,6 +1485,7 @@ def test_http_definition_authoring_reviews_structure_and_keeps_base_bytes(tmp_pa
     assert calls==['create_structure']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('version',['v0030','v0036','v0037','v0040','v0045','v0047'])
 def test_http_motion_declarations_and_configuration_reuse_shared_authoring(tmp_path,monkeypatch,version):
     import application.execution as execution
@@ -1527,6 +1559,7 @@ def test_compile_save_requires_current_baseline_before_native_work(tmp_path,monk
         fbd.prepare_candidate(tmp_path,compile_save=True)
 
 
+@pytest.mark.private_materials
 def test_compiled_candidate_reviews_code_change_and_preserves_both_source_graphs(service,monkeypatch):
     from gxworks2.workspace_adapter import NativeWorkspaceSourceSave
     from gxw.native_write import verify_native_compilation_save
@@ -1558,6 +1591,7 @@ def test_compiled_candidate_reviews_code_change_and_preserves_both_source_graphs
     assert service.projects.artifact(project['id'],version,'gxw').read_bytes()==after
 
 
+@pytest.mark.private_materials
 def test_selected_pou_draft_is_bound_to_its_own_base_for_review(service):
     _, raw, case = source_creation_witness()
     project = service.create_project(name='POU selection', target_mode='fbd')
@@ -1594,6 +1628,7 @@ def test_offline_created_noop_keeps_source_bytes_without_implicit_native_save(se
     assert validation['native_save'] == 'not_run' and validation['native_source_save_required'] is False
 
 
+@pytest.mark.private_materials
 def test_current_explicit_model_edit_of_created_fb_uses_the_native_backend(service, monkeypatch):
     import application.model_api as api
     from application.fbd import generate_candidate
@@ -1641,6 +1676,7 @@ def test_current_explicit_model_edit_of_created_fb_uses_the_native_backend(servi
     assert payload['metadata']['validation']['gx_compile'] == 'not_run'
 
 
+@pytest.mark.private_materials
 def test_created_inout_application_candidate_replays_the_original_plan_and_rebinds_all_pairs(service, monkeypatch):
     import application.execution as execution
     from gxw.declarations import BASIC_TYPES, _type_parts
@@ -1689,6 +1725,7 @@ def test_created_inout_application_candidate_replays_the_original_plan_and_rebin
     assert calls == [case['original_native_plan']]
 
 
+@pytest.mark.private_materials
 def test_root_local_application_candidate_uses_current_source_constructor_and_roundtrips(service, monkeypatch):
     import application.execution as execution
     from application.fbd import pack_candidate, unpack_candidate
@@ -1743,6 +1780,7 @@ def test_root_local_application_candidate_uses_current_source_constructor_and_ro
     assert calls == [case['original_native_plan'], stage['original_native_plan']]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['motion', 'mapping'])
 def test_authored_fbd_edit_preview_candidate_and_restart_match_cold_checked_snapshot(service, tmp_path, monkeypatch, name):
     import zipfile
@@ -1752,7 +1790,7 @@ def test_authored_fbd_edit_preview_candidate_and_restart_match_cold_checked_snap
     from tests.test_gxw_compiler import authored_fbd_validation_case
     original, _, _, _ = authored_fbd_validation_case(name, 'original')
     checked, _, _, witness = authored_fbd_validation_case('application-'+name, 'candidate')
-    archive_path = private_path('research/' + 'evidence/gxw-authored-fbd-instances-20261012.zip')
+    archive_path = require_private_path('research/' + 'evidence/gxw-authored-fbd-instances-20261012.zip')
     with zipfile.ZipFile(archive_path) as archive:
         prefix = 'application/application-'+name+'/'
         wanted = json.loads(archive.read(prefix+'saved-model.json'))
@@ -1823,6 +1861,7 @@ def test_authored_fbd_edit_preview_candidate_and_restart_match_cold_checked_snap
         restarted.close()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case,cpu', [('motion','Q06UDV'), ('mapping','Q03UDV')])
 def test_authored_import_history_does_not_replace_current_explicit_native_save(service, tmp_path, monkeypatch, case, cpu):
     import zipfile
@@ -1833,7 +1872,7 @@ def test_authored_import_history_does_not_replace_current_explicit_native_save(s
     from research.fbd_projection_replay import project_recorded_graph
     resource_lock = execution.DesktopResourceLock
     monkeypatch.setattr(execution, 'DesktopResourceLock', lambda: resource_lock(tmp_path/'native-replay.lock'))
-    path = private_path('research/' + 'evidence/gxw-authored-fbd-instances-20261012.zip')
+    path = require_private_path('research/' + 'evidence/gxw-authored-fbd-instances-20261012.zip')
     prefix = 'native-application/application-' + case + '/'
     with zipfile.ZipFile(path) as archive:
         files = {name.removeprefix(prefix): archive.read(name) for name in archive.namelist() if name.startswith(prefix)}
@@ -1912,6 +1951,7 @@ def _recorded_module_port_defaults(model_bytes, source):
     return model
 
 
+@pytest.mark.private_materials
 def test_menu_completion_application_uses_native_preview_and_save_then_reopens_current_ports(service, tmp_path, monkeypatch):
     import application.execution as execution
     resource_lock = execution.DesktopResourceLock
@@ -1980,6 +2020,7 @@ def test_menu_completion_application_uses_native_preview_and_save_then_reopens_c
         restarted.close()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu,menu_cpu', [
     ('FXU/FX2C', 'FXU/FX2C'), ('L02S', 'L02S/L02S-P'), ('L02', 'L02/L02-P'),
     ('L06', 'L06/L06-P'), ('L26', 'L26/L26-P'), ('L26-BT', 'L26-BT/L26-PBT'), ('FX3G', 'FX3G/FX3GC'),
@@ -2103,6 +2144,8 @@ def test_program_resource_fixed_ir_sections_preserve_actual_analysis_and_unknown
     assert parsed.logic.state_machines and parsed.logic.state_machines[0].transitions
     assert parsed.timing.timers['T0'].preset == 'K2'
     assert parsed.timing.coverage and parsed.timing.pulse_capture_assessments
+    assert any(finding.code == "PULSE_LOSS_WARNING" and finding.addresses == ["X2"]
+               for finding in parsed.analysis.findings)
     assert parsed.analysis.dependency_graph.writers['D100'] and parsed.analysis.findings
     assert parsed.timing.performance.estimate.is_exact is False
     assert parsed.timing.performance.supported is (plc_model == 'FX3U')
@@ -2137,6 +2180,7 @@ def test_program_resource_service_ir_and_recursive_ladder_preserve_nullable_fiel
     assert LadderDocument.model_json_schema()['properties']['rungs']['items']['$ref'].endswith('/LadderRung')
 
 
+@pytest.mark.private_materials
 def test_program_resource_fbd_catalog_and_port_edits_roundtrip_service_and_frozen_source(service):
     from gxw.editor import edit_draft, editor_catalog
     from integrations.web.program_contracts import FBDCatalog, FBDModel, FBDPortEdit, FBDParameterModel
@@ -2181,6 +2225,10 @@ def test_program_resource_named_parameter_maps_and_json_schema_properties_are_da
     catalog['parameter_schema'] = {'type': 'object', 'properties': {
         'token': {'type': 'string'}, '_state': {'type': 'object', 'properties': {'password': {'type': 'integer'}}}}}
     _roundtrip_program_resource(FBDCatalog, catalog)
+    from pydantic import ValidationError
+    for invalid in ({"id": "node"}, {"id": "rail", "kind": "other_rail"}):
+        with pytest.raises(ValidationError):
+            FBDParameterModel.model_validate({"networks": [{"nodes": [invalid]}]})
 
 
 @pytest.mark.parametrize('cpu,expected', [('unverified-cpu', {'unverified-cpu-connection-profile'}),
@@ -2197,6 +2245,7 @@ def test_program_resource_sfc_topology_issue_variants_keep_unresolved_reasons(cp
     assert SFCTopology.model_json_schema()['properties']['issues']['items']['$ref'].endswith('/SFCTopologyIssue')
 
 
+@pytest.mark.private_materials
 def test_program_resource_sfc_model_roundtrips_frozen_native_grid_without_semantic_promotion():
     from tests.test_native_validation import retained_sfc_diagnostic_witness
     from application.sfc import read_snapshot
@@ -2220,6 +2269,7 @@ def test_existing_function_authoring_keeps_interface_only_return_type_edits():
 
 
 
+@pytest.mark.private_materials
 def test_http_st_primary_gxw_version_can_edit_preview_save_and_reopen_an_existing_fbd(tmp_path,monkeypatch):
     from tests.test_gxw_structured_reader import offline_fbd_project
     from gxw.offline_project import read_offline_project
@@ -2343,15 +2393,17 @@ def test_fbd_required_language_rules_block_generation_without_a_bypass():
     from application.fbd import build_fbd_generation_context, catalog_snapshot
     from application.fbd_context import (FBD_RULE_TARGETS, FBDContextRuleError, language_rule_report)
     from gxw.object_model import default_baseline
+    from knowledge.mode import is_references_only
     report = language_rule_report('FX3U')
     assert report['status'] == 'verified' and report['mandatory_missing'] == []
     assert set(report['targets']) == set(FBD_RULE_TARGETS)
     assert 'FBD.TIMERS' not in FBD_RULE_TARGETS
     with pytest.raises(FBDContextRuleError) as failure:
         language_rule_report('FX5U')
-    assert {name for name in FBD_RULE_TARGETS if name + '(fbd_rule_coverage)' in str(failure.value)} == {
+    missing = set(FBD_RULE_TARGETS) if is_references_only() else {
         'FBD.LITERALS', 'FBD.INSTANCE.STATE', 'FBD.CONTROL_FLOW',
     }
+    assert {name for name in FBD_RULE_TARGETS if name + '(fbd_rule_coverage)' in str(failure.value)} == missing
     catalog = catalog_snapshot(default_baseline())
     with pytest.raises(FBDContextRuleError):
         build_fbd_generation_context('使用TON实现延时控制', plc_model='FX5U', catalog=catalog)
@@ -2405,6 +2457,7 @@ def test_fbd_call_bindings_read_nodes_and_calls_with_the_real_interface():
     assert all(row['template'] != 'contact' for row in rows)
 
 
+@pytest.mark.private_materials
 def test_fbd_source_context_carries_st_bodies_interfaces_and_callers_in_one_transaction():
     from application.fbd import build_fbd_generation_context, catalog_snapshot
     from application.fbd_context import source_program_context

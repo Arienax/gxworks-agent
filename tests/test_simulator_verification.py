@@ -2,6 +2,7 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+from tests.private_materials import private_cases, require_private_path
 from tools.offline_inputs import private_path
 import copy
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings, strategies as st
 
+from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 from plc.ir import build_plc_ir, canonical_sha256
 from application.session import ProjectSession as SessionStore
 from simulator import InMemoryTestBackend, PLCTestRunner, SimulatorRegressionService
@@ -19,7 +21,28 @@ from simulator.verification import (
 )
 
 
-@pytest.mark.parametrize("case", json.loads((private_path('benchmarks/composition_calibration.json')).read_text(encoding="utf-8"))["cases"], ids=lambda row: row["id"])
+# The external instruction store and the bundled executor report incomplete
+# evidence differently. The selected store, not the checkout path, decides.
+HAS_INSTRUCTION_STORE = DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store
+INCOMPLETE = 'unverified' if HAS_INSTRUCTION_STORE else 'insufficient_trace_evidence'
+
+
+def _assert_missing_st_facts(report, opcode):
+    assert report['status'] == 'insufficient_trace_evidence'
+    assert report['execution_status'] == 'source_cannot_be_executed'
+    assert report['coverage']['traces_tested'] == 0 and not report['violations']
+    assert [item['reason'] for item in report['unsupported_or_missing']] == [
+        'PLC_RULE_COVERAGE:instruction_facts_missing:' + opcode]
+
+
+def _assert_missing_constraint_facts(report, opcode):
+    assert report['status'] == 'unverified' and not report['checks']
+    finding, = report['findings']
+    assert finding['code'] == 'PLC_RULE_COVERAGE' and finding['message'] == 'instruction_facts_missing:' + opcode
+
+
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(lambda: json.loads((private_path('benchmarks/composition_calibration.json')).read_text(encoding="utf-8"))["cases"]), ids=lambda row: row["id"])
 def test_frozen_mutation_calibration_has_execution_witness_and_correct_alternatives(case):
     from simulator.calibration import replay_calibration
     programs = {role: _bounded_ladder(*rungs) for role, rungs in case["programs"].items()}
@@ -32,11 +55,12 @@ def test_frozen_mutation_calibration_has_execution_witness_and_correct_alternati
     assert mutant["native_compile"] == "not_executed"
 
 
+@pytest.mark.private_materials
 def test_calibration_retains_unsupported_execution_and_structural_failures():
     import json
     from pathlib import Path
     from simulator.calibration import replay_calibration, calibration_summary
-    case = json.loads((private_path('benchmarks/composition_calibration.json')).read_text(encoding="utf-8"))["cases"][0]
+    case = json.loads(require_private_path('benchmarks/composition_calibration.json').read_text(encoding="utf-8"))["cases"][0]
     programs = {"reference": _bounded_ladder(*case["programs"]["reference"]),
                 "mutant": _bounded_ladder((["NO M9"], ["COIL M0"]))}
     record = replay_calibration(case, programs)
@@ -115,11 +139,8 @@ def test_reviewed_boolean_control_needs_no_unrelated_startup_fact(language,model
     program=({'st_code':'M20 := M0 AND NOT(M1);'} if language=='st' else _bounded_ladder((['NO M0','NC M1'],['COIL M20'])))
     report=check_bounded_traces(program,spec,[trace])
     assert report['status']=='no_violation_found_in_tested_scope',report
-    if model == 'Q03UDV':
-        assert report['first_scan_fact']['available'] is True
-        assert report['first_scan_fact']['devices'] == ['SM402']
-    else:
-        assert report['first_scan_fact']['available'] is False
+    assert report['first_scan_fact']['available'] is True
+    assert report['first_scan_fact']['devices'] == (['M8002'] if model.startswith('FX') else ['SM402'])
     assert not report['unsupported_or_missing']
     wrong=({'st_code':'IF M1 THEN M20 := FALSE; END_IF; M20 := M0;'} if language=='st' else
            _bounded_ladder((['NO M1'],['RST M20']),(['NO M0'],['COIL M20'])))
@@ -140,27 +161,29 @@ def test_q03udv_first_scan_is_bound_to_scan_context(context, available):
     assert fact['available'] is available
     assert fact['devices'] == ['SM402']
     for model in ('Q03UDE', 'FX1S', 'L02'):
-        assert first_scan_fact(model, context)['available'] is False
+        assert first_scan_fact(model, context)['available'] is available
 
 
-@pytest.mark.parametrize('model',['FX1NC','Q03UD','L02S','FX2N/FX2NC'])
+@pytest.mark.parametrize('model',['QJ72LP25/QJ72BR15(RemoteI/O)', 'Q04UDV/FX3U', 'L04SH', 'R16NCCPU'])
 def test_reviewed_control_groups_never_supply_facts_to_unreviewed_members(model):
     from simulator.bounded import check_bounded_traces
     from plc.runtime_semantics import control_runtime_facts
     assert not control_runtime_facts(model)
     report=check_bounded_traces(_bounded_ladder((['NO M0'],['COIL M20'])),_bounded_spec([],model),
         [{'initial':{'M20':False},'frames':[{'inputs':{'M0':True}}]}])
-    assert report['status']=='unverified' and report['coverage']['traces_tested']==0
+    assert report['status'] == INCOMPLETE and report['coverage']['traces_tested'] == 0
 
 
 @pytest.mark.parametrize('model',['FX1S','Q03UDE','L26-BT'])
 def test_missing_startup_semantics_still_block_initialization_claims(model):
     from simulator.bounded import check_bounded_traces
     spec=_bounded_spec([_bounded_row('boot','initialize',values={'M20':False})],model)
+    spec['selected_approach']['construction_plan']['execution_context'].pop('program_type')
     report=check_bounded_traces(_bounded_ladder((['NO M0'],['RST M20'])),spec,
         [{'initial':{'M20':True},'frames':[{'inputs':{'M0':True}}]}])
-    assert report['status']=='unverified'
-    assert 'first_scan_condition_unverified' in report['checks'][0]['reasons']
+    assert report['status'] == INCOMPLETE
+    reason = 'first_scan_condition_unverified' if HAS_INSTRUCTION_STORE else 'first_scan_conditions_missing'
+    assert reason in report['checks'][0]['reasons']
 
 
 @pytest.mark.parametrize('binding',[None, {'address':'M0','kind':'D'}])
@@ -186,7 +209,7 @@ def test_definition_of_a_device_does_not_grant_unreviewed_bit_view(cpu,device):
     assert resolve_device_definition(device,cpu,context=spec['hardware_profile'])['value_type'] is None
     result=check_bounded_traces({'st_code':f'M20 := {device};'},spec,
         [{'initial':{'M20':False},'frames':[{'inputs':{device:True}}]}])
-    assert result['status']=='unverified' and result['coverage']['traces_tested']==0
+    assert result['status'] == INCOMPLETE and result['coverage']['traces_tested'] == 0
 
 
 @pytest.mark.parametrize('input_address', ['X0','M0','S0'])
@@ -236,11 +259,10 @@ def test_st_if_samples_guard_once_and_unknown_branch_taints_writes():
 
 
 def test_st_unsupported_body_remains_unverified_even_for_trivial_assertion():
-    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     from simulator.bounded import check_confirmed_behavior
     spec=_bounded_spec([_bounded_row('check','assertion',when=_bounded_expr('constant',value=True),predicate=_bounded_expr('constant',value=True))])
     result=check_confirmed_behavior({'st_code':'FOR i := 0 TO 2 DO M20 := TRUE; END_FOR;'},spec)
-    if DEFAULT_INSTRUCTION_REGISTRY.has_selected_owner_store:
+    if HAS_INSTRUCTION_STORE:
         assert result['status'] == result['execution_status'] == 'unverified'
     else:
         assert result['status'] == 'insufficient_trace_evidence'
@@ -260,6 +282,9 @@ def test_filter_scope_is_not_an_execution_condition(language,mutant):
         {'inputs':{'M0':True,'X0':False}}, {'inputs':{'M0':False,'X0':True}}],
         'expectations':[{'scan':i,'requirement_id':'filter','predicate':expected(v)} for i,v in enumerate([17,5,5])]}
     result=check_bounded_traces(program,_bounded_spec([],'FX1N'),[trace])
+    if language == 'st' and not HAS_INSTRUCTION_STORE:
+        _assert_missing_st_facts(result, 'MOV')
+        return
     assert result['status']==('violated' if mutant else 'no_violation_found_in_tested_scope'),result
     if mutant:
         assert result['violations'][0]['scan']==1 and result['violations'][0]['writes']==[]
@@ -275,7 +300,10 @@ def test_l02_transfer_preserves_doubleword_order_and_unknown_high_word(language,
     trace={'initial':{'SD1880':0x5678,'SD1881':high,'D100':0,'D101':0},'frames':[{'inputs':{'M0':True}}, {'inputs':{'M0':False}}],
         'expectations':[{'scan':i,'requirement_id':'words','predicate':predicate} for i in range(2)]}
     result=check_bounded_traces(program,_bounded_spec([],'L02'),[trace])
-    assert result['status']==('unverified' if high is None else 'no_violation_found_in_tested_scope'),result
+    if language == 'st' and not HAS_INSTRUCTION_STORE:
+        _assert_missing_st_facts(result, 'DMOV')
+        return
+    assert result['status'] == (INCOMPLETE if high is None else 'no_violation_found_in_tested_scope'), result
 
 
 @pytest.mark.parametrize('opcode', ['PLS', 'PLF'])
@@ -306,6 +334,10 @@ def test_disabled_pulse_establishes_history_before_read_modify_write():
     values = []
     for active in (False, True, True, False, True):
         values.append(machine.scan({'inputs': {'X0': active}})['after']['D0'])
+    if not HAS_INSTRUCTION_STORE:
+        assert values == [None] * 5
+        assert [gap['reason'] for gap in machine.gaps] == ['LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:INC'] * 5
+        return
     assert values == [0, 1, 1, 1, 2]
     assert not machine.gaps
 
@@ -338,7 +370,7 @@ def test_bounded_check_does_not_execute_with_missing_or_conflicting_cpu(conflict
         spec.pop('plc_model')
         reason='missing_cpu_control_facts'
     result=check_bounded_traces(program,spec,[{'initial':{'M100':True},'frames':[{'inputs':{}}]}])
-    assert result['status']=='unverified' and result['coverage']['traces_tested']==0
+    assert result['status'] == INCOMPLETE and result['coverage']['traces_tested'] == 0
     assert result['checks'][0]['reasons']==[reason]
     assert not result['violations'] and not result['activation_blocked']
 
@@ -399,11 +431,16 @@ def test_bounded_unknown_memory_and_unsupported_instruction_are_not_zero_or_pass
     from simulator.bounded import check_bounded_traces
     spec = _bounded_spec([_bounded_row('must_run', 'assertion', when=_bounded_expr('constant', value=True), predicate=_bounded_expr('device', name='Y0'))])
     missing = _bounded_ladder((['NO M9'], ['COIL Y0']))
-    assert check_bounded_traces(missing, spec, [{'initial': {}, 'frames':[{'inputs':{}}]}])['status'] == 'unverified'
+    assert check_bounded_traces(missing, spec, [{'initial': {}, 'frames':[{'inputs':{}}]}])['status'] == INCOMPLETE
     unknown = _bounded_ladder(([], ['VENDOR_UNKNOWN M0']), ([], ['COIL Y0']))
     report = check_bounded_traces(unknown, spec, [{'initial':{},'frames':[{'inputs':{}}]}])
-    assert report['status'] == 'unverified'
-    assert any(r['reason'] == 'unknown_instruction_write_scope' for r in report['unsupported_or_missing'])
+    if HAS_INSTRUCTION_STORE:
+        assert report['status'] == 'unverified'
+        assert any(r['reason'] == 'unknown_instruction_write_scope' for r in report['unsupported_or_missing'])
+    else:
+        assert report['status'] == 'execution_blocked'
+        assert report['execution_status'] == 'blocked_instruction_not_bundled'
+        assert report['unsupported_or_missing'][0]['reason'] == 'LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:VENDOR_UNKNOWN'
 
 
 @pytest.mark.parametrize('model,address,opcode,elapsed,preset,expected', [
@@ -433,6 +470,10 @@ def test_segd_official_all_hex_glyphs_preserve_upper_destination_byte(digit, seg
     machine = ScanMachine(_bounded_ladder((['NO X0'], ['SEGD D0 D10'])), plc_model='FX3U',
         initial={'X0':False, 'D0':source, 'D10':upper*256+255}, execution_context={'program_type':'scan'})
     actual = machine.scan({'inputs':{'X0':True}})['after']['D10']
+    if not HAS_INSTRUCTION_STORE:
+        assert actual is None
+        assert [gap['reason'] for gap in machine.gaps] == ['LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:SEGD']
+        return
     assert actual == upper*256+expected
     assert not machine.gaps
     assert machine.scan({'inputs':{'X0':False}})['after']['D10'] == actual
@@ -461,7 +502,7 @@ def test_digit_specified_transfer_crosses_octal_boundary_and_preserves_neighbour
 
 
 @pytest.mark.parametrize('enabled_at_reset', [False, True])
-def test_timer_reset_uses_explicit_reset_instant_only_when_already_running(enabled_at_reset):
+def test_fx_timer_reset_is_held_until_the_reset_instruction_executes_off(enabled_at_reset):
     from simulator.bounded import ScanMachine
     machine = ScanMachine(_bounded_ladder((['NO X0'],['OUT T0 K10']),(['NO X1'],['RST T0'])),
         plc_model='FX3U', initial={'T0':0,'T0.contact':False}, execution_context={'program_type':'scan'})
@@ -469,7 +510,11 @@ def test_timer_reset_uses_explicit_reset_instant_only_when_already_running(enabl
     result = machine.scan({'timestamp_ms':500,'inputs':{'X0':enabled_at_reset,'X1':True}})
     assert result['after']['T0'] == 0 and result['after']['T0.contact'] is False
     result = machine.scan({'timestamp_ms':600,'inputs':{'X0':True,'X1':False}})
-    assert result['after']['T0'] == (1 if enabled_at_reset else 0)
+    # JY997D16601-R pp.218,232. OUT precedes RST, so this scan
+    # evaluates the timer while the reset image is still set.
+    assert result['after']['T0'] == 0 and not result['after']['T0.contact']
+    result = machine.scan({'timestamp_ms':700,'inputs':{'X0':True,'X1':False}})
+    assert result['after']['T0'] == 1
     assert not machine.gaps
 
 
@@ -486,8 +531,9 @@ def test_digit_specified_unknown_inputs_and_other_cpu_remain_unverified(damage):
 def test_segd_device_access_includes_the_occupied_group_with_cpu_radix():
     from plc.ir import analyze_instruction_access
     reads,writes = analyze_instruction_access('SEGD',['D0','K2Y7'],plc_model='FX3U')
-    assert set(writes) == {'Y7','Y10','Y11','Y12','Y13','Y14','Y15','Y16'}
-    assert set(reads) >= set(writes) | {'D0'}
+    group = {'Y7','Y10','Y11','Y12','Y13','Y14','Y15','Y16'}
+    assert set(writes) == (group if HAS_INSTRUCTION_STORE else set())
+    assert set(reads) >= group | {'D0'}
     assert not analyze_instruction_access('SEGD',['D0','K2Y7'],plc_model='FX5U')[1]
 
 
@@ -556,11 +602,11 @@ def test_bounded_trace_budget_and_scans_are_explicit():
     row = _bounded_row('ok','assertion',when=_bounded_expr('constant',value=True),predicate=_bounded_expr('constant',value=True))
     trace = {'initial':{},'frames':[{'inputs':{}}]}
     report = check_bounded_traces(_bounded_ladder(([],['COIL M0'])), _bounded_spec([row]), [trace]*3, max_traces=2)
-    assert report['status'] == 'unverified'
+    assert report['status'] == INCOMPLETE
     assert report['coverage']['budget_exhausted']
     report = check_bounded_traces(_bounded_ladder(([],['COIL M0'])), _bounded_spec([row]), [{'initial':{},'frames':[{}]*9}])
     assert report['coverage']['traces_tested'] == 0
-    assert report['status'] == 'unverified'
+    assert report['status'] == INCOMPLETE
 
 
 @pytest.mark.parametrize('model',['FX3U','FX5U'])
@@ -599,7 +645,7 @@ def test_uncertain_write_is_not_a_confirmed_duplicate_transition(model):
     ladder = _bounded_ladder(([],['SET M100']),(['NO X9'],['RST M100']))
     trace = {'starts_in_run':False,'initial':{'M100':False},'frames':[{'inputs':{}}]}
     result = check_bounded_traces(ladder,_bounded_spec([row],model),[trace])
-    assert result['status'] == 'unverified' and not result['activation_blocked']
+    assert result['status'] == INCOMPLETE and not result['activation_blocked']
     assert not result['violations']
     assert result['checks'][0]['unknown_observations'] == 1
 
@@ -615,7 +661,7 @@ def test_bit_group_transfer_checks_fx3u_and_keeps_other_cpu_unverified(model):
     result = check_bounded_traces(ladder,_bounded_spec([row],model),[trace])
     # The source-scoped FX3U transfer copies X1 to M121. Missing support for
     # another CPU must still never turn supplied initial memory into a fault.
-    assert result['status'] == ('no_violation_found_in_tested_scope' if model == 'FX3U' else 'unverified')
+    assert result['status'] == ('no_violation_found_in_tested_scope' if model == 'FX3U' else INCOMPLETE)
     assert not result['activation_blocked']
     assert not result['violations']
     if model == 'FX5U':
@@ -632,7 +678,8 @@ def test_unsupported_digit_transfer_invalidates_all_destination_bits_only():
     assert {address: result['after'][address] for address in initial} == {
         'M119': True, 'M120': None, 'M121': None, 'M122': None, 'M123': None, 'M124': True,
     }
-    assert [gap['reason'] for gap in machine.gaps] == ['constraint_unverified:MOV']
+    reason = 'constraint_unverified:MOV' if HAS_INSTRUCTION_STORE else 'transfer_device_outside_local_execution_scope:K1X0'
+    assert [gap['reason'] for gap in machine.gaps] == [reason]
 
 
 def test_fx5u_mov_keeps_sfc_step_group_rules_out_of_ordinary_ladder():
@@ -642,12 +689,15 @@ def test_fx5u_mov_keeps_sfc_step_group_rules_out_of_ordinary_ladder():
         result = check_instruction_constraints('MOV', {'$OPERANDS': [source, 'D100']},
             plc_model='FX5U', language='ladder',
             context={'project_mode': 'native_ladder_instruction', 'program_context': 'ladder'})
+        if not HAS_INSTRUCTION_STORE:
+            _assert_missing_constraint_facts(result, 'MOV')
         return {row['status'] for row in result['checks']
                 if 'batch_reading_the_status_of_steps' in row['fact_id']}
 
-    assert sfc_checks('K17') == {'not_applicable'}
-    assert sfc_checks('D0') == {'not_applicable'}
-    assert sfc_checks('S0') == {'not_applicable', 'unverified'}
+    for source in ('K17', 'D0', 'D0Z0'):
+        assert sfc_checks(source) == ({'not_applicable'} if HAS_INSTRUCTION_STORE else set())
+    for source in ('S0', 'S0Z0', 'D0Z24'):
+        assert sfc_checks(source) == ({'not_applicable', 'unverified'} if HAS_INSTRUCTION_STORE else set())
 
 
 def test_generated_trace_domain_reports_budget_cutoff_and_checker_exceptions(monkeypatch):
@@ -660,11 +710,11 @@ def test_generated_trace_domain_reports_budget_cutoff_and_checker_exceptions(mon
     spec = _bounded_spec([row])
     result = bounded.check_bounded_traces(_bounded_ladder(([],['COIL Y0'])),spec,
         bounded.finite_behavior_traces(spec,max_traces=2),max_traces=2)
-    assert result['coverage']['budget_exhausted'] and result['status'] == 'unverified'
+    assert result['coverage']['budget_exhausted'] and result['status'] == INCOMPLETE
     def broken(*args,**kwargs): raise RuntimeError('fixture')
     monkeypatch.setattr(bounded.ScanMachine,'scan',broken)
     result = bounded.check_bounded_traces(_bounded_ladder(([],['COIL Y0'])),spec,[{'initial':{},'frames':[{}]}])
-    assert result['status'] == 'unverified' and result['checker_exceptions'][0]['reason'] == 'checker_exception'
+    assert result['status'] == INCOMPLETE and result['checker_exceptions'][0]['reason'] == 'checker_exception'
 
 
 def test_independent_frozen_clock_progress_cannot_be_satisfied_by_all_off():
@@ -845,8 +895,33 @@ def test_action_only_run_is_not_behavioral_verification():
         "steps": [{"set": {"X0": 1}}],
     }]})
     result = _result(suite)
-    assert result["status"] == "passed"  # The runner did complete its actions.
+    assert result["status"] == "executed" and not result["passed"]
+    assert result["verification_status"] == "unverified"
     assert evaluate_suite_result(suite, result)["category"] == "incomplete"
+
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_self_written_readback_is_debug_information_not_program_evidence(value):
+    suite = normalize_test_suite({"tests": [dict(name="loopback", initial={"X0": 0},
+        steps=[dict(set={"X0": 1}, expect={"X0": value})])]})
+    result = _result(suite)
+    assert result["coverage"]["self_written_assertions"] == ["X0"]
+    assert not result["verified"] and result["passed"] == bool(value)
+    if value:
+        assert result["verification_status"] == "self_written_only"
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert "self_written_only" in verdict["detail"]
+
+
+@pytest.mark.parametrize("allowed", [[1], [0]])
+def test_invariant_on_an_input_set_by_the_test_cannot_authorize_repair(allowed):
+    suite = normalize_test_suite({"tests": [dict(name="own", initial={"M0": 1}, steps=[dict(sample=True)],
+        invariants=[dict(type="state_constraint", device="M0", allowed=allowed)])]})
+    result = _result(suite)
+    assert result["passed"] == (allowed == [1]) and not result["verified"]
+    verdict = evaluate_suite_result(suite, result)
+    assert not verdict["program_repair_allowed"] and "self_written_only" in verdict["detail"]
 
 
 def test_changed_expectation_cannot_reuse_run_with_same_case_and_step_names():
@@ -883,6 +958,176 @@ def test_assertion_and_invariant_failures_are_reviewable():
     verification = evaluate_suite_result(suite, result)
     assert verification["category"] == "invariant"
     assert verification["program_repair_allowed"]
+
+
+@pytest.mark.parametrize("phase", ["expect", "wait_for"])
+def test_transient_mutex_violation_blocks_delivery_even_if_assertions_pass(phase):
+    from application.engineering_delivery import gx2_delivery, gx2_scenarios
+    from simulator.observation import recorded_observation
+
+    polls = []
+
+    class Transient(InMemoryTestBackend):
+        def read_many(self, addresses):
+            values = super().read_many(addresses)
+            if "D20" not in addresses:  # Complete samples are always normal.
+                polls.append(addresses)
+                values.update({key: int(len(polls) == 1) for key in addresses})
+            return values
+
+    step = {"expect": {"Y0": 1}} if phase == "expect" else {"wait_for": {"Y0": 0, "Y1": 0}}
+    suite = normalize_test_suite({"tests": [dict(name="mutex", trace_devices=["D20"], steps=[step],
+        invariants=[dict(type="mutual_exclusion", devices=["Y0", "Y1"])])]})
+    result = _result(suite, Transient())
+    case, = result["results"]
+    assert polls == [["Y0", "Y1"]] * (1 if phase == "expect" else 2)
+    assert all(item["passed"] for item in case["assertions"])
+    assert case["status"] == result["status"] == "failed"
+    assert not case["verified"] and not result["verified"]
+    violation, = case["invariant_violations"]
+    assert violation["values"] == {"Y0": 1, "Y1": 1}
+    trace = next(row for row in case["trace"] if row["event"] == phase)
+    assert trace["values"] == {"Y0": int(phase == "expect"), "Y1": int(phase == "expect")}
+    full = [row for row in case["trace"] if row["event"].endswith("sample")]
+    assert all(row["values"] == {"Y0": 0, "Y1": 0, "D20": 0} for row in full)
+    assert recorded_observation(suite, result)["sample_count"] == len(full)
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "failed" and verdict["category"] == "invariant"
+    assert verdict["program_repair_allowed"]
+    scenarios = gx2_scenarios(dict(binding={"run_id": "run"}, suite=suite, result=result,
+                                   verification=verdict), program=None)
+    assert scenarios[0]["failure"]["kind"] == "invariant"
+    assert gx2_delivery("p", {"id": "v"}, scenarios=scenarios)["goal_status"] == "failed"
+
+
+@pytest.mark.parametrize("fault", [
+    dict(type="stuck_off", device="X0", at_ms=100),
+    dict(type="signal_delay", device="X0", at_ms=10, delay_ms=5),
+    dict(type="signal_bounce", device="X0", at_ms=10, duration_ms=10, interval_ms=2),
+])
+def test_unapplied_fault_cannot_verify_a_successful_assertion(fault):
+    suite = normalize_test_suite({"tests": [dict(name="missing", initial={"X0": 0},
+        fault_injections=[fault], steps=[dict(at_ms=20, expect={"Y0": 0})])]})
+    result = _result(suite)
+    case, = result["results"]
+    assert result["status"] == case["status"] == "error" and case["code"] == "fault_not_applied"
+    assert not result["verified"] and not case["verified"] and "X0" in case["error"]
+    assert case["assertions"][0]["passed"] and any(row["event"] == "final_sample" for row in case["trace"])
+    execution, = case["fault_executions"]
+    assert execution["activated"] is (fault["at_ms"] == 10) and not execution["effective"]
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.missing.fault_injections"
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "extra", "ineffective", "wrong_device",
+                                    "wrong_type", "wrong_time", "not_activated", "no_write", "no_interception"])
+def test_fault_evidence_must_match_every_declaration_even_on_a_claimed_pass(damage):
+    suite = normalize_test_suite({"tests": [dict(name="injected", initial={"X0": 0, "X1": 0},
+        fault_injections=[dict(type="stuck_off", device="X0", at_ms=5),
+                          dict(type="signal_delay", device="X1", at_ms=5, delay_ms=2)],
+        steps=[dict(at_ms=10, set={"X1": 1}), dict(at_ms=20, expect={"Y0": 0})])]})
+    result = _result(suite)
+    assert result["verified"] and evaluate_suite_result(suite, result)["status"] == "passed"
+    case, = result["results"]
+    executions = case["fault_executions"]
+    if damage == "missing":
+        del case["fault_executions"]
+    elif damage == "duplicate":
+        executions[1] = executions[0]
+    elif damage == "extra":
+        executions.append(executions[0])
+    elif damage == "no_interception":
+        executions[1]["intercepted_writes"] = 0
+    else:
+        executions[0].update({
+            "ineffective": dict(effective=False), "wrong_device": dict(device="X2"),
+            "wrong_type": dict(type="stuck_on"), "wrong_time": dict(planned_at_ms=9),
+            "not_activated": dict(activated=False), "no_write": dict(applied_writes=0),
+        }[damage])
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.injected.fault_injections"
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+
+
+@pytest.mark.parametrize("expected", [0, 1])
+def test_saved_disconnect_error_overrides_pass_and_repair_claims(expected):
+    suite = normalize_test_suite({"tests": [dict(name="dirty", steps=[dict(expect={"Y0": expected})])]})
+    result = _result(suite)
+    assert result["status"] == ("failed" if expected else "passed")
+    result["results"][0]["trace"].append(dict(event="disconnect_error", at_ms=0, error="restore failed"))
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.dirty.disconnect_error"
+
+
+def test_missing_fault_execution_blocks_a_run_even_without_behavioral_checks():
+    suite = normalize_test_suite({"tests": [dict(name="no_checks", initial={"X0": 0},
+        fault_injections=[dict(type="stuck_on", device="X0", at_ms=5)],
+        steps=[dict(at_ms=10, sample=True)])]})
+    result = _result(suite)
+    assert result["status"] == "executed" and not result["verified"]
+    del result["results"][0]["fault_executions"]
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.no_checks.fault_injections"
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+
+
+@pytest.mark.parametrize("phase,category", [
+    ("connect", "environment"), ("initial_write", "setup"), ("stimulus_write", "setup"),
+    ("initial_and_cleanup", "setup"), ("disconnect", "environment"),
+])
+def test_fault_receipts_do_not_override_primary_failure(phase, category):
+    from simulator.gateway import GatewayUnavailableError
+
+    class Broken(InMemoryTestBackend):
+        def connect(self):
+            if phase == "connect":
+                raise GatewayUnavailableError("offline")
+            return super().connect()
+
+        def write_many(self, values):
+            if (phase in {"initial_write", "initial_and_cleanup"} and values.get("M0") == 0
+                    or phase == "stimulus_write" and values.get("M0") == 1):
+                raise RuntimeError("write rejected")
+            super().write_many(values)
+
+        def disconnect(self):
+            super().disconnect()
+            if phase == "disconnect":
+                raise GatewayUnavailableError("gateway closed")
+            if phase == "initial_and_cleanup":
+                raise RuntimeError("cleanup failed")
+
+    suite = normalize_test_suite({"tests": [dict(name="fault", initial={"X0": 0, "M0": 0},
+        fault_injections=[dict(type="stuck_on", device="X0", at_ms=10)],
+        steps=[dict(at_ms=5, set={"M0": 1}), dict(at_ms=15, expect={"Y0": 0})])]})
+    result = _result(suite, Broken())
+    case, = result["results"]
+    assert case["status"] == ("unavailable" if category == "environment" else "error")
+    assert case["fault_executions"][0]["effective"] is (phase == "disconnect")
+    if phase == "initial_and_cleanup":
+        assert case["setup_stage"] == "initial_write" and case["cleanup_error"] == "cleanup failed"
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert verdict["category"] == category and verdict["detail"] == ""
+
+
+@pytest.mark.parametrize("status,damage", [("failed", "fault_injections"), ("executed", "disconnect_error")])
+def test_invalid_fault_or_cleanup_evidence_blocks_nonpassing_claims(status, damage):
+    step = dict(at_ms=5, sample=True) if status == "executed" else dict(at_ms=5, expect={"Y0": 1})
+    suite = normalize_test_suite({"tests": [dict(name="fault", initial={"X0": 0},
+        fault_injections=[dict(type="stuck_off", device="X0")], steps=[step])]})
+    result = _result(suite)
+    assert result["status"] == status
+    case, = result["results"]
+    if damage == "disconnect_error":
+        case["trace"].append(dict(event="disconnect_error", at_ms=5, error="cleanup failed"))
+    else:
+        del case["fault_executions"]
+    verdict = evaluate_suite_result(suite, result)
+    assert verdict["status"] == "blocked" and not verdict["program_repair_allowed"]
+    assert verdict["category"] == "runtime" and verdict["detail"] == "results.fault." + damage
 
 
 @pytest.mark.parametrize("phase,category", [
@@ -1047,7 +1292,7 @@ def test_legacy_record_remains_readable_without_migration_or_new_verdict(version
     ('CASE D0 OF -1,0: D0:=2; 1..3: D0:=4; ELSE D0:=0; END_CASE;', [2,4]),
     ('TYPE RecordType:STRUCT Value:INT; END_STRUCT; END_TYPE PROGRAM MAIN VAR item:RecordType; values:ARRAY[-1..1] OF INT:=[2,4,6]; END_VAR item.Value:=values[0]; D0:=item.Value; END_PROGRAM', [4,4]),
     ('FUNCTION Twice:INT VAR_INPUT A:INT; END_VAR Twice:=A*2; END_FUNCTION PROGRAM MAIN D0:=Twice(3); END_PROGRAM', [6,6]),
-    ('FUNCTION_BLOCK Accumulate VAR_INPUT Amount:INT; END_VAR VAR_OUTPUT Sum:INT:=0; END_VAR Sum:=Sum+Amount; END_FUNCTION_BLOCK PROGRAM MAIN VAR instance:Accumulate; END_VAR instance(Amount:=2); D0:=instance.Sum; END_PROGRAM', [2,4]),
+    ('FUNCTION_BLOCK Accumulate VAR_INPUT Amount:INT; END_VAR VAR_OUTPUT RunningTotal:INT:=0; END_VAR RunningTotal:=RunningTotal+Amount; END_FUNCTION_BLOCK PROGRAM MAIN VAR instance:Accumulate; END_VAR instance(Amount:=2); D0:=instance.RunningTotal; END_PROGRAM', [2,4]),
     ('FUNCTION_BLOCK Increment VAR_IN_OUT Value:INT; END_VAR Value:=Value+1; END_FUNCTION_BLOCK PROGRAM MAIN VAR instance:Increment; count:INT:=0; END_VAR instance(Value:=count); D0:=count; END_PROGRAM', [1,2]),
 ])
 def test_st_extended_control_and_scoped_storage_execute_in_shared_machine(source,expected):
@@ -1059,6 +1304,21 @@ def test_st_extended_control_and_scoped_storage_execute_in_shared_machine(source
         observation=machine.scan({'inputs':{}})
         assert not machine.gaps,machine.gaps
         assert observation['after']['D0']==value
+
+
+def test_fx_structured_fb_reserved_output_is_reported_before_execution():
+    from plc.st_frontend import STUncovered
+    from plc.st_validation import bounded_st_instructions, inspect_st_program
+
+    # SH-080782ENG-O, Appendix 2. SUM is FNC 43 on this FXCPU.
+    source = ('FUNCTION_BLOCK Accumulate VAR_INPUT Amount:INT; END_VAR '
+              'VAR_OUTPUT Sum:INT:=0; END_VAR Sum:=Sum+Amount; END_FUNCTION_BLOCK '
+              'PROGRAM MAIN VAR instance:Accumulate; END_VAR instance(Amount:=2); '
+              'D0:=instance.Sum; END_PROGRAM')
+    inspection = inspect_st_program(source, plc_model='FX3U')
+    assert any(row['code'] == 'ST_RESERVED_NAME' for row in inspection['findings'])
+    with pytest.raises(STUncovered, match='ST_RESERVED_NAME'):
+        bounded_st_instructions(source, plc_model='FX3U')
 
 
 @pytest.mark.parametrize('source,value,expected', [
@@ -1188,12 +1448,16 @@ def test_device_column_qualification_does_not_block_verified_ordinary_arithmetic
     from simulator.bounded import ScanMachine
     ladder = _bounded_ladder((['NO X0'], ['APP ADD D20 D21 D22']))
     reports = inspect_ladder_constraints(ladder, plc_model='FX3U')
+    machine = ScanMachine(ladder, plc_model='FX3U', initial={'D20': 17, 'D21': 6, 'D22': 0}, execution_context={})
+    machine.scan({'inputs': {'X0': True}})
+    if not HAS_INSTRUCTION_STORE:
+        assert not reports and machine.memory['D22'] is None
+        assert [gap['reason'] for gap in machine.gaps] == ['LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:ADD']
+        return
     contact, addition = reports
     assert contact['status'] == 'unverified'
     assert {row['message'] for row in contact['findings']} == {'constraint_not_formalized'}
     assert addition['status'] == 'passed'
-    machine = ScanMachine(ladder, plc_model='FX3U', initial={'D20': 17, 'D21': 6, 'D22': 0}, execution_context={})
-    machine.scan({'inputs': {'X0': True}})
     assert machine.memory['D22'] == 23
     assert not machine.gaps
 
@@ -1205,7 +1469,11 @@ def test_shared_dynamic_constraints_read_the_verified_double_word_width(high_wor
     machine = ScanMachine({'rungs': []}, plc_model='FX3U',
         initial={'D0': 0, 'D1': high_word, 'D2': 1, 'D3': 0},
         execution_context={'hardware': {'output_type': 'transistor'}})
-    if failed:
+    if not HAS_INSTRUCTION_STORE:
+        with pytest.raises(UnknownInstructionSemantics) as captured:
+            machine._check_constraints('DPLSY', ['D0', 'D2', 'Y0'])
+        _assert_missing_constraint_facts(captured.value.constraint_report, 'DPLSY')
+    elif failed:
         with pytest.raises(UnknownInstructionSemantics) as captured:
             machine._check_constraints('DPLSY', ['D0', 'D2', 'Y0'])
         assert captured.value.constraint_report['status'] == 'failed'
@@ -1215,7 +1483,7 @@ def test_shared_dynamic_constraints_read_the_verified_double_word_width(high_wor
 
 
 def test_hexadecimal_constraints_match_signed_instruction_values_in_static_and_dynamic_checks():
-    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    from plc.instruction_definition import UnknownInstructionSemantics
     from plc.instruction_constraints import literal_operand_values, check_instruction_constraints
     from simulator.bounded import ScanMachine
     operands = ['HFFFF', 'Y2', 'Y4']
@@ -1223,11 +1491,18 @@ def test_hexadecimal_constraints_match_signed_instruction_values_in_static_and_d
     values = literal_operand_values(form.spec, operands)
     assert values['$0'] == -1
     hardware = {'output_type': 'transistor'}
-    assert check_instruction_constraints('PLSV', values, plc_model='FX3U', language='ladder',
+    report = check_instruction_constraints('PLSV', values, plc_model='FX3U', language='ladder',
         context={'hardware': hardware, 'project_mode': 'native_ladder_instruction',
-                 'program_context': 'ladder'})['status'] == 'passed'
+                 'program_context': 'ladder'})
     machine = ScanMachine({'rungs': []}, plc_model='FX3U', initial={},
         execution_context={'hardware': hardware})
+    if not HAS_INSTRUCTION_STORE:
+        _assert_missing_constraint_facts(report, 'PLSV')
+        with pytest.raises(UnknownInstructionSemantics) as captured:
+            machine._check_constraints('PLSV', operands)
+        _assert_missing_constraint_facts(captured.value.constraint_report, 'PLSV')
+        return
+    assert report['status'] == 'passed'
     machine._check_constraints('PLSV', operands)
 
 

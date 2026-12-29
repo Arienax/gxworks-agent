@@ -18,6 +18,44 @@ from knowledge.scope import row_in_scope
 MAX_TOP_K = 50
 
 
+def _current_fx1_numbering(result):
+    """Supersede the withdrawn English FX-to-FX1 mapping, including ranked hits."""
+    if (result.get('manual_id') != 'jy992d48301j' or result.get('revision') != 'J'
+            or result.get('fact_kind') != 'device_family'
+            or result.get('device_range_basis') != 'model_address_numbering'):
+        return result
+    from knowledge.structured_facts import authored_packet
+    from plc.device_profiles import device_address_rules
+    packet = authored_packet(result)
+    prior = packet.get('value', {})
+    family = prior.get('family')
+    if (prior.get('cpu') != 'FX1' or prior.get('range_basis') != 'model_address_numbering'
+            or result.get('fact_target') != family or packet.get('scope', {}).get('models') != ['FX1']):
+        return result
+    rules = device_address_rules('FX1')
+    if family not in rules['families']:
+        return result
+    packet['value'] = numbering_value(rules, family)
+    sources = [dict(manual_id=s['manual_id'], manual_number=s['manual'], revision=s['revision'],
+                    pdf_pages=[s['pdf_page'], *s.get('related_pdf_pages', ())]) for s in rules['sources']]
+    packet['sources'] = sources
+    first = sources[0]
+    return {**result, 'manual_id': first['manual_id'], 'manual_number': first['manual_number'],
+            'revision': first['revision'], 'pdf_page': first['pdf_pages'][0], 'page': first['pdf_pages'][0],
+            'page_end': first['pdf_pages'][-1], 'source_evidence': sources,
+            'text': json.dumps(packet, ensure_ascii=False, separators=(',', ':'))}
+
+
+def numbering_value(rules, family):
+    """Public fields of a single CPU's numbering contract, including non-uniform units."""
+    return dict(cpu=rules['cpu'], family=family, range_basis='model_address_numbering',
+                default_allocation=rules['default_allocations'].get(family),
+                allocation_constraints=copy.deepcopy(rules['allocation_constraints']),
+                model_conditions=copy.deepcopy(rules['model_conditions']),
+                source_conflicts=copy.deepcopy(rules['source_conflicts']),
+                **copy.deepcopy(rules['families'][family]))
+
+
 def _current_timer_record(result, plc_model):
     """Reconcile legacy timer summaries with the shipped, source-bound CPU table.
 
@@ -143,7 +181,10 @@ def chunk_result(row, meta, path, plc_model, task_type, connection=None, *, qual
             from knowledge.runtime_fact_publication import hydrate_language_packet
             result["text"] = json.dumps(hydrate_language_packet(connection, authored["runtime_language"], authored["runtime_language_model"]),
                                         ensure_ascii=False, separators=(",", ":"))
-        result = _current_timer_record(result, plc_model)
+        from knowledge.scan_records import current_scan_record
+        result = current_scan_record(_current_fx1_numbering(result), plc_model)
+        if not result.get('runtime_dimension'):
+            result = _current_timer_record(result, plc_model)
     # Chunk IDs belong to one database, not a global namespace. Once a
     # separate owner pair is selected, qualify result identities consistently
     # here for BOTH exact and broad consumers; never change fact/dependency IDs.

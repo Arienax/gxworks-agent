@@ -3,12 +3,13 @@
 
 """Native fixture replay and adversarial preservation checks; no PLC/UI access."""
 
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import base64
 import csv
 import io
 import json
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 import runpy
 import struct
@@ -43,6 +44,7 @@ def _motion_dual_axis_rename_sources():
     return raw, tuple(read_project_context(raw, f'PrgAxis{axis}.Program.pou') for axis in (1, 2))
 
 
+@pytest.mark.private_materials
 @settings(max_examples=30, deadline=None, derandomize=True, database=None)
 @given(axis=st.integers(1, 2), instance=st.sampled_from([
     'MC_Stop_JEC_1', 'MC_Power_JEC_1', 'MC_MoveVelocity_JEC_1', 'MC_MoveAbsolute_JEC_1']),
@@ -98,6 +100,7 @@ def _pointer_allocation_witness(cpu):
     return raw, saved, draft, metadata
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['L02S', 'L02', 'L06', 'L26', 'L26-BT'])
 def test_fbd_pointer_default_uses_frozen_native_rule_in_offline_transaction(cpu):
     from gxw.object_model import prepare_object_project
@@ -126,6 +129,7 @@ def test_fbd_pointer_default_uses_frozen_native_rule_in_offline_transaction(cpu)
     assert written.report['validation']['native_save'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @settings(max_examples=32, deadline=None, derandomize=True)
 @example(lower=0xffffffff, upper=0)
 @example(lower=0, upper=0xffffffff)
@@ -147,6 +151,7 @@ def test_fbd_pointer_default_never_overwrites_an_explicit_or_partial_range(lower
     assert bytes(changed) == original
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['Q03UDV', 'FX3U/FX3UC', 'FX3G', 'LJ72MS15', 'L02-P', 'L02/L02-P'])
 def test_fbd_pointer_default_does_not_expand_to_other_cpu_or_menu_identities(cpu):
     from gxw.project_metadata import native_fbd_pointer_initialization
@@ -157,18 +162,58 @@ def test_fbd_pointer_default_does_not_expand_to_other_cpu_or_menu_identities(cpu
     replacement = (cpu + '\0').encode('utf-16le')
     changed = metadata[:cpu_start] + struct.pack('<I', len(replacement)//2) + replacement + metadata[cpu_start + 4 + 2 * cpu_chars:]
     assert native_fbd_pointer_initialization(changed, 208) is None
-CORPUS = json.loads((private_path('tests/fixtures/gxw_token_corpus.json')).read_text(encoding="utf-8"))["cases"]
-HARNESS = runpy.run_path(str(private_path('research/gxw_corpus.py')))
-NATIVE_SLICES = json.loads((private_path('tests/fixtures/gxw_token_native_20260919.json')).read_text(encoding="utf-8"))["cases"]
-NATIVE_CONVERSION = json.loads((private_path('research/results/token-20260919/native-conversion-ladder-mode.json')).read_text(encoding="utf-8"))
-NATIVE_OPERANDS = json.loads((private_path('research/results/token-20260919/native-operand-corpus-20260920.json')).read_text(encoding="utf-8"))
-NATIVE_RESOURCES = json.loads((private_path('research/results/token-20260919/compiled-resource-corpus-20260920.json')).read_text(encoding="utf-8"))
-SIMPLE_SOURCES = json.loads((private_path('tests/fixtures/gxw_simple_ladder_sources.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_corpus():
+    return json.loads((private_path('tests/fixtures/gxw_token_corpus.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_harness():
+    return runpy.run_path(str(private_path('research/gxw_corpus.py')))
+
+
+@cache
+def _load_native_slices():
+    return json.loads((private_path('tests/fixtures/gxw_token_native_20260919.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_native_conversion():
+    return json.loads((private_path('research/results/token-20260919/native-conversion-ladder-mode.json')).read_text(encoding="utf-8"))
+
+
+@cache
+def _load_native_operands():
+    return json.loads((private_path('research/results/token-20260919/native-operand-corpus-20260920.json')).read_text(encoding="utf-8"))
+
+
+@cache
+def _load_native_resources():
+    return json.loads((private_path('research/results/token-20260919/compiled-resource-corpus-20260920.json')).read_text(encoding="utf-8"))
+
+
+@cache
+def _load_simple_sources():
+    return json.loads((private_path('tests/fixtures/gxw_simple_ladder_sources.json')).read_text(encoding="utf-8"))["cases"]
 Q_EVIDENCE = private_path('research/' + 'evidence/gxw-q-token-grammar-20260927.zip')
 Q02_EVIDENCE = private_path('research/' + 'evidence/gxw-q02-lexical-20260927.zip')
-ST_TEXT_CONTROLS = json.loads((private_path('tests/fixtures/gxw_st_text_native.json')).read_text(encoding="utf-8"))["cases"]
-SFC_SOURCE_CONTROLS = json.loads((private_path('tests/fixtures/gxw_sfc_source_native.json')).read_text(encoding="utf-8"))["cases"]
-LIBRARY_TASKS = json.loads((private_path('tests/fixtures/gxw_library_tasks_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_st_text_controls():
+    return json.loads((private_path('tests/fixtures/gxw_st_text_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_sfc_source_controls():
+    return json.loads((private_path('tests/fixtures/gxw_sfc_source_native.json')).read_text(encoding="utf-8"))["cases"]
+
+
+@cache
+def _load_library_tasks():
+    return json.loads((private_path('tests/fixtures/gxw_library_tasks_native.json')).read_text(encoding="utf-8"))["cases"]
 
 
 def q_native_records(listing):
@@ -186,7 +231,8 @@ def q_native_records(listing):
     return result
 
 
-@pytest.mark.parametrize("case", ST_TEXT_CONTROLS, ids=lambda c: c["id"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_st_text_controls), ids=lambda c: c["id"])
 def test_st_source_utf16_is_preserved_independently_of_native_compiler_text(case):
     raw = base64.b64decode(case["program_base64"])
     assert sha256(raw) == case["program_sha256"]
@@ -196,7 +242,7 @@ def test_st_source_utf16_is_preserved_independently_of_native_compiler_text(case
     assert source.code_units == case["units"]
     assert source.diagnostic == case["text_gap"]
     native = base64.b64decode(case["frontend_text_base64"])
-    report = HARNESS["program_report"](raw, case["program"], [], token_profile=None)
+    report = _load_harness()["program_report"](raw, case["program"], [], token_profile=None)
     assert report["source_text"] == source.text and report["semantic_complete"] is False
     assert report["text_gaps"] == int(source.text is None)
     if source.text is None:
@@ -209,9 +255,10 @@ def test_st_source_utf16_is_preserved_independently_of_native_compiler_text(case
         assert saved.text_bytes == source.text_bytes
 
 
+@pytest.mark.private_materials
 def test_st_native_success_does_not_hide_truncation_or_replace_original_unicode():
     def case(name):
-        return next(c for c in ST_TEXT_CONTROLS if '/' + name + '/' in c["id"])
+        return next(c for c in _load_st_text_controls() if '/' + name + '/' in c["id"])
 
     nul, clean, unicode = [case(name) for name in ("embedded-nul", "without-nul", "unicode-comment")]
     source = parse_st_pou(base64.b64decode(nul["program_base64"]))
@@ -224,7 +271,8 @@ def test_st_native_success_does_not_hide_truncation_or_replace_original_unicode(
     assert "\U0001f680" in astral.text and astral.code_units == len(astral.text) + 2
 
 
-@pytest.mark.parametrize('case', ST_TEXT_CONTROLS, ids=lambda c: c['id'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(_load_st_text_controls), ids=lambda c: c['id'])
 def test_st_edit_matches_frozen_native_text_envelope(case):
     source = parse_st_pou(base64.b64decode(case['program_base64']))
     if source.text is None:
@@ -234,16 +282,17 @@ def test_st_edit_matches_frozen_native_text_envelope(case):
     assert serialize_st_pou(source, source.text) == source.raw
     # Independently captured native text is the replacement oracle, including
     # mixed line endings, supplementary Unicode and empty source.
-    other = parse_st_pou(base64.b64decode(ST_TEXT_CONTROLS[0]['program_base64']))
+    other = parse_st_pou(base64.b64decode(_load_st_text_controls()[0]['program_base64']))
     result = serialize_st_pou(other, source.text)
     assert result[other.text_offset:-30] == source.text_bytes
     assert parse_st_pou(result).code_units == case['units']
 
 
+@pytest.mark.private_materials
 @settings(max_examples=80)
 @given(st.text(alphabet=st.characters(exclude_categories=('Cs',), exclude_characters='\0'), max_size=1500))
 def test_st_edit_preserves_source_identity_and_untouched_bytes(text):
-    source = parse_st_pou(base64.b64decode(ST_TEXT_CONTROLS[0]['program_base64']))
+    source = parse_st_pou(base64.b64decode(_load_st_text_controls()[0]['program_base64']))
     result = serialize_st_pou(source, text)
     changed = parse_st_pou(result)
     assert changed.text == text
@@ -254,13 +303,15 @@ def test_st_edit_preserves_source_identity_and_untouched_bytes(text):
     assert serialize_st_pou(changed, source.text) == source.raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('text', ['a\0b', '\ud800', '\udfff'])
 def test_st_edit_rejects_text_that_native_frontend_cannot_read_losslessly(text):
-    source = parse_st_pou(base64.b64decode(ST_TEXT_CONTROLS[0]['program_base64']))
+    source = parse_st_pou(base64.b64decode(_load_st_text_controls()[0]['program_base64']))
     with pytest.raises(GXWFormatError):
         serialize_st_pou(source, text)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'role', 'name', 'identity'])
 def test_native_library_name_normalization_is_bound_to_frozen_identity_and_role(damage):
     import xml.etree.ElementTree as ET
@@ -289,10 +340,11 @@ def test_native_library_name_normalization_is_bound_to_frozen_identity_and_role(
             'MELSECFunction.lif': 'MELSEC.lif', 'IECFunction.lif': 'IEC.lif'}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("offset,replacement", [(54, b"\xc0"), (55, b"\xff"), (59, b"\xff"),
     (63, b"\x02"), (67, b"\xff\xff\xff\xff"), (-30, b"\x01"), (-1, b"\x01")])
 def test_st_source_envelope_failure_preserves_the_whole_stream(offset, replacement):
-    raw = bytearray(base64.b64decode(ST_TEXT_CONTROLS[0]["program_base64"]))
+    raw = bytearray(base64.b64decode(_load_st_text_controls()[0]["program_base64"]))
     start = offset if offset >= 0 else len(raw) + offset
     raw[start:start + len(replacement)] = replacement
     with pytest.raises(GXWFormatError):
@@ -301,11 +353,12 @@ def test_st_source_envelope_failure_preserves_the_whole_stream(offset, replaceme
     assert image.layout == "unsupported" and image.reconstruct() == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("description,source_flag,trailer_flag", [("", 0, 1), ("A description", 1, 0), ("\U0001f680 description", 0, 1)])
 def test_st_description_is_counted_in_code_units_and_flags_remain_raw(description, source_flag, trailer_flag):
     from gxw.declarations import _string
 
-    original = base64.b64decode(ST_TEXT_CONTROLS[0]["program_base64"])
+    original = base64.b64decode(_load_st_text_controls()[0]["program_base64"])
     text = parse_st_pou(original).text_bytes
     header_text = _string(description)
     raw = bytearray(original[:6] + header_text + original[12:])
@@ -322,7 +375,8 @@ def test_st_description_is_counted_in_code_units_and_flags_remain_raw(descriptio
     assert inspect_program(raw,token_profile=None).reconstruct() == raw
 
 
-@pytest.mark.parametrize("case", LIBRARY_TASKS, ids=lambda c: c["task"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_library_tasks), ids=lambda c: c["task"])
 def test_library_task_records_match_independent_native_frontend(case):
     reader = runpy.run_path(str(private_path('research/probe_gxw_task_graph.py')))["task_records"]
     raw = base64.b64decode(case["task_base64"])
@@ -336,6 +390,7 @@ def test_library_task_records_match_independent_native_frontend(case):
     assert all(e["secondary_text_role"] == "unknown" for e in parsed["entries"])
 
 
+@pytest.mark.private_materials
 def test_native_program_check_cache_counterexample_is_kept_as_a_false_acceptance():
     evidence = json.loads((private_path('research/results/program-check-freshness-20260928.json')).read_text(encoding="utf-8"))
     legacy, fresh, default = evidence["negative_controls"]
@@ -349,6 +404,7 @@ def test_native_program_check_cache_counterexample_is_kept_as_a_false_acceptance
         assert any(r["code"] == 84710144 and r["arguments"] == ["Y000"] for r in control["native_errors"])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("cpu,profile,encoded", [(520, "fx3u", True), (518, "fx1s", False)])
 def test_fx_modbus_spelling_is_not_a_cpu_instruction_availability_claim(cpu, profile, encoded):
     evidence = json.loads((private_path('research/results/token-20260919/native-fx-cpu-lexical-20260927.json')).read_text(encoding="utf-8"))
@@ -362,7 +418,8 @@ def test_fx_modbus_spelling_is_not_a_cpu_instruction_availability_claim(cpu, pro
     assert (control["native"][1]["return_code"] == "0x00000000") == encoded
 
 
-@pytest.mark.parametrize("case", SFC_SOURCE_CONTROLS, ids=lambda c: c["program_sha256"][:12])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_sfc_source_controls), ids=lambda c: c["program_sha256"][:12])
 def test_sfc_source_children_and_registrations_match_native_ownership(case):
     raw = base64.b64decode(case["program_base64"])
     assert sha256(raw) == case["program_sha256"]
@@ -378,9 +435,10 @@ def test_sfc_source_children_and_registrations_match_native_ownership(case):
     assert any(r.kind in ("sfc-graph", "sfc-graph-cache") and r.handling == "opaque-preserved" for r in image.regions)
 
 
-@pytest.mark.parametrize('case', [case for case in SFC_SOURCE_CONTROLS
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(lambda: [case for case in _load_sfc_source_controls()
     if any(row['kind'] == 'step-action-reference' and len(row['references']) == 1
-           for row in parse_sfc_pou(base64.b64decode(case['program_base64'])).graph_records)],
+           for row in parse_sfc_pou(base64.b64decode(case['program_base64'])).graph_records)]),
     ids=lambda case: case['program_sha256'][:12])
 def test_sfc_implicit_action_reference_keeps_retention_roles_unresolved(case):
     from gxw.native_diagnostics import sfc_child_source_scope
@@ -392,6 +450,7 @@ def test_sfc_implicit_action_reference_keeps_retention_roles_unresolved(case):
     assert parse_sfc_pou(raw).reconstruct() == raw
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(substep=st.integers(0, 127))
 def test_sfc_ql_step_binding_uses_frozen_action_number_instead_of_substep(substep):
@@ -424,6 +483,7 @@ def test_sfc_ql_step_binding_uses_frozen_action_number_instead_of_substep(subste
     assert source.reconstruct() == base64.b64decode(witness['source_base64'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', ['Q00J', 'FX3U/FX3UC', 'Q2AS', None])
 def test_sfc_single_reference_requires_measured_cpu_and_current_action_registration(cpu):
     from gxw.sfc_pou import sfc_step_action_reference, SfcProjectContext
@@ -442,6 +502,7 @@ def test_sfc_single_reference_requires_measured_cpu_and_current_action_registrat
         assert cell['binding'] == {'status': 'unresolved'}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name', ['parallel', 'selective'])
 def test_sfc_ql_branch_references_and_ports_match_original_cold_grid(name):
     from gxw.sfc_pou import _native_connections
@@ -462,6 +523,7 @@ def test_sfc_ql_branch_references_and_ports_match_original_cold_grid(name):
     assert source.reconstruct() == base64.b64decode(row['source_base64'])
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(data=st.data(), name=st.sampled_from(['parallel', 'selective']), dx=st.integers(0, 3), dy=st.integers(0, 9))
 def test_sfc_ql_connection_geometry_is_independent_of_cell_order_and_origin(data, name, dx, dy):
@@ -485,6 +547,7 @@ def sfc_ql_rebuild_witness():
     return json.loads((private_path('tests/fixtures/gxw_sfc_ql_rebuild.json')).read_bytes())
 
 
+@pytest.mark.private_materials
 def test_sfc_ql_rebuild_retains_source_identities_and_matches_original_symbol_getters():
     from gxw.native_write import _sfc_graph_edits, _verify_sfc_rebuild
     witness = sfc_ql_rebuild_witness()
@@ -499,6 +562,7 @@ def test_sfc_ql_rebuild_retains_source_identities_and_matches_original_symbol_ge
         (r['name'], r['number'], r['registrations']) for r in after.layout['actions']]
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(pair=st.sampled_from([(left, right) for left in range(1, 6) for right in range(1, 6) if left != right]),
        order=st.permutations(tuple(range(21))))
@@ -531,6 +595,7 @@ def test_sfc_ql_step_swap_is_bound_to_current_grid_and_keeps_unselected_symbols(
         resolve_sfc_graph_edits(context, graph, swap)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing-step', 'duplicate-transition', 'overlapping-node', 'misaligned-step',
                                    'boolean-coordinate', 'unknown-kind', 'missing-end', 'empty-span'])
 def test_sfc_ql_rebuild_rejects_unbound_or_malformed_symbol_requests(damage):
@@ -554,6 +619,7 @@ def test_sfc_ql_rebuild_rejects_unbound_or_malformed_symbol_requests(damage):
         _sfc_graph_edits(source, [edit], cpu=witness['cpu'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing-cell', 'wrong-reference', 'wrong-connector-kind', 'failed-writer'])
 def test_sfc_ql_rebuild_does_not_accept_missing_or_changed_native_symbol_observations(damage):
     from copy import deepcopy
@@ -573,6 +639,7 @@ def sfc_fx_edit_witness():
     return json.loads((private_path('tests/fixtures/gxw_sfc_fx_edits.json')).read_bytes())
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('menu', ['FX0S/FX0', 'FX0N', 'FX1', 'FX1S', 'FX1N/FX1NC', 'FXU/FX2C',
                                  'FX2N/FX2NC', 'FX3S', 'FX3G/FX3GC', 'FX3U/FX3UC'])
 def test_sfc_fx_action_and_jump_edits_bind_each_measured_menu_to_original_cold_cells(menu):
@@ -598,6 +665,7 @@ def test_sfc_fx_action_and_jump_edits_bind_each_measured_menu_to_original_cold_c
     assert jump['step_reference'] == 1 and jump['targets'] == ['cell:0:3']
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(menu_index=st.integers(min_value=0, max_value=9), order=st.permutations(tuple(range(3))))
 def test_sfc_fx_reference_edit_order_does_not_change_source_binding(menu_index, order):
@@ -612,6 +680,7 @@ def test_sfc_fx_reference_edit_order_does_not_change_source_binding(menu_index, 
     assert source.reconstruct() == base64.b64decode(row['before_source_base64'])
 
 
+@pytest.mark.private_materials
 def test_sfc_graph_read_preserves_an_uninterpreted_source_record():
     from copy import deepcopy
     from gxw.native_write import _native_sfc_graph_output
@@ -643,9 +712,10 @@ def test_sfc_graph_read_preserves_an_uninterpreted_source_record():
     assert parse_sfc_pou(retained).graph_records[1]['raw_hex'] == current.source.graph_records[1]['raw_hex']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("change", ["cache", "graph-opcode", "child-size"])
 def test_sfc_source_unknown_graph_and_malformed_children_remain_raw(change):
-    raw = bytearray(next(base64.b64decode(c["program_base64"]) for c in SFC_SOURCE_CONTROLS
+    raw = bytearray(next(base64.b64decode(c["program_base64"]) for c in _load_sfc_source_controls()
                          if parse_sfc_pou(base64.b64decode(c["program_base64"])).graph_tokens is not None))
     before = parse_sfc_pou(raw)
     graph = before.layout["graph"]
@@ -671,7 +741,8 @@ def test_sfc_source_unknown_graph_and_malformed_children_remain_raw(change):
             assert region.raw[-1] == raw[offset]
 
 
-@pytest.mark.parametrize('case', SFC_SOURCE_CONTROLS, ids=lambda c: c['program_sha256'][:12])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(_load_sfc_source_controls), ids=lambda c: c['program_sha256'][:12])
 def test_sfc_child_noop_preserves_the_native_source_byte_for_byte(case):
     raw = base64.b64decode(case['program_base64'])
     source = parse_sfc_pou(raw)
@@ -681,7 +752,7 @@ def test_sfc_child_noop_preserves_the_native_source_byte_for_byte(case):
 
 @st.composite
 def sfc_child_edit_cases(draw):
-    case = draw(st.sampled_from(SFC_SOURCE_CONTROLS))
+    case = draw(st.sampled_from(_load_sfc_source_controls()))
     identities = [(c['kind'], c['name']) for c in case['native_children']]
     # These independently frozen native bodies are valid raw token fragments.
     # Concatenation tests framing/preservation, not instruction availability.
@@ -692,6 +763,7 @@ def sfc_child_edit_cases(draw):
     return case, edits
 
 
+@pytest.mark.private_materials
 @settings(max_examples=48, derandomize=True, deadline=None)
 @given(sfc_child_edit_cases())
 def test_sfc_child_edits_preserve_native_ownership_graph_unknown_bytes_and_siblings(control):
@@ -730,10 +802,11 @@ def test_sfc_child_edits_preserve_native_ownership_graph_unknown_bytes_and_sibli
     assert saved.diagnostics == original.diagnostics
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('description', ['', 'SFC description', '\U0001f680 step'])
 def test_sfc_description_moves_the_framed_payload_without_changing_child_ownership(description):
     from gxw.declarations import _string
-    raw = base64.b64decode(SFC_SOURCE_CONTROLS[0]['program_base64'])
+    raw = base64.b64decode(_load_sfc_source_controls()[0]['program_base64'])
     renamed = raw[:6] + _string(description) + raw[12:]
     source = parse_sfc_pou(renamed)
     assert source.layout['graph']['offset'] == 62 + len(_string(description)) - 6
@@ -745,9 +818,10 @@ def test_sfc_description_moves_the_framed_payload_without_changing_child_ownersh
     assert image.projection.layout['children'] == source.layout['children']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('tokens', [b'\x03\x00', b'\x04\x9c\x00\x05', 'not bytes'])
 def test_sfc_child_edit_rejects_unframed_tokens_without_changing_the_source(tokens):
-    raw = base64.b64decode(SFC_SOURCE_CONTROLS[0]['program_base64'])
+    raw = base64.b64decode(_load_sfc_source_controls()[0]['program_base64'])
     source = parse_sfc_pou(raw)
     child = source.layout['children'][0]
     with pytest.raises(GXWFormatError):
@@ -790,6 +864,7 @@ def _native_jump_case(case):
         candidate=files[prefix + 'candidate.gxw'], graph=files[prefix + 'save_source/sfc-graph-after.bin'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['jump', 'jump-and-actions'])
 def test_sfc_native_jump_changes_current_target_and_keeps_measured_step_variants(case):
     from gxw.native_write import verify_native_save
@@ -808,6 +883,7 @@ def test_sfc_native_jump_changes_current_target_and_keeps_measured_step_variants
     assert [row['type'] for row in steps] == ([10, 20, 4] if case == 'jump-and-actions' else [10, 4, 4])
 
 
+@pytest.mark.private_materials
 @settings(max_examples=32, derandomize=True, deadline=None)
 @given(st.sampled_from(['jump', 'jump-and-actions']),
        st.sampled_from(['current', 'old-target', 'new-target', 'wrong-cell', 'wrong-type', 'failed-write', 'source-id']))
@@ -831,6 +907,7 @@ def test_sfc_native_jump_proof_requires_current_cell_target_and_original_write(c
             verify_native_save(data['prepared'], data['candidate'], observed, graph_edits=edits, graph_body=data['graph'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case,segments,parallel', [
     ('linear', 9, 0), ('jump', 6, 0), ('parallel', 10, 2), ('selective', 12, 0),
     ('parallel-three-paths', 14, 4), ('selective-three-paths', 18, 0)])
@@ -857,6 +934,7 @@ def test_sfc_native_connection_ports_match_frozen_branch_and_coupling_controls(c
     assert jump['status'] == ('uniquely-correlated' if target else 'unresolved') and jump['targets'] == target
 
 
+@pytest.mark.private_materials
 @settings(max_examples=48, derandomize=True, deadline=None)
 @given(st.sampled_from(['parallel', 'selective', 'parallel-three-paths', 'selective-three-paths']), st.data())
 def test_sfc_native_connections_ignore_getter_order_and_preserve_unknown_symbol_gaps(case, data):
@@ -878,6 +956,7 @@ def test_sfc_native_connections_ignore_getter_order_and_preserve_unknown_symbol_
     assert _native_connections(cells, cpu='FXFuture')['status'] == 'not-established'
 
 
+@pytest.mark.private_materials
 def test_sfc_native_jump_reference_keeps_missing_and_ambiguous_current_targets():
     from copy import deepcopy
     from gxw.sfc_pou import _native_connections
@@ -893,6 +972,7 @@ def test_sfc_native_jump_reference_keeps_missing_and_ambiguous_current_targets()
     assert result['status'] == 'unresolved' and result['targets'] == ['cell:0:0', 'cell:0:3']
 
 
+@pytest.mark.private_materials
 def test_sfc_fx_connections_do_not_promote_the_q_end_symbol_profile():
     from copy import deepcopy
     from gxw.sfc_pou import _native_connections
@@ -908,6 +988,7 @@ def test_sfc_fx_connections_do_not_promote_the_q_end_symbol_profile():
     assert cells == before
 
 
+@pytest.mark.private_materials
 def test_sfc_native_graph_edit_replays_original_converter_and_combined_child_check(archived_native_requests):
     from research.freeze_gxw_sfc_native_graph_edit import replay
     result = archived_native_requests(replay)
@@ -916,6 +997,7 @@ def test_sfc_native_graph_edit_replays_original_converter_and_combined_child_che
     assert result['shared_product'][-1]['instruction_step'] == 1
 
 
+@pytest.mark.private_materials
 @settings(max_examples=48, derandomize=True, deadline=None)
 @given(st.dictionaries(st.sampled_from([0, 1, 2]), st.sampled_from([0, 10, 20]), min_size=1))
 def test_sfc_graph_edit_plan_binds_each_generated_reference_to_original_native_cells(edits):
@@ -931,6 +1013,7 @@ def test_sfc_graph_edit_plan_binds_each_generated_reference_to_original_native_c
     assert plan['before_children'] == plan['after_children']
 
 
+@pytest.mark.private_materials
 @settings(max_examples=48, derandomize=True, deadline=None)
 @given(st.sampled_from(['baseline', 'action-error', 'action-error-prefix']),
        st.sampled_from(['current', 'missing-decoder', 'source-id', 'negative-write', 'wrong-action', 'not-a-step', 'missing-readback']))
@@ -961,6 +1044,7 @@ def test_sfc_graph_edit_requires_current_native_identity_successful_step_and_rea
             verify_native_save(data['prepared'], data['candidate'], observation, graph_edits=EDITS, graph_body=data['graph'])
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(description=st.text(alphabet='abc汉字()', max_size=18), child_index=st.integers(0, 4),
        count=st.integers(0, 5))
@@ -1000,6 +1084,7 @@ def test_sfc_project_context_rebinds_descriptions_and_child_offsets_without_chan
     assert original.source.reconstruct() == old_source
 
 
+@pytest.mark.private_materials
 def test_sfc_project_child_edit_matches_the_frozen_native_save_and_directory_owner():
     from gxw.container_writer import validate_cfb_streams
     from gxw.project_metadata import project_source_groups
@@ -1027,6 +1112,7 @@ def test_sfc_project_child_edit_matches_the_frozen_native_save_and_directory_own
     assert validate_cfb_streams(baseline) == prepared.outer
 
 
+@pytest.mark.private_materials
 def test_sfc_native_save_plan_and_readback_reuse_the_frozen_original_child_bodies():
     from gxw.native_write import native_source_plan, verify_native_save
     from gxw.project_writer import prepare_sfc_project_write
@@ -1050,6 +1136,7 @@ def test_sfc_native_save_plan_and_readback_reuse_the_frozen_original_child_bodie
         verify_native_save(prepared, baseline, {})
 
 
+@pytest.mark.private_materials
 def test_native_save_reports_an_unedited_object_byte_change_without_blocking_the_requested_child():
     from gxw.container_writer import replace_project_stream, validate_cfb_streams
     from gxw.native_write import verify_native_save
@@ -1078,6 +1165,7 @@ def test_native_save_reports_an_unedited_object_byte_change_without_blocking_the
     assert read_sfc_project_context(raw).source.raw == read_sfc_project_context(candidate).source.raw
 
 
+@pytest.mark.private_materials
 @settings(max_examples=24, deadline=None, derandomize=True)
 @given(st.dictionaries(st.integers(min_value=0, max_value=4),
                        st.sampled_from([b'', bytes.fromhex('030103049c0f04'), bytes.fromhex('032003049d0004')]),
@@ -1100,6 +1188,7 @@ def test_sfc_native_save_plans_keep_frozen_child_headers_and_all_unchanged_bodie
         assert base64.b64decode(after['body']) == expected
 
 
+@pytest.mark.private_materials
 def test_sfc_object_edit_replay_keeps_save_conversion_publication_input_and_check_separate():
     from research.freeze_gxw_sfc_object_edit import verify
     report = verify(sfc_object_edit_witness())
@@ -1128,6 +1217,7 @@ def test_sfc_object_edit_replay_keeps_save_conversion_publication_input_and_chec
                for case in application['cases'])
 
 
+@pytest.mark.private_materials
 def test_sfc_known_child_edit_retains_an_unrelated_directory_group_gap():
     from gxw.container_writer import replace_project_stream, validate_cfb_streams
     from gxw.project_writer import prepare_sfc_project_write, write_prepared_project
@@ -1152,6 +1242,7 @@ def test_sfc_known_child_edit_retains_an_unrelated_directory_group_gap():
     assert all(nested[name] == raw for name, raw in prepared.nested.items() if name != selected)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['old_compiler_cache', 'checker_input', 'missing_source_read', 'public_check_incomplete'])
 def test_sfc_current_input_replay_does_not_promote_native_acceptance_or_partial_reads(damage):
     from research.freeze_gxw_sfc_object_edit import verify
@@ -1190,6 +1281,7 @@ def test_sfc_current_input_replay_does_not_promote_native_acceptance_or_partial_
         assert cold['public_check_status'] == 'incomplete' and cold['checker_input_current']
 
 
+@pytest.mark.private_materials
 def test_q_real_source_corpus_matches_independent_native_text_and_preserves_every_byte():
     oracle = runpy.run_path(str(private_path('research/native_gxw_tokens.py')))["native_il_projection"]
     with zipfile.ZipFile(Q_EVIDENCE) as archive:
@@ -1217,7 +1309,7 @@ def test_q_real_source_corpus_matches_independent_native_text_and_preserves_ever
             image = inspect_program(raw, token_profile="q03udv", text_encoding=case["context"]["text_encoding"])
             assert image.layout == "ladder-token-q03udv" and not image.diagnostics
             assert image.reconstruct() == raw and image.projection == listing
-            report = HARNESS["program_report"](raw, case["logical_name"], [],
+            report = _load_harness()["program_report"](raw, case["logical_name"], [],
                                                token_profile="q03udv", text_encoding=context["text_encoding"])
             assert report["instruction_gaps"] == report["critical_token_gaps"] == report["undecoded_texts"] == 0
             assert report["decoded_instructions"] == len(listing.instructions)
@@ -1234,9 +1326,10 @@ def test_q_real_source_corpus_matches_independent_native_text_and_preserves_ever
 
 
 def reverse_q_boundaries(raw, source):
-    return HARNESS["reverse_token_boundaries"](raw, body_end=source.body_end)
+    return _load_harness()["reverse_token_boundaries"](raw, body_end=source.body_end)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("control,accepted,rejected", [
     ("q-header-catalog-controls", 2618, 30), ("q-operand-catalog-controls", 354, 0),
 ])
@@ -1312,6 +1405,7 @@ def test_q_profile_is_explicit_and_text_never_uses_the_host_codepage():
     assert not decoded.gaps and decoded.reconstruct() == body
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("control,profile,accepted,rejected", [
     ("q02-lexical-controls/native", "q02", 2597, 3),
     ("q-float-bitpattern-holdouts/native", "q02", 5606, 3004),
@@ -1343,6 +1437,7 @@ def test_q02_cpu_rules_and_float_display_match_independent_native_controls(contr
         assert counts == [accepted, rejected]
 
 
+@pytest.mark.private_materials
 def test_q02_descriptor_catalog_matches_native_queries_and_never_uses_q03_holes():
     catalog = json.loads((ROOT / "src/gxw/templates/q02-token-grammar.json").read_text(encoding="utf-8"))
     with zipfile.ZipFile(Q02_EVIDENCE) as archive:
@@ -1378,6 +1473,7 @@ def described_project_metadata():
     return witness, base64.b64decode(witness['metadata_base64'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('description', [None, '', '工程说明：Q03UDV，实际 CPU 保持 FX3U/FX3UC',
                                         '😀\r\n説明', 'a' * 8191])
 def test_project_description_preserves_native_cpu_codepage_and_compile_options(described_project_metadata, description):
@@ -1398,6 +1494,7 @@ def test_project_description_preserves_native_cpu_codepage_and_compile_options(d
     assert options['global_variable_hiding'] is False
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['zero-count', 'over-limit', 'utf16', 'embedded-nul',
                                   'terminator', 'truncated-description', 'tail-prefix'])
 def test_project_description_gaps_do_not_guess_later_fields(described_project_metadata, damage):
@@ -1420,6 +1517,7 @@ def test_project_description_gaps_do_not_guess_later_fields(described_project_me
         read_project_text_context(raw)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("change", ["length", "terminator", "utf16", "prefix", "truncated"])
 def test_project_text_context_rejects_broken_metadata_without_guessing_a_cpu(change):
     with zipfile.ZipFile(Q_EVIDENCE) as archive:
@@ -1440,6 +1538,7 @@ def test_project_text_context_rejects_broken_metadata_without_guessing_a_cpu(cha
         read_project_text_context(raw)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('hiding', [False, True])
 def test_saved_native_compile_options_preserve_words_and_bind_the_hiding_flag(hiding):
     import base64
@@ -1455,6 +1554,7 @@ def test_saved_native_compile_options_preserve_words_and_bind_the_hiding_flag(hi
         *((0x10010001,) if hiding else ()), 0xffffffff)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['count-zero', 'count-overflow', 'short-count',
                                   'short-array', 'early-sentinel', 'missing-sentinel'])
 def test_compile_option_gaps_are_explicit_instead_of_guessing_source_binding(damage):
@@ -1481,6 +1581,7 @@ def test_compile_option_gaps_are_explicit_instead_of_guessing_source_binding(dam
         read_project_compile_options(raw)
 
 
+@pytest.mark.private_materials
 def test_project_context_keeps_unknown_codepages_and_cpus_explicit():
     from types import SimpleNamespace
 
@@ -1491,20 +1592,21 @@ def test_project_context_keeps_unknown_codepages_and_cpus_explicit():
     struct.pack_into("<I", raw, offset, 65001)
     stream = SimpleNamespace(layer="nested", raw=bytes(raw), logical_name="Project.prj")
     image = SimpleNamespace(streams=[stream])
-    context = HARNESS["project_token_context"](image)
+    context = _load_harness()["project_token_context"](image)
     assert context["token_profile"] == "q03udv" and context["text_encoding"] is None
     at = bytes(raw).index("Q03UDV".encode("utf-16le"))
     raw[at:at + 12] = "Q00XYZ".encode("utf-16le")
     stream.raw = bytes(raw)
-    assert HARNESS["project_token_context"](image)["token_profile"] is None
+    assert _load_harness()["project_token_context"](image)["token_profile"] is None
     image.streams.append(stream)
-    assert HARNESS["project_token_context"](image)["token_profile"] is None
+    assert _load_harness()["project_token_context"](image)["token_profile"] is None
 
 
+@pytest.mark.private_materials
 def test_q_project_scan_and_cli_select_the_source_cpu_and_encoding(tmp_path):
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-callsite-inputs-20260927.zip')) as archive:
         source = archive.read("research/experiments/sfc-graph-20260926/public-corpus-discovery/samples/scpi-SCPI_FB.gxw")
-    report = HARNESS["analyze"](source)
+    report = _load_harness()["analyze"](source)
     assert report["token_context"]["token_profile"] == "q03udv"
     assert report["token_context"]["text_encoding"] == "cp932"
     programs = [s["program"] for s in report["streams"] if "program" in s]
@@ -1513,7 +1615,7 @@ def test_q_project_scan_and_cli_select_the_source_cpu_and_encoding(tmp_path):
     assert report["coverage"]["decoded_instructions"] > 100
     path, output = tmp_path / "source.gxw", tmp_path / "listing.json"
     path.write_bytes(source)
-    HARNESS["main"](["decode-tokens", str(path), "--program", "SCPI.Program.pou", "-o", str(output)])
+    _load_harness()["main"](["decode-tokens", str(path), "--program", "SCPI.Program.pou", "-o", str(output)])
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result["token_profile"] == "q03udv" and result["text_encoding"] == "cp932"
     assert result["instruction_gaps"] == 0 and len(result["records"]) == 163
@@ -1521,6 +1623,7 @@ def test_q_project_scan_and_cli_select_the_source_cpu_and_encoding(tmp_path):
     assert path.read_bytes() == source
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("tail_bytes", [0, 110, 111, 112, 511, 512])
 def test_native_nested_container_requires_payload_but_not_unused_sector_tail(tail_bytes):
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-partial-sector-20260927.zip')) as archive:
@@ -1562,6 +1665,7 @@ def splice_fixture(key):
                 z.read(f"splice/{key}.gxw"), z.read(f"splice/{key}-reopened.csv"))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("key", ["c", "u"])
 def test_record_splices_replay_native_add_remove_and_preserve_full_context(key):
     source, edits, expected, saved, native_csv = splice_fixture(key)
@@ -1592,6 +1696,7 @@ def test_record_splices_replay_native_add_remove_and_preserve_full_context(key):
     assert streams(restored.data) == before
 
 
+@pytest.mark.private_materials
 def test_splice_native_opaque_context_proof_still_replays_without_family_recognition(monkeypatch):
     import gxw.token_pou as tokens
     # Replay the historical u experiment with the later family insight disabled.
@@ -1604,6 +1709,7 @@ def test_splice_native_opaque_context_proof_still_replays_without_family_recogni
     assert result.data == expected and result.report["source_gaps_preserved"] == 3
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("case", ["hash", "empty", "duplicate", "overlap", "middle", "cut", "raw", "end",
                                   "after_end", "embedded_end", "gap", "operand", "bool_offset", "noop", "text_encoding"])
 def test_record_splice_rejects_stale_unbound_overlapping_and_lossy_operations(case):
@@ -1632,6 +1738,7 @@ def test_record_splice_rejects_stale_unbound_overlapping_and_lossy_operations(ca
         splice_token_records(source, **kwargs)
 
 
+@pytest.mark.private_materials
 def test_explicit_opaque_deletion_cannot_rebind_a_neighboring_instruction():
     from gxw.lossless import _replace_token_program
     source = token_container_fixture()
@@ -1648,6 +1755,7 @@ def test_explicit_opaque_deletion_cannot_rebind_a_neighboring_instruction():
         {"op": "LD", "args": ["X0"]}, {"op": "END", "args": []}]
 
 
+@pytest.mark.private_materials
 def test_native_string_headers_decode_by_identity_without_new_exact_observations():
     from gxw.token_pou import _NATIVE_ENCODINGS
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-record-splice-20260920.zip')) as z:
@@ -1662,6 +1770,7 @@ def test_native_string_headers_decode_by_identity_without_new_exact_observations
     assert len(cases) == 88 and len(novel) == 30
 
 
+@pytest.mark.private_materials
 def test_timer_counter_header_shapes_keep_distinct_native_operand_bindings():
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-step-width-20260920.zip')) as z:
         cases = json.loads(z.read("timer-controls/probes.json"))["cases"]
@@ -1682,6 +1791,7 @@ def test_timer_counter_header_shapes_keep_distinct_native_operand_bindings():
         csv.reader(io.StringIO(native_csv.decode("utf-16")), delimiter="\t"))[3:]
 
 
+@pytest.mark.private_materials
 def test_native_width_rejections_remain_distinct_from_editor_check_acceptance():
     manifest = json.loads((private_path('research/results/token-20260919/step-width-manifest.json')).read_text("utf-8"))
     with zipfile.ZipFile(private_path(manifest["archive"])) as z:
@@ -1699,6 +1809,7 @@ def test_native_width_rejections_remain_distinct_from_editor_check_acceptance():
     assert decode_token_listing(raw).instructions[1].args == ("T10Z0",)
 
 
+@pytest.mark.private_materials
 def test_public_machinecode_export_proof_is_independent_of_stored_step_widths():
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-machinecode-20260920.zip')) as z:
         requests = json.loads(z.read("native-project-controls/requests.json"))["requests"]
@@ -1738,6 +1849,7 @@ def recorded_roundtrip_oracle(monkeypatch, archive, prefix, mutate=None):
     return module
 
 
+@pytest.mark.private_materials
 def test_machine_roundtrip_replays_exact_normalized_text_loss_and_rejection(monkeypatch, tmp_path):
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-machine-roundtrip-20260920.zip')) as z:
         module = recorded_roundtrip_oracle(monkeypatch, z, "controls")
@@ -1768,6 +1880,7 @@ def test_machine_roundtrip_replays_exact_normalized_text_loss_and_rejection(monk
         assert all(a["machinecode_sha256"] != b["machinecode_sha256"] for a, b in zip(floats[::2], floats[1::2]))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("fault", ["forward-rejected", "incomplete-consumption", "machinecode-differs"])
 def test_new_encoding_guard_rejects_native_error_truncation_and_machine_change(monkeypatch, tmp_path, fault):
     prefix = "generate-" + ("incomplete" if fault == "forward-rejected" else "complete") + "/machinecode-roundtrip"
@@ -1787,6 +1900,7 @@ def test_new_encoding_guard_rejects_native_error_truncation_and_machine_change(m
     assert result["cases"][0]["status"] == fault
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("operation", ["generate", "patch"])
 def test_new_instruction_workflows_reject_missing_timer_preset_before_composition(monkeypatch, tmp_path, operation):
     import importlib
@@ -1831,6 +1945,7 @@ def instruction_patch_fixture(key="a"):
         return source, edits, z.read(key + "/patched.gxw"), z.read(key + "/native-saved.gxw")
 
 
+@pytest.mark.private_materials
 def test_multi_instruction_patch_replays_native_proof_in_original_coordinates():
     source, edits, expected, native = instruction_patch_fixture()
     # Reverse the edit order: both offsets remain bound to the original source.
@@ -1849,6 +1964,7 @@ def test_multi_instruction_patch_replays_native_proof_in_original_coordinates():
     assert result.report["validation"]["native_compile"] == "not_run"
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("case", ["hash", "program", "empty", "duplicate", "offset", "operand_offset", "raw", "end", "two", "gap", "label", "delete", "bool_offset", "list_offset"])
 def test_instruction_patch_refuses_unbound_or_ambiguous_targets_and_replacements(case):
     source, edits, _, _ = instruction_patch_fixture()
@@ -1875,6 +1991,7 @@ def test_instruction_patch_refuses_unbound_or_ambiguous_targets_and_replacements
         patch_token_instructions(source, **kwargs)
 
 
+@pytest.mark.private_materials
 def test_instruction_patch_preserves_native_strings_when_their_encoding_is_unknown():
     source, edits, _, _ = instruction_patch_fixture()
     result = patch_token_instructions(source, expected_sha256=sha256(source), logical_name="MAIN.Program.pou",
@@ -1887,12 +2004,13 @@ def test_instruction_patch_preserves_native_strings_when_their_encoding_is_unkno
     assert [b"".join(t.raw for t in r.tokens) for r in old.records[2:]] == [b"".join(t.raw for t in r.tokens) for r in new.records[2:]]
 
 
+@pytest.mark.private_materials
 def test_native_conversion_corpus_matches_input_expectations_and_keeps_rejections():
     # Replays recorded vendor bytes; pytest does not execute the native DLL.
     oracle = runpy.run_path(str(private_path('research/native_gxw_tokens.py')))
     canonical = oracle["canonical_record"]
     passed, rejected = 0, []
-    for case in NATIVE_CONVERSION["cases"]:
+    for case in _load_native_conversion()["cases"]:
         if case["encode_result"] != "0x00000000":
             rejected.append(case)
             continue
@@ -1906,10 +2024,11 @@ def test_native_conversion_corpus_matches_input_expectations_and_keeps_rejection
     assert all("body_hex" not in case for case in rejected)
 
 
+@pytest.mark.private_materials
 def test_native_operand_corpus_binds_groups_without_losing_float_or_string_bytes():
     canonical = runpy.run_path(str(private_path('research/native_gxw_tokens.py')))["canonical_record"]
     passed, refused = 0, 0
-    for case in NATIVE_OPERANDS["cases"]:
+    for case in _load_native_operands()["cases"]:
         if "native_records" not in case:
             assert case["encode_result"] != "0x00000000" and "body_hex" not in case
             refused += 1
@@ -1942,9 +2061,10 @@ def test_unobserved_modifier_shapes_remain_gaps_and_keep_following_instruction(t
     assert all(i.step is None for i in listing.instructions)
 
 
+@pytest.mark.private_materials
 def test_string_operand_requires_encoding_and_csv_preserves_spaces_and_backslash():
     align = runpy.run_path(str(private_path('research/align_gxw_tokens.py')))
-    for case in NATIVE_OPERANDS["cases"]:
+    for case in _load_native_operands()["cases"]:
         if not case.get("native_records") or not case["text"].startswith("$MOV"):
             continue
         raw = token_envelope(bytes.fromhex(case["body_hex"]))
@@ -1955,18 +2075,20 @@ def test_string_operand_requires_encoding_and_csv_preserves_spaces_and_backslash
         assert csv_instructions[0]["operands"] == list(listing.instructions[0].args)
 
 
+@pytest.mark.private_materials
 def test_float_display_is_explicitly_not_raw_float_reconstruction():
-    case = next(c for c in NATIVE_OPERANDS["cases"] if c["text"] == "DEMOV E0.0000001234567 D100")
+    case = next(c for c in _load_native_operands()["cases"] if c["text"] == "DEMOV E0.0000001234567 D100")
     listing = decode_token_listing(token_envelope(bytes.fromhex(case["body_hex"])))
     operand = listing.instructions[0].operands[0]
     assert operand.text == "E0.0000001235"
     assert struct.pack("<f", float(operand.text[1:])) != operand.tokens[0].raw[2:-1]
 
 
+@pytest.mark.private_materials
 def test_compiled_resource_regions_match_independent_native_il_with_labels():
     oracle = runpy.run_path(str(private_path('research/native_gxw_tokens.py')))
     checked = 0
-    for case in NATIVE_RESOURCES["cases"]:
+    for case in _load_native_resources()["cases"]:
         raw = base64.b64decode(case["raw_base64"])
         assert sha256(raw) == case["resource_sha256"]
         resource = parse_token_resource(raw)
@@ -1991,18 +2113,20 @@ def test_compiled_resource_regions_match_independent_native_il_with_labels():
     assert checked == 29
 
 
+@pytest.mark.private_materials
 def test_native_nop_and_pointer_interrupt_labels_are_complete_source_partitions():
     oracle = runpy.run_path(str(private_path('research/native_gxw_tokens.py')))
-    for case in NATIVE_RESOURCES["label_controls"]:
+    for case in _load_native_resources()["label_controls"]:
         raw = token_envelope(bytes.fromhex(case["body_hex"]))
         listing = decode_token_listing(raw)
         assert oracle["listing_records"](listing) == case["native_records"]
         assert listing.reconstruct() == raw
-        assert HARNESS["reverse_token_boundaries"](raw) == [(t.offset, t.raw) for t in listing.source.tokens]
+        assert _load_harness()["reverse_token_boundaries"](raw) == [(t.offset, t.raw) for t in listing.source.tokens]
         if isinstance(listing.records[0], TokenLabel):
             assert listing.instructions[0].step == listing.records[0].step_width
 
 
+@pytest.mark.private_materials
 def test_control_flow_generation_has_native_csv_label_steps_without_losing_labels():
     from gxw.lossless import _replace_token_program
     align = runpy.run_path(str(private_path('research/align_gxw_tokens.py')))
@@ -2033,6 +2157,7 @@ def test_control_flow_generation_has_native_csv_label_steps_without_losing_label
         assert [oracle["canonical_record"](r) for r in oracle["listing_records"](projection)] == [oracle["canonical_record"](r) for r in case["native_records"]]
 
 
+@pytest.mark.private_materials
 def test_actual_native_patch_retains_old_compiled_code_until_native_conversion():
     with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-lossless-20260919.zip')) as z:
         images = [z.read("samples/" + name) for name in ("p.gxw", "p_compile.gxw")]
@@ -2047,9 +2172,10 @@ def test_actual_native_patch_retains_old_compiled_code_until_native_conversion()
     assert readings == [("X1",), ("X2",)]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("legacy", [False, True])
 def test_resource_unknown_suffix_survives_but_broken_code_bounds_are_rejected(legacy):
-    raw = base64.b64decode(NATIVE_RESOURCES["cases"][0]["raw_base64"])
+    raw = base64.b64decode(_load_native_resources()["cases"][0]["raw_base64"])
     if legacy:
         # Second prefix independently captured in the FX3U SFC empty-task
         # control. The remaining frame and opaque bytes must stay untouched.
@@ -2066,6 +2192,7 @@ def test_resource_unknown_suffix_survives_but_broken_code_bounds_are_rejected(le
             parse_token_resource(bytes(broken))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("manifest_name,instructions,steps", [
     ("native-manifest.json", 24, 112), ("operand-native-manifest.json", 16, 90),
 ])
@@ -2092,7 +2219,8 @@ def test_native_token_generation_archive_reproduces_cross_allocation_source_byte
     assert alignment["status"] == "agrees" and alignment["encoded_steps"] == steps
 
 
-@pytest.mark.parametrize("case", NATIVE_SLICES, ids=lambda c: c["opcode"] + "@" + str(c["pou_offset"]))
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_native_slices), ids=lambda c: c["opcode"] + "@" + str(c["pou_offset"]))
 def test_native_exported_instruction_slices_decode_to_the_vendor_reading(case):
     body = bytes.fromhex(case["raw_hex"])
     if case["opcode"] != "END":
@@ -2141,7 +2269,8 @@ def test_text_requires_explicit_decodable_codepage_and_keeps_its_raw_bytes():
     assert not decode_token_listing(raw, text_encoding="ascii").records[0].text
 
 
-@pytest.mark.parametrize("case", CORPUS, ids=lambda c: c["source"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_corpus), ids=lambda c: c["source"])
 def test_native_token_corpus_reconstruction_and_separate_res_bytes(case):
     raw, resource = base64.b64decode(case["program_base64"]), base64.b64decode(case["res_base64"])
     assert sha256(raw) == case["program_sha256"]
@@ -2149,18 +2278,19 @@ def test_native_token_corpus_reconstruction_and_separate_res_bytes(case):
     p = parse_token_pou(raw)
     assert p.reconstruct() == raw
     assert p.body in resource
-    assert HARNESS["reverse_token_boundaries"](raw) == [(t.offset, t.raw) for t in p.tokens]
+    assert _load_harness()["reverse_token_boundaries"](raw) == [(t.offset, t.raw) for t in p.tokens]
     image = inspect_program(raw)
     assert image.layout == "ladder-token" and image.reconstruct() == raw
 
 
 def token_case(prefix):
-    return base64.b64decode(next(c for c in CORPUS if c["source"].startswith(prefix))["program_base64"])
+    return base64.b64decode(next(c for c in _load_corpus() if c["source"].startswith(prefix))["program_base64"])
 
 
 NATIVE_OPAQUE_TOKEN_TRAILER = bytes.fromhex("00000000000000002ce03301a6add460c4e0330100000000")
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("trailer_bytes", [20, 24])
 def test_native_nonzero_token_trailer_is_preserved_without_entering_the_body(trailer_bytes):
     # Both extents retained these nonzero bytes through a fresh FX3U compile,
@@ -2186,6 +2316,7 @@ def test_native_nonzero_token_trailer_is_preserved_without_entering_the_body(tra
             parse_token_pou(raw)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("trailer_bytes", [19, 21, 23, 25])
 def test_token_source_rejects_unobserved_trailer_extents(trailer_bytes):
     control = frame_token_pou(token_case("02_"))
@@ -2198,6 +2329,7 @@ def test_token_source_rejects_unobserved_trailer_extents(trailer_bytes):
     assert image.reconstruct() == raw and len(image.regions) == 1
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("profile", ["fx3u", "fx1s"])
 @pytest.mark.parametrize("trailer_bytes,prefix_word", [(20, 0), (20, 1), (24, 0), (24, 1)])
 def test_cpu_bound_fx_source_frames_keep_every_byte_and_unknown_record(profile, trailer_bytes, prefix_word):
@@ -2229,6 +2361,7 @@ def test_cpu_bound_fx_source_frames_keep_every_byte_and_unknown_record(profile, 
         unknown.projection.instruction_ir()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("cpu,profile", [(520, "fx3u"), (518, "fx1s")])
 def test_real_fx_ret_header_matches_independent_native_encode_and_decode(cpu, profile):
     evidence = json.loads((private_path('research/results/token-20260919/native-fx-cpu-lexical-20260927.json')).read_text(encoding="utf-8"))
@@ -2249,7 +2382,8 @@ def test_real_fx_ret_header_matches_independent_native_encode_and_decode(cpu, pr
         assert "FXCPU FX1S" in exported.splitlines()[1]
 
 
-@pytest.mark.parametrize("case", json.loads((private_path('tests/fixtures/gxw_fx_legacy_native.json')).read_text(encoding="utf-8"))["cases"],
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(lambda: json.loads((private_path('tests/fixtures/gxw_fx_legacy_native.json')).read_text(encoding="utf-8"))["cases"]),
                          ids=lambda c: c["id"])
 def test_fx1s_legacy_source_edits_match_native_save_and_reopen(case):
     raw = base64.b64decode(case["program_base64"])
@@ -2268,6 +2402,7 @@ def test_fx1s_legacy_source_edits_match_native_save_and_reopen(case):
         assert listing.reconstruct() == saved
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("cpu,profile", [("FX3U/FX3UC", "fx3u"), ("FX1S", "fx1s"), ("FX3G", "fx3g"), ("FX1N", None)])
 def test_source_cpu_metadata_selects_fx_profiles_without_name_guessing(cpu, profile):
     from types import SimpleNamespace
@@ -2277,11 +2412,12 @@ def test_source_cpu_metadata_selects_fx_profiles_without_name_guessing(cpu, prof
 
     raw = metadata_string("") + metadata_string(cpu) + b"\x01" + bytes(47) + struct.pack("<I", 936)
     image = SimpleNamespace(streams=[SimpleNamespace(layer="nested", raw=raw, logical_name="Project.prj")])
-    context = HARNESS["project_token_context"](image)
+    context = _load_harness()["project_token_context"](image)
     assert context["cpu"] == cpu and context["token_profile"] == profile
     assert context["text_encoding"] == "gb18030"
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("cpu,profile", [(521, "fx3g"), (520, "fx3u"), (518, "fx1s")])
 def test_fx_extended_devices_and_edge_opcodes_match_independent_native_controls(cpu, profile):
     evidence = json.loads((private_path('tests/fixtures/gxw_fx3g_lexical_native.json')).read_text(encoding="utf-8"))
@@ -2316,7 +2452,8 @@ def test_fx_extended_devices_and_edge_opcodes_match_independent_native_controls(
                 assert "FXCPU FX3G/FX3GC" in exported.splitlines()[1]
 
 
-@pytest.mark.parametrize("case", SIMPLE_SOURCES, ids=lambda c: c["id"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_simple_sources), ids=lambda c: c["id"])
 def test_native_q_and_legacy_sources_are_framed_without_fx_semantic_promotion(case):
     raw = base64.b64decode(case["program_base64"])
     assert sha256(raw) == case["program_sha256"]
@@ -2327,7 +2464,7 @@ def test_native_q_and_legacy_sources_are_framed_without_fx_semantic_promotion(ca
     assert case["native_return_code"] == "0x00000000"
     assert len(framed.tokens) == case["token_count"]
     assert len(raw) - framed.body_end == case["trailer_bytes"]
-    assert HARNESS["reverse_token_boundaries"](raw, body_end=framed.body_end) == [
+    assert _load_harness()["reverse_token_boundaries"](raw, body_end=framed.body_end) == [
         (t.offset, t.raw) for t in framed.tokens]
     image = inspect_program(raw)
     assert image.layout == "ladder-framed" and image.reconstruct() == raw
@@ -2335,15 +2472,16 @@ def test_native_q_and_legacy_sources_are_framed_without_fx_semantic_promotion(ca
     # Framing must not enable the existing FX lexical/writer entry point.
     with pytest.raises(GXWFormatError):
         parse_token_pou(raw)
-    report = HARNESS["program_report"](raw, case["logical_name"], [])
+    report = _load_harness()["program_report"](raw, case["logical_name"], [])
     assert report["critical_token_gaps"] == len(framed.tokens)
     assert report["decoded_instructions"] == 0
     assert report["framing_cross_check"] == "agrees"
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("offset,value", [(54, 0), (55, 0), (63, 2), (64, 1), (67, 0), (79, 0)])
 def test_framing_only_source_rejects_broken_envelopes_and_boundaries(offset, value):
-    raw = bytearray(base64.b64decode(SIMPLE_SOURCES[1]["program_base64"]))
+    raw = bytearray(base64.b64decode(_load_simple_sources()[1]["program_base64"]))
     raw[offset] = value
     with pytest.raises(GXWFormatError):
         frame_token_pou(raw)
@@ -2352,8 +2490,9 @@ def test_framing_only_source_rejects_broken_envelopes_and_boundaries(offset, val
     assert image.reconstruct() == raw and len(image.regions) == 1
 
 
+@pytest.mark.private_materials
 def test_observed_zero_prefix_keeps_original_bytes_and_body_boundaries():
-    raw = bytearray(base64.b64decode(SIMPLE_SOURCES[1]["program_base64"]))
+    raw = bytearray(base64.b64decode(_load_simple_sources()[1]["program_base64"]))
     control = frame_token_pou(raw)
     raw[63:67] = b"\0" * 4
     framed = frame_token_pou(raw)
@@ -2365,6 +2504,7 @@ def test_observed_zero_prefix_keeps_original_bytes_and_body_boundaries():
     assert all(r.handling == "opaque-preserved" for r in image.regions)
 
 
+@pytest.mark.private_materials
 def test_annotations_preserve_numeric_base_and_signed_width_without_guessing_roles():
     tokens = parse_token_pou(token_case("07_")).tokens
     assert tokens[1].annotation() == {"kind": "operand", "device_type": "X", "numeric_value": 8}
@@ -2373,6 +2513,7 @@ def test_annotations_preserve_numeric_base_and_signed_width_without_guessing_rol
         assert annotation == {"kind": "operand", "constant_type": "K", "width_bits": width, "numeric_value": value}
 
 
+@pytest.mark.private_materials
 def test_unknown_token_is_not_dropped_or_promoted_to_instruction():
     raw = bytearray(token_case("02_"))
     raw[80] = 0xFE
@@ -2381,6 +2522,7 @@ def test_unknown_token_is_not_dropped_or_promoted_to_instruction():
     assert p.reconstruct() == raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("offset,value", [(79, 0), (81, 4), (55, 0)])
 def test_broken_framing_becomes_whole_opaque_stream_never_resynchronizes(offset, value):
     raw = bytearray(token_case("02_"))
@@ -2397,6 +2539,7 @@ def native_source():
         return z.read("frozen/set_spaced_compile.gxw")
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("program_segment,label_segment", [("程序", "标签"), ("", "")])
 def test_corpus_counts_localized_programs_without_changing_payloads(program_segment, label_segment):
     from gxw.container_writer import replace_project_stream
@@ -2408,7 +2551,7 @@ def test_corpus_counts_localized_programs_without_changing_payloads(program_segm
     text = xml.decode(encoding).replace(".Program.pou", f".{program_segment}.pou").replace(
         ".Labels.lh", f".{label_segment}.lh")
     changed, _ = replace_project_stream(source, "projectdatalist.xml", text.encode(encoding))
-    before, after = HARNESS["analyze"](source), HARNESS["analyze"](changed)
+    before, after = _load_harness()["analyze"](source), _load_harness()["analyze"](changed)
     assert after["source_replay"] == "byte-identical"
     for key in ("programs", "program_layout_gaps", "recognized_objects", "known_node_projections"):
         assert after["coverage"][key] == before["coverage"][key]
@@ -2417,10 +2560,11 @@ def test_corpus_counts_localized_programs_without_changing_payloads(program_segm
     before_payloads = {(s.layer, s.name): s.raw for s in inspect_project(source).streams if s.layer == "nested"}
     after_payloads = {(s.layer, s.name): s.raw for s in inspect_project(changed).streams if s.layer == "nested"}
     assert after_payloads == before_payloads
-    comparisons = HARNESS["compare"](changed, changed)["known_structured_projections"]
+    comparisons = _load_harness()["compare"](changed, changed)["known_structured_projections"]
     assert all(s["logical_name"] in comparisons for s in programs)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("folder", ["8", "99"])
 def test_corpus_does_not_interpret_sfc_or_unknown_metadata_as_label_tables(folder):
     from gxw.container_writer import replace_project_stream
@@ -2441,12 +2585,13 @@ def test_corpus_does_not_interpret_sfc_or_unknown_metadata_as_label_tables(folde
     for start, end, replacement in sorted(edits, reverse=True):
         xml = xml[:start] + replacement + xml[end:]
     changed, _ = replace_project_stream(source, "projectdatalist.xml", xml)
-    report = HARNESS["analyze"](changed)
+    report = _load_harness()["analyze"](changed)
     declarations = [s for s in report["streams"] if s["logical_name"] in names]
     assert declarations and all("declaration_rows" not in s for s in declarations)
     assert all(s["handling"] == "opaque-preserved" and s["parse_gap"] for s in declarations)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("folder,suffix,has_source", [("92", "lnb", True), ("83", "lbo", False), ("99", "lnb", False)])
 def test_corpus_library_source_selection_uses_metadata_and_keeps_companions_opaque(folder, suffix, has_source):
     from gxw.container_writer import replace_project_stream
@@ -2469,7 +2614,7 @@ def test_corpus_library_source_selection_uses_metadata_and_keeps_companions_opaq
     for start, end, replacement in sorted(edits, reverse=True):
         xml = xml[:start] + replacement + xml[end:]
     changed, _ = replace_project_stream(source, "projectdatalist.xml", xml)
-    report = HARNESS["analyze"](changed)
+    report = _load_harness()["analyze"](changed)
     targets = [s for s in report["streams"] if s["logical_name"] in names]
     assert len(targets) == len(names)
     assert all(("program" in s) == has_source for s in targets)
@@ -2497,6 +2642,7 @@ def token_container_fixture(trailer=None):
     return replace_stream_within_allocation(source, "history.xml", history)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("value,resize", [(11, False), (256, True), (-1, True)])
 @pytest.mark.parametrize("trailer", [bytes(24), NATIVE_OPAQUE_TOKEN_TRAILER], ids=["zero", "native-nonzero"])
 def test_constant_patch_preserves_every_other_token_and_stream(value, resize, trailer):
@@ -2522,6 +2668,7 @@ def test_constant_patch_preserves_every_other_token_and_stream(value, resize, tr
             assert a.read_entry(entry) == b.read_stream(entry.name)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("override", [{"expected_sha256": "stale"}, {"old_value": 9},
     {"new_value": 256}, {"new_value": 32768, "allow_resize": True}, {"token_offset": 79}])
 def test_constant_patch_rejects_wrong_target_width_and_numeric_type(override):
@@ -2542,6 +2689,7 @@ def pou(source):
     return logical, name, inner.read_stream(name)
 
 
+@pytest.mark.private_materials
 def test_inventory_keeps_every_raw_stream_and_physical_provenance():
     pytest.importorskip("olefile")
     source = native_source()
@@ -2552,9 +2700,10 @@ def test_inventory_keeps_every_raw_stream_and_physical_provenance():
     for s in image.streams:
         container = source if s.layer == "outer" else outer.read_stream("_hdb")
         assert b"".join(container[e.container_offset:e.container_offset + e.length] for e in s.extents) == s.raw
-    assert HARNESS["independent_cfb"](source)["status"] == "agrees"
+    assert _load_harness()["independent_cfb"](source)["status"] == "agrees"
 
 
+@pytest.mark.private_materials
 def test_known_contact_patch_preserves_native_unknown_set_and_every_unrelated_byte():
     pytest.importorskip("olefile")
     source = native_source()
@@ -2569,10 +2718,11 @@ def test_known_contact_patch_preserves_native_unknown_set_and_every_unrelated_by
     assert all(a == b or any(s["offset"] <= i < s["offset"] + s["length"] for s in allowed)
                for i, (a, b) in enumerate(zip(source, result.data)))
     assert result.report["validation"]["native_compile"] == "not_run"
-    assert HARNESS["independent_cfb"](result.data)["status"] == "agrees"
-    assert HARNESS["independent_cfb"](CompoundFile(result.data).read_stream("_hdb"))["status"] == "agrees"
+    assert _load_harness()["independent_cfb"](result.data)["status"] == "agrees"
+    assert _load_harness()["independent_cfb"](CompoundFile(result.data).read_stream("_hdb"))["status"] == "agrees"
 
 
+@pytest.mark.private_materials
 def test_unsupported_known_class_record_is_opaque_but_does_not_hide_neighbor():
     source = native_source()
     logical, name, raw = pou(source)
@@ -2608,6 +2758,7 @@ def test_unsupported_known_class_record_is_opaque_but_does_not_hide_neighbor():
     assert next(n for n in patched.nodes if n.offset == node.offset).symbol == "X2"
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("damage", ["length", "class", "truncated"])
 def test_structured_writer_rejects_invalid_opaque_record_framing(damage):
     from dataclasses import replace
@@ -2631,6 +2782,7 @@ def test_structured_writer_rejects_invalid_opaque_record_framing(damage):
         serialize_structured_pou(damaged)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("override", [{"expected_sha256": "bad"}, {"new_symbol": "X100"}, {"node_offset": 0}, {"new_symbol": "X\0"}])
 def test_targeted_patch_rejects_stale_ambiguous_or_resizing_requests(override):
     source = native_source()
@@ -2643,35 +2795,39 @@ def test_targeted_patch_rejects_stale_ambiguous_or_resizing_requests(override):
         patch_structured_symbol_equal_size(source, **args)
 
 
+@pytest.mark.private_materials
 def test_corrupt_container_still_preserved_without_claiming_parse_success():
     source = b"not a CFB"
     image = inspect_project(source)
     assert image.reconstruct() == source and image.diagnostics
-    result = HARNESS["compare"](source, source)
+    result = _load_harness()["compare"](source, source)
     assert result["bytes"] == "byte-identical" and result["structure"] == "not-checkable"
 
 
+@pytest.mark.private_materials
 def test_failure_capture_replay_binds_bytes_and_never_invents_native_pass(tmp_path):
     source = tmp_path / "bad.gxw"
     source.write_bytes(b"broken")
     target = tmp_path / "failure"
-    HARNESS["capture"](source, target, stage="compile", reason="recorded failure", copy_source=True)
-    result = HARNESS["replay"](target / "case.json")
+    _load_harness()["capture"](source, target, stage="compile", reason="recorded failure", copy_source=True)
+    result = _load_harness()["replay"](target / "case.json")
     assert result["current"]["diagnostics"] and result["native_validation"].startswith("not_run")
     (target / "source.gxw").write_bytes(b"changed")
     with pytest.raises(ValueError, match="hash changed"):
-        HARNESS["replay"](target / "case.json")
+        _load_harness()["replay"](target / "case.json")
 
 
+@pytest.mark.private_materials
 def test_scanner_deduplicates_without_losing_provenance_or_failure_cases(tmp_path):
     for name in ("a.gxw", "b.gxw"):
         (tmp_path / name).write_bytes(b"broken")
-    report = HARNESS["scan"]([tmp_path])
+    report = _load_harness()["scan"]([tmp_path])
     assert report["summary"]["source_count"] == 2
     assert report["summary"]["unique_projects"] == 1
     assert len(report["cases"][0]["sources"]) == 2 and report["failure_index"]
 
 
+@pytest.mark.private_materials
 def test_independent_reader_detects_a_production_reader_fault(monkeypatch):
     pytest.importorskip("olefile")
     original = CompoundFile.read_entry
@@ -2679,20 +2835,22 @@ def test_independent_reader_detects_a_production_reader_fault(monkeypatch):
         raw = original(self, entry)
         return raw[:-1] if entry.name == "history.xml" else raw
     monkeypatch.setattr(CompoundFile, "read_entry", bad_reader)
-    assert HARNESS["independent_cfb"](native_source())["status"] == "differs"
+    assert _load_harness()["independent_cfb"](native_source())["status"] == "differs"
 
 
+@pytest.mark.private_materials
 def test_writer_rejection_does_not_change_parser_verdict(monkeypatch):
     def unsupported_writer(program):
         raise GXWFormatError("unmodeled writer field")
-    monkeypatch.setitem(HARNESS["program_report"].__globals__, "serialize_structured_pou", unsupported_writer)
+    monkeypatch.setitem(_load_harness()["program_report"].__globals__, "serialize_structured_pou", unsupported_writer)
     logical, _, raw = pou(native_source())
-    report = HARNESS["program_report"](raw, logical, [])
+    report = _load_harness()["program_report"](raw, logical, [])
     assert report["strict_parser"] == "accepted"
     assert report["writer_roundtrip"] == "unsupported"
     assert report["writer_reason"] == "unmodeled writer field"
 
 
+@pytest.mark.private_materials
 def test_all_evidence_manifests_include_nested_archives_and_external_screenshots():
     audit = runpy.run_path(str(private_path('research/audit_gxw_knowledge.py')))
     reports = audit["verify_evidence_manifests"]()
@@ -2701,6 +2859,7 @@ def test_all_evidence_manifests_include_nested_archives_and_external_screenshots
     assert sum(r["verified_external_screenshots"] for r in reports) == 17
 
 
+@pytest.mark.private_materials
 def test_failure_corpus_attestations_are_repo_relative_and_hash_bound():
     manifest = json.loads((private_path('research/corpus/failures.json')).read_text(encoding="utf-8"))
     for case in manifest["cases"]:
@@ -2712,8 +2871,9 @@ def test_failure_corpus_attestations_are_repo_relative_and_hash_bound():
         assert sha256(private_path(path).read_bytes()) == observation["sha256"]
 
 
+@pytest.mark.private_materials
 def test_recorded_native_failures_are_kept_even_when_parsing_succeeds():
-    report = HARNESS["scan"]([private_path('research/corpus/failures.json')])
+    report = _load_harness()["scan"]([private_path('research/corpus/failures.json')])
     failures = [f for f in report["failure_index"] if f["stage"] == "compile"]
     assert len(failures) == 3
     assert all(f["replay"] == "native-not-run" for f in failures)
@@ -2721,6 +2881,7 @@ def test_recorded_native_failures_are_kept_even_when_parsing_succeeds():
     assert report["summary"]["coverage_totals"]["native_validated_in_this_run"] == 0
 
 
+@pytest.mark.private_materials
 def test_native_patch_attestation_and_archive_bind_exact_reproducible_bytes():
     manifest = json.loads((private_path('research/results/lossless-20260919/native-manifest.json')).read_text(encoding="utf-8"))
     archive = private_path(manifest["archive"])

@@ -22,6 +22,9 @@ from src.gxw.structured_pou_writer import (
 )
 
 
+pytestmark = pytest.mark.private_materials
+
+
 FIXTURES = private_path('tests/fixtures')
 
 

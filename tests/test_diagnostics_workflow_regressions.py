@@ -3,6 +3,7 @@
 
 """Regressions minimized from the 2026-09-15 diagnostics archive."""
 
+from functools import cache
 from tools.offline_inputs import private_path
 import json
 from pathlib import Path
@@ -16,10 +17,12 @@ from application.workspace import WorkspaceWriterLock
 from model_runtime.provider import ModelProviderError
 
 
-FIXTURE = json.loads(
-    (private_path('tests/fixtures/diagnostics_workflow_regression.json'))
-    .read_text(encoding="utf-8")
-)
+@cache
+def _load_fixture():
+    return json.loads(
+        (private_path('tests/fixtures/diagnostics_workflow_regression.json'))
+        .read_text(encoding="utf-8")
+    )
 WORKBENCH = Path(__file__).parents[1] / "web" / "src" / "workbench"
 COMPOSER = (WORKBENCH / "useComposer.ts").read_text(encoding="utf-8")
 CONTROLLER = (WORKBENCH / "useWorkbenchController.tsx").read_text(encoding="utf-8")
@@ -38,7 +41,7 @@ class RateLimitedProvider:
 
 
 def _rate_limit_error():
-    observed = FIXTURE["provider_exception"]
+    observed = _load_fixture()["provider_exception"]
     return ModelProviderError(
         "rate limited",
         code=observed["code"],
@@ -47,9 +50,10 @@ def _rate_limit_error():
     )
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("stream", [False, True])
 def test_analysis_rate_limit_propagates_without_json_parser(stream, monkeypatch):
-    observed = FIXTURE["provider_exception"]
+    observed = _load_fixture()["provider_exception"]
     provider = RateLimitedProvider(_rate_limit_error())
     parser_calls = []
 
@@ -71,11 +75,12 @@ def test_analysis_rate_limit_propagates_without_json_parser(stream, monkeypatch)
     assert caught.value.code == observed["code"]
     assert caught.value.status_code == observed["status_code"]
     assert caught.value.retryable is True
-    assert workflow_error_code(caught.value) == FIXTURE["expected"]["provider_error_code"]
+    assert workflow_error_code(caught.value) == _load_fixture()["expected"]["provider_error_code"]
     assert parser_calls == []
     assert len(provider.requests) == 1
 
 
+@pytest.mark.private_materials
 def test_rate_limit_reaches_job_manager_as_model_rate_limit(tmp_path, monkeypatch):
     provider = RateLimitedProvider(_rate_limit_error())
     parser_calls = []
@@ -107,7 +112,7 @@ def test_rate_limit_reaches_job_manager_as_model_rate_limit(tmp_path, monkeypatc
             manager.shutdown()
 
     assert completed["status"] == "failed"
-    assert completed["error_code"] == FIXTURE["expected"]["provider_error_code"]
+    assert completed["error_code"] == _load_fixture()["expected"]["provider_error_code"]
     assert parser_calls == []
     assert len(provider.requests) == 1
 
@@ -116,14 +121,15 @@ def _between(source: str, start: str, end: str) -> str:
     return source.split(start, 1)[1].split(end, 1)[0]
 
 
+@pytest.mark.private_materials
 def test_saved_confirmed_project_uses_explicit_edit_regenerate_route():
-    assert FIXTURE["observed_job"]["kind"] == "analysis"
-    assert FIXTURE["project"] == {
+    assert _load_fixture()["observed_job"]["kind"] == "analysis"
+    assert _load_fixture()["project"] == {
         "workflow_mode": "generate",
         "has_confirmed_spec": True,
         "has_saved_version": True,
     }
-    assert FIXTURE["expected"]["edit_regenerate_kind"] == "generation"
+    assert _load_fixture()["expected"]["edit_regenerate_kind"] == "generation"
 
     route = _between(COMPOSER, "function syncComposerRoute(", "async function upload(")
     assert '"edit-regenerate"' in route

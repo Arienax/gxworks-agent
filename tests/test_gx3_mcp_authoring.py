@@ -333,6 +333,12 @@ def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
     seen = []
 
     def scenario(self, source, inputs, *, plc_model, timeout):
+        if len(inputs) == 1:
+            wrote = bool(inputs[0].get("writes"))
+            return SimulatorScenarioReceipt("passed", None,
+                SimulationReceipt("passed", None, active=True, stopped=True, diagnostics=diagnostics),
+                steps=(SimulatorScenarioStepReceipt(0, None, True, {"Y0": 1} if wrote else {}, {}, diagnostics, 17.25),),
+                completed_writes=({"Y0": 1} if wrote else {},))
         seen.append((source, inputs, plc_model, timeout))
         return result
 
@@ -357,12 +363,26 @@ def test_simulator_scenario_local_schema_and_result(tmp_path, monkeypatch):
         assert reply["simulation"]["stopped"] and reply["failed_step"] is None
         assert reply["steps"][0]["mismatches"] == {"Y9": {"expected": 1, "actual": 0}}
         coverage = reply["coverage"]
-        assert {key: value for key, value in coverage.items() if key != "coverage_warnings"} == {
+        assert coverage["independent_assertions"] == ["Y9"] and not coverage["self_written_assertions"]
+        assert {key: coverage[key] for key in ("exercised_inputs", "constant_inputs", "unexercised_inputs",
+                                              "unexercised_outputs")} == {
             "exercised_inputs": ["XB"], "constant_inputs": ["X1"],
             "unexercised_inputs": ["X2"], "unexercised_outputs": ["YA"],
         }
         assert any("X1" in warning for warning in coverage["coverage_warnings"])
         assert any("X2" in warning for warning in coverage["coverage_warnings"])
+        observed = await call(GX3_SCENARIO_TOOL, path=str(path), steps=[{"wait_ms": 1}])
+        assert observed["status"] == "executed" and observed["code"] == "no_behavioral_assertions"
+        assert not observed["passed"] and observed["verification_status"] == "unverified"
+        row, = observed["steps"]
+        assert row["actual_elapsed_ms"] == row["milliseconds"] == 17.25 and row["requested_wait_ms"] == 1
+        self_check = await call(GX3_SCENARIO_TOOL, path=str(path), steps=[
+            dict(writes={"Y00": 1}, wait_ms=0, reads=["Y0"], expect={"y00": 1})])
+        assert self_check["verification_status"] == "self_written_only" and not self_check["verified"]
+        assert self_check["steps"][0]["assertions"][0]["self_written"]
+        assert self_check["coverage"]["self_written_assertions"] == ["Y0"]
+        assert self_check["coverage"]["written_outputs"] == ["Y0"]
+        assert any("Y0" in item for item in self_check["coverage"]["coverage_warnings"])
         assert (await call(GX3_SCENARIO_TOOL, path=str(path), steps=steps))["simulation"]["stopped"]
         assert (await call(GX3_SCENARIO_TOOL, path=str(path), steps=steps, timeout=300))["simulation"]["stopped"]
         async with Client(_server()) as restricted:
@@ -427,6 +447,47 @@ def test_create_st_with_initial_body_comments_and_compile(tmp_path, monkeypatch,
         original = output.read_bytes()
         assert (await call("create_gx3_project", plc_model="FX5U", output_path=str(output)))["code"] == "GX3_OUTPUT_EXISTS"
         assert output.read_bytes() == original
+    _run(tmp_path, exercise)
+
+
+@pytest.mark.parametrize("language", ["ladder", "st"])
+@pytest.mark.parametrize("failure", ["compile_failed", "cold_verification_failed", "GXWORKS3_UNAVAILABLE"])
+def test_create_compile_failure_keeps_output_free_for_retry(tmp_path, monkeypatch, language, failure):
+    destination = tmp_path / "ready.gx3"
+    if language == "ladder":
+        _mock_create(monkeypatch, blank_ladder(tmp_path))
+        body = dict(initial_rungs=[rung(contact("X0"), output("OUT", "Y0"))])
+    else:
+        _mock_create(monkeypatch, _raw(tmp_path, empty=True, fx5=True))
+        body = dict(st_text="Y0 := X0;")
+    if failure == "GXWORKS3_UNAVAILABLE":
+        def unavailable(self, source, **options):
+            options["save_output_path"].write_bytes(source.read_bytes())
+            raise GxWorks3Error("adapter_unavailable", "adapter stopped")
+
+        monkeypatch.setattr(GxWorks3Adapter, "compile_and_reopen_gx3", unavailable)
+    else:
+        _mock_compile(monkeypatch, errors=int(failure == "compile_failed"), check_warnings=1,
+                      cold_pass=failure != "cold_verification_failed")
+
+    async def exercise(client, call, tools):
+        args = dict(plc_model="FX5U", language=language, output_path=str(destination), compile_after_create=True, **body)
+        failed = await call("create_gx3_project", **args)
+        assert failed["status"] == "failed" and failed["code"] == failed["compile"]["code"] == failure
+        assert failed["output_path"] is None and failed["gx3_ref"] is None and not destination.exists()
+        delivery = failed["engineering_delivery"]
+        assert delivery["checks"]["save"] == "not_run" and delivery["artifact"]["artifact_id"] is None
+        if failure == "GXWORKS3_UNAVAILABLE":
+            assert delivery["goal_status"] == "blocked"
+        else:
+            assert delivery["goal_status"] == "failed"
+            assert any("1 条 check_warnings" in text for text in failed["evidence_boundary"])
+        _mock_compile(monkeypatch)
+        retried = await call("create_gx3_project", **args)
+        assert retried["status"] == "passed" and retried["compile_state"] == "compiled"
+        assert retried["engineering_delivery"]["goal_status"] == "passed"
+        assert retried["gx3_ref"] and Path(retried["output_path"]) == destination and destination.is_file()
+
     _run(tmp_path, exercise)
 
 
@@ -679,6 +740,35 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
     _run(tmp_path, exercise)
 
 
+def test_decoded_step_warning_with_rung_or_device_comments(tmp_path, monkeypatch):
+    from plc.scan_diagnostics import STEP
+    _mock_create(monkeypatch, blank_ladder(tmp_path))
+    button = rung(contact('X4', 'rising'), output('SET', 'M30'))
+    rungs = [
+        button, rung(group('parallel', contact('X0'), contact('M30')), output('OUT', 'M40')),
+        *(rung(dict(kind='compare', op='=', left='D53', right=k), output('OUT', f'M{60+k}'))
+          for k in (0, 1)),
+        *(rung(group('series', contact(f'M{60+k}'), contact('M40')), output('MOV', k + 1, 'D53'))
+          for k in (0, 1)),
+    ]
+
+    async def exercise(client, call, tools):
+        no_intent = await call('validate_gx3_ladder', plc_model='FX5U', rungs=rungs)
+        assert no_intent['warning_count'] == 0
+        checked = await call('validate_gx3_ladder', plc_model='FX5U',
+                             rungs=[dict(button, comment='单步按钮'), *rungs[1:]])
+        created = await call('create_gx3_project', plc_model='FX5U', language='ladder',
+                             initial_rungs=rungs, device_comments={'X4': '单步按钮'},
+                             output_path=str(tmp_path / 'step.gx3'))
+        assert created['status'] == 'passed'
+        for check in (checked, created['ladder_static_check']):
+            assert check['warning_count'] == 1 and check['error_count'] == 0
+            warning, = check['diagnostics']
+            assert warning['code'] == STEP and 'permit=X4->M30->M40' in warning['evidence']
+
+    _run(tmp_path, exercise)
+
+
 def test_comment_warning_on_gx3_source_write_without_device_comments(tmp_path, monkeypatch):
     _mock_create(monkeypatch, blank_ladder(tmp_path))
     rung = dict(outputs=[dict(op="OUT", device="Y0")], comment="设备就绪")
@@ -819,6 +909,57 @@ def test_edit_without_registered_comments_uses_native_import(tmp_path, monkeypat
         assert all("非原生结构" not in item for item in trace["evidence_boundary"])
         assert calls == [("FX5U", {"X10": "远程启动"})] * 2
         assert source.read_bytes() == original
+
+    _run(tmp_path, exercise)
+
+
+def test_extended_ladder_edit_with_first_native_comment_import_keeps_source_binding(tmp_path, monkeypatch):
+    monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
+    original = blank_ladder(tmp_path)
+    source = tmp_path / "original.gx3"
+    source.write_bytes(original)
+    destination = tmp_path / "with-comments.gx3"
+    comments = {"D28": "设定温度"}
+    assert not read_container(original).with_suffix("_DC.db")
+    calls = []
+
+    def import_comments(self, before, after, *, plc_model, device_comments):
+        assert before.read_bytes() == original and plc_model == "FX5U" and device_comments == comments
+        members = dict(read_container(before).members)
+        members["_Project.txc"] = b"synthetic native registration"
+        members[COMMENT_MEMBER] = db(after.parent, "native-comments", COMMENT_SCHEMA)
+        after.write_bytes(edit_device_comments(archive(members), device_comments, member=COMMENT_MEMBER).raw)
+        calls.append("comments")
+
+    def import_ladder(self, before, after, ladder, **options):
+        staged = read_container(before)
+        assert staged.fingerprint != read_container(original).fingerprint
+        target = options["target"]
+        assert target.snapshot == staged.fingerprint and target.member == LD_MEMBER and target.name == "ProgPou"
+        assert options["expected_comments"] == comments and options["plc_model"] == "FX5U"
+        assert ladder.instructions == ("LD SM400", "EMOV E60 D28")
+        after.write_bytes(archive({**staged.members, "compiled-metadata.txt": b"compiled"}))
+        calls.append("ladder")
+        return CompileAndReopenReceipt("passed", None,
+            CompileReceipt("passed", compiled_after=True, errors=0, warnings=0, check_program=True, check_warnings=0),
+            cold_reopen=ColdReopenReceipt("passed", compiled=True, cpu="FX5U", pous=("ProgPou",),
+                                          comment_visibility=CommentVisibilityReceipt("verified", 1, 1, 1)))
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_device_comments", import_comments)
+    monkeypatch.setattr(GxWorks3Adapter, "import_ladder_and_reopen", import_ladder)
+
+    async def exercise(client, call, tools):
+        reply = await call("edit_gx3_project", path=str(source), output_path=str(destination),
+                           ld_rungs=dict(rungs=[rung([], output("EMOV", 60, "D28"))]),
+                           device_comments=comments, verify_output=True)
+        assert reply["status"] == "passed" and reply["compile_state"] == "compiled"
+        assert reply["ladder_static_check"]["write_path"] == "bodyMLD"
+        assert reply["engineering_delivery"]["goal_status"] == "passed"
+        assert reply["comment_registration"] == "native_registered" and reply["device_comment_count"] == 1
+        assert reply["output_check"]["comment_differences"] == 0 and reply["applied_edits"] == 2
+        assert calls == ["comments", "ladder"] and source.read_bytes() == original
+        assert read_container(destination).members["compiled-metadata.txt"] == b"compiled"
+        assert (await call("trace_gx3_device", gx3_ref=reply["gx3_ref"], device="D28"))["comment"] == comments["D28"]
 
     _run(tmp_path, exercise)
 
@@ -985,6 +1126,90 @@ def test_delivery_compares_two_scenarios_against_compiled_bytes_and_keeps_prior_
 
     _run(tmp_path, submit)
     _run(tmp_path, reconnect)
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_delivery_self_written_output_never_proves_behavior_or_justifies_repair(tmp_path, monkeypatch, matches):
+    from gxworks3.adapter import SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    source = tmp_path / "input.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch)
+
+    def run(self, raw, steps, **options):
+        writes = steps[0]["writes"]
+        passed = matches or "Y3" not in writes
+        status, code = ("passed", None) if passed else ("failed", "assertion_mismatch")
+        mismatch = {} if passed else {"Y3": {"expected": 1, "actual": 0}}
+        return SimulatorScenarioReceipt(status, code, SimulationReceipt(status, code, active=True, stopped=True),
+            steps=(SimulatorScenarioStepReceipt(0, None, passed, {"Y3": int(passed)}, mismatch, None,
+                                               milliseconds=12),), completed_writes=(writes,))
+
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", run)
+    plans = [{"id": key, "steps": [{"writes": {address: 1}, "wait_ms": 0, "reads": ["Y3"], "expect": {"Y3": 1}}]}
+             for key, address in (("loopback", "Y3"), ("independent", "X0"))]
+
+    async def exercise(client, call, tools):
+        reply = await call("compile_gx3_project", path=str(source), save_output_path=str(tmp_path / "out.gx3"),
+                           request_key="evidence", scenarios=plans)
+        assert reply["status"] == "passed"
+        goal = reply["engineering_delivery"]
+        assert goal["goal_status"] == ("blocked" if matches else "failed")
+        first, second = goal["scenarios"]
+        assert not first["repair_allowed"] and first["self_written_assertions"] == ["Y3"]
+        assert second["status"] == "passed"
+        if matches:
+            assert first["reason"] == "self_written_only"
+        else:
+            assert first["failure"]["self_written"] and first["failure"]["writers"]
+        detail = await call("get_gx3_compile_status", request_key="evidence", scenario_id="loopback")
+        observation = detail["scenario"]["observation"]
+        assert not observation["verified"] and observation["steps"][0]["actual_elapsed_ms"] == 12
+
+    _run(tmp_path, exercise)
+
+
+@pytest.mark.parametrize("same_step", [True, False])
+@pytest.mark.parametrize("independent", ["Y3", "Y40"])
+def test_delivery_prefers_independent_mismatch_across_all_steps(tmp_path, monkeypatch, same_step, independent):
+    from gxworks3.adapter import SimulationReceipt, SimulatorScenarioReceipt, SimulatorScenarioStepReceipt
+
+    source = tmp_path / "mixed.gx3"
+    source.write_bytes(_raw(tmp_path))
+    _mock_compile(monkeypatch)
+    steps = [dict(label="first", writes={"M0": 1}, reads=["M0"], expect={"M0": 1})]
+    if not same_step:
+        steps.append(dict(label="second", reads=[], expect={}))
+    steps[-1]["reads"].append(independent)
+    steps[-1]["expect"][independent] = 1
+
+    def run(self, raw, steps, **options):
+        rows = tuple(SimulatorScenarioStepReceipt(index, step["label"], False,
+            {key: 0 for key in step["reads"]}, {key: dict(expected=1, actual=0) for key in step["reads"]}, None)
+            for index, step in enumerate(steps))
+        return SimulatorScenarioReceipt("failed", "assertion_mismatch",
+            SimulationReceipt("failed", "assertion_mismatch", active=True, stopped=True),
+            steps=rows, completed_writes=tuple(step.get("writes", {}) for step in steps))
+
+    monkeypatch.setattr(GxWorks3Adapter, "simulate_scenario", run)
+
+    async def exercise(client, call, tools):
+        reply = await call("compile_gx3_project", path=str(source), save_output_path=str(tmp_path / "out.gx3"),
+                           request_key="mixed", scenarios=[dict(id="mixed", steps=steps)])
+        goal = reply["engineering_delivery"]
+        scenario, = goal["scenarios"]
+        assert goal["goal_status"] == scenario["status"] == "failed"
+        assert scenario["self_written_assertions"] == ["M0"]
+        failure = scenario["failure"]
+        assert failure["address"] == independent and failure["step_number"] == len(steps)
+        assert failure["label"] == steps[-1]["label"] and not failure.get("self_written")
+        assert scenario["repair_allowed"] is (independent == "Y3")
+        if independent == "Y3":
+            assert any(row["member"] == ST_MEMBER for row in failure["writers"])
+        else:
+            assert failure["writers"] == []
+
+    _run(tmp_path, exercise)
 
 
 @pytest.mark.parametrize("failure", ["timeout", "not_started", "stop_unconfirmed", "cold_reopen", "interrupted"])

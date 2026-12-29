@@ -249,15 +249,21 @@
     {
       "cpu": "FX5U",
       "forms": [
-        "DRVTBL",
-        "DRVMUL"
+        "DRVTBL"
       ],
       "completion": {
         "device": "SM8029",
         "placement": "same_rung_parallel_branch"
       },
       "sources": [
-        {}
+        {
+          "manual_id": "jy997d55401ah",
+          "manual": "JY997D55401",
+          "revision": "AH",
+          "target_model": "FX5U",
+          "pdf_page": 482,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d55401/jy997d55401ah.pdf"
+        }
       ]
     },
     {
@@ -874,29 +880,6 @@
           "revision": "R",
           "pdf_page": 532,
           "section": "18.25 FNC137 – DEG / Floating Point Radians to Degrees Conversion",
-          "review": {
-            "method": "local_official_instruction_format_column_review",
-            "scope": "literal_form_identity_only_FX3U; no effect_or_other_CPU_promotion"
-          }
-        }
-      ]
-    },
-    {
-      "cpu": "FX3U",
-      "forms": [
-        "SORT2"
-      ],
-      "unsupported_replacement": "DSORT2",
-      "verified_fields": [
-        "cpu_applicability"
-      ],
-      "sources": [
-        {
-          "manual_id": "fx3_programming_r",
-          "manual": "JY997D16601",
-          "revision": "R",
-          "pdf_page": 545,
-          "section": "19.7 FNC149 – SORT2 / Sort Tabulated Data 2",
           "review": {
             "method": "local_official_instruction_format_column_review",
             "scope": "literal_form_identity_only_FX3U; no effect_or_other_CPU_promotion"

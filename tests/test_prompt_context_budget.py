@@ -4,7 +4,6 @@
 import json
 
 import application.generation_context as compact
-import research.baselines.generation_context as legacy
 
 
 def _without_knowledge(*_args, **_kwargs):
@@ -53,26 +52,26 @@ def _instructions(module, request, *, mode="ladder", edit=False, current=None):
     )
 
 
-def test_normal_ladder_context_is_less_than_half_of_legacy_without_external_context():
-    before = _instructions(legacy, "X0 启动 Y0，X1 停止")
+def test_normal_ladder_context_is_less_than_half_of_legacy_without_external_context(legacy_generation_context):
+    before = _instructions(legacy_generation_context, "X0 启动 Y0，X1 停止")
     after = _instructions(compact, "X0 启动 Y0，X1 停止")
     assert len(after) < len(before) * 0.50
     assert "经典多模范例" in before
     assert "经典多模范例" not in after
 
 
-def test_normal_st_context_is_less_than_half_of_legacy_without_external_context():
-    before = _instructions(legacy, "X0 启动 Y0，X1 停止", mode="st")
+def test_normal_st_context_is_less_than_half_of_legacy_without_external_context(legacy_generation_context):
+    before = _instructions(legacy_generation_context, "X0 启动 Y0，X1 停止", mode="st")
     after = _instructions(compact, "X0 启动 Y0，X1 停止", mode="st")
     assert len(after) < len(before) * 0.50
     assert "工业常识模式库" in before
     assert "工业常识模式库" not in after
 
 
-def test_large_local_edit_no_longer_replays_the_full_pretty_printed_program():
+def test_large_local_edit_no_longer_replays_the_full_pretty_printed_program(legacy_generation_context):
     baseline = _program()
     request = "只修改 Y12 对应梯级，把 X12 改成常闭"
-    before = _instructions(legacy, request, edit=True, current=baseline)
+    before = _instructions(legacy_generation_context, request, edit=True, current=baseline)
     after = _instructions(compact, request, edit=True, current=baseline)
     assert len(after) < len(before) * 0.55
     assert "DETAIL_12_" in after

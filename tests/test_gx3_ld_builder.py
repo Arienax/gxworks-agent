@@ -23,6 +23,54 @@ END = ("_guid/00000000-0000-0000-0000-000000000099", 1000000.0, 5,
 LD_CPUS = sorted(IQF_LD_CPUS | IQR_LD_CPUS)
 
 
+def test_iqf_long_counter_contact_and_numeric_widths():
+    from gx3.ld_mld import plan_ladder_rungs
+
+    def plan(condition, output):
+        return plan_ladder_rungs([dict(conditions=condition, outputs=[output])], plc_model="FX5U")
+
+    contact = dict(kind="no", device="LC0")
+    coil = dict(op="OUT", device="Y0")
+    for left, right in (("LC0", 10), (10, "LC0")):
+        compare = dict(kind="compare", left=left, op="=", right=right)
+        report, body = plan(compare, coil)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+        report, body = plan(dict(compare, width=32), coil)
+        assert report["status"] == "passed" and body.instructions[0].startswith("LDD= ")
+    for op, args in (("MOV", ["LC0", "D0"]), ("MOVP", ["D0", "LC1"]), ("CMP", ["LC0", 10, "M0"])):
+        report, body = plan(contact, dict(op=op, args=args))
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+    report, body = plan(contact, dict(op="DMOV", args=["LC0", "D0"]))
+    assert report["write_path"] == "bodyMLD" and body.instructions == ("LD LC0", "DMOV LC0 D0")
+    report, body = plan(dict(kind="compare", left="LCN0", op="=", right=10, data_type="int32"), coil)
+    assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_OPERAND"
+
+
+@pytest.mark.parametrize("cpu", sorted(IQF_LD_CPUS))
+def test_iqf_long_counter_arithmetic_in_bodymld(cpu):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    def plan(op, *args):
+        return plan_ladder_rungs([dict(conditions=dict(kind="no", device="X1"),
+                                       outputs=[dict(op=op, args=list(args))])], plc_model=cpu)
+
+    for op in ("ADD", "SUB", "INC", "DEC", "ADDP", "SUBP", "INCP", "DECP", "+", "-"):
+        args = ["LC0"] if op.startswith(("INC", "DEC")) else ["LC0", 1, "D0"]
+        report, body = plan(op, *args)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+        report, body = plan("D" + op, *args)
+        assert report["status"] == "passed" and body.instructions[-1].startswith("D" + op + " LC0")
+    for op, args in (("ADD", ("D0", 1, "LC0")), ("MUL", ("D0", "LC0", "D2")),
+                     ("DIV", ("LC1", 2, "D0"))):
+        report, body = plan(op, *args)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_WIDTH"
+    for op, args in (("DMOV", ("LCN0", "D0")), ("DINC", ("LCN0",)), ("DADD", ("D0", 1, "LCN1"))):
+        report, body = plan(op, *args)
+        assert body is None and report["diagnostics"][0]["code"] == "GX3_LD_COUNTER_OPERAND"
+    report, body = plan("MUL", "D0", 2, "LC0")
+    assert report["status"] == "passed"
+
+
 def blank_ladder(tmp_path, cpu="FX5U"):
     ld = db(tmp_path, "empty-ld", """CREATE TABLE LadderBlocks(
         id TEXT PRIMARY KEY, pos REAL, blocktype INTEGER, data TEXT,
@@ -417,12 +465,18 @@ def test_integer_type_alias_uses_the_same_offline_grid(cpu, bits):
 def test_bodymld_real_literals_use_instruction_operand_roles(cpu):
     from gx3.ld_mld import plan_ladder_rungs
 
+    fx = cpu == "FX5U"
+    move = "DEMOVP" if fx else "EDMOVP"
+    compare = (output("DECMP", 60, 75.5, "M0"), output("DEZCP", 50, 60, "gTemp", "M3")) if fx else (
+        output("ECMP", 60, 75.5, "M0"), output("EZCP", 50, 60, "gTemp", "M3"))
+    convert = (output("DEBCD", "D38", "D40"), output("DEBIN", "D40", "D42")) if fx else (
+        output("EDCMP", 60, "D40", "M10"), output("EDZCP", 50, 60, "D44", "M13"))
     rows = [
         rung(dict(kind="compare", op="<", left=60, right="D20", data_type="float"), output("OUT", "Y0")),
         rung(dict(kind="compare", op=">=", left="D20", right=75.5, width="float"), output("OUT", "Y1")),
-        rung([], output("EMOV", 60, "D28"), output("EMOVP", "E60.0", "D30"), output("DEMOVP", 60, "D32")),
-        rung([], output("ECMP", 60, 75.5, "M0"), output("EZCP", 50, 60, "gTemp", "M3")),
-        rung([], output("EBCD", 60, "D40"), output("EBIN", "D40", "D42")),
+        rung([], output("EMOV", 60, "D28"), output("EMOVP", "E60.0", "D30"), output(move, 60, "D32")),
+        rung([], *compare),
+        rung([], *convert),
         rung([], output("E+", "gReal", 60, "D0"), output("E-P", 60, "D2"),
              output("E*P", 60, 2, "D4"), output("E/P", "D6", 2, "D8")),
         rung([], output("MOV", 60, "D20")),
@@ -431,9 +485,11 @@ def test_bodymld_real_literals_use_instruction_operand_roles(cpu):
     assert report["status"] == "passed", report
     assert body.instructions == (
         "LDE< E60 D20", "OUT Y0", "LDE>= D20 E75.5", "OUT Y1",
-        "LD SM400", "EMOV E60 D28", "EMOVP E60 D30", "DEMOVP E60 D32",
-        "LD SM400", "ECMP E60 E75.5 M0", "EZCP E50 E60 gTemp M3",
-        "LD SM400", "EBCD E60 D40", "EBIN D40 D42",
+        "LD SM400", "EMOV E60 D28", "EMOVP E60 D30", f"{move} E60 D32",
+        "LD SM400", "DECMP K60 E75.5 M0" if fx else "ECMP E60 E75.5 M0",
+        "DEZCP K50 K60 gTemp M3" if fx else "EZCP E50 E60 gTemp M3",
+        "LD SM400", "DEBCD D38 D40" if fx else "EDCMP E60 D40 M10",
+        "DEBIN D40 D42" if fx else "EDZCP E50 E60 D44 M13",
         "LD SM400", "E+ gReal E60 D0", "E-P E60 D2", "E*P E60 E2 D4", "E/P D6 E2 D8",
         "LD SM400", "MOV K60 D20",
     )
@@ -475,6 +531,16 @@ def test_bodymld_rejects_ambiguous_branch_or_pointer_shape(row, code):
 
     report, body = plan_ladder_rungs([row], plc_model="FX5U")
     assert body is None and report["diagnostics"][0]["code"] == code
+
+
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+@pytest.mark.parametrize("op,source", [("FMOV", 0), ("BMOV", "D0")])
+def test_gx3_transfer_counts_use_their_own_native_limits(cpu, op, source):
+    rungs = [rung(contact("X0"), output(op, source, "D1000", count)) for count in (513, 0, 32768)]
+    report, built = build_ld_rungs(rungs[:1], plc_model=cpu)
+    assert report["status"] == "passed" and len(built) == 1
+    issues = validate_gx3_ladder(rungs[1:], plc_model=cpu)["diagnostics"]
+    assert [issue["code"] for issue in issues] == ["GX3_LD_TRANSFER_COUNT"] * 2
 
 
 def test_static_diagnostic_paths_and_bounds():
@@ -540,3 +606,94 @@ def test_replace_and_append_keep_end_and_original(tmp_path):
     assert source.read_bytes() == original
     with pytest.raises(GX3FormatError, match="X10"):
         write_ld_rungs(source, [rung(contact("X8"), output("OUT", "M0"))])
+
+
+@pytest.mark.parametrize("cpu,op,args", [
+    ("FX5U", "EDMOV", [1.5, "D0"]), ("R04CPU", "DEMOV", [1.5, "D0"]),
+    ("FX5U", "ECMP", ["D10", "D20", "M0"]), ("FX5U", "EZCPP", ["D0", "D2", "D4", "M0"]),
+    ("FX5U", "EADD", ["D0", "D10", "D20"]), ("R04CPU", "DEADD", ["D0", "D10", "D20"]),
+    ("FX5U", "DEBCD", [10, "D0"]), ("FX5U", "DEBIN", ["E1.5", "D10"]),
+    ("FX5U", "ADD", [10, "D0"]), ("FX5U", "SUB", ["D1", "D0"]),
+    ("FX5U", "+_U", [-1, "D0"]), ("R04CPU", "D+P_U", [4294967296, "D0", "D10"]),
+    ("R04CPU", "ED*", [5, "D0"]), ("R04CPU", "EDMOV", ["E1.5+309", "D0"]),
+    ("FX5U", "EMOV", ["E-0", "D0"]), ("R04CPU", "EMOV", ["E1.5-80", "D0"])])
+def test_gx3_arithmetic_rejects_mixed_cpu_and_illegal_numeric_forms(cpu, op, args):
+    from gx3.ld_mld import plan_ladder_rungs
+    report, body = plan_ladder_rungs([rung([], output(op, *args))], plc_model=cpu)
+    assert body is None and report["error_count"] == 1, report
+
+
+def test_gx3_real_exponents_and_symbol_aliases_are_preserved_by_the_editor():
+    from gx3.ld_mld import plan_ladder_rungs
+    report, body = plan_ladder_rungs([
+        rung([], output("EDMOV", "E1.5+60", "D10"), output("ED+", 1.5e-60, "D20", "D24")),
+        rung([], output("EMOV", "E1.5E-20", "D30"), output("D+P_U", 4294967295, "D50", "D60")),
+        rung([], output("ADD", 1, "D70"))], plc_model="R04CPU")
+    assert report["status"] == "passed", report
+    assert body.instructions == (
+        "LD SM400", "EDMOV E1.5+60 D10", "ED+ E1.5-60 D20 D24",
+        "LD SM400", "EMOV E1.5-20 D30", "D+P_U K4294967295 D50 D60",
+        "LD SM400", "+ K1 D70")
+
+
+@pytest.mark.parametrize("cpu", ["FX5U", "R04CPU"])
+def test_counter_grid_and_operand_edits_cross_the_unsigned_threshold(tmp_path, cpu):
+    from gx3.writer import edit_ld_operand
+
+    rows = [rung(contact("M1"), dict(op="OUT_C", device="C0", preset=65535)),
+            rung(contact("M2"), dict(op="OUT_T", device="T1", preset=32767))]
+    raw = write_ld_rungs(blank_ladder(tmp_path, cpu), rows).raw
+    first, second, _ = read_gx3_project(raw)["sources"][0]["blocks"]
+    cell = first["cells"][-1]
+    assert cell["operands"][1]["raw"] == "c{s=#:v=65535:si=u}"
+    for value, sign in [(32767, "s"), (32768, "u"), (0, "s")]:
+        raw = edit_ld_operand(raw, first["id"], cell["pos"], 1, value).raw
+        reloaded = read_gx3_project(raw)["sources"][0]["blocks"][0]
+        new = reloaded["cells"][-1]["operands"][1]
+        assert (new["value"], new["literal_sign"]) == (value, sign)
+    for block, value in ((first, -1), (first, 65536), (second, 32768), (second, -1)):
+        with pytest.raises(GX3FormatError):
+            edit_ld_operand(raw, block["id"], block["cells"][-1]["pos"], 1, value)
+
+
+@pytest.mark.parametrize(("cpu", "command", "code"), [
+    ("FX5U", output("OUT", "LC0", 4294967296), "PLC_TC_PRESET_RANGE"),
+    ("R04CPU", output("OUT", "LC0"), "PLC_TC_PRESET_REQUIRED"),
+    ("FX5U", output("OUT_LC", "LC0", "H1"), "PLC_TC_PRESET_RADIX"),
+    ("R04CPU", output("OUT_LST", "LST0", -1), "PLC_TC_PRESET_RANGE"),
+    ("R04CPU", output("OUTHS", "T0", 3), "GX3_OUTHS_UNAVAILABLE"),
+    ("FX5U", output("OUT_C", "T0", 10), "GX3_LD_ARGUMENTS"),
+    ("FX5U", output("OUT", "C0", "T0"), "PLC_TC_PRESET_DEVICE"),
+    ("FX5U", output("ABSD", "D0", "C0", "M0", 65), "FX_DRUM_KEY_OPERAND"),
+    ("FX5U", output("INCD", "D0", "C0", "M0"), "GX3_LD_ARGUMENTS"),
+])
+def test_extended_ld_presets_and_drum_limits(cpu, command, code):
+    from gx3.ld_mld import plan_ladder_rungs
+
+    report, body = plan_ladder_rungs([rung([], command)], plc_model=cpu, force_mld=True)
+    assert body is None and report["diagnostics"][0]["code"] == code
+
+
+def test_extended_ld_preserves_preset_labels_and_long_decimal_range():
+    from gx3.ld_mld import plan_ladder_rungs
+
+    rows = [rung([], output("OUT_LC", "LC0", 4294967295)),
+            rung([], output("OUT_T", "Timer_A", "Goal"))]
+    report, body = plan_ladder_rungs(rows, plc_model="FX5U", force_mld=True)
+    assert not report["error_count"]
+    assert body.instructions[1::2] == ("OUT LC0 K4294967295", "OUT Timer_A Goal")
+
+
+def test_extended_ld_explains_default_point_shortage_without_changing_admission():
+    from gx3.ld_mld import plan_ladder_rungs
+
+    rows = [rung([], output("OUT", f"ST{i}", 1)) for i in range(20)]
+    report, body = plan_ladder_rungs(rows, plc_model="R04CPU")
+    assert body and not report["error_count"] and report["warning_count"] == len(rows)
+    assert report["truncated"] and report["diagnostics"][0]["code"] == "PLC_TC_ALLOCATION"
+    assert report["diagnostics"][0]["addresses"] == ["ST0"]
+    mixed, body = plan_ladder_rungs([*rows[:1], rung([], output("FOR", 2)), rung([], output("NEXT"))],
+                                     plc_model="R04CPU")
+    assert body and mixed["warning_count"] == 1
+    fx, body = plan_ladder_rungs(rows[:1], plc_model="FX5U")
+    assert body and not fx["warning_count"]

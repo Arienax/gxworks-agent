@@ -54,6 +54,24 @@ def device_definitions():
     return copy.deepcopy(_definitions())
 
 
+def counter_direction_device(counter, plc_model):
+    """Use the reviewed counter range and confirm the relay on this exact CPU."""
+    match = re.fullmatch(r'C(\d+)', canonical_reference_device(counter))
+    if not match:
+        return None
+    number = int(match[1])
+    for row in _definitions():
+        facts = row.get('semantic_facts', {})
+        bounds = facts.get('counter_range')
+        if bounds and bounds['first'] <= number <= bounds['last']:
+            address = f"M{number + facts['direction_bit_offset']}"
+            resolved = resolve_device_definition(address, plc_model)
+            if (resolved['status'] == 'source_verified' and
+                    all(row['id'] in member['definition_ids'] for member in resolved['members'])):
+                return address
+    return None
+
+
 def _at_least(actual, minimum):
     if isinstance(minimum, int):
         if not re.fullmatch(r'\d+', str(actual)):
@@ -112,9 +130,15 @@ def resolve_device_definition(device, plc_model, *, context=None):
     base = address.split('.')[0]
     context = device_fact_context(context)
     members, ids = [], set()
+    supplemental = []
     for member in cpu.removesuffix('(RemoteI/O)').split('/'):
         rows = [r for r in _definitions() if member in r['models']
                 and (address in r['canonical_devices'] or base in r['canonical_devices'])]
+        if not rows and base.startswith(('M80', 'SM4', 'SM8')):
+            from plc.scan_relays import relay_definition
+            if relay := relay_definition(member, base):
+                rows = [relay]
+                supplemental.append(relay)
         if not rows:
             members.append({'cpu':member,'status':'unknown','definition_ids':[]})
             continue
@@ -129,7 +153,7 @@ def resolve_device_definition(device, plc_model, *, context=None):
             members.append({'cpu':member,'status':status,'definition_ids':[r['id'] for r in rows]})
         ids.update(r['id'] for r in rows)
     statuses = {m['status'] for m in members}
-    selected = [copy.deepcopy(r) for r in _definitions() if r['id'] in ids]
+    selected = [copy.deepcopy(r) for r in _definitions() if r['id'] in ids] + supplemental
     # A merged option with different meanings/permissions cannot borrow one member.
     meanings = {(r['description'],r['access']) for r in selected}
     status = (next(iter(statuses)) if len(statuses)==1 and len(meanings)<=1 else
@@ -164,11 +188,36 @@ def device_definition_targets(query, plc_model):
     return list(dict.fromkeys(devices))
 
 
-def device_access_finding(device, plc_model, *, write=False, context=None):
+def _permission_finding(device, cpu, write, context, opcode):
+    from plc.gx3_special import special_access
+    match = re.fullmatch(r'(SM|SD)([0-9]+)(?:\.([0-9A-F]))?', device)
+    if not match:
+        return None
+    rule = special_access(cpu, match[1], int(match[2]), context=context,
+                          bit=int(match[3], 16) if match[3] else None)
+    if not rule:
+        return None
+    mode = rule['access']
+    if mode == 'not_applicable':
+        code, detail = 'DEVICE_NOT_APPLICABLE', 'not applicable to the selected CPU or configuration'
+    elif mode == 'read' and write and opcode not in rule.get('instruction_writers', ()):
+        code, detail = 'DEVICE_SYSTEM_WRITE', 'read-only special device'
+    elif mode == 'write' and not write:
+        code, detail = 'DEVICE_WRITE_ONLY_READ', 'write-only special device'
+    elif rule.get('requires'):
+        code, detail = 'DEVICE_CONDITIONS_MISSING', 'requires ' + ', '.join(rule['requires'])
+    else:
+        return None
+    return dict(code=code, device=device, cpu=cpu, write=write, permission=rule, definitions=[],
+                severity='unverified' if code == 'DEVICE_CONDITIONS_MISSING' else 'error',
+                definition_status='unknown', message=f'{cpu} {device}: {code}: {detail}')
+
+
+def device_access_finding(device, plc_model, *, write=False, context=None, opcode=None):
     """One diagnostic for known definitions; missing facts never grant access."""
     result = resolve_device_definition(device,plc_model,context=context)
     if not result['definitions']:
-        return None
+        return _permission_finding(result['device'], result['cpu'], write, context, opcode)
     status = result['status']
     code = ('DEVICE_NOT_APPLICABLE' if status=='not_applicable' else
             'DEVICE_DEFINITION_CONFLICT' if status=='conflict' else
@@ -198,24 +247,30 @@ def device_access_finding(device, plc_model, *, write=False, context=None):
 
 def ladder_device_findings(ladder, plc_model, *, context=None):
     """Inspect source-known accesses even when a complete CPU profile is absent."""
-    from plc.ir import analyze_rung_access
+    from plc.ir import analyze_rung_access, explicit_rung_accesses
+    from plc.target_identity import PLATFORM_GXWORKS3, target_platform
     if not isinstance(ladder, Mapping):
         return []
     findings, seen = [], set()
+    gx3 = target_platform(plc_model) == PLATFORM_GXWORKS3
     for rung in ladder.get('rungs', ()):
         if not isinstance(rung, Mapping):
             continue
         try:
-            reads, writes = analyze_rung_access(rung,plc_model=plc_model)
-        except (TypeError, AttributeError, ValueError):
+            # A system status set by the CPU is not a user write. Keep each
+            # destination attached to its instruction (e.g. DUTY then OUT).
+            accesses = (list(explicit_rung_accesses(rung, normalize_target_cpu(plc_model))) if gx3 else
+                        [(None, *analyze_rung_access(rung, plc_model=plc_model))])
+        except (TypeError, AttributeError, KeyError, ValueError):
             # Shape/unknown-instruction handling remains the owning validator's
             # responsibility; this pass does not certify unanalysable accesses.
             continue
-        for write, devices in ((False,reads),(True,writes)):
-            for device in devices:
-                finding = device_access_finding(device,plc_model,write=write,context=context)
-                key = (device,write)
-                if finding and key not in seen:
-                    seen.add(key)
-                    findings.append({**finding,'rung_id':rung.get('rung_id')})
+        for opcode, reads, writes in accesses:
+            for write, devices in ((False,reads),(True,writes)):
+                for device in devices:
+                    finding = device_access_finding(device, plc_model, write=write, context=context, opcode=opcode)
+                    key = (device,write)
+                    if finding and key not in seen:
+                        seen.add(key)
+                        findings.append({**finding,'rung_id':rung.get('rung_id')})
     return findings

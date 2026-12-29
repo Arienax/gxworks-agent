@@ -20,17 +20,17 @@ from plc.target_identity import target_identity_state
 
 
 from plc.device_profiles import (
-    SOURCE_DEVICE_PROFILES, SUPPORTED_PLC_MODELS, DEVICE_LIMITS,
+    SOURCE_DEVICE_PROFILES, SUPPORTED_PLC_MODELS, DEVICE_LIMITS, has_current_value,
     READ_ONLY_SPECIAL_DEVICE_NUMBERS, READ_ONLY_SPECIAL_DEVICE_RANGES,
     RESERVED_SPECIAL_DEVICE_RANGES,
 )
 
 
-_ADDITIONAL_DEVICE_PREFIXES = ("LST", "LT", "LCC", "LCS", "LCN", "LC", "LZ",
-                               "STC", "STS", "STN", "DX", "DY", "FX", "FY", "FD", "RD")
+_ADDITIONAL_DEVICE_PREFIXES = ("LSTS", "LSTC", "LSTN", "LST", "LTS", "LTC", "LTN", "LT",
+                               "LCC", "LCS", "LCN", "LC", "LZ", "DX", "DY", "FX", "FY", "FD", "RD")
 DEVICE_ADDRESS_RE = re.compile(
     r"^(" + "|".join(_ADDITIONAL_DEVICE_PREFIXES) + r"|"
-    r"ZR|ER|SM|SD|SB|SW|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)"
+    r"ZR|ER|SM|SD|SB|SW|STC|STS|STN|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)"
     r"([0-9A-F]+)(?:\.([0-9A-F]+))?$", re.IGNORECASE
 )
 from plc.device_identity import (
@@ -126,7 +126,9 @@ FX3U_DWORD_HIGH_WORDS = set(FX3U_DWORD_REGISTER_PAIRS.values())
 WORD_ONLY_OPCODES = {
     "MOV", "ADD", "SUB", "MUL", "DIV", "CMP",
     "INC", "DEC", "NEG", "WAND", "WOR", "WXOR",
-    "FLT",
+    "FLT", "BIN", "BCD", "XCH", "ROL", "ROR", "RCL", "RCR",
+    "BMOV", "FMOV", "ZCP", "CML", "SWAP", "GRY", "GBIN",
+    "SUM", "MEAN", "WSUM", "SFL", "SFR", "WSFL", "WSFR", "INT",
 }
 
 
@@ -192,6 +194,11 @@ def device_address_radix(prefix, plc_model="FX3U"):
     return 8 if model == "FX3U" and kind in {"X", "Y"} else 10
 
 
+def device_number_format(prefix, plc_model="FX3U"):
+    """Return the address format for a validated CPU and device family."""
+    return {8: "o", 10: "d", 16: "X"}[device_address_radix(prefix, plc_model)]
+
+
 def parse_device_address(value, plc_model="FX3U"):
     """Parse and range-check a simple Mitsubishi device address.
 
@@ -229,6 +236,11 @@ def parse_device_address(value, plc_model="FX3U"):
     maximum = limits[prefix]
     if maximum is not None and index > maximum:
         return None
+    if prefix in ('SM', 'SD') and (model.startswith('R') or bit is not None):
+        from plc.gx3_special import special_access
+        access = special_access(model, prefix, index, bit=int(bit, 16) if bit else None)
+        if access and access.get('access') == 'not_applicable':
+            return None
     regions = profile.get("device_regions", {}).get(prefix)
     if regions and not any(lo <= index <= hi for lo, hi in regions):
         return None
@@ -324,6 +336,20 @@ def device_address_status(value, plc_model="FX3U"):
     if not match:
         return 'invalid'
     prefix = match.group(1).upper()
+    profile = SOURCE_DEVICE_PROFILES.get(model, {})
+    allocation = profile.get('allocation_rules', {}).get(prefix, {})
+    if allocation.get('numbering_coverage') in {'subset', 'legacy_windows_and_verified_examples'}:
+        digits = "0123456789ABCDEF"[:device_address_radix(prefix, model)]
+        bit = match.group(3)
+        if (all(char in digits for char in match.group(2)) and
+                (bit is None or prefix in profile.get('word_bit_prefixes', []) and int(bit, 16) <= 15)):
+            if prefix in ('SM', 'SD'):
+                from plc.gx3_special import special_access
+                rule = special_access(model, prefix, int(match.group(2), device_address_radix(prefix, model)),
+                                      bit=int(bit, 16) if bit else None)
+                if rule and rule['access'] == 'not_applicable':
+                    return 'invalid'
+            return 'unverified'
     if (model in SOURCE_DEVICE_PROFILES and prefix not in DEVICE_LIMITS[model]
             and not SOURCE_DEVICE_PROFILES[model].get('address_families_complete')):
         return "unverified"
@@ -380,6 +406,10 @@ def _source_access(value, model):
     parsed = parse_device_address(value, model)
     if parsed is None:
         return None
+    if parsed[0] in ('SM', 'SD'):
+        from plc.gx3_special import special_access
+        if access := special_access(model, *parsed):
+            return access
     return SOURCE_DEVICE_PROFILES.get(model, {}).get("special_access", {}).get(parsed[0] + str(parsed[1]))
 
 
@@ -453,6 +483,10 @@ def _validate_writable_device(value, path, plc_model="FX3U", *, opcode=None, all
     access = _source_access(writable_address, model)
     if access and opcode in access.get("instruction_writers", []):
         return
+    if access and access.get('access') == 'not_applicable':
+        _fail(path, f"{address} is not available on {model}")
+    # Address-dependent latch and STL permissions are checked in the full
+    # instruction traversal, where the confirmed project context is available.
     parsed = parse_device_address(writable_address, model)
     if parsed and not access:
         regions = SOURCE_DEVICE_PROFILES.get(model, {}).get("special_regions", {}).get(parsed[0], [])
@@ -548,36 +582,45 @@ def _parse_k_value(value):
     return int(match.group(1)) if match else None
 
 
-def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, language='ladder', opcode=None):
+def _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source):
+    from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
+    report = check_instruction_constraints(opcode or spec.mnemonic,
+        literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode),
+        plc_model=plc_model, language=language,
+        context={'project_mode': 'native_ladder' if language == 'ladder' else language,
+                 'program_context': language, 'stored_source_review': stored_source})
+    if report['status'] == 'failed':
+        failures = [f for f in report['findings'] if f['severity'] == 'error']
+        if stored_source and language == 'ladder':
+            # Keep CPU incompatibility in source_coverage_findings. A valid
+            # archived record can still name an unavailable device function.
+            from plc.native_scope import native_exclusion
+            if native_exclusion(opcode or spec.mnemonic, plc_model, stored=True):
+                failures = [f for f in failures if f.get('dimension') != 'constraints.cpu_availability']
+        if not failures:
+            return
+        finding = failures[0]
+        index = finding.get('operand_index')
+        if type(index) is int and 0 <= index < len(operands):
+            path = f"{path}.operands[{index}]"
+        _fail(path, finding['message'])
+
+
+def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, language='ladder', opcode=None,
+                                     stored_source=False):
     """Enforce source-verified operand boundaries from the instruction contract."""
 
     if spec is None:
         return
     op = opcode or spec.mnemonic
-    if language == 'ladder' and len(operands) == 4:
-        if op in {'ZCP', 'DZCP', 'ZCPP', 'DZCPP'}:
-            lower, upper = map(_parse_decimal_k_constant, operands[:2])
-            if lower is not None and upper is not None and lower > upper:
-                _fail(f"{path}.operands[1]", f"{op} expects lower bound, upper bound, value, result. "
-                      f"Upper bound {upper} is below lower bound {lower}.")
-        if op in {'SFTL', 'SFTLP', 'SFTR', 'SFTRP', 'WSFL', 'WSFLP', 'WSFR', 'WSFRP'}:
-            length, shift = map(_parse_decimal_k_constant, operands[2:])
-            if length is not None and length < 0:
-                _fail(f"{path}.operands[2]", f"{op} length n1 cannot be negative.")
-            if shift is not None and (shift < 0 or length is not None and shift > length):
-                _fail(f"{path}.operands[3]", f"{op} expects source, destination, length n1, shift n2. "
-                      "Require 0 <= n2 <= n1.")
+    if language == 'ladder' and len(operands) == 4 and not stored_source:
+        from plc.native_comparison import reversed_integer_band
+        if band := reversed_integer_band(op, operands, plc_model):
+            _fail(f"{path}.operands[1]", f"{op} expects lower bound, upper bound, value, result. "
+                  f"Upper bound {band['upper']} is below lower bound {band['lower']}.")
     coverage = spec.contract_coverage()
     if coverage.get("numeric_and_memory_boundaries") != "source_verified":
-        from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
-        report = check_instruction_constraints(opcode or spec.mnemonic,
-                                               literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode),
-                                               plc_model=plc_model, language=language,
-                                               context={'project_mode': 'native_ladder' if language == 'ladder' else language,
-                                                        'program_context': language})
-        if report['status'] == 'failed':
-            _fail(path, next(f['message'] for f in report['findings'] if f['severity'] == 'error'))
-        return
+        return _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source)
 
     for rule in spec.disjoint_bit_ranges:
         indexes = (
@@ -617,44 +660,10 @@ def _validate_instruction_boundaries(spec, operands, path, plc_model="FX3U", *, 
                 f"{error_suffix} Use non-overlapping bit ranges.",
             )
 
-    for rule in spec.numeric_operand_boundaries:
-        if rule.operand_index >= len(operands):
-            continue
-        value = operands[rule.operand_index]
-        if not isinstance(value, str):
-            continue
-        match = re.fullmatch(r"K([+-]?\d+)", value.strip(), re.IGNORECASE)
-        if match is None:
-            continue
-        number = int(match.group(1))
-        checked = abs(number) if rule.absolute else number
-        if rule.minimum is not None and checked < rule.minimum:
-            invalid = True
-        elif rule.maximum is not None and checked > rule.maximum:
-            invalid = True
-        else:
-            invalid = False
-        if not invalid:
-            continue
-        if rule.minimum is not None and rule.maximum is not None:
-            limit = f"between {rule.minimum} and {rule.maximum}"
-        elif rule.minimum is not None:
-            limit = f">= {rule.minimum}"
-        else:
-            limit = f"<= {rule.maximum}"
-        unit = f" {rule.unit}" if rule.unit else ""
-        _fail(
-            f"{path}.operands[{rule.operand_index}]",
-            f"{spec.mnemonic} {rule.label} constant must be {limit}{unit}",
-        )
-    from plc.instruction_constraints import check_instruction_constraints, literal_operand_values
-    report = check_instruction_constraints(opcode or spec.mnemonic,
-                                           literal_operand_values(spec, operands, plc_model=plc_model, opcode=opcode),
-                                           plc_model=plc_model, language=language,
-                                           context={'project_mode': 'native_ladder' if language == 'ladder' else language,
-                                                    'program_context': language})
-    if report['status'] == 'failed':
-        _fail(path, next(f['message'] for f in report['findings'] if f['severity'] == 'error'))
+    from plc.instruction_constraints import numeric_boundary_finding
+    if issue := numeric_boundary_finding(spec, operands):
+        _fail(f"{path}.operands[{issue['operand_index']}]", issue['message'])
+    _check_operand_constraints(spec, operands, path, plc_model, language, opcode, stored_source)
 
 def _validate_comments(comments, path, plc_model="FX3U"):
     _require_dict(comments, path)
@@ -766,14 +775,20 @@ def _validate_program_pointer_number_domain(spec, operands, index, path, plc_mod
     sourced Pn slot still supports a numeric preflight, but a value in range
     does not bypass any of the remaining signature or program checks.
     """
-    if spec is None or spec.mnemonic not in {'BREAK', 'BREAKP', 'CALL', 'CALLP', 'CJ'}:
+    if spec is None or spec.mnemonic not in {'BREAK', 'BREAKP', 'CALL', 'CALLP', 'CJ', 'CJP'}:
         return False
     from plc.device_profiles import program_pointer_domain
     domain = program_pointer_domain(plc_model)
-    if domain is None or index >= len(operands):
+    if domain is None or not 0 <= index < len(operands):
         return False
+    # The FX manual binds the direct P operand and the special END target
+    # independently of the callable catalogue. Never grant an indexed form here.
+    value = operands[index]
+    if not isinstance(value, str) or re.fullmatch(r'P[0-9]+', value.strip(), re.I) is None:
+        return False
+    direct = domain.get('direct_branch_operands', {}).get(spec.mnemonic)
     from plc.instructions import reviewed_native_fact_groups
-    qualified = False
+    qualified = type(direct) is int and direct == index and len(operands) == 1
     for group in reviewed_native_fact_groups(spec, spec.mnemonic, operands, plc_model,
                                             dimensions={'parameters.typed_operands'}):
         native, pins = group.value.get('native_form'), group.value.get('operands')
@@ -793,10 +808,11 @@ def _validate_program_pointer_number_domain(spec, operands, index, path, plc_mod
                 and not any(k in pin for k in ('word_device_layout', 'occupied_bit_count', 'encoding'))):
             qualified = True
             break
-    value = operands[index]
-    if not qualified or not isinstance(value, str) or re.fullmatch(r'P[0-9]+', value.strip(), re.I) is None:
+    if not qualified:
         return False
     number = int(value.strip()[1:])
+    if number == domain.get('end_jump_number') and spec.mnemonic in {'CALL', 'CALLP'}:
+        _fail(path, 'P' + str(number) + ' is reserved for a jump to END, not a subroutine target')
     if not domain['minimum_number'] <= number <= domain['maximum_number']:
         _fail(path, 'Program pointer number is outside the source-verified CPU domain '
               + str(domain['minimum_number']) + '..' + str(domain['maximum_number'])
@@ -946,6 +962,59 @@ def _validate_reviewed_integer_literal_width(spec, index, value, path):
         _fail(path, f"Constant exceeds the reviewed literal width ({bits} bits, {prefix}: {minimum} to {maximum})")
 
 
+def _validate_numeric_width(parsed, bits, path, plc_model, *, comparison=False):
+    from plc.device_profiles import native_word_value_layout
+    prefix, number = parsed
+    device = f'{prefix}{number}'
+    layout = native_word_value_layout(prefix, number, plc_model) if bits is not None else None
+    if layout and bits < layout.get('minimum_operand_bits', 0):
+        hint = " Use a 32-bit comparison (D=, LDD= or DCMP)." if comparison else ""
+        _fail(path, f"{device}: Numeric device requires its source-verified native value width "
+                    f"({layout['minimum_operand_bits']} bits).{hint}")
+    if device not in FX3U_DWORD_REGISTER_MEMBERS:
+        return
+    members, error = target_identity_state(plc_model)
+    if error or not members or not set(members) <= {'FX3U', 'FX3UC'}:
+        return
+    if device in FX3U_DWORD_HIGH_WORDS:
+        _fail(path, f"{device} is the high word of an FX3U/FX3UC 32-bit register pair; start at the low word")
+    if bits is not None and bits < 32:
+        hint = "use a 32-bit comparison (D=, LDD= or DCMP)" if comparison else "use a double-word instruction"
+        _fail(path, f"{device} belongs to an FX3U/FX3UC 32-bit register pair; {hint}")
+
+
+def _operand_value_bits(spec, index, descriptions=()):
+    """An operand may declare its width without a complete type contract."""
+    operand = spec.operands[index] if index < len(spec.operands) else None
+    if operand and operand.data_type in {'word', 'dword'}:
+        return operand.device_point_count * 16
+    if operand and operand.data_type in {'real', 'lreal'}:
+        return 32 if operand.data_type == 'real' else 64
+    if operand and operand.data_type != 'any':
+        return None
+    # A default word_count of one on an untyped operand is not evidence
+    # of a numeric operand (e.g. OUT, RST and contact instructions).
+    op = spec.mnemonic
+    if op not in WORD_ONLY_OPCODES:
+        op = op.removesuffix('P')
+    if op in WORD_ONLY_OPCODES:
+        # JY997D16601-R, mixed widths in arithmetic and conversion forms.
+        if ((op in {'MUL', 'DIV'} and index == 2) or (op in {'FLT', 'WSUM'} and index == 1)
+                or (op == 'INT' and index == 0)):
+            return 32
+        if (op == 'CMP' and index == 2) or (op == 'ZCP' and index == 3):
+            return None
+        return 16
+    # A reviewed scalar parameter can supply a width independently of the
+    # signature. ZRST describes range endpoints, not the values to be read.
+    if (descriptions and spec.category == 'action' and spec.semantic_kind != 'coil'
+            and op not in {'RST', 'SET', 'ZRST'}):
+        types = [p.get('type') for p in descriptions]
+        if all(isinstance(t, Mapping) and t.get('kind') == 'int' and t.get('bits') == 16 for t in types):
+            return 16
+    return None
+
+
 def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_indexed_literals=False,
                                    allow_buffer_references=False, allow_unverified_devices=False,
                                    allow_stored_text_form=False):
@@ -955,8 +1024,37 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
     from plc.instructions import (reviewed_native_operand_parameters, operand_numeric_bound,
                                   reviewed_comment_device_identity, reviewed_module_selector_value)
     from plc.device_identity import digit_specified_operand_reference
+    from plc.ordered_source import indexed_literal_register
     from plc.instruction_constraints import literal_operand_values
     parameters = reviewed_native_operand_parameters(spec, spec.mnemonic, operands, plc_model)
+    from plc.native_arithmetic import operand_issue as arithmetic_issue
+    from plc.native_comparison import operand_issue as compare_issue
+    from plc.fx_registers import operand_issue as file_issue
+    from plc.fx_drum_keys import operand_issue as drum_issue
+    from plc.native_bcd import operand_issue as decimal_issue
+    from plc.native_counters import operand_issue as counter_issue
+    from plc.native_queue import operand_issue as queue_issue
+    from plc.native_block_compare import operand_issue as block_issue
+    from plc.native_inplace import operand_issue as inplace_issue
+    from plc.fx_strings import operand_issue as string_issue
+    from plc.ql_network import operand_issue as network_issue
+    if spec.mnemonic == 'PID':
+        from plc.native_pid import operand_findings
+        for problem in operand_findings(spec.mnemonic, operands, plc_model):
+            if problem['severity'] == 'error':
+                _fail(f'{path}.operands[{problem["operand_index"]}]', problem['message'])
+    if problem := (arithmetic_issue(spec, operands, plc_model)
+                   or file_issue(spec.mnemonic, operands, plc_model)
+                   or drum_issue(spec.mnemonic, operands, plc_model)
+                   or decimal_issue(spec.mnemonic, operands, plc_model)
+                   or counter_issue(spec.mnemonic, operands, plc_model)
+                   or queue_issue(spec.mnemonic, operands, plc_model)
+                   or block_issue(spec.mnemonic, operands, plc_model)
+                   or inplace_issue(spec.mnemonic, operands, plc_model)
+                   or string_issue(spec.mnemonic, operands, plc_model)
+                   or network_issue(spec.mnemonic, operands, plc_model)
+                   or compare_issue(spec.mnemonic, operands, plc_model)):
+        _fail(f'{path}.operands[{problem["operand_index"]}]', problem['message'])
     values = literal_operand_values(spec, operands, plc_model=plc_model, opcode=spec.mnemonic)
     for index in range(len(operands)):
         _validate_program_pointer_number_domain(spec, operands, index, f'{path}.operands[{index}]', plc_model)
@@ -974,6 +1072,16 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             string_branches.add(0)
 
     for index, descriptions in enumerate(parameters):
+        if descriptions and all(pin.get('role') == 'network_or_module_selector' for pin in descriptions):
+            metadata_selectors.add(index)
+            continue
+        if allow_buffer_references:
+            from plc.ordered_source import source_label_reference
+            # A stored reference such as 'Station.Data[1] has no closing
+            # quote. Defer its type to the declaration binder in both modes.
+            # Closed character literals still go through the checks below.
+            if source_label_reference(operands[index]):
+                continue
         if _validate_reviewed_direct_access_output(spec, operands, index, f'{path}.operands[{index}]',
                                                    plc_model, parameters=parameters):
             metadata_selectors.add(index)
@@ -1008,8 +1116,7 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 if form is not None and form not in address_forms:
                     _fail(f'{path}.operands[{index}]', 'External address form is not source-authorized for this operand')
             if parameter.get('index_modification_allowed') is False:
-                from plc.ordered_source import indexed_literal_register
-                if parse_indexed_device_address(value, plc_model) or indexed_literal_register(value):
+                if parse_indexed_device_address(value, plc_model) or indexed_literal_register(value, plc_model):
                     _fail(f'{path}.operands[{index}]', 'Index modification is not source-authorized for this operand')
             forbidden = parameter.get('forbidden_device_prefixes', [])
             if any(re.fullmatch(re.escape(prefix) + r'[0-9A-F]+', value) for prefix in forbidden):
@@ -1086,7 +1193,11 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 number = (int(value[1:], 10 if value[0] == 'K' else 16) if literal
                           else values.get('$' + str(index)))
                 layout = parameter.get('word_device_layout')
+                scalar = parameter.get('value_type')
                 source_signed = (parameter.get('signed') is True
+                                 or limits.get('signed') is True
+                                 or isinstance(scalar, Mapping) and scalar.get('kind') == 'int'
+                                 and scalar.get('signed') is True
                                  or isinstance(layout, Mapping) and layout.get('signed') is True)
                 stored = values.get('$' + str(index))
                 if literal and value.startswith('H') and source_signed and type(stored) is int:
@@ -1121,7 +1232,8 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 if parameter.get('passing') == 'device_reference' and value.startswith(('"', "'")):
                     _fail(f'{path}.operands[{index}]', 'Expected a storage device reference')
                 digit = None
-                if definition is not None and definition.digit_groups_max and re.match(r'K\d+[A-Z]', value):
+                if (definition is not None and definition.digit_groups_max and re.match(r'K\d+[A-Z]', value)
+                        and not indexed_literal_register(value, plc_model)):
                     try:
                         digit = digit_specified_operand_reference(value, plc_model,
                             maximum_groups=definition.digit_groups_max)
@@ -1156,16 +1268,31 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 if limits.get('index_modification') is False:
                     from plc.device_identity import external_operand_reference
                     external = external_operand_reference(value, plc_model)
-                    if indexed or external and external['indexed']:
+                    if indexed or external and external['indexed'] or indexed_literal_register(value, plc_model):
                         _fail(f'{path}.operands[{index}]', 'Index modification is not source-authorized for this operand')
-    # Source-qualified ranges do not require an inferred machine type. Keep
-    # width, storage extent and type checks behind their independent review.
+    # Numeric width is independent of admission of the full operand type.
+    # A single C address can represent either a contact or a 32-bit value.
+    for index, value in enumerate(operands):
+        if (index in metadata_selectors or index in module_selectors or index in string_branches
+                or not isinstance(value, str)):
+            continue
+        bits = _operand_value_bits(spec, index, parameters[index])
+        base = _operand_base_device(value)
+        if bits is None and not (spec.category == 'action' and base.startswith('D')):
+            continue
+        parsed = parse_device_address(base, plc_model)
+        if parsed:
+            _validate_numeric_width(parsed, bits, f'{path}.operands[{index}]', plc_model,
+                                    comparison=spec.semantic_kind == 'comparison')
     if "operand_types" not in spec.verified_fields:
         return
     from plc.device_identity import instruction_operand_regions
     for region in instruction_operand_regions(spec, spec.mnemonic, operands, plc_model, parameters=parameters):
         if 'storage_region_exceeds_device_range' in region.get('requires', ()):
-            _fail(f"{path}.operands[{region['operand_index']}]", 'Operand memory extent exceeds the verified device allocation')
+            invalid = region.get('first_invalid_address')
+            detail = f' at {invalid}' if invalid else ''
+            _fail(f"{path}.operands[{region['operand_index']}]",
+                  'Operand memory extent exceeds the verified device allocation' + detail)
     for index, (definition, value) in enumerate(zip(spec.operands, operands)):
         operand_path = f"{path}.operands[{index}]"
         if not isinstance(value, str):
@@ -1187,7 +1314,9 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 continue
             grouped = source_grouped_reference(value)
             if grouped:
-                _validate_device_address(grouped['base'], operand_path, plc_model)
+                grouped_device = _validate_device_address(grouped['base'], operand_path, plc_model)
+                if has_current_value(grouped_device[0], plc_model):
+                    _fail(operand_path, 'A timer/counter cannot head a digit-specified group')
                 if grouped['index']:
                     model = normalize_plc_model(plc_model)
                     base_match = DEVICE_ADDRESS_RE.fullmatch(grouped['base'])
@@ -1224,6 +1353,12 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 # The source keeps its hardware-qualified address and explicit
                 # unverified finding. No ordinary-device access is certified.
                 continue
+        if (allow_indexed_literals and definition.role not in {'write', 'read_write'}
+                and definition.data_type in {'word', 'dword'} and indexed_literal_register(value, plc_model)):
+            # JY997D16601-R pp.151,166: K30V0 modifies the constant,
+            # K4M0Z0 modifies the group head. Only preserve the former
+            # in saved source with the explicit unverified finding.
+            continue
         if definition.digit_groups_max and re.match(r"K\d+[A-Z]", value, re.I):
             from plc.device_identity import digit_specified_operand_devices
             try:
@@ -1235,13 +1370,6 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             if grouped is None or len(grouped) > definition.digit_groups_max * 4:
                 _fail(operand_path, "Digit-specified operand exceeds the source-verified width")
             continue
-        if (allow_indexed_literals and definition.role not in {'write', 'read_write'}
-                and definition.data_type in {'word', 'dword'}):
-            from plc.ordered_source import indexed_literal_register
-            if indexed_literal_register(value):
-                # Preserved ordered source reports this value as unverified;
-                # lexical storage acceptance is not a numeric/type proof.
-                continue
         indexed = parse_indexed_device_address(value, plc_model)
         typed_device = indexed["base_text"] if indexed else value
         parsed = parse_device_address(typed_device, plc_model)
@@ -1262,15 +1390,11 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
             bit = is_bit_device(typed_device, plc_model)
             if definition.data_type == "bit" and not bit:
                 _fail(operand_path, "Expected a bit device")
-            if definition.data_type in {"word", "dword", "real", "lreal"} and bit and parsed[0] not in {"T", "C"}:
+            if (definition.data_type in {"word", "dword", "real", "lreal"} and bit
+                    and not has_current_value(parsed[0], plc_model)):
                 _fail(operand_path, "Expected a word device")
             if definition.device_prefixes and parsed[0] not in definition.device_prefixes:
                 _fail(operand_path, "Unsupported operand device class")
-            if definition.data_type in {'word', 'dword', 'real', 'lreal'}:
-                from plc.device_profiles import native_word_value_layout
-                layout = native_word_value_layout(parsed[0], parsed[1], plc_model)
-                if layout and definition.device_point_count * 16 < layout.get('minimum_operand_bits', 0):
-                    _fail(operand_path, "Numeric device requires its source-verified native value width")
             from plc.device_identity import operand_device_point_count
             points = operand_device_point_count(definition, parsed, plc_model)
             # A bit view into a word is not a plain-device sequence. Keep its
@@ -1279,12 +1403,12 @@ def _validate_source_operand_types(spec, operands, path, plc_model, *, allow_ind
                 points = 1
             if points > 1:
                 end = parsed[1] + points - 1
-                rendered = format(end, "X") if device_address_radix(parsed[0], plc_model) == 16 else str(end)
+                rendered = format(end, device_number_format(parsed[0], plc_model))
                 if "." in value or parse_device_address(parsed[0] + rendered, plc_model) is None:
                     _fail(operand_path, "Operand memory extent exceeds the verified device allocation")
         else:
             if definition.role in {"write", "read_write"}:
-                _fail(operand_path, "Expected a writable device operand")
+                _fail(operand_path, f"Expected a writable device operand, got {value!r}")
             if definition.data_type in {'real', 'lreal'}:
                 from plc.ordered_source import native_real_literal
                 if native_real_literal(value):
@@ -1319,18 +1443,6 @@ def _with_reviewed_app_instr_arity(spec, plc_model):
         if models == target:
             return replace(spec, min_operands=minimum, max_operands=maximum)
     return spec
-
-
-def _app_instr_arity_error(spec, actual_count):
-    minimum = spec.min_operands
-    maximum = spec.max_operands
-    if minimum is not None and maximum is not None and minimum == maximum:
-        return f"{spec.mnemonic} requires exactly {minimum} operands; received {actual_count}"
-    if minimum is not None and actual_count < minimum:
-        return f"{spec.mnemonic} requires at least {minimum} operands; received {actual_count}"
-    if maximum is not None and actual_count > maximum:
-        return f"{spec.mnemonic} accepts at most {maximum} operands; received {actual_count}"
-    return f"{spec.mnemonic} operand count {actual_count} is not supported"
 
 
 def _validate_element(
@@ -1385,10 +1497,9 @@ def _validate_element(
             expected = {"Y", "M"}
             if normalize_plc_model(plc_model) == "FX5U":
                 expected.add("SM")
-        elif elem_type == "TIMER":
-            expected = {"T"}
-        elif elem_type == "COUNTER":
-            expected = {"C"}
+        elif elem_type in {"TIMER", "COUNTER"}:
+            families = SOURCE_DEVICE_PROFILES.get(plc_model, {}).get('dual_view_prefixes', ('T', 'C'))
+            expected = set(families) & ({'T', 'ST', 'LT', 'LST'} if elem_type == 'TIMER' else {'C', 'LC'})
         else:
             expected = {"X", "Y", "M", "SM", "S", "T", "C"}
         indexed_addr = (
@@ -1397,12 +1508,25 @@ def _validate_element(
             else None
         )
         target_address = indexed_addr["base_text"] if indexed_addr else elem.get("address")
+        from plc.scan_operands import tc_finding
+        coil = elem_type in {'TIMER', 'COUNTER'} and is_output
+        basic = {'NC': 'LDI', 'P': 'LDP', 'RISING': 'LDP', 'F': 'LDF', 'FALLING': 'LDF',
+                 'COIL': 'OUT', 'PLS': 'PLS', 'PLF': 'PLF'}.get(elem_type, 'LD')
+        if require_catalogued_instructions and not syntax_only:
+            from plc.native_scope import native_exclusion
+            if issue := native_exclusion(basic, plc_model):
+                _fail(path + '.type', issue['message'])
+        issue = tc_finding('OUT' if coil else basic, [address, elem.get('value')] if coil else [address], plc_model)
+        if issue:
+            _fail(path + ('.value' if issue['operand_index'] else '.address'), issue['message'])
+        if coil and elem.get('value'):
+            _validate_indexed_device_address(elem['value'], path + '.value', plc_model)
         if plc_model in SOURCE_DEVICE_PROFILES and elem_type not in {"TIMER", "COUNTER"}:
             parsed = _validate_device_address(target_address, f"{path}.address", plc_model)
             if not is_bit_device(target_address, plc_model) or elem_type in {"COIL", "PLS", "PLF"} and parsed[0] == "X":
                 _fail(f"{path}.address", f"{elem_type} requires a {'writable ' if is_output else ''}bit device")
             if elem_type in {"COIL", "PLS", "PLF"}:
-                if parsed[0] in {'T', 'ST', 'C'}:
+                if has_current_value(parsed[0], plc_model):
                     _fail(f"{path}.address", 'timer/counter outputs require their complete typed instruction')
                 from plc.target_identity import target_family
                 if target_family(plc_model) in {'Q', 'L'}:
@@ -1426,37 +1550,43 @@ def _validate_element(
             _fail(f"{path}.expression", f"{elem_type} requires expression")
         if not isinstance(expression, str):
             _fail(f'{path}.expression', 'expected instruction expression string')
-        for token in expression.split()[1:]:
+        from plc.ir import input_opcode, input_operands
+        comparison = elem_type == 'COMPARE' or (elem_type == 'BLOCK_INPUT' and re.search(r'[<=>]', expression))
+        if comparison and 'comparison_operands' in elem:
+            _require_list(elem['comparison_operands'], f'{path}.comparison_operands')
+        operands = input_operands(elem) if comparison else expression.split()[1:]
+        for token in operands:
             _validate_operand_token(token, f'{path}.expression')
+        if comparison:
+            if len(operands) != 2:
+                _fail(f'{path}.expression', 'comparison requires two operands')
+            width, kind = elem.get('comparison_width'), elem.get('comparison_data_type')
+            if (width is not None and (type(width) is not int or width not in (16, 32))
+                    or kind not in (None, 'int16', 'int32', 'float', 'string')
+                    or width is not None and kind not in (None, f'int{width}')
+                    or re.match(r'D[<=>]', expression.strip(), re.I) and
+                    (width == 16 or kind not in (None, 'int32'))):
+                _fail(f'{path}.expression', 'invalid or conflicting comparison type and width')
         if syntax_only:
             return
-        expression_registers = {
-            token.upper()
-            for token in re.findall(r"\bD\d+\b", expression, flags=re.IGNORECASE)
-        }
+        if comparison:
+            opcode = input_opcode(elem, first=True)
+            spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu=plc_model, operand_count=2)
+            if spec and spec.supports_cpu(plc_model) and 'operand_types' in spec.verified_fields:
+                _validate_source_operand_types(spec, operands, f'{path}.expression', plc_model)
+            else:
+                for token in operands:
+                    parsed = parse_device_address(_operand_base_device(token), plc_model)
+                    if parsed:
+                        _validate_numeric_width(parsed, 32 if opcode.startswith(('LDD', 'LDE')) else 16,
+                                                f'{path}.expression', plc_model, comparison=True)
+            expression = ' '.join(operands)
         indexed_tokens = INDEXED_DEVICE_TOKEN_RE.findall(expression)
         for token in indexed_tokens:
-            indexed = _validate_indexed_device_address(
-                token, f"{path}.expression", plc_model
-            )
-            if indexed and indexed["base_text"].startswith("D"):
-                expression_registers.add(indexed["base_text"])
+            _validate_indexed_device_address(token, f"{path}.expression", plc_model)
         residual_expression = INDEXED_DEVICE_TOKEN_RE.sub(" ", expression)
         for token in DEVICE_TOKEN_RE.findall(residual_expression):
             _validate_device_address(token, f"{path}.expression", plc_model)
-        invalid_registers = (
-            expression_registers & FX3U_DWORD_REGISTER_MEMBERS
-            if normalize_plc_model(plc_model) == "FX3U"
-            else set()
-        )
-        if invalid_registers:
-            register = sorted(invalid_registers)[0]
-            _fail(
-                f"{path}.expression",
-                f"{register} belongs to an FX3U 32-bit register pair and cannot "
-                "be used in a 16-bit comparison expression; use DCMP for integer "
-                "comparison or DFLT plus DECMP for floating-point comparison",
-            )
 
     if elem_type == "APP_INSTR":
         opcode = elem.get("opcode")
@@ -1482,6 +1612,14 @@ def _validate_element(
             )
 
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu=plc_model, operand_count=len(operands))
+        if require_catalogued_instructions and not syntax_only:
+            from plc.native_scope import native_exclusion
+            if issue := native_exclusion(opcode, plc_model):
+                # A structured-only owner (e.g. ST ABS) can mask a catalogue
+                # hint for the related native instruction.
+                catalog = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(opcode, cpu=plc_model)
+                replacement = catalog and catalog.spec.replacement_for_cpu(plc_model)
+                fail_opcode(issue['message'] + (f'; use {replacement}' if replacement else ''))
         if spec is None:
             if require_catalogued_instructions:
                 fail_opcode(
@@ -1507,7 +1645,7 @@ def _validate_element(
                 )
             spec = _with_reviewed_app_instr_arity(spec, model)
             if not spec.accepts_arity(len(operands)):
-                _fail(f"{path}.operands", _app_instr_arity_error(spec, len(operands)))
+                _fail(f"{path}.operands", spec.arity_error(len(operands), opcode=opcode))
 
         for operand_idx, operand in enumerate(operands):
             operand_path = f'{path}.operands[{operand_idx}]'
@@ -1517,8 +1655,8 @@ def _validate_element(
         if syntax_only:
             return
 
-        model = normalize_plc_model(plc_model)
-        _validate_instruction_boundaries(spec, operands, path, plc_model, opcode=opcode)
+        _validate_instruction_boundaries(spec, operands, path, plc_model, opcode=opcode,
+                                         stored_source=not require_catalogued_instructions)
         _validate_source_operand_types(spec, operands, path, plc_model)
         for operand_idx, operand in enumerate(operands):
             if not isinstance(operand, str):
@@ -1550,36 +1688,6 @@ def _validate_element(
         _validate_app_instruction_write_targets(
             opcode, operands, path, plc_model
         )
-        for operand_idx, operand in enumerate(operands):
-            if (
-                model == "FX3U"
-                and
-                isinstance(operand, str)
-                and _operand_base_device(operand) in FX3U_DWORD_HIGH_WORDS
-            ):
-                register = _operand_base_device(operand)
-                _fail(
-                    f"{path}.operands[{operand_idx}]",
-                    f"{register} is the high word of an FX3U 32-bit register "
-                    "pair and cannot be used as an independent operand; start "
-                    "the double-word operation from the preceding low word",
-                )
-        if opcode in WORD_ONLY_OPCODES:
-            for operand_idx, operand in enumerate(operands):
-                if (
-                    model == "FX3U"
-                    and
-                    isinstance(operand, str)
-                    and _operand_base_device(operand) in FX3U_DWORD_REGISTER_MEMBERS
-                ):
-                    register = _operand_base_device(operand)
-                    _fail(
-                        f"{path}.operands[{operand_idx}]",
-                        f"{register} belongs to an FX3U 32-bit register pair; "
-                        f"{opcode} is a 16-bit instruction. Use a D-prefixed "
-                        "32-bit integer instruction, or DFLT the pair into a "
-                        "separate D-register pair before DE floating-point math",
-                    )
 
     if elem_type in {"TIMER", "COUNTER"} and is_output and not elem.get("value"):
         _fail(f"{path}.value", f"{elem_type} output requires value")
@@ -1794,7 +1902,8 @@ def _validate_instruction_completion_placement(rungs, plc_model="FX3U"):
 def _validate_timer_semantics(data, plc_model="FX3U"):
     """Block the common M8000-as-oscillator mistake without rejecting delays."""
 
-    always_on = "SM8000" if normalize_plc_model(plc_model) == "FX5U" else "M8000"
+    from plc.runtime_semantics import control_runtime_facts
+    monitors = set(control_runtime_facts(normalize_plc_model(plc_model)).get('always_on', ()))
     for rung_idx, rung in enumerate(data.get("rungs", []) or []):
         if rung.get("header_element") is not None:
             continue
@@ -1805,8 +1914,9 @@ def _validate_timer_semantics(data, plc_model="FX3U"):
                     shared_inputs + list(branch.get("inputs", []) or [])
                 )
             )
-            if not always_on_inputs(effective_inputs, {always_on}):
+            if not always_on_inputs(effective_inputs, monitors):
                 continue
+            always_on = effective_inputs[0]['address'].strip().upper()
             for output_idx, output in enumerate(branch.get("outputs", []) or []):
                 if str(output.get("type", "")).upper() != "TIMER":
                     continue
@@ -2299,9 +2409,9 @@ def validate_ladder_candidate_structure(
     after the user confirms the specification.  Review/simulation/GX execution
     may still run stronger checks later.
 
-    The checks retained here are limited to JSON shape, supported element
-    encodings, device/address syntax and ranges, instruction catalogue/arity,
-    writable targets, and unique rung identifiers.
+    Checks include JSON shape, supported element encodings, device/address
+    syntax and ranges, instruction catalogue/arity, applicable source-checked
+    literal bounds, writable targets and unique rung identifiers.
     """
     _validate_ladder_structure(data, plc_model, partial=False,
                               require_catalogued_instructions=require_catalogued_instructions)
@@ -2377,6 +2487,22 @@ def _confirmed_instruction_versions(confirmed_spec):
                 invalid = True
     if not invalid and serials and all(value == serials[0] for value in serials):
         result['cpu_serial_first_five'] = serials[0]
+    nameplates = [s[key] for s in [*common, *hardware] if isinstance(s, Mapping)
+                  for key in ('cpu_full_model', 'hardware_variant') if s.get(key) not in (None, '')]
+    if nameplates and all(isinstance(x, str) and x == nameplates[0] for x in nameplates):
+        result['cpu_full_model'] = nameplates[0]
+    # iQ-R has independent mode and production conditions. Project
+    # identifiers, module serials and the CPU first-five field are unrelated.
+    for key in ('process_mode', 'firmware_version', 'production_digits_3_4'):
+        values = [s[key] for s in [*common, *hardware] if isinstance(s, Mapping)
+                  and s.get(key) not in (None, '')]
+        if (not values or any(type(v) not in (int, str) for v in values)
+                or len({str(v) for v in values}) != 1):
+            continue
+        if key == 'process_mode':
+            result[key] = values[0]
+        else:
+            result.setdefault('hardware', {})[key] = values[0]
     return result
 
 
@@ -2411,7 +2537,8 @@ def validate_ladder_full(
     from plc.device_definitions import ladder_device_findings
     for finding in ladder_device_findings(data, plc_model,
             context=(confirmed_spec or {}).get('hardware_profile') if isinstance(confirmed_spec, dict) else None):
-        if finding['severity'] == 'error':
+        if (finding['severity'] == 'error' or finding.get('write')
+                and finding.get('permission', {}).get('access') == 'conditional'):
             _fail('$.rungs', finding['message'])
     plc_model = normalize_plc_model(plc_model)
 

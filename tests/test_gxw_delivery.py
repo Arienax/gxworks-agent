@@ -369,6 +369,7 @@ def test_mcp_failed_native_delivery_keeps_its_diagnostic_status_and_artifacts():
     from integrations.mcp.tool_adapter import to_mcp_result
     session = EngineeringSession.__new__(EngineeringSession)
     session.project_id = 'project'
+    session.version_id = None
     proposal = {'action': 'accept_local', 'status': 'accepted',
                 'result': {'status': 'saved_native_diagnostic', 'version_id': 'v0001'}}
     finding = {'code': '0x050c9300', 'category': 'duplicate_output', 'severity': 'error',
@@ -392,6 +393,7 @@ def test_mcp_failed_native_delivery_keeps_its_diagnostic_status_and_artifacts():
     assert 'native_compile_detail' not in result['data']['validation']
     assert result['data']['artifacts'] == [{'id': 'gxw', 'path': 'candidate.gxw'}]
     assert result['data']['activation_blocked'] is True
+    assert result['data']['next_actions'] == [{'tool': 'get_project_artifacts', 'arguments': {'version_id': 'v0001'}}]
 
 
 def test_fbd_saved_candidate_mcp_projects_the_explicit_reuse_receipt():
@@ -500,16 +502,22 @@ def test_fbd_generation_context_explains_reuse_network_order():
     assert 'New networks omit source_block' in instructions
 
 
+def _new_fbd_model(program=None):
+    from application.fbd import _target_context
+    program = program or _target_context(None, 'FX3U').program.logical_name
+    return {'program': program, 'schema_version': 1, 'canvas_height': 8,
+            'nodes': [{'id': 'x', 'template': 'input', 'symbol': 'X0', 'x': 2, 'y': 2},
+                      {'id': 'y', 'template': 'output', 'symbol': 'Y0', 'x': 12, 'y': 2}],
+            'wires': [{'from': 'x.OUT', 'to': 'y.IN'}]}
+
+
 def test_new_fbd_contract_keeps_comments_and_binds_the_catalog_program_only_for_validation(tmp_path):
     from agent_runtime.plc_tools import build_default_tool_registry
     from agent_runtime.tool_context import build_tool_context
     from agent_runtime.tool_registry import ToolRegistry
     from application.fbd import unpack_candidate
-    arguments = {'operation': 'generate', 'device_comments': {'X0': 'Start'}, 'model': {
-        'program': 'POU_01.Program.pou', 'schema_version': 1, 'canvas_height': 8,
-        'nodes': [{'id': 'x', 'template': 'input', 'symbol': 'X0', 'x': 2, 'y': 2},
-                  {'id': 'y', 'template': 'output', 'symbol': 'Y0', 'x': 12, 'y': 2}],
-        'wires': [{'from': 'x.OUT', 'to': 'y.IN'}]}}
+    arguments = {'operation': 'generate', 'device_comments': {'X0': 'Start'},
+                 'model': _new_fbd_model('POU_01.Program.pou')}
     ToolRegistry._validate_arguments(build_default_tool_registry()._tools['create_fbd_candidate'].parameters, arguments)
     context = build_tool_context({'id': 'new-fbd', 'plc_model': 'FX3U', 'target_mode': 'fbd'})
     action = delivery.source_candidate_action(context, arguments, 'fbd')
@@ -572,8 +580,7 @@ def test_local_mcp_new_source_delivery_is_saved_and_downloadable(tmp_path, mode,
             {'kind': 'line', 'x': 0, 'start': 2, 'end': 2},
             {'kind': 'jump', 'x': 0, 'y': 3, 'number': 0}]}]}
     if mode == 'fbd':
-        from tests.test_web_fbd import fresh_two_timers
-        arguments = {'operation': 'generate', 'model': fresh_two_timers()}
+        arguments = {'operation': 'generate', 'model': _new_fbd_model()}
     with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
         assert not session.invoke(ToolCall('create', 'create_project', {'name': 'Source', 'plc_model': cpu, 'target_mode': mode})).is_error
         result = session.invoke(ToolCall('generate', 'create_' + mode + '_candidate', arguments))
@@ -608,6 +615,9 @@ def test_native_compile_rejection_keeps_saved_gxw_and_previous_active_version(tm
         assert saved['validation']['gx_compile'] == 'failed'
         assert session.service.projects.raw_project(session.project_id)['active_version_id'] == old
         assert saved['version_id'] != old
+        assert saved['activation_blocked'] and saved['continuation']['tool'] == 'get_project_artifacts'
+        assert saved['continuation']['arguments'] == {'version_id': saved['version_id']}
+        assert session.version_id is None
         assert any(row['id'] == 'gxw' and Path(row['path']).is_file() for row in saved['artifacts'])
 
 
@@ -825,8 +835,7 @@ def test_web_structured_source_preview_and_saved_fallback_use_public_contract(tm
     workspace, state = tmp_path / 'workspace', tmp_path / 'state'
     service = WorkbenchService(workspace, state)
     if mode == 'fbd':
-        from tests.test_web_fbd import fresh_two_timers
-        arguments = {'operation': 'generate', 'model': fresh_two_timers()}
+        arguments = {'operation': 'generate', 'model': _new_fbd_model()}
     else:
         arguments = {'operation': 'generate', 'graph_edits': [{'kind': 'rebuild', 'symbols': [
             {'kind': 'initial_step', 'x': 0, 'y': 0, 'number': 0},
@@ -868,8 +877,7 @@ def test_web_new_source_generation_saves_shared_delivery_without_native_install(
             {'kind': 'transition', 'x': 0, 'y': 1, 'number': 0},
             {'kind': 'jump', 'x': 0, 'y': 2, 'number': 0}]}]}
     if mode == 'fbd':
-        from tests.test_web_fbd import fresh_two_timers
-        source = {'summary': 'New FBD', 'model': fresh_two_timers()}
+        source = {'summary': 'New FBD', 'model': _new_fbd_model()}
     requests = []
     def respond(*args, **kwargs):
         requests.append(args)

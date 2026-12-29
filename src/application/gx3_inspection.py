@@ -863,10 +863,17 @@ def _lint_finding(finding):
     refs = finding["references"]
     result = dict(code=finding["code"], device=finding["device"], reference_count=len(refs),
                   references=_part(refs, 3, _reference, budget=630))
-    for key in ("severity", "first_read_pos", "first_write_pos", "note", "message", "rungs", "interlock",
+    for key in ("severity", "first_read_pos", "first_write_pos", "message", "interlock",
                 "guarded_branches", "unguarded_branches", "states"):
         if key in finding:
             result[key] = finding[key]
+    if "rungs" in finding:
+        rungs = finding["rungs"]
+        result["rungs"] = _part(rungs, 12, lambda rung: rung, budget=900)
+        if len(result["rungs"]) < len(rungs):
+            result["rung_count"] = len(rungs)
+    if "note" in finding:
+        result["note"] = _short(finding["note"], 700)
     if "comment" in finding:
         result["comment"] = _short(finding["comment"], 130)
     if "downstream_outputs" in finding:

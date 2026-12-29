@@ -2,6 +2,8 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Pure Ladder encoding against frozen native bytes and independent CSV facts."""
+from functools import cache
+from tests.private_materials import private_cases
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -30,7 +32,9 @@ def instruction(raw, profile="fx3u", encoding="cp936"):
     return result
 
 
-NATIVE_SLICES = json.loads(private_path("tests/fixtures/gxw_token_native_20260919.json").read_text("utf-8"))["cases"]
+@cache
+def _load_native_slices():
+    return json.loads(private_path("tests/fixtures/gxw_token_native_20260919.json").read_text("utf-8"))["cases"]
 
 #: Encoding profiles are lexical grammars, not CPUs. Stored widths need the real
 #: CPU identity, so a profile-only case names the menu target it stands for.
@@ -97,7 +101,8 @@ def test_all_q_codepages_keep_labels_strings_titles_and_module_bits(cpu, encodin
                               text_encoding=encoding) == bytes.fromhex('0420030404f8090404f2010405abe08d05')
 
 
-@pytest.mark.parametrize("case", NATIVE_SLICES, ids=lambda row: f"{row['case']}-{row['pou_offset']}")
+@pytest.mark.private_materials
+@pytest.mark.parametrize("case", private_cases(_load_native_slices), ids=lambda row: f"{row['case']}-{row['pou_offset']}")
 def test_encode_matches_original_native_project_and_separate_csv_slice(case):
     assert encode_instruction(case["opcode"], case["operands"], profile="fx3u",
                               text_encoding="cp936", plc_model=_PROFILE_CPU['fx3u']) == bytes.fromhex(case["raw_hex"])
@@ -132,6 +137,7 @@ def test_fx520_literal_storage_matches_native_conversion(text, raw):
                               plc_model="FX3U") == bytes.fromhex(raw)
 
 
+@pytest.mark.private_materials
 def test_each_literal_fact_is_backed_by_frozen_native_encoder_output():
     # Expected type bytes come from the retained vendor encoder, not this
     # encoder's output or a mnemonic D/P naming heuristic.
@@ -143,7 +149,7 @@ def test_each_literal_fact_is_backed_by_frozen_native_encoder_output():
         for case in json.loads((root / name).read_text("utf-8"))["cases"]:
             if case.get("encode_result") == "0x00000000" and case.get("body_hex"):
                 bodies.append((bytes.fromhex(case["body_hex"]), case["native_records"][0]))
-    bodies.extend((bytes.fromhex(row["raw_hex"]), {"op": row["opcode"]}) for row in NATIVE_SLICES)
+    bodies.extend((bytes.fromhex(row["raw_hex"]), {"op": row["opcode"]}) for row in _load_native_slices())
     bodies.extend((bytes.fromhex(raw), {"op": text.split()[0]}) for text, raw in _fx520_literal_examples())
     for raw, native in bodies:
         listing = decode_token_program(parse_token_fragment(raw, 0, len(raw)), text_encoding="cp936")
@@ -168,6 +174,7 @@ def test_each_literal_fact_is_backed_by_frozen_native_encoder_output():
                                      for op, forms in expected_headers.items()}
 
 
+@pytest.mark.private_materials
 def test_source_and_package_export_keep_encoder_facts_without_private_evidence(monkeypatch):
     from scripts.export_open_source import TEMPLATE_NAMES, candidates, safe_template_json
     from gxw import token_encoder
@@ -195,12 +202,13 @@ def test_source_and_package_export_keep_encoder_facts_without_private_evidence(m
         token_encoder._encoder_facts.cache_clear()
         try:
             # The exact expected bytes are an independent native witness.
-            case = next(row for row in NATIVE_SLICES if row['opcode'] == 'MOV')
+            case = next(row for row in _load_native_slices() if row['opcode'] == 'MOV')
             assert encode_instruction(case['opcode'], case['operands'], profile='fx3u', text_encoding='cp936', plc_model=_PROFILE_CPU['fx3u']) == bytes.fromhex(case['raw_hex'])
         finally:
             token_encoder._encoder_facts.cache_clear()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("value", (-32768, -1, 0, 255, 256, 32767))
 def test_word_constants_match_frozen_native_operand_oracle(value):
     rows = json.loads(private_path("research/results/token-20260919/native-operand-corpus-20260920.json")
@@ -210,6 +218,7 @@ def test_word_constants_match_frozen_native_operand_oracle(value):
     assert encode_instruction("MOV", [f"K{value}", "D100"], profile="fx3u", text_encoding=None, plc_model=_PROFILE_CPU['fx3u']) == bytes.fromhex(native["body_hex"])[:-3]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("name,exact,rejected", [
     ("native-conversion-ladder-mode.json", 782, 0),
     ("native-operand-corpus-20260920.json", 828, 51),
@@ -262,6 +271,7 @@ def test_editing_another_operand_preserves_every_finite_scientific_float_bit(bit
     assert after.args[1] == f"D{address}"
 
 
+@pytest.mark.private_materials
 def test_native_rounded_operand_corpus_noops_are_exactly_preserved():
     rows = json.loads(private_path("research/results/token-20260919/native-operand-corpus-20260920.json")
                       .read_text("utf-8"))["cases"]
@@ -327,6 +337,7 @@ def test_cpu_grammars_keep_address_bases_and_original_header_subsets(profile, op
     assert encode_instruction(op, args, profile=profile, text_encoding=None, plc_model=_PROFILE_CPU[profile]) == bytes.fromhex(expected)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('profile,cpu,matched,refused', [
     ('fx1s', 518, 644, 3), ('fx3g', 521, 1090, 3),
     ('fx3u', 513, 87, 0), ('fx3u', 514, 379, 0), ('fx3u', 515, 410, 0),
@@ -360,6 +371,7 @@ def test_cpu_specific_construction_matches_independent_native_conversion(profile
             encode_instruction('ADPRW', ['H1', 'H1', 'H0', 'H1', 'D0'], profile=profile, text_encoding=None, plc_model=_GROUP_CPU.get(cpu, 'FX3U/FX3UC'))
 
 
+@pytest.mark.private_materials
 def test_all_original_q_source_instructions_have_exact_noop_encoding():
     count = 0
     with ZipFile(private_path("research/" + "evidence/gxw-q-token-grammar-20260927.zip")) as archive:
@@ -381,10 +393,13 @@ def test_source_q_timer_role_is_preserved_and_new_role_uses_native_token_identit
     assert encode_instruction("RST", ["T1"], profile="q03udv", text_encoding=None, plc_model=_PROFILE_CPU['q03udv']) == bytes.fromhex("0424040404c20104")
 
 
-Q_NATIVE = json.loads(private_path('tests/fixtures/gxw_q_token_native_20261021.json').read_text('utf-8'))
+@cache
+def _load_q_native():
+    return json.loads(private_path('tests/fixtures/gxw_q_token_native_20261021.json').read_text('utf-8'))
 
 
-@pytest.mark.parametrize('group,accepted', list(zip(Q_NATIVE['construction'], (365, 311, 260, 306, 355, 356))),
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group,accepted', private_cases(lambda: list(zip(_load_q_native()['construction'], (365, 311, 260, 306, 355, 356)))),
                          ids=lambda row: row['cpu'] if isinstance(row, dict) else str(row))
 def test_q_l_cpu_storage_groups_match_independent_native_construction_without_native_runtime(group, accepted, monkeypatch):
     import ctypes
@@ -405,7 +420,8 @@ def test_q_l_cpu_storage_groups_match_independent_native_construction_without_na
     assert checked == accepted
 
 
-@pytest.mark.parametrize('group,accepted', list(zip(Q_NATIVE['holdouts'], (108, 108, 105, 108, 108, 105))),
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group,accepted', private_cases(lambda: list(zip(_load_q_native()['holdouts'], (108, 108, 105, 108, 108, 105)))),
                          ids=lambda row: row['cpu'] if isinstance(row, dict) else str(row))
 def test_q_l_storage_width_holdouts_cover_compact_aliases_modifiers_and_variable_strings(group, accepted):
     checked = 0
@@ -419,7 +435,8 @@ def test_q_l_storage_width_holdouts_cover_compact_aliases_modifiers_and_variable
     assert checked == accepted
 
 
-@pytest.mark.parametrize('group,accepted,refused', list(zip(Q_NATIVE['floating'], (335, 165, 335), (0, 1, 0))),
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group,accepted,refused', private_cases(lambda: list(zip(_load_q_native()['floating'], (335, 165, 335), (0, 1, 0)))),
                          ids=lambda row: row['cpu'] if isinstance(row, dict) else str(row))
 def test_q_literal_roles_keep_binary32_binary64_and_cpu_specific_intermediate_rounding(group, accepted, refused):
     checked = rejected = 0
@@ -440,10 +457,11 @@ def test_q_literal_roles_keep_binary32_binary64_and_cpu_specific_intermediate_ro
     assert (checked, rejected) == (accepted, refused)
 
 
+@pytest.mark.private_materials
 def test_q_binary64_display_matches_independent_native_formatter_and_keeps_source_bits():
     from gxw.token_q import q_operand_text
-    assert len(Q_NATIVE['double_display']) == 170
-    for case in Q_NATIVE['double_display']:
+    assert len(_load_q_native()['double_display']) == 170
+    for case in _load_q_native()['double_display']:
         raw = bytes.fromhex(case['source']['raw'])
         operand = raw[5:5 + raw[5]]
         assert q_operand_text(operand, text_encoding=None) == case['records'][0]['args'][0]
@@ -499,7 +517,8 @@ def test_q_string_limits_use_encoded_bytes_and_do_not_truncate(text):
         encode_instruction('$MOV', [text, 'D0'], profile='q03udv', plc_model='Q03UDV', text_encoding='cp936')
 
 
-@pytest.mark.parametrize('group,accepted', list(zip(Q_NATIVE['named_operands'], (80, 56, 80))),
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group,accepted', private_cases(lambda: list(zip(_load_q_native()['named_operands'], (80, 56, 80)))),
                          ids=lambda row: row['cpu'] if isinstance(row, dict) else str(row))
 def test_q_named_call_storage_preserves_binding_requirements_and_matches_independent_native_bytes(group, accepted):
     from gxw.token_q import q_instruction_requirements
@@ -517,12 +536,13 @@ def test_q_named_call_storage_preserves_binding_requirements_and_matches_indepen
     assert checked == accepted
 
 
+@pytest.mark.private_materials
 def test_q_version_condition_is_reported_separately_from_unchanged_lexical_storage():
     from gxw.token_q import q_instruction_requirements
     names = {'LDPI', 'LDFI', 'ORPI', 'ORFI', 'ANDPI', 'ANDFI'}
     observed = {}
     for state in ('v1', 'v25', 'empty', 'default'):
-        for case in Q_NATIVE['version_states'][state]:
+        for case in _load_q_native()['version_states'][state]:
             op, *args = case['text'].split()
             if op not in names:
                 continue
@@ -539,7 +559,8 @@ def test_q_version_condition_is_reported_separately_from_unchanged_lexical_stora
     assert set(observed) == names and all(len(forms) == 1 for forms in observed.values())
 
 
-@pytest.mark.parametrize('group', Q_NATIVE['labels'], ids=lambda row: row['cpu'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group', private_cases(lambda: _load_q_native()['labels']), ids=lambda row: row['cpu'])
 def test_q_pointer_and_interrupt_labels_match_original_native_constructor_and_ranges(group):
     for case in group['cases']:
         if case['return_code'] == '0x00000000':
@@ -550,7 +571,8 @@ def test_q_pointer_and_interrupt_labels_match_original_native_constructor_and_ra
                 encode_instruction(case['text'], [], profile=group['profile'], plc_model=group['cpu'], text_encoding=None)
 
 
-@pytest.mark.parametrize('group', Q_NATIVE['allocation_contexts'],
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group', private_cases(lambda: _load_q_native()['allocation_contexts']),
                          ids=lambda row: row['cpu'] + '-' + row['context_name'])
 def test_q_saved_extension_ranges_match_native_widths_and_reject_configured_capacity_overflow(group):
     from gxw.token_q_encoder import encode_q_header, encode_q_operand, q_project_storage_context
@@ -572,11 +594,12 @@ def test_q_saved_extension_ranges_match_native_widths_and_reject_configured_capa
     assert (accepted, refused) == ((20, 0) if group['context_name'] == 'bank3-zr63' else (18, 2))
 
 
+@pytest.mark.private_materials
 @settings(max_examples=60, deadline=None, derandomize=True, database=None)
 @given(group_index=st.integers(min_value=0, max_value=8), address=st.integers(min_value=16, max_value=35))
 def test_q_extension_region_width_is_bound_to_the_native_region_witness(group_index, address):
     from gxw.token_q_encoder import encode_q_header, encode_q_operand, q_storage_context
-    group = Q_NATIVE['allocation_contexts'][group_index]
+    group = _load_q_native()['allocation_contexts'][group_index]
     context = q_storage_context(bytes.fromhex(group['parameter_hex']), cpu=group['cpu'])
     witness = next(case for case in group['results'] if case['text'] == 'MOV D16 D2')
     expected = bytes.fromhex(witness['raw'])[:-group['end_bytes']]
@@ -619,9 +642,10 @@ def test_q_context_keeps_cpu_identity_and_all_original_parameter_rows():
         encode_q_header('END', [], [], cpu='Q03UDV', storage_context=context)
 
 
+@pytest.mark.private_materials
 def test_q_source_header_requires_context_when_original_width_cannot_be_explained():
     from gxw.token_q_encoder import encode_q_header, q_header_compatible, q_storage_context
-    group = next(group for group in Q_NATIVE['allocation_contexts']
+    group = next(group for group in _load_q_native()['allocation_contexts']
                  if group['group'] == 'q71' and group['context_name'] == 'bank2-zr64')
     context = q_storage_context(bytes.fromhex(group['parameter_hex']), cpu=group['cpu'])
     source = instruction('054c03000504a8100404a80204', 'q')
@@ -637,7 +661,8 @@ def test_q_source_header_requires_context_when_original_width_cannot_be_explaine
                            storage_context=context) == bytes.fromhex('054c020005')
 
 
-@pytest.mark.parametrize('case', [case for case in Q_NATIVE['extension_display'] if case['return_code'] == '0x00000000'],
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(lambda: [case for case in _load_q_native()['extension_display'] if case['return_code'] == '0x00000000']),
                          ids=lambda row: hex(row['code']))
 def test_q_ambiguous_extended_prefix_identity_survives_independent_destination_edits(case):
     raw = bytes.fromhex(case['raw'])[:-4]
@@ -655,6 +680,7 @@ def test_q_ambiguous_extended_prefix_identity_survives_independent_destination_e
         assert after.operands[0].components(profile='q')[0]['role'] == 'extended_prefix'
 
 
+@pytest.mark.private_materials
 def test_structured_operand_preserves_module_index_identity_from_native_construction():
     cases = json.loads(private_path('research/experiments/offline-corpus-ladder-20261021/native-prefix-results.json')
                        .read_text(encoding='utf-8'))
@@ -688,8 +714,9 @@ def test_structured_operands_cannot_inject_bytes_or_disagree_with_the_lexical_fo
         encode_instruction('MOV', [value, 'D2'], profile='q', plc_model='Q03UDV', text_encoding=None)
 
 
-@pytest.mark.parametrize('group', json.loads(private_path(
-    'research/experiments/offline-corpus-ladder-20261021/native-fx-source-results.json').read_text('utf-8')),
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group', private_cases(lambda: json.loads(private_path(
+    'research/experiments/offline-corpus-ladder-20261021/native-fx-source-results.json').read_text('utf-8'))),
     ids=lambda row: str(row['cpu']))
 def test_author_fx_mc_mcr_next_and_inline_text_flags_match_independent_native_controls(group):
     import base64
@@ -720,11 +747,18 @@ def test_author_fx_mc_mcr_next_and_inline_text_flags_match_independent_native_co
     assert accepted == 11
 
 
-_INLINE_TEXT_FIXTURE = json.loads(private_path('tests/fixtures/gxw_inline_text_native_20261021.json').read_text('utf-8'))
-_INLINE_TEXT_CASES = _INLINE_TEXT_FIXTURE['author_records'] + _INLINE_TEXT_FIXTURE['native_controls']
+@cache
+def _load_inline_text_fixture():
+    return json.loads(private_path('tests/fixtures/gxw_inline_text_native_20261021.json').read_text('utf-8'))
 
 
-@pytest.mark.parametrize('case', _INLINE_TEXT_FIXTURE['native_controls'], ids=lambda row: row['case'])
+@cache
+def _load_inline_text_cases():
+    return _load_inline_text_fixture()['author_records'] + _load_inline_text_fixture()['native_controls']
+
+
+@pytest.mark.private_materials
+@pytest.mark.parametrize('case', private_cases(lambda: _load_inline_text_fixture()['native_controls']), ids=lambda row: row['case'])
 def test_new_inline_text_uses_independently_compiled_external_flags_and_q_statement_extent(case):
     from gxw.token_encoder import encode_text_record
     from gxw.token_listing import TokenText
@@ -740,8 +774,9 @@ def test_new_inline_text_uses_independently_compiled_external_flags_and_q_statem
             text_encoding=case['text_encoding']) == raw
 
 
+@pytest.mark.private_materials
 @settings(max_examples=55, deadline=None, derandomize=True)
-@given(case=st.sampled_from(_INLINE_TEXT_CASES), length=st.integers(0, 251))
+@given(case=st.sampled_from(private_cases(_load_inline_text_cases)), length=st.integers(0, 251))
 def test_inline_text_expansion_keeps_original_flags_and_updates_only_q_integrated_statement_extent(case, length):
     from gxw.token_encoder import encode_text_record
     from gxw.token_patch import edit_token_records
@@ -850,9 +885,10 @@ def test_common_fx_zero_operand_and_timer_storage_is_not_limited_by_per_cpu_firs
         '0421030404c2000404e86404')
 
 
-@pytest.mark.parametrize('group,accepted', list(zip(json.loads(private_path(
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group,accepted', private_cases(lambda: list(zip(json.loads(private_path(
     'research/experiments/offline-corpus-ladder-20261021/native-fx-additional-results.json').read_text('utf-8')),
-    (16, 16, 20, 35, 36, 24, 38, 38, 38, 36))), ids=lambda row: str(row['cpu']) if isinstance(row, dict) else None)
+    (16, 16, 20, 35, 36, 24, 38, 38, 38, 36)))), ids=lambda row: str(row['cpu']) if isinstance(row, dict) else None)
 def test_additional_fx_source_forms_match_separate_cpu_native_controls(group, accepted):
     import base64
     profile = {518: 'fx1s', 521: 'fx3g'}.get(group['cpu'], 'fx3u')
@@ -869,6 +905,7 @@ def test_additional_fx_source_forms_match_separate_cpu_native_controls(group, ac
     assert matched == accepted
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('filename,expected', [
     ('native-fx-parameters-results.json', [3, 3, 27, 32, 35, 50, 55, 57, 57, 55]),
     ('native-fx-second-sources-results.json', [0, 0, 15, 15, 15, 17, 17, 17, 17, 17]),
@@ -891,17 +928,24 @@ def test_fx_new_drive_pulse_and_counter_parameter_forms_match_native_controls(fi
     assert matched == expected
 
 
-_FX_LEGAL_FORM_GROUP = json.loads(private_path(
-    'research/experiments/offline-corpus-ladder-20261021/native-fx-legal-forms-results.json'
-).read_text('utf-8'))[0]
-_FX_LEGAL_FORM_CASES = [case for case in _FX_LEGAL_FORM_GROUP['rows']
-                       if not case['form'].startswith('inline_text')]
+@cache
+def _load_fx_legal_form_group():
+    return json.loads(private_path(
+        'research/experiments/offline-corpus-ladder-20261021/native-fx-legal-forms-results.json'
+    ).read_text('utf-8'))[0]
 
 
+@cache
+def _load_fx_legal_form_cases():
+    return [case for case in _load_fx_legal_form_group()['rows']
+                           if not case['form'].startswith('inline_text')]
+
+
+@pytest.mark.private_materials
 def test_fx_buffer_memory_indexed_constants_and_drive_v_roles_match_independent_native_records():
     import base64
     matched, refused = 0, 0
-    for case in _FX_LEGAL_FORM_CASES:
+    for case in _load_fx_legal_form_cases():
         op, *args = case['text'].split()
         if case['result']['return_code'] != '0x00000000':
             with pytest.raises(GXWFormatError):
@@ -923,11 +967,12 @@ def test_fx_buffer_memory_indexed_constants_and_drive_v_roles_match_independent_
     assert (matched, refused) == (73, 6)
 
 
+@pytest.mark.private_materials
 @settings(max_examples=45, deadline=None, derandomize=True)
 @given(case_index=st.integers(0, 78))
 def test_fx_new_operand_form_replacements_match_independent_native_pairs(case_index):
     import base64
-    positives = [case for case in _FX_LEGAL_FORM_CASES if case['result']['return_code'] == '0x00000000']
+    positives = [case for case in _load_fx_legal_form_cases() if case['result']['return_code'] == '0x00000000']
     target = positives[case_index % len(positives)]
     op = target['text'].split()[0]
     original = next(case for case in positives if case['text'].split()[0] == op)
@@ -979,6 +1024,7 @@ def test_fx_counter_edit_recomputes_width_and_does_not_retain_an_invalid_wide_pr
                            source_instruction=instruction('0421050404c5c80405e9008005'), plc_model=_PROFILE_CPU['fx3u'])
 
 
+@pytest.mark.private_materials
 def test_fx_missing_timer_preset_is_saved_only_as_its_distinct_draft_source_record():
     rows = json.loads(private_path('research/results/token-20260919/native-operand-corpus-20260920.json').read_text('utf-8'))['cases']
     observed = 0
@@ -996,6 +1042,7 @@ def test_fx_missing_timer_preset_is_saved_only_as_its_distinct_draft_source_reco
     assert observed == 4
 
 
+@pytest.mark.private_materials
 def test_structured_fx_float_and_counter_constant_keep_their_selected_identity_when_the_value_changes():
     import base64
     rows = json.loads(private_path('research/results/token-20260919/native-operand-corpus-20260920.json').read_text('utf-8'))['cases']
@@ -1017,6 +1064,7 @@ def test_structured_fx_float_and_counter_constant_keep_their_selected_identity_w
     assert instruction(actual).operands[1].storage_form() == {'text': 'K1', 'token_codes': ['e9']}
 
 
+@pytest.mark.private_materials
 def test_structured_q_macro_literal_selection_is_not_replaced_by_the_default_narrow_or_decimal_form():
     import base64
     groups = json.loads(private_path('research/experiments/offline-corpus-ladder-20261021/native-q-macro-holdout-results.json').read_text('utf-8'))
@@ -1040,6 +1088,7 @@ def test_structured_q_macro_literal_selection_is_not_replaced_by_the_default_nar
         assert changed[:changed[0]] == source.tokens[0].raw
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('filename,expected', [
     ('native-q-remaining-results.json', (90, 90, 90, 90, 90, 90)),
     ('native-q-macro-holdout-results.json', (96, 88, 88, 88, 92, 92)),
@@ -1078,6 +1127,7 @@ def test_q_macro_source_forms_match_independent_native_cpu_controls(filename, ex
     assert tuple(matched) == expected
 
 
+@pytest.mark.private_materials
 def test_q_macro_prefix_identities_construct_and_edit_without_guessing_from_display():
     groups = json.loads(private_path('research/experiments/offline-corpus-ladder-20261021/native-q-macro-prefix-results.json').read_text('utf-8'))
     count = 0
@@ -1105,6 +1155,7 @@ def test_q_macro_prefix_identities_construct_and_edit_without_guessing_from_disp
     assert count == 48
 
 
+@pytest.mark.private_materials
 def test_q_extended_prefix_widths_match_the_independent_native_source_dispatcher():
     import base64
     groups = json.loads(private_path('research/experiments/offline-corpus-ladder-20261021/native-q-prefix-width-results.json').read_text('utf-8'))
@@ -1137,6 +1188,7 @@ def test_q_extended_prefix_widths_match_the_independent_native_source_dispatcher
     assert (accepted, refused) == (732, 720)
 
 
+@pytest.mark.private_materials
 def test_q_named_label_first_arguments_and_ff_prefixes_match_independent_native_source_controls():
     import base64
     from gxw.token_q import q_instruction_requirements
@@ -1170,14 +1222,17 @@ def test_q_named_label_first_arguments_and_ff_prefixes_match_independent_native_
     assert matched == 192
 
 
-_INDEXED_LITERAL_GROUPS = json.loads(private_path(
-    'research/experiments/offline-corpus-ladder-20261021/native-q-indexed-literals-results.json'
-).read_text('utf-8'))
+@cache
+def _load_indexed_literal_groups():
+    return json.loads(private_path(
+        'research/experiments/offline-corpus-ladder-20261021/native-q-indexed-literals-results.json'
+    ).read_text('utf-8'))
 _INDEXED_LITERAL_CPUS = {209: 'Q03UDV', 34: 'Q02/Q02H', 48: 'Q00J',
                          65: 'Q02PH', 112: 'Q03UD', 161: 'L02/L02-P'}
 
 
-@pytest.mark.parametrize('group,accepted', list(zip(_INDEXED_LITERAL_GROUPS, (313, 185, 185, 185, 185, 185))),
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group,accepted', private_cases(lambda: list(zip(_load_indexed_literal_groups(), (313, 185, 185, 185, 185, 185)))),
                          ids=lambda value: str(value['cpu']) if isinstance(value, dict) else str(value))
 def test_q_indexed_integer_literals_match_independent_native_cpu_and_parameter_roles(group, accepted):
     import base64
@@ -1203,11 +1258,12 @@ def test_q_indexed_integer_literals_match_independent_native_cpu_and_parameter_r
     assert matched == accepted
 
 
+@pytest.mark.private_materials
 @settings(max_examples=65, deadline=None, derandomize=True)
 @given(group_index=st.integers(0, 5), case_index=st.integers(0, 336))
 def test_q_indexed_literal_replacements_retain_record_identity_and_recompute_width_from_native_pairs(group_index, case_index):
     import base64
-    group = _INDEXED_LITERAL_GROUPS[group_index]
+    group = _load_indexed_literal_groups()[group_index]
     positives = [case for case in group['rows'] if case['result']['return_code'] == '0x00000000']
     target = positives[case_index % len(positives)]
     op = target['text'].split()[0]
@@ -1234,6 +1290,7 @@ def test_q_structured_indexed_literals_cannot_bypass_cpu_width_or_component_orde
         encode_instruction(op, [form, 'D0'], profile='q', plc_model=cpu, text_encoding='cp936')
 
 
+@pytest.mark.private_materials
 def test_q_pchk_and_composite_double_index_match_manual_qualified_native_controls():
     import base64
     from gxw.token_q import q_instruction_requirements
@@ -1271,6 +1328,7 @@ def test_q_pchk_filename_extent_uses_encoded_bytes_and_preserves_neighboring_rec
     assert instruction(actual, 'q').args == (f'"{name}"',)
 
 
+@pytest.mark.private_materials
 def test_q_unknown_higher_parameter_banks_preserve_native_known_allocation_widths():
     import base64
     from gxw.token_q_encoder import q_storage_context
@@ -1312,7 +1370,8 @@ def test_fx_extreme_float_exponents_fail_as_format_errors(value):
         encode_instruction('DEMOV', [value, 'D0'], profile='fx3u', text_encoding=None, plc_model=_PROFILE_CPU['fx3u'])
 
 
-@pytest.mark.parametrize('group', Q_NATIVE['symbolic_operands'], ids=lambda row: row['cpu'])
+@pytest.mark.private_materials
+@pytest.mark.parametrize('group', private_cases(lambda: _load_q_native()['symbolic_operands']), ids=lambda row: row['cpu'])
 def test_q_symbolic_source_operands_keep_native_widths_and_require_current_declaration_binding(group):
     from gxw.token_q import q_instruction_requirements
     assert len(group['results']) == 7
@@ -1573,3 +1632,56 @@ def test_one_storage_selection_answers_the_width_and_the_header():
     assert "source" not in inspect.signature(q_encoder.encode_q_header).parameters
     assert "source" in inspect.signature(token_q_encoder.encode_q_header).parameters
     assert "select_q_storage_form" in q_encoder.__all__
+
+
+# GX Works2 FX menus 520, 521. Store the actual operand encoding as
+# well as the function header so a correct step count alone cannot pass.
+_EXTENSION_MOVES = [
+    ('LOADR R0Z0 K2', '056305260504f0000404af000404e80204'),
+    ('LOADRP R20 D10', '06630526020604af140404a80a04'),
+    ('RWER R10 H10', '0563052c0504af0a0404ea1004'),
+    ('RWERP R0 K1', '0663052c020604af000404e80104'),
+]
+_EXTENSION_SECTORS = [
+    ('SAVER R0 K128 D40', '056307270504af000404e8800404a82804'),
+    ('INITER R4096 K1', '0563052d0505af00100504e80104'),
+    ('INITERP R8192 H2', '0663052d020605af00200504ea0204'),
+    ('INITR R16384 K3', '056305280505af00400504e80304'),
+    ('INITRP R0 H1', '06630528020604af000404ea0104'),
+    ('LOGR C10 D30 R2048 K2 D100Z1', '05630b290504c50a0404a81e0405af00080504e8020404f0010404a86404'),
+    ('LOGRP D1 K2 R2048 K1 D100', '06630b29020604a8010404e8020405af00080504e8010404a86404'),
+]
+
+
+@pytest.mark.parametrize('cpu', ('FX3U', 'FX3UC', 'FX3U/FX3UC', 'FX3G', 'FX3GC', 'FX3G/FX3GC'))
+def test_extension_register_exact_native_round_trip(cpu):
+    profile = 'fx3g' if cpu.startswith('FX3G') else 'fx3u'
+    for line, encoded in _EXTENSION_MOVES + _EXTENSION_SECTORS:
+        token, *args = line.split()
+        if profile == 'fx3g' and (line, encoded) in _EXTENSION_SECTORS:
+            with pytest.raises(GXWFormatError):
+                encode_instruction(token, args, profile=profile, plc_model=cpu, text_encoding='cp936')
+            continue
+        decoded = instruction(encoded, profile)
+        assert (decoded.mnemonic, decoded.args) == (token, tuple(args))
+        assert encode_instruction(token, args, profile=profile, plc_model=cpu,
+                                  text_encoding='cp936').hex() == encoded
+
+
+@pytest.mark.parametrize('cpu', ('FXU', 'FX2C', 'FXU/FX2C', 'FX2N', 'FX2NC', 'FX2N/FX2NC',
+                                 'FX1S', 'FX1N', 'FX1NC', 'FX1N/FX1NC', 'FX3S',
+                                 'FX3G', 'FX3GC', 'FX3G/FX3GC', 'FX3U', 'FX3UC', 'FX3U/FX3UC'))
+def test_fx_drum_count_has_its_own_native_hex_and_decimal_storage_width(cpu):
+    from gxw.token_profiles import source_token_profile
+    profile = source_token_profile(cpu)
+    for op, header, count, width in (
+            ('ABSD', '0563090c05', '00', 16),
+            ('INCD', '0563090e05', '00', 16),
+            ('DABSD', '0563110d05', 'eb', 32)):
+        for literal, token in [('H40', 'eb' if width == 32 else 'ea'), ('K64', 'e9' if width == 32 else 'e8')]:
+            native = header + '04a8100404c5' + count + '040490000404' + token + '4004'
+            args = ('D16', 'C235' if width == 32 else 'C0', 'M0', literal)
+            encoded = encode_instruction(op, args, profile=profile, plc_model=cpu, text_encoding='cp936')
+            assert encoded.hex() == native
+            decoded = instruction(native, profile)
+            assert (decoded.mnemonic, decoded.args) == (op, args)

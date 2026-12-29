@@ -50,6 +50,143 @@ def test_large_resolved_documents_keep_readable_facts_and_schema_references():
         ReadDeliveryReceiver().receive('get_generation_context', pages[1], binding='v1', cursor='bad')
 
 
+def _grouped_instruction():
+    return {'kind': 'instruction', 'target': 'OUT', 'scope': {'models': ['FX5U']},
+            'context': {'language': 'ladder'}, 'value': {
+                'family': 'OUT', 'forms': [{'opcode': 'OUT', 'conditions': ['not a pulse']}],
+                'parameter_tables': [{'parameters': [{'role': 'write', 'position': 1}]}],
+                'knowledge_status': 'unknown',
+                'additional_knowledge': [
+                    {'conditions': [{'operand': i, 'requires': ['X0', 'M1']}],
+                     'scope': {'models': ['FX5U']}, 'knowledge_status': 'unknown',
+                     'semantics': {'constraint': '完整条件"\\' * 70}}
+                    for i in range(11)]}}
+
+
+@pytest.mark.parametrize('tool,path', [
+    ('search_plc_manual', ('results',)),
+    ('get_generation_context', ('generation_input', 'knowledge')),
+    ('get_generation_context', ('instruction_research', 'manual', 'knowledge')),
+    ('get_design_context', ('knowledge',)),
+])
+def test_instruction_pages_preserve_whole_groups_headers_and_citations(tool, path):
+    import json
+    from agent_runtime.messages import ToolResult
+    from application.context_units import ContextUnits
+    from application.read_delivery import GROUP_PAGE, merge_read_documents
+    from integrations.mcp.tool_adapter import to_mcp_result
+
+    unit = _grouped_instruction()
+    manual = tool == 'search_plc_manual'
+    item = ({'fact_kind': 'instruction', 'fact_target': 'OUT', 'plc_models': ['FX5U'],
+             'instruction_opcode': 'OUT', 'knowledge': [unit]} if manual else unit)
+    doc = {'plc_model': 'FX5U', 'target_mode': 'ladder'}
+    owner = doc
+    for key in path[:-1]:
+        owner = owner.setdefault(key, {})
+    owner[path[-1]] = [item]
+    payload = {'ok': True, 'tool': tool, 'data': doc}
+    store, cache = ReadDeliveryStore(), ContextUnits()
+    binding = ('project', 'FX5U', 'v1')
+    full = store.prepare(payload, {'read_budget_tokens': 32000}, binding)
+    assert full['data']['delivery']['complete'] and GROUP_PAGE not in json.dumps(full)
+    args = {'read_budget_tokens': 1500}
+    pages = collect(store, store.prepare(payload, args, binding), binding)
+    assert len(pages) >= 3
+    merged, groups, ids = {}, [], set()
+    for i, page in enumerate(pages):
+        assert _fits(page, 1500, 32768)
+        result = ToolResult('read', tool, '', page)
+        mcp = to_mcp_result(result, read_units=cache)
+        assert not mcp.is_error and to_mcp_result(result, read_units=cache).content == mcp.content
+        section = json.loads(mcp.content[0].text)['data']['document']
+        merged = merge_read_documents(merged, section)
+        rows = section
+        for key in path:
+            rows = rows[key]
+        row, = rows
+        if manual:
+            assert {k: v for k, v in row.items() if k != 'knowledge'} == {
+                k: v for k, v in item.items() if k != 'knowledge'}
+            row, = row['knowledge']
+        ids.add(row['citation_id'])
+        assert row['kind'] == 'instruction' and row['target'] == 'OUT'
+        assert row['scope'] == unit['scope'] and row['context'] == unit['context']
+        assert row['value']['family'] == 'OUT' and row['value']['knowledge_status'] == 'unknown'
+        assert row[GROUP_PAGE]['total'] == len(unit['value']['additional_knowledge'])
+        if i:
+            assert row[GROUP_PAGE]['offset'] == len(groups)
+            assert not {'forms', 'parameter_tables'}.intersection(row['value'])
+        else:
+            for key in ('forms', 'parameter_tables'):
+                assert row['value'][key] == unit['value'][key]
+        groups.extend(row['value']['additional_knowledge'])
+    assert len(ids) == 1 and groups == unit['value']['additional_knowledge']
+    assert not cache.units
+    assert merged == assemble_read_pages(pages) == full['data']['document']
+
+
+def test_grouped_result_keeps_siblings_and_distinct_repeated_instructions():
+    from application.read_delivery import merge_read_documents
+    unit = _grouped_instruction()
+    row = {'fact_kind': 'instruction', 'knowledge': [{'kind': 'process'}, unit, unit]}
+    payload = {'ok': True, 'tool': 'search_plc_manual', 'data': {'results': [row, row]}}
+    store = ReadDeliveryStore()
+    full = store.prepare(payload, {'read_budget_tokens': 64000}, ('v1',))
+    pages = collect(store, store.prepare(payload, {'read_budget_tokens': 1800}, ('v1',)), ('v1',))
+    assert assemble_read_pages(pages) == full['data']['document']
+    with pytest.raises(ValueError, match='instruction groups'):
+        merge_read_documents(pages[0]['data']['document'], pages[2]['data']['document'])
+    changed = copy.deepcopy(pages[1]['data']['document'])
+    changed['results'][0]['knowledge'][0]['scope'] = {'models': ['FX3U']}
+    with pytest.raises(ValueError, match='instruction groups'):
+        merge_read_documents(pages[0]['data']['document'], changed)
+
+
+def test_header_can_fill_its_own_page_without_splitting_the_first_group():
+    unit = _grouped_instruction()
+    unit['value']['parameter_tables'] = [{'description': 'x' * 1800}]
+    unit['value']['additional_knowledge'] = [{'conditions': ['y' * 1900]}]
+    payload = {'ok': True, 'tool': 'get_design_context', 'data': {'knowledge': [unit]}}
+    store = ReadDeliveryStore(max_bytes=3500)
+    pages = collect(store, store.prepare(payload, {}, ('v1',)), ('v1',))
+    assert len(pages) == 2 and all(_fits(p, 6000, 3500) for p in pages)
+    assert pages[0]['data']['document']['knowledge'][0]['value']['additional_knowledge'] == []
+    assert assemble_read_pages(pages) == ReadDeliveryStore().prepare(payload, {}, ('v1',))['data']['document']
+
+
+@pytest.mark.parametrize('path,kind', [('knowledge', 'process'), ('networks', 'instruction')])
+def test_similarly_named_non_instruction_data_stays_indivisible(path, kind):
+    unit = {**_grouped_instruction(), 'kind': kind}
+    with pytest.raises(ToolPreconditionError) as caught:
+        ReadDeliveryStore(max_tokens=1000).prepare(
+            {'ok': True, 'tool': 'get_generation_context', 'data': {path: [unit]}}, {}, ('v1',))
+    assert caught.value.code == 'READ_BUDGET_TOO_SMALL'
+    assert caught.value.details['object_location'] == [path]
+
+
+@pytest.mark.parametrize('large_header', [False, True])
+def test_instruction_retry_covers_later_larger_groups_and_preserves_original_request(large_header):
+    unit = _grouped_instruction()
+    if large_header:
+        unit['value']['parameter_tables'][0]['description'] = '表' * 1300
+    unit['value']['additional_knowledge'][3]['conditions'].append('单条完整条件' * 720)
+    payload = {'ok': True, 'tool': 'search_plc_manual', 'data': {'results': [{'knowledge': [unit]}]}}
+    args = {'query': 'OUT', 'plc_model': 'FX5U', 'aspects': ['constraints'], 'read_budget_tokens': 1000}
+    store = ReadDeliveryStore()
+    with pytest.raises(ToolPreconditionError) as caught:
+        store.prepare(payload, args, ('v1',))
+    error = caught.value
+    assert error.code == 'READ_BUDGET_TOO_SMALL' and not store._documents
+    assert error.details['object_kind'] == ('instruction_header' if large_header else 'additional_knowledge_group')
+    required = error.details['required_read_budget_tokens']
+    assert required > 1000 and error.details['host_output_tokens'] == 2 * required
+    retry = {**args, 'read_budget_tokens': required}
+    assert error.next_actions == [{'tool': payload['tool'], 'arguments': retry}]
+    pages = collect(store, store.prepare(payload, retry, ('v1',)), ('v1',))
+    assert assemble_read_pages(pages) == store.prepare(payload, {'read_budget_tokens': 64000}, ('v1',))['data']['document']
+
+
 def test_host_instructions_split_on_headings_and_round_trip():
     text = ''.join(f'# Rule {i}\n' + '说明' * 310 + '\n' for i in range(9))
     doc = {'analysis_instructions': text, 'analysis_schema': {'type': 'object'}}
@@ -186,8 +323,12 @@ def test_mcp_generation_continues_the_same_read_after_restarting(tmp_path, monke
         while follow := pages[-1]['data']['delivery']['next']:
             pages.append(invoke(session, follow['tool'], follow['arguments']))
     assert {page['data']['delivery']['document_id'] for page in pages} == {first['data']['delivery']['document_id']}
-    assert_cited_document(assemble_read_pages(pages), {'plc_model': 'FX3U', 'target_mode': 'ladder', 'knowledge': knowledge},
-                          first['data']['delivery']['fact_version'])
+    expected = {'plc_model': 'FX3U', 'target_mode': 'ladder', 'knowledge': knowledge}
+    from knowledge.mode import is_references_only
+    if is_references_only():
+        from knowledge.manual_locator import manual_read_workflow
+        expected['manual_workflow'] = manual_read_workflow([])
+    assert_cited_document(assemble_read_pages(pages), expected, first['data']['delivery']['fact_version'])
 
 
 def test_host_budget_is_checked_after_reusing_delivered_facts():
@@ -296,6 +437,139 @@ def test_only_host_delivered_contexts_are_eligible_for_implicit_submission(tmp_p
     assert not delivered.is_error
     reopened = ReadDeliveryStore(receipt_store=receipts)
     assert reopened.check_review(binding, None)['generation_context_id'] == 'generation-context-' + 'b' * 32
+
+
+@pytest.mark.parametrize('compact', [False, True])
+@pytest.mark.parametrize('stage', ['single', 'hosted', 'first', 'middle', 'last', 'exception'])
+def test_rejected_mcp_wrapper_cannot_publish_review_or_citations(tmp_path, monkeypatch, compact, stage):
+    import json
+    from dataclasses import replace
+    from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
+    from agent_runtime.runtime import InProcessToolRuntime
+    from application.generation_receipts import ToolReceiptStore
+    from application.read_delivery import manual_binding, read_review_binding
+    from integrations.mcp import tool_adapter
+    from integrations.mcp.context_provider import StaticToolContextProvider
+    from integrations.mcp.discovery import DiscoveryAdapter
+
+    receipts = ToolReceiptStore(tmp_path)
+    registry = build_default_tool_registry(receipt_store=receipts)
+    context = build_tool_context({'id': 'p1', 'plc_model': 'FX5U', 'target_mode': 'ladder'})
+    tool = 'get_generation_context'
+    receipt = 'generation-context-' + 'e' * 32
+    unit = _grouped_instruction()
+    if stage == 'single':
+        unit['value']['additional_knowledge'] = unit['value']['additional_knowledge'][:1]
+    registry._tools[tool] = replace(registry._tools[tool], handler=lambda *_: {
+        'plc_model': 'FX5U', 'target_mode': 'ladder', 'generation_context_id': receipt, 'knowledge': [unit]})
+    direct = tool_adapter.MCPToolAdapter(InProcessToolRuntime(registry), StaticToolContextProvider(context),
+                                        read_budget_tokens=32000 if stage == 'hosted' else None)
+    adapter = DiscoveryAdapter(direct, mode='standalone') if compact else direct
+    store = registry._read_delivery
+    binding, scope = read_review_binding(context), manual_binding(context)
+    original = tool_adapter._read_result_fits
+    blocked = []
+
+    def oversized_wrapper(public, response=None):
+        if response is not None and public.get('ok'):
+            delivery = public['data']['delivery']
+            if (delivery['page'] == {'first': 0, 'middle': 1, 'exception': 1}.get(stage)
+                    or stage in {'single', 'hosted', 'last'} and delivery['complete']):
+                identity = delivery['document_id']
+                assert not receipts.read('reads', identity)
+                blocked.append((identity, set(store._documents[identity]['citations'])))
+                if stage == 'exception':
+                    raise ValueError('Could not serialize the final MCP response')
+                response.meta['padding'] = 'x' * 300000
+        return original(public, response)
+
+    monkeypatch.setattr(tool_adapter, '_read_result_fits', oversized_wrapper)
+    args = {} if stage in {'single', 'hosted'} else {'read_budget_tokens': 1500}
+    for i in range(16):
+        response = (adapter.call_tool('gxworks_read', {'name': tool, 'arguments': args}, str(i))
+                    if compact else adapter.call_tool(tool, args, str(i)))
+        body = json.loads(response.content[0].text)
+        if response.is_error:
+            break
+        with pytest.raises(ToolPreconditionError) as pending:
+            store.check_review(binding, None)
+        assert pending.value.code == 'INSTRUCTION_READ_INCOMPLETE'
+        args = body['data']['delivery']['next']['arguments']
+    expected = 'TOOL_FAILED' if stage == 'exception' else 'READ_OBJECT_TOO_LARGE'
+    assert response.is_error and body['error']['code'] == expected
+    (identity, citations), = blocked
+    assert citations and not direct.read_units.units
+    if stage in {'middle', 'exception'}:
+        skipped = direct.call_tool(tool, {'cursor': identity + ':2'}, 'skip-rejected-page')
+        assert skipped.is_error and json.loads(skipped.content[0].text)['error']['code'] == 'STALE_READ_CURSOR'
+    assert not receipts.read('read_ids', receipt) and not receipts.generation_reads(binding)
+    assert not list(receipts.fact_reads(('p1', scope), citations))
+    assert not any(receipts.read(kind, identity) for kind in ('reads', 'pending_reads', 'read_progress'))
+    for owner in (store, ReadDeliveryStore(receipt_store=receipts)):
+        assert not owner.referenced_citations('p1', scope, citations)
+        assert owner.check_review(binding, None) is None
+        with pytest.raises(ToolPreconditionError) as denied:
+            owner.check_review(binding, {'context_document': identity}, receipt)
+        assert denied.value.code == 'INSTRUCTION_REVIEW_REQUIRED'
+
+
+@pytest.mark.parametrize('initial_defer', [True, False])
+def test_manual_group_pages_bind_project_until_durable_completion(tmp_path, initial_defer):
+    from dataclasses import replace
+    from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
+    from application.generation_receipts import ToolReceiptStore
+    from application.read_delivery import manual_binding
+
+    receipts = ToolReceiptStore(tmp_path)
+    registry = build_default_tool_registry(receipt_store=receipts)
+    tool = 'search_plc_manual'
+    registry._tools[tool] = replace(registry._tools[tool], handler=lambda *_: {
+        'plc_model': 'FX5U', 'language': 'ladder', 'results': [{'knowledge': [_grouped_instruction()]}]})
+    context = build_tool_context({'id': 'p1', 'plc_model': 'FX5U'})
+    other = build_tool_context({'id': 'p2', 'plc_model': 'FX5U'})
+    cpu = build_tool_context({'id': 'p1', 'plc_model': 'FX3U'})
+    scope = manual_binding(context)
+    first = registry.call(tool, {'query': 'OUT', 'read_budget_tokens': 1500}, context, defer_read=initial_defer)
+    delivery = first['data']['delivery']
+    identity, args = delivery['document_id'], delivery['next']['arguments']
+    citation = first['data']['document']['results'][0]['knowledge'][0]['citation_id']
+    store = registry._read_delivery
+    assert not store.finish_host_read(tool, identity, 'p1', accepted=True)
+    for owner, change, code in [
+        (context, {'cursor': identity + ':2'}, 'READ_PAGE_SKIPPED'),
+        (context, {'query': 'MOV'}, 'STALE_READ_CURSOR'),
+        (context, {'cursor': 'read-' + '0' * 32 + ':1'}, 'STALE_READ_CURSOR'),
+        (context, {'cursor': identity + ':²'}, 'STALE_READ_CURSOR'),
+        (other, {}, 'STALE_READ_CURSOR'), (cpu, {}, 'STALE_READ_CURSOR'),
+    ]:
+        assert registry.call(tool, {**args, **change}, owner, defer_read=True)['error']['code'] == code
+        assert not receipts.read('reads', identity)
+        assert not store.referenced_citations('p1', scope, {citation})
+    pages = [first]
+    saved = build_tool_context(context.project, version={'id': 'new-version', 'target_mode': 'ladder'})
+    while follow := pages[-1]['data']['delivery']['next']:
+        page = registry.call(tool, follow['arguments'], saved, defer_read=True)
+        assert page['ok'] and not receipts.read('reads', identity)
+        pages.append(page)
+        if len(pages) == 2:
+            # An application read handed to MCP must stay deferred on reopen.
+            assert receipts.read('pending_reads', identity)['defer_read']
+            registry = build_default_tool_registry(receipt_store=receipts)
+            store = registry._read_delivery
+            assert registry.call(tool, args, other, defer_read=True)['error']['code'] == 'STALE_READ_CURSOR'
+    assert store.finish_host_read(tool, identity, 'p1', accepted=True)
+    assert registry.call(tool, args, saved, defer_read=True) == pages[1]
+    assert store.finish_host_read(tool, identity, 'p1', accepted=True)
+    reopened = ReadDeliveryStore(receipt_store=receipts)
+    assert citation in reopened.referenced_citations('p1', scope, {citation})
+    assert not reopened.referenced_citations('p2', scope, {citation})
+    for project in ('p1', 'p2'):
+        generation = reopened.prepare({'ok': True, 'tool': 'get_generation_context', 'data': {
+            'generation_context_id': 'task-' + project}}, {}, (project,), fact_owner=project)
+        review = {'context_document': generation['data']['delivery']['document_id'], 'manual_documents': [identity]}
+        result = reopened.check_review((project,), review, manual_scope=scope, fact_owner=project)
+        assert (citation in result['citations']) == (project == 'p1')
+        assert result['model_facts'] == (assemble_read_pages(pages)['results'][0]['knowledge'] if project == 'p1' else [])
 
 
 def test_referenced_facts_match_project_cpu_language_and_library_version(tmp_path):
@@ -429,6 +703,72 @@ def test_mcp_reuses_facts_across_resolved_pages():
     assert len(rows) == 15 and all('$conversation_ref' in r for r in rows)
 
 
+def _offered_repair(**settings):
+    from application.candidate_edits import CandidateEdits
+    edits = CandidateEdits()
+    original = {'generation_context_id': 'task-A',
+                'implementation_review': {'selected': 'MOV', 'manual_documents': ['read-1']},
+                'ladder': {'r': [{'i': ['NO X0'], 'o': ['MOVQ D1 D2']}]}, **settings}
+    error = ToolPreconditionError('INSTRUCTION_BINDING_FAILED', 'invalid opcode',
+                                  details={'binding_issues': [{'path': '$.rungs[0].outputs[0]'}]})
+    edits.offer(original, error)
+    return edits, original, error.details, {'ladder': {'repair_id': error.details['repair_id'],
+        'repairs': [{'index': 0, 'rung': {'i': ['NO X0'], 'o': ['MOV D1 D2']}}]}}
+
+
+def test_local_repair_same_program_restores_exact_submission_and_exclusive_example():
+    import json
+    edits, original, details, patch = _offered_repair(program_name='MAIN')
+    repeated = {**patch, 'program_name': 'MAIN', 'generation_context_id': 'task-A'}
+    before = copy.deepcopy(repeated)
+    restored = edits.expand(repeated)
+    assert restored == edits.expand(patch) == edits.expand({**patch, 'program_name': 'MAIN'})
+    assert restored['program_name'] == 'MAIN'
+    assert restored['implementation_review'] == original['implementation_review']
+    assert repeated == before
+    assert edits.expand({**repeated, 'implementation_review': original['implementation_review']}) == restored
+    message = details['repair_instruction']
+    example, _ = json.JSONDecoder().raw_decode(message[message.index('{'):])
+    assert set(example) == {'ladder'} and set(example['ladder']) == {'repair_id', 'repairs'}
+    assert set(example['ladder']['repairs'][0]) == {'index', 'rung'}
+    assert all(field in message for field in ('不要重传', 'program_name', 'implementation_review'))
+
+
+@pytest.mark.parametrize('scenario,code', [
+    ('rename', 'CANDIDATE_REPAIR_CONFLICT'), ('case', 'CANDIDATE_REPAIR_CONFLICT'),
+    ('space', 'CANDIDATE_REPAIR_CONFLICT'), ('review', 'CANDIDATE_REPAIR_CONFLICT'),
+    ('task', 'CANDIDATE_REPAIR_CONFLICT'), ('unknown', 'CANDIDATE_REPAIR_CONFLICT'),
+    ('index', 'CANDIDATE_REPAIR_SCOPE'), ('duplicate', 'CANDIDATE_REPAIR_SCOPE'),
+    ('expired', 'CANDIDATE_REPAIR_EXPIRED'),
+])
+def test_local_repair_repeated_name_does_not_relax_other_checks(scenario, code):
+    edits, _, details, patch = _offered_repair(program_name='MAIN')
+    patch['program_name'] = 'MAIN'
+    changes = {'rename': {'program_name': 'SECOND'}, 'case': {'program_name': 'main'},
+               'space': {'program_name': 'MAIN '}, 'review': {'implementation_review': {'selected': 'ADD'}},
+               'task': {'generation_context_id': 'task-B'}, 'unknown': {'unrelated': 1}}
+    patch.update(changes.get(scenario, {}))
+    repairs = patch['ladder']['repairs']
+    if scenario == 'index':
+        repairs[0]['index'] = 1
+    elif scenario == 'duplicate':
+        repairs.append(copy.deepcopy(repairs[0]))
+    elif scenario == 'expired':
+        edits.discard(details['repair_id'])
+    with pytest.raises(ToolPreconditionError) as caught:
+        edits.expand(patch)
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize('settings,submitted', [({}, 'MAIN'), ({'program_name': None}, None),
+                                                ({'program_name': 1}, 1)])
+def test_local_repair_name_requires_a_stored_string(settings, submitted):
+    edits, _, _, patch = _offered_repair(**settings)
+    with pytest.raises(ToolPreconditionError) as caught:
+        edits.expand({**patch, 'program_name': submitted})
+    assert caught.value.code == 'CANDIDATE_REPAIR_CONFLICT'
+
+
 def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeypatch):
     from agent_runtime.messages import ToolCall
     from application.engineering_session import EngineeringSession
@@ -447,7 +787,7 @@ def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeyp
         tool = 'create_program_candidate'
         rows = [{'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
                 {'b': [{'i': ['NO X1'], 'o': ['MOVQ D0 D1']}]}]
-        rejected = invoke('first', tool, generation_context_id=context_id, ladder={'r': rows})['error']
+        rejected = invoke('first', tool, generation_context_id=context_id, program_name='MAIN', ladder={'r': rows})['error']
         assert rejected['code'] == 'INSTRUCTION_BINDING_FAILED' and rejected['allowed_indexes'] == [1]
         patch = {'repair_id': rejected['repair_id'], 'repairs': [{'index': 0, 'rung': rows[0]}]}
         assert invoke('scope', tool, ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_SCOPE'
@@ -456,12 +796,88 @@ def test_rejected_candidate_scoped_retry_and_saved_read_replay(tmp_path, monkeyp
         patch['repairs'][0]['rung'] = {'b': {'i': 'NO X1', 'o': 'MOV D0 D18'}}
         assert invoke('address', tool, ladder=patch)['error']['added_addresses'] == ['D18']
         patch['repairs'][0]['rung'] = {'b': {'i': 'NO X1', 'o': 'MOV D0 D1'}}
-        saved = invoke('edit', tool, ladder=patch)
+        saved = invoke('edit', tool, ladder=patch, program_name='MAIN')
         assert saved['ok'] and saved['status'] == 'saved'
         program = session.service.store.load_program_ir(session.project_id, saved['version_id'])
         ops = [(i['op'], i.get('args')) for n in program['networks'] for i in n['instructions']]
         assert ('OUT', ['Y0']) in ops and ('MOV', ['D0', 'D1']) in ops
         assert invoke('again', tool, ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_EXPIRED'
+
+
+@pytest.mark.parametrize('contact,output,fix,reason', [
+    ('X28', 'COIL Y1', 'COIL Y1', 'X28'),
+    ('X1', 'BMOV D0 D1000 K513', 'BMOV D0 D1000 K4', 'K513'),
+    ('X1', 'FMOV K0 D1000 K513', 'FMOV K0 D1000 K4', 'K513'),
+    ('X1', 'COIL Y0', 'COIL Y1', 'duplicate COIL'),
+])
+def test_validation_repair_roundtrip(tmp_path, monkeypatch, contact, output, fix, reason):
+    from agent_runtime.messages import ToolCall
+    from application.engineering_session import EngineeringSession
+    from knowledge.mode import is_references_only
+    from plc.validation import validate_ladder_full
+
+    if reason == 'K513' and is_references_only():
+        pytest.skip('transfer count evidence requires the instruction facts corpus')
+    if reason == 'duplicate COIL':
+        # Exercise a real strict validator failure, without making the
+        # production structural fast path enforce the full policy.
+        monkeypatch.setattr('plc.generation.validate_ladder_candidate_structure', validate_ladder_full)
+    monkeypatch.setattr('application.gxw_delivery.installation', lambda: None)
+    with EngineeringSession(tmp_path / 'work', state_dir=tmp_path / 'state') as session:
+        def invoke(identity, tool='create_program_candidate', **args):
+            return session.invoke(ToolCall(identity, tool, args)).data
+
+        invoke('new', 'create_project', name='Repair', plc_model='FX3U', generation_mode='direct')
+        read = invoke('ctx', 'get_generation_context', user_requirement='X0 Y0 X1 Y1 D0 D1000',
+                      read_budget_tokens=64000)
+        receipt = read['data']['document']['generation_context_id']
+        rows = [{'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
+                {'b': [{'i': ['NO ' + contact], 'o': [output]}]}]
+        err = invoke('bad', program_name='MAIN', generation_context_id=receipt, ladder={'r': rows})['error']
+        assert err['code'] == 'TOOL_FAILED' and err['input_validation'] and reason in err['message']
+        assert err['allowed_indexes'] == [1] and err['rejected_rungs'] == [{'index': 1, 'rung': rows[1]}]
+        assert 'repair_id' in err['repair_instruction']
+        edit = {'index': 0, 'rung': {'b': [{'i': ['NO X7'], 'o': [fix]}]}}
+        patch = {'repair_id': err['repair_id'], 'repairs': [edit]}
+        assert invoke('index', ladder=patch)['error']['code'] == 'CANDIDATE_REPAIR_SCOPE'
+        edit['index'] = 1
+        assert invoke('device', ladder=patch)['error']['added_addresses'] == ['X7']
+        edit['rung']['b'][0]['i'] = ['NO X1']
+        assert invoke('wrong', ladder=patch, program_name='OTHER')['error']['code'] == 'CANDIDATE_REPAIR_CONFLICT'
+        assert invoke('ok', ladder=patch, program_name='MAIN')['status'] == 'saved'
+
+
+def test_validation_repair_requires_unique_source_and_repairable_path():
+    from application.candidate_edits import CandidateEdits, validation_sources
+    from plc.validation import PLCJsonValidationError, ValidationProfileUnavailableError
+    edits = CandidateEdits()
+    rows = [{'i': ['NO X0'], 'o': ['COIL Y0']}, {'i': ['NO X28'], 'o': ['COIL Y1']}]
+    args = {'generation_context_id': 'task', 'ladder': {'r': rows, 'device_comments': {'X28': 'part'}}}
+    prepared = {'representation': 'compact_ladder', 'construction_binding': {}}
+
+    def offer(path='$.rungs[0].branches[0]', mapping=(1, 0), ids=(1, 2), cls=PLCJsonValidationError):
+        error = cls(path + ': invalid')
+        error.input_rung_ids = ids
+        error.source_network_indexes = validation_sources(error, prepared, {'source_network_indexes': mapping})
+        details = {}
+        edits.offer_validation(args, error, 'FX3U', details)
+        return details
+
+    assert offer()['allowed_indexes'] == [1]
+    assert not offer(ids=()) and not offer(ids=(2, 1))
+    assert not offer(cls=ValidationProfileUnavailableError)
+    for invalid in ((1, 1), (1, 2), (0,), (True, 0), (0, 1, 1), None):
+        assert not offer(mapping=invalid)
+    for path in ('$.rungs', '$.rungs[2]', '$.plc_model', '$.rungs[0]x', '$.device_comments.X0'):
+        assert not offer(path)
+    assert offer('$.device_comments.X28')['allowed_indexes'] == [1]
+    rows[0]['i'] = ['NO X28']
+    assert not offer('$.device_comments.X28')
+    rows[0]['i'] = ['FRAG op']
+    assert not offer()
+    rows[0]['i'] = ['NO X0']
+    rows[1]['i'] *= 300
+    assert 'rejected_rungs' not in offer()
 
 
 def test_saved_compact_program_accepts_local_correction_without_retrieval(tmp_path, monkeypatch):

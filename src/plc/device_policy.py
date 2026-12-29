@@ -108,6 +108,7 @@ def is_stimulus_device(address: Any, plc_model: str) -> bool:
 
 def normalize_read_addresses(addresses, plc_model):
     import re
+    from plc.validation import device_number_format
     if plc_model not in ("FX3U", "FX5U"):
         raise HardwareError("只读接入目前支持 FX3U 和 FX5U。")
     if not isinstance(addresses, list) or not 1 <= len(addresses) <= 64:
@@ -120,7 +121,7 @@ def normalize_read_addresses(addresses, plc_model):
         if parsed is None:
             raise HardwareError("地址不在此 PLC 型号的有效范围内。")
         prefix, number = parsed
-        canonical = prefix + (format(number, "o") if plc_model == "FX3U" and prefix in ("X", "Y") else str(number))
+        canonical = prefix + format(number, device_number_format(prefix, plc_model))
         if canonical not in result:
             result.append(canonical)
     return result

@@ -15,7 +15,7 @@ from functools import lru_cache
 import re
 
 from plc.device_identity import canonical_device
-from plc.validation import device_address_radix, normalize_plc_model, parse_device_address
+from plc.validation import device_number_format, normalize_plc_model, parse_device_address
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,9 @@ class ConditionAnalysis:
         family, number = parsed
         if token in self.runtime.get("always_on", []):
             return token
-        if family in {"SM", "SD"} or (self.model == "FX3U" and family in {"M", "D"} and number >= 8000):
+        from plc.target_identity import SERIES_FX, target_family
+        if (family in {"SM", "SD"}
+                or (family in {"M", "D"} and number >= 8000 and target_family(self.model) == SERIES_FX)):
             return None
         if family not in ({"X", "Y", "M", "S", "T", "C", "D", "V", "Z"} if word else {"X", "Y", "M", "S", "T", "C"}):
             return None
@@ -140,7 +142,7 @@ class ConditionAnalysis:
         if parsed is None:
             return None
         family, number = parsed
-        radix = "o" if device_address_radix(family, self.model) == 8 else "d"
+        radix = device_number_format(family, self.model)
         values = {family + format(number + offset + i, radix) for i in range(count)}
         if any(parse_device_address(v, self.model) is None for v in values):
             return None
@@ -244,6 +246,11 @@ class ConditionAnalysis:
         if not isinstance(op, str) or not isinstance(operands, list):
             return Effect("unknown", None, reason="unsupported_output")
         op = op.upper()
+        if op == 'ZRST':
+            values = _zero_reset_range(operands, self.model)
+            if values is not None:
+                return Effect("range_write", frozenset(values), "exact")
+            return Effect("range_write", None, reason="reset_range_unverified")
         spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=self.model)
         if spec is None or not spec.supports_cpu(self.model):
             return Effect("unknown", None, reason="instruction_fact_gap")
@@ -260,10 +267,6 @@ class ConditionAnalysis:
         if op in {"SET", "RST"} and op in self.runtime.get("control", {}).get("forms", []):
             if len(operands) == 1 and parse_device_address(str(operands[0]), self.model):
                 return Effect("retained_write", frozenset(analyze_instruction_access(op, operands, plc_model=self.model)[1]), "exact")
-        if op == "ZRST":
-            values = _zero_reset_range(operands, self.model)
-            if values is not None:
-                return Effect("range_write", frozenset(values), "exact")
         defined = self._defined_writes(spec, operands)
         if defined is not None:
             return Effect(spec.semantic_kind.value, frozenset(defined), "definition")

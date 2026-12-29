@@ -3755,6 +3755,26 @@
         "title": "FBDParameterCall",
         "type": "object"
       },
+      "FBDParameterLeftRail": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "left_rail",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "title": "FBDParameterLeftRail",
+        "type": "object"
+      },
       "FBDParameterModel": {
         "additionalProperties": {
           "$ref": "#/components/schemas/JsonValue"
@@ -3869,7 +3889,14 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/FBDParameterNode"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FBDParameterNode"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FBDParameterLeftRail"
+                    }
+                  ]
                 },
                 "type": "array"
               },
@@ -14948,9 +14975,53 @@
             "title": "At Ms",
             "type": "number"
           },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
           "event": {
             "title": "Event",
             "type": "string"
+          },
+          "planned_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned At Ms"
+          },
+          "read_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Ms"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
           },
           "values": {
             "additionalProperties": {
@@ -18659,6 +18730,17 @@
             ],
             "title": "Passed"
           },
+          "self_written": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Written"
+          },
           "step_id": {
             "anyOf": [
               {
@@ -18669,6 +18751,20 @@
               }
             ],
             "title": "Step Id"
+          },
+          "written_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Written Devices"
           }
         },
         "title": "ReplayAssertion",
@@ -18759,6 +18855,28 @@
             },
             "title": "Steps",
             "type": "array"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
           }
         },
         "required": [
@@ -22008,6 +22126,17 @@
             "title": "Passed",
             "type": "boolean"
           },
+          "self_written": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Written"
+          },
           "step_id": {
             "title": "Step Id",
             "type": "string"
@@ -22022,6 +22151,20 @@
               }
             ],
             "title": "Wait For"
+          },
+          "written_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Written Devices"
           }
         },
         "required": [
@@ -22056,6 +22199,39 @@
               }
             ],
             "title": "Backend Kind"
+          },
+          "cleanup_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Code"
+          },
+          "cleanup_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Error"
+          },
+          "cleanup_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Stage"
           },
           "description": {
             "anyOf": [
@@ -22122,6 +22298,20 @@
               }
             ],
             "title": "Execution Started"
+          },
+          "fault_executions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SimulationFaultExecution"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fault Executions"
           },
           "fault_injections": {
             "anyOf": [
@@ -22212,6 +22402,28 @@
             },
             "title": "Trace",
             "type": "array"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
           }
         },
         "required": [
@@ -22239,6 +22451,17 @@
               }
             ],
             "title": "Error"
+          },
+          "executed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executed"
           },
           "failed": {
             "anyOf": [
@@ -22430,6 +22653,113 @@
         "title": "SimulationFault",
         "type": "object"
       },
+      "SimulationFaultExecution": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
+        },
+        "properties": {
+          "activated": {
+            "title": "Activated",
+            "type": "boolean"
+          },
+          "activated_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activated At Ms"
+          },
+          "applied_writes": {
+            "title": "Applied Writes",
+            "type": "integer"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "effective": {
+            "title": "Effective",
+            "type": "boolean"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "fault_index": {
+            "title": "Fault Index",
+            "type": "integer"
+          },
+          "flushed_writes": {
+            "title": "Flushed Writes",
+            "type": "integer"
+          },
+          "intercepted_writes": {
+            "title": "Intercepted Writes",
+            "type": "integer"
+          },
+          "pending_writes": {
+            "title": "Pending Writes",
+            "type": "integer"
+          },
+          "planned_at_ms": {
+            "title": "Planned At Ms",
+            "type": "integer"
+          },
+          "restored": {
+            "title": "Restored",
+            "type": "boolean"
+          },
+          "restored_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored At Ms"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fault_index",
+          "type",
+          "device",
+          "planned_at_ms",
+          "activated",
+          "activated_at_ms",
+          "timing_drift_ms",
+          "applied_writes",
+          "intercepted_writes",
+          "flushed_writes",
+          "pending_writes",
+          "restored",
+          "restored_at_ms",
+          "effective",
+          "error"
+        ],
+        "title": "SimulationFaultExecution",
+        "type": "object"
+      },
       "SimulationInvariant": {
         "additionalProperties": {
           "$ref": "#/components/schemas/JsonValue"
@@ -22617,6 +22947,28 @@
           "verification": {
             "$ref": "#/components/schemas/Verification"
           },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
+          },
           "version_id": {
             "title": "Version Id",
             "type": "string"
@@ -22782,6 +23134,28 @@
               }
             ],
             "title": "Test Count"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
           }
         },
         "required": [
@@ -22894,9 +23268,27 @@
           "$ref": "#/components/schemas/JsonValue"
         },
         "properties": {
+          "after_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Ms"
+          },
           "at_ms": {
-            "title": "At Ms",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At Ms"
           },
           "expect": {
             "items": {
@@ -22955,7 +23347,6 @@
         },
         "required": [
           "id",
-          "at_ms",
           "set",
           "expect",
           "wait_for"
@@ -23229,6 +23620,17 @@
             ],
             "title": "Backend Kind"
           },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
           "error": {
             "anyOf": [
               {
@@ -23244,6 +23646,17 @@
             "title": "Event",
             "type": "string"
           },
+          "planned_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned At Ms"
+          },
           "step_id": {
             "anyOf": [
               {
@@ -23254,6 +23667,17 @@
               }
             ],
             "title": "Step Id"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
           },
           "values": {
             "anyOf": [
@@ -25823,6 +26247,17 @@
             "title": "At Ms",
             "type": "integer"
           },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
           "error": {
             "anyOf": [
               {
@@ -25837,6 +26272,17 @@
           "expected": {
             "$ref": "#/components/schemas/JsonValue"
           },
+          "failed_device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Device"
+          },
           "kind": {
             "title": "Kind",
             "type": "string"
@@ -25844,6 +26290,28 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "outcome_unknown": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Unknown"
+          },
+          "partial_write": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partial Write"
           },
           "passed": {
             "anyOf": [
@@ -25855,6 +26323,17 @@
               }
             ],
             "title": "Passed"
+          },
+          "planned_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned At Ms"
           },
           "raw": {
             "anyOf": [
@@ -25880,6 +26359,67 @@
             ],
             "title": "Raw"
           },
+          "read_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Ms"
+          },
+          "remaining_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Devices"
+          },
+          "requested_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Devices"
+          },
+          "retry_safe": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Safe"
+          },
+          "self_written": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Written"
+          },
           "seq": {
             "title": "Seq",
             "type": "integer"
@@ -25894,6 +26434,28 @@
               }
             ],
             "title": "Signal"
+          },
+          "timing_drift_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Drift Ms"
+          },
+          "timing_overrun_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Overrun Ms"
           },
           "values": {
             "anyOf": [
@@ -25918,6 +26480,42 @@
               }
             ],
             "title": "Values"
+          },
+          "write_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Ms"
+          },
+          "write_outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Outcome"
+          },
+          "written_devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Written Devices"
           }
         },
         "required": [

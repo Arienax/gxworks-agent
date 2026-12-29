@@ -501,6 +501,38 @@ def test_dsh_external_change_after_own_save_still_ends_job(offline_web):
         assert len(service.projects.raw_project(project_id)['versions']) == 1
 
 
+@pytest.mark.parametrize('mode', ['references_only', 'full_facts'])
+def test_host_reuses_saved_receipt_without_research_or_a_second_save(offline_web, monkeypatch, mode):
+    open_web, _, queries = offline_web
+    monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', mode)
+    restored = []
+
+    def author(runtime):
+        tool, = (row['function'] for row in runtime.request('/tools')['tools']
+                 if row['function']['name'] == 'gxworks_read_context_unit')
+        assert set(tool['parameters']['properties']) == {'id', 'ids'}
+        data = runtime.tool('create_program_candidate', ladder={'r': [
+            {'b': [{'i': ['NO X0'], 'o': ['COIL Y0']}]},
+            {'b': [{'i': ['NO X1'], 'o': ['COIL Y1']}]}]})
+        action, = data['next_actions']
+        assert action['tool'] == tool['name']
+        assert action['arguments']['id'] == data['normalization']['skipped_summary']['detail_ref']
+        count = len(queries)
+        for _ in range(2):
+            restored.append(runtime.tool(action['tool'], **action['arguments'])['normalization'])
+        assert len(queries) == count
+
+    service, client = open_web(author)
+    with client:
+        pid = create_project(client)
+        job = submit(client, pid, 'direct_generation', 'receipt', text='X0 controls Y0. X1 controls Y1.')
+        output = completed(client, service, job)
+        assert output['status'] == 'saved'
+        version = service.projects.raw_version(pid, output['version_id'])
+        assert restored == [version['normalization']] * 2
+        assert len(service.projects.raw_project(pid)['versions']) == 1
+
+
 def test_manual_workflow_reads_pages_then_saves_positional_word_shift(offline_web, monkeypatch):
     open_web, _, _ = offline_web
     monkeypatch.setenv('GXW2_KNOWLEDGE_MODE', 'references_only')
@@ -516,7 +548,7 @@ def test_manual_workflow_reads_pages_then_saves_positional_word_shift(offline_we
 
     def author(runtime):
         names = {row['function']['name'] for row in runtime.request('/tools')['tools']}
-        assert 'read_official_manual_pages' in names and 'gxworks_read_context_unit' not in names
+        assert 'read_official_manual_pages' in names and 'gxworks_read_context_unit' in names
         assert 'knowledge_version' not in runtime.prompt
         context = runtime.prompt['engineering_context']
         assert 'instruction_research' not in context
@@ -643,6 +675,20 @@ def test_repeated_bad_shift_is_not_executed_again_and_changed_operands_can_save(
         assert len(invoked) == 2
 
 
+def test_dsh_local_repair_does_not_overwrite_an_explicit_other_task():
+    from application.dsh_jobs import ToolBridge
+    bridge = ToolBridge.__new__(ToolBridge)
+    bridge.ctx = SimpleNamespace(checkpoint=lambda: None)
+    bridge.snapshot, bridge.initial_context = {'kind': 'generation'}, None
+    bridge.binding_question = bridge.saved = bridge.last_error = None
+    bridge.generation_receipt, bridge.generation_document = 'current', 'document'
+    bridge.failed_submissions = {}
+    reply = bridge.invoke({'name': 'create_program_candidate', 'call_id': 'patch', 'arguments': {
+        'ladder': {'repair_id': 'prior', 'repairs': [{'index': 0, 'rung': {}}]},
+        'program_name': 'MAIN', 'generation_context_id': 'other'}})
+    assert reply['error']['code'] == 'CANDIDATE_REPAIR_CONFLICT'
+
+
 def test_dsh_direct_and_ordered_edit_bind_timer_presets_locally(offline_web, monkeypatch):
     open_web, instances, _ = offline_web
     bmov = {'id': 'bmov-fixture', 'fact_kind': 'instruction', 'fact_target': 'BMOV',
@@ -667,12 +713,12 @@ def test_dsh_direct_and_ordered_edit_bind_timer_presets_locally(offline_web, mon
             program = {'r': [{'c': ['NO X0'], 'b': [{'i': [], 'o': [timer]}]},
                              {'c': ['NO T0'], 'b': [{'i': [], 'o': ['COIL Y0']}]},
                              {'c': ['NO X0'], 'b': [{'i': [], 'o': [call]}]}]}
-            invalid = runtime.invoke('create_program_candidate', ladder=program)
+            invalid = runtime.invoke('create_program_candidate', ladder=program, program_name='MAIN')
             diagnostic = invalid['error']['binding_diagnostic']
             assert diagnostic['reason'] == 'timer_timebase_mismatch' and diagnostic['expected']['tick_ms'] == 100
             timer['tick_ms'] = 100
             assert invalid['error']['allowed_indexes'] == [0]
-            result = runtime.invoke('create_program_candidate', ladder={
+            result = runtime.invoke('create_program_candidate', program_name='MAIN', ladder={
                 'repair_id': invalid['error']['repair_id'], 'repairs': [{'index': 0, 'rung': program['r'][0]}]})
         else:
             source = runtime.tool('read_gxw_source')

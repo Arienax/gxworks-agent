@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from knowledge.analysis_router import AnalysisRoute, route_analysis_request
+from knowledge.analysis_router import AnalysisRoute, discovery_requirement, route_analysis_request
 from application.prompts import (
     ANALYSIS_SYSTEM_PROMPT, ANALYSIS_DIRECT_PROMPT, ANALYSIS_PINNED_PROMPT, ANALYSIS_DESIGN_PROMPT,
     ANALYSIS_IMPLEMENTATION_PROMPT, IMPLEMENTATION_COMPARISON_PROMPT, ANALYSIS_OUTPUT_LOGIC_PROMPT,
@@ -153,6 +153,9 @@ def assemble_analysis_prompt(user_request, *, plc_model, confirmed_context=None,
     query_metadata = {"target_mode": target_mode}
     if route.mode != "pinned":
         query_metadata["capability_requirement"] = route.query_text
+        selection = discovery_requirement(user_request, confirmed_context)
+        if selection != route.query_text:
+            query_metadata["discovery_requirement"] = selection
     query = KnowledgeQuery(fact_query, precompiled=True, metadata=query_metadata)
     knowledge = knowledge_builder(
         query, plc_model=plc_model, task_type="analysis",

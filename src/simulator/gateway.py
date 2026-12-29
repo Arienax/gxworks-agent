@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -21,6 +22,11 @@ from plc.device_policy import (native_read_plan, native_write_plan, native_reset
 
 
 DEFAULT_GATEWAY_URL = "http://127.0.0.1:17831"
+DEFAULT_GATEWAY_TIMEOUT = 5.0
+DEFAULT_RESET_TIMEOUT = 15.0
+# MX processes points serially. 64/256 points get 21/69 seconds, including
+# fixed transport overhead. Health checks retain their own short timeout.
+SECONDS_PER_DEVICE = 0.25
 GATEWAY_PROTOCOL_VERSION = 3
 REQUIRED_GATEWAY_CAPABILITIES = frozenset(
     {"device_read", "device_write", "cpu_reset", "native_device_plan"}
@@ -63,10 +69,48 @@ class GatewayProtocolError(GatewayUnavailableError):
 class GatewayOperationError(GatewayError):
     """A gateway request reached the service but the operation failed."""
 
-    def __init__(self, message: str, *, status: int = 0, code: str = ""):
+    def __init__(self, message: str, *, status: int = 0, code: str = "", details=None):
         super().__init__(message)
         self.status = int(status or 0)
         self.code = str(code or "").strip().upper()
+        self.details = dict(details) if isinstance(details, Mapping) else {}
+
+
+class GatewayWriteOutcomeUnknown(GatewayOperationError):
+    """The write was submitted without a trustworthy completion receipt."""
+
+    def __init__(self, plan, reason):
+        super().__init__(
+            f"Simulator2 写入回执丢失或无效，可能已有部分或全部写入生效。"
+            f"禁止直接重放。先用 list_simulator_targets 核对目标，再用 read_simulator_devices 读回。{reason}",
+            code="SIMULATOR_WRITE_OUTCOME_UNKNOWN",
+            details=dict(write_outcome="unknown", outcome_unknown=True, retry_safe=False,
+                         requested_devices=[item["key"] for item in plan]),
+        )
+
+
+def write_failure_details(writes, error):
+    if isinstance(error, GatewayWriteOutcomeUnknown):
+        return dict(error.details)
+    return confirmed_write_details(writes, error)
+
+
+def confirmed_write_details(writes, error):
+    """Trust only the acknowledged prefix of this ordered request, never an error string."""
+    details = getattr(error, "details", {})
+    if not isinstance(details, Mapping):
+        return {}
+    count = details.get("completed_count")
+    keys = list(writes)
+    if type(count) is not int or not 0 <= count < len(keys):
+        return {}
+    points = dict(written_devices=keys[:count], failed_device=keys[count], remaining_devices=keys[count + 1:])
+    if any(details.get(key, value) != value for key, value in points.items()):
+        return {}
+    mx_code = details.get("mx_return_code")
+    return dict(**points, completed_count=count, partial_write=count > 0,
+                writes={key: writes[key] for key in keys[:count]},
+                mx_return_code=mx_code if type(mx_code) is int else None)
 
 
 def gateway_compatibility(health: Mapping[str, Any]) -> tuple[bool, str]:
@@ -261,8 +305,9 @@ def detect_simulator_environment() -> Dict[str, Any]:
 class GXSimulatorGatewayClient:
     base_url: str = DEFAULT_GATEWAY_URL
     token: str = ""
-    timeout: float = 5.0
-    reset_timeout: float = 15.0
+    timeout: float = DEFAULT_GATEWAY_TIMEOUT
+    reset_timeout: float = DEFAULT_RESET_TIMEOUT
+    uses_wall_clock = True
     backend_kind: str = "gx_simulator2_gateway"
     # The real Simulator2 backend can read the FX3U scan monitor registers.
     # Explicit capability signalling prevents test doubles from fabricating
@@ -309,6 +354,9 @@ class GXSimulatorGatewayClient:
             headers=headers,
             method=method,
         )
+        if timeout is None and path in {"/devices/write", "/devices/read", "/observations/read"}:
+            points = len((payload or {}).get("devices", ()))
+            timeout = max(self.timeout, DEFAULT_GATEWAY_TIMEOUT + SECONDS_PER_DEVICE * points)
         try:
             with urllib.request.urlopen(
                 request,
@@ -318,7 +366,9 @@ class GXSimulatorGatewayClient:
         except urllib.error.HTTPError as error:
             try:
                 payload = json.loads(error.read().decode("utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            except (OSError, http.client.HTTPException, UnicodeDecodeError, json.JSONDecodeError):
+                payload = {}
+            if not isinstance(payload, Mapping):
                 payload = {}
             message = str(
                 payload.get("error")
@@ -332,8 +382,9 @@ class GXSimulatorGatewayClient:
                 message,
                 status=error.code,
                 code=code,
+                details=payload.get("details"),
             ) from error
-        except (OSError, urllib.error.URLError, json.JSONDecodeError) as error:
+        except (OSError, http.client.HTTPException, UnicodeDecodeError, json.JSONDecodeError) as error:
             raise GatewayUnavailableError(f"GX Simulator2 gateway unavailable: {error}") from error
         if not isinstance(result, Mapping):
             raise GatewayUnavailableError("GX Simulator2 gateway returned invalid JSON")
@@ -342,7 +393,7 @@ class GXSimulatorGatewayClient:
             message = str(result.get("error") or "gateway operation failed")
             if code:
                 message = f"{message} [{code}]"
-            raise GatewayOperationError(message, code=code)
+            raise GatewayOperationError(message, code=code, details=result.get("details"))
         return dict(result)
 
     def health(self) -> Dict[str, Any]:
@@ -438,12 +489,28 @@ class GXSimulatorGatewayClient:
                 raise GatewayOperationError("Simulator CPU changed", code="SIMULATOR_TARGET_MISMATCH")
         except DevicePolicyError as error:
             raise GatewayOperationError(str(error), code=error.code) from error
-        result = self._request("POST", "/devices/write", {
-            "protocol_version": GATEWAY_PROTOCOL_VERSION, "devices": plan, "target_binding": target_binding})
-        if (result.get("target_binding") != target_binding or result.get("simulator_only") is not True
-                or result.get("route") != "GX Simulator2" or type(result.get("written")) is not int
-                or result["written"] != len(plan)):
-            raise GatewayProtocolError("Simulator write acknowledgement does not match the target or device count")
+        self._submit_write(plan, target_binding)
+
+    def _submit_write(self, plan, target_binding=None):
+        # Keep preflight and post-write reads outside this boundary. Only loss
+        # of the actual write receipt leaves the submitted points in doubt.
+        payload = {"protocol_version": GATEWAY_PROTOCOL_VERSION, "devices": plan}
+        if target_binding is not None:
+            payload["target_binding"] = target_binding
+        try:
+            result = self._request("POST", "/devices/write", payload)
+        except GatewayOperationError as error:
+            if error.code and error.code != "INTERNAL_ERROR":
+                raise
+            raise GatewayWriteOutcomeUnknown(plan, error) from error
+        except (GatewayUnavailableError, OSError, http.client.HTTPException) as error:
+            raise GatewayWriteOutcomeUnknown(plan, error) from error
+        if (not isinstance(result, Mapping) or type(result.get("written")) is not int
+                or result["written"] != len(plan)
+                or target_binding is not None and (
+                    result.get("target_binding") != target_binding or result.get("simulator_only") is not True
+                    or result.get("route") != "GX Simulator2")):
+            raise GatewayWriteOutcomeUnknown(plan, "Simulator write acknowledgement mismatch")
 
     def read_bound(self, plan, target_binding):
         """Observe an already-connected, attested target without opening/writing."""
@@ -464,8 +531,7 @@ class GXSimulatorGatewayClient:
         if not self.connected:
             raise RuntimeError("GX Simulator2 gateway is not connected")
         plan = native_write_plan(values, self.plc_model, simulator=True)
-        self._request("POST", "/devices/write",
-            {"protocol_version": GATEWAY_PROTOCOL_VERSION, "devices": plan})
+        self._submit_write(plan)
 
     def reset_cpu(
         self,
@@ -485,9 +551,11 @@ class GXSimulatorGatewayClient:
             raise GatewayProtocolError('The simulator gateway cannot apply inputs after RESET for the selected target.')
         monitor, _expected = simulator_run_monitor(self.plc_model)
         monitor_plan = native_simulator_read_plan([monitor], self.plc_model)
-        deadline = time.monotonic() + self.reset_timeout
+        points = len(plan["clear"]) + len(plan["initial"])
+        budget = max(self.reset_timeout, DEFAULT_RESET_TIMEOUT + SECONDS_PER_DEVICE * points)
+        deadline = time.monotonic() + budget
         result = self._request("POST", "/cpu/reset",
-            {"protocol_version": GATEWAY_PROTOCOL_VERSION, **plan}, timeout=self.reset_timeout)
+            {"protocol_version": GATEWAY_PROTOCOL_VERSION, **plan}, timeout=budget)
         if result.get("reset") is not True:
             raise GatewayProtocolError("gateway CPU reset was not acknowledged")
         # A successful native RUN call is not a PLC-level readiness verdict.
@@ -520,6 +588,8 @@ __all__ = [
     "GXSimulatorGatewayClient",
     "GatewayError",
     "GatewayOperationError",
+    "GatewayWriteOutcomeUnknown",
+    "write_failure_details",
     "GatewayProtocolError",
     "GatewayUnavailableError",
     "detect_simulator_environment",

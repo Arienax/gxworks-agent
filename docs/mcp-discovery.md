@@ -18,6 +18,58 @@
 .\gxworks-agent-mcp.exe --mode service --tool-mode compact
 ```
 
+## 工作区与版本选择
+
+`--local --check` 不会为诊断创建工程或状态文件。`workspace_exists` 表示工作区是否已经存在，`workspace_writable` 和 `state_writable` 检查现有目录或最近一级已存在的父目录。`--local --check` 和 `--local --install-codex` 输出 JSON 时，`ok=true` 返回退出码 0，`ok=false` 返回 1。若写锁繁忙或目录不可写，查看 `writer_lock_status`、`ready_for_writes` 和 `warnings`。安装命令的 `codex_configured=true` 表示已写入配置，工作区暂不可写时仍会返回 `ok=false`。
+
+多个本地客户端可以同时列出工程、选择版本、查看已保存源码和产物，以及向工作区外导出审阅文件。普通 `get_generation_context` 读取不占用工程写锁，分页读取仍可记录交付进度。切换未确认的设计流程会修改设计状态。首次写入后，该会话持有写锁直到关闭。遇到 `busy` 可以继续查看工程，写入请关闭持锁会话或指定独立的 `--workspace`。
+
+`import_gxw_project` 返回本次导入的 `version_id`。默认 `pinned_version_id` 为空，后续读取和修改跟随活动版本。使用 `--version` 或 `select_project(project_id, version_id)` 显式固定版本后，保存新版本不会改变固定选择。按 `continuation` 选择新版本，或只传 `project_id` 恢复跟随。若 `activation_blocked` 为真，先用返回的 `version_id` 查诊断产物。
+
+## Codex 超时与断线处理
+
+CLI 的 `--install-codex` 和工作台的连接操作会更新 `config.toml` 中的 `mcp_servers.gxworks`，默认写入 [`tool_timeout_sec`](https://learn.chatgpt.com/docs/config-file/config-reference) 为 3600 秒。要调整，在运行安装命令或启动 Web 工作台前设置 `GXWORKS_MCP_TOOL_TIMEOUT_SEC` 为正整数秒，再执行连接并重新加载客户端。其他 MCP 服务、技能数组和工程配置保持不变。原配置有语法错误或无法单独替换目标表时会停止写入。
+
+Windows 配置还会通过 `env_vars` 传递 `CommonProgramFiles(x86)`。在 GX Works3 1.130.0.1 上，缺少该变量时原生 `OpenProject` 可返回 4608。手动维护 Codex 配置时，将这个变量名加入 `mcp_servers.gxworks` 的 `env_vars` 列表即可。
+
+| 调用 | 时间预算与恢复方式 |
+| --- | --- |
+| `compile_gx3_project` | 每个原生阶段默认 90 秒，上限 180 秒。建议长任务同时给出新 `save_output_path` 和 `request_key`。`scenarios` 或 `recheck_of` 必须提供这两项。按编译、导出、冷重开和各组仿真的总耗时留出余量，必要时减少单次场景数。断线先用 `get_gx3_compile_status` 查询原请求 |
+| `run_gx3_simulator_scenario` | 独立场景默认 180 秒，上限 300 秒。编译后附带的 1–8 组场景也各自计时 |
+| `run_simulator_scenario` | DSL 的每个用例最长 300 秒，最多 200 个用例，整组调用可能超过一小时。按耗时分组，另计准备和通信时间 |
+
+两个独立仿真入口都没有按 `request_key` 恢复的接口。快速 `steps` 最多 32 步，每步最多等待 15 秒，累计最多等待 45 秒。客户端预算还要计入启动、写入、读取及收尾。超时后先核对仿真状态和已产生的记录，避免重复写入。
+
+## 仿真结果与时序
+
+GX2 和 GX3 返回 `verified` 与 `verification_status`。没有执行断言或不变量检查时，`status=executed`、`passed=false`、`code=no_behavioral_assertions`。全部比较命中但只检查了场景自身写入的地址时，`verification_status=self_written_only`、`verified=false`。通过 `coverage.self_written_assertions`、`independent_assertions`、`written_outputs` 和 `coverage_warnings` 核对覆盖范围。GX3 编译附带的每组场景都需要 `expect`，自写自读无法独立满足交付目标。
+
+Simulator2 的 `coverage.invariant_checks` 列出每条不变量观察的地址、其中由场景写入的地址和 `self_written`。检查的所有地址均由场景写入时，这条不变量不能单独证明程序响应。
+
+Simulator2 套件需要每个用例都有独立的行为证据。若某个用例没有执行行为检查，或仅核对自己的写入，其他用例独立验证通过后，整套仍返回 `status=executed`、`verification_status=unverified`、`verified=false`，对应的 `code` 分别为 `no_behavioral_assertions` 和 `self_written_only`。环境不可用、执行出错和检查失败优先于 `executed`。可从 `results` 查看各用例的验证结果。
+
+Simulator2 的 `suite` 中，`at_ms` 从用例准备完成时起算，`after_ms` 从上一步完成时起算，单步两者互斥。等待完成后再发 100 毫秒脉冲可以这样写。
+
+```json
+{"tests":[{"name":"pulse","initial":{"X0":0},"steps":[
+  {"at_ms":0,"wait_for":{"Y0":1},"timeout_ms":1000},
+  {"after_ms":0,"set":{"X0":1}},
+  {"after_ms":100,"set":{"X0":0}}
+]}]}
+```
+
+`wait_for` 的最后一次读取完成时若已越过后续步骤的 `at_ms`，执行器在该步骤以 `timing_overrun` 终止，不补发过期写入。普通读写耗时和调度抖动造成的迟到会记入 `timing_overrun_ms`，步骤仍按顺序执行。超过用例的 `timeout_ms` 后不再发起新的激励写入。需要保证两步之间的最短等待时间时，请使用 `after_ms`。
+
+`planned_at_ms` 记录计划时刻，`started_at_ms`、`completed_at_ms` 记录实际执行时刻。壁钟模式下，`elapsed_ms` 用单调时钟计入准备与通信。用例就绪后，`timing_drift_ms = elapsed_ms - setup_elapsed_ms - planned_at_ms`，连接、复位和初始化不计入漂移。内存后端用逻辑时刻减去计划时刻。快速步骤同时提供 `requested_wait_ms` 和 `actual_elapsed_ms`，GX2 另列 `write_ms` 和 `read_ms`，GX3 的 `milliseconds` 来自原生步骤记录。
+
+Simulator2 按顺序逐点调用 `SetDevice`，多个地址可能跨扫描生效。网关接受请求后，即使客户端断开，也会继续按顺序执行到完成或遇到错误。它不会自动重发写入。请根据收到的回执处理。
+
+- MX 明确报错时，`completed_count`、`written_devices` 和 `writes` 列出已确认的前缀，`failed_device` 记录失败位置，`remaining_devices` 列出尚未执行的地址。
+- 写入超时、连接中断或回执无效时，`write_simulator_devices` 在 `error` 中返回 `SIMULATOR_WRITE_OUTCOME_UNKNOWN`。`run_simulator_scenario` 停止后续步骤并在 `data.code` 中给出相同代码。两者均带 `write_outcome="unknown"`、`outcome_unknown=true`、`retry_safe=false` 和本批 `requested_devices`。`coverage.written` 只包含已确认的地址，空数组也可能对应全部生效。
+- **禁止直接重放写入、步骤或套件。** 等待网关处理完当前请求，用 `list_simulator_targets` 核对原仿真 CPU，再用 `read_simulator_devices` 按每组最多 64 点读回 `requested_devices`。原引用失效时，核实新引用指向同一仿真实例后再读。读回反映当前值，不能排除已经发生的脉冲或程序覆盖。若写入已确认而随后读回失败，`SIMULATOR_READBACK_FAILED` 保留确认过的地址。
+
+网关客户端按每次实际请求的点数设置 HTTP 等待时间，普通读写至少为 `5 + 0.25 × 点数` 秒，64 点为 21 秒，256 点为 69 秒。绑定目标的观察请求每组最多 64 点。CPU 复位至少为 `15 + 0.25 × (清零点数 + 初始化点数)` 秒，包含恢复 RUN 的轮询。调用方设置的更长超时仍生效。客户端的整次工具超时还需要覆盖各批读写和步骤等待。
+
 ## 精简模式的三项工具
 
 需要将 GX2 或 GX3 工程导出为可比较的文本时，搜索 `Git 审阅目录`，通过 `gxworks_apply` 调用 [export_project_review](project-review.md)。
@@ -31,6 +83,14 @@
 先看 `via`、`effect`、`requires` 和 `next_tools`。结果附有 `inputSchema` 时直接复用。缺少参数定义时，单独传 `name` 即可获取原工具的参数约束、影响提示和已有的输出约束。对于 `oneOf` 等条件参数以完整定义为准。按 `via` 传入 `name` 和原始 `arguments`。后续动作或续页指向的操作也遵循这一规则。
 
 搜索支持中文、日本語和 English。可在 `query` 中包含文件扩展名、CPU 型号或原工具名。已明确工程类型时可传 `platform` 为 `gx2` 或 `gx3`，共享工具的后续建议会按平台筛选。关键词搜索默认每页 2 项，仅按分类浏览时默认每页 5 项。`limit` 可设为 1–12。翻页时沿用原条件并将 `next_offset` 传给 `offset`。PLC 指令和手册内容仍用 `search_plc_manual` 与 `read_official_manual_pages` 获取。
+
+### 续读指令的适用条件
+
+`search_plc_manual`、`get_generation_context` 和 `get_design_context` 默认直接返回 `data.document`。在完整事实模式下，单条指令超过单页预算时，版本 4 可按 `additional_knowledge` 的完整条件组续读。首段包含指令形式、参数表和能放下的条件组。续段保留指令标识、适用范围和相同的 `citation_id`。`additional_knowledge_page.total` 是该单元的条件组总数，续段的 `offset` 是从 0 开始的组位置，`unit` 是原结果内的知识单元序号。
+
+按 `data.delivery.next` 顺序读取，直至 `complete=true`。精简模式沿用该操作的 `via`，例如查手册走 `gxworks_read`，本地 `get_design_context` 走 `gxworks_apply`。Python 调用方可用 `assemble_read_pages` 还原文档。若指令头或单个条件组仍放不下，按 `READ_BUDGET_TOO_SMALL` 中的 `host_output_tokens` 调整宿主容量，再使用 `next_actions` 给出的原查询和新预算从头读取。
+
+`search_plc_manual` 的 `aspects` 使用互不重复的枚举值。续页保持原工程、CPU 和查询参数，跳页会返回 `READ_PAGE_SKIPPED`。收到 `STALE_READ_CURSOR` 时按原查询重新读取。MCP 在末页或宿主组装的完整响应通过最终封装检查后登记审阅。部分读取和封装失败的读取不提供已审阅的引用。
 
 ### 一次查找连续的读取操作
 
@@ -59,6 +119,45 @@
 ```
 
 检查可分析的程序时，用实际返回的 `source_ref` 读取诊断。快照用于分析。若要查保存版本的 Simulator2 测试，在原工程按 `version_id` 调用 `get_operation_status`，指定 `required_checks` 和 `run_ids`。详见[交付判定](engineering-delivery.md#gx-works2)。
+
+### 中文工艺候选与方案比较
+
+在 `full_facts` 下，梯形图需求可以直接描述操作，例如“把相同数值填满连续区域”或“按字把历史记录右移并补入新值”。补充位宽、执行方式和目标软元件有助于缩小选择范围。“累计值”会优先考虑双字，明确的 16 位要求优先。“每个扫描”和“上升沿”会选择不同的执行形式。
+
+`get_generation_context` 的 `document.generation_input.knowledge` 优先放点名指令和各操作的首选。`get_design_context` 的 `document.knowledge` 以及明确要求对比选型的生成请求还会保留同功能备选。禁止使用的指令从候选中排除。`instruction_capability` 是候选卡，`instruction` 给出已交付的事实。需要采用备选时，按当前 CPU 和形式用 `search_plc_manual` 补查调用条件。两种 MCP 路由共用该逻辑。
+
+若 `ladder_instruction_form.applicability` 带有 `cpu_serial_check_required`，应核对目标 CPU 序列号前五位是否达到 `cpu_serial_first_five_minimum`。列出调用形式只说明参数可绑定。
+
+Python 可调用 `knowledge.retriever.discover_capabilities` 查看功能和备选。`recall_lanes` 标识选定属主、效果索引或词法检索的来源，`gaps` 保留未匹配或点名形式冲突。可选侧表的使用方法见[工艺召回](fact-task-projection.md#native-ladder-process-recall)。
+
+### 梯形图的单扫描诊断
+
+当前程序的 `get_diagnostics`、`validate_project` 和 `validate_current_program` 可返回下列警告。精简模式按发现结果的 `via` 调用。对 GX3，`validate_gx3_ladder` 在网格或 bodyMLD 预检通过后检查可还原为有序指令的梯级，`lint_gx3_project` 检查执行顺序明确、可解析为同一序列的单程序 LD 网格。预检用 `warning_count` 与 `truncated` 标出摘要，工程检查可按 `next_offset` 翻页。
+
+| 规则 | 核对内容 |
+|---|---|
+| `STATE_SNAPSHOT_DISCONNECTED` | 比较所读的状态字和转移所写的字不同。检查循环取样是否早于读操作，首扫初值能否覆盖后续扫描。 |
+| `PERSISTENT_STORAGE_OVERLAP` | 运算结果的完整字区与记录区相交。核对索引范围、步长及记录存活期。索引未知时不推定交集字数。 |
+| `REPEATED_EVENT_ACCOUNTING` | 记录步保持时，计数、指针或槽写入可能重复。检查各副作用读到的许可和完成位。 |
+| `SINGLE_STEP_PERMIT_BYPASS` | 已识别单步意图，后续转移可能在同扫复用按键沿或跨扫自行推进。 |
+
+查看 `evidence` 中的触发条件、采样位置和未知前提，结合 `network_refs`、`addresses` 和 `json_paths` 定位。GX3 工程检查用 `note` 和 `rungs` 关联原位置。警告保留现有校验结论。离线未发现问题也需要独立验证运行行为。
+
+Python 用 `plc.ir.build_scan_view(program)` 查看详细顺序和读写区。可将已知约束作为 `build_plc_ir` 的 `analysis_config.scan` 或已确认规格的 `logic_contracts.scan` 提供，下面的设备和范围均为示例。
+
+```json
+{
+  "scan": {
+    "ranges": {"D12": [0, 7]},
+    "persistent_ranges": [["D100", "D131"]],
+    "external_writes": ["D60"],
+    "step_mode": "single_step",
+    "step_buttons": ["X6"]
+  }
+}
+```
+
+范围包含两端。已知自动运行可指定 `step_mode` 为 `automatic`。外部更新不假定写入先后。中断、跨任务、未确定次序的网络（`unordered_networks`）或无法展开的控制流会在 `scan_order_unknown` 中说明。已辨明的互斥临时区和允许的块内搬移重叠列在 `storage_reuse`。ST 和 FBD 继续由各自的语义分析器处理。
 
 ### GX Works3
 

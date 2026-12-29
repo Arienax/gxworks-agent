@@ -20,9 +20,15 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from plc.ir import analyze_instruction_access
+from plc.scan_diagnostics import SCAN_RULES, diagnose_scan
 
 
 STATIC_ANALYSIS_SCHEMA_VERSION = 1
+
+# A single FX LOADR can cover 32,768 source and destination words.
+# Keep the network's Cartesian product lossless without allocating a
+# billion dictionaries or repeating the instruction's reads per writer.
+_MAX_EXPLICIT_PAIRS = 65536
 
 RULE_IDS = (
     "MULTIPLE_WRITER",
@@ -39,6 +45,7 @@ RULE_IDS = (
     "DEAD_END_STATE",
     "SCAN_BUDGET_WARNING",
     "PULSE_LOSS_WARNING",
+    *SCAN_RULES,
 )
 
 _DEVICE_RE = re.compile(r"^(SM|SD|X|Y|M|D|T|C|S|V|Z)(\d+)$", re.I)
@@ -139,6 +146,43 @@ def _parameter_map(spec: Mapping[str, Any]) -> Dict[str, Any]:
             text = str(key or "").strip().casefold()
             if text:
                 result[text] = item.get("value")
+    return result
+
+
+def normalize_scan_context(value):
+    """Optional task and storage contracts. Never infer them from device names."""
+    from plc.device_identity import canonical_reference_device, REFERENCE_DEVICE_TOKEN_RE
+
+    if not isinstance(value, Mapping):
+        return {}
+    result = {}
+    if value.get("task_kind"):
+        result["task_kind"] = str(value["task_kind"]).lower()
+    if value.get('step_mode') in ('automatic', 'single_step'):
+        result['step_mode'] = value['step_mode']
+    for key in ("unordered_networks", "external_writes", "step_buttons"):
+        items = value.get(key)
+        if isinstance(items, (list, tuple)):
+            if key == "unordered_networks":
+                result[key] = sorted({_network_key(item) for item in items if item is not None})
+            else:
+                result[key] = sorted({canonical_reference_device(a) for a in items
+                                      if isinstance(a, str) and REFERENCE_DEVICE_TOKEN_RE.fullmatch(a)})
+    persistent = value.get("persistent_ranges")
+    if isinstance(persistent, (list, tuple)):
+        result["persistent_ranges"] = [
+            [canonical_reference_device(a) for a in pair] for pair in persistent
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+            and all(isinstance(a, str) and REFERENCE_DEVICE_TOKEN_RE.fullmatch(a) for a in pair)
+        ]
+    ranges = value.get("ranges")
+    if isinstance(ranges, Mapping):
+        result["ranges"] = {
+            canonical_reference_device(device): list(bounds) for device, bounds in ranges.items()
+            if isinstance(device, str) and REFERENCE_DEVICE_TOKEN_RE.fullmatch(device)
+            and isinstance(bounds, (list, tuple)) and len(bounds) == 2
+            and all(type(n) is int for n in bounds) and -32768 <= bounds[0] <= bounds[1] <= 32767
+        }
     return result
 
 
@@ -270,7 +314,9 @@ def normalize_analysis_config(
     if not isinstance(allocation, Mapping):
         allocation = {}
 
+    scan = normalize_scan_context(raw.get("scan", contracts.get("scan")))
     return {
+        **({"scan": scan} if scan else {}),
         "mutex": sorted(mutex_pairs, key=lambda item: tuple(item["devices"])),
         "same_scan_expectations": sorted(
             expectations,
@@ -288,7 +334,8 @@ def normalize_analysis_config(
 
 
 def _writer_index(
-    networks: Sequence[Mapping[str, Any]], *, plc_model: str = "FX3U"
+    networks: Sequence[Mapping[str, Any]], *, plc_model: str = "FX3U",
+    read_groups: Optional[list] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     result: Dict[str, List[Dict[str, Any]]] = {}
     for network in networks or []:
@@ -298,13 +345,13 @@ def _writer_index(
             reads, writes = analyze_instruction_access(
                 instruction.get("op"), instruction.get("args") or [], plc_model=plc_model
             )
+            access = {"reads": reads}
+            if read_groups is not None and len(reads) * len(writes) > _MAX_EXPLICIT_PAIRS:
+                access = {"read_group": len(read_groups)}
+                read_groups.append(reads)
+            raw_path = str(instruction.get("path") or "")
+            full_path = f"$.rungs[{int(network.get('order') or 0)}]" + (f".{raw_path}" if raw_path else "")
             for address in writes:
-                raw_path = str(instruction.get("path") or "")
-                full_path = (
-                    f"$.rungs[{int(network.get('order') or 0)}].{raw_path}"
-                    if raw_path
-                    else f"$.rungs[{int(network.get('order') or 0)}]"
-                )
                 result.setdefault(address, []).append(
                     {
                         "network": str(network.get("id") or ""),
@@ -312,7 +359,7 @@ def _writer_index(
                         "rung_id": network.get("rung_id"),
                         "path": full_path,
                         "op": str(instruction.get("op") or "").upper(),
-                        "reads": reads,
+                        **access,
                     }
                 )
     return {address: rows for address, rows in sorted(result.items())}
@@ -321,9 +368,16 @@ def _writer_index(
 def build_device_dependency_graph(
     networks: Sequence[Mapping[str, Any]], *, plc_model: str = "FX3U"
 ) -> Dict[str, Any]:
-    """Build device and scan-order edges without assigning blame."""
+    """Build device and scan-order edges without assigning blame.
 
-    writers = _writer_index(networks, plc_model=plc_model)
+    When adjacency_encoding is explicit_plus_groups, device_edges,
+    forward and reverse contain the explicit portion. Each additional
+    group denotes every source/target pair on one network. Writer
+    read_group refers to one shared instruction-level list by index.
+    """
+
+    read_groups, edge_groups = [], []
+    writers = _writer_index(networks, plc_model=plc_model, read_groups=read_groups)
     readers: Dict[str, List[Dict[str, Any]]] = {}
     direct_edges = {}
     nodes = set()
@@ -339,6 +393,13 @@ def build_device_dependency_graph(
             readers.setdefault(address, []).append(
                 {"network": network_id, "order": order, "rung_id": rung_id}
             )
+        if len(reads) * len(writes) > _MAX_EXPLICIT_PAIRS:
+            edge_groups.append({
+                "network": network_id, "rung_id": rung_id,
+                "sources": sorted(set(reads)), "targets": sorted(set(writes)),
+                "precision": "conservative_network_scope",
+            })
+            continue
         for source in reads:
             for target in writes:
                 key = (source, target, network_id)
@@ -390,6 +451,9 @@ def build_device_dependency_graph(
         "schema_version": STATIC_ANALYSIS_SCHEMA_VERSION,
         "precision": "conservative_network_scope",
         "nodes": sorted(nodes),
+        **({"adjacency_encoding": "explicit_plus_groups", "device_edge_groups": edge_groups}
+           if edge_groups else {}),
+        **({"writer_read_groups": read_groups} if read_groups else {}),
         "device_edges": sorted(
             direct_edges.values(),
             key=lambda item: (item["from"], item["to"], item["network"]),
@@ -405,6 +469,23 @@ def build_device_dependency_graph(
             ),
         ),
     }
+
+
+def dependency_edge_count(analysis):
+    graph = (analysis or {}).get("dependency_graph") or {}
+    return len(graph.get("device_edges") or []) + sum(
+        len(group["sources"]) * len(group["targets"]) for group in graph.get("device_edge_groups", ()))
+
+
+def adjacent_devices(graph, frontier, *, reverse=False):
+    """Neighbors in one step. A grouped edge costs one scan of its endpoints."""
+    mapping = graph.get("reverse" if reverse else "forward") or {}
+    result = {device for address in frontier for device in mapping.get(address, ())}
+    heads, tails = ("targets", "sources") if reverse else ("sources", "targets")
+    for group in graph.get("device_edge_groups", ()):
+        if not frontier.isdisjoint(group[heads]):
+            result.update(group[tails])
+    return result
 
 
 def _finding(
@@ -490,8 +571,9 @@ def _series_nc_for_output(network: Mapping[str, Any], path: str, other: str) -> 
 
 
 def _initial_reset_owners(writers, by_id, plc_model):
-    from plc.semantics import _first_scan_devices
-    first_scan = _first_scan_devices(plc_model)
+    from plc.ladder_facts import is_first_scan_contact
+    from plc.runtime_semantics import control_runtime_facts
+    first_scan = control_runtime_facts(plc_model).get('first_scan', {})
     owners = set()
     for address, rows in writers.items():
         ordinary = [row for row in rows if row["op"] in {"OUT", "PLS", "PLF"}]
@@ -502,8 +584,7 @@ def _initial_reset_owners(writers, by_id, plc_model):
             row["op"] in {"RST", "ZRST"}
             and row["order"] < owner["order"]
             and any(
-                str(item.get("type") or "").upper() in {"NO", "P", "RISING"}
-                and _device(item.get("address")) in first_scan
+                is_first_scan_contact(item.get('type'), _device(item.get('address')), first_scan)
                 for item in _series_inputs_for_output(by_id[row["network"]], row["path"])
             )
             for row in rows if row is not owner
@@ -978,18 +1059,18 @@ def analyze_static_program(
     for assessment in (timing or {}).get("pulse_capture_assessments") or []:
         if not isinstance(assessment, Mapping) or assessment.get("status") != "pulse_loss_risk":
             continue
-        devices = list(assessment.get("devices") or [])
+        pulse_devices = list(assessment.get("devices") or [])
         findings.append(
             _finding(
                 "PULSE_LOSS_WARNING",
                 "warning",
-                f"输入 {', '.join(devices)} 的明确脉宽 {assessment.get('pulse_width_ms')} ms "
+                f"输入 {', '.join(pulse_devices)} 的明确脉宽 {assessment.get('pulse_width_ms')} ms "
                 f"不大于扫描比较上界 {assessment.get('comparison_bound_ms')} ms，脉冲可能完整落在两次采样之间。",
                 (
                     "校验 GX Works2 中断任务配置并实测扫描时间，或采用对应型号支持的高速输入/硬件捕获；"
                     "不要仅依赖普通扫描触点或软件边沿指令。"
                 ),
-                addresses=devices,
+                addresses=pulse_devices,
                 networks=list(assessment.get("network_refs") or []),
                 evidence=[
                     f"pulse_width_ms={assessment.get('pulse_width_ms')}",
@@ -1003,6 +1084,9 @@ def analyze_static_program(
             )
         )
 
+    scan_findings, reuse, unknown = diagnose_scan(
+        networks, plc_model=plc_model, devices=devices, config=normalized_config)
+    findings.extend(scan_findings)
     severity_rank = {"error": 0, "warning": 1, "info": 2}
     findings.sort(
         key=lambda item: (
@@ -1020,6 +1104,8 @@ def analyze_static_program(
         "plc_model": str(plc_model or "").upper(),
         "config": normalized_config,
         "rules_checked": list(RULE_IDS),
+        **({"scan_order_unknown": list(unknown)} if unknown else {}),
+        **({"storage_reuse": reuse} if reuse else {}),
         "dependency_graph": graph,
         "mutex": mutex_results,
         "same_scan_expectations": expectation_results,
@@ -1029,15 +1115,78 @@ def analyze_static_program(
     }
 
 
+def previous_explicit_graph(old, analysis):
+    """Accept an older expanded graph only after checking all its edges in order."""
+    from heapq import merge
+
+    graph = analysis["dependency_graph"]
+    groups = graph.get("device_edge_groups")
+    before = old.get("dependency_graph") if isinstance(old, Mapping) else None
+    if not groups or not isinstance(before, Mapping) or "device_edge_groups" in before:
+        return False
+    edges = before.get("device_edges")
+    if not isinstance(edges, list) or len(edges) != dependency_edge_count(analysis):
+        return False
+    explicit = {"forward", "reverse", "device_edges", "writers"}
+    grouped = {"adjacency_encoding", "device_edge_groups", "writer_read_groups"}
+    if before.keys() != graph.keys() - grouped or any(
+            before[key] != graph[key] for key in before.keys() - explicit):
+        return False
+
+    def pairs(group):
+        for source in group["sources"]:
+            for target in group["targets"]:
+                yield {"from": source, "to": target, "feedback": source == target,
+                       "rung_id": group["rung_id"], "network": group["network"],
+                       "precision": group["precision"]}
+
+    expected = merge(graph["device_edges"], *(pairs(group) for group in groups),
+                     key=lambda edge: (edge["from"], edge["to"], edge["network"]))
+    if any(left != right for left, right in zip(edges, expected, strict=True)):
+        return False
+    for direction, heads in (("forward", "sources"), ("reverse", "targets")):
+        adjacency = before[direction]
+        keys = set(graph[direction]).union(*(g[heads] for g in groups))
+        if not isinstance(adjacency, Mapping) or adjacency.keys() != keys:
+            return False
+        if any(adjacency[device] != sorted(adjacent_devices(graph, {device}, reverse=direction == "reverse"))
+               for device in keys):
+            return False
+    writers = before["writers"]
+    if not isinstance(writers, Mapping) or writers.keys() != graph["writers"].keys():
+        return False
+    for device, rows in graph["writers"].items():
+        expanded = []
+        for row in rows:
+            writer = dict(row)
+            if "read_group" in writer:
+                writer["reads"] = graph["writer_read_groups"][writer.pop("read_group")]
+            expanded.append(writer)
+        if expanded != writers[device]:
+            return False
+    return True
+
+
+def previous_scan_analysis(analysis):
+    """Exact previous projection for reading IR saved before these advisories."""
+    previous = {key: value for key, value in analysis.items()
+                if key not in {"scan_order_unknown", "storage_reuse"}}
+    previous["rules_checked"] = [code for code in analysis["rules_checked"] if code not in SCAN_RULES]
+    previous["findings"] = [row for row in analysis["findings"] if row["code"] not in SCAN_RULES]
+    previous["counts"] = dict(analysis["counts"])
+    previous["counts"]["warning"] -= len(analysis["findings"]) - len(previous["findings"])
+    return previous
+
+
 def trace_upstream(
     analysis_or_graph: Mapping[str, Any], target: str, *, max_depth: int = 8
 ) -> Dict[str, Any]:
     """Return a bounded reverse dependency subgraph for Debug/Patch agents."""
 
     graph = analysis_or_graph.get("dependency_graph") or analysis_or_graph
-    reverse = graph.get("reverse") if isinstance(graph, Mapping) else {}
     edges = graph.get("device_edges") if isinstance(graph, Mapping) else []
-    target = _device(target)
+    name = str(target or "").strip().upper()
+    target = name if name in graph.get("nodes", ()) else _device(name)
     if not target:
         raise ValueError("target must be a PLC device address")
     depth_limit = max(0, min(int(max_depth), 32))
@@ -1045,12 +1194,7 @@ def trace_upstream(
     frontier = {target}
     layers = [{"depth": 0, "devices": [target]}]
     for depth in range(1, depth_limit + 1):
-        next_frontier = {
-            source
-            for current in frontier
-            for source in (reverse.get(current, []) if isinstance(reverse, Mapping) else [])
-            if source not in visited
-        }
+        next_frontier = adjacent_devices(graph, frontier, reverse=True) - visited
         if not next_frontier:
             break
         visited.update(next_frontier)
@@ -1063,11 +1207,13 @@ def trace_upstream(
         and edge.get("from") in visited
         and edge.get("to") in visited
     ]
-    roots = sorted(
-        address
-        for address in visited
-        if not set(reverse.get(address, []) if isinstance(reverse, Mapping) else []).intersection(visited)
-    )
+    selected_groups = []
+    for group in graph.get("device_edge_groups", ()):
+        sources = sorted(visited.intersection(group["sources"]))
+        targets = sorted(visited.intersection(group["targets"]))
+        if sources and targets:
+            selected_groups.append({**group, "sources": sources, "targets": targets})
+    roots = sorted(visited - adjacent_devices(graph, visited))
     return {
         "target": target,
         "max_depth": depth_limit,
@@ -1075,6 +1221,7 @@ def trace_upstream(
         "roots": roots,
         "layers": layers,
         "edges": selected_edges,
+        **({"edge_groups": selected_groups} if selected_groups else {}),
     }
 
 
@@ -1083,6 +1230,8 @@ __all__ = [
     "STATIC_ANALYSIS_SCHEMA_VERSION",
     "analyze_static_program",
     "build_device_dependency_graph",
+    "dependency_edge_count",
+    "adjacent_devices",
     "initial_reset_coil_owners",
     "normalize_analysis_config",
     "trace_upstream",

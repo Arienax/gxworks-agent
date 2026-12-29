@@ -192,6 +192,13 @@ def apply_owner_admission(applicability, opcode, model, *, registry=None):
     read this one projection. Missing records keep the previous answer: absence of an
     admission record is not an explicit refusal.
     """
+    from plc.native_scope import native_exclusion, native_requirement
+    issue = native_exclusion(opcode, model)
+    if issue:
+        applicability = dict(applicability, available=False, support_status='native_ladder_excluded',
+                             native_ladder=issue)
+    elif pending := native_requirement(opcode, model, {'check_cpu_version': True}):
+        applicability = dict(applicability, native_ladder=pending)
     entry = owner_admission(opcode, model, registry=registry)
     if entry is None:
         return applicability
@@ -227,7 +234,10 @@ def apply_owner_admission(applicability, opcode, model, *, registry=None):
         projected.update(available=True, support_status='callable', owner_admission=record,
                          call_contract=registry.describe_call(entry['opcode'], cpu=model))
         return projected
-    if not admitted:
+    if issue and admitted:
+        record["inconsistent"] = True
+        record["reasons"] = reasons + [issue['code']]
+    elif not admitted:
         if available:
             # The generic definition could not express this admission state on its
             # own; keep the admission conclusion and say where it came from.

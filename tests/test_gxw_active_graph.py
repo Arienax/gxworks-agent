@@ -759,6 +759,7 @@ def _native_compile_line_order_witness():
     return before, after
 
 
+@pytest.mark.private_materials
 def test_native_compile_line_array_reordering_preserves_source_and_public_actual_indices():
     from gxw.live_context import live_context_state, verify_live_observations
     before, after = _native_compile_line_order_witness()
@@ -768,6 +769,7 @@ def test_native_compile_line_array_reordering_preserves_source_and_public_actual
     assert verify_live_observations(before, after)['source'] == 'unchanged'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['endpoint', 'missing', 'extra', 'subdivision', 'st', 'port'])
 def test_line_order_normalization_still_rejects_actual_source_or_port_changes(damage):
     from gxw.live_context import verify_live_observations
@@ -791,6 +793,7 @@ def test_line_order_normalization_still_rejects_actual_source_or_port_changes(da
         verify_live_observations(before, after)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('name,requested', [('original.gxw', False), ('native-unconfirmed.gxw', True)])
 def test_current_compile_plan_uses_the_frozen_native_project_check_option(name, requested):
     from tools.offline_inputs import private_path
@@ -799,6 +802,7 @@ def test_current_compile_plan_uses_the_frozen_native_project_check_option(name, 
     assert live_compile_plan(raw, 11) == dict(revision=11, public_checks_requested=requested)
 
 
+@pytest.mark.private_materials
 def test_unknown_saved_check_option_refuses_a_native_compile_plan():
     import struct
     from tools.offline_inputs import private_path
@@ -868,6 +872,7 @@ def _frozen_l02_pending_native_call():
     return files[0].read_bytes(),context,command
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('device_profile', ['L02','L02-P','L02/L02-P'])
 def test_native_l02_call_plan_keeps_saved_cpu_and_resolves_merged_menu_identity(device_profile):
     from gxw.live_fbd_call import prepare_active_fbd_call
@@ -882,6 +887,7 @@ def test_native_l02_call_plan_keeps_saved_cpu_and_resolves_merged_menu_identity(
     assert context==frozen_context and command==frozen_command
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('field,value', [('cpu_menu','L06/L06-P'),('cpu_menu','UNKNOWN'),
     ('device_profile','L06/L06-P'),('device_profile','Q03UDV'),('device_profile','UNKNOWN')])
 def test_native_l02_call_plan_refuses_foreign_menu_or_unrecognized_cpu(field,value):
@@ -896,6 +902,7 @@ def test_native_l02_call_plan_refuses_foreign_menu_or_unrecognized_cpu(field,val
         prepare_active_fbd_call(raw,context,deepcopy(command),device_profile=device_profile)
 
 
+@pytest.mark.private_materials
 def test_live_fb_call_verifies_the_frozen_native_insert_and_four_actual_argument_bindings():
     from gxw.live_fbd_call import prepare_active_fbd_call, verify_active_fbd_call
     raw, before, after, command = live_call_witness()
@@ -919,6 +926,7 @@ def test_live_fb_call_verifies_the_frozen_native_insert_and_four_actual_argument
     assert len(before['graphs'][0]['networks'][0]['wires']) == len(after['graphs'][0]['networks'][0]['wires']) == 1
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('caller', ['POU_01', 'POU_01.Program.pou', 'POU_01.Body.pou'])
 def test_live_fb_call_reuses_current_native_caller_alias_resolution(caller):
     from gxw.live_fbd_call import prepare_active_fbd_call, verify_active_fbd_call
@@ -928,6 +936,7 @@ def test_live_fb_call_reuses_current_native_caller_alias_resolution(caller):
     assert verify_active_fbd_call(before, after, command, prepared)['owner'] == 'POU_01'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('stage', ['036-active-fb-call-insert/inserted.json',
     '039-active-fb-arguments-target-page/Enable-after.json', '041-reconcile-existing-value-chooser/after.json',
     '042-remaining-fb-output-bindings/Q-after.json'])
@@ -941,6 +950,7 @@ def test_live_fb_call_does_not_accept_partial_native_placement_or_parameter_entr
         verify_active_fbd_call(before, after, command, prepared)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['instance_missing', 'instance_type', 'argument_missing', 'argument_extra',
     'argument_type', 'caller_missing', 'caller_ambiguous', 'active_network', 'ports_unbuilt', 'fixpoint', 'profile', 'already_called'])
 def test_live_fb_call_rejects_unresolved_current_preconditions_before_any_native_work(damage):
@@ -978,6 +988,7 @@ def test_live_fb_call_rejects_unresolved_current_preconditions_before_any_native
         prepare_active_fbd_call(raw, before, command, device_profile=profile)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['old_name', 'old_position', 'old_port', 'old_wire', 'old_wire_subdivision',
     'missing_terminal', 'wrong_symbol', 'missing_call', 'extra_call', 'native_formal_name', 'native_mask',
     'unknown_mask', 'native_direction', 'negated', 'extra_node', 'extra_wire', 'old_net_branch',
@@ -1040,6 +1051,7 @@ def test_live_fb_call_refuses_unrequested_sources_or_an_incomplete_actual_net_co
         verify_active_fbd_call(before, after, command, prepared)
 
 
+@pytest.mark.private_materials
 @given(dx=st.integers(1,20), dy=st.integers(0,12), wider=st.integers(0,8), reverse=st.booleans())
 @settings(max_examples=32, deadline=None)
 def test_live_fb_call_contract_uses_actual_topology_instead_of_fixed_native_placement(dx,dy,wider,reverse):
@@ -1067,6 +1079,7 @@ def test_live_fb_call_contract_uses_actual_topology_instead_of_fixed_native_plac
     assert receipt['status'] == 'matched' and len(receipt['connections']) == 4
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize(('stage', 'observed_formals'), [
     ('036-active-fb-call-insert/inserted.json', []),
     ('039-active-fb-arguments-target-page/Enable-after.json', ['Enable']),
@@ -1107,6 +1120,7 @@ def test_live_fb_call_binding_steps_resolve_actual_stage_nets_and_only_exact_pla
         assert [row['formal'] for row in reread_steps if row['status'] == 'observed'] == observed_formals + [pending['formal']]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['other_symbol', 'whitespace_placeholder', 'empty_placeholder',
     'old_node', 'old_port', 'old_wire', 'old_net_branch', 'extra_terminal', 'missing_terminal',
     'joined_formals', 'mask', 'interface_name', 'foreign_network', 'source', 'configuration'])
@@ -1184,6 +1198,7 @@ def input_action(**changes):
     return dict(action='add_terminal', network=0, template='input', symbol='Live_Enable', x=3, y=7) | changes
 
 
+@pytest.mark.private_materials
 def test_add_terminal_uses_actual_062_oracle_and_never_fabricates_native_records():
     from gxw.active_graph import active_graph_terminal_target, validate_add_terminal_action
     values, sources = live_input_witness()
@@ -1218,6 +1233,7 @@ def test_add_terminal_syntax_is_shared_and_does_not_resolve_sources(change):
         validate_add_terminal_action(action)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['missing_label','raw_device','literal','non_bool','wrong_sources',
     'other_network','network_one','node_overlap','port_touch','wire_touch','wire_edge','unbuilt_ports','other_fixpoint'])
 def test_add_terminal_preflight_rejects_unresolved_labels_or_occupied_current_geometry(damage):
@@ -1252,6 +1268,7 @@ def test_add_terminal_preflight_rejects_unresolved_labels_or_occupied_current_ge
         prepare_active_graph_action(before, action, sources=sources, device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['wrong_symbol','placeholder','position','kind','direction','negation','native_mask',
     'missing_connections','extra_node','extra_wire','old_node','old_port','old_wire','old_subdivision',
     'old_net_connection','current_type','inactive','binding'])
@@ -1306,6 +1323,7 @@ def test_add_terminal_verification_requires_only_one_actual_independent_input_an
     assert verify_active_graph_action(before,after,prepared,sources=sources)['status'] == 'unconfirmed'
 
 
+@pytest.mark.private_materials
 @given(x=st.integers(0,70), y=st.integers(10,60), reverse=st.booleans(), mask=st.sampled_from([0,1]))
 @settings(max_examples=40,deadline=None)
 def test_add_terminal_independent_net_survives_safe_geometry_and_native_reconstruction(x,y,reverse,mask):

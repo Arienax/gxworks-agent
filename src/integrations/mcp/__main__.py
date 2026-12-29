@@ -202,7 +202,7 @@ def main(argv=None) -> int:
         if args.tool_mode == "compact":
             check_result.update(tool_mode="compact", tool_count=3)
         print(json.dumps(check_result, ensure_ascii=False))
-        return 0
+        return 0 if check_result["ok"] else 1
     try:
         if args.read_budget_tokens is not None or args.tool_mode != "direct":
             runner_args += (args.read_budget_tokens,)

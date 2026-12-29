@@ -22,6 +22,8 @@ from shared.display_names import (
 
 STATUS_LABELS = {
     "passed": tr('全部通过'),
+    "executed": tr('已执行，未完成行为验证'),
+    "self_written_only": tr('仅核对了测试自身的写入'),
     "failed": tr('发现逻辑问题'),
     "error": tr('执行出错'),
     "unavailable": tr('仿真环境不可用'),
@@ -31,6 +33,8 @@ STATUS_LABELS = {
 
 CASE_STATUS_LABELS = {
     "passed": tr('通过'),
+    "executed": tr('已执行，未验证'),
+    "self_written_only": STATUS_LABELS["self_written_only"],
     "failed": tr('失败'),
     "error": tr('错误'),
     "unavailable": tr('环境不可用'),
@@ -42,6 +46,8 @@ STAGE_LABELS = {
     "initial_write": tr('写入测试初始值'),
     "initial_sample": tr('读取初始状态'),
     "steps": tr('执行测试步骤'),
+    "cleanup": tr('清理仿真环境'),
+    "fault_restore": tr('恢复故障注入前的设备值'),
     "complete": tr('测试完成'),
     "preflight": tr('检查仿真环境'),
     "mx_component": tr('检查 MX Component'),
@@ -300,13 +306,19 @@ def _case_timeline(
         cutoff_ms = min(int(item.get("at_ms") or 0) for item in failed_assertions)
     else:
         cutoff_ms = int(case.get("duration_ms") or 0)
-    steps = [
-        step
-        for step in _items(specification.get("steps"))
-        if int(step.get("at_ms") or 0) <= cutoff_ms
-    ][-6:]
+    actual = {row["step_id"]: row for row in _items(case.get("steps")) if "step_id" in row}
+    steps = []
+    for step in _items(specification.get("steps")):
+        timing = actual.get(step.get("id"), {})
+        if timing.get("skipped") or ("steps" in case and not timing):
+            continue
+        at = timing.get("at_ms", step.get("at_ms"))
+        if at is not None and int(at) <= cutoff_ms:
+            # Prefer acknowledged writes. Older reports only contain the plan.
+            writes = timing.get("writes", {}) if timing else step.get("set")
+            steps.append({**step, "at_ms": at, "set": writes})
     timeline: List[Dict[str, Any]] = []
-    for step in steps:
+    for step in steps[-6:]:
         step_id = _text(step.get("id"))
         at_ms = int(step.get("at_ms") or 0)
         actions = [
@@ -331,8 +343,12 @@ def _case_timeline(
             summary = "、".join(observations)
             if remainder > 0:
                 summary += tr('等 {v0} 项', v0=len(step_assertions))
-            actions.append(tr('状态检查通过：') + summary)
-            status = "passed"
+            if all(item.get("self_written") for item in step_assertions):
+                actions.append(tr('写入值读回一致：') + summary)
+                status = "self_written_only"
+            else:
+                actions.append(tr('状态检查通过：') + summary)
+                status = "passed"
         else:
             status = "action"
         if not actions:
@@ -359,6 +375,8 @@ def _case_report(
     index: int,
 ) -> Dict[str, Any]:
     status = _text(case.get("status")) or "error"
+    if status == "passed" and case.get("verification_status") == "self_written_only":
+        status = "self_written_only"
     stage = _text(case.get("setup_stage"))
     issues: List[str] = []
     friendly_issues: List[str] = []
@@ -367,6 +385,10 @@ def _case_report(
     if exact_error:
         issues.append(exact_error)
         friendly_issues.append(naturalize_display_text(exact_error))
+    cleanup_error = _text(case.get("cleanup_error"))
+    if cleanup_error and cleanup_error != exact_error:
+        issues.append(cleanup_error)
+        friendly_issues.append(naturalize_display_text(cleanup_error))
     for assertion in _items(case.get("assertions")):
         if assertion.get("passed") is False:
             issues.append(_assertion_issue(assertion))
@@ -385,7 +407,10 @@ def _case_report(
                 )
                 break
     if status != "passed" and not issues:
-        missing = tr('测试未完成，但执行器没有返回更具体的错误信息。')
+        missing = {
+            "executed": tr('测试已执行，未检查行为断言或不变量。'),
+            "self_written_only": tr('读回值与测试写入一致，尚未验证程序响应。'),
+        }.get(status, tr('测试未完成，但执行器没有返回更具体的错误信息。'))
         issues.append(missing)
         friendly_issues.append(missing)
     technical_name = _text(case.get("name")) or tr('未命名测试')
@@ -444,6 +469,8 @@ def _workflow_errors(workflow: Mapping[str, Any], result: Mapping[str, Any]) -> 
 
 def _recommendations(status: str, primary_reason: str) -> List[str]:
     lowered = primary_reason.casefold()
+    if status in {"executed", "self_written_only"}:
+        return [tr('对未由测试直接写入的程序响应添加断言，再运行测试。')]
     if status == "failed":
         return [
             tr('这是程序行为或测试期望不一致，不是仿真连接故障。'),
@@ -480,7 +507,7 @@ def build_simulator_report(
     record = _mapping(execution.get("record"))
     status = _text(workflow.get("status") or result.get("status")) or "error"
     result_status = _text(result.get("status"))
-    if result_status in {"passed", "failed", "error", "unavailable"}:
+    if result_status in {"passed", "failed", "executed", "error", "unavailable"}:
         status = result_status
     suite = _mapping(suite)
     program = _mapping(program)
@@ -499,6 +526,9 @@ def build_simulator_report(
         )
         for index, item in enumerate(_items(result.get("results")), start=1)
     ]
+    readbacks = sum(case["status"] == "self_written_only" for case in cases)
+    if status == "passed" and readbacks:
+        status = "self_written_only" if readbacks == len(cases) else "executed"
     workflow_errors = _workflow_errors(workflow, result)
     display_workflow_errors = [
         naturalize_display_text(item) for item in workflow_errors
@@ -545,7 +575,8 @@ def build_simulator_report(
         "message": _text(workflow.get("message")),
         "primary_reason": primary_reason,
         "counts": {
-            "passed": int(counts.get("passed") or 0),
+            "passed": max(0, int(counts.get("passed") or 0) - readbacks),
+            "unverified": int(counts.get("executed") or 0) + readbacks,
             "failed": int(counts.get("failed") or 0),
             "error": int(counts.get("error") or 0),
             "unavailable": int(counts.get("unavailable") or 0),
@@ -589,6 +620,8 @@ def render_simulator_report_text(report: Mapping[str, Any]) -> str:
             ),
         ]
     )
+    if counts.get("unverified"):
+        lines.append(tr('已执行但未验证程序响应 {v0} 项', v0=counts['unverified']))
     cases = _items(report.get("cases"))
     if not cases:
         lines.extend(["", tr('问题定位：')])

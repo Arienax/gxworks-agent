@@ -345,8 +345,10 @@ def _bind_operation_intent(raw, *, target_model, registry=None, confirmed_spec=N
                     if known_violation:
                         continue
                     from plc.instruction_effects import check_point_memory_scope
-                    check_point_memory_scope(behavior, {name: value.name if value.op == 'device' else value.value
-                                                       for name, value in state.items()})
+                    plan = ((confirmed_spec or {}).get('selected_approach') or {}).get('construction_plan') or {}
+                    storage = check_point_memory_scope(
+                        behavior, {name: value.name if value.op == 'device' else value.value for name, value in state.items()},
+                        plc_model=target_model, execution_context=plan.get('execution_context'))
                     if behavior.get('scope_limits', {}).get('destination') == 'ordinary_D_word_region':
                         from plc.device_policy import device_address
                         for output in behavior.get('outputs', []):
@@ -407,6 +409,7 @@ def _bind_operation_intent(raw, *, target_model, registry=None, confirmed_spec=N
                                 "fact_group": group.id, "dependencies": closure["bundles"][0]["fact_ids"],
                                 "source_verification": "source_checked" if closure["source_verification_complete"] else "candidate_evidence",
                                 "_all_point_effects": whole_effects,
+                                **({'storage_context': storage} if storage else {}),
                                 "scope_limits": copy.deepcopy(behavior.get('scope_limits', {}))})
     unique = {}
     for match in matches:
@@ -449,9 +452,13 @@ def operation_intent_prompt(spec, *, target_model='FX3U'):
 def instruction_write_footprint(output, target_model, registry):
     """Return known writes and whether the whole footprint is formalized."""
     from plc.ir import analyze_instruction_access
-    from plc.instruction_definition import evaluate_expression
     _reads, writes = analyze_instruction_access(output.get('opcode'), output.get('operands', []), plc_model=target_model)
-    known = {canonical_device(w) for w in writes}
+    return _effect_write_footprint(output, target_model, registry, {canonical_device(w) for w in writes})
+
+
+def _effect_write_footprint(output, target_model, registry, known):
+    from plc.instruction_definition import evaluate_expression
+    from plc.native_storage import bmov_directions
     form = registry.resolve_form(output.get('opcode'), cpu=target_model)
     if form is None or not form.spec.native_operand_order:
         return known, False
@@ -459,6 +466,20 @@ def instruction_write_footprint(output, target_model, registry):
     if len(operands) != len(form.spec.native_operand_order):
         return known, False
     parameters = dict(zip(form.spec.native_operand_order, map(canonical_operand, operands)))
+    if bmov_directions(output['opcode'], operands, target_model):
+        # The conservative access set already includes both destinations.
+        # An individual OFF/ON behavior cannot close a symbolic count or
+        # prove which of the two was selected.
+        from plc.device_identity import word_region_addresses
+        count = integer_operand(operands[2])
+        if (count is None or not 1 <= count <= 512 or
+                not all(re.fullmatch(r'D\d+', str(head), re.I) for head in operands[:2])):
+            return known, False
+        try:
+            extent = set().union(*(word_region_addresses(head, count, target_model) for head in operands[:2]))
+        except ValueError:
+            return known, False
+        return known, extent <= known
     constants = {k: int(v[1:], 16 if v.startswith('H') else 10) for k, v in parameters.items()
                  if re.fullmatch(r'K[+-]?\d+|H[0-9A-F]+', v)}
     groups = sorted(form.spec.definition_facts, key=lambda g: g.status != 'source_verified')
@@ -491,6 +512,92 @@ def instruction_write_footprint(output, target_model, registry):
         except (DefinitionError, KeyError, ValueError):
             continue
     return known, False
+
+
+def integer_operand(value):
+    """A native integer literal, never an indexed literal or a device number."""
+    text = str(value).strip().upper()
+    if re.fullmatch(r"K[+-]?\d{1,10}", text):
+        return int(text[1:])
+    if re.fullmatch(r"H[0-9A-F]{1,8}", text):
+        return int(text[1:], 16)
+    return None
+
+
+def _point_counts(op, args, model, spec):
+    """Read scalar sizes and then bind dynamic counts from the same native contract as IR."""
+    counts = {}
+    if spec and 'operand_types' in spec.verified_fields:
+        counts.update((i, p.device_point_count) for i, p in enumerate(spec.operands)
+                      if p.device_point_count > 1)
+    name = op.removesuffix('P')
+    fx3 = model in {'FX3S', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'}
+    fx5 = model in {'FX5U', 'FX5UC', 'FX5UJ', 'FX5S'}
+    if (fx3 or fx5) and name in {'DMOV', 'DINC', 'DDEC', 'DADD', 'DSUB'}:
+        counts.update(dict.fromkeys(range(len(args)), 2))
+    if counts and spec and 'operand_types' in spec.verified_fields:
+        from plc.device_profiles import has_current_value
+        from plc.device_identity import operand_device_point_count
+        from plc.validation import parse_device_address, parse_indexed_device_address
+        for i, (operand, value) in enumerate(zip(spec.operands, args)):
+            if i not in counts or operand.data_type not in {'word', 'dword', 'real', 'lreal'}:
+                continue
+            indexed = parse_indexed_device_address(value, model)
+            address = parse_device_address(indexed['base_text'] if indexed else value, model)
+            if address and has_current_value(address[0], model):
+                counts[i] = operand_device_point_count(operand, address, model)
+    return counts
+
+
+def scan_operand_access(op, args, model, *, device_state=None):
+    """Combine saved-source roles, closed effects and physical operand spans.
+
+    Keep symbolic counts separate. Neither a known head nor a span inferred
+    for diagnostics upgrades an instruction's binding/verification status.
+    """
+    from plc.ir import analyze_instruction_access, analyze_instruction_access_regions
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry, condition_connector
+
+    from plc.native_storage import bmov_directions
+    directions = bmov_directions(op, args, model, device_state)
+    reads, writes = analyze_instruction_access(op, args, plc_model=model, device_state=device_state)
+    spec = registry.resolve_source_form(op, len(args), cpu=model)
+    from plc.fx5_positioning import specialize
+    spec = specialize(spec, op, args, model)
+    from plc.fx_registers import areas as file_areas
+    if areas := file_areas(spec, op, args, model):
+        counts = {s.position: s.size for s in areas if s.size != 1}
+        return set(reads), set(writes), counts, spec
+    counts = _point_counts(op, args, model, spec)
+    from plc.native_counters import regions as counter_regions
+    if areas := counter_regions(spec, op, args, model, device_state):
+        for region in areas:
+            i = region['operand_index']
+            counts[i] = region.get('resolved_count')
+        return set(reads), set(writes), counts, spec
+    if spec and not condition_connector(op):
+        if any(i in counts for i in spec.read_write_indexes):
+            # A resolved mixed region already contributes each cell to
+            # the correct set. Re-expanding its head as an ordinary scalar
+            # in scan_flow would apply the head role to every neighbour.
+            # Unresolved (e.g. indexed) regions keep their enclosing span.
+            from plc.ir import _instruction_operand_access_regions
+            for region in _instruction_operand_access_regions(spec, op, args, model):
+                if 'offset' in region and 'addresses' in region and not region.get('requires'):
+                    counts.pop(region['operand_index'], None)
+        if spec.definition_facts and not directions:
+            writes, _ = _effect_write_footprint(
+                {'opcode': op, 'operands': args}, model, registry, set(writes))
+        for region in analyze_instruction_access_regions(op, args, plc_model=model, device_state=device_state):
+            index = region.get('operand_index')
+            if (type(index) is not int or (region.get('condition') and not directions) or index >= len(spec.operands)
+                    or region.get('unit') != ('bits' if spec.operands[index].data_type == 'bit' else 'words')):
+                continue
+            if region.get('resolved_count') is not None:
+                counts[index] = region['resolved_count']
+            elif isinstance(region.get('count'), Mapping):
+                counts[index] = None
+    return set(reads), set(writes), counts, spec
 
 
 def _same_native_operand(actual, expected, value_type):
@@ -545,6 +652,9 @@ def _binding_write_indexes(form, receipt):
     if behavior.get('result_parameter'):
         names.add(behavior['result_parameter'])
     order = form.spec.native_operand_order
+    if (behavior.get('behavior') == 'range_copy' and behavior.get('destination') in order
+            and 'M8024' in behavior.get('required_state', {})):
+        return {order.index(behavior['destination'])}
     return set(form.spec.write_indexes) | {order.index(name) for name in names if name in order}
 
 

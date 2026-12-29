@@ -62,9 +62,18 @@ def query_languages(query, preferred=None):
     return languages
 
 
+def _language_aliases(entry, feature_lang, requested_languages):
+    """Use the same qualified spelling at catalogue and CPU-scoped lookup."""
+    aliases = list(entry.get('aliases', ()))
+    if feature_lang in requested_languages:
+        prefix = feature_lang.upper() + ' '
+        aliases += [s[len(prefix):] for s in aliases if s.upper().startswith(prefix) and len(s) > len(prefix)]
+    return aliases
+
+
 def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, language=None):
     """Return exact fact identities without retrieving any manual prose."""
-    from knowledge.analysis_router import route_analysis_request
+    from knowledge.analysis_router import excluded_instruction_names, route_analysis_request
     from knowledge.instruction_facts import instruction_fact_targets
     from plc.device_identity import canonical_reference_device
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
@@ -91,7 +100,9 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         from knowledge.evidence import KnowledgeQuery
         entity_query = KnowledgeQuery(entity_query, precompiled=getattr(query, 'precompiled', False),
                                       metadata=query.metadata, truncated=getattr(query, 'truncated', False))
-    instructions = instruction_fact_targets(entity_query, spec)
+    excluded = excluded_instruction_names(scoped_query)
+    instructions = [target for target in instruction_fact_targets(entity_query, spec)
+                    if target['opcode'] not in excluded]
     identified = {str(row.get("opcode") or "").upper() for row in instructions}
     try:
         alias_targets = _declared_instruction_alias_targets(route.query_text, plc_model=plc_model)
@@ -108,7 +119,7 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         if any(item.get('base_opcode', item.get('opcode')) == target.get('base_opcode', target.get('opcode'))
                for item in instructions):
             continue
-        if target["opcode"] not in identified:
+        if target["opcode"] not in identified and target["opcode"] not in excluded:
             instructions.append(target)
             identified.add(target["opcode"])
     language_features = []
@@ -122,9 +133,10 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     for original in getattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_facts', ()):
         # Match catalogue identities before loading a technical body. An exact
         # Ladder instruction does not consume every ST/FBD feature in the store.
-        if requested_languages and original['target'].partition('.')[0].lower() not in requested_languages:
+        catalogue_lang = original['target'].partition('.')[0].lower()
+        if requested_languages and catalogue_lang not in requested_languages:
             continue
-        aliases = original.get('aliases', [])
+        aliases = _language_aliases(original, catalogue_lang, requested_languages)
         def matches_alias(alias):
             if alias == '**':
                 return '**' in str(query) and (st_context or str(query).strip() == '**'
@@ -143,11 +155,7 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         feature_languages[feature['target']] = feature_lang
         if requested_languages and feature_lang not in requested_languages:
             continue
-        aliases = list(feature.get('aliases', []))
-        if feature_lang in requested_languages:
-            # A declared alias like "FBD EN/ENO" also matches "EN/ENO" in an FBD project.
-            prefix = feature_lang.upper() + ' '
-            aliases += [alias[len(prefix):] for alias in aliases if alias.upper().startswith(prefix)]
+        aliases = _language_aliases(feature, feature_lang, requested_languages)
         feature_aliases[feature['target']] = aliases
         for alias in aliases:
             if matches_alias(alias):
@@ -175,6 +183,10 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     explicit_errors = set(explicit_error_terms(query))
     errors = [code for code in errors if code not in identified or code in explicit_errors]
     devices = list(dict.fromkeys(value.upper() for value in route.devices))
+    from plc.validation import INDEXED_DEVICE_ADDRESS_RE, INDEXED_DEVICE_TOKEN_RE
+    indexed = [part.upper() for token in INDEXED_DEVICE_TOKEN_RE.finditer(route.query_text)
+               for part in INDEXED_DEVICE_ADDRESS_RE.fullmatch(token[0]).groups()]
+    devices = list(dict.fromkeys([*devices, *indexed]))
     if compiler_query:
         diagnostics = re.findall(r'\bC[0-9A-F]{4,7}\b', str(query).upper())
         devices = [device for device in devices if device not in diagnostics]
@@ -187,6 +199,13 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     return {
         "version": _VERSION,
         "instructions": copy.deepcopy(instructions),
+        # Host selection metadata stays separate from the public target shape.
+        "_instruction_origins": {
+            target["opcode"]: "named" if target["opcode"] in route.opcodes or target.get("requested_alias")
+            else "selected" for target in instructions
+        },
+        "_excluded_instructions": sorted(excluded),
+        "_selected_devices": [value for value in devices if canonical_reference_device(value) not in routed_addresses],
         "devices": devices,
         "device_families": family_targets(scoped_query),
         "errors": errors,
@@ -288,6 +307,38 @@ def authored_packet(record):
     return {}
 
 
+def _mapping_rows(rows):
+    return isinstance(rows, (list, tuple)) and all(isinstance(row, Mapping) for row in rows)
+
+
+_INVALID_GROUPS = 'instruction_fact_groups_missing_or_invalid'
+
+
+def _instruction_facts(packet):
+    """Distinguish a bad envelope from a valid, possibly empty, scoped selection."""
+    value = packet.get('value')
+    facts = value.get('facts', () if value.get('catalogue_only') else None) if isinstance(value, Mapping) else None
+    if not _mapping_rows(facts):
+        return None
+    for fact in facts:
+        scope = fact.get('scope', {})
+        if (not isinstance(fact.get('id'), str) or not fact['id']
+                or not isinstance(fact.get('dimension'), str)
+                or not isinstance(fact.get('value', {}), Mapping)
+                or not isinstance(scope, Mapping)
+                or any(not isinstance(items, (list, tuple)) or not all(isinstance(s, str) for s in items)
+                       for items in (*scope.values(), fact.get('depends_on', ())))
+                or not _mapping_rows(fact.get('sources', ()))):
+            return None
+    return facts
+
+
+def _registry_call(value):
+    registry = value.get('registry_contract') if isinstance(value, Mapping) else None
+    call = registry.get('st_call') if isinstance(registry, Mapping) else None
+    return call if isinstance(call, Mapping) else {}
+
+
 def _contradictory_fact_values(left, right):
     """A missing detail is not a contrary claim in another source.
 
@@ -310,10 +361,11 @@ def _merge_comparable_fact(fact):
     return {key: value for key, value in fact.items()
             if key not in _MERGE_COMPARISON_IGNORED}
 
+
 class _FactMergeIndex:
     """Per-accumulator lookup; store references, not copies of the facts."""
 
-    __slots__ = ('by_id', 'by_family', 'next_suffix', 'transient_ids')
+    __slots__ = ('by_id', 'by_family', 'comparisons', 'next_suffix', 'transient_ids')
 
     def __init__(self, facts):
         # Match the legacy dict's last-value/first-key-order behavior if the
@@ -324,8 +376,16 @@ class _FactMergeIndex:
             if isinstance(identity, str):
                 family = identity.split(':variant:')[0]
                 self.by_family.setdefault(family, []).append(fact)
+        self.comparisons = {}
         self.next_suffix = {}
         self.transient_ids = set()
+
+    def comparable(self, fact):
+        # Witness and conflict updates change only ignored fields.
+        identity = fact['id']
+        if identity not in self.comparisons:
+            self.comparisons[identity] = _merge_comparable_fact(fact)
+        return self.comparisons[identity]
 
     def begin_batch(self):
         # The legacy routine rebuilt by_id from the accumulator and excluded
@@ -334,6 +394,7 @@ class _FactMergeIndex:
             return
         for identity in self.transient_ids:
             self.by_id.pop(identity, None)
+            self.comparisons.pop(identity, None)
         if '' in self.transient_ids and '' in self.by_family:
             self.by_family[''] = [fact for fact in self.by_family['']
                                   if fact.get('id')]
@@ -376,8 +437,7 @@ def _merge_fact_rows(left, incoming, *, _index=None):
             family = identity.split(':variant:')[0]
             siblings = index.by_family.get(family, ())
             comparable = _merge_comparable_fact(original)
-            equal = next((row for row in siblings
-                          if _merge_comparable_fact(row) == comparable), None)
+            equal = next((row for row in siblings if index.comparable(row) == comparable), None)
             if equal is not None:
                 if identity != equal['id']:
                     remap[identity] = equal['id']
@@ -414,6 +474,8 @@ def _merge_fact_rows(left, incoming, *, _index=None):
     for fact in added:
         if fact.get('depends_on'):
             fact['depends_on'] = [remap.get(key, key) for key in fact['depends_on']]
+            if isinstance(fact.get('id'), str):
+                index.comparisons.pop(fact['id'], None)
     left.extend(added)
 
 
@@ -429,7 +491,8 @@ def merge_exact_records(records, *, plc_model):
     merged, groups, fact_indexes = [], {}, {}
     for original in records:
         packet = authored_packet(original)
-        if packet.get('kind') != 'instruction':
+        if (packet.get('kind') != 'instruction' or _instruction_facts(packet) is None
+                or not isinstance(packet.get('scope', {}), Mapping)):
             merged.append(copy.deepcopy(original))
             continue
         scope = copy.deepcopy(packet.get('scope') or {})
@@ -569,6 +632,8 @@ def _diagnostic_coverage(query, records, *, plc_model):
 
 
 def fact_record_coverage(record, *, limits=False):
+    if record.get('device_lookup_basis') == 'reviewed_setting_side':
+        return False  # This partial record is evaluated by _permission_coverage.
     if record.get("fact_kind") == "positioning" and record.get("positioning_hardware_status") == "unverified":
         return False
     if record.get('fact_kind') == 'device' and record.get('device_definition_status') in {
@@ -580,22 +645,27 @@ def fact_record_coverage(record, *, limits=False):
     if packet.get('fact_selection', {}).get('gaps'):
         return False
     value = packet.get('value', {})
-    facts = value.get('facts', [])
     if packet.get('kind') not in {'instruction', 'language'}:
         from shared.model_context import technical_value
         state = packet.get('status', packet.get('technical_status'))
         return bool(value) and state == 'source_verified' and not packet.get('gaps') and not _semantic_unknown(technical_value(value)) and not packet.get('conditions') and not packet.get('requires')
+    facts = _instruction_facts(packet)
     if not facts:
         return False
-    required = [f for f in facts if f.get('dimension', '').startswith('constraints.')] if limits else facts
-    for related in value.get('related_instructions', []):
-        required.extend(f for f in related.get('facts', []) if f.get('dimension', '').startswith('constraints.'))
+    required = [f for f in facts if f.get('dimension', '').startswith('constraints.')] if limits else list(facts)
+    related = value.get('related_instructions', ())
+    if not _mapping_rows(related):
+        return False
+    by_id = {f['id']: f for f in facts}
+    for item in related:
+        related_facts = _instruction_facts({'value': item})
+        if related_facts is None:
+            return False
+        required.extend(f for f in related_facts if f.get('dimension', '').startswith('constraints.'))
+        by_id.update({f['id']: f for f in related_facts})
     if not required:
         return False if limits and packet.get('kind') == 'instruction' else True
     self_fact_ids = {id(fact) for fact in facts}
-    by_id = {f['id']: f for f in facts}
-    for related in value.get('related_instructions', []):
-        by_id.update({f['id']: f for f in related.get('facts', [])})
     visiting = set()
     def complete(fact):
         if fact['id'] in visiting or fact.get('status') != 'source_verified':
@@ -680,6 +750,30 @@ def generation_aspects(query, *, language):
     return list(dict.fromkeys(['programming_semantics', *requested_aspects(query, language=language)]))
 
 
+def _execution_modes(facts, opcode):
+    """Compare active instruction drive conditions, not operand edges or mnemonic suffixes."""
+    names = {'pulse': 'pulse', 'continuous': 'continuous', 'rising_edge': 'pulse',
+             'execution_condition_rising_edge': 'pulse', 'while_on': 'continuous',
+             'each_scan_when_execution_condition_true': 'continuous',
+             'each_evaluation_when_execution_condition_true': 'continuous'}
+    modes = set()
+    for f in facts:
+        forms = f.get('scope', {}).get('forms')
+        if (f.get('status') != 'source_verified' or (forms and opcode and opcode not in forms)
+                or f.get('selection_applicability') == 'not_applicable'
+                or f.get('conditions') and f.get('selection_applicability') != 'applicable'):
+            continue
+        dim, value = f.get('dimension'), f.get('value') or {}
+        if dim in ('execution.form', 'execution.source_form'):
+            labels = (value.get('form'),)
+        elif dim in ('execution.trigger', 'execution.disabled_state'):
+            labels = (value.get('trigger'), value.get('trigger_mode'))
+        else:
+            continue
+        modes.update(names[label] for label in labels if isinstance(label, str) and label in names)
+    return modes
+
+
 def instruction_aspect_gap_reasons(packet, aspect, *, state, model, language):
     """Keep reviewed source limits apart from unfinished extraction.
 
@@ -688,7 +782,11 @@ def instruction_aspect_gap_reasons(packet, aspect, *, state, model, language):
     """
     if state in {'answered', 'not_applicable'}:
         return []
-    facts = [fact for fact in (packet.get('value') or {}).get('facts', ())
+    rows = _instruction_facts(packet)
+    if rows is None or any(gap.get('reason') == _INVALID_GROUPS
+                           for gap in packet.get('fact_selection', {}).get('gaps', ())):
+        return [_INVALID_GROUPS]
+    facts = [fact for fact in rows
              if (not fact.get('scope', {}).get('models') or model in fact['scope']['models'])
              and (not language or not fact.get('scope', {}).get('languages')
                   or language in fact['scope']['languages'])]
@@ -699,6 +797,11 @@ def instruction_aspect_gap_reasons(packet, aspect, *, state, model, language):
     by_id = {fact['id']: fact for fact in facts}
     pending = [fact['id'] for fact in facts if str(fact.get('dimension', '')).startswith(family)]
     visited, reasons = set(), set()
+    if aspect == 'execution' and len(_execution_modes(facts, packet.get('target') or packet['value'].get('opcode'))) > 1:
+        reasons.add('source_conflict')
+    if aspect == 'disabled' and state == 'unresolved':
+        _disabled_call_output_coverage(facts, opcode=packet.get('target') or packet['value'].get('opcode'),
+                                       model=model, language=language, gaps=reasons)
     reviewed_absence = {'not_stated', 'not_stated_in_this_manual', 'section_states_repeat_contexts_only'}
     allowed_kinds = {'source_not_stated', 'source_conflict', 'native_validation_pending',
                      'source_present_not_extracted', 'source_review_pending', 'applicability_unresolved'}
@@ -740,12 +843,17 @@ def _output_layout_complete(groups):
     for group in groups:
         if group.get('dimension') != 'parameters.typed_operands':
             continue
-        for parameter in group.get('value', {}).get('operands', []):
-            if parameter.get('direction') not in {'output', 'in_out'}:
+        operands = group.get('value', {}).get('operands')
+        if not _mapping_rows(operands):
+            return False
+        for parameter in operands:
+            if parameter.get('direction') not in ('output', 'in_out'):
                 continue
             count, unit = parameter.get('occupied_bit_count'), 'bit'
             if type(count) is not int:
-                count, unit = (parameter.get('word_device_layout') or {}).get('word_count'), 'word'
+                layout = parameter.get('word_device_layout')
+                count = layout.get('word_count') if isinstance(layout, Mapping) else None
+                unit = 'word'
             if type(count) is int and count > 0:
                 layouts.append((str(parameter.get('name', '')).upper(), unit, set(range(count))))
     if not layouts:
@@ -795,16 +903,16 @@ def _output_layout_complete(groups):
 
 
 def _unresolved_programming_content(fact):
-    value = fact.get('value') or {}
-    return (fact.get('dimension') == 'constraints.source_qualifications'
+    value = fact.get('value', {})
+    return (not isinstance(value, Mapping) or fact.get('dimension') == 'constraints.source_qualifications'
             or bool(value.get('unresolved_items') or value.get('unbound_condition_markers')
                     or value.get('unresolved_glyphs') or value.get('unparsed_input_qualification'))
             or value.get('full_source_relation_complete') is False
             or value.get('technical_relation_resolved') is False)
 
 
-def _disabled_call_output_coverage(facts, *, opcode, model, language):
-    """None for calls without a proved EN/output contract; otherwise cover OFF outputs.
+def _disabled_call_output_coverage(facts, *, opcode, model, language, gaps=None):
+    """None means no EN/output contract applies. An unreadable contract fails closed.
 
     Stopping evaluation and the values of its data/status outputs are separate
     claims. This predicate only checks existing source records, never executes
@@ -812,13 +920,19 @@ def _disabled_call_output_coverage(facts, *, opcode, model, language):
     """
     from plc.instruction_definition import DefinitionError, select_fact_dependencies
 
+    def unresolved(reason):
+        if gaps is not None:
+            gaps.add(reason)
+        return False
+
+    if not _mapping_rows(facts):
+        return unresolved('invalid_disabled_fact')
+
     def qualified(fact):
-        scope = fact.get('scope', {})
-        if (scope.get('models') and model not in scope['models']
-                or scope.get('forms') and opcode not in scope['forms']
-                or language and scope.get('languages') and language not in scope['languages']
-                or fact.get('selection_applicability') in {'not_applicable', 'unverified'}
-                or fact.get('conditions') and fact.get('selection_applicability') != 'applicable'
+        if (fact.get('selection_applicability') == 'unverified'
+                or (fact.get('conditions') or any(source.get('conditions') or source.get('applicability')
+                                                   for source in fact.get('sources', ())))
+                   and fact.get('selection_applicability') != 'applicable'
                 or fact.get('value', {}).get('full_source_relation_complete') is False
                 or fact.get('value', {}).get('unresolved_items')):
             return False
@@ -835,17 +949,49 @@ def _disabled_call_output_coverage(facts, *, opcode, model, language):
     # Only declarations, explicit OFF/outcome records and existing execution
     # bindings can contribute. Ordinary arithmetic/resource facts need no new
     # dependency walk for this output-coverage question.
-    candidates = [fact for fact in facts if fact.get('dimension') in {
-        'parameters.typed_operands', 'execution.outcome'}
-        or 'disabled' in str(fact.get('dimension', ''))
-        or any(key in fact.get('value', {}) for key in ('when_disabled', 'disabled_ENO', 'disabled_eno'))
-        or fact.get('value', {}).get('operand_binding', {}).get('execution_arguments')]
-    eligible = [fact for fact in candidates if qualified(fact)]
+    eligible = []
     execution_roles = {}
-    for fact in eligible:
-        for pin in fact.get('value', {}).get('operand_binding', {}).get('execution_arguments', []):
-            if isinstance(pin, Mapping) and pin.get('parameter'):
-                execution_roles[pin['parameter']] = pin.get('role')
+    enable_roles = ('enable', 'enable_condition', 'execution_condition')
+    status_roles = ('execution_status', 'enable_status')
+    for fact in facts:
+        value, scope = fact.get('value', {}), fact.get('scope', {})
+        if (not isinstance(scope, Mapping) or not isinstance(value, Mapping) or not _mapping_rows(fact.get('sources', ()))
+                or any(not isinstance(items, (list, tuple)) for items in scope.values())):
+            return unresolved('invalid_disabled_fact')
+        if (scope.get('models') and model not in scope['models']
+                or scope.get('forms') and opcode not in scope['forms']
+                or language and scope.get('languages') and language not in scope['languages']
+                or fact.get('selection_applicability') == 'not_applicable'):
+            continue
+        # Text bindings describe other operands and do not declare execution pins.
+        binding = value.get('operand_binding')
+        if binding is not None and not isinstance(binding, (Mapping, str)):
+            return unresolved('invalid_operand_binding')
+        arguments = binding.get('execution_arguments', ()) if isinstance(binding, Mapping) else ()
+        if not _mapping_rows(arguments):
+            return unresolved('invalid_execution_arguments')
+        typed = fact.get('dimension') == 'parameters.typed_operands'
+        if not (typed or arguments or fact.get('dimension') == 'execution.outcome'
+                or 'disabled' in str(fact.get('dimension', ''))
+                or any(key in value for key in ('when_disabled', 'disabled_ENO', 'disabled_eno'))):
+            continue
+        if typed and not _mapping_rows(value.get('operands')):
+            return unresolved('invalid_typed_operands')
+        if not qualified(fact):
+            if fact.get('status') == 'conflict':
+                return unresolved('source_conflict')
+            if arguments or typed and any(pin.get('enable_pin') or pin.get('role') in enable_roles
+                                           or pin.get('name') == 'EN' for pin in value['operands']):
+                return unresolved('disabled_contract_unverified')
+            continue
+        eligible.append(fact)
+        for pin in arguments:
+            name, pin_role = pin.get('parameter'), pin.get('role')
+            if not isinstance(name, str) or not name or not isinstance(pin_role, str) or not pin_role:
+                return unresolved('invalid_execution_arguments')
+            if name in execution_roles and execution_roles[name] != pin_role:
+                return unresolved('source_conflict')
+            execution_roles[name] = pin_role
 
     def role(pin):
         result = pin.get('role') or execution_roles.get(pin.get('name'))
@@ -857,18 +1003,34 @@ def _disabled_call_output_coverage(facts, *, opcode, model, language):
     for fact in eligible:
         if fact.get('dimension') != 'parameters.typed_operands':
             continue
-        pins = fact.get('value', {}).get('operands', [])
-        enabled = any(pin.get('direction') == 'input' and pin.get('type', pin.get('data_type')) in ('BOOL', {'kind': 'bool'})
-            and (role(pin) in {'enable', 'enable_condition', 'execution_condition'} or pin.get('enable_pin') is True)
-            for pin in pins)
-        outputs = {pin['name'] for pin in pins if pin.get('name') and pin.get('direction') in {'output', 'output_variable', 'in_out'}}
-        if not enabled or not outputs:
-            continue
-        status = {pin['name'] for pin in pins if pin.get('name') in outputs
-            and pin.get('type', pin.get('data_type')) in ('BOOL', {'kind': 'bool'})
-            and (role(pin) in {'execution_status', 'enable_status'} or pin.get('enable_pin') is True)}
-        contracts.append((outputs - status, status))
+        enabled, outputs, status = False, set(), set()
+        for pin in fact['value']['operands']:
+            name, direction = pin.get('name'), pin.get('direction')
+            if not isinstance(name, str) or not name or not isinstance(direction, str):
+                return unresolved('invalid_typed_operands')
+            pin_role = role(pin)
+            if pin_role is not None and not isinstance(pin_role, str):
+                return unresolved('invalid_enable_pin')
+            is_bool = pin.get('type', pin.get('data_type')) in ('BOOL', {'kind': 'bool'})
+            if pin_role in enable_roles or pin.get('enable_pin') is True and direction == 'input':
+                if direction != 'input' or not is_bool:
+                    return unresolved('invalid_enable_pin')
+                enabled = True
+            elif pin_role in status_roles or pin.get('enable_pin') is True:
+                if direction not in ('output', 'output_variable', 'in_out') or not is_bool:
+                    return unresolved('invalid_enable_pin')
+                status.add(name)
+            elif name == 'EN' and direction == 'input' and not pin_role:
+                return unresolved('disabled_contract_unverified')
+            if direction in ('output', 'output_variable', 'in_out'):
+                outputs.add(name)
+        if enabled and outputs:
+            contracts.append((outputs - status, status))
+        elif status or enabled:
+            return unresolved('disabled_contract_unverified')
     if not contracts:
+        if any(r in enable_roles + status_roles for r in execution_roles.values()):
+            return unresolved('disabled_contract_unverified')
         return None
 
     def output_state(value):
@@ -879,42 +1041,69 @@ def _disabled_call_output_coverage(facts, *, opcode, model, language):
 
     def targets(value):
         rows = value.get('outputs', [value['output']] if 'output' in value else [])
-        return {row if isinstance(row, str) else row.get('parameter', (row.get('target') or {}).get('parameter'))
-                for row in rows if isinstance(row, (str, Mapping))} - {None}
+        if not isinstance(rows, (list, tuple)):
+            return None
+        names = set()
+        for row in rows:
+            name = row
+            if isinstance(row, Mapping):
+                name = row.get('parameter')
+                if 'parameter' not in row:
+                    target = row.get('target')
+                    name = target.get('parameter') if isinstance(target, Mapping) else None
+            if not isinstance(name, str) or not name:
+                return None
+            names.add(name)
+        return names
 
     for data_outputs, status_outputs in contracts:
         covered = set()
         for fact in eligible:
             value = fact.get('value', {})
             if output_state(value.get('when_disabled')):
-                covered.update(targets(value) & (data_outputs | status_outputs))
+                names = targets(value)
+                if names is None:
+                    return unresolved('invalid_disabled_outputs')
+                covered.update(names & (data_outputs | status_outputs))
             if type(value.get('disabled_ENO', value.get('disabled_eno'))) is bool:
                 covered.update(status_outputs)
             if fact.get('dimension') == 'execution.outcome':
-                for row in value.get('cases', []):
-                    if not isinstance(row, Mapping) or row.get('EN') is not False:
+                cases = value.get('cases', ())
+                if not _mapping_rows(cases):
+                    return unresolved('invalid_disabled_cases')
+                for row in cases:
+                    if row.get('EN') is not False:
                         continue
                     if type(row.get('ENO')) is bool:
                         covered.update(status_outputs)
                     if output_state(row.get('result')):
                         # One generic result column cannot identify multiple FB outputs.
-                        covered.update(targets(row) & data_outputs if targets(row)
-                                       else data_outputs if len(data_outputs) == 1 else set())
+                        names = targets(row)
+                        if names is None:
+                            return unresolved('invalid_disabled_outputs')
+                        if 'output' in row or 'outputs' in row:
+                            covered.update(names & data_outputs)
+                        elif len(data_outputs) == 1:
+                            covered.update(data_outputs)
         if not data_outputs | status_outputs <= covered:
-            return False
+            return unresolved('disabled_output_state_missing')
     return True
 
 
 def _aspect_state(packet, aspect, *, model, language, query):
     """Require every requested slot and the shared atomic dependency closure."""
     from plc.instruction_definition import DefinitionError, select_fact_dependencies
-    if any(gap.get('reason') in {'duplicate_identity', 'owner_model_not_requested'}
-           for gap in packet.get('fact_selection', {}).get('gaps', [])):
+    rows = _instruction_facts(packet)
+    if rows is None or any(gap.get('reason') in {'duplicate_identity', 'owner_model_not_requested', _INVALID_GROUPS}
+                           for gap in packet.get('fact_selection', {}).get('gaps', [])):
         return 'unresolved'
-    value = packet.get('value') or {}
+    value = packet['value']
+    registry = value.get('registry_contract') or {}
+    if not isinstance(registry, Mapping):
+        return 'unresolved'
     # Owners can merge several source packets.  A different CPU's unresolved
     # signature must not replace the requested CPU's known declaration.
-    value = {**value, 'facts': [fact for fact in value.get('facts', ())
+    value = {**value, 'facts': [fact for fact in rows
                                if not fact.get('scope', {}).get('models')
                                or model in fact['scope']['models']]}
     def known_value(value):
@@ -1006,15 +1195,17 @@ def _aspect_state(packet, aspect, *, model, language, query):
                        if f.get('dimension') == 'parameters.st_signature'
                        and (not f.get('scope', {}).get('languages') or 'st' in f['scope']['languages'])]
     if aspect == 'st_call' and not documented_call:
-        contract = value.get('registry_contract') or {}
-        call = contract.get('st_call') or {}
+        if (registry.get('st_call') is not None and not isinstance(registry['st_call'], Mapping)
+                or not isinstance(registry.get('verification', {}), Mapping)):
+            return 'unresolved'
+        call = _registry_call(value)
         if value.get('call_available') is False:
             return 'unresolved'
         # enable describes an EN argument, including a valid signature without EN.
         if not call.get('name') or type(call.get('enable')) is not bool:
             return 'missing'
         return ('answered' if value.get('call_available') is True
-                and contract.get('verification', {}).get('st_call') == 'source_verified' else 'unverified')
+                and registry.get('verification', {}).get('st_call') == 'source_verified' else 'unverified')
     if aspect == 'st_call' and documented_call:
         if any(fact.get('status') == 'conflict' for fact in documented_call):
             return 'unresolved'
@@ -1029,10 +1220,10 @@ def _aspect_state(packet, aspect, *, model, language, query):
         def complete_signature(fact):
             signature = fact.get('value') or {}
             parameters = signature.get('parameters')
-            return (isinstance(parameters, list) and known_value(signature.get('returns'))
+            return (_mapping_rows(parameters) and known_value(signature.get('returns'))
                     and type(signature.get('enable')) is bool
                     and all(parameter.get('name') and known_value(parameter.get('type'))
-                            and parameter.get('direction') in {'input', 'output', 'in_out'}
+                            and parameter.get('direction') in ('input', 'output', 'in_out')
                             for parameter in parameters))
         if not all(complete_signature(fact) for fact in documented_call):
             return 'missing'
@@ -1067,7 +1258,7 @@ def _aspect_state(packet, aspect, *, model, language, query):
                     if role not in {'read', 'write', 'read_write', 'input', 'output', 'in_out', 'source', 'destination'}:
                         claim = role
                 return known_value(claim)
-            if isinstance(operands, list) and operands and all(inline(operand) for operand in operands):
+            if _mapping_rows(operands) and operands and all(inline(operand) for operand in operands):
                 alternatives.append([fact['id']])
         arities = by_dimension.get('parameters.arity') or ()
         count = next((f.get('value', {}).get('maximum') for f in arities
@@ -1080,7 +1271,9 @@ def _aspect_state(packet, aspect, *, model, language, query):
             return 'missing'
         order = (value.get('registry_contract') or {}).get('native_operand_order') or next(
             (f.get('value', {}).get('symbols') for f in by_dimension.get('parameters.order', ())), ())
-        positions = [index for index, symbol in enumerate(order or (), start=1)
+        if not isinstance(order, (list, tuple)) or not all(isinstance(symbol, str) for symbol in order):
+            return 'unresolved'
+        positions = [index for index, symbol in enumerate(order, start=1)
                      if re.search(r'(?<![A-Za-z0-9_])' + re.escape(symbol) + r'(?![A-Za-z0-9_])', str(query), re.I)]
         if positions:
             ordering = by_dimension.get('parameters.order') or by_dimension.get('parameters.source_order')
@@ -1120,7 +1313,7 @@ def _aspect_state(packet, aspect, *, model, language, query):
                 operands = fact.get('value', {}).get('operands')
                 required = {'order': ('name', 'symbol'), 'roles': ('role', 'direction'),
                             'types': ('data_type', 'type')}.get(aspect, ())
-                if (not isinstance(operands, list) or required and any(
+                if (not _mapping_rows(operands) or required and any(
                         not any(known_value(operand.get(key)) for key in required) for operand in operands)):
                     complete = False
             option = [f['id'] for f in selected]
@@ -1164,6 +1357,8 @@ def _aspect_state(packet, aspect, *, model, language, query):
             selected = [fact for fact in selected if substantive_effect(fact) or _unresolved_programming_content(fact)
                         or fact.get('status') == 'conflict']
         if aspect == 'execution':
+            if len(_execution_modes(selected, packet.get('target') or value.get('opcode'))) > 1:
+                return 'unresolved'
             verified_forms = {fact.get('value', {}).get('form') for fact in selected
                               if fact.get('dimension') == 'execution.form' and fact.get('status') == 'source_verified'
                               and (not fact.get('conditions') or fact.get('selection_applicability') == 'applicable')}
@@ -1239,7 +1434,9 @@ def _instruction_aspects(records, aspects, *, plc_model, language, query):
     for aspect in aspects:
         states, reasons = [], set()
         for member in target_members(plc_model):
-            applicable = [packet for packet in packets if member in packet.get('scope', {}).get('models', ())]
+            applicable = [packet for packet in packets if isinstance(packet.get('scope'), Mapping)
+                          and isinstance(packet['scope'].get('models'), (list, tuple))
+                          and member in packet['scope']['models']]
             # Packets with different model sets may overlap on this concrete
             # CPU. Resolve their claims together so a complete packet cannot
             # conceal a conflicting claim in another packet.
@@ -1247,8 +1444,13 @@ def _instruction_aspects(records, aspects, *, plc_model, language, query):
             for packet in applicable:
                 if packet.get('fact_selection', {}).get('gaps'):
                     combined.setdefault('fact_selection', {}).setdefault('gaps', []).extend(packet['fact_selection']['gaps'])
-                value = packet.get('value') or {}
-                _merge_fact_rows(combined['value']['facts'], value.get('facts', ()))
+                facts = _instruction_facts(packet)
+                if facts is None or not facts and not packet['value'].get('catalogue_only'):
+                    combined.setdefault('fact_selection', {}).setdefault('gaps', []).append(
+                        {'reason': _INVALID_GROUPS})
+                    continue
+                value = packet['value']
+                _merge_fact_rows(combined['value']['facts'], facts)
                 if value.get('call_available') is True or 'call_available' not in combined['value']:
                     combined['value']['call_available'] = value.get('call_available')
                     combined['value']['registry_contract'] = copy.deepcopy(value.get('registry_contract') or {})
@@ -1312,10 +1514,15 @@ def _device_family_behavior_coverage(query, records, address, *, plc_model):
             'runtime_execution': 'not_established'}
 
 
+def _numbering_applies(row, address):
+    rule = row.get('device_address_rule') or {}
+    return rule.get('address') == address or address in rule.get('addresses', ())
+
+
 def _device_numbering_coverage(query, records, address, *, plc_model):
     """Address facts answer numbering questions, never special-device meaning."""
     numbering_question = bool(re.search(r'编号|进制|地址|越界|上限|范围|numbering|radix|address|range|limit', str(query), re.I))
-    rows = [row for row in records if (row.get('device_address_rule') or {}).get('address') == address]
+    rows = [row for row in records if _numbering_applies(row, address)]
     if not rows:
         return None
     from plc.target_identity import target_members
@@ -1373,7 +1580,7 @@ def retrieval_coverage(query, records, *, plc_model, targets=None, language=None
                 instruction_aspects = list(dict.fromkeys(['applicability', *aspects]))
                 if explicit_aspects is None or 'programming_semantics' in (explicit_aspects or []):
                     dimensions = {str(f.get('dimension', '')).split('.', 1)[0] for row in selected
-                                  for f in (authored_packet(row).get('value') or {}).get('facts', [])}
+                                  for f in _instruction_facts(authored_packet(row)) or ()}
                     instruction_aspects.extend(kind for kind in ('memory', 'resources') if kind in dimensions)
                 aspect_rows = _instruction_aspects(selected, instruction_aspects, plc_model=plc_model,
                     language=language,
@@ -1381,8 +1588,9 @@ def retrieval_coverage(query, records, *, plc_model, targets=None, language=None
                 answered = all(row['status'] in {'answered', 'not_applicable'} for row in aspect_rows)
                 entry.update(aspects=aspect_rows, status='complete' if answered else 'incomplete',
                              reason='' if answered else 'requested_aspects_not_established')
-                value = authored_packet(selected[0]).get('value') or {}
-                call = (value.get('registry_contract') or {}).get('st_call') or {}
+                value = authored_packet(selected[0]).get('value')
+                value = value if isinstance(value, Mapping) else {}
+                call = _registry_call(value)
                 available = value.get('call_available')
                 documented_st = _instruction_aspects(selected, ['st_call'], plc_model=plc_model,
                                                       language='st', query=query)[0]['status']
@@ -1398,9 +1606,12 @@ def retrieval_coverage(query, records, *, plc_model, targets=None, language=None
                 if range_coverage:
                     entry.update(range_coverage)
                 numbering = _device_numbering_coverage(query, records, identity(kind, target), plc_model=plc_model)
-                if numbering and not range_coverage and not selected:
+                permission = _permission_coverage(query, selected, plc_model)
+                if permission:
+                    entry.update(permission)
+                elif numbering and not range_coverage and not any(not row.get('device_permission') for row in selected):
                     entry.update(numbering)
-                    selected = [row for row in records if row.get('structured_fact_requested_target') == target]
+                    selected.extend(row for row in records if _numbering_applies(row, identity(kind, target)))
             delivered = records if delivered_records is None else delivered_records
             entry['corpus'] = 'present' if entry['identity_found'] else 'absent'
             entry['knowledge'] = entry['status']
@@ -1424,6 +1635,14 @@ def _selected_alias_owner_exists(registry, opcode, plc_model):
     return any(registry.definition_header(opcode, cpu=model) is not None for model in models)
 
 
+def _instruction_alias_occurs(query, alias):
+    # “增加一个报警灯” contains 加一 but describes a quantity, not arithmetic.
+    if alias.endswith(("加一", "减一")) and not re.search(
+            re.escape(alias) + r"(?![个次条段秒分时套台份种组行点])", query):
+        return False
+    return alias_occurs(query, alias)
+
+
 def _declared_instruction_alias_targets(query, *, plc_model=None):
     """Resolve declared natural-language names, not inferred implementation intent.
 
@@ -1438,15 +1657,24 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
     _index, _path, connection, schema, _meta = _runtime('instruction')
     if connection is not None and _meta.get('owner_store_serialization') == 'instruction-owner-store-v1':
         from plc.target_identity import target_members
+        # This publication stores literal forms (including punctuation) in
+        # entity_index. Seek whole tokens by its leading key, not all owners
+        # of a CPU. Descriptive aliases live in the mixed catalogue below.
         sql = ('SELECT DISTINCT e.entity AS alias,f.target AS opcode FROM entity_index e '
-               "JOIN facts f ON f.id=e.chunk_id WHERE f.kind='instruction'")
+               "CROSS JOIN facts f ON f.id=e.chunk_id WHERE f.kind='instruction'")
         members = sorted(target_members(plc_model)) if plc_model else []
         if members:
             sql += ' AND f.plc_model IN (' + ','.join('?' for _ in members) + ')'
-        rows = [dict(row) for row in connection.execute(sql, members)]
-        literals = {row['alias'] for row in rows}
         scoped = re.sub(r'^\s*' + re.escape(str(plc_model)) + r'\s*[:：]?\s*', '', query,
                         count=1, flags=re.I) if plc_model else query
+        boundary = r'[A-Za-z0-9_$.:/+*<>=!&%~?\-]'
+        tokens = list(dict.fromkeys(re.findall(boundary + '+', scoped.upper())))
+        rows = []
+        for start in range(0, len(tokens), 128):
+            parts = tokens[start:start + 128]
+            where = ' AND e.entity IN (' + ','.join('?' for _ in parts) + ')'
+            rows.extend(dict(row) for row in connection.execute(sql + where, [*members, *parts]))
+        literals = {row['alias'] for row in rows}
         listed = [token.strip('`\"\'') for token in re.split(r'[\s,，;；]+', scoped.strip()) if token]
         literal_list = bool(listed) and all(token.upper() in literals for token in listed)
         for row in rows:
@@ -1456,7 +1684,6 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
             if (re.fullmatch(r'(?:[$A-Z][A-Z0-9_.$@+<>!=\-]{0,63}|' + LITERAL_ARITHMETIC_MNEMONIC_PATTERN + ')', alias, re.I)
                     and alias.upper() == row['opcode'].upper()):
                 continue
-            boundary = r'[A-Za-z0-9_$.:/+*<>=!&%~?\-]'
             if not re.search(r'(?<!' + boundary + ')' + re.escape(alias) + r'(?!' + boundary + ')', scoped, re.I):
                 continue
             if (not re.search(r'[A-Za-z0-9_]', alias) and not literal_list
@@ -1488,7 +1715,7 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
         for alias, row in rows:
             if alias not in searchable and alias not in normalized:
                 continue
-            if not alias_occurs(query, row['alias']):
+            if not _instruction_alias_occurs(query, row['alias']):
                 continue
             if plc_model and not scope_matches(row['plc_models'], plc_model):
                 continue
@@ -1519,7 +1746,7 @@ def _declared_instruction_alias_targets(query, *, plc_model=None):
                 continue
             if not re.search(r"(?<![A-Za-z0-9_.$])" + re.escape(alias) + r"(?![A-Za-z0-9_.$])", query):
                 continue
-        if len(alias) < 2 or not alias_occurs(query, alias):
+        if len(alias) < 2 or not _instruction_alias_occurs(query, alias):
             continue
         if not _selected_alias_owner_exists(DEFAULT_INSTRUCTION_REGISTRY, opcode, plc_model):
             continue
@@ -1739,6 +1966,11 @@ def _attach_instruction_contract(record, target, *, plc_model):
     value.update(copy.deepcopy(lanes))
 
     body = str(value.get("text") or "")
+    # A contract page can be a verbatim manual section without a structured
+    # instruction row. Keep its body intact and expose the contract as metadata.
+    if (value.get("instruction_lookup_basis") == "verified_contract_source_page"
+            and body == value.get("manual_text") and not body.startswith("[STRUCTURED INSTRUCTION RECORD]")):
+        return value
     details = "\n".join(instruction_lane_prompt_lines(lanes))
     if not details:
         return value
@@ -2432,7 +2664,7 @@ def _device_range_records(devices, *, plc_model, task_type, connection):
     requests = []
     for device in devices:
         parts = reference_device_parts(device)
-        if parts and parts[0] == 'T' and parts[1].isdigit():
+        if parts and parts[0] in {'T', 'C'} and parts[1].isdigit():
             requests.append((canonical_reference_device(device), parts[0], int(parts[1])))
     families = list(dict.fromkeys(family for _, family, _ in requests))
     rows = resolve('device_family', families, plc_model=plc_model, task_type=task_type, connection=connection, domain_results=True) or []
@@ -2457,7 +2689,7 @@ def _device_range_records(devices, *, plc_model, task_type, connection):
                 device_lookup_basis='reviewed_model_number_range',
                 device_range={**copy.deepcopy(matches[0]), 'family': family, 'address': address,
                               'basis': value['range_basis']},
-                fact_dimensions=['range', 'time_base', 'timer_class'])
+                fact_dimensions=['range', 'time_base', 'timer_class'] if family == 'T' else ['range'])
             results.append(selected)
     return results
 
@@ -2465,7 +2697,16 @@ def _device_range_records(devices, *, plc_model, task_type, connection):
 def _current_device_numbering_rows(rows, cpu):
     """Supplement stored numbering facts with the current Core numeric units."""
     from plc.device_profiles import device_address_rules
+    from plc.target_identity import target_identity_state
     families = device_address_rules(cpu).get('families', {})
+    members, error = target_identity_state(cpu)
+    if not error and len(members) > 1 and not families.get('C', {}).get('word_value_regions'):
+        # A menu identity may have its own numbering row but no value layout.
+        # Inherit the counter table only if every concrete member agrees.
+        regions = [device_address_rules(member)['families'].get('C', {}).get('word_value_regions')
+                   for member in members]
+        if regions[0] and all(region == regions[0] for region in regions):
+            families.setdefault('C', {})['word_value_regions'] = regions[0]
     results = []
     for row in rows:
         packet = authored_packet(row)
@@ -2480,11 +2721,14 @@ def _current_device_numbering_rows(rows, cpu):
     return results
 
 
-def _device_address_records(devices, *, plc_model, task_type, connection):
+def _device_address_records(devices, *, plc_model, task_type, connection, query=None):
     """Deliver exact address-numbering facts, including a rejected boundary."""
     from knowledge.fact_corpus import resolve
+    from knowledge.query_vocabulary import UP_DOWN_COUNTER
+    from plc.device_definitions import counter_direction_device
     from plc.device_identity import canonical_reference_device
-    from plc.validation import DEVICE_ADDRESS_RE, device_address_status
+    from plc.validation import (DEVICE_ADDRESS_RE, INDEXED_DEVICE_TOKEN_RE, SOURCE_DEVICE_PROFILES,
+                                device_address_status, parse_device_address)
     from plc.target_support import normalize_target_cpu
     cpu = normalize_target_cpu(plc_model)
     requests = []
@@ -2495,13 +2739,43 @@ def _device_address_records(devices, *, plc_model, task_type, connection):
             requests.append((canonical_reference_device(text), match.groups()))
         elif text in {'V', 'Z'} and device_address_status(text, cpu) == 'valid':
             requests.append((text, (text, '0', None)))
+    # A direction request without an address needs the selection rule, not
+    # a made-up assignment of a particular counter or relay to the program.
+    direction = None
+    if (query and not any(parts[0] == 'C' for _, parts in requests)
+            and re.search(UP_DOWN_COUNTER, str(query), re.I)):
+        from knowledge.capability_discovery import process_behavior_preferences
+        from plc.device_definitions import resolve_device_definition
+        if ('counter:up_down' in process_behavior_preferences(query).get('counter', ())
+                and (relay := counter_direction_device('C200', cpu))):
+            definition, = resolve_device_definition(relay, cpu)['definitions']
+            direction = {**definition['semantic_facts'], 'access': definition['access'],
+                         'relay_range': [definition['devices'][0], definition['devices'][-1]],
+                         'sources': definition['sources']}
     # Resolve each explicit family independently: the broad candidate cap must
     # not discard a later address in a request containing many device classes.
-    rows = [row for family in dict.fromkeys(parts[0] for _, parts in requests)
+    families = dict.fromkeys(parts[0] for _, parts in requests)
+    if direction:
+        families['C'] = None
+    rows = [row for family in families
             for row in (resolve('device_family', [family], plc_model=cpu,
                         task_type=task_type, connection=connection, domain_results=True) or [])]
     rows = _current_device_numbering_rows(rows, cpu)
     results = []
+    if direction:
+        for row in rows:
+            packet = authored_packet(row)
+            value = packet.get('value') or {}
+            if (value.get('family') == 'C' and value.get('cpu') == cpu
+                    and value.get('range_basis') == 'model_address_numbering' and value.get('word_value_regions')):
+                packet['value'] = {**value, 'direction_control': direction}
+                results.append({**row, 'text': json.dumps(packet, ensure_ascii=False),
+                                'device_address_rule': packet['value'], 'fact_dimensions': ['range', 'direction']})
+    group_ordinary = (task_type in {'generate', 'edit'}
+                      and not INDEXED_DEVICE_TOKEN_RE.search(str(query or ''))
+                      and not re.search(r'间接|变址|越界|跨界|indirect|indexed|boundary', str(query or ''), re.I))
+    special = SOURCE_DEVICE_PROFILES.get(cpu, {}).get('special_regions', {})
+    groups = {}
     for address, (prefix, digits, bit) in requests:
         for row in rows:
             packet = authored_packet(row)
@@ -2523,11 +2797,149 @@ def _device_address_records(devices, *, plc_model, task_type, connection):
             packet = copy.deepcopy(packet)
             packet['value'] = {**value, 'address': address,
                                'numbering_status': device_address_status(address, cpu)}
+            if (prefix == 'C' and packet['value']['numbering_status'] == 'valid'
+                    and (relay := counter_direction_device(address, cpu))):
+                packet['value']['related_devices'] = list(dict.fromkeys([*value.get('related_devices', ()), relay]))
+            key = None
+            # One source row owns the CPU, radix, allocation and region table.
+            # Group only its ordinary interior addresses. Preserve per-address
+            # evidence for endpoints, special areas, word bits and invalid data.
+            if (group_ordinary and prefix in {'X', 'Y', 'M', 'D'} and not bit
+                    and packet['value']['numbering_status'] == 'valid'
+                    and (parsed := parse_device_address(address, cpu))):
+                number = parsed[1]
+                region = next(((lo, hi) for lo, hi in value.get('regions', ()) if lo < number < hi), None)
+                if region and not any(lo <= number <= hi for lo, hi in special.get(prefix, ())):
+                    key = (row['id'], region)
+                    if key in groups:
+                        grouped, envelope = groups[key]
+                        rule = envelope['value']
+                        if 'address' in rule:
+                            rule['addresses'] = [rule.pop('address')]
+                            grouped.pop('structured_fact_requested_target')
+                        if address not in rule['addresses']:
+                            rule['addresses'].append(address)
+                        continue
             results.append({**copy.deepcopy(row), 'id': f"{row['id']}:address:{address}",
                 'text': json.dumps(packet, ensure_ascii=False), 'structured_fact_requested_target': address,
                 'device_lookup_basis': 'reviewed_address_numbering',
                 'device_address_rule': packet['value'], 'fact_dimensions': ['numbering', 'range', 'allocation']})
+            if key:
+                groups[key] = (results[-1], packet)
+    for grouped, packet in groups.values():
+        if 'addresses' in packet['value']:
+            grouped['id'] += ':' + ','.join(packet['value']['addresses'][1:])
+            grouped['text'] = json.dumps(packet, ensure_ascii=False)
     return results
+
+
+def _special_permission_records(devices, plc_model, hardware_context):
+    """Keep setting-side evidence separate from an explicit diagnostic definition."""
+    from plc.gx3_special import diagnostic_meaning, special_access
+    from plc.target_identity import reference_target_identity
+    from plc.device_identity import canonical_reference_device
+    from knowledge.manual_locator import official_manual
+    model = reference_target_identity(plc_model)
+    if not model:
+        return []
+    rows, seen = [], set()
+    for raw in devices:
+        token = canonical_reference_device(str(raw).strip().upper())
+        match = re.fullmatch(r'(SM|SD)([0-9]{1,8})(?:\.([0-9A-F]))?', token)
+        if not match or match[1] == 'SM' and match[3] or token in seen:
+            continue
+        rule = special_access(model, match[1], int(match[2]), context=hardware_context,
+                              bit=int(match[3], 16) if match[3] else None)
+        if not rule:
+            continue
+        seen.add(token)
+        primary = rule['source']
+        manual = official_manual(primary['manual_id'])
+        if not manual or manual['revision'] != primary['revision'] or model not in manual['plc_models']:
+            continue
+        source = dict(primary, official_url=manual['official_url'])
+        page = source['pdf_pages'][0]
+        value = {k: v for k, v in rule.items() if k != 'source'}
+        value.update(address=token, cpu=model, scope='program_device_access')
+        meaning = diagnostic_meaning(model, match[1], int(match[2]), bit=match[3])
+        packet_value = dict(value, definition=meaning) if meaning else value
+        status = 'conditions_missing' if rule.get('requires') else 'source_verified'
+        packet = dict(content_origin='authored_fact', kind='device', target=token, value=packet_value,
+                      scope=dict(models=[model]), status=status, verification='source_checked',
+                      requires=rule.get('requires', []), sources=[source])
+        rows.append(dict(id=f'device-access:{model}:{token}', source=manual['official_url'],
+            pdf_page=page, page=page, section='Special device access', manual_type='structured_device',
+            text=json.dumps(packet, ensure_ascii=False), plc_models=[model], source_kind='official_manual',
+            structured_lookup=True, match_type='structured_direct', structured_fact_kind='device',
+            fact_kind='device', structured_fact_target=token, fact_target=token,
+            structured_fact_requested_target=str(raw), fact_dimensions=['applicability', 'access', 'conditions'],
+            device_lookup_basis='reviewed_setting_side', device_permission=value,
+            source_evidence=[source], manual_id=source['manual_id'], manual_number=source['manual_number'],
+            revision=source['revision'], content_status='complete'))
+        if meaning:
+            rows[-1]['device_meaning'] = meaning
+            rows[-1]['section'] = 'Special device access and diagnostic definition'
+            rows[-1]['fact_dimensions'].append('purpose')
+    return rows
+
+
+def _permission_coverage(query, selected, model):
+    """Answer permission and purpose only to the extent supported by the row."""
+    row = next((r for r in selected if (r.get('device_permission') or {}).get('cpu') == model), None)
+    if not row:
+        return None
+    value = row['device_permission']
+    text = str(query or '')
+    if re.search(r'地址范围|编号范围|上限|如何|怎么|原因|接线|限制|条件|取值|复位方法|机制|配置|'
+                 r'how |range|cause|setup|wiring|limit|restrict|constraint|configuration', text, re.I):
+        return None
+    access = re.search(
+        r'权限|读写|只读|只写|可写|能写|允许写|可读|写入|能否写|能否读|写保护|'
+        r'\b(?:permission[s]?|writable|write|read|access|readable)\b', text, re.I)
+    purpose = re.search(r'含义|意思|用途|作用|功能|表示|是什么|定义|meaning|purpose|what is', text, re.I)
+    if not (purpose or access) or purpose and not row.get('device_meaning'):
+        return None
+    complete = not value.get('requires')
+    aspects = []
+    if purpose:
+        aspects.append(dict(aspect='purpose', status='answered'))
+    if access:
+        aspects.append(dict(aspect='access', status='answered' if complete else 'unverified'))
+    return dict(status='complete' if complete else 'incomplete',
+                reason='' if complete else 'device_conditions_missing', identity_found=True,
+                aspects=aspects, permission=copy.deepcopy(value), runtime_execution='not_established')
+
+
+def _core_direction_records(targets, authored, plc_model):
+    """Project new reviewed relay definitions when the mounted index predates them."""
+    from plc.device_definitions import resolve_device_definition
+    from plc.device_identity import canonical_reference_device
+    covered = {row['fact_target'] for row in authored}
+    for device in dict.fromkeys(map(canonical_reference_device, targets)):
+        if device in covered or not re.fullmatch(r'M82\d\d', device):
+            continue
+        resolved = resolve_device_definition(device, plc_model)
+        if resolved['status'] != 'source_verified' or len(resolved['definitions']) != 1:
+            continue
+        row = resolved['definitions'][0]
+        facts = row.get('semantic_facts', {})
+        if 'direction_bit_offset' not in facts:
+            continue
+        source = row['sources'][0]
+        counter = f"C{int(device[1:]) - facts['direction_bit_offset']}"
+        packet = dict(content_origin='authored_fact', kind='device', target=device,
+                      technical_status=row['status'], scope={'models': row['models']},
+                      sources=row['sources'], gaps=[], value=dict(devices=[device], access=row['access'],
+                      value_type=row['value_type'], conditions=row['conditions'],
+                      semantic_facts={**facts, 'counter': counter}))
+        yield dict(id=f"device-definition:{resolved['cpu']}:{device}", source=source['official_url'],
+                   page=source['pdf_pages'][0], pdf_page=source['pdf_pages'][0], section=row['id'],
+                   manual_id=source['manual_id'], manual_number=source['manual_number'], revision=source['revision'],
+                   text=json.dumps(packet, ensure_ascii=False), manual_type='structured_device',
+                   plc_models=[resolved['cpu']], source_evidence=row['sources'], content_origin='authored_fact',
+                   technical_status=row['status'], structured_lookup=True, match_type='structured_direct',
+                   fact_kind='device', structured_fact_kind='device', fact_target=device,
+                   structured_fact_target=device, device_lookup_basis='reviewed_source_definition')
 
 
 def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", query=None, hardware_context=None):
@@ -2542,12 +2954,19 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
     from plc.device_definitions import device_definition_targets, resolve_device_definition
     _index, _path, connection, schema, _meta = _runtime()
     authored_targets = list(dict.fromkeys([*(devices or ()), *device_definition_targets(query, plc_model)]))
+    permissions = _special_permission_records(authored_targets, plc_model, hardware_context)
     authored = resolve("device", authored_targets, plc_model=plc_model, task_type=task_type, connection=connection, domain_results=True)
     if authored is not None:
+        authored.extend(_core_direction_records(authored_targets, authored, plc_model))
         for row in authored:
             resolved = resolve_device_definition(row['fact_target'], plc_model, context=hardware_context)
             clean = copy.deepcopy(resolved)
             for definition in clean.get('definitions', []):
+                if 'direction_bit_offset' in definition.get('semantic_facts', {}):
+                    # The range is already explicit. Keep only this relay in
+                    # the exact-address projection, not 34 unrelated siblings.
+                    definition['devices'] = [row['fact_target']]
+                    definition.pop('canonical_devices', None)
                 definition['description'] = json.dumps(definition.get('semantic_facts', {}), ensure_ascii=False)
                 definition['notes'] = []
                 for condition in definition.get('conditions', []):
@@ -2564,12 +2983,12 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
                 if connection_number is not None:
                     lines.append(f'bit 0 -> connection {connection_number}')
             row['text'] = '\n'.join(lines)
-        return [*_device_range_records(authored_targets, plc_model=plc_model,
+        return [*permissions, *_device_range_records(authored_targets, plc_model=plc_model,
                     task_type=task_type, connection=connection),
                 *_device_address_records(authored_targets, plc_model=plc_model,
-                    task_type=task_type, connection=connection), *authored]
+                    task_type=task_type, connection=connection, query=query), *authored]
     if connection is None or schema is None:
-        return []
+        return permissions
     table = schema.get("device_records")
     table_available = bool(table and {"device_norm", "device", "chunk_id"}.issubset(table["columns"]))
     requested_devices = list(dict.fromkeys(str(item or "").strip().upper()
@@ -2702,7 +3121,7 @@ def resolve_device_records(devices, *, plc_model="FX3U", task_type="analysis", q
         ranks[key] = rank + 1
         reviewed = row.get('device_lookup_basis') == 'reviewed_source_definition'
         ranked.append((not reviewed, occurrence, rank, row))
-    return [row for _, _, _, row in sorted(ranked, key=lambda item: item[:3])]
+    return [*permissions, *(row for _, _, _, row in sorted(ranked, key=lambda item: item[:3]))]
 
 
 def resolve_device_family_records(families, *, plc_model="FX3U", task_type="analysis"):
@@ -2783,18 +3202,16 @@ def resolve_process_records(needs, *, plc_model="FX3U", task_type="generate"):
     from knowledge.fact_corpus import resolve
     __index, _, authored_connection, _, authored_meta = _runtime()
     if authored_meta.get('corpus_kind') == 'authored_plc_facts_v1':
+        from knowledge.scan_records import process_record
         results = []
         for need in needs or ():
+            if not isinstance(need, Mapping):
+                continue
             target = str(need.get('target', '')).upper()
             kind, key = ('device_family', 'T') if target == 'TIMER' else ('device_family', 'C') if target == 'COUNTER' else ('process', target)
             rows = resolve(kind, [key], plc_model=plc_model, task_type=task_type, connection=authored_connection, domain_results=True) or []
-            # Family catalogue presence is insufficient for process behavior.
-            rows = [row for row in rows if row.get('runtime_dimension')]
-            for row in rows:
-                row.update(fact_kind='process', structured_fact_kind='process', fact_target=target,
-                    structured_fact_target=target, process_fact_need=copy.deepcopy(need),
-                    fact_dimensions=[need.get('dimension', 'definition')])
-            results.extend(rows[:1])
+            if result := process_record(plc_model, need, rows):
+                results.append(result)
         return results
     from plc.runtime_semantics import control_runtime_facts, timer_runtime_fact
     facts = control_runtime_facts(plc_model)

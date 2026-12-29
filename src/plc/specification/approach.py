@@ -790,6 +790,9 @@ def _ordered_self_hold(rows):
 
 
 def inspect_ladder_features(ladder, *, plc_model=None):
+    from plc.ladder_facts import first_scan_branch
+    from plc.runtime_semantics import control_runtime_facts
+    first = control_runtime_facts(plc_model or 'FX3U').get('first_scan', {})
     opcodes = set()
     devices = set()
     structures = set()
@@ -826,7 +829,6 @@ def inspect_ladder_features(ladder, *, plc_model=None):
             continue
         rung_reads = set()
         rung_coils = set()
-        rung_writes = set()
         rung_has_edge = False
         header = rung.get("header_element")
         input_elements = list(_iter_nested_elements([header, *(rung.get('shared_inputs') or [])]))
@@ -834,6 +836,7 @@ def inspect_ladder_features(ladder, *, plc_model=None):
             if not isinstance(branch, Mapping):
                 continue
             branch_inputs = branch.get("inputs") or []
+            branch_writes = set()
             input_elements.extend(_iter_nested_elements(branch_inputs))
             branch_conditions = [
                 rung.get("header_element"),
@@ -851,7 +854,7 @@ def inspect_ladder_features(ladder, *, plc_model=None):
                 operands = [str(item).strip().upper() for item in output.get("operands") or []]
                 if address:
                     devices.add(address)
-                    rung_writes.add(address)
+                    branch_writes.add(address)
                 for operand in operands:
                     devices.update(_devices_in_value(operand))
                 if output_type == "APP_INSTR":
@@ -869,10 +872,9 @@ def inspect_ladder_features(ladder, *, plc_model=None):
                             output, plc_model, DEFAULT_INSTRUCTION_REGISTRY
                         )
                         devices.update(writes)
-                        rung_writes.update(writes)
-                    target = operands[-1] if operands else ""
-                    if target:
-                        rung_writes.update(_devices_in_value(target))
+                        branch_writes.update(writes)
+                    if opcode in {'MOV', 'DMOV', 'SET', 'RST'} and operands:
+                        branch_writes.update(_devices_in_value(operands[-1]))
                     if opcode in {"MOV", "DMOV"} and len(operands) >= 2:
                         constant = _CONSTANT_RE.fullmatch(operands[0])
                         target_register = operands[1]
@@ -886,7 +888,7 @@ def inspect_ladder_features(ladder, *, plc_model=None):
                         from plc.ir import analyze_instruction_access
                         _reads, resets = analyze_instruction_access(opcode, operands, plc_model=plc_model or "FX3U")
                         reset_devices.update(resets)
-                        rung_writes.update(resets)
+                        branch_writes.update(resets)
                 elif output_type == "COUNTER":
                     opcodes.update({"OUT", "COUNTER"})
                     structures.add("hardware_counter")
@@ -920,6 +922,8 @@ def inspect_ladder_features(ladder, *, plc_model=None):
                             })
                 elif output_type:
                     opcodes.add(output_type)
+            if first_scan_branch(rung, branch, first):
+                first_scan_writes.update(branch_writes)
 
         for element in input_elements:
             element_type = str(element.get("type") or "").upper()
@@ -942,8 +946,6 @@ def inspect_ladder_features(ladder, *, plc_model=None):
             structures.add("edge_trigger")
         if rung_coils & rung_reads:
             structures.add("self_hold")
-        if rung_reads & {"M8002", "SM402", "SM8002"}:
-            first_scan_writes.update(rung_writes)
 
     register_state_registers = {
         register

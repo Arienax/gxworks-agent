@@ -3,6 +3,7 @@
 
 """Recheck archived native observations without launching GX Works2."""
 
+from functools import cache
 from tools.offline_inputs import private_path
 import hashlib
 import json
@@ -17,14 +18,21 @@ from gxw.experiment import compare_programs
 from gxw.object_model import export_object_model, read_project
 
 
+pytestmark = pytest.mark.private_materials
+
+
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = json.loads((private_path('research/results/generation-evidence-manifest.json')).read_text())
+
+
+@cache
+def _load_manifest():
+    return json.loads((private_path('research/results/generation-evidence-manifest.json')).read_text())
 
 
 def evidence(name):
-    with zipfile.ZipFile(private_path(MANIFEST["archive"])) as archive:
+    with zipfile.ZipFile(private_path(_load_manifest()["archive"])) as archive:
         raw = archive.read(name)
-    assert hashlib.sha256(raw).hexdigest() == MANIFEST["files"][name]["sha256"]
+    assert hashlib.sha256(raw).hexdigest() == _load_manifest()["files"][name]["sha256"]
     return raw
 
 

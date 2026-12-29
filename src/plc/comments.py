@@ -21,7 +21,8 @@ GXWORKS2_DEVICE_COMMENT_MAX_CHARS = 16
 
 _COMMENT_BREAK_RE = re.compile(r"[\r\n：:，,；;。]+")
 _CONDITION_CUE_RE = re.compile(
-    r"(?i)(?<![A-Za-z])(?:OFF|ON)(?![A-Za-z])|→|高电平|低电平|每次|达到|接通|断开|清零|优先|进入RUN"
+    r"(?i)(?<![A-Za-z常])(?:OFF|ON)(?![A-Za-z])|→|高电平|低电平|每次|达到|接通|断开|"
+    r"清零(?:并|后|再|时|且)|(?:则|就|时|后|并|再)清零|优先|进入RUN"
 )
 _SURROUNDING_QUOTES = "\"'“”‘’「」『』"
 

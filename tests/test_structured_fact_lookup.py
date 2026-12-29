@@ -16,30 +16,26 @@ from hypothesis import given, settings, strategies as st
 def test_exact_corpus_lookup_keeps_every_explicit_target_and_source_variant(monkeypatch):
     from knowledge import fact_corpus
 
-    class Cursor:
-        def __init__(self, rows):
-            self.rows = rows
-        def fetchone(self):
-            return self.rows[0] if self.rows else None
-        def fetchall(self):
-            return self.rows
-
-    class Connection:
-        def execute(self, query, arguments=()):
-            if "key='corpus_kind'" in query:
-                return Cursor([(fact_corpus.CORPUS_KIND,)])
-            if "key='fact_bundle_version'" in query:
-                return Cursor([])
-            target = arguments[1]
-            # A shared target can have more than fifty independent source
-            # conditions; the later explicit target must also survive.
-            count = 55 if target == 'MOV' else 1
-            return Cursor([{'id': f'{target}:{i}', 'payload_json': '{"metadata":{}}'}
-                           for i in range(count)])
-
-    monkeypatch.setattr(fact_corpus, 'chunk_result', lambda row, *args: dict(row))
-    result = fact_corpus.resolve('instruction', ['MOV', 'ANDF'],
-                                plc_model='FX3U', connection=Connection())
+    # Use SQLite for metadata, provenance queries and the same join/order as a shipped store.
+    from contextlib import closing
+    with closing(sqlite3.connect(':memory:')) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE meta(key TEXT, value TEXT);
+            CREATE TABLE chunks(id TEXT PRIMARY KEY);
+            CREATE TABLE facts(id TEXT, kind TEXT, target TEXT, plc_model TEXT,
+                               chunk_id TEXT, payload_json TEXT);
+        """)
+        connection.execute("INSERT INTO meta VALUES ('corpus_kind', ?)", (fact_corpus.CORPUS_KIND,))
+        for op, count in [('MOV', 55), ('ANDF', 1), ('LD', 1)]:
+            for n in range(count):
+                ident = f'{op}:{n}'
+                connection.execute('INSERT INTO chunks VALUES (?)', (ident,))
+                connection.execute('INSERT INTO facts VALUES (?,?,?,?,?,?)',
+                                   (ident, 'instruction', op, 'FX3U', ident, '{"metadata":{}}'))
+        monkeypatch.setattr(fact_corpus, 'chunk_result', lambda row, *a, **kw: dict(row))
+        result = fact_corpus.resolve('instruction', ['MOV', 'ANDF'], plc_model='FX3U', connection=connection)
+    assert {r['id'] for r in result} == {f'MOV:{n}' for n in range(55)} | {'ANDF:0'}
     assert len(result) == 56
     assert result[-1]['id'] == 'ANDF:0'
 
@@ -262,7 +258,7 @@ def test_broad_rrf_scores_only_candidate_channel_ranks(monkeypatch, tmp_path, qu
     monkeypatch.setattr(core, "_schema", lambda *a: {"chunks": {}})
     monkeypatch.setattr(core, "_load_meta", lambda *a: {})
     monkeypatch.setattr(core, "_fetch_chunks", lambda *a: rows)
-    monkeypatch.setattr(core, "_chunk_result", lambda row, *a: row)
+    monkeypatch.setattr(core, "_chunk_result", lambda row, *a, **kw: row)
     monkeypatch.setattr(core, "_fts_match_quality", lambda *a: (1.0, []))
     monkeypatch.setattr(core, "_broad_metadata_references", lambda *a, **k: [
         {"kind": "id", "value": "metadata", "match_type": "manual_section", "matched": "", "rank": 0},
@@ -518,7 +514,9 @@ def test_process_facts_resolve_official_operating_sections_and_preserve_raw_sour
             assert row["structured_lookup"] is True
     fx5 = resolve_process_records(needs, plc_model='FX5U')
     assert {r['fact_target'] for r in fx5} == {'FIRST_SCAN','TIMER'}
-    assert all(r['plc_models'] == ['FX5U'] and r['revision'] in {'AG','AB'} for r in fx5)
+    assert all(r['plc_models'] == ['FX5U'] for r in fx5)
+    assert {r['fact_target']: (r['manual_number'], r['revision']) for r in fx5} == {
+        'FIRST_SCAN': ('JY997D55401', 'AH'), 'TIMER': ('JY997D55801', 'AC')}
     first = json.loads(next(r['text'] for r in fx5 if r['fact_target']=='FIRST_SCAN'))
     assert first['conditions'] == {'program_type':'scan','initial_execution_program':False}
     timer = json.loads(next(r['text'] for r in fx5 if r['fact_target']=='TIMER'))
@@ -676,7 +674,13 @@ def test_instruction_lanes_split_common_semantics_target_overlay_and_runtime():
     assert {slot["role_status"] for slot in add_fx3["operand_slots"]} == {"source_verified"}
     assert {slot["symbol_status"] for slot in add_fx3["operand_slots"]} == {"source_verified"}
     assert {slot["device_class_status"] for slot in add_fx3["operand_slots"]} == {"unresolved"}
-    assert {slot["role_status"] for slot in add_fx5["operand_slots"]} != {"source_verified"}
+    assert {slot["role_status"] for slot in add_fx5["operand_slots"]} == {"source_verified"}
+    assert [slot["role"] for slot in add_fx5["operand_slots"]] == ["read", "read", "write"]
+    for model, book, rev, pages in (("FX3U", "JY997D16601", "R", {273, 274}),
+                                    ("FX5U", "JY997D55801", "AC", {218, 219})):
+        contract = resolve_instruction_contract({"opcode": "ADD"}, plc_model=model)
+        assert {(s["manual"], s["revision"], s["pdf_page"]) for s in contract["sources"]} == {
+            (book, rev, p) for p in pages}
     assert add_fx3["target_applicability"]["target_model"] == "FX3U"
     assert add_fx5["target_applicability"]["target_model"] == "FX5U"
     assert add_fx3["runtime_semantics"]["special_devices"] == []
@@ -700,8 +704,12 @@ def test_sparse_lane_view_omits_empty_target_and_runtime_but_keeps_real_runtime_
             plc_model="FX3U",
         )
     )
-    assert len(add) == 1
+    assert len(add) == 2
     assert add[0].startswith("OPERAND_SEMANTICS:")
+    assert add[1].startswith("TARGET_APPLICABILITY:")
+    continuous = json.loads(add[1].split(": ", 1)[1])
+    assert continuous["execution_form"] == "continuous"
+    assert continuous["execution_form_status"] == "source_verified"
     pulse = instruction_lane_prompt_lines(resolve_instruction_lanes("DADDP", plc_model="FX3U"))
     target = json.loads(next(line for line in pulse if line.startswith("TARGET_APPLICABILITY:")).split(": ", 1)[1])
     assert target["execution_form"] == "pulse"
@@ -736,10 +744,12 @@ def test_model_facing_instruction_fact_uses_split_lane_headers():
     ]
 
 
-def test_local_instruction_fallback_keeps_contract_and_step_width_provenance_separate(tmp_path, monkeypatch):
+def test_local_instruction_fallback_keeps_contract_and_step_width_provenance_separate(monkeypatch):
     # Exercise a genuinely unavailable manual index, not a particular mnemonic
     # that happened to be missing from a prior catalogue revision.
-    monkeypatch.setattr(index_access, "index_path", lambda: tmp_path / "not-installed.sqlite")
+    from knowledge import fact_corpus
+    monkeypatch.setattr(index_access, "index_path", lambda: None)
+    monkeypatch.setattr(fact_corpus, "runtime_index_path", lambda kind=None: None)
     rows = resolve_instruction_records(
         [{"opcode": "RST", "base_opcode": "RST", "operands": ["D10"]}],
         plc_model="FX3U",
@@ -760,8 +770,10 @@ def test_fx3u_contract_promotions_do_not_leak_into_fx5u_structured_facts():
     expected = DEFAULT_INSTRUCTION_REGISTRY.describe_contract("MOV", cpu="FX5U")
     actual = resolve_instruction_contract({"opcode": "MOV"}, plc_model="FX5U")
     assert actual == expected
-    assert actual["verified_fields"] == []
-    assert actual["contract_level"] != "signature_verified"
+    assert {"arity", "operand_roles", "operand_order", "execution_form"} <= set(actual["verified_fields"])
+    assert actual["contract_level"] == "signature_verified"
+    assert {(s["manual"], s["revision"], s["pdf_page"]) for s in actual["sources"]} == {
+        ("JY997D55801", "AC", 403), ("JY997D55801", "AC", 404)}
 
 
 def test_structured_step_width_uses_shared_owner_for_instruction_instance():
@@ -1480,7 +1492,7 @@ def test_exact_instruction_residual_broad_retrieval_uses_instruction_prefilter(m
     def broad_lookup(*args, **kwargs):
         calls.append((args, kwargs))
         assert kwargs.get("exclude_chunk_types") == ("instruction",)
-        assert kwargs.get("exclude_structured_kinds") == ()
+        assert kwargs.get("exclude_structured_kinds") == ("error",)
         return []
 
     monkeypatch.setattr(retriever, "retrieve_knowledge", broad_lookup)
@@ -1493,6 +1505,7 @@ def test_exact_instruction_residual_broad_retrieval_uses_instruction_prefilter(m
     assert receipt["residual_retrieval"] is True
     assert receipt["residual_pre_filters"] == {
         "exclude_chunk_types": ["instruction"],
+        "exclude_structured_kinds": ["error"],
     }
 
 
@@ -1653,9 +1666,20 @@ def test_fx5u_family_and_boundary_questions_deliver_official_type_evidence(
     response=_search_plc_manual(ToolContext(project={'plc_model':'FX5U'}), {
         'query':f'FX5U 的 {target} 是什么软元件？请给出该型号的官方定义、用途及限制。', 'top_k':5,'debug':True})
     row=response['results'][0]
+    if target in ('SM0', 'SD0'):
+        assert row['manual_number']=='JY997D55401' and row['revision']=='AH'
+        assert row['pdf_page']==(841 if family=='SM' else 868)
+        value=row['fact_packet']['value']
+        assert value['access']=='read' and value['address']==target and value['cpu']=='FX5U'
+        assert value['definition']['meaning']==('latest_self_diagnostic_error' if family=='SM'
+                                                else 'latest_self_diagnostic_error_code')
+        # A specific definition may lead the generic type citation. The
+        # older family chapter still does not establish an individual device.
+        row=response['results'][1]
     assert row['manual_number']=='JY997D55401' and row['revision']=='AG'
-    assert any(definition.casefold() in evidence['text'].casefold()
-               and evidence.get('manual_number')=='JY997D55401' for evidence in response['results'])
+    assert any(definition.casefold() in evidence.get('text','').casefold()
+               and evidence.get('manual_number')=='JY997D55401' and evidence.get('revision')=='AG'
+               for evidence in response['results'])
     assert row['content_status']=='complete' and 'FX5U' in row['plc_models'].split(',')
     if address_kind!='family':
         assert row['device_definition_status']=='unverified'
@@ -2042,7 +2066,8 @@ def test_overlapping_cpu_packets_cannot_hide_conflicting_behaviour():
                 'value': {'edge': edge}}]}}
         records.append({'text': json.dumps(packet)})
     assert _instruction_aspects(records, ['execution'], plc_model='FX3U', language=None,
-                                query='ANDP edge') == [{'aspect': 'execution', 'status': 'unresolved'}]
+                                query='ANDP edge') == [{'aspect': 'execution', 'status': 'unresolved',
+                                                       'gap_reasons': ['source_conflict']}]
 
 
 @pytest.mark.parametrize('query,language,expected', [
@@ -2050,12 +2075,21 @@ def test_overlapping_cpu_packets_cannot_hide_conflicting_behaviour():
     ('EN/ENO', 'fbd', {'FBD.CALL.ENENO'}),
     ('FBD 主程序调用 ST FB 的 EN/ENO', 'fbd', {'ST.CALL.ENENO', 'FBD.CALL.ENENO'}),
 ])
-def test_language_targets_keep_both_sides_of_a_mixed_language_call(monkeypatch, query, language, expected):
+@pytest.mark.parametrize('qualified', [True, False])
+def test_language_targets_keep_both_sides_of_a_mixed_language_call(monkeypatch, query, language, expected, qualified):
     from knowledge.structured_facts import structured_fact_targets
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
-    monkeypatch.setattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_facts', [
-        {'target': target, 'aliases': ['EN/ENO']} for target in ['ST.CALL.ENENO', 'FBD.CALL.ENENO']])
+    features = {
+        lang + '.CALL.ENENO': dict(target=lang + '.CALL.ENENO', language=lang.lower(),
+                                   aliases=[lang + ' EN/ENO' if qualified else 'EN/ENO'])
+        for lang in ('ST', 'FBD')}
+    monkeypatch.setattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_facts', list(features.values()))
+    monkeypatch.setattr(DEFAULT_INSTRUCTION_REGISTRY, 'language_feature',
+                        lambda target, *, cpu: features.get(target) if cpu == 'FX3U' else None)
     assert set(structured_fact_targets(query, plc_model='FX3U', language=language)['language_features']) == expected
+    assert structured_fact_targets(query, plc_model='FX5U', language=language)['language_features'] == []
+    if qualified:
+        assert structured_fact_targets('EN/ENO', plc_model='FX3U')['language_features'] == []
 
 
 def test_zero_supplementary_slots_keeps_explicit_targets_in_generation():

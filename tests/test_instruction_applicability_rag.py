@@ -2,6 +2,8 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+from functools import cache
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import json
 import re
@@ -314,6 +316,7 @@ def test_iqf_standard_and_module_declarations_are_source_scoped(text, outline, e
     assert instruction_declaration_names(text, outline, 'programming') == expected
 
 
+@pytest.mark.private_materials
 def test_iqf_part5_declared_inventory_covers_every_source_function():
     """The explicit manual inventory, not the parser's own output, is expected."""
     from knowledge.instruction_document import instruction_declaration_names
@@ -368,6 +371,7 @@ def test_iqf_function_block_declarations_require_literal_source_names(text, expe
         'programming') == expected
 
 
+@pytest.mark.private_materials
 def test_iqf_part6_declared_inventory_covers_every_source_function_block():
     from knowledge.instruction_document import instruction_declaration_names
     base = set('SR RS R_TRIG F_TRIG CTU CTD CTUD TP TP_10 TON TON_10 TOF TOF_10'.split())
@@ -390,9 +394,12 @@ def test_iqf_part6_declared_inventory_covers_every_source_function_block():
 
 
 
-_HEADER_WITNESS = json.loads((private_path('tests/fixtures/mitsubishi_manual_headers.json')).read_text('utf8'))['pages']
+@cache
+def _load_header_witness():
+    return json.loads((private_path('tests/fixtures/mitsubishi_manual_headers.json')).read_text('utf8'))['pages']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('manual_id,page_number,expected', [
     ('fx5_programming_ab', 236, {'FX5S': 'supported', 'FX5UJ': 'supported',
                                'FX5U': 'supported', 'FX5UC': 'supported'}),
@@ -476,7 +483,8 @@ def test_cpu_mentions_do_not_hide_literal_latch_device_references(text, expected
     assert route_analysis_request(text).devices == expected
 
 
-@pytest.mark.parametrize('witness', _HEADER_WITNESS, ids=lambda w: f"{w['manual_id']}:{w['pdf_page']}")
+@pytest.mark.private_materials
+@pytest.mark.parametrize('witness', private_cases(_load_header_witness), ids=lambda w: f"{w['manual_id']}:{w['pdf_page']}")
 def test_manual_header_models_match_independent_native_pdf_witness(witness):
     from knowledge.manual_applicability import extract_header_applicability
     sources = json.loads(Path(private_path('resources/knowledge/sources.json')).read_text('utf8'))['manuals']
@@ -635,6 +643,7 @@ def test_exact_fact_lookup_obeys_independent_source_header_examples(model,opcode
         assert any(model in r.get('source_applicability',{}).get('conditional_models',[]) for r in rows)
 
 
+@pytest.mark.private_materials
 def test_feature_manual_scopes_keep_specific_cpu_differences():
     with sqlite3.connect(_database()) as connection:
         scopes = {mid:set(models.split(',')) for mid,models in connection.execute('SELECT manual_id,plc_models FROM manuals')}
@@ -645,6 +654,7 @@ def test_feature_manual_scopes_keep_specific_cpu_differences():
     assert 'Q03UDV' in scopes['sh080811engy'] and 'Q03UD' not in scopes['sh080811engy']
 
 
+@pytest.mark.private_materials
 def test_structured_operand_applicability_is_extracted_from_official_tables():
     fmov = _operands("FMOV")
     destination = next(item for item in fmov if item.get("position") == "D")
@@ -656,6 +666,7 @@ def test_structured_operand_applicability_is_extracted_from_official_tables():
     assert "M" in first.get("applicable_devices", [])
 
 
+@pytest.mark.private_materials
 def test_structured_operand_rows_are_globally_well_formed():
     """Manual-table headers and PDF extraction debris must not become operands."""
     with sqlite3.connect(_database()) as connection:

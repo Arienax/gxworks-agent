@@ -229,6 +229,12 @@ def _fx_literal_codes(op, index, args, *, profile, plc_model=None):
         counter = re.fullmatch(r'C([0-9]+)', args[0])
         if counter is None or int(counter[1]) < 200:
             codes -= {0xe9, 0xeb}
+    if (profile == 'fx3u' and str(plc_model).upper() in ('FX3U', 'FX3UC', 'FX3U/FX3UC')
+            and ((op in ('$+', '$+P') and len(args) == 3 and index in (0, 1))
+                 or (op == '$MOVP' and len(args) == 2 and index == 0))):
+        # GX Works2 CPU 520 accepts 0xEE in either concatenation source,
+        # including two text tokens. No such form was observed for D.
+        codes.add(0xee)
     if (op in {'DEADD', 'DEADDP'} and index in {0, 1}
             and (profile != 'fx3u' or plc_model != 'FX3U')):
         # Only CPU520 supplies independent H32 observations for these two

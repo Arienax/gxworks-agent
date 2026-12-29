@@ -17,6 +17,14 @@ Codex 的 `functions.exec` 读取资料时，每次只输出一页，设置 `max
 
 `implementation_review.context_document` 使用文档 ID，不能填 `generation_context_id`。手册引用必须与实际查询及使用相符；完整交付也不等于手册包含了所有想知道的知识。
 
+## 保存回执中的整理明细
+
+`data.normalization.skipped_summary` 只统计成功保存后收起的结构保留项。`skipped` 中的未决项和 `changes` 仍需逐项查看。待确认、行为草稿、原生诊断、失败及未知状态保留原明细。保存、编译、冷重开和行为结果分别看对应回执。
+
+需要核对原序时，按 `data.next_actions` 中的读取动作取回明细。direct 调 `gxworks_read_context_unit(id=detail_ref)`，compact 已包装成 `gxworks_read`，按给出的 `arguments` 调用即可。每页的 `data.offset` 从零开始，`data.total` 是两组记录的总数。分别按顺序拼接 `data.normalization.skipped` 和 `changes`，用 `data.next_ref` 作为下一页的 `id`。不要把明细混入知识批量读取的 `ids`。
+
+`data.normalization_detail.expires_at` 为 Unix 秒。默认有效期为 24 小时，`lifetime=session` 的引用随 standalone 会话结束失效。使用原调用身份和保存版本，GX3 文件还要匹配输入与输出快照。遇到 `DETAIL_EXPIRED` 或 `DETAIL_UNAVAILABLE` 时核对原回执和工程状态，勿为恢复明细重复写入。
+
 ## 判读官方手册定位与生成上下文
 
 `search_plc_manual` 和生成输入中的 `manual_references` 返回待核对的官方手册位置。用 `manual_id` 和 `pdf_pages` 调用 `read_official_manual_pages`，在 `data.pages` 读取 `text`，需要图表时用 `render_images=true` 取得 `image_path`。服务端缓存 PDF，`download_if_missing=false` 可限制为只读缓存。`text_truncated` 表示该页文本达到上限，可用渲染图核对剩余内容。遇到 `legacy_fallback_from` 时，以目标手册确认原生名称和适用条件。[手册流程](../SKILL.md#官方手册定位与生成上下文)

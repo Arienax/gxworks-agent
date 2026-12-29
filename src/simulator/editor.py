@@ -49,8 +49,10 @@ def edit_suite(value, command, plc_model):
     elif command.get("action") == "add_step":
         index = command["test_index"]
         test = suite["tests"][index]
-        at = test["steps"][-1]["at_ms"] + 100 if test["steps"] else 0
-        test["steps"].append({"id": "step_" + uuid4().hex, "at_ms": at,
+        previous = test["steps"][-1] if test["steps"] else None
+        timing = ({"after_ms": 100} if previous and ("after_ms" in previous or previous.get("wait_for"))
+                  else {"at_ms": previous["at_ms"] + 100 if previous else 0})
+        test["steps"].append({"id": "step_" + uuid4().hex, **timing,
                               "set": {}, "expect": [], "wait_for": []})
     else:
         raise TestCaseValidationError("unsupported simulation draft command")

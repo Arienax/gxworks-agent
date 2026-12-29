@@ -5,6 +5,7 @@ import ast
 from pathlib import Path
 import pytest
 from architecture_imports import core_paths, dependency_violations, module_references
+from tests.fixture_cache import SOURCE_CACHE
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +13,70 @@ SOURCE_ROOT = ROOT / "src"
 
 def _imports(path):
     return [module for _line, module in module_references(path, SOURCE_ROOT)]
+
+
+def _finally_exits(tree):
+    def exits(node, in_loop=False):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        if isinstance(node, ast.Return) or (not in_loop and isinstance(node, (ast.Break, ast.Continue))):
+            yield node
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            for stmt in node.body:
+                yield from exits(stmt, True)
+            # The loop's else suite can still break or continue an enclosing loop.
+            for stmt in node.orelse:
+                yield from exits(stmt, in_loop)
+        else:
+            for child in ast.iter_child_nodes(node):
+                yield from exits(child, in_loop)
+
+    # Both try and try* have a finalbody. Inspect nested finally suites independently.
+    return {
+        exit_node
+        for node in ast.walk(tree)
+        for stmt in getattr(node, "finalbody", ())
+        for exit_node in exits(stmt)
+    }
+
+
+def test_finally_cannot_suppress_pending_exceptions():
+    violations = sorted(
+        f"{path.relative_to(ROOT)}:{node.lineno} {type(node).__name__.lower()} exits finally"
+        for path in SOURCE_ROOT.rglob("*.py")
+        for node in _finally_exits(SOURCE_CACHE.tree(path))
+    )
+    assert not violations, "\n".join(violations)
+
+
+def test_finally_exits_respect_loop_and_definition_scopes():
+    source = """
+async def run():
+    while active:
+        try:
+            work()
+        finally:
+            def helper():
+                return 1
+            class Retry:
+                async def stop(self):
+                    return
+            for attempt in range(5):
+                if ready():
+                    break
+                continue
+            else:
+                break  # exits finally
+            async for item in items:
+                if item:
+                    return item  # exits finally
+                try:
+                    work()
+                finally:
+                    continue  # exits finally
+"""
+    expected = {i for i, line in enumerate(source.splitlines(), 1) if line.endswith("# exits finally")}
+    assert {node.lineno for node in _finally_exits(ast.parse(source))} == expected
 
 
 @pytest.mark.parametrize("package", ["model_runtime", "plc", "rendering", "integrations/mcp"])

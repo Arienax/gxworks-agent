@@ -320,6 +320,7 @@ class SimulatorScenarioStepReceipt:
     values: dict[str, int]
     mismatches: dict[str, dict[str, int]]
     diagnostics: SimulatorDiagnostics | None
+    milliseconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -732,6 +733,12 @@ def _menu_items(worker: WorkerReceipt, method: str, key: int | None = None) -> t
     raise GxWorks3Error("invalid_catalog", f"Invalid {method} result for {key}.", worker)
 
 
+def _native_project_identity(model):
+    """The project header names the native menu. Manual lookup keeps the requested CPU."""
+    alias = gx3_native_menu_alias(model)
+    return gx3_target_identity(alias.name if alias else model)
+
+
 def _native_cpu(catalog: NativeCatalog, cpu: str) -> NativeCpu:
     alias = gx3_native_menu_alias(cpu)
     if alias:
@@ -816,8 +823,8 @@ def _scenario_values(cpu, values, *, writing=False):
 
 
 def validate_scenario_steps(plc_model, steps):
-    """Validate a proposed run without launching a native worker."""
-    _scenario_plan(_simulator_cpu(plc_model, scenario=True), steps)
+    """Return the normalized plan without launching a native worker."""
+    return _scenario_plan(_simulator_cpu(plc_model, scenario=True), steps)
 
 
 def _scenario_plan(cpu, steps):
@@ -916,7 +923,7 @@ def _scenario_receipt(worker, plan, directory):
         mismatches = {device: {"expected": value, "actual": values[device]}
                       for device, value in step.expect.items() if completed and values[device] != value}
         results.append(SimulatorScenarioStepReceipt(index, step.label, completed and not mismatches,
-                                                   values, mismatches, step_diagnostics))
+                                                   values, mismatches, step_diagnostics, call.milliseconds))
         if not completed:
             failed_step = index
             code = code or "invalid_worker_result"
@@ -929,6 +936,8 @@ def _scenario_receipt(worker, plan, directory):
     if code is None and any(step.mismatches for step in results):
         code = "assertion_mismatch"
     status = "failed" if code else "passed"
+    if code is None and not any(step.expect for step in plan):
+        status, code = "executed", "no_behavioral_assertions"
     simulation = SimulationReceipt(status, code, active, _passed(start, _ALREADY_SIMULATING),
                                    stopped=stopped, diagnostics=diagnostics)
     return SimulatorScenarioReceipt(status, code, simulation, worker, directory, tuple(results), failed_step,
@@ -1108,9 +1117,7 @@ class GxWorks3Adapter:
         from gx3.offline_project import read_gx3_project
         from .project_xml import declaration_import_xml
 
-        identity = gx3_target_identity(plc_model)
-        if alias := gx3_native_menu_alias(plc_model):
-            identity = gx3_target_identity(alias.name)
+        identity = _native_project_identity(plc_model)
         if identity is not None and is_parameter_only(identity[1]):
             raise GxWorks3Error("parameter_only_target", f"{identity[1]} is a parameter-only remote head.")
         if identity is not None and identity[1] in PROTECTED_DEFAULT_CPUS:
@@ -1293,8 +1300,19 @@ class GxWorks3Adapter:
 
     def import_ladder_and_reopen(self, source_path, save_output_path, ladder, *, plc_model, pou_name=None,
                                  mode="replace", local_labels=(), expected_comments=None, comment_context="MAIN",
-                                 timeout=DEFAULT_TIMEOUT, target=None, verify_fbs=()):
-        """Import LD source into a copy, then rebuild and verify its native round trip."""
+                                 timeout=DEFAULT_TIMEOUT, target=None, verify_fbs=(), check_program: bool = True):
+        """Import LD into a copy, rebuild and verify the native round trip.
+
+        As in compile_and_reopen_gx3, program checking is on by default.
+        Some MX projects reject that option even for empty LD. Only an
+        explicit False requests a build without the additional check.
+        Never silently retry a failed check with different settings.
+        """
+        if type(check_program) is not bool:
+            raise GxWorks3Error("invalid_check_program", "check_program must be a boolean.")
+        identity = _native_project_identity(plc_model)
+        if identity is None:
+            raise GxWorks3Error("invalid_ladder_import", f"Unknown GX Works3 CPU: {plc_model}.")
         from gx3.ld_mld import LadderFbCall, LadderFunCall
         from gx3.fb_files import FBFileEdit
         from gx3.models import GX3FormatError
@@ -1327,12 +1345,13 @@ class GxWorks3Adapter:
                 # ExportProjectXml can emit only END instead of the unconverted grids.
                 # Rebuild a copy to materialize current LD edits before merging bodyMLD.
                 prepared_dir = directory / "append-source"
-                prepared, source = self._compile_ladder_export(installation, prepared_dir, source, timeout)
+                prepared, source = self._compile_ladder_export(installation, prepared_dir, source, timeout,
+                                                               check_program=check_program)
                 if not self._ladder_export_available(prepared):
                     return replace(prepared, status="failed", code="ladder_append_source_compile_failed",
                                    import_version=version)
                 export = prepared_dir / "cold" / "compiled.xml"
-                if gx3_target_identity(prepared.cold_reopen.cpu) != gx3_target_identity(plc_model):
+                if gx3_target_identity(prepared.cold_reopen.cpu) != identity:
                     raise GxWorks3Error("ladder_export_failed", "Exported LD Program uses a different CPU.",
                                         prepared.cold_reopen.worker)
             else:
@@ -1344,7 +1363,7 @@ class GxWorks3Adapter:
                                      project_path=_windows_path(copied), xml_path=_windows_path(export))
                 actual, _ = _describe(readback)
                 if (readback.code or not _passed(readback.call("CloseProject"))
-                        or gx3_target_identity(actual) != gx3_target_identity(plc_model)
+                        or gx3_target_identity(actual) != identity
                         or _xml_receipt(readback, export, keep=False).status != "passed"):
                     raise GxWorks3Error("ladder_export_failed", "Could not export the current LD Program for this CPU.", readback)
             try:
@@ -1379,7 +1398,7 @@ class GxWorks3Adapter:
                 stage = directory / "referenced"
                 stage.mkdir()
                 built, intermediate = self._compile_copy(
-                    installation, stage, source, timeout, export_xml=True, check_program=True,
+                    installation, stage, source, timeout, export_xml=True, check_program=check_program,
                     expected_comments={}, comment_context=comment_context, keep_diagnostics=False,
                     project_import=(temporary, refreshed), include_pou_download_metadata=False)
                 if built.status != "passed":
@@ -1404,7 +1423,7 @@ class GxWorks3Adapter:
                                                           check_warnings=built.compile.check_warnings,
                                                           cold_reopen=built.cold_reopen.status))
             result, saved = self._compile_copy(
-                installation, directory, source, timeout, export_xml=True, check_program=True,
+                installation, directory, source, timeout, export_xml=True, check_program=check_program,
                 expected_comments=expected_comments or {}, comment_context=comment_context, keep_diagnostics=False,
                 project_import=(final_payload, () if staging else refreshed), incremental=bool(staging),
                 verify_warm_download=any(isinstance(line, (LadderFbCall, LadderFunCall)) for line in ladder.instructions),
@@ -1469,9 +1488,9 @@ class GxWorks3Adapter:
             publish_new_gx3(saved, output)
             return replace(result, save=replace(result.save, artifact=replace(result.save.artifact, path=output)))
 
-    def _compile_ladder_export(self, installation, directory, source, timeout):
+    def _compile_ladder_export(self, installation, directory, source, timeout, *, check_program=True):
         directory.mkdir()
-        return self._compile_copy(installation, directory, source, timeout, export_xml=True, check_program=True,
+        return self._compile_copy(installation, directory, source, timeout, export_xml=True, check_program=check_program,
                                   expected_comments={}, comment_context="MAIN", keep_diagnostics=False)
 
     @staticmethod

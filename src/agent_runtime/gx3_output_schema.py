@@ -35,7 +35,7 @@ _LINT_FINDING = {"type": "object", "required": ["code", "device", "reference_cou
                  "properties": {"code": _TEXT, "device": _TEXT, "reference_count": _COUNT, "references": _OBJECTS,
                                 "severity": {"enum": ["info", "warning"]}, "first_read_pos": {"type": "number"},
                                 "first_write_pos": {"type": "number"}, "note": _TEXT, "message": _TEXT,
-                                "interlock": _TEXT, "comment": _TEXT, "rungs": _OBJECTS,
+                                "interlock": _TEXT, "comment": _TEXT, "rungs": _OBJECTS, "rung_count": _COUNT,
                                 "guarded_branches": {"type": "array", "items": _COUNT},
                                 "unguarded_branches": {"type": "array", "items": _COUNT},
                                 "states": {"type": "array", "items": {"type": "integer"}},
@@ -68,6 +68,8 @@ _WRITE_REVIEW = {"type": "object", "required": ["target_count", "targets", "trun
 _STATIC_PROPERTIES = {**_STATIC_CHECK, "bit_write_review": _WRITE_REVIEW, "source_corrections": _OBJECTS}
 _LD_DIAGNOSTIC = {"type": "object", "required": ["rung_index", "path", "code", "message", "suggestion"],
                   "properties": {"rung_index": _NULLABLE_COUNT, "path": _TEXT, "code": _TEXT,
+                                 "severity": {"enum": ["warning", "error"]}, "addresses": _TEXTS,
+                                 "network_refs": _TEXTS, "evidence": _TEXTS,
                                  "message": _TEXT, "suggestion": _TEXT}}
 _LD_SUMMARY = {"type": "object", "required": ["rung_index", "output_count"],
                "properties": {key: _COUNT for key in ("rung_index", "width", "height", "output_count")} | {"comment": _TEXT}}
@@ -203,12 +205,18 @@ _SIMULATOR_NATIVE_DIAGNOSTIC = {"type": "object", "properties": {
 }}
 _SCENARIO_STEP = {
     "index": _COUNT, "label": _NULLABLE_TEXT, "passed": _FLAG, "values": _SIMULATION["values"],
+    "writes": _OBJECT, "assertions": _OBJECTS, "requested_wait_ms": _COUNT,
+    "milliseconds": {"type": ["number", "null"], "minimum": 0},
+    "actual_elapsed_ms": {"type": ["number", "null"], "minimum": 0},
     "mismatches": {"type": "object", "maxProperties": 64, "additionalProperties": {
         "type": "object", "required": ["expected", "actual"], "properties": {"expected": _COUNT, "actual": _COUNT}}},
     "diagnostics": _SIMULATION["simulation"]["properties"]["diagnostics"],
 }
 _SCENARIO_COVERAGE = dict.fromkeys(("exercised_inputs", "constant_inputs", "unexercised_inputs",
-                                  "unexercised_outputs", "coverage_warnings"), _TEXTS)
+                                  "unexercised_outputs", "coverage_warnings", "written_outputs",
+                                  "self_written_assertions", "independent_assertions"), _TEXTS)
+_SCENARIO_COVERAGE.update(dict.fromkeys(("assertion_count", "invariant_count", "self_written_assertion_count",
+                                         "independent_assertion_count"), _COUNT))
 
 
 def gx3_output_schema(name):
@@ -222,7 +230,9 @@ def gx3_output_schema(name):
                                "properties": {**_SIMULATION, "native_diagnostic": _SIMULATOR_NATIVE_DIAGNOSTIC}})
     if name == "run_gx3_simulator_scenario":
         detail = {key: _SIMULATION[key] for key in ("cpu", "status", "code", "simulation", "evidence_boundary")}
-        detail.update(passed=_FLAG, failed_step={"type": ["integer", "null"], "minimum": 0, "maximum": 31},
+        detail.update(passed=_FLAG, verified=_FLAG, verification_status=_TEXT,
+                      status={"enum": ["passed", "failed", "executed"]},
+                      failed_step={"type": ["integer", "null"], "minimum": 0, "maximum": 31},
                       coverage={"type": "object", "required": list(_SCENARIO_COVERAGE),
                                 "properties": _SCENARIO_COVERAGE},
                       steps={"type": "array", "maxItems": 32, "items": {

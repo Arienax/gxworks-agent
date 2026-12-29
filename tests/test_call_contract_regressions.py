@@ -21,6 +21,8 @@ from application.confirmed_generation_context import (
     project_confirmed_specification,
 )
 from application.generation import GenerationDependencies, GenerationRequest, GenerationWorkflow
+from application.read_delivery import assemble_read_pages
+from knowledge.mode import is_references_only
 from plc.candidate_repair import GenerationError
 from plc.instructions import generation_app_instr_mnemonics
 from agent_runtime.plc_tools import build_default_tool_registry, build_tool_context
@@ -71,19 +73,38 @@ def opcode_enums(schema):
     return found
 
 
+def generation_document(context, arguments):
+    registry = build_default_tool_registry()
+    pages = []
+    while True:
+        result = registry.call("get_generation_context", arguments, context)
+        assert result["ok"], result
+        pages.append(result)
+        follow = result["data"]["delivery"]["next"]
+        if not follow:
+            return assemble_read_pages(pages)
+        arguments = follow["arguments"]
+
+
 @pytest.mark.parametrize("model", ["FX3U", "FX5U"])
 @pytest.mark.parametrize("editing", [False, True])
-def test_mcp_full_and_partial_opcode_enums_exactly_match_selected_registry(monkeypatch, model, editing):
+def test_mcp_full_and_partial_schema_match_selected_registry_and_protocol(monkeypatch, model, editing):
     monkeypatch.setattr(retrieval, "build_knowledge_context", lambda *a, **k: "")
     context = build_tool_context({"id": "schema", "plc_model": model},
                                  ladder=ladder() if editing else None)
-    result = build_default_tool_registry().call("get_generation_context", {}, context)
-    assert result["ok"], result
-    schema = result["data"]["output_contract"]["schema"]
-    enums = opcode_enums(schema)
-    assert enums and all(values == list(generation_app_instr_mnemonics(model)) for values in enums)
+    doc = generation_document(context, {})
+    schema = doc["generation_input"]["output_schema"]
     Draft202012Validator.check_schema(schema)
-    Draft202012Validator(schema).validate(ladder())
+    if editing:
+        from application.compact_protocol import compact_response_schema
+        assert schema == compact_response_schema(partial=True)
+        assert doc["output_contract"]["protocol"].startswith("compact_ladder/")
+        Draft202012Validator(schema).validate({"mode": "partial", "device_comments": [],
+            "delete_rung_ids": [], "r": [{"rung_id": 1, "c": [], "b": [{"i": ["X0"], "o": ["Y0"]}]}]})
+    else:
+        enums = opcode_enums(schema)
+        assert enums and all(values == list(generation_app_instr_mnemonics(model)) for values in enums)
+        Draft202012Validator(schema).validate(ladder())
 
 
 @pytest.mark.parametrize("model", ["FX3U", "FX5U"])
@@ -95,28 +116,38 @@ def test_compact_and_mcp_adapters_share_confirmed_facts_and_retrieval(monkeypatc
     monkeypatch.setattr(retrieval, "build_knowledge_context", retrieve)
     spec = specification(model)
     original = copy.deepcopy(spec)
+    packets = []
+
+    def capture(*args, **kwargs):
+        context = build_confirmed_generation_context(*args, **kwargs)
+        packets.append(context.wire_packet)
+        return context
+
+    monkeypatch.setattr(agent_b, "build_confirmed_generation_context", capture)
     compact_prompt = agent_b._build_agent_b_prompt(spec, model)
     compact_calls = copy.deepcopy(calls)
     calls.clear()
-    result = build_default_tool_registry().call("get_generation_context", {
-        "user_requirement": "PRIVATE_UNCONFIRMED_REQUEST: add a VFD and X9",
-    }, build_tool_context({"id": "semantics", "plc_model": model, "confirmed_spec": spec}))
-    assert result["ok"], result
-    data = result["data"]
-    assert calls == compact_calls and len(calls) == 1
-    compact_spec = json.JSONDecoder().raw_decode(compact_prompt.split("# Confirmed project specification\n", 1)[1])[0]
-    full_spec = json.JSONDecoder().raw_decode(data["generation_instructions"].split("# Confirmed project specification\n", 1)[1])[0]
-    assert compact_spec == full_spec == data["confirmed_spec"] == project_confirmed_specification(spec)
+    data = generation_document(build_tool_context({"id": "semantics", "plc_model": model, "confirmed_spec": spec}),
+        {"user_requirement": "PRIVATE_UNCONFIRMED_REQUEST: add a VFD and X9"})
+    assert calls == compact_calls and len(calls) == (0 if is_references_only() else 1)
+    compact = json.loads(packets[0]["messages"][1]["content"])
+    full = data["generation_input"]
+    if is_references_only():
+        assert compact["manual_references"] and compact["manual_references"] == full["manual_references"]
+    compact_spec = compact["confirmed_spec"]
+    assert compact_spec == full["confirmed_spec"] == project_confirmed_specification(spec)
     assert data["generation_request"] == CONFIRMED_GENERATION_REQUEST
     assert compact_spec["io_bindings"][0]["address"] == "X0"
     assert compact_spec["selected_approach"]["generation_contract"]["required_opcodes"] == ["SFTL"]
-    wire = compact_prompt + json.dumps(data)
+    wire = json.dumps([packets, data])
     for key in ("name", "description", "generation_guide"):
         assert compact_spec["selected_approach"][key] == spec["selected_approach"][key]
     for private in ("PRIVATE_HISTORY", "PRIVATE_CREDENTIAL", "PRIVATE_BINDING", "PRIVATE_UNCONFIRMED_REQUEST"):
         assert private not in wire
     assert spec == original
-    assert "Agent B compact" in compact_prompt and "Machine-readable output schema" in data["generation_instructions"]
+    assert compact_prompt == packets[0]["messages"][0]["content"]
+    assert "r" in compact["output_schema"]["properties"]
+    assert "rungs" in full["output_schema"]["properties"]
 
 
 def test_shared_snapshot_is_detached_and_edit_delta_and_baseline_are_retained():
@@ -254,7 +285,9 @@ def test_generation_runtime_fallback_is_bounded_and_keeps_history(tmp_path, monk
         [TextDelta(json.dumps({"st_code": "Y0 := X0;"}))]])
     result = GenerationWorkflow(GenerationRequest("Generate", target_mode="st", model_name="offline"), tmp_path,
         dependencies=GenerationDependencies(provider=provider)).run()
-    assert result["artifacts"] == {"st": "program.st"}
+    assert result["artifacts"] == {"st": "program.txt", "global_labels_csv": "global_labels.csv",
+                                   "source_candidate": "source_candidate.json"}
+    assert "Y0 := X0;" in (tmp_path / "program.txt").read_text(encoding="utf-8-sig")
     assert [r.stream for r in provider.requests] == [True, False]
     assert provider.requests[1] == replace(provider.requests[0], stream=False)
 
@@ -358,11 +391,10 @@ def test_explicit_bad_effort_is_not_silently_mapped_or_dropped():
 
 def test_a_promotion_ledger_loads_without_development_digests(tmp_path):
     """Missing development proofs grade the evidence; they do not reject the contract."""
-    import copy
     import json
     from pathlib import Path as _Path
 
-    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+    from plc.instructions import load_catalog_sources
 
     source = _Path("resources/instructions/mitsubishi/fx3u_contract_promotions.json")
     payload = json.loads(source.read_text(encoding="utf-8"))
@@ -374,7 +406,7 @@ def test_a_promotion_ledger_loads_without_development_digests(tmp_path):
     ledger = tmp_path / "promotions_without_proofs.json"
     ledger.write_text(json.dumps(payload), encoding="utf-8")
 
-    registry = copy.deepcopy(DEFAULT_INSTRUCTION_REGISTRY)
+    registry = load_catalog_sources(source.parent)
     promoted_forms = [opcode for row in payload["entries"] for opcode in row["forms"]]
     for opcode in promoted_forms:
         registry._cpu_contracts.pop(("mitsubishi", opcode, "FX3U"), None)

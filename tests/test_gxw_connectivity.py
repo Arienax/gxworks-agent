@@ -29,6 +29,7 @@ def _node(program, symbol):
     return matches[0]
 
 
+@pytest.mark.private_materials
 def test_sample_54_confirms_coincident_ports_connect_without_wire_record():
     program = _program(54)
     graph = build_connectivity_graph(program)
@@ -45,6 +46,7 @@ def test_sample_54_confirms_coincident_ports_connect_without_wire_record():
     assert graph.ports_connected(mov.offset, 2, y1.offset, 0)
 
 
+@pytest.mark.private_materials
 def test_sample_55_spaced_mov_io_creates_explicit_wires():
     program = _program(55)
     graph = build_connectivity_graph(program)
@@ -64,6 +66,7 @@ def test_sample_55_spaced_mov_io_creates_explicit_wires():
     assert graph.ports_connected(mov.offset, 3, d1.offset, 0)
 
 
+@pytest.mark.private_materials
 def test_sample_56_t_junction_uses_endpoint_on_segment_geometry():
     program = _program(56)
     graph = build_connectivity_graph(program)
@@ -79,6 +82,7 @@ def test_sample_56_t_junction_uses_endpoint_on_segment_geometry():
     assert not graph.ports_connected(x1.offset, 0, x1.offset, 1)
 
 
+@pytest.mark.private_materials
 def test_sample_57_interior_crossing_does_not_merge_wire_nets():
     program = _program(57)
     graph = build_connectivity_graph(program)
@@ -94,6 +98,7 @@ def test_sample_57_interior_crossing_does_not_merge_wire_nets():
     assert graph.net_for_wire(vertical.offset).index != graph.net_for_wire(horizontal.offset).index
 
 
+@pytest.mark.private_materials
 def test_sample_58_endpoint_on_wire_interior_merges_wire_nets():
     program = _program(58)
     graph = build_connectivity_graph(program)
@@ -238,6 +243,7 @@ def _independent_rewire_partition(*, third=True, second=True, input_symbol='Inpu
     return {frozenset(group) for group in groups}
 
 
+@pytest.mark.private_materials
 def test_visible_existing_calls_rewire_into_a_real_fanout_and_t_branch_with_exact_full_partition():
     from src.gxw.object_model import generate_object_project, read_project_context
     from src.gxw.visible_graph import prepare_graph_edit, verify_graph_edit
@@ -254,6 +260,7 @@ def test_visible_existing_calls_rewire_into_a_real_fanout_and_t_branch_with_exac
     assert len(before.program.wires) != len(after.program.wires)
 
 
+@pytest.mark.private_materials
 def test_visible_wire_edit_rejects_a_legal_same_type_but_wrong_call_connection():
     import copy
     import pytest
@@ -272,6 +279,7 @@ def test_visible_wire_edit_rejects_a_legal_same_type_but_wrong_call_connection()
         verify_graph_edit(raw, command, saved, prepared)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_native_offset_reordering_rebinds_the_next_action_from_whole_records():
     from copy import deepcopy
     from dataclasses import replace
@@ -302,6 +310,7 @@ def test_visible_graph_native_offset_reordering_rebinds_the_next_action_from_who
     assert coordinates.offset != int(command['actions'][1]['wire'][1:])
 
 
+@pytest.mark.private_materials
 def test_visible_graph_cannot_approve_an_unrelated_wire_opaque_field_change():
     from dataclasses import replace
     import pytest
@@ -323,6 +332,7 @@ def test_visible_graph_cannot_approve_an_unrelated_wire_opaque_field_change():
         verify_graph_edit(raw, command, damaged, prepared)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_requires_the_previous_complete_checkpoint_before_exposing_next_anchor():
     import pytest
     from src.gxw.models import GXWFormatError
@@ -334,6 +344,7 @@ def test_visible_graph_requires_the_previous_complete_checkpoint_before_exposing
         graph_edit_step(raw, prepared, 1)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_rejects_multiple_drivers_type_changes_and_wrong_port_direction():
     import copy
     import pytest
@@ -355,6 +366,7 @@ def test_visible_graph_rejects_multiple_drivers_type_changes_and_wrong_port_dire
             prepare_graph_edit(raw, bad)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_edit_sequences_follow_independent_topology_and_keep_opaque_records():
     from hypothesis import example, given, settings, strategies as st
     from src.gxw.object_model import generate_object_project, read_project_context
@@ -399,6 +411,7 @@ def test_visible_graph_edit_sequences_follow_independent_topology_and_keep_opaqu
     exercise()
 
 
+@pytest.mark.private_materials
 def test_visible_graph_checks_port_partition_when_all_nodes_and_wire_count_stay_the_same():
     import copy
     import pytest
@@ -423,6 +436,7 @@ def test_visible_graph_checks_port_partition_when_all_nodes_and_wire_count_stay_
         verify_graph_edit(raw, command, damaged, prepared)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_does_not_merge_an_unmentioned_wire_only_component():
     import copy
     import pytest
@@ -439,6 +453,7 @@ def test_visible_graph_does_not_merge_an_unmentioned_wire_only_component():
         prepare_graph_edit(raw, _rewire_command(raw, third=False))
 
 
+@pytest.mark.private_materials
 def test_visible_graph_rebinds_native_subdivided_wire_handles_at_the_next_checkpoint():
     from dataclasses import replace
     from src.gxw.models import Point
@@ -463,6 +478,7 @@ def test_visible_graph_rebinds_native_subdivided_wire_handles_at_the_next_checkp
     assert len(anchor['from']['segments']) == 2
 
 
+@pytest.mark.private_materials
 def test_visible_graph_unknown_record_damage_and_indistinguishable_node_duplicates_fail_closed():
     import struct
     from dataclasses import replace
@@ -488,6 +504,7 @@ def test_visible_graph_unknown_record_damage_and_indistinguishable_node_duplicat
         prepare_graph_edit(duplicate, command)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_invalid_identity_values_and_foreign_address_profile_are_rejected():
     import copy
     import pytest
@@ -511,6 +528,7 @@ def test_visible_graph_invalid_identity_values_and_foreign_address_profile_are_r
         prepare_graph_edit(raw, command, device_profile='L02')
 
 
+@pytest.mark.private_materials
 def test_visible_graph_retains_old_wire_opaque_fields_even_when_a_branch_splits_its_net():
     from dataclasses import replace
     import pytest
@@ -532,6 +550,7 @@ def test_visible_graph_retains_old_wire_opaque_fields_even_when_a_branch_splits_
         verify_graph_edit(raw, command, damaged, prepared)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_endpoints_never_bridge_distinct_blocks_with_identical_coordinates():
     from dataclasses import replace
     import pytest
@@ -563,6 +582,7 @@ def test_visible_graph_endpoints_never_bridge_distinct_blocks_with_identical_coo
         prepare_graph_edit(raw, command)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_deletes_native_coincident_terminals_without_deleting_their_declarations():
     from src.gxw.object_model import generate_object_project, read_project_context
     from src.gxw.visible_graph import graph_edit_step, prepare_graph_edit, verify_graph_edit
@@ -590,6 +610,7 @@ def test_visible_graph_deletes_native_coincident_terminals_without_deleting_thei
         assert verify_graph_edit(raw, command, saved, prepared)['status'] == 'matched'
 
 
+@pytest.mark.private_materials
 def test_visible_graph_moves_native_input_terminal_then_reconnects_the_same_formal():
     from src.gxw.object_model import generate_object_project, read_project_context
     from src.gxw.visible_graph import graph_edit_step, prepare_graph_edit, verify_graph_edit_step, verify_graph_edit
@@ -620,6 +641,7 @@ def test_visible_graph_moves_native_input_terminal_then_reconnects_the_same_form
     assert verify_graph_edit(raw, command, saved, prepared)['status'] == 'matched'
 
 
+@pytest.mark.private_materials
 def test_visible_graph_moving_a_call_changes_only_its_bbox_and_does_not_drag_old_wires():
     from dataclasses import replace
     from src.gxw.models import Rect
@@ -650,6 +672,7 @@ def test_visible_graph_moving_a_call_changes_only_its_bbox_and_does_not_drag_old
     assert verify_graph_edit(raw, command, saved, prepared)['status'] == 'matched'
 
 
+@pytest.mark.private_materials
 def test_visible_graph_deleted_terminal_identity_expires_and_current_offsets_are_rebound():
     import pytest
     from src.gxw.models import GXWFormatError
@@ -678,6 +701,7 @@ def test_visible_graph_deleted_terminal_identity_expires_and_current_offsets_are
             prepare_graph_edit(raw, {**command, 'actions': [command['actions'][0], action]})
 
 
+@pytest.mark.private_materials
 def test_visible_graph_terminal_deletion_cannot_delete_calls_and_move_positions_are_strict():
     import pytest
     from src.gxw.models import GXWFormatError
@@ -696,6 +720,7 @@ def test_visible_graph_terminal_deletion_cannot_delete_calls_and_move_positions_
             prepare_graph_edit(raw, command)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_moving_a_terminal_cannot_add_a_second_driver_or_change_a_net_type():
     import pytest
     from src.gxw.models import GXWFormatError
@@ -714,6 +739,7 @@ def test_visible_graph_moving_a_terminal_cannot_add_a_second_driver_or_change_a_
         prepare_graph_edit(raw, command)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_native_terminal_move_and_reconnect_sequences_keep_the_independent_port_partition():
     from hypothesis import example, given, settings, strategies as st
     from src.gxw.object_model import generate_object_project, read_project_context
@@ -753,6 +779,7 @@ def test_visible_graph_native_terminal_move_and_reconnect_sequences_keep_the_ind
     exercise()
 
 
+@pytest.mark.private_materials
 def test_visible_graph_reconnects_three_existing_calls_in_series_without_changing_other_nets():
     from src.gxw.object_model import generate_object_project
     from src.gxw.visible_graph import prepare_graph_edit, verify_graph_edit
@@ -773,6 +800,7 @@ def test_visible_graph_reconnects_three_existing_calls_in_series_without_changin
     assert verify_graph_edit(raw, command, saved, prepared)['status'] == 'matched'
 
 
+@pytest.mark.private_materials
 def test_visible_graph_joins_existing_branches_with_one_driver_and_keeps_the_exact_partition():
     from src.gxw.object_model import generate_object_project, read_project_context
     from src.gxw.visible_graph import prepare_graph_edit, verify_graph_edit
@@ -792,6 +820,7 @@ def test_visible_graph_joins_existing_branches_with_one_driver_and_keeps_the_exa
     assert verify_graph_edit(raw, command, saved, prepared)['status'] == 'matched'
 
 
+@pytest.mark.private_materials
 def test_visible_graph_complete_node_identity_does_not_normalize_a_different_native_string_record(monkeypatch):
     import struct
     from dataclasses import replace
@@ -830,6 +859,7 @@ def test_visible_graph_complete_node_identity_does_not_normalize_a_different_nat
         visible_graph.prepare_graph_edit(raw, command)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['rebind', 'delete'])
 def test_visible_graph_real_native_terminal_rebind_and_deletion_match_whole_records(case):
     from dataclasses import replace
@@ -913,6 +943,7 @@ def test_visible_common_save_header_preserves_every_unobserved_prefix_byte():
     exercise()
 
 
+@pytest.mark.private_materials
 def test_visible_graph_rejects_the_real_native_autoconnect_side_effect_of_a_node_move():
     from dataclasses import replace
     from src.gxw.models import GXWFormatError
@@ -940,6 +971,7 @@ def test_visible_graph_rejects_the_real_native_autoconnect_side_effect_of_a_node
         verify_graph_edit(before, command, after, prepared)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('operation', ['delete_wire', 'add_wire'])
 def test_visible_graph_real_native_wire_delete_and_reconnect_match_full_partition(operation):
     from src.gxw.object_model import read_project_context
@@ -979,6 +1011,7 @@ def _native_move_wire_group():
     return before, after, command
 
 
+@pytest.mark.private_materials
 def test_visible_graph_atomic_group_accepts_the_real_move_and_explicit_wire_without_approving_an_intermediate():
     from src.gxw.models import GXWFormatError
     from src.gxw.visible_graph import (graph_edit_step, prepare_graph_edit, verify_graph_edit,
@@ -1000,6 +1033,7 @@ def test_visible_graph_atomic_group_accepts_the_real_move_and_explicit_wire_with
         verify_graph_edit_group(before, prepared, 0, 1)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('start,end', [(False, 1), (0, True), (0, 0), (1, 0), (-1, 0), (0, 2), (1, 2), (0, '1')])
 def test_visible_graph_atomic_group_requires_two_frozen_adjacent_indices(start, end):
     from src.gxw.models import GXWFormatError
@@ -1010,6 +1044,7 @@ def test_visible_graph_atomic_group_requires_two_frozen_adjacent_indices(start, 
         verify_graph_edit_group(after, prepared, start, end)
 
 
+@pytest.mark.private_materials
 def test_visible_graph_atomic_group_does_not_infer_an_unrequested_route_or_approve_other_action_pairs():
     from src.gxw.models import GXWFormatError
     from src.gxw.visible_graph import prepare_graph_edit, verify_graph_edit_group
@@ -1026,6 +1061,7 @@ def test_visible_graph_atomic_group_does_not_infer_an_unrequested_route_or_appro
         verify_graph_edit_group(after, prepared, 0, 1)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('caller', ['POU_01', 'POU_01.Program', 'POU_01.program.pou',
                                   'pou_01.Program.pou', 'POU_01.Program.pou ', 'POU_01.Program.pou\0'])
 def test_visible_graph_caller_aliases_are_rejected_before_planning_any_graph_mutation(caller, monkeypatch):
@@ -1041,6 +1077,7 @@ def test_visible_graph_caller_aliases_are_rejected_before_planning_any_graph_mut
         visible_graph.prepare_graph_edit(raw, command, device_profile='FX3U')
 
 
+@pytest.mark.private_materials
 def test_visible_graph_current_source_roles_bind_the_owner_without_guessing_child_display_names():
     from src.gxw.container_writer import replace_project_stream, validate_cfb_streams
     from src.gxw.object_model import generate_object_project
@@ -1088,6 +1125,7 @@ def _parallel_native_insertion_source():
     return initial, midpoint, final, commands
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('instance', ['B', 'C'])
 def test_visible_call_insertion_accepts_native_parallel_positions_with_exact_old_record_and_net_preservation(instance):
     from src.gxw.visible_engineering import prepare_fbd_call, verify_fbd_call
@@ -1108,6 +1146,7 @@ def test_visible_call_insertion_accepts_native_parallel_positions_with_exact_old
     assert _rewire_partition(after) == expected
 
 
+@pytest.mark.private_materials
 def test_visible_call_insertion_cannot_approve_the_second_real_native_call_as_an_unrequested_extra():
     from src.gxw.models import GXWFormatError
     from src.gxw.visible_engineering import prepare_fbd_call, verify_fbd_call
@@ -1118,6 +1157,7 @@ def test_visible_call_insertion_cannot_approve_the_second_real_native_call_as_an
         verify_fbd_call(initial, commands[0], final, prepare_fbd_call(initial, commands[0]))
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['old_node_opaque', 'new_call_negated', 'new_terminal_negated',
     'extra_unknown', 'extra_terminal', 'orphan_wire', 'attach_old_net', 'block_opaque', 'source_opaque'])
 def test_visible_call_insertion_rejects_record_damage_extra_objects_and_connections_to_the_old_graph(damage):
@@ -1184,6 +1224,7 @@ def _insertion_canvas(raw, *, first=5, second=None):
     return build_gxw_project(raw, replace(context.program, blocks=blocks, canvas_height=first + (second or 0))).data
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('layout', ['grow_target_blank_rows', 'shrink_old_blank_rows', 'other_block_height'])
 def test_visible_call_insertion_preserves_blank_rows_and_only_allows_the_target_canvas_to_grow(layout):
     from src.gxw.models import GXWFormatError
@@ -1201,6 +1242,7 @@ def test_visible_call_insertion_preserves_blank_rows_and_only_allows_the_target_
             verify_fbd_call(before, commands[0], after, prepare_fbd_call(before, commands[0]))
 
 
+@pytest.mark.private_materials
 def test_visible_call_insertion_keeps_existing_wire_opaque_fields_and_wire_only_components():
     from dataclasses import replace
     from src.gxw.models import GXWFormatError

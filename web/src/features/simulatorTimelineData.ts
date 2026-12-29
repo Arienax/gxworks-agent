@@ -9,6 +9,17 @@ export type Sample = ApiSchema["TimelineSample"];
 export type TraceEvent = ApiSchema["TimelineEvent"];
 export type TraceState = ApiSchema["SimulationTimeline"];
 
+export function eventLabel(event: TraceEvent): string {
+  if (event.kind === "timing_overrun") return `超出计划时间 ${event.timing_overrun_ms} ms，已跳过`;
+  if (event.partial_write) return `已写入 ${event.written_devices?.join("、")}，${event.failed_device} 写入失败`;
+  if (event.self_written) return `${event.label} · 读回测试写入`;
+  return event.label;
+}
+
+export function traceEnd(state: TraceState): number {
+  return Math.max(state.samples.at(-1)?.at_ms ?? 0, state.events.at(-1)?.at_ms ?? 0);
+}
+
 export function mergeTrace(previous: TraceState | null, incoming: TraceState): TraceState {
   if (!previous || previous.view_id !== incoming.view_id) return incoming;
   const merge = <T extends { seq: number }>(prior: T[], next: T[]) => next.length ? [...new Map([...prior, ...next].map(row => [row.seq, row])).values()].sort((a, b) => a.seq - b.seq).slice(-6001) : prior;

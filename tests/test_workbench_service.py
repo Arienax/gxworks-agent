@@ -149,6 +149,7 @@ def test_native_saved_generation_metadata_rejects_another_menu_and_does_not_inve
         native_engineering={}, native_cpu_menu='Q03UDV')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('prefix', ['shared-save/', 'diagnostic/action-out-x0-count-fixed/save_source/',
                                   'diagnostic/transition-out-x0/save_source/'])
 def test_imported_sfc_child_candidates_reuse_native_save_versions_and_current_source(workbench, monkeypatch, prefix):
@@ -213,6 +214,7 @@ def test_imported_sfc_child_candidates_reuse_native_save_versions_and_current_so
     assert workbench.projects.version(project['id'], version_id)['capabilities']['operations']['sfc_edit']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('edits', [[], [{'kind': 'zoom', 'name': 'absent', 'records_hex': '030003'}],
     [{'kind': 'zoom', 'name': 'absent', 'records_hex': '0300'}],
     [{'kind': 'zoom', 'name': 'absent', 'records_hex': 'bad bytes'}],
@@ -238,6 +240,7 @@ def test_sfc_invalid_child_candidate_keeps_the_existing_version_and_never_saves(
 _PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['baseline', 'action-error', 'jump-closure'])
 def test_sfc_native_graph_candidates_keep_geometry_across_versions_and_standalone_mcp(workbench, monkeypatch, case):
     import zipfile
@@ -299,6 +302,7 @@ def test_sfc_native_graph_candidates_keep_geometry_across_versions_and_standalon
     assert workbench.projects.artifact(project['id'], base, 'gxw').read_bytes() == raw
 
 
+@pytest.mark.private_materials
 def test_sfc_native_geometry_requires_the_current_body_without_blocking_source_reads():
     from copy import deepcopy
     import zipfile
@@ -376,8 +380,20 @@ def test_confirmed_hardware_can_be_saved_for_declared_cpu_without_fx3u_fallback(
     stored = workbench.projects.raw_project(project['id'])['confirmed_spec']
     assert stored['plc_model'] == cpu
     assert all(stored['hardware_profile'][key] == value for key, value in hardware.items())
-    if cpu in {'FX2N', 'Q03UDE', 'L26-BT'}:
-        assert any(row['code'] == 'device_profile_unverified' for row in result['issues']['warnings'])
+    assert not any(row['code'] == 'device_profile_unverified'
+                   for row in result.get('issues', {}).get('warnings', []))
+
+
+@pytest.mark.parametrize('cpu', ['FX2N', 'Q03UDE', 'L26-BT'])
+def test_confirmed_hardware_reports_an_unavailable_device_profile(workbench, monkeypatch, cpu):
+    from plc import validation
+    monkeypatch.setattr(validation, 'SUPPORTED_PLC_MODELS', validation.SUPPORTED_PLC_MODELS - {cpu})
+    project = workbench.create_project(name='CPU without device limits', plc_model=cpu, target_mode='st')
+    spec = {'plc_model': cpu, 'parameters': [],
+            'io_table': [{'address': 'M0', 'kind': 'M', 'label': 'Enable'}]}
+    result = workbench.set_spec(project['id'], spec, None)
+    assert result['valid'] and result['spec']['plc_model'] == cpu
+    assert any(row['code'] == 'device_profile_unverified' for row in result['issues']['warnings'])
 
 
 @pytest.mark.parametrize('cpu,address', [('FX2N', 'SD?'), ('Q03UDE', 'M?'), ('Q03UDV', 'X00G'), ('L02', 'SD1282.10')])
@@ -1077,10 +1093,10 @@ def test_job_receipt_uses_submission_provider_when_global_selection_changes(
 
 def _saved_native_st_program(stage='saved'):
     import zipfile
-    from tools.offline_inputs import private_path
-    witness = json.loads(private_path('tests/fixtures/gxw_program_task_native.json').read_text(
+    from tests.private_materials import require_private_path
+    witness = json.loads(require_private_path('tests/fixtures/gxw_program_task_native.json').read_text(
         encoding='utf-8'))['visible_st_program_creation']
-    with zipfile.ZipFile(private_path(witness['archive'])) as archive:
+    with zipfile.ZipFile(require_private_path(witness['archive'])) as archive:
         path = witness['saved'] if stage == 'saved' else witness['rejected_saves'][0]['saved']
         return archive.read(path)
 
@@ -1090,6 +1106,7 @@ def _native_st_artifacts(candidate):
     return {name: (root / entry['path']).read_bytes() for name, entry in candidate['artifacts'].items()}
 
 
+@pytest.mark.private_materials
 def test_saved_native_st_candidate_keeps_exact_body_project_and_source_bound_task(tmp_path):
     from application.native_st import prepare_candidate, validate_candidate
     raw = _saved_native_st_program()
@@ -1106,6 +1123,7 @@ def test_saved_native_st_candidate_keeps_exact_body_project_and_source_bound_tas
     assert candidate['metadata']['validation']['gx_compile'] == candidate['metadata']['validation']['native_save'] == 'not_run'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['body', 'gxw-body', 'gxw-cpu', 'gxw-task', 'gxw-ranges', 'gxw-options',
     'gxw-parameters', 'report-source', 'report-project',
     'metadata-model', 'metadata-program', 'metadata-task'])
@@ -1173,6 +1191,7 @@ def test_native_st_candidate_rejects_changed_text_source_cpu_task_or_metadata(tm
         validate_candidate(artifacts, plc_model='FX3U', program_name='CalcOutput_ST.Program.pou', metadata=metadata)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case', ['text-only', 'unbound', 'fbd', 'owner-name', 'cpu'])
 def test_native_st_projection_requires_saved_gxw_logical_ordinary_program_and_matching_cpu(tmp_path, case):
     from application.native_st import prepare_candidate
@@ -1195,6 +1214,7 @@ def _saved_st_service_version(workbench):
     return project['id'], result['result']['version_id']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', [None, 'text', 'metadata', 'cpu', 'mode', 'missing-gxw', 'base-artifact', 'active-version'])
 def test_native_st_result_uses_frozen_candidate_transaction_and_rejects_stale_delivery(workbench, damage):
     from application.native_st import prepare_candidate
@@ -1250,15 +1270,11 @@ def test_native_st_result_uses_frozen_candidate_transaction_and_rejects_stale_de
 
 def test_plain_st_generation_candidate_delivers_text_and_global_csv(workbench, monkeypatch):
     from application import gxw_delivery
+    from application.native_st import prepare_generated_candidate
     monkeypatch.setattr(gxw_delivery, "installation", lambda: None)
-    import hashlib
     project = workbench.create_project(name='ordinary ST generated text', target_mode='st')
     directory = workbench.state_dir / 'staging' / 'plain-st'
-    directory.mkdir(parents=True)
-    (directory / 'program.st').write_bytes(b'Y0 := X0;')
-    candidate = dict(target_mode='st', plc_model='FX3U', staging_dir=str(directory),
-        artifacts={'st': {'path': 'program.st', 'sha256': hashlib.sha256(b'Y0 := X0;').hexdigest()}},
-        metadata={'target_mode': 'st', 'plc_model': 'FX3U', 'validation': {'status': 'candidate_ready', 'native': 'unverified'}})
+    candidate = prepare_generated_candidate(directory, st_code='Y0 := X0;', plc_model='FX3U')
     proposal = workbench.proposals.create('accept_local', project['id'], candidate, request_id='plain-st-source')
     saved = workbench.proposals.accept(proposal['id'])
     version = workbench.projects.raw_version(project['id'], saved['result']['version_id'])
@@ -1279,6 +1295,7 @@ def _complete_generation_read(workbench, project_id, version_id, result):
     return assemble_read_pages(pages)
 
 
+@pytest.mark.private_materials
 def test_saved_st_generation_context_follows_the_version_after_an_fbd_project_changes_language(workbench):
     from application.native_st import prepare_candidate
     from tests.test_gxw_object_model import st_program_semantic_witness
@@ -1332,6 +1349,7 @@ def test_live_start_failure_retains_coordinator_cause_without_inventing_a_sessio
     assert 'session_id' not in result and 'version_id' not in result
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('existing_owner', [False, True])
 def test_native_st_candidate_diff_uses_same_program_in_fbd_baseline_without_st_artifact(workbench, existing_owner):
     from application.fbd import prepare_candidate as prepare_fbd
@@ -1339,9 +1357,9 @@ def test_native_st_candidate_diff_uses_same_program_in_fbd_baseline_without_st_a
     from gxw.fb_authoring import _context
     from gxw.text_pou import parse_st_pou, serialize_st_pou
     from tests.test_gxw_object_model import replay_source_records
-    from tools.offline_inputs import private_path
+    from tests.private_materials import require_private_path
     source = _saved_native_st_program()
-    baseline = source if existing_owner else private_path(
+    baseline = source if existing_owner else require_private_path(
         'research/experiments/native-live-session-20261018/baseline.gxw').read_bytes()
     project = workbench.create_project(name='FBD source with ordinary ST creation', plc_model='FX3U', target_mode='fbd')
     base = prepare_fbd(workbench.state_dir / 'staging' / 'mixed-base', imported=baseline,
@@ -1359,6 +1377,7 @@ def test_native_st_candidate_diff_uses_same_program_in_fbd_baseline_without_st_a
     assert diff['after'] == 'Y0 := X0;' and diff['has_changes']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('fault', ['version', 'project'])
 def test_native_st_delivery_write_failure_never_activates_or_exposes_a_half_version(workbench, monkeypatch, fault):
     from application.native_st import prepare_candidate
@@ -1422,7 +1441,8 @@ def test_native_warning_review_keeps_candidate_static_fields_consistent(code, so
     from application.native_st import bind_verification
     from tests.test_plc_core_boundary import native_warning_receipt
     snapshot = {'cpu': 'FX3U/FX3UC', 'project': {},
-        'selected_program': {'program': 'MAIN.Program.pou', 'name': 'MAIN', 'task_bindings': [], 'st_text': source}}
+        'selected_program': {'program': 'MAIN.Program.pou', 'name': 'MAIN', 'kind': 'program',
+                             'task_bindings': [], 'st_text': source}}
     metadata = {'plc_model': 'FX3U', 'validation': {}}
     inspection = bind_verification(metadata, snapshot, compile_status='passed',
         native_receipt=native_warning_receipt(code))

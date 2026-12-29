@@ -3,6 +3,7 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 """Decode ST bodies using the shared tree-sitter frontend."""
+from plc.gx3_st_devices import bit_function_pins
 from plc.st_frontend import BACKEND, STParseError, parse_source
 from plc.st_references import STReferences
 
@@ -18,6 +19,16 @@ def st_interfaces(labels):
         if group["scope"] not in {"function", "function_block"}:
             continue
         params = {row["name"].upper(): row["class"] for row in group["rows"] if row["class"]}
+        # GX Works3 stores EN and ENO in the two negative rows, with no
+        # class. A non-enabled function may contain the same hidden rows.
+        pins = {row["RowID"]: row["name"].upper() for row in group["rows"]
+                if row["RowID"] in {-1, -2, -3} and row.get("name")}
+        function = pins.get(-1, "")
+        if (group["scope"] == "function" and function.endswith("_E")
+                and pins.get(-2) == "EN" and pins.get(-3) == "ENO"
+                and (inputs := bit_function_pins(function)) and tuple(params) == inputs
+                and all(cls == "VAR_INPUT" for cls in params.values())):
+            params = {"EN": "VAR_INPUT", "ENO": "VAR_OUTPUT", **params}
         for row in group["rows"]:
             if row["RowID"] == -1 and row["name"]:
                 interfaces[row["name"].upper()] = params
@@ -30,8 +41,8 @@ def st_interfaces(labels):
     return interfaces
 
 
-def parse_st(source, interfaces=None):
-    refs = STReferences(interfaces, gx3=True)
+def parse_st(source, interfaces=None, *, cpu=None):
+    refs = STReferences(interfaces, gx3=True, cpu=cpu)
     parsed = None
     units = []
     try:
@@ -66,7 +77,8 @@ def read_stdb(data, member, metadata, interfaces):
             if not isinstance(source, str):
                 raise GX3FormatError(f"{member}: ST block {key} source is not SQLite text")
             guid = normalize_guid(key)
-            blocks.append(dict(id=guid, row_id=key, pos=pos, source=source, **parse_st(source, interfaces)))
+            blocks.append(dict(id=guid, row_id=key, pos=pos, source=source,
+                               **parse_st(source, interfaces, cpu=metadata.get('cpu'))))
     names = pou_names(metadata, [block["id"] for block in blocks])
     name = names[0] if len(names) == 1 else member
     units = [unit for block in blocks for unit in block["units"]]

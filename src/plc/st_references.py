@@ -7,6 +7,7 @@ from functools import cached_property
 import re
 
 from plc.identifiers import GX2_NAME, GX2_NAME_PART
+from plc.gx3_st_devices import TC_FUNCTIONS, TYPES, positional_accesses, tc_base, typed_words
 from plc.st_frontend import GX3_TYPED_DEVICE, Node, Parser, STUncovered, parse_source
 from plc.st_semantics import (Symbols, bind_arguments, gx3_call_form, gx3_device_unavailable,
                               gx3_input_signature, literal_value)
@@ -51,6 +52,7 @@ class STReferences:
             device = self.gx3 and GX3_TYPED_DEVICE.fullmatch(symbol)
             if device:
                 self.add(node, device[1], access)
+                self.references[-1]["device_suffix"] = device[2].upper()
             elif _SYMBOL.fullmatch(symbol):
                 try:
                     if literal_value(symbol) is None:
@@ -74,11 +76,29 @@ class STReferences:
             inputs = tuple(dict.fromkeys(ref["symbol"] for ref in self.references[start:]
                                        if ref["access"] in {"read", "read_write"}))
             indexed = tuple(ref["symbol"] for ref in self.references[start:] if ref.get("indexed"))
+            input_types = {}
+            counter_inputs = []
+            block_inputs = {}
+            for ref in self.references[start:]:
+                if ref['access'] == 'read' and (area := ref.get('comparison_operand')):
+                    block_inputs.setdefault(ref['symbol'], []).append(area)
+                if ref.get("counter_inputs"):
+                    counter_inputs.append(ref["symbol"])
+                if ref["access"] in {"read", "read_write"} and (suffix := ref.get("device_suffix")):
+                    previous = input_types.get(ref["symbol"])
+                    if not previous or TYPES[suffix][1] > TYPES[previous][1]:
+                        input_types[ref["symbol"]] = suffix
             start = len(self.references)
             self.visit(fields[0], "write")
             for ref in self.references[start:]:
                 if ref["access"] == "write":
                     ref["inputs"] = inputs
+                    if input_types:
+                        ref["input_device_types"] = input_types
+                    if counter_inputs:
+                        ref["input_pairs"] = counter_inputs
+                    if block_inputs:
+                        ref["comparison_inputs"] = block_inputs
                     ref["statement_end"] = node.span.end
                     if indexed:
                         ref["indexed_inputs"] = indexed
@@ -111,7 +131,18 @@ class STReferences:
         self.guards = outer
 
     def call(self, node, name, args):
+        from plc.native_counters import MOVE, UP_DOWN, may_clear
+        from plc.native_block_compare import block_operand
+        from plc.native_inplace import ROOTS as updates, bits
         parameters = self.interfaces.get(name)
+        builtin = positional_accesses(self.cpu, name, parameters, len(args)) if self.gx3 else None
+        if (builtin and name in TC_FUNCTIONS and len(args) == 2 and args[0].kind == 'atom'
+                and DEVICE_ADDRESS_RE.fullmatch(args[0][1]) and not tc_base(args[0][1])):
+            # A truncated (EN, Coil) call does not write its enabling relay.
+            builtin = parameters = None
+        if builtin and (len(args) != len(builtin) or any(arg.kind == "named" for arg in args)):
+            builtin = None
+            parameters = None
         signature = gx3_input_signature(self.cpu, name) if self.gx3 and parameters is None else None
         if signature and len(args) == len(signature[0]) and all(arg.kind != "named" for arg in args):
             parameters = dict.fromkeys(range(len(args)), "VAR_INPUT")
@@ -125,11 +156,13 @@ class STReferences:
                 symbols = self.scope_for(self.unit)
                 definition, instance = symbols.callable(name)
                 if instance or definition:
+                    builtin = None
                     parameters = None  # A flattened name map cannot disambiguate scoped FB instances.
                 if definition and (instance or definition.kind == 'function'):
                     roles = {id(value): outputs.get(formal.class_name)
                              for formal, value, _ in bind_arguments(definition, args).values()}
             except ValueError:
+                builtin = None
                 parameters = None
         for index, arg in enumerate(args):
             if arg.kind == "named":
@@ -141,16 +174,34 @@ class STReferences:
                     role = "read"
             else:
                 value = arg
-                if self.gx3 and name == "OUT_T":  # FX5U sample includes explicit TC coil destination.
-                    role = "write" if index == len(args) - 2 else "read"
+                if builtin:
+                    role = builtin[index]
                 elif parameters is not None and all(cls == "VAR_INPUT" for cls in parameters.values()):
                     role = "read"
                 else:
                     role = None
             role = roles.get(id(value), role)
+            if (builtin and name in MOVE and index == len(args) - 3 and value.kind == 'atom'
+                    and may_clear(self.cpu, value[1], args[-2][1] if args[-2].kind == 'atom' else None)):
+                role = 'read_write'
             if role is None:
                 self.reasons.append(f"ST call parameter direction is unresolved for {name}")
+            start = len(self.references)
             self.visit(value, role or "unknown")
+            if (builtin and role == 'read_write' and value.kind == 'atom' and name in updates
+                    and bits(name) == 32 and len(self.references) == start + 1):
+                self.references[start]['update_operation'] = name
+            if (builtin and value.kind == 'atom' and len(self.references) == start + 1
+                    and (area := block_operand(name, args, index))):
+                self.references[start]['comparison_operand'] = area
+                if area['count'] is None:
+                    self.reasons.append(f"ST {name} block length depends on the count operand")
+            if (builtin and name in UP_DOWN and index == len(args) - 3
+                    and value.kind == 'atom' and len(self.references) == start + 1):
+                self.references[start]['counter_inputs'] = True
+            if (builtin and name == 'PID' and index == len(args) - 2 and value.kind == 'atom'
+                    and len(self.references) == start + 1):
+                self.references[start]['pid_parameters'] = True
 
     def collect(self, parsed):
         for self.unit_index, self.unit in enumerate(parsed.units):
@@ -234,6 +285,41 @@ class STAnalysis:
         if address and state == 'bound' and device_address_status(address, self.cpu) == 'valid':
             if declaration is None:
                 origin['scope'] = 'device'
+                suffix = ref.get('device_suffix') if symbol is None else ref.get('input_device_types', {}).get(name)
+                if suffix and self.gx3:
+                    words = typed_words(self.cpu, address, suffix)
+                    if not words:
+                        return dict(origin, status='unverified', address_status='unverified')
+                    origin.update(occupied_devices=list(words), device_suffix=suffix)
+                    address = words[0]
+                if symbol is None and ref.get('pid_parameters') and self.gx3:
+                    from plc.native_pid import storage
+                    if block := storage(self.cpu, address):
+                        origin['control_area'] = block
+            if self.gx3:
+                if symbol is None and (operation := ref.get('update_operation')):
+                    from plc.native_inplace import double_words
+                    if words := double_words(operation, self.cpu, address):
+                        origin.update(occupied_devices=list(words), device_unit='word')
+                    else:
+                        origin['block_extent'] = 'unresolved'
+                areas = ([ref['comparison_operand']] if symbol is None and 'comparison_operand' in ref
+                         else ref.get('comparison_inputs', {}).get(name, ()) if symbol is not None else ())
+                if areas:
+                    from plc.native_block_compare import comparison_addresses
+                    for area in areas:
+                        span = comparison_addresses(self.cpu, address=address, **area)
+                        if span is None:
+                            origin['block_extent'] = 'unresolved'
+                        elif len(span) >= len(origin.get('occupied_devices', ())):
+                            origin.update(occupied_devices=list(span),
+                                          device_unit='bit' if area['position'] == 2 else 'word')
+            if self.gx3 and (ref.get('counter_inputs') if symbol is None else name in ref.get('input_pairs', ())):
+                from plc.native_counters import input_pair
+                if not (pair := input_pair(self.cpu, address)):
+                    return dict(origin, status='unverified', address_status='unverified')
+                origin.update(occupied_devices=pair, device_unit='bit')
+                address = pair[0]
             return dict(origin, status=state, device=address, address_status='bound')
         if declaration is None:
             state = 'unverified'
@@ -261,8 +347,10 @@ def reference_impact(before, after, *, limit=6):
                 continue
             owner = {key: binding[key] for key in ('scope', 'unit', 'table', 'row_id', 'device') if key in binding}
             for access in ('read', 'write') if ref['access'] == 'read_write' else (ref['access'],):
-                key = (access, ref['symbol'], *owner.items())
-                result[key] = dict(owner, symbol=ref['symbol'], access=access)
+                for name in binding.get('occupied_devices', [ref['symbol']]):
+                    item = dict(owner, device=name) if 'occupied_devices' in binding else owner
+                    key = (access, name, *item.items())
+                    result[key] = dict(item, symbol=name, access=access)
         return result, uncertain
 
     try:

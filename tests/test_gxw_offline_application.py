@@ -29,7 +29,7 @@ from gxw.sfc_pou import read_sfc_project_context
 from gxw.text_pou import parse_st_pou
 from plc.device_identity import canonical_device, canonical_operand
 from plc.ir import canonical_sha256
-from tools.offline_inputs import private_path
+from tests.private_materials import require_private_path
 from plc.target_identity import Q_CPUS, PARAMETER_ONLY
 
 
@@ -53,6 +53,7 @@ def test_offline_project_dispatch_recognizes_gx3_without_using_the_gxw_parser(si
     assert inspect_project_container(b'invalid', filename='project.gx3')['status'] == 'unrecognized_container'
 
 
+@pytest.mark.private_materials
 def test_offline_project_dispatch_keeps_gxw_inspection_fields():
     from application.offline_project import inspect_project_container
     from gxw.offline_project import inspect_offline_project
@@ -66,8 +67,8 @@ def test_offline_project_dispatch_keeps_gxw_inspection_fields():
 @lru_cache(maxsize=1)
 def q_native_origin_projects():
     import json
-    manifest = json.loads(private_path('research/results/gxworks2-native-cpu-send-20261011.json').read_text(encoding='utf-8'))
-    with zipfile.ZipFile(private_path(manifest['evidence'])) as archive:
+    manifest = json.loads(require_private_path('research/results/gxworks2-native-cpu-send-20261011.json').read_text(encoding='utf-8'))
+    with zipfile.ZipFile(require_private_path(manifest['evidence'])) as archive:
         result = {}
         for case in manifest['cases']:
             if case['cpu'] not in Q_CPUS or not case['program_supported']:
@@ -79,6 +80,7 @@ def q_native_origin_projects():
         return result
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('cpu', [cpu for cpu in Q_CPUS if cpu not in PARAMETER_ONLY])
 def test_all_q_native_origin_import_edit_delivery_reimport_and_second_edit(workbench, no_native, cpu):
     raw = q_native_origin_projects()[cpu]
@@ -113,6 +115,7 @@ def test_all_q_native_origin_import_edit_delivery_reimport_and_second_edit(workb
     assert raw == q_native_origin_projects()[cpu] and not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('tamper', [False, True])
 def test_older_ordered_access_projection_is_restored_without_rewriting_its_artifact(workbench, no_native, monkeypatch, tamper):
     from gxw.offline_project import edit_ladder_project
@@ -162,12 +165,13 @@ def test_older_ordered_access_projection_is_restored_without_rewriting_its_artif
     assert path.read_bytes() == saved
 
 
+@pytest.mark.private_materials
 def test_shared_ladder_source_automatically_draws_all_warehouse_networks_with_bound_operands(no_native):
     import json
     import xml.etree.ElementTree as ET
     from application.gxw_files import read_source
     from plc.ir import ir_to_ladder
-    raw = private_path(WAREHOUSE + 'warehouse.gxw').read_bytes()
+    raw = require_private_path(WAREHOUSE + 'warehouse.gxw').read_bytes()
     view = read_source(raw)
     assert len(view['source_records']) == 155
     assert all('operand_forms' in row for row in view['source_records'] if 'kind' not in row)
@@ -206,6 +210,7 @@ def mixed_transaction(raw):
             dict(source_name='POU_01.Program.pou', command=dict(model=model))]
 
 
+@pytest.mark.private_materials
 def test_mixed_project_transaction_keeps_draft_diagnostics_and_reviews_both_sources(no_native):
     from application.gxw_files import project_source_changes
     from gxw.offline_edit import edit_offline_project
@@ -224,21 +229,19 @@ def test_mixed_project_transaction_keeps_draft_diagnostics_and_reviews_both_sour
     assert not no_native
 
 
+@pytest.mark.private_materials
 def test_mcp_multi_source_edit_switches_projection_and_reopens_a_draft_for_repair(tmp_path, no_native):
     raw, logical = native_source('st')
     with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
         imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(raw), 'program': logical}, 'joint-import')['data']
         pid, base = imported['project_id'], imported['version_id']
         view = invoke(session, 'read_gxw_source', {'program': 'POU_01.Program.pou'}, 'joint-read')['data']
-        assert view['language'] == 'fbd' and session.version_id == base
+        assert view['language'] == 'fbd' and session.version_id is None
         result = invoke(session, 'edit_gxw_project', {'version_id': base, 'edits': mixed_transaction(raw),
             'program': 'POU_01.Program.pou'}, 'joint-edit')
         assert result['status'] == 'saved'
         saved = result['data']['version_id']
-        assert saved != base and session.version_id == base
-        # An explicitly pinned MCP version remains pinned until the client
-        # selects the returned version; source viewing never changes it.
-        invoke(session, 'select_project', {'project_id': pid, 'version_id': saved}, 'joint-select-saved')
+        assert saved != base and session.version_id is None
         preview = session.service.proposal_preview(result['proposal_id'])
         assert preview['target_mode'] == 'fbd'
         assert {row['language'] for row in preview['diff']['source_changes']} == {'st', 'fbd'}
@@ -260,6 +263,7 @@ def test_mcp_multi_source_edit_switches_projection_and_reopens_a_draft_for_repai
     assert not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('kind', ['st', 'fbd', 'sfc'])
 def test_file_source_ref_reads_selected_language_and_checks_without_creating_workspace(tmp_path, no_native, kind):
     raw, logical = native_source(kind)
@@ -282,6 +286,7 @@ def test_file_source_ref_reads_selected_language_and_checks_without_creating_wor
     assert not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('kind', ['ladder', 'st', 'fbd', 'sfc'])
 @pytest.mark.parametrize('described', [False, True])
 def test_uncovered_source_returns_inventory_and_reason_without_claiming_readable(tmp_path, no_native, kind, described):
@@ -292,7 +297,7 @@ def test_uncovered_source_returns_inventory_and_reason_without_claiming_readable
     original = project.streams[logical]
     truncated = original[:source_payload_offset(original) + 1]
     if described:
-        control = read_offline_project(private_path(
+        control = read_offline_project(require_private_path(
             'research/experiments/offline-sfc-20261021/described-source-pending-v2/described-input.gxw').read_bytes())
         header = control.streams['POU_01.Program.pou']
         truncated = header[:source_payload_offset(header) - 42] + truncated[source_payload_offset(original) - 42:]
@@ -308,13 +313,20 @@ def test_uncovered_source_returns_inventory_and_reason_without_claiming_readable
     assert not no_native
 
 
-def test_fresh_process_offline_import_edit_export_with_no_gxworks_discovery(tmp_path):
+@pytest.mark.parametrize('warehouse', [False, pytest.param(True, marks=pytest.mark.private_materials)])
+def test_fresh_process_offline_import_edit_export_with_no_gxworks_discovery(tmp_path, warehouse):
     import json
     import sys
-    source = private_path(WAREHOUSE + 'warehouse.gxw')
+    if warehouse:
+        source = require_private_path(WAREHOUSE + 'warehouse.gxw')
+    else:
+        source = tmp_path / 'public.gxw'
+        source.write_bytes(simple_ladder_bytes())
     script = r'''
 import ctypes, json, subprocess, sys
 from pathlib import Path
+# Windows filelock initializes its system ntdll bindings on import.
+import filelock
 sys.path.insert(0, str(Path.cwd() / 'src'))
 def forbidden(*args, **kwargs):
     raise AssertionError('native process or DLL requested during fresh offline flow')
@@ -336,19 +348,25 @@ try:
     imported = service.gxw_files.import_project(path=str(source))
     context = service.projects.tool_context(imported['project_id'], imported['version_id'])
     current = read_ordered_program(read_offline_project(raw))
-    row = next(row for row in current['source_records'] if row.get('op') == 'AND<' and row.get('args') == ['D1','K55'])
+    warehouse = source.name == 'warehouse.gxw'
+    op, before, replacement = ('AND<', ['D1','K55'], ['D1','K54']) if warehouse else ('OUT', ['Y0'], ['Y1'])
+    row = next(row for row in current['source_records'] if row.get('op') == op and row.get('args') == before)
     patch = {'instruction_edits':[{'operation':'replace','record_index':row['record_index'],
-        'expected':{'op':row['op'],'args':row['args']},'instructions':[{'op':'AND<','args':['D1','K54']}]}],
+        'expected':{'op':row['op'],'args':row['args']},'instructions':[{'op':op,'args':replacement}]}],
         'device_comments':{'S0':'Fresh offline source save'}}
     result = build_default_tool_registry().call('patch_program', {'patch':patch}, context)
     assert result['ok'], result
     proposal = service.proposal_workflow.pending_proposal(result['data']['pending_action'], 'fresh-save', direct_request=True)
     exported = service.projects.artifact(imported['project_id'], proposal['result']['version_id'], 'gxw').read_bytes()
     after = read_ordered_program(read_offline_project(exported))
-    assert len(after['listing'].instructions) == 155 and len(after['raw_networks']) == 9 and len(after['device_comments']) == 22
+    assert any(r.get('op') == op and r.get('args') == replacement for r in after['source_records'])
+    if warehouse:
+        assert len(after['listing'].instructions) == 155 and len(after['raw_networks']) == 9 and len(after['device_comments']) == 22
+    else:
+        assert [r['op'] for r in after['source_records']] == ['LD','OUT','END']
     assert after['device_comments']['S0'] == 'Fresh offline source save'
     assert source.read_bytes() == raw
-    print(json.dumps({'instructions':155,'networks':9,'comments':22,'gxworks_discovered':False}))
+    print(json.dumps({'instructions':len(after['listing'].instructions),'gxworks_discovered':False}))
 finally:
     service.close()
 '''
@@ -361,17 +379,17 @@ finally:
 @lru_cache(maxsize=None)
 def native_source(kind):
     if kind == 'ladder':
-        return private_path(WAREHOUSE + 'warehouse.gxw').read_bytes(), 'MAIN.Program.pou'
+        return require_private_path(WAREHOUSE + 'warehouse.gxw').read_bytes(), 'MAIN.Program.pou'
     if kind in ('st', 'fbd'):
-        with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-visible-st-program-creation-20261017.zip')) as source:
+        with zipfile.ZipFile(require_private_path('research/' + 'evidence/gxw-visible-st-program-creation-20261017.zip')) as source:
             raw = source.read('015-task-replace/saved.gxw')
         return raw, 'CalcOutput_ST.Program.pou' if kind == 'st' else 'POU_01.Program.pou'
-    with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-sfc-object-edit-20261013.zip')) as source:
+    with zipfile.ZipFile(require_private_path('research/' + 'evidence/gxw-sfc-object-edit-20261013.zip')) as source:
         return source.read('shared-save/input.gxw'), 'Block.Program.pou'
 
 
 def warehouse_oracle():
-    rows = list(csv.reader(io.StringIO(private_path(WAREHOUSE + 'MAIN.csv').read_text(encoding='utf-16')), delimiter='\t'))
+    rows = list(csv.reader(io.StringIO(require_private_path(WAREHOUSE + 'MAIN.csv').read_text(encoding='utf-16')), delimiter='\t'))
     instructions = []
     for row in rows[3:]:
         if len(row) < 4:
@@ -380,7 +398,7 @@ def warehouse_oracle():
             instructions.append({'op': row[2], 'args': [canonical_operand(row[3])] if row[3] else []})
         elif row[3]:
             instructions[-1]['args'].append(canonical_operand(row[3]))
-    comments = list(csv.reader(io.StringIO(private_path(WAREHOUSE + 'COMMENT.csv').read_text(encoding='utf-16')), delimiter='\t'))
+    comments = list(csv.reader(io.StringIO(require_private_path(WAREHOUSE + 'COMMENT.csv').read_text(encoding='utf-16')), delimiter='\t'))
     return instructions, {canonical_device(row[0]): row[1] for row in comments[2:] if row}
 
 
@@ -471,6 +489,7 @@ def assert_warehouse(raw, *, modified=False):
     return current
 
 
+@pytest.mark.private_materials
 def test_warehouse_file_inspection_preserves_155_instructions_9_networks_22_comments_without_native(no_native):
     raw, logical = native_source('ladder')
     service = ProgramInspectionService()
@@ -483,6 +502,7 @@ def test_warehouse_file_inspection_preserves_155_instructions_9_networks_22_comm
     assert_warehouse(raw)
 
 
+@pytest.mark.private_materials
 def test_warehouse_shared_import_preview_accept_download_and_reimport(workbench, no_native, tmp_path):
     raw, logical = native_source('ladder')
     source_path = tmp_path / 'original.gxw'
@@ -523,6 +543,58 @@ def test_warehouse_shared_import_preview_accept_download_and_reimport(workbench,
     assert not no_native
 
 
+def simple_ladder_bytes():
+    from gxw.offline_project import edit_ladder_project
+    from gxw.project_templates import blank_ladder_baseline
+    return edit_ladder_project(blank_ladder_baseline('FX3U'), 'MAIN.Program.pou', [
+        dict(operation='insert_before', record_index=0, expected=dict(op='END', args=[]),
+             instructions=[dict(op='LD', args=['X0']), dict(op='OUT', args=['Y0'])])],
+        save_policy='draft').data
+
+
+@pytest.mark.parametrize('tool', ['patch_program', 'edit_gxw_project'])
+def test_import_follows_active_edits_until_a_version_is_explicitly_pinned(tmp_path, no_native, tool):
+    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
+        imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(simple_ladder_bytes())}, 'import')['data']
+        pid = imported['project_id']
+        assert imported['version_id'] == 'v0001' and imported['pinned_version_id'] is None
+
+        def edit(call_id, version, index, op, old, new):
+            command = {'instruction_edits': [dict(operation='replace', record_index=index,
+                expected=dict(op=op, args=[old]), instructions=[dict(op=op, args=[new])])]}
+            args = {'patch': command} if tool == 'patch_program' else dict(version_id=version,
+                    edits=[dict(source_name='MAIN.Program.pou', command=command)])
+            return invoke(session, tool, args, call_id)['data']
+
+        def operands(version):
+            rows = ordered_rows(version_bytes(session.service, pid, version))['source_records']
+            assert [row['op'] for row in rows] == ['LD', 'OUT', 'END']
+            return [tuple(row['args']) for row in rows[:-1]]
+
+        first = edit('output', 'v0001', 1, 'OUT', 'Y0', 'Y1')
+        next_call = first['continuation']
+        assert first['version_id'] == next_call['version_id'] == 'v0002'
+        assert next_call['tool'] == 'get_generation_context' and next_call['arguments'] == {}
+        context = invoke(session, next_call['tool'], next_call['arguments'], 'continue')['data']
+        assert context['current_version_id'] == 'v0002'
+        for read in ('get_project_artifacts', 'get_current_program_info', 'read_gxw_source'):
+            assert invoke(session, read, {}, read)['data']['version_id'] == 'v0002'
+        second = edit('input', 'v0002', 0, 'LD', 'X0', 'X1')
+        assert second['version_id'] == 'v0003' and operands('v0003') == [('X1',), ('Y1',)]
+        invoke(session, 'select_project', dict(project_id=pid, version_id='v0001'), 'pin')
+        branch = edit('branch', 'v0001', 0, 'LD', 'X0', 'X2')
+        assert operands(branch['version_id']) == [('X2',), ('Y0',)]
+        assert branch['pinned_version_id'] == session.version_id == 'v0001'
+        assert invoke(session, 'get_generation_context', {}, 'pinned')['data']['current_version_id'] == 'v0001'
+        select = branch['continuation']
+        assert select['tool'] == 'select_project'
+        assert select['arguments'] == dict(project_id=pid, version_id=branch['version_id'])
+        invoke(session, 'select_project', dict(project_id=pid), 'unpin')
+        assert invoke(session, 'read_gxw_source', {}, 'latest')['data']['version_id'] == branch['version_id']
+    assert not no_native
+
+
+@pytest.mark.private_materials
 def test_local_mcp_import_read_patch_preview_and_download_reimport(tmp_path, no_native):
     raw, logical = native_source('ladder')
     with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
@@ -533,7 +605,7 @@ def test_local_mcp_import_read_patch_preview_and_download_reimport(tmp_path, no_
         assert info['data']['program_name'] == logical
         imported = invoke(session, 'import_gxw_project', {'data_base64': encoded(raw), 'filename': '仓库.gxw'}, 'import')['data']
         project_id, v1 = imported['project_id'], imported['version_id']
-        assert session.project_id == project_id and session.version_id == v1
+        assert session.project_id == project_id and session.version_id is None
         context = session.service.projects.tool_context(project_id, v1)
         patched = invoke(session, 'patch_program', patch_arguments(context.program_ir), 'patch')
         assert patched['status'] == 'saved'
@@ -543,8 +615,6 @@ def test_local_mcp_import_read_patch_preview_and_download_reimport(tmp_path, no_
         assert proposal['status'] == 'accepted' and proposal['summary']['approval']['source'] == 'local_autosave'
         preview = session.service.proposal_preview(proposal['id'])
         assert preview['diff']['has_changes'] and '<svg' in preview['svg']
-        # The MCP session deliberately remains pinned until explicit selection.
-        invoke(session, 'select_project', {'project_id': project_id, 'version_id': v2}, 'select-v2')
         artifacts = invoke(session, 'get_project_artifacts', {}, 'artifacts')['data']['artifacts']
         gxw = next(item for item in artifacts if item['id'] == 'gxw')
         downloaded = Path(gxw['path']).read_bytes()
@@ -556,6 +626,7 @@ def test_local_mcp_import_read_patch_preview_and_download_reimport(tmp_path, no_
     assert not no_native
 
 
+@pytest.mark.private_materials
 def test_ordered_patch_uses_compatible_save_policy_and_reports_original_insert_anchor(workbench, no_native):
     import json
     from dataclasses import replace
@@ -614,6 +685,7 @@ def test_ordered_patch_uses_compatible_save_policy_and_reports_original_insert_a
     assert 'save_policy' not in patch and not no_native
 
 
+@pytest.mark.private_materials
 def test_existing_ladder_model_reply_preserves_explicit_top_level_checked_policy(workbench, no_native, tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace
@@ -635,6 +707,7 @@ def test_existing_ladder_model_reply_preserves_explicit_top_level_checked_policy
     assert not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('record_hex', ['037f03', '033c0304d00104'])
 def test_partial_records_import_edit_preview_download_reimport_without_native(tmp_path, no_native, record_hex):
     from gxw.project_writer import write_project_replacements
@@ -678,6 +751,7 @@ def test_partial_records_import_edit_preview_download_reimport_without_native(tm
     assert not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('kind', ['st', 'fbd', 'sfc'])
 def test_native_authored_structured_sources_inspect_and_import_with_native_loading_blocked(workbench, no_native, kind):
     raw, logical = native_source(kind)
@@ -693,6 +767,7 @@ def test_native_authored_structured_sources_inspect_and_import_with_native_loadi
     assert not no_native
 
 
+@pytest.mark.private_materials
 def test_multi_program_file_requires_explicit_selection_before_import(workbench, no_native):
     raw, logical = native_source('st')
     inspected = workbench.gxw_files.inspect(data_base64=encoded(raw))
@@ -706,6 +781,7 @@ def test_multi_program_file_requires_explicit_selection_before_import(workbench,
     assert imported['version_id'] and not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('kind', ['st', 'fbd', 'sfc'])
 def test_mcp_structured_read_edit_preview_download_and_reimport_without_native(tmp_path, no_native, kind):
     raw, logical = native_source(kind)
@@ -806,8 +882,9 @@ def test_mcp_structured_read_edit_preview_download_and_reimport_without_native(t
     assert not no_native
 
 
+@pytest.mark.private_materials
 def test_single_ordinary_program_with_st_fb_is_selected_automatically(workbench, no_native):
-    with zipfile.ZipFile(private_path('research/' + 'evidence/gxw-visible-st-program-creation-20261017.zip')) as source:
+    with zipfile.ZipFile(require_private_path('research/' + 'evidence/gxw-visible-st-program-creation-20261017.zip')) as source:
         raw = source.read('001-start/baseline.gxw')
     inspected = workbench.gxw_files.inspect(data_base64=encoded(raw))
     assert inspected['selected_source']['source_name'] == 'POU_01.Program.pou'
@@ -819,6 +896,7 @@ def test_single_ordinary_program_with_st_fb_is_selected_automatically(workbench,
     assert not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('kind', ['ladder', 'sfc'])
 def test_mcp_existing_token_source_local_labels_keep_target_body_and_reviewable_diff(tmp_path, no_native, kind):
     raw, logical = native_source(kind)
@@ -982,6 +1060,7 @@ def test_mcp_ladder_fb_create_inspect_then_select_body_and_call_network(tmp_path
     assert not no_native
 
 
+@pytest.mark.private_materials
 def test_mcp_ladder_body_declaration_and_comment_are_saved_as_one_offline_candidate(tmp_path, no_native):
     raw, logical = native_source('ladder')
     before = read_offline_project(raw)
@@ -1024,6 +1103,7 @@ def test_mcp_ladder_body_declaration_and_comment_are_saved_as_one_offline_candid
     assert not no_native
 
 
+@pytest.mark.private_materials
 def test_explicit_st_fb_import_generation_context_definition_edit_and_reimport(tmp_path, no_native):
     raw, _ = native_source('st')
     logical, table = 'ScaleValue.Program.pou', 'ScaleValue.Labels.lh'
@@ -1078,13 +1158,14 @@ def test_explicit_st_fb_import_generation_context_definition_edit_and_reimport(t
     assert not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('filename,logical,return_type,body', [
     ('worldofwheat-fx3g.gxw', 'getCurrentPlayer.Program.pou', 'INT', 'getCurrentPlayer := currentPlayer + 10;'),
     ('oph032-q06udv.gxw', 'LeapYear.Program.pou', 'BOOL', 'LeapYear := (i_Year MOD 4) = 0;'),
 ])
 def test_existing_function_mcp_context_edit_preview_save_and_reimport(tmp_path, no_native,
                                                                     filename, logical, return_type, body):
-    raw = private_path('research/fixtures/gxw-offline/st-authored/' + filename).read_bytes()
+    raw = require_private_path('research/fixtures/gxw-offline/st-authored/' + filename).read_bytes()
     before = read_offline_project(raw)
     with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
         inspection = invoke(session, 'inspect_gxw_project', {'data_base64': encoded(raw),
@@ -1120,6 +1201,7 @@ def test_existing_function_mcp_context_edit_preview_save_and_reimport(tmp_path, 
     assert not no_native
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('kind', ['st', 'fbd', 'sfc'])
 def test_mcp_comment_only_edits_have_complete_service_and_http_diff_without_native(tmp_path, no_native, kind):
     from integrations.web.responses import FBDDiff, SFCDiff, STTextDiff

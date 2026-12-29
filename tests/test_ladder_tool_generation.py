@@ -84,7 +84,8 @@ def test_plain_json_uses_original_compact_protocol_and_tools_keep_bindings(direc
     prompt = request.messages[0].content
     assert ('compact_ladder/1.4' if tools else 'compact_ladder/1.3') in prompt
     assert ('form_ref' in prompt) is tools
-    assert ('condition_ref' in prompt) is tools
+    has_conditions = bool(payload.get('input_conditions', {}).get('level_predicates'))
+    assert ('condition_ref' in prompt) is has_conditions
     assert '不自行补造或省略操作数' in prompt
     assert '每个连接的并联网络最多 24 行' in prompt
     assert '增加同一网络的 b 分支不能降低总高度' in prompt
@@ -92,6 +93,7 @@ def test_plain_json_uses_original_compact_protocol_and_tools_keep_bindings(direc
     schema = payload['output_schema']
     Draft202012Validator(schema).validate(answer)
     assert ('form_ref' in _json(schema)) is tools
+    assert ('condition_ref' in _json(schema)) is has_conditions
     if not tools:
         assert not any(unit.get('kind') == 'ladder_instruction_form' for unit in payload['knowledge'])
     assert result['ladder']['rungs'] and result['model_calls'] == 1
@@ -243,7 +245,16 @@ def test_confirmed_tool_reports_observable_implementation_difference(tmp_path):
 
 def test_design_lookup_coverage_repair_confirm_generation_and_edit_share_history(tmp_path, monkeypatch):
     from application.workbench import WorkbenchService
-    from plc.ir import ir_to_ladder
+    from knowledge.mode import is_references_only
+
+    def check_add_case(version):
+        result = version["behavior_result"]
+        if is_references_only():
+            assert result["status"] == "unverified"
+            assert result["reason"] == "LOCAL_SIMULATOR_INSTRUCTION_NOT_BUNDLED:ADD"
+            assert result["cases"] == [{"case_id": "add_case", "status": "unverified", "reason": result["reason"]}]
+        else:
+            assert result["status"] == "passed_in_cases"
 
     text = "X0 接通时计算 D0 与 D1 之和。把结果写入 D2。"
     requirements = [{"id": "enable", "text": "X0 接通时计算 D0 与 D1 之和。"},
@@ -275,7 +286,10 @@ def test_design_lookup_coverage_repair_confirm_generation_and_edit_share_history
         [TextDelta(_json(coverage_patch))],
         [_call(SUBMIT, "候选", {"program": _program(_rung("ADD D0 D2"))})],
         [_call(PATCH, "修复", {"patch": _partial(_rung(fix, identity=1))})],
-        [_call(SUBMIT, "修改", {"program": _partial(_rung("ADD D0 K2 D2", identity=1))})],
+        # The saved GXW is edited by source record, unlike the initial compact candidate.
+        [TextDelta(_json({"summary": "将加数改为 2", "tool": "patch_program", "arguments": {"patch": {
+            "instruction_edits": [{"operation": "replace", "record_index": 1, "instructions": [
+                {"op": "ADD", "args": ["D0", "K2", "D2"]}]}]}}}))],
     ])
     model = provider.profile["model"]
     service = WorkbenchService(tmp_path / "workspace", tmp_path / "state",
@@ -317,7 +331,7 @@ def test_design_lookup_coverage_repair_confirm_generation_and_edit_share_history
         version_id = generated["result"]["version_id"]
         version = service.store.get_version(project_id, version_id)
         assert version["generation_handoff"]["candidate_flow"]["repair_attempts"] == 1
-        assert version["behavior_result"]["status"] == "passed_in_cases"
+        check_add_case(version)
         acceptance["cases"][0]["steps"][0]["set"]["D0"] = 1
         acceptance["cases"][0]["steps"][1]["expect"]["D2"] = 3
         cases.write_text(_json(acceptance), encoding="utf-8")
@@ -325,11 +339,15 @@ def test_design_lookup_coverage_repair_confirm_generation_and_edit_share_history
                                      "generation_action": "edit", "text": "改成把 D0 加 2 写入 D2。"})
         edited = service.jobs.wait(edited_job["id"], timeout=30)
         assert edited["status"] == "completed", edited
-        assert service.store.get_version(project_id, edited["result"]["version_id"])["behavior_result"]["status"] == "passed_in_cases"
-        final = ir_to_ladder(service.projects.program(project_id, edited["result"]["version_id"]))
-        assert final["rungs"][0]["branches"][0]["outputs"][0]["operands"] == ["D0", "K2", "D2"]
+        check_add_case(service.store.get_version(project_id, edited["result"]["version_id"]))
+        final = service.projects.program(project_id, edited["result"]["version_id"])
+        records = final["networks"][0]["instructions"]
+        assert [(r["op"], r["args"]) for r in records] == [
+            ("LD", ["X0"]), ("ADD", ["D0", "K2", "D2"]), ("END", [])]
         assert service.projects.project(project_id)["version_count"] == 2
         first, looked_up, repaired, generation, corrected, edit = provider.requests
+        assert "condition_ref" not in _json(edit.tools)
+        assert all("condition_ref" not in message.content for message in edit.messages)
         assert '"case_id":"add_case"' in first.messages[0].content
         assert sum('"case_id":"add_case"' in message.content for message in edit.messages) == 1
         assert all(request.tools == first.tools for request in provider.requests)

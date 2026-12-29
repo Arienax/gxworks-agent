@@ -28,7 +28,8 @@ def _read_official_manual_pages(context: ToolContext, arguments: Mapping[str, An
 def _language_coverage(rows, languages, *, debug=False, explicit_query_langs=frozenset()):
     from knowledge.structured_facts import authored_packet
     matches = {language: set() for language in languages}
-    explicit_rows = [row for row in rows if row.get('_explicit_target')]
+    explicit_rows = [row for row in rows if row.get('_origin') in {'named', 'selected'}
+                     or '_origin' not in row and row.get('_explicit_target')]
     universal_only = (
         bool(explicit_rows)
         and not explicit_query_langs
@@ -42,7 +43,10 @@ def _language_coverage(rows, languages, *, debug=False, explicit_query_langs=fro
             matches[packet_lang].update(
                 (source.get('manual_id') or 'authored') for source in (sources or [{'manual_id': 'authored'}])
             )
-        for fact in (packet.get('value') or {}).get('facts', []):
+        value = packet.get('value')
+        for fact in value.get('facts', []) if isinstance(value, Mapping) else ():
+            if not isinstance(fact, Mapping):
+                continue
             if fact.get('selection_applicability') not in (None, 'applicable'):
                 continue
             scoped_langs = fact.get('scope', {}).get('languages', ())
@@ -105,14 +109,33 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
     top_k = int(arguments.get("top_k", 5))
     debug = bool(arguments.get('debug', False))
     scope = {'query': query, 'plc_model': context.plc_model, 'language': language, 'language_source': source}
-    if is_references_only():
+    # The ordinary read view presents native Ladder unless a project or the
+    # question selects a structured block. Evaluate the same conditions when
+    # retrieving its evidence. Debug reads retain all candidate interfaces.
+    ladder_mode = context.project.get('project_mode') or 'native_ladder_instruction'
+    if re.search(r'结构化梯形图|structured\s+ladder', query, re.I):
+        ladder_mode = 'structured_ladder_block'
+    native_forms = ladder_mode in ('native_ladder', 'native_ladder_instruction')
+    if not debug and language == 'ladder':
+        scope['project_mode'] = ladder_mode
+    if is_references_only() or context.manual_fact_gap:
         from application.compact_bindings import CompactBindings
         from knowledge.manual_locator import locate_manuals
 
         located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
                                  aspects=arguments.get('aspects'), debug=debug)
+        if context.manual_fact_gap:
+            if not located['references']:
+                from agent_runtime.tool_errors import ToolPreconditionError
+                raise ToolPreconditionError('KNOWLEDGE_UNAVAILABLE',
+                    f'当前资料未覆盖 {context.plc_model}，官方目录也未定位到可用章节。',
+                    details={**context.manual_fact_gap, 'language': language,
+                             'manual_coverage': located.get('coverage', located.get('catalog'))})
+            located['coverage'] = {'fact_corpus': dict(context.manual_fact_gap),
+                                   'manual_lookup': 'located_read_manual_to_verify'}
+            located['guidance'] = '完整库缺少该型号的事实。以下为官方手册定位，需按页查证。' + located['guidance']
         forms = []
-        if language in {None, 'ladder'} and located['references']:
+        if native_forms and language in {None, 'ladder'} and located['references']:
             targets = {op for row in located['references'] if row.get('reference_kind') == 'instruction'
                        for op in row['matched_targets'] if re.fullmatch(r'[A-Z][A-Z0-9_]*', op)}
             forms = CompactBindings(context.plc_model).instruction_forms(targets)
@@ -127,9 +150,7 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
         instruction_delivery_languages(query, language, project_language))
     rows = []
     for selected_language in delivery_languages:
-        project_mode = (context.project.get('project_mode') if selected_language == 'ladder' else None)
-        if not debug and selected_language == 'ladder' and re.search(r'结构化梯形图|structured\s+ladder', query, re.I):
-            project_mode = 'structured_ladder_block'
+        project_mode = ladder_mode if not debug and selected_language == 'ladder' else None
         selected = retrieve_fact_aware_knowledge(query, plc_model=context.plc_model,
             task_type="analysis", top_k=top_k, language=selected_language, aspects=arguments.get('aspects'),
             **({'project_mode': project_mode} if not debug and project_mode else {}))
@@ -140,6 +161,9 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
                 if project_mode:
                     row['_knowledge_context']['project_mode'] = project_mode
             rows.append(row)
+    if not debug:
+        from knowledge.device_presentation import select_device_evidence
+        rows = select_device_evidence(rows, query=query, plc_model=context.plc_model, task_type='analysis')
     coverage = retrieval_coverage(query, rows, plc_model=context.plc_model, language=language,
                                   aspects=arguments.get('aspects'))
     if languages:
@@ -149,12 +173,30 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
     if not debug:
         from shared.model_context import technical_knowledge_results, model_knowledge_coverage
         origins = {}
-        results = technical_knowledge_results(rows, origins=origins)
+        results = technical_knowledge_results(rows, origins=origins, plc_model=context.plc_model)
+        # A delivered SET record can still lack its requested purpose or effects.
+        # Decide whether to attach pages before projecting transport-only fields.
+        from plc.target_identity import gx3_target_identity
+        if gx3_target_identity(context.plc_model):
+            from knowledge.gx3_control_manuals import counter_revision_notice
+            from knowledge.manual_locator import locate_manuals
+            notice = counter_revision_notice(context.plc_model, results)
+            incomplete = any(row.get('delivery') != 'delivered' or row.get('status') == 'incomplete'
+                             for row in coverage.get('targets', ()))
+            if notice or incomplete:
+                located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
+                                         aspects=arguments.get('aspects'))
+                if notice:
+                    scope['guidance'] = notice
+                if located['references']:
+                    scope['references'] = located['references']
+                    warning = '部分目标或所问条件缺少完整依据，请核对所附官方手册页。' if incomplete else ''
+                    scope['guidance'] = notice + warning + located['guidance']
         coverage = model_knowledge_coverage(coverage)
         if languages:
             coverage['language'] = _language_coverage(rows, languages, explicit_query_langs=explicit_query_langs)
         forms = []
-        if language == 'ladder':
+        if language == 'ladder' and native_forms:
             from application.compact_bindings import CompactBindings, instruction_targets
             forms = CompactBindings(context.plc_model).instruction_forms(
                 instruction_targets(unit for row in results for unit in row['knowledge']))

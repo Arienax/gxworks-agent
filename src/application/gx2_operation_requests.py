@@ -66,7 +66,7 @@ class GX2OperationRequests(EngineeringRequests):
         return public_tool_result_data(ToolResult(row["task_id"], row["operation"], "", saved))
 
     def submit(self, key, *, project_id, version_id, operation, arguments, access, invoke,
-               change_scope=None, program=None, direct_input=None):
+               change_scope=None, program=None, direct_input=None, before_dispatch=None):
         # An unpinned selection stays unpinned in the command identity. Its first successful
         # save may itself advance the project's active version before the caller reconnects.
         command = dict(project_id=project_id, version_id=version_id, operation=operation, access=access,
@@ -81,6 +81,8 @@ class GX2OperationRequests(EngineeringRequests):
                 row["state"] = self._state(response)
                 return _with_request(response, row, replayed=True)
 
+            if before_dispatch is not None:
+                before_dispatch()
             project = self.service.projects.raw_project(project_id)
             now = utc_now()
             row = dict(request_key=key, task_id="gx2_" + uuid4().hex, state="dispatched", command=command,

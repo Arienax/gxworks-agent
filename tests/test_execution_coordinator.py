@@ -82,11 +82,11 @@ def native_delivery_receipt(raw, commands):
 def native_st_source_witness(*, kind='array'):
     """Frozen ordinary ST source/task evidence; this is not a compile proof."""
     import zipfile
-    from tools.offline_inputs import private_path
-    witness = json.loads(private_path('tests/fixtures/gxw_program_task_native.json').read_text(
+    from tests.private_materials import require_private_path
+    witness = json.loads(require_private_path('tests/fixtures/gxw_program_task_native.json').read_text(
         encoding='utf-8'))['visible_st_program_' + kind]
     assert witness['compilation'] == witness['PLC_execution'] == 'not_run'
-    with zipfile.ZipFile(private_path(witness['archive'])) as archive:
+    with zipfile.ZipFile(require_private_path(witness['archive'])) as archive:
         return archive.read(witness['saved'])
 
 
@@ -178,6 +178,7 @@ def test_background_execution_rejects_retired_workspace_before_opening_artifacts
     assert result['status'] == 'unsupported' and 'gxw2_gui_compile' in result['alternatives']
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mismatch,reason', [
     ('cpu', 'CPU differs'),
     ('language', 'language differs'),
@@ -206,6 +207,7 @@ def test_background_artifacts_reject_mismatched_saved_source(tmp_path, mismatch,
         validate_background_artifacts(artifacts, version, plc_model=cpu)
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('failure', ['source', 'compile', 'reopen', 'save'])
 def test_background_result_rejects_incomplete_native_output(failure):
     from application.native_engineering import verified_background_result
@@ -379,6 +381,7 @@ def test_native_batch_rejects_stale_final_layers_and_invalid_core_ranges_before_
         normalize_native_plan({'schema_version': 1, 'commands': commands}, plc_model='FX3U')
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('target_mode', ['fbd', 'st'])
 def test_native_engineering_uses_managed_copy_in_the_approved_fixed_com_lock(store, tmp_path, target_mode):
     if target_mode == 'st':
@@ -431,6 +434,7 @@ def test_native_engineering_uses_managed_copy_in_the_approved_fixed_com_lock(sto
     assert len({thread for _, thread in events}) == 1 and events[0][1] != threading.get_ident()
 
 
+@pytest.mark.private_materials
 def test_native_observed_progress_is_readable_and_excludes_private_native_details(store, tmp_path):
     from application.fbd import prepare_candidate
     from tests.test_gxworks2_live_boundaries import _visible_cross_reference_witness
@@ -462,6 +466,7 @@ def test_native_observed_progress_is_readable_and_excludes_private_native_detail
     assert result['_native_result']['steps'][0]['operation'] == 'save'
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('stage', ['factory', 'session'])
 def test_native_run_exception_records_private_diagnostics_without_binary_payloads(store, tmp_path, stage):
     from application.fbd import prepare_candidate
@@ -881,6 +886,7 @@ def test_visible_session_cli_input_failure_writes_one_json_stdout_and_receipt(tm
     assert not (tmp_path / "new.gxw").exists()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('damage', ['st', 'gxw', 'report', 'metadata', 'logical-pou', 'cpu', 'text-only', 'path', 'stale'])
 def test_saved_st_native_execution_rejects_tampering_before_driver_or_managed_copy(store, tmp_path, damage):
     from application.native_st import prepare_candidate
@@ -923,6 +929,7 @@ def test_saved_st_native_execution_rejects_tampering_before_driver_or_managed_co
     assert len({thread for _, thread in events}) == 1
 
 
+@pytest.mark.private_materials
 def test_saved_st_native_worker_keeps_frozen_plan_and_rejects_failed_source_receipt(store, tmp_path):
     from application.native_st import prepare_candidate
     raw = native_st_source_witness()
@@ -1092,6 +1099,7 @@ def _live_execution_witness(store, tmp_path, monkeypatch):
     return coordinator, submit, state, events, drivers, controllers
 
 
+@pytest.mark.private_materials
 def test_live_coordinator_reuses_one_copy_worker_and_com_apartment_until_explicit_end(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     try:
@@ -1123,6 +1131,7 @@ def test_live_coordinator_reuses_one_copy_worker_and_com_apartment_until_explici
     assert next(thread for _, thread in events) != threading.get_ident()
 
 
+@pytest.mark.private_materials
 def test_live_coordinator_restart_restores_pending_steps_without_another_copy_or_driver(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     first = submit('start', [{'operation': 'edit'}, {'operation': 'edit'}],
@@ -1154,6 +1163,7 @@ def test_live_coordinator_restart_restores_pending_steps_without_another_copy_or
     assert state.refs == 0
 
 
+@pytest.mark.private_materials
 def test_live_coordinator_old_receipt_never_starts_another_copy(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     old = store.project_dir('p1') / 'gxw_runs' / ('a' * 32)
@@ -1167,6 +1177,7 @@ def test_live_coordinator_old_receipt_never_starts_another_copy(store, tmp_path,
         coordinator.close()
 
 
+@pytest.mark.private_materials
 def test_live_start_after_end_reconnects_existing_work_without_launch_or_replay(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     try:
@@ -1182,6 +1193,7 @@ def test_live_start_after_end_reconnects_existing_work_without_launch_or_replay(
         coordinator.close()
 
 
+@pytest.mark.private_materials
 def test_live_restart_reconciles_already_committed_version_before_rebase(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     receipt = submit('start', [{'operation': 'edit'}, {'operation': 'save'}]).result(15)['_live_result']
@@ -1208,6 +1220,7 @@ def test_live_restart_reconciles_already_committed_version_before_rebase(store, 
         restarted.close()
 
 
+@pytest.mark.private_materials
 def test_live_continuation_observes_its_own_job_instead_of_the_finished_start_job(store, tmp_path, monkeypatch):
     coordinator, _submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     first_messages, next_messages = [], []
@@ -1241,6 +1254,7 @@ def test_live_continuation_observes_its_own_job_instead_of_the_finished_start_jo
         coordinator.close()
 
 
+@pytest.mark.private_materials
 def test_live_coordinator_status_is_cached_during_work_and_save_rebase_is_transaction_bound(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     try:
@@ -1279,6 +1293,7 @@ def test_live_coordinator_status_is_cached_during_work_and_save_rebase_is_transa
     assert state.refs == 0 and sum(name == 'driver_close' for name, _ in events) == 1
 
 
+@pytest.mark.private_materials
 def test_live_coordinator_resume_can_deliver_only_the_save_completed_in_that_call(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     try:
@@ -1320,6 +1335,7 @@ def test_live_stage_save_bytes_require_a_matching_current_run_receipt(damage):
     with pytest.raises(ValueError): GXExecutionCoordinator._live_stage_save_receipt(receipt)
 
 
+@pytest.mark.private_materials
 def test_live_coordinator_rejects_foreign_or_stale_tokens_and_keeps_partial_work_until_shutdown(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     try:
@@ -1341,6 +1357,7 @@ def test_live_coordinator_rejects_foreign_or_stale_tokens_and_keeps_partial_work
     assert state.refs == 0 and sum(name == 'driver_close' for name, _ in events) == 1
 
 
+@pytest.mark.private_materials
 def test_live_shutdown_records_refused_close_without_claiming_a_running_child_was_ended(store, tmp_path, monkeypatch):
     coordinator, submit, state, events, drivers, controllers = _live_execution_witness(store, tmp_path, monkeypatch)
     session_id = submit('start').result(15)['_live_result']['session_id']

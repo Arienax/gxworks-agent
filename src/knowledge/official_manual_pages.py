@@ -49,8 +49,18 @@ def _registered_publication(manual_id):
     if manual is None:
         raise ManualReadError("UNKNOWN_MANUAL_ID", f"Manual ID {manual_id!r} is absent from the official manual catalog.")
     url = urlsplit(manual["official_url"])
-    if (url.scheme != "https" or url.netloc != "dl.mitsubishielectric.com"
-            or not _PDF_PATH.fullmatch(url.path) or url.query or url.fragment):
+    from knowledge.cited_publications import bulletin_url
+    if expected := bulletin_url(manual_id):
+        if manual["official_url"] != expected:
+            raise ManualReadError("INVALID_MANUAL_URL", "Unknown Mitsubishi bulletin.")
+    elif manual.get("cache_only"):
+        from knowledge.gx3_control_manuals import CHINA_CARDS
+        card = CHINA_CARDS.get(manual_id)
+        if not card or manual["official_url"] != (
+                'https://www.mitsubishielectric-fa.cn/site/download?class_name=WFPSourceManualModel&id=' + str(card)):
+            raise ManualReadError("INVALID_MANUAL_URL", "Unknown local-only publication.")
+    elif (url.scheme != "https" or url.netloc != "dl.mitsubishielectric.com"
+          or not _PDF_PATH.fullmatch(url.path) or url.query or url.fragment):
         raise ManualReadError("INVALID_MANUAL_URL", "The catalog URL is outside the official Mitsubishi PDF directory.")
     if any(not _CACHE_NAME.fullmatch(manual[field]) for field in ("manual_number", "revision")):
         raise ManualReadError("INVALID_MANUAL_PUBLICATION", "The catalog publication has an invalid number or revision.")
@@ -100,7 +110,16 @@ def _cached_pdf(manual, pdfium, download_if_missing):
     for path in paths:
         if _has_pdf_header(path):
             return path
-    if not download_if_missing:
+    # Support an explicitly configured local collection with the official
+    # publisher filenames. Never accept paths or URLs from the tool caller.
+    directory = os.environ.get("GXW2_MANUAL_SOURCE_DIR")
+    if directory:
+        name = (manual["manual_number"].lower().replace("-", "") + manual["revision"].lower() + ".pdf"
+                if manual.get('cache_only') else Path(urlsplit(manual["official_url"]).path).name)
+        candidate = Path(directory) / name
+        if _has_pdf_header(candidate):
+            return candidate
+    if not download_if_missing or manual.get("cache_only"):
         raise ManualReadError("MANUAL_CACHE_MISS", f"{filename} is unavailable in the local manual cache.")
 
     for path in paths:

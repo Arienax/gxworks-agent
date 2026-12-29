@@ -15,6 +15,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 import re
 
+from plc.gx3_st_devices import TYPED_DEVICE as GX3_TYPED_DEVICE
 from plc.identifiers import GX2_NAME, GX3_NAME, st_identifier_view
 
 
@@ -122,7 +123,6 @@ def operator_binding():
 
 BACKEND = 'tree-sitter-iec61131-3-st@00e24f50f8ded0d71c146659030fb66d7c4d1529'
 
-GX3_TYPED_DEVICE = re.compile(r'(D\d+):([DEU])', re.I | re.ASCII)
 _GX3_REAL = rb'E\d+\.\d+(?:E[+-]?\d+)?'
 _GX3_TOKENS = re.compile(
     rb'''(?P<string>'(?:\$[\s\S]|[^'])*'|"(?:\$[\s\S]|[^"])*")'''
@@ -131,7 +131,8 @@ _GX3_TOKENS = re.compile(
     rb'|(?P<sized_string>\bW?STRING[ \t]*\[[ \t]*\d+[ \t]*\])'
     rb'|(?P<initializer>:=)|(?P<semicolon>;)'
     rb'|(?P<real>\b' + _GX3_REAL + rb'\b)'
-    rb'|(?P<device>\bD\d+:[DEU]\b)|(?P<bit>\b[A-Z]+[0-9A-F]+\.[0-9A-F]\b)', re.I,
+    rb'|(?P<device>\b' + GX3_TYPED_DEVICE.pattern.encode('ascii') +
+    rb'\b)|(?P<bit>\b[A-Z]+[0-9A-F]+\.[0-9A-F]\b)', re.I,
 )
 
 

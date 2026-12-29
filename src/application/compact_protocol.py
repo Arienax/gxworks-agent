@@ -193,7 +193,7 @@ _MITSUBISHI_CONTACT_ALIASES = {
     "LDP": "P", "ANDP": "P", "ORP": "P",
     "LDF": "F", "ANDF": "F", "ORF": "F",
 }
-_COMPARE_PREFIXES = frozenset({"=", "==", "<>", ">=", "<=", ">", "<"})
+_COMPARE_PREFIXES = frozenset({"=", "==", "<>", ">=", "<=", ">", "<", "D=", "D<>", "D>=", "D<=", "D>", "D<"})
 _TYPED_OUTPUTS = frozenset({"COIL", "PLS", "PLF", "TIMER", "COUNTER"})
 
 
@@ -215,7 +215,7 @@ def bound_output_schemas():
     return [call, timer]
 
 
-def compact_response_schema(*, allow_construct=False, legacy=False, partial=False, bindings=True):
+def compact_response_schema(*, allow_construct=False, legacy=False, partial=False, bindings=True, condition_refs=True):
     """Small transport schema; engineering validity remains in existing validators."""
     simple = {"type": "string", "minLength": 1, "maxLength": 160}
     contact, output = simple, simple
@@ -225,7 +225,9 @@ def compact_response_schema(*, allow_construct=False, legacy=False, partial=Fals
             "properties": {"condition_ref": {"type": "string", "minLength": 1, "maxLength": 160},
                            "when": {"type": "string", "enum": ["active", "inactive", "run_permit"]}},
         }
-        contact, output = {"anyOf": [simple, condition]}, {"anyOf": [simple, *bound_output_schemas()]}
+        if condition_refs:
+            contact = {"anyOf": [simple, condition]}
+        output = {"anyOf": [simple, *bound_output_schemas()]}
     parallel = {
         "type": "object",
         "properties": {
@@ -378,7 +380,7 @@ def _simple_input(value, path, bindings=None):
             raise CompactProtocolError(f"{path}: contact requires one address")
         return {"type": kind, "address": tail[0]}
     if kind in _COMPARE_PREFIXES:
-        if not tail:
+        if not tail or len(tail[0].split()) != 2:
             raise CompactProtocolError(f"{path}: comparison requires two operands")
         return {"type": "COMPARE", "expression": token}
     if not tail:
@@ -589,10 +591,10 @@ def canonical_compact_example(*, partial=False):
     return example
 
 
-def compact_protocol_prompt(*, partial=False, bindings=True):
+def compact_protocol_prompt(*, partial=False, bindings=True, condition_refs=False):
     """Render required fields from the actual schema, not a second field list."""
     from plc.ladder_limits import GXWORKS2_MAX_LADDER_BLOCK_ROWS
-    schema = compact_response_schema(partial=partial, bindings=bindings)
+    schema = compact_response_schema(partial=partial, bindings=bindings, condition_refs=condition_refs)
     rung = schema["properties"]["r"]["items"]
     branch = rung["properties"]["b"]["items"]
     return (
@@ -606,14 +608,15 @@ def compact_protocol_prompt(*, partial=False, bindings=True):
         + "结构示例（不是本项目地址分配）：" + json.dumps(canonical_compact_example(partial=partial), separators=(",", ":")) + "\n"
         + "简单输入优先写 NO/NC/P/F 加地址；等价 Mitsubishi 触点助记符 "
         + "/".join(_MITSUBISHI_CONTACT_ALIASES)
-        + " 也合法并由本地按触点语义归一化；裸位地址表示 NO。比较写前缀表达式，例如 >= D0 K1。\n"
+        + " 也合法并由本地按触点语义归一化；裸位地址表示 NO。整数比较用前缀表达式，16 位写 >= D0 K1，32 位写 D>= D0 K1。\n"
         + 'OR 只在 i 内用 {"or":[[简单输入,...],[简单输入,...]]}；子数组是串联支路，不嵌套 OR。\n'
         + "标准输出：" + ", ".join(sorted(_TYPED_OUTPUTS)) + "；COIL/PLS/PLF 后接地址，TIMER/COUNTER 后接地址和设定值。\n"
         + "手册中的原生 OUT 在线圈、定时器和计数器位置分别用 COIL、TIMER 和 COUNTER 表示。\n"
         + "其他输出直接写 opcode 与空格分隔的 operands，例如 MOV K1 D0。\n"
         + "使用应用指令前查证当前 CPU 与梯形图的原生形式。按资料逐项填写操作数数量、顺序、数据类型和设备条件，不自行补造或省略操作数。拟用写法缺资料时先检索 RAG，仍缺的部分保留为未知并采用有依据的可行写法。\n"
-        + ('对已明确电平的现场条件，使用 {"condition_ref":"资料中的 binding_id","when":"active|inactive|run_permit"}，when 只填一个已交付的条件名，由 Core 展开对应电平。\n'
-           '应用指令使用 {"form_ref":"资料中的形式编号","parameters":[{"name":"资料中的参数名","value":"操作数"}]}。每个参数恰好填写一次，按名称绑定；不得将另一型号、语言或宽度的写法套用到当前指令。\n'
+        + ('active_when 与 run_permit_when 使用下方绑定谓词。对已明确电平的现场条件，使用 {"condition_ref":"资料中的 binding_id","when":"active|inactive|run_permit"}，when 只填一个已交付的条件名，由 Core 展开对应电平。\n'
+           if bindings and condition_refs else '')
+        + ('应用指令使用 {"form_ref":"资料中的形式编号","parameters":[{"name":"资料中的参数名","value":"操作数"}]}。每个参数恰好填写一次，按名称绑定；不得将另一型号、语言或宽度的写法套用到当前指令。\n'
            '整数参数若表示已选时基下的节拍数，可提交 value={"duration_ms":时长,"tick_ms":每节拍毫秒数}。'
            '普通 TIMER 的时基已查证时，可提交 {"timer":"T 地址","duration_ms":时长,"tick_ms":每节拍毫秒数}。'
            'Core 精确换算，非整倍数由实现选择解决。\n' if bindings else '')
@@ -633,7 +636,7 @@ LADDER_MAINTAINABILITY_PROMPT = (
 )
 
 
-def compact_generation_prompt(*, partial=False, bindings=True):
+def compact_generation_prompt(*, partial=False, bindings=True, condition_refs=False):
     from plc.generation_contract import CYCLIC_ASSIGNMENT_PROMPT
     return ("# Compact ladder generation\n"
         + ("按本轮修改更新当前程序，只返回局部梯级计划。\n" if partial else
@@ -641,13 +644,13 @@ def compact_generation_prompt(*, partial=False, bindings=True):
         + CYCLIC_ASSIGNMENT_PROMPT + """
 - 实现已确认 I/O、参数、电平及 selected_approach.generation_contract；unverified_constraints 不升级为硬约束。
 - selected_approach.generation_contract 或 implementation_preferences 的 instruction_instances 中，opcode 与 operands 必须逐项原样使用，不省略、替换或重排。
-- NO 检查位=1，NC 检查位=0；active_when 与 run_permit_when 使用下方绑定谓词。
+- NO 检查位=1，NC 检查位=0。按已确认的输入电平选择触点。
 - 不新增未确认 X/Y、停止/急停、硬件或模块寄存器。内部状态用普通 M/D/T/C；特殊软元件遵守本型号证据及显式禁用。
 - COIL 每扫描写导通真假；同一普通 Y/M 一个 COIL，完整条件放在同一输入路径，输出 branch 不是输入 OR。
 - 比较输入只比较；算术先用应用指令写入寄存器。
 - TIMER 使用 T，COUNTER 使用 C；普通定时器须有可变为 FALSE 的使能/复位路径。
 - 一次事件使用 P/F 边沿，持续条件使用电平；两者不互换。
-""" + compact_protocol_prompt(partial=partial, bindings=bindings))
+""" + compact_protocol_prompt(partial=partial, bindings=bindings, condition_refs=condition_refs))
 
 
 def compact_capability_prompt(plc_model, confirmed_spec):

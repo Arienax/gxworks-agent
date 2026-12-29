@@ -357,6 +357,32 @@ class StepWidthCatalog:
                 if not _scope_spec(rule)[2]:
                     evidence.append(f"evidence scope: {_scope_text(rule)}")
             return known(next(iter(widths)), "operand_rule", evidence=tuple(evidence))
+        if (op in ('$+', '$+P') and model in ('FX3U', 'FX3UC') and len(args) == 3
+                and any(a.startswith('"') for a in args[:2])):
+            # CPU 520. Each text token is padded independently. One
+            # character in each source still consumes two source words.
+            if not re.fullmatch(r'D[0-9]+', args[2]):
+                return _unresolved(STATUS_NO_PROFILE, 'No stored string-link destination profile')
+            width = 3
+            for token in args[:2]:
+                if re.fullmatch(r'D[0-9]+', token):
+                    width += 2
+                    continue
+                if not re.fullmatch(r'"[^"\r\n]+"', token):
+                    return _unresolved(STATUS_NO_PROFILE, 'Unobserved stored string-link source')
+                if not text_encoding:
+                    return _unresolved(STATUS_REQUIRES_CONTEXT, 'String link needs the project code page',
+                                       requirements=('text_encoding',))
+                try:
+                    size = len(token[1:-1].encode(text_encoding))
+                except (LookupError, UnicodeEncodeError):
+                    return _unresolved(STATUS_REQUIRES_CONTEXT, 'Cannot encode a string-link source',
+                                       requirements=('text_encoding',))
+                if not 1 <= size <= 32:
+                    return _unresolved(STATUS_NO_PROFILE, 'FX text storage requires 1..32 encoded bytes per source')
+                width += 2 * ((size + 1) // 2)
+            return known(width, 'variable_string_form',
+                         evidence=('GX Works2 CPU 520 saved text in either or both source slots',))
         if op in self.variable:
             form = self._variable_form_steps(op, args, text_encoding, known, model)
             if form is not None:

@@ -17,6 +17,54 @@ from plc.generation import prepare_ladder_candidate, render_generation_artifacts
 from application.program_projection import explore_program
 
 
+@pytest.mark.parametrize("model", ["FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"])
+def test_fx3_counter_direction_sources_and_access(model):
+    from plc.device_definitions import counter_direction_device, device_access_finding, resolve_device_definition
+    for number in range(200, 256):
+        address = f"M{8000 + number}"
+        assert counter_direction_device(f"C0{number}", model) == address
+        definition, = resolve_device_definition(address, model)["definitions"]
+        assert definition["access"] == ("user" if number <= 245 else "system")
+        assert definition["value_type"] == "bit"
+        facts = definition["semantic_facts"]
+        assert facts["on_state"] == "down_counting" and facts["off_state"] == "up_counting"
+        assert facts["read_only"] == (number >= 246)
+        assert facts["counter_range"]["first"] <= number <= facts["counter_range"]["last"]
+    assert counter_direction_device("C199", model) is None
+    assert counter_direction_device("C256", model) is None
+    assert counter_direction_device("C200", "FX5U") is None
+    assert device_access_finding("M8245", model, write=True) is None
+    assert device_access_finding("M8246", model, write=True)["code"] == "DEVICE_SYSTEM_WRITE"
+    assert device_access_finding("M8255", model) is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_bounded_counter_facts_cannot_override_other_addresses(reverse):
+    from knowledge.device_presentation import merge_device_units
+
+    def merge(**address):
+        def family(**value):
+            return dict(kind="device_family", target="C", scope=dict(models=["FX3U"]), value=value)
+        bounded = family(first=0, last=99, bits=16, stops_at_preset=True, trigger="rising")
+        numbering = family(family="C", word_value_regions=[dict(minimum=200, maximum=255, bits=32)],
+                           **address)
+        rows = [bounded, numbering] if reverse else [numbering, bounded]
+        origins = {id(bounded): ["range"], id(numbering): ["profile"]}
+        result = merge_device_units(rows, plc_model="FX3U", origins=origins)
+        return [(r["value"], origins[id(r)]) for r in result]
+
+    for request in (dict(address="C200"), dict(addresses=["C0235", "C255"])):
+        (value, origins), = merge(**request)
+        assert not {"bits", "first", "last", "stops_at_preset", "trigger"} & value.keys()
+        assert value["word_value_regions"][0]["bits"] == 32 and origins == ["profile"]
+    (small, origins), = merge(address="C99")
+    assert small["bits"] == 16 and set(origins) == {"profile", "range"}
+    mixed = merge(addresses=["C0", "C200"])
+    assert len(mixed) == 2
+    assert any(v.get("bits") == 16 and "addresses" not in v for v, _ in mixed)
+    assert any("addresses" in v and "bits" not in v for v, _ in mixed)
+
+
 def ladder_fixture(*, padded_logic=False, output="Y0"):
     pad = lambda s: s[0] + s[1:].zfill(3) if padded_logic else s
     return {"device_comments": {"x000": "启动按钮", "X001": "停止按钮", output[0] + output[1:].zfill(3): "电机接触器输出"},

@@ -6,6 +6,7 @@
 import base64
 import copy
 import json
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -73,18 +74,47 @@ def test_gxw_complex_source_round_trip_per_storage_group(cpu):
     assert listing.reconstruct() == raw
 
 
-@pytest.mark.parametrize("cpu", ["Q02/Q02H", "FX3U/FX3UC", "L02/L02-P"])
-def test_combined_cpu_binds_matching_member_signatures_only(monkeypatch, cpu):
+def _with_binding_specs(monkeypatch, target, update):
     from application.compact_bindings import CompactBindings
 
+    resolve = CompactBindings._form
+
+    def form(self, opcode, count=None):
+        result = resolve(self, opcode, count)
+        if result is None or opcode != target:
+            return result
+        return replace(result, spec=update(self.plc_model, result.spec))
+
+    monkeypatch.setattr(CompactBindings, "_form", form)
+
+
+def _operand_fact(model, opcode, names, conditions=()):
+    from plc.instruction_definition import InstructionFactGroup
+
+    return InstructionFactGroup(
+        id=model, dimension="parameters.typed_operands", status="source_verified",
+        verification="source_checked", sources=({"source_id": "synthetic_member"},),
+        scope={"models": [model], "forms": [opcode], "languages": ["ladder"]},
+        value={"operands": [{"name": name} for name in names]}, conditions=conditions,
+    )
+
+
+@pytest.mark.parametrize("cpu", ["Q02/Q02H", "FX3U/FX3UC", "L02/L02-P"])
+def test_combined_cpu_binds_matching_member_signatures_only(monkeypatch, cpu):
+    from application.compact_bindings import CompactBindings, positional_form_issues
+
+    # Real DMOV has a verified order. Remove it only on the binding copies,
+    # leaving the catalogue and operand validation intact.
     first, second = cpu.split("/")
     signatures = {first: ["s", "d"], second: ["S", "D"]}
-    # Both owner stores may be available even when the combined menu entry
-    # has no operand order. Exercise the same condition in references-only CI.
-    def signature(groups, *, plc_model, **kwargs):
-        return signatures.get(plc_model)
 
-    monkeypatch.setattr("plc.instruction_constraints.bind_operand_signature", signature)
+    def member_spec(model, spec):
+        fields = tuple(key for key in spec.verified_fields if key != "operand_order")
+        names = signatures.get(model)
+        facts = (_operand_fact(model, "DMOV", names),) if names else ()
+        return replace(spec, verified_fields=fields, native_operand_order=(), definition_facts=facts)
+
+    _with_binding_specs(monkeypatch, "DMOV", member_spec)
     bindings = CompactBindings(cpu)
     form, = bindings.instruction_forms(["DMOV"])
     assert form["form_ref"] == f"{cpu}:DMOV:2"
@@ -94,37 +124,86 @@ def test_combined_cpu_binds_matching_member_signatures_only(monkeypatch, cpu):
     value = bindings.call({"form_ref": form["form_ref"], "parameters": [
         {"name": "D", "value": "D20"}, {"name": "S", "value": "K100000"}]}, "output")
     assert value["operands"] == ["K100000", "D20"]
-    signatures[second] = ["D", "S"]
-    assert not CompactBindings(cpu).accepts_positional("DMOV", 2)
-    del signatures[second]
-    assert not CompactBindings(cpu).instruction_forms(["DMOV"])
+    ladder = {"rungs": [{"rung_id": 1, "branches": [{"outputs": [value]}]}]}
+    literal = {"selected_approach": {"explicit_user_constraints": {"instruction_instances": [value]}}}
+    for names in (["D", "S"], None):
+        signatures[second] = names
+        rejected = CompactBindings(cpu)
+        assert not rejected.accepts_positional("DMOV", 2)
+        assert not rejected.instruction_forms(["DMOV"])
+        for spec in ({}, literal):
+            issue, = positional_form_issues(ladder, spec, rejected)
+            assert issue["reason"] == "instruction_form_unresolved"
+    assert bindings.accepts_positional("SET", 1)
+    assert not bindings.accepts_positional("SET", 2)
 
 
-def test_serial_binding_survives_projection_and_cannot_be_overridden_by_literal(monkeypatch):
+def test_unresolved_definition_cannot_fall_back_to_bounded_arity(monkeypatch):
+    from application.compact_bindings import CompactBindings
+
+    def unresolved(model, spec):
+        return replace(spec, verified_fields=("arity",), native_operand_order=(),
+                       definition_facts=(_operand_fact(model, "DMOV", ["S", "S"]),))
+
+    _with_binding_specs(monkeypatch, "DMOV", unresolved)
+    assert not CompactBindings("FX3U").accepts_positional("DMOV", 2)
+
+
+def test_serial_binding_survives_projection_and_cannot_be_overridden_by_literal():
     from application.compact_bindings import CompactBindingError, CompactBindings, positional_form_issues
     from application.confirmed_generation_context import project_confirmed_specification
+    from plc.native_scope import native_limit
 
-    def signature(groups, *, structural_requirements, **kwargs):
-        structural_requirements["cpu_serial_first_five_minimum"] = 1234
-        return ("S", "D", "N1", "N2")
-
-    monkeypatch.setattr("plc.instruction_constraints.bind_operand_signature", signature)
+    limit = native_limit("SFTL", "Q03UDV")
+    assert (limit.manual, limit.pages, limit.serial) == ("SH080809ENG-X", (410,), 16112)
     instance = {"opcode": "SFTL", "operands": ["M20", "M300", "K32", "K2"]}
     ladder = {"rungs": [{"rung_id": 1, "branches": [{"outputs": [{"type": "APP_INSTR", **instance}]}]}]}
     spec = {"selected_approach": {"explicit_user_constraints": {"instruction_instances": [instance]}}}
-    for hardware, status in [({}, "unverified"), ({"cpu_serial_first_five": "01233"}, "failed"),
-                             ({"serial_first5": 1234}, "passed"),
-                             ({"serial_first5": 1234, "cpu_serial_first_five": 1233}, "unverified")]:
+    for hardware, status in [({}, "unverified"), ({"cpu_serial_first_five": "16111"}, "failed"),
+                             ({"serial_first5": 16112}, "passed"),
+                             ({"serial_first5": 16112, "cpu_serial_first_five": 16111}, "unverified")]:
         projected = project_confirmed_specification({"hardware_profile": hardware})
         bindings = CompactBindings("Q03UDV", projected)
         issues = positional_form_issues(ladder, spec, bindings)
-        assert bindings.applicability["SFTL"]["status"] == status
+        condition = bindings.applicability["SFTL"]
+        assert condition["status"] == status
+        assert condition["cpu_serial_first_five_minimum"] == 16112
+        assert condition.get("cpu_serial_check_required", False) is (status == "unverified")
+        form, = bindings.instruction_forms(["SFTL"])
+        assert form["applicability"] == condition
         assert bool(issues) == (status == "failed")
         if issues:
             assert issues[0]["reason"] == "cpu_serial_below_minimum"
             with pytest.raises(CompactBindingError) as error:
                 bindings.call({"form_ref": "Q03UDV:SFTL:4", "parameters": []}, "output")
             assert error.value.reason == "cpu_serial_below_minimum"
+
+
+@pytest.mark.parametrize("cpu,minima,expected", [
+    ("Q03UDV", [1234], 16112), ("Q03UDV", [17000], 17000), ("L02/L02-P", [16400, 17000], 17000),
+])
+def test_verified_order_keeps_stricter_definition_or_native_minimum(monkeypatch, cpu, minima, expected):
+    from application.compact_bindings import CompactBindings
+
+    def fact(model, minimum):
+        uint = {"kind": "int", "bits": 32, "signed": False}
+        guard = {"kind": "serial_number_minimum", "digits": 5, "minimum": f"{minimum:05d}",
+                 "required_context": [{"digits": 5, "field": "cpu_serial_first_five", "type": "UINT32",
+                                       "meaning": "first_five_CPU_serial_digits_as_decimal"}],
+                 "predicate": {"op": "ge", "type": {"kind": "bool"}, "args": [
+                     {"op": "state", "type": uint, "name": "cpu_serial_first_five"},
+                     {"op": "constant", "type": uint, "value": minimum}]}}
+        return _operand_fact(model, "SFTL", ["SRC", "DEST", "WIDTH", "SHIFT"], (guard,))
+
+    facts = tuple(fact(model, minimum) for model, minimum in zip(cpu.split("/"), minima, strict=True))
+    _with_binding_specs(monkeypatch, "SFTL", lambda model, spec: replace(spec, definition_facts=facts))
+    for serial, status in [(expected - 1, "failed"), (expected, "passed")]:
+        bindings = CompactBindings(cpu, {"hardware_profile": {"serial_first5": serial}})
+        form, = bindings.instruction_forms(["SFTL"])
+        assert [row["name"] for row in form["parameters"]] == ["S", "D", "N1", "N2"]
+        assert form["applicability"] == {"cpu_serial_first_five_minimum": expected, "status": status}
+        assert bindings.positional_binding("SFTL", 4) == (True, form["applicability"])
+        assert bindings.accepts_positional("SFTL", 4) == (status == "passed")
 
 
 def test_manual_mode_uses_unique_cpu_arity_without_requiring_literal_user_code(monkeypatch):

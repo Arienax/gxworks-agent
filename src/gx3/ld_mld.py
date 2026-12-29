@@ -5,11 +5,11 @@
 """Route structured GX3 ladder to the grid writer or Mitsubishi instruction list."""
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from math import isfinite
+import json
 import re
-import struct
 
 from plc.identifiers import GX3_NAME, GX3_NAME_PART, gx3_name
+from plc.device_profiles import native_word_value_layout
 from plc.st_frontend import STParseError, parse_body
 
 from .ld_builder import (
@@ -28,16 +28,17 @@ _XY = re.compile(r"(?:K[1-8])?[XY]([0-9A-F]+?)(?:\.[0-9A-F]+)?(?:(?:L?Z)[0-9]+)?
 _CONTACT_TYPES = dict(no="NO", nc="NC", rising="P", falling="F")
 _COMPARISON_TYPES = {**_INTEGER_WIDTHS, "float": "float", "string": "string"}
 _UNCONDITIONAL = {"FOR", "NEXT", "FEND", "SRET", "IRET"}
-_OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LC"}
-_REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:E[+-]?[0-9]+)?)", re.ASCII | re.I)
+_OUT_ALIASES = {"OUT_T", "OUT_C", "OUT_ST", "OUT_LT", "OUT_LST", "OUT_LC"}
+_REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(?:E([+-]?[0-9]+)|([+-][0-9]+))?", re.ASCII | re.I)
 _INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
 _SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
 _REFERENCE = re.compile(rf"@?{GX3_NAME}(?:[.\\]{GX3_NAME}|{_SUBSCRIPT})*")
 _BIT_REFERENCE = re.compile(_REFERENCE.pattern + r"\.[0-9]+")
-_REAL_ARITHMETIC = {"E" + symbol + suffix for symbol in "+-*/" for suffix in ("", "P")}
-# EBIN reads packed decimal notation and writes REAL. Only EBCD reads a REAL source.
-_REAL_SOURCES = {"EMOV": 1, "EMOVP": 1, "DEMOV": 1, "DEMOVP": 1, "EBCD": 1, "EBCDP": 1,
-                 "ECMP": 2, "ECMPP": 2, "EZCP": 3, "EZCPP": 3}
+_REAL_ARITHMETIC = {prefix + symbol + suffix for prefix in ("E", "ED")
+                    for symbol in "+-*/" for suffix in ("", "P")}
+_REAL_SOURCES = {op + suffix: count for suffix in ("", "P") for op, count in
+                 (("EMOV", 1), ("DEMOV", 1), ("EDMOV", 1), ("ECMP", 2), ("EDCMP", 2),
+                  ("EZCP", 3), ("EDZCP", 3))}
 _BODY_MLD_CAPABILITIES = ("float_compare", "string_compare", "extended_outputs", "branches",
                           "INLINE_ST", "fb_call", "fun_call", "I[n]")
 
@@ -121,22 +122,33 @@ def _extended_condition(node, depth=0):
     return isinstance(items, list) and any(_extended_condition(item, depth + 1) for item in items)
 
 
-def _real_constant(value, path):
-    try:
-        single = struct.unpack(">f", struct.pack(">f", float(value)))[0]
-    except OverflowError:
-        single = float("inf")
-    _require(isfinite(single) and (single != 0 or value == 0), path, "GX3_LD_FLOAT_RANGE",
-             "浮点常量超出有限单精度范围。", "请填写有限且可转换为单精度的数值。")
+def _real_constant(value, path, cpu, bits):
+    from plc.native_arithmetic import gx3_real_value
+    precision = "双精度" if bits == 64 else "单精度"
+    message = f"该常量不能表示为{precision}实数。"
+    suggestion = f"请填写有效的{precision}数值或 E 常量。"
+    _require(value.is_finite() and (not value or -308 <= value.adjusted() <= 308),
+             path, "GX3_LD_FLOAT_RANGE", message, suggestion)
     if not value:
-        return "E-0" if value.is_signed() else "E0"
-    literal = format(value, "f")
-    return "E" + (literal.rstrip("0").rstrip(".") if "." in literal else literal)
+        _require(not value.is_signed(), path, "GX3_LD_FLOAT_RANGE", message, suggestion)
+        return "E0"
+    # Plain decimal has a narrower range than exponential input. Never
+    # expand an out-of-range exponent into a long decimal character string.
+    lo, hi = (-20, 20) if bits == 64 else (-10, 11)
+    if lo <= value.adjusted() <= hi:
+        literal = format(value, "f")
+        token = "E" + (literal.rstrip("0").rstrip(".") if "." in literal else literal)
+    else:
+        coefficient, exponent = format(value, "E").split("E")
+        token = "E" + coefficient + exponent
+    _require(len(token) <= 512 and gx3_real_value(token, cpu, bits) is not None,
+             path, "GX3_LD_FLOAT_RANGE", message, suggestion)
+    return token
 
 
-def _operand(value, cpu, path, *, real=False):
+def _operand(value, cpu, path, *, real=False, bits=32):
     if type(value) is float or (real and type(value) is int):
-        return _real_constant(Decimal(str(value) if type(value) is float else value), path)
+        return _real_constant(Decimal(str(value) if type(value) is float else value), path, cpu, bits)
     if type(value) is int and -(1 << 63) <= value < (1 << 63):
         return f"K{value}"
     token = value.strip() if isinstance(value, str) else ""
@@ -144,11 +156,12 @@ def _operand(value, cpu, path, *, real=False):
         match = _REAL_LITERAL.fullmatch(token) if len(token) <= 512 else None
         if match:
             try:
-                constant = Decimal(match[1])
+                exponent = match[2] or match[3]
+                constant = Decimal(match[1] + ("E" + exponent if exponent else ""))
             except InvalidOperation:
-                raise _InvalidRung(path, "GX3_LD_FLOAT_RANGE", "浮点常量超出有限单精度范围。",
-                                   "请填写有限且可转换为单精度的数值。") from None
-            return _real_constant(constant, path)
+                raise _InvalidRung(path, "GX3_LD_FLOAT_RANGE", "实数常量超出可表示范围。",
+                                   "请检查有效数字及指数。") from None
+            return _real_constant(constant, path, cpu, bits)
         _require(len(token) <= 512 and _REFERENCE.fullmatch(token) and not _INTEGER_LITERAL.fullmatch(token)
                  and token.upper() not in {"TRUE", "FALSE"}, path, "GX3_LD_REAL_OPERAND",
                  "实数源操作数需要 REAL 设备或标签、JSON 数值或 E 常量。",
@@ -165,6 +178,23 @@ def _operand(value, cpu, path, *, real=False):
         raise _InvalidRung(path, "GX3_LD_DEVICE_RADIX", f"{cpu} 的 X/Y 地址只允许八进制数位 0–7。",
                            "请按实际 I/O 分配填写，例如 X7 后为 X10。")
     return token
+
+
+def _check_counter_value(token, cpu, path, bits):
+    """bodyMLD uses LC for both the contact and the numeric operand."""
+    if cpu not in IQF_LD_CPUS:
+        return
+    match = re.fullmatch(r"(LCN?)([0-9]+)(?:L?Z[0-9]+)?", token.upper())
+    if not match:
+        return
+    prefix, number = match.groups()
+    if prefix == "LCN":
+        raise _InvalidRung(path, "GX3_LD_COUNTER_OPERAND", f"{token} 是 ST 当前值写法。",
+                           f"{cpu} 梯形图请在双字指令中使用 LC 编号。")
+    layout = native_word_value_layout(prefix, int(number), cpu)
+    if layout and bits < layout.get("minimum_operand_bits", 0):
+        raise _InvalidRung(path, "GX3_LD_COUNTER_WIDTH", f"{token} 的当前值需要 32 位操作数。",
+                           "比较触点请使用 width=32，数值指令请使用相应的双字形式。")
 
 
 def _conditions(node, cpu, path, depth=0):
@@ -200,9 +230,13 @@ def _conditions(node, cpu, path, depth=0):
                               if type(width) is type(value) and width == value), None)
         _require(op in _COMPARISONS and data_type is not None, path, "GX3_LD_COMPARE_OP",
                  "比较符或位宽无效。", "请使用 16、32、float 或 string。")
-        return [dict(type="COMPARE", expression=op, comparison_data_type=data_type,
-                     comparison_operands=[_operand(node.get(key), cpu, path + "." + key, real=data_type == "float")
-                                          for key in ("left", "right")])]
+        operands = []
+        for key in ("left", "right"):
+            token = _operand(node.get(key), cpu, path + "." + key, real=data_type == "float")
+            if data_type in ("int16", "int32"):
+                _check_counter_value(token, cpu, path + "." + key, _COMPARISON_TYPES[data_type])
+            operands.append(token)
+        return [dict(type="COMPARE", expression=op, comparison_data_type=data_type, comparison_operands=operands)]
     _fields(node, {"kind", "device"}, path)
     _require(isinstance(kind, str) and kind in _CONTACTS, path + ".kind", "GX3_LD_CONTACT_KIND",
              "未知的触点类型。", "请使用 no、nc、rising、falling 或 compare。")
@@ -256,12 +290,87 @@ def _command(node, cpu, path, inline):
     else:
         args = [node["device"]] if "device" in node else []
     if op in _OUT_ALIASES:
+        expected = op[4:]
+        _require(len(args) == 2, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要线圈和设定值。", "请按所选机型的指令图填写。")
+        coil = str(args[0]).strip().upper()
+        family = re.fullmatch(r"(L?ST|L?T|L?C)[0-9]+(?:L?Z[0-9]+)?", coil)
+        _require(not family or family[1] == expected, path + (".args[0]" if "args" in node else ".device"),
+                 "GX3_LD_ARGUMENTS", f"{coil} 与 {op} 的线圈类型不符。", f"请使用 {expected} 线圈。")
+        _require(cpu not in IQF_LD_CPUS or expected not in ("LT", "LST"), path + ".op",
+                 "GX3_LD_OUTPUT_OP", f"{cpu} 没有 {expected}。", "请使用 T 或 ST。")
         op = "OUT"
     if cpu in IQR_LD_CPUS:
         op = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/"}.get(op, op)
+    from plc.native_scope import arithmetic_limit
+    if arithmetic_limit(op, cpu):
+        raise _InvalidRung(path + ".op", "GX3_LD_OUTPUT_OP", f"{cpu} 没有 {op} 梯形图指令。",
+                           "请按所选机型的指令符号和数据类型填写。")
+    if cpu in IQF_LD_CPUS and op in ("DEBCD", "DEBCDP", "DEBIN", "DEBINP"):
+        for i, arg in enumerate(args):
+            _require(isinstance(arg, str) and _REFERENCE.fullmatch(arg.strip())
+                     and not _INTEGER_LITERAL.fullmatch(arg.strip()) and not _REAL_LITERAL.fullmatch(arg.strip()),
+                     f"{path}.args[{i}]", "GX3_LD_REAL_OPERAND", f"{op} 需要软元件或标签。",
+                     "请填写存储数值的首地址。")
     real_sources = (1 if len(args) == 2 else 2) if op in _REAL_ARITHMETIC else _REAL_SOURCES.get(op, 0)
-    return op, [_operand(value, cpu, f"{path}.args[{i}]", real=i < real_sources)
+    bits = 64 if op.startswith("ED") else 32
+    operands = [_operand(value, cpu, f"{path}.args[{i}]", real=i < real_sources, bits=bits)
                 for i, value in enumerate(args)]
+    if op in ("OUT", "OUTH", "OUTHS"):
+        from plc.scan_operands import tc_finding
+        if op == "OUTHS" and cpu in IQR_LD_CPUS:
+            raise _InvalidRung(path + ".op", "GX3_OUTHS_UNAVAILABLE", f"{cpu} 没有 OUTHS。", "请使用 OUT 或 OUTH。")
+        if issue := tc_finding(op, operands, cpu):
+            i = issue["operand_index"]
+            field = f".args[{i}]" if "args" in node else (".device" if i == 0 else ".preset")
+            raise _InvalidRung(path + field, issue["code"], issue["message"], "请检查线圈类型和设定值。")
+    if op in ("ABSD", "DABSD", "INCD") and cpu in IQF_LD_CPUS:
+        from plc.fx_drum_keys import operand_issue as drum_issue
+        _require(len(operands) == 4, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要 4 个操作数。", "请填写表首地址、计数器、输出首地址和行数。")
+        if issue := drum_issue(op, operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
+                               "请检查表区、计数器和输出范围。")
+    from plc.native_block_compare import NAMES as comparisons, operand_issue as comparison_issue
+    if op in comparisons:
+        _require(len(operands) == 4, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要 4 个操作数。", "请依次填写两个比较源、结果位和比较点数。")
+        if issue := comparison_issue(op, operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
+                               "请检查比较源、结果位和点数。")
+    from plc.native_inplace import ROOTS as updates, order, operand_issue as update_issue
+    if op in updates:
+        count = len(order(op))
+        _require(len(operands) == count, path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 需要 {count} 个操作数。", "请填写可同时读写的软元件或标签。")
+        if issue := update_issue(op, operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", issue["code"], issue["message"],
+                               "请检查可读写的设备及位宽。")
+    from plc.native_arithmetic import FORMS, operand_issue
+    if (op, "iqf" if cpu in IQF_LD_CPUS else "iqr") in FORMS:
+        from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+        signature = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(op, cpu=cpu).spec
+        _require(signature.accepts_arity(len(operands)), path + ".args", "GX3_LD_ARGUMENTS",
+                 f"{op} 操作数个数有误。", "请按所选机型的指令图填写。")
+        if issue := operand_issue(signature.for_operand_count(len(operands)), operands, cpu):
+            raise _InvalidRung(f"{path}.args[{issue['operand_index']}]", "GX3_LD_ARGUMENTS",
+                               f"{op} 常量超出当前操作数允许的格式或范围。", "请检查符号、位宽和常量前缀。")
+    if cpu in IQF_LD_CPUS:
+        # Use the grid operand widths for bodyMLD too. MUL/DIV have a
+        # double-word destination even when both sources are single words.
+        form = _LD_OUTPUT_FORMS[cpu].get(op.removesuffix("P"))
+        if form:
+            for i, (token, kind) in enumerate(zip(operands, form.types)):
+                if kind.startswith(("A16", "A32")):
+                    _check_counter_value(token, cpu, f"{path}.args[{i}]", int(kind[1:3]))
+        elif numeric := re.fullmatch(r"(D?)(CMP|ZCP)P?", op):
+            count = 3 if numeric[2] == "ZCP" else 2  # CMP/ZCP result is a bit group.
+            for i, token in enumerate(operands[:count]):
+                _check_counter_value(token, cpu, f"{path}.args[{i}]", 32 if numeric[1] else 16)
+        elif re.fullmatch(r"D(?:ADD|SUB|MUL|DIV|INC|DEC|[+*/-])P?", op):
+            for i, token in enumerate(operands):
+                _check_counter_value(token, cpu, f"{path}.args[{i}]", 32)
+    return op, operands
 
 
 def _row_commands(rows, cpu, path, inline):
@@ -335,7 +444,7 @@ def _lower(rung, cpu, path, inline):
             _require(conditions == [], path + ".conditions", "GX3_LD_CALL_POSITION",
                      "FUN 调用使用无 EN/ENO 的函数框。", "请为 FUN 调用省略 conditions。")
             call = _fun_call(rung["fun_call"], cpu, path + ".fun_call")
-        return [*statement, call], 1
+        return [*statement, call], 1, None
     if "branches" in rung:
         rows = rung["branches"]
         _require("outputs" not in rung and isinstance(rows, list) and 1 <= len(rows) <= MAX_ROWS,
@@ -357,21 +466,80 @@ def _lower(rung, cpu, path, inline):
             op, args = commands[0]
             _require(not (_POINTER.fullmatch(op) and args), path + ".outputs[0]", "GX3_LD_ARGUMENTS",
                      "指针标签不接受操作数。", "请只填写指针标签的 op。")
-            return [*statement, " ".join((op, *args))], 1
+            return [*statement, " ".join((op, *args))], 1, None
         branches = [_branch([], commands, cpu, path)]
     shared = {"kind": "no", "device": "SM400"} if conditions == [] else conditions
     shared_inputs = _conditions(shared, cpu, path + ".conditions")
     ordered = lower_rung_instructions(dict(shared_inputs=shared_inputs, branches=branches), preserve_operand_case=True)
     sequence = [" ".join((row["op"], *row["args"])) for row in ordered]
-    return [*statement, *sequence], sum(len(branch["outputs"]) for branch in branches)
+    return [*statement, *sequence], sum(len(branch["outputs"]) for branch in branches), ordered
 
 
-def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
+def review_ld_plan(report, rungs, ordered=None, *, device_comments=None):
+    """Project warnings only after successful LD validation. Never change admission."""
+    from plc.scan_diagnostics import diagnose_scan, scan_warnings
+    from plc.validation import SUPPORTED_PLC_MODELS
+
+    cpu = report["plc_model"]
+    if report["error_count"] or cpu not in SUPPORTED_PLC_MODELS:
+        return
+    if ordered is None:
+        try:
+            ordered = [_lower(rung, cpu, f"rungs[{i}]", [])[2] for i, rung in enumerate(rungs)]
+        except _InvalidRung:
+            return  # A grid-only spelling has no verified instruction sequence.
+    from plc.scan_operands import tc_allocations
+    findings = []
+    # Calls and control flow cannot be flattened. Allocation checks still
+    # apply to the rungs with independently decoded device operands.
+    if all(ordered):
+        networks = [dict(id=f"N{i+1:04d}", rung_id=i+1, order=i, instructions=rows,
+                         comment=rungs[i].get("comment", "")) for i, rows in enumerate(ordered)]
+        devices = {d: {'comment': text} for d, text in (device_comments or {}).items()
+                   if isinstance(text, str)} if isinstance(device_comments, dict) else {}
+        findings, _, _ = diagnose_scan(networks, plc_model=cpu, devices=devices)
+    warnings = []
+    allocation_count = 0
+    for index, rows in enumerate(ordered):
+        seen = set()
+        for row in rows or ():
+            for issue in tc_allocations(row["op"], row["args"], cpu):
+                identifier = issue["operand"], issue["required_points"]
+                if identifier in seen:
+                    continue
+                seen.add(identifier)
+                allocation_count += 1
+                if len(warnings) < 12:
+                    warnings.append(dict(code=issue["code"], severity="warning", rung_index=index,
+                                         path=f"rungs[{index}]", message=issue["message"],
+                                         suggestion="核对工程分配点数后再编译。", addresses=[issue["operand"]],
+                                         evidence=issue["sources"][:1]))
+    projected = scan_warnings(findings)
+    truncated = report["truncated"] or projected["truncated"] or allocation_count > len(warnings)
+    for finding in projected["items"]:
+        index = finding["rung_ids"][0] - 1
+        warnings.append(dict(code=finding["code"], severity="warning", rung_index=index,
+                             path=f"rungs[{index}]", message=finding["message"], suggestion=finding["suggestion"],
+                             addresses=finding["addresses"][:12], network_refs=finding["network_refs"][:12],
+                             evidence=finding["evidence"]))
+    visible = _visible_diagnostics(warnings)
+    report.update(warning_count=allocation_count + projected["total_count"], diagnostics=visible,
+                  truncated=truncated or len(visible) < len(warnings))
+    # Preserve the diagnostic ahead of optional comments on large UTF-8 batches.
+    while visible and report["rung_summaries"] and len(json.dumps(report, ensure_ascii=False).encode("utf-8")) > 6800:
+        report["rung_summaries"].pop()
+        report["truncated"] = True
+
+
+def plan_ladder_rungs(rungs, *, plc_model, force_mld=False, device_comments=None):
     """Keep the strict offline validation for existing grid inputs."""
     report, _ = build_ld_rungs(rungs, plc_model=plc_model)
     cpu = report["plc_model"]
     report["write_path"] = "lddb"
-    if (not force_mld and not report["error_count"]) or cpu not in _LD_OUTPUT_FORMS or not isinstance(rungs, list):
+    if not force_mld and not report["error_count"]:
+        review_ld_plan(report, rungs, device_comments=device_comments)
+        return report, None
+    if cpu not in _LD_OUTPUT_FORMS or not isinstance(rungs, list):
         return report, None
     if not all(isinstance(rung, dict) for rung in rungs):
         return report, None
@@ -382,10 +550,11 @@ def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
     if any(item["rung_index"] is None for item in report["diagnostics"]):
         return report, None
 
-    instructions, inline, diagnostics, summaries = [], [], [], []
+    instructions, inline, diagnostics, summaries, ordered = [], [], [], [], []
     for i, rung in enumerate(rungs):
         try:
-            sequence, output_count = _lower(rung, cpu, f"rungs[{i}]", inline)
+            sequence, output_count, rows = _lower(rung, cpu, f"rungs[{i}]", inline)
+            ordered.append(rows)
             instructions.extend(sequence)
         except _InvalidRung as error:
             diagnostics.append(dict(error.diagnostic, rung_index=i))
@@ -399,4 +568,6 @@ def plan_ladder_rungs(rungs, *, plc_model, force_mld=False):
                   body_mld_capabilities=list(_BODY_MLD_CAPABILITIES),
                   error_count=len(diagnostics), diagnostics=visible, rung_summaries=summaries[:12],
                   truncated=len(diagnostics) != len(visible) or len(summaries) > 12)
+    if not inline:
+        review_ld_plan(report, rungs, ordered, device_comments=device_comments)
     return report, None if diagnostics else LadderMld(tuple(instructions), tuple(inline))

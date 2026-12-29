@@ -68,6 +68,7 @@ def test_manual_tool_default_and_explicit_version_delivery_use_same_source():
     from agent_runtime.plc_tools import build_tool_context
     from agent_runtime.messages import ToolCall
     from application.read_delivery import assemble_read_pages
+    from knowledge.mode import is_references_only
     runtime = build_default_tool_runtime()
     context = build_tool_context({'id': 'projection-test', 'plc_model': 'FX3U', 'target_mode': 'ladder'})
     for requested in (False, True):
@@ -81,6 +82,14 @@ def test_manual_tool_default_and_explicit_version_delivery_use_same_source():
             if not follow:
                 break
             args = follow['arguments']
-        wire = json.dumps(assemble_read_pages(pages))
+        document = assemble_read_pages(pages)
+        wire = json.dumps(document)
+        if is_references_only():
+            assert document['mode'] == 'references_only' and not document['results']
+            assert 'parameter_tables' not in wire and 'minimum_by_model' not in wire
+            actual = {p for req in document['manual_workflow']['page_requests']
+                      if req['manual_id'] == 'fx3_programming_r' for p in req['pdf_pages']}
+            assert {305, 312}.issubset(actual)
+            continue
         assert ('minimum_by_model' in wire) == requested
         assert 'parameter_tables' in wire and 'SFTL' in wire and 'SFWR' in wire

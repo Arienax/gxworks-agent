@@ -52,14 +52,14 @@ def _call_contract_units(records, *, plc_model, explicit):
     names += [str(row.get("instruction_opcode") or "") for row in records]
     contracts = {name: DEFAULT_INSTRUCTION_REGISTRY.describe_call(name, cpu=plc_model)
                  for name in dict.fromkeys(names) if name}
-    unresolved = {name for name, contract in contracts.items() if not contract}
     st_names = {}
-    if unresolved:
-        for opcode in DEFAULT_INSTRUCTION_REGISTRY.known_mnemonics():
-            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(opcode, cpu=plc_model)
-            if (form and form.spec.supports_cpu(plc_model) and form.spec.st_call
-                    and form.spec.st_call['name'] in unresolved):
-                st_names[form.spec.st_call['name']] = form.opcode
+    for name, contract in contracts.items():
+        if not contract:
+            # Resolve aliases through catalogue metadata. Hydrating every
+            # registered form for an absent signature retains a CPU's owners.
+            form = DEFAULT_INSTRUCTION_REGISTRY.resolve_st_call(name, cpu=plc_model)
+            if form and form.spec.st_call and form.spec.st_call['name'] == name:
+                st_names[name] = form.opcode
     units, seen = [], set()
     for name in names:
         opcode = st_names.get(name, name)
@@ -78,7 +78,7 @@ def public_discovery(value):
     """One compact projection for Web and MCP; full retrieval stays in records."""
     if not isinstance(value, dict):
         return None
-    keys = ("version", "target_mode", "functions", "policy_version", "selection_scope", "repair_scope", "included_candidates",
+    keys = ("version", "target_mode", "functions", "policy_version", "selection_scope", "repair_scope", "included_candidates", "recall_lanes",
             "omitted_candidates", "included_evidence", "omitted_evidence", "replaced_evidence",
             "gaps", "tokens", "model_calls", "deduplicated_units", "experiment_arm",
             "composition", "relations", "composition_units", "included_composition_units", "omitted_composition_units", "expansion",
@@ -101,8 +101,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
                                  confirmed_spec=None, catalog=(), token_budget=None, repair_scope=None,
                                  selected_plan_query=None, for_analysis=False, check_cpu_version=None):
     """Deliver relevant complete discovery units; legacy token_budget is ignored."""
-    from knowledge.mode import is_references_only
-    if is_references_only():
+    from knowledge.mode import is_references_only, manual_fact_gap
+    if is_references_only() or manual_fact_gap(plc_model):
         if "manual_references" in getattr(knowledge, "manifest", {}) or repair_scope is not None:
             return knowledge
         from knowledge.manual_locator import manual_reference_context
@@ -115,19 +115,32 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     manifest = copy.deepcopy(getattr(knowledge, "manifest", {}))
     if check_cpu_version is None:
         check_cpu_version = cpu_version_requested(requirement, confirmed_spec)
-    targets = (manifest.get("structured_facts") or {}).get("targets") or structured_fact_targets(
+    from knowledge.analysis_router import excluded_instruction_names
+    structured = manifest.get("structured_facts") or {}
+    targets = structured.get("targets") or structured_fact_targets(
         requirement, confirmed_spec, plc_model=plc_model)
-    explicit = targets.get("instructions") or []
+    if not repair_scope and target_mode == "ladder":
+        from knowledge.query_vocabulary import literal_targets
+        targets = literal_targets(targets, requirement)
+    origins = (structured or targets).get('_instruction_origins', {})
+    excluded = set((structured or targets).get('_excluded_instructions', ())) | excluded_instruction_names(requirement)
+    explicit = [target for target in targets.get("instructions", ()) if target["opcode"] not in excluded]
     from application.composition_context import composition_experiment
     experiment = composition_experiment()
     selected = None if for_analysis else (confirmed_spec or {}).get("selected_approach")
     selection_scope = ("analysis_options" if for_analysis else "repair_baseline" if repair_scope
                        else "selected_approach" if selected else "task_options")
     discovery_query = (selected_plan_query or "") if selected else requirement
+    from knowledge.query_vocabulary import selection_requested
+    comparison = not repair_scope and (for_analysis or selection_requested(requirement))
     try:
         from knowledge.retriever import discover_capabilities
         options = ({"relation_limit": experiment.relation_limit,
                     "relation_records": manifest.get("records", [])} if experiment.arm in {"C", "D"} else {})
+        if excluded:
+            options['excluded_instructions'] = excluded
+        if comparison:
+            options['for_analysis'] = True
         discovery = discover_capabilities("" if repair_scope else discovery_query, plc_model=plc_model, target_mode=target_mode,
                                           explicit_targets=explicit, catalog=catalog,
                                           retrieved_records=manifest.get("records", []), **options)
@@ -147,52 +160,135 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     # before rendering; explicit calls are unlimited, advisory alternatives use
     # the same cap as the FBD catalogue selector.
     from application.fbd_context import DISCOVERY_CALLABLE_LIMIT
-    relevant = [c for c in candidates if set(c['functions']) - {'project_catalog'}]
+    relevant = [c for c in candidates if set(c['functions']) - {'project_catalog'}
+                and not (c['kind'] == 'instruction' and c['name'] in excluded)]
     mandatory = [c for c in relevant if 'explicit' in c['functions']]
+    named_roles = {function for c in mandatory if c['kind'] == 'instruction'
+                   for function in c['functions']} - {'queue', 'loop', 'explicit'}
+    satisfied = set() if comparison else named_roles
+    for candidate in relevant:
+        candidate['_origin'] = (origins.get(candidate['name'], 'selected')
+                                if 'explicit' in candidate['functions'] else 'candidate')
     advisory, advisory_ids = [], set()
     lanes = [[c for c in relevant if function in c['functions'] and 'explicit' not in c['functions']]
-             for function in discovery['functions']]
+             for function in discovery['functions'] if function not in satisfied]
     open_ladder = selection_scope == "task_options" and target_mode == "ladder"
-    if not repair_scope and (for_analysis or open_ladder or selected and selected_plan_query is not None):
+    if not repair_scope and (comparison or open_ladder or selected and selected_plan_query is not None):
         # Keep distinct families per operation without spending the planning
         # or generation budget on multiple variants of the same operation.
         for lane in lanes:
             families = {}
             for candidate in lane:
-                families.setdefault(candidate.get("family") or candidate["id"], candidate)
+                effect = candidate.get('_effect_match') or {}
+                variant = (effect.get('bits'), effect.get('direction'), effect.get('trigger') if comparison else None)
+                families.setdefault((candidate.get("family") or candidate["id"], variant), candidate)
             lane[:] = list(families.values())[:2]
-    while any(lanes) and len(advisory) < DISCOVERY_CALLABLE_LIMIT:
+    limit = 8 if target_mode == "ladder" else DISCOVERY_CALLABLE_LIMIT
+    while any(lanes) and len(advisory) < limit:
         for lane in lanes:
             while lane and lane[0]['id'] in advisory_ids:
                 lane.pop(0)
-            if lane and len(advisory) < DISCOVERY_CALLABLE_LIMIT:
+            if lane and len(advisory) < limit:
                 candidate = lane.pop(0)
                 advisory.append(candidate)
                 advisory_ids.add(candidate['id'])
     retained_ids = {c['id'] for c in [*mandatory, *advisory]}
     discovery['omitted_candidates'] = [c['id'] for c in candidates if c['id'] not in retained_ids]
-    candidates = [c for c in candidates if c['id'] in retained_ids]
+    candidates = [*mandatory, *advisory]
+    # Same-role alternatives in a comparison need a card, not full call
+    # contracts and every transitive resource in the first delivery.
+    brief_only = {c['name'] for c in advisory if comparison and c['kind'] == 'instruction'
+                  and set(c['functions']) <= named_roles}
+    if open_ladder:
+        # Distinct width/direction requests have separate selection keys.
+        # Only alternatives for an already covered request can share a brief.
+        delivered_roles = set()
+        for candidate in advisory:
+            if candidate.get('_effect_match'):
+                roles = set(candidate['functions'])
+                if roles <= delivered_roles:
+                    brief_only.add(candidate['name'])
+                delivered_roles.update(roles)
 
     base = str(knowledge)
-    if discovery['functions'] and target_mode in {'ladder', 'st'}:
+    if (discovery['functions'] or explicit or excluded) and target_mode in {'ladder', 'st'}:
         # The primary query also recalls broad instruction hits. They must not
         # bypass the same purpose selection used by functional discovery.
         exact_ids = set((manifest.get('structured_facts') or {}).get('record_ids', ()))
-        allowed = {c['name'] for c in candidates if c['kind'] == 'instruction'}
+        allowed = {c['name'] for c in candidates if c['kind'] == 'instruction'} - brief_only
         allowed.update(str(t.get('opcode') or '').upper() for t in explicit)
         kept, dropped = [], []
         for record in manifest.get('records', []):
             opcode = str(record.get('instruction_opcode') or '').upper()
-            if opcode and opcode not in allowed and str(record['id']) not in exact_ids and record.get('model_text'):
+            dependency = (record.get('_origin') == 'required_dependency'
+                          or '_origin' not in record and str(record['id']) in exact_ids)
+            if opcode and (opcode in excluded or opcode not in allowed and not dependency):
                 dropped.append(record)
             else:
                 kept.append(record)
-        retained_blocks = {row.get('model_text') for row in kept}
-        for record in dropped:
-            if record['model_text'] not in retained_blocks:
-                base = base.replace(record['model_text'], '')
-            manifest.setdefault('omitted_ids', []).append(record['id'])
-        manifest['records'] = kept
+    else:
+        kept, dropped = list(manifest.get('records', [])), []
+    from knowledge.capability_discovery import coverage_order
+    ordered = coverage_order(candidates, discovery["functions"])
+    # A functional hit identifies an option, not its programming semantics.
+    # Resolve retained options through the same CPU/language-scoped fact path
+    # as explicit calls, without promoting them into user requirements. The
+    # discovery card's authored family view can contain other CPU scopes.
+    covered = {str(r.get("fact_target") or r.get("instruction_opcode") or "").upper()
+               for r in kept}
+    additional = []
+    for target in [*explicit, *({"opcode": c["name"], "base_opcode": c.get("family") or c["name"]}
+                               for c in ordered if c["kind"] == "instruction" and c["name"] not in brief_only)]:
+        opcode = str(target.get("opcode") or "").upper()
+        if opcode and opcode not in covered:
+            additional.append(target)
+            covered.add(opcode)
+    facts_tokens = 0
+    related_seeds = []
+    explicit_names = {target['opcode'] for target in explicit}
+    for target in additional:
+        rows, report = retrieve_instruction_facts(requirement, plc_model=plc_model, task_type="generate",
+            targets=[target], compact_sources=True, language=target_mode,
+            instance_context=(confirmed_spec or {}).get('hardware_profile') or None)
+        for view in report.get("definition_views", []):
+            for gap in view.get("gaps", []):
+                item = {"target": target["opcode"], **copy.deepcopy(gap)}
+                if item not in discovery["gaps"]:
+                    discovery["gaps"].append(item)
+        if not rows:
+            discovery["omitted_evidence"].append(target["opcode"])
+            discovery["gaps"].append({"target": target["opcode"], "reason": "no_complete_fact_unit"})
+        for row in rows:
+            row = {**row, '_origin': (origins.get(target['opcode'], 'selected')
+                                      if target['opcode'] in explicit_names else 'candidate')}
+            related_seeds.append(row)
+    from knowledge.fact_dependencies import related_device_facts
+    functions = set(discovery['functions'])
+    functions.update(query['semantic_function'] for query in discovery.get('queries', ())
+                     if query.get('semantic_function'))
+    timer_counter_families = [family for family, uses in (
+        ('T', {'timer', 'off_delay'}), ('C', {'counter', 'counter_read', 'counter_range_write'}),
+    ) if explicit or uses & functions]
+    dependencies = related_device_facts(related_seeds, plc_model=plc_model,
+                                        timer_counter_families=timer_counter_families)
+    # A functional resource hit can be incidental (e.g. a clock on a timeout
+    # query). Resolve the chosen instructions before deciding which to keep.
+    from knowledge.device_presentation import select_device_evidence
+    supporting = [{'_origin': 'supporting', **row} for row in discovery.pop('supporting_evidence', [])]
+    selected_rows = select_device_evidence([*kept, *related_seeds, *dependencies, *supporting],
+        query=requirement, confirmed_spec=confirmed_spec, plc_model=plc_model, task_type='generate')
+    selected_ids = {id(row) for row in selected_rows}
+    dropped.extend(row for row in kept if id(row) not in selected_ids)
+    retained = [row for row in kept if id(row) in selected_ids]
+    original = {id(row) for row in [*kept, *related_seeds]}
+    supplements = [row for row in selected_rows if id(row) not in original]
+    retained_blocks = {row.get('model_text') for row in retained}
+    for record in dropped:
+        if record.get('model_text') and record['model_text'] not in retained_blocks:
+            base = base.replace(record['model_text'], '')
+        manifest.setdefault('omitted_ids', []).append(record['id'])
+    manifest['records'] = retained
+    manifest['plc_model'] = plc_model
     from application.context_compiler import deduplicate_evidence_text
     base, duplicate_units = deduplicate_evidence_text(base)
     base = project_knowledge_context(KnowledgeContext(base, manifest), cpu_version=check_cpu_version)
@@ -213,13 +309,6 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     if base:
         parts.append(base)
 
-    ordered, seen = [], set()
-    for function in ["explicit", *discovery["functions"], "project_catalog"]:
-        candidate = next((c for c in candidates if function in c["functions"] and c["id"] not in seen), None)
-        if candidate:
-            ordered.append(candidate)
-            seen.add(candidate["id"])
-    ordered.extend(c for c in candidates if c["id"] not in seen)
     candidates_tokens = 0
     for candidate in ordered:
         # Audit identities remain in the manifest, outside model text.
@@ -237,58 +326,9 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         candidates_tokens += cost
         discovery["included_candidates"].append(candidate["id"])
     included = set(discovery["included_candidates"])
-    # A functional hit identifies an option, not its programming semantics.
-    # Resolve retained options through the same CPU/language-scoped fact path
-    # as explicit calls, without promoting them into user requirements. The
-    # discovery card's authored family view can contain other CPU scopes.
-    covered = {str(r.get("fact_target") or r.get("instruction_opcode") or "").upper()
-               for r in manifest.get("records", [])}
-    additional = []
-    for target in [*explicit, *({"opcode": c["name"], "base_opcode": c.get("family") or c["name"]}
-                               for c in ordered if c["kind"] == "instruction")]:
-        opcode = str(target.get("opcode") or "").upper()
-        if opcode and opcode not in covered:
-            additional.append(target)
-            covered.add(opcode)
-    facts_tokens = 0
-    related_seeds = []
-    for target in additional:
-        rows, report = retrieve_instruction_facts(requirement, plc_model=plc_model, task_type="generate",
-            targets=[target], compact_sources=True, language=target_mode,
-            instance_context=(confirmed_spec or {}).get('hardware_profile') or None)
-        for view in report.get("definition_views", []):
-            for gap in view.get("gaps", []):
-                item = {"target": target["opcode"], **copy.deepcopy(gap)}
-                if item not in discovery["gaps"]:
-                    discovery["gaps"].append(item)
-        if not rows:
-            discovery["omitted_evidence"].append(target["opcode"])
-            discovery["gaps"].append({"target": target["opcode"], "reason": "no_complete_fact_unit"})
-        for row in rows:
-            related_seeds.append(row)
-            from knowledge.retriever import format_knowledge_reference
-            block = project_cpu_version_text(format_knowledge_reference(row), requested=check_cpu_version)
-            if not block:
-                discovery["omitted_evidence"].append(row['id'])
-                continue
-            model_units[str(row['id'])] = block
-            cost = estimate_tokens(block + "\n\n")
-            parts.append(block)
-            facts_tokens += cost
-            discovery["included_evidence"].append(row["id"])
-            from knowledge.evidence import evidence_record
-            manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True), 'model_text': block})
-    from knowledge.fact_dependencies import related_device_facts
-    functions = set(discovery['functions'])
-    timer_counter_families = [family for family, uses in (
-        ('T', {'timer', 'off_delay'}), ('C', {'counter', 'counter_read', 'counter_range_write'}),
-    ) if explicit or uses & functions]
-    supplements = [*discovery.pop('supporting_evidence', []),
-                   *related_device_facts(related_seeds, plc_model=plc_model,
-                                         timer_counter_families=timer_counter_families)]
     present = {str(record.get('id')) for record in manifest.get('records', [])}
-    for row in supplements:
-        if str(row['id']) in present:
+    for row in [*related_seeds, *supplements]:
+        if str(row['id']) in present and row.get('fact_kind') != 'instruction':
             continue
         from knowledge.retriever import format_knowledge_reference
         from knowledge.evidence import evidence_record
@@ -300,7 +340,8 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         facts_tokens += estimate_tokens(block + '\n\n')
         model_units[str(row['id'])] = block
         discovery['included_evidence'].append(row['id'])
-        manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True), 'model_text': block})
+        manifest.setdefault('records', []).append({**evidence_record(row, include_origin=True),
+            '_origin': row.get('_origin', 'required_dependency'), 'model_text': block})
         present.add(str(row['id']))
     if discovery['included_evidence'] and manifest.get('status') == 'excluded':
         manifest.update(status='included', reason='functional_instruction_facts')
@@ -356,6 +397,7 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
 
 def reconcile_discovery(discovery, evidence, *, system_prompt=""):
     """The final compiler determines what actually reached the model."""
+    from knowledge.device_presentation import device_unit_covered
     from shared.model_context import technical_context_units
     result = copy.deepcopy(discovery)
     model_units = result.get('model_units', {})
@@ -374,7 +416,8 @@ def reconcile_discovery(discovery, evidence, *, system_prompt=""):
                 and unit.get('name') == value.get('name')
                 and set(value.get('functions', ())) <= set(unit.get('functions', ()))
                 for unit in delivered_units) for value in expected)
-        return bool(expected) and all(value in delivered_units for value in expected)
+        return bool(expected) and all(value in delivered_units or device_unit_covered(value, delivered_units)
+                                      for value in expected)
     for included_key, omitted_key, prefix in (("included_call_contracts", "omitted_call_contracts", ""),
                                               ("included_candidates", "omitted_candidates", "capability:"),
                                               ("included_evidence", "omitted_evidence", "")):

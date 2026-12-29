@@ -39,12 +39,12 @@ _DEVICE_RE = re.compile(
     r"^(?:(ZR|ER|SM|SD|SB|SW|ST|TC|TS|TN|CC|CS|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)([0-9A-F]+)(?:\.([0-9A-F]+))?|([VZ]))$", re.IGNORECASE
 )
 _INDEXED_DEVICE_RE = re.compile(
-    rf"^(?P<base>{INDEXED_BASE_PATTERN})(?P<index>[VZ]\d*)$",
+    rf"^(?P<base>{INDEXED_BASE_PATTERN})(?P<index>LZ\d+|[VZ]\d*)$",
     re.IGNORECASE,
 )
 _DEVICE_TOKEN_RE = re.compile(
     r"(?<![A-Z0-9_])"
-    rf"(?:(?P<base>{INDEXED_BASE_PATTERN})(?P<index>[VZ]\d*)"
+    rf"(?:(?P<base>{INDEXED_BASE_PATTERN})(?P<index>LZ\d+|[VZ]\d*)"
     r"|(?P<simple>(?:ZR|SM|SD|SB|SW|ST|TS|TC|TN|CS|CC|CN|X|Y|M|D|T|C|S|L|F|B|W|R|V|Z)[0-9A-F]+(?:\.[0-9A-F]+)?|[VZ]))"
     r"(?![A-Z0-9_])",
     re.IGNORECASE,
@@ -95,6 +95,10 @@ def _device_tokens(value: Any, plc_model: str = 'FX3U') -> List[str]:
     if source_label_reference(value):
         return []
     text = str(value or "").upper()
+    if text.startswith(('L', 'ST', 'RD', 'DX', 'DY', 'FD', 'FX', 'FY')):
+        from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address
+        if plc_model in SUPPORTED_PLC_MODELS and parse_device_address(text, plc_model):
+            return [text]
     text = re.sub(r'"(?:\$\.|[^"\n])*"|\'(?:\$\.|[^\'\n])*\'', '', text)
     result: List[str] = []
     from plc.device_identity import external_operand_reference
@@ -117,7 +121,7 @@ def _device_tokens(value: Any, plc_model: str = 'FX3U') -> List[str]:
     grouped = source_grouped_reference(text)
     if grouped:
         return [grouped['base'], *(_expand_index_tokens([grouped['index']]) if grouped['index'] else ())]
-    literal_index = indexed_literal_register(text)
+    literal_index = indexed_literal_register(text, plc_model)
     if literal_index:
         result.append(literal_index)
     for match in _DEVICE_TOKEN_RE.finditer(text):
@@ -181,7 +185,7 @@ def _plc_descriptor(plc_model: str) -> Dict[str, str]:
     return {"series": series, "cpu": cpu}
 
 
-def _element_operands(element: Mapping[str, Any]) -> List[str]:
+def input_operands(element: Mapping[str, Any]) -> List[str]:
     if "comparison_operands" in element:
         return list(element["comparison_operands"])
     expression = str(element.get("expression", "") or "").strip()
@@ -190,25 +194,26 @@ def _element_operands(element: Mapping[str, Any]) -> List[str]:
         parts = expression.split()
         if not parts:
             return []
-        if parts[0] in {"=", ">", "<", "<=", ">=", "<>", "=="}:
+        if re.fullmatch(r"D?(?:==|<>|>=|<=|=|>|<)", parts[0], re.I):
             return parts[1:]
-        if len(parts) >= 3:
+        if len(parts) == 3 and re.fullmatch(r"==|<>|>=|<=|=|>|<", parts[1]):
             return [parts[0], parts[2]]
         return parts
     address = str(element.get("address", "") or "").strip()
     return [address] if address else []
 
 
-def _input_opcode(element: Mapping[str, Any], *, first: bool, parallel: bool = False) -> str:
+def input_opcode(element: Mapping[str, Any], *, first: bool, parallel: bool = False) -> str:
     element_type = str(element.get("type", "") or "").upper()
     expression = str(element.get("expression", "") or "").strip()
     if element_type in {"COMPARE", "BLOCK_INPUT"} or re.search(r"[<=>]", expression):
         match = re.search(r"([<=>]+)", expression)
-        symbol = match.group(1) if match else "="
+        symbol = match.group(1) if match and match.group(1) != "==" else "="
         comparison_type = element.get("comparison_data_type")
         modifier = {"int16": "", "int32": "D", "float": "E", "string": "$"}.get(comparison_type)
-        if modifier is None:
-            modifier = "D" if element.get("comparison_width") == 32 else ""
+        if re.match(r"D[<=>]", expression, re.I) or element.get("comparison_width") == 32:
+            modifier = "D"
+        modifier = modifier or ""
         return ("LD" if first else "OR" if parallel else "AND") + modifier + symbol
     if first:
         return {
@@ -259,7 +264,7 @@ def lower_rung_instructions(rung: Mapping[str, Any], *, preserve_operand_case=Fa
             path = f"{base_path}[{element_index}]"
             first = first_input and element_index == 0
             if str(element.get("type", "")) != "parallel_block":
-                emit(_input_opcode(element, first=first), _element_operands(element), path)
+                emit(input_opcode(element, first=first), input_operands(element), path)
                 continue
             branches = [branch for branch in (element.get("branches", []) or []) if branch]
             if not branches:
@@ -272,12 +277,12 @@ def lower_rung_instructions(rung: Mapping[str, Any], *, preserve_operand_case=Fa
                 if len(branch) == 1 and branch[0].get("type") != "parallel_block":
                     child = branch[0]
                     emit(
-                        _input_opcode(
+                        input_opcode(
                             child,
                             first=branch_index == 0,
                             parallel=branch_index > 0,
                         ),
-                        _element_operands(child),
+                        input_operands(child),
                         f"{branch_path}[0]",
                     )
                     continue
@@ -307,7 +312,7 @@ def lower_rung_instructions(rung: Mapping[str, Any], *, preserve_operand_case=Fa
     has_prefix = False
     header = rung.get("header_element")
     if isinstance(header, Mapping):
-        emit(_input_opcode(header, first=True), _element_operands(header), "header_element")
+        emit(input_opcode(header, first=True), input_operands(header), "header_element")
         has_prefix = True
     shared = rung.get("shared_inputs", []) or []
     if shared:
@@ -368,12 +373,19 @@ def _zero_reset_range(operands: Sequence[Any], plc_model: str) -> Optional[Set[s
     range resets only its first device. Counter widths must not be mixed.
     Address validity and X/Y numbering remain owned by the CPU validator.
     """
-    from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address
+    from plc.validation import SUPPORTED_PLC_MODELS, device_address_radix, parse_device_address
+    from plc.runtime_semantics import _scan_revision, control_runtime_facts
+    from plc.target_identity import SERIES_FX, target_family
 
     model = str(plc_model or "FX3U").strip().upper()
-    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve("ZRST")
-    if (model not in SUPPORTED_PLC_MODELS or len(operands) != 2
-            or spec is None or not spec.supports_cpu(model)):
+    if model not in SUPPORTED_PLC_MODELS or len(operands) != 2:
+        return None
+    legacy = _scan_revision.get() != 'current'
+    if legacy:
+        spec = DEFAULT_INSTRUCTION_REGISTRY.resolve("ZRST")
+        if spec is None or not spec.supports_cpu(model):
+            return None
+    elif 'ZRST' not in control_runtime_facts(model).get('control', {}).get('forms', ()):
         return None
     first = parse_device_address(str(operands[0]).strip(), model)
     last = parse_device_address(str(operands[1]).strip(), model)
@@ -383,13 +395,16 @@ def _zero_reset_range(operands: Sequence[Any], plc_model: str) -> Optional[Set[s
     end = last[1]
     if prefix not in {"Y", "M", "S", "T", "C", "D"}:
         return None
-    # FX5 Y numbering is not corroborated by the current CPU address policy.
-    # Keep endpoint access conservative instead of inventing interior devices.
-    if model == "FX5U" and prefix == "Y":
+    # JY997D34701-M pp.227-230, JY997D16601-R pp.318-321 and
+    # JY997D55801-AC pp.321-323. FX5 uses a distinct LC namespace.
+    if legacy and model == "FX5U" and prefix == "Y":
         return None
-    if model == "FX3U" and prefix == "C" and (start < 200) != (end < 200):
+    classic = model == 'FX3U' if legacy else target_family(model) == SERIES_FX
+    if classic and prefix == "C" and (start < 200) != (end < 200):
         return None
-    radix = "o" if model == "FX3U" and prefix == "Y" else "d"
+    radix = {8: 'o', 10: 'd', 16: 'X'}[device_address_radix(prefix, model)]
+    if legacy and model != 'FX3U':
+        radix = 'd'
     addresses = {prefix + format(index, radix) for index in range(start, max(start, end) + 1)}
     # An interior hole in a CPU namespace cannot prove full initialization.
     if any(parse_device_address(address, model) is None for address in addresses):
@@ -415,6 +430,65 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
         return reads, writes
     if plc_model not in SUPPORTED_PLC_MODELS:
         return reads, writes
+    from plc.fx_tables import has_table
+    if opcode == 'SAVER' and len(operands) == 3:
+        from plc.fx_registers import matches
+        if matches(spec, opcode, plc_model):
+            writes.add('M8029')
+    from plc.native_storage import rotation_carry
+    carry_read, carry_written = rotation_carry(opcode, operands, plc_model)
+    reads.update(carry_read)
+    writes.update(carry_written)
+    from plc.ql_operations import state_access
+    state_access(spec, opcode, operands, plc_model, reads, writes, unresolved)
+    from plc.native_data import state_access as data_access
+    data_access(spec, opcode, operands, plc_model, writes)
+    from plc.native_arithmetic import state_access as arithmetic_access
+    arithmetic_access(opcode, plc_model, operands, reads, writes)
+    from plc.native_timing import state_access as timing_access
+    timing_access(spec, opcode, operands, plc_model, reads, writes)
+    from plc.fx_drum_keys import state_access as drum_access
+    drum_access(spec, opcode, operands, plc_model, reads, writes)
+    from plc.native_bcd import state_access as decimal_access
+    decimal_access(spec, opcode, operands, plc_model, reads)
+    from plc.gx3_conversion import flag_writes
+    writes.update(flag_writes(spec, opcode, operands, plc_model))
+    from plc.native_queue import flag_writes as queue_flags
+    writes.update(queue_flags(spec, opcode, operands, plc_model))
+    from plc.native_block_compare import state_access as block_access
+    block_access(spec, opcode, operands, plc_model, writes, unresolved)
+    from plc.native_inplace import mode_read
+    if mode_read(spec, opcode, operands, plc_model):
+        reads.add('M8160')
+    if opcode == 'DHSCT' and len(operands) == 5:
+        from plc.native_counters import matches as counter_form
+        if counter_form(spec, opcode, plc_model):
+            # FNC 280 advances and resets its table index, then signals completion.
+            reads.add('D8138')
+            writes.update(('D8138', 'M8138'))
+    if opcode in ('SORT', 'DSORT') and len(operands) == 5:
+        from plc.ql_data import matching
+        if matching(spec, opcode, plc_model):
+            reads.add('SM703')
+    if opcode in ('ANR', 'ANRP') and not operands:
+        # JY992D48301-J pp.83,173, JY992D88101-E pp.81,182 and
+        # JY997D16601-R pp.77,336. Possible targets, never a bulk reset.
+        if plc_model in ('FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3G', 'FX3GC', 'FX3U', 'FX3UC'):
+            devices = {'S' + str(i) for i in range(900, 1000)}
+            reads.update(devices)
+            writes.update(devices)
+        elif unresolved is not None and plc_model in ('FX5S', 'FX5UJ', 'FX5U', 'FX5UC'):
+            # JY997D55801-AC p.157 selects an F device. Neither the S
+            # range nor the F90 example defines the project's allocation.
+            unresolved.append({'state_parameter': 'annunciators', 'device_prefix': 'F',
+                               'access': 'read_write', 'unit': 'bits', 'maximum_writes': 1,
+                               'selection': 'lowest_active', 'requires': ['annunciator_allocation']})
+    if len(operands) == 5 and has_table(opcode, plc_model):
+        # JY992D48301-J p.203, JY992D88101-E p.217, JY997D16601-R pp.421,546,548.
+        # Only FNC149 selects descending order.
+        writes.add('M8029')
+        if opcode != 'SORT':
+            reads.add('M8165')
     dimensions = {group.dimension for group in spec.definition_facts
                   if group.dimension.startswith('effects.') and group.value.get('state_accesses')
                   and group.value.get('state_bindings')} if spec else set()
@@ -470,15 +544,37 @@ def _instruction_state_access(spec, opcode, operands, plc_model, *, unresolved=N
     return reads, writes
 
 
-def _instruction_operand_access_regions(spec, opcode, operands, plc_model):
+def _instruction_operand_access_regions(spec, opcode, operands, plc_model, *, device_state=None):
     """Apply source-qualified component directions to existing physical regions."""
     from plc.device_identity import instruction_operand_regions
     from plc.instructions import reviewed_native_operand_parameters, reviewed_native_fact_groups
     from plc.instruction_constraints import _condition, literal_operand_values
     from plc.instruction_definition import UnknownInstructionSemantics, select_fact_dependencies
 
+    from plc.native_counters import regions as counter_regions
+    if found := counter_regions(spec, opcode, operands, plc_model, device_state):
+        return found
+    from plc.fx_strings import regions as string_regions
+    if strings := string_regions(spec, opcode, operands, plc_model, device_state):
+        return strings
+    from plc.native_queue import matches as queue_form
+    if queue_form(spec, opcode, operands, plc_model):
+        # Capacity describes reserved storage, not an unconditional read
+        # or write of the entire buffer. table_access handles the payload
+        # after the ordinary operands, including the read/write count.
+        return []
+    if opcode == 'PID' and spec is not None:
+        from plc.native_pid import regions as pid_regions
+        if found := pid_regions(opcode, operands, plc_model, device_state):
+            return found
     parameters = reviewed_native_operand_parameters(spec, opcode, operands, plc_model)
     regions = instruction_operand_regions(spec, opcode, operands, plc_model, parameters=parameters)
+    from plc.native_bcd import variable_regions
+    regions = variable_regions(regions, opcode, plc_model, device_state)
+    if spec is not None:
+        from plc.native_storage import conditional_result
+        if extra := conditional_result(spec, opcode, plc_model, operands):
+            regions.append(extra)
     if not regions or not any(isinstance(component, Mapping) and 'semantic_access' in component
                               for descriptions in parameters for parameter in descriptions
                               for component in parameter.get('components', [])):
@@ -594,7 +690,27 @@ def _instruction_operand_access_regions(spec, opcode, operands, plc_model):
 
 
 def _instruction_access(
-    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U"
+    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None
+) -> Tuple[Set[str], Set[str]]:
+    op = str(opcode or '').strip().upper()
+    from plc.native_data import no_operation
+    if no_operation(op, operands, plc_model):
+        return set(), set()
+    if op in ('BMOV', 'BMOVP'):
+        from plc.native_storage import bmov_directions
+        if directions := bmov_directions(op, operands, plc_model, device_state):
+            reads, writes = {'M8024'}, set()
+            for reverse in directions:
+                args = [operands[1], operands[0], operands[2]] if reverse else operands
+                src, dst = _ordinary_instruction_access(op, args, plc_model=plc_model)
+                reads.update(src)
+                writes.update(dst)
+            return reads, writes
+    return _ordinary_instruction_access(op, operands, plc_model=plc_model, device_state=device_state)
+
+
+def _ordinary_instruction_access(
+    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None, include_state=True
 ) -> Tuple[Set[str], Set[str]]:
     """Return conservative access semantics using the shared instruction registry.
 
@@ -612,12 +728,30 @@ def _instruction_access(
         if reset_range is not None:
             return reads, reset_range
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(operands or []), cpu=plc_model)
+    from plc.fx_registers import areas as file_areas
+    if areas := file_areas(spec, op, operands, plc_model):
+        for area in areas:
+            reads.update(area.dependencies)
+            points = reads if area.access == 'read' else writes
+            # An indexed or runtime-sized range supplies its head only.
+            # The unresolved expression accompanies it in the region view.
+            if area.index or area.size is None:
+                points.add(area.head)
+            else:
+                points.update(area.space + str(area.first + i) for i in range(area.size))
+        if include_state:
+            state_reads, state_writes = _instruction_state_access(spec, op, operands, plc_model)
+            reads.update(state_reads)
+            writes.update(state_writes)
+        return reads, writes
     from plc.device_identity import external_operand_reference, digit_specified_operand_reference
     from plc.instructions import (reviewed_native_operand_parameters, reviewed_comment_device_identity,
                                   reviewed_remote_device_identity, reviewed_direct_access_output_identity)
     from plc.validation import parse_device_address, parse_indexed_device_address
     identity_parameters = reviewed_native_operand_parameters(spec, op, operands or [], plc_model)
-    regions = _instruction_operand_access_regions(spec, op, operands or [], plc_model)
+    regions = _instruction_operand_access_regions(spec, op, operands or [], plc_model, device_state=device_state)
+    from plc.native_bytes import selected_regions
+    regions = selected_regions(regions, op, plc_model, device_state)
     region_slots = {}
     for region in regions:
         reads.update(_expand_index_tokens(region['dependencies']))
@@ -649,6 +783,28 @@ def _instruction_access(
                         read_write_indexes.add(scoped.native_operand_order.index(parameter))
     for index, operand in enumerate(operands or []):
         text = str(operand or "").strip().upper()
+        if op in {'DMOV', 'DMOVP'} and spec is not None and len(operands) == 2:
+            # FNC 12, SH-080809ENG-X pp.301–302, and the GX3 standard
+            # transfer forms all move 32 bits. An indexed target is symbolic
+            # until the scan resolves the index. Never expand its static base.
+            from plc.device_identity import word_value_addresses
+            from plc.target_identity import SERIES_FX, target_family
+            from plc.validation import SUPPORTED_PLC_MODELS
+            if plc_model in SUPPORTED_PLC_MODELS:
+                index_match = _INDEXED_DEVICE_RE.fullmatch(text)
+                if index_match and target_family(plc_model) == SERIES_FX:
+                    register = index_match['index']
+                    if register.startswith('Z'):
+                        reads.add('V' + register[1:])
+                if (index_match is None and parse_device_address(text, plc_model)
+                        and (index == 1) == (index in write_indexes)):
+                    try:
+                        cells = word_value_addresses(text, 32, plc_model)
+                    except ValueError:
+                        pass  # Preserve the original reference when width is unresolved.
+                    else:
+                        (writes if index else reads).update(cells)
+                        continue
         # A source-qualified metadata selector names a device; its stored
         # numeric/bit value is not a read. Indexed names still depend on Z/V.
         if any(reviewed_remote_device_identity(p) for p in identity_parameters[index]):
@@ -750,7 +906,7 @@ def _instruction_access(
             else:
                 reads.add(source_grouped['base'])
             continue
-        literal_index = indexed_literal_register(text)
+        literal_index = indexed_literal_register(text, plc_model)
         if literal_index:
             # The integer is not a writable device. Only its index register
             # is a dependency; its runtime value remains source-unverified.
@@ -783,16 +939,17 @@ def _instruction_access(
         tokens = set(grouped if grouped is not None else _device_tokens(operand, plc_model))
         # Only source-verified operand extents authorize consecutive-device
         # dependencies. Preserve ordinary imported catalog behavior otherwise.
-        if (not local_regions and spec is not None and "operand_types" in spec.verified_fields
+        if (not any(not r.get('condition') for r in local_regions)
+                and spec is not None and "operand_types" in spec.verified_fields
                 and index < len(spec.operands)):
-            from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address, device_address_radix
+            from plc.validation import SUPPORTED_PLC_MODELS, parse_device_address, device_number_format
             definition = spec.operands[index]
             address = parse_device_address(text, plc_model) if plc_model in SUPPORTED_PLC_MODELS else None
             from plc.device_identity import operand_device_point_count
             points = operand_device_point_count(definition, address, plc_model) if address else definition.device_point_count
             if address and points > 1 and "." not in text:
                 prefix, first = address
-                radix = "X" if device_address_radix(prefix, plc_model) == 16 else "d"
+                radix = device_number_format(prefix, plc_model)
                 extent = {prefix + format(first + offset, radix) for offset in range(points)}
                 if all(parse_device_address(device, plc_model) is not None for device in extent):
                     tokens = extent
@@ -802,16 +959,29 @@ def _instruction_access(
                 reads.update(tokens)
         else:
             reads.update(tokens)
-    state_reads, state_writes = _instruction_state_access(spec, op, operands or [], plc_model)
-    reads.update(state_reads)
-    writes.update(state_writes)
+    from plc.native_queue import table_access
+    table_access(spec, op, operands or [], plc_model, device_state, reads, writes)
+    if include_state:
+        state_reads, state_writes = _instruction_state_access(spec, op, operands or [], plc_model)
+        reads.update(state_reads)
+        writes.update(state_writes)
     return reads, writes
 
 
+def explicit_rung_accesses(rung, plc_model):
+    """Yield operand accesses per instruction without CPU-maintained status changes."""
+    for row in lower_rung_instructions(rung):
+        if row.get('kind', 'instruction') != 'instruction':
+            continue
+        op = str(row['op']).upper()
+        reads, writes = _ordinary_instruction_access(op, row['args'], plc_model=plc_model, include_state=False)
+        yield op, sorted(reads, key=_device_sort_key), sorted(writes, key=_device_sort_key)
+
+
 def analyze_instruction_access(
-    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U"
+    opcode: Any, operands: Sequence[Any], *, plc_model: str = "FX3U", device_state=None
 ) -> Tuple[List[str], List[str]]:
-    """Return deterministic device reads/writes for one lowered instruction."""
+    """Return possible device reads/writes. An unknown selector retains both directions."""
     from plc.target_identity import target_identity_state
 
     op = str(opcode or "").strip().upper()
@@ -821,27 +991,25 @@ def analyze_instruction_access(
     members, reason = target_identity_state(plc_model)
     if members and reason is None and len(members) > 1:
         for member in members:
-            member_reads, member_writes = analyze_instruction_access(op, args, plc_model=member)
+            member_reads, member_writes = analyze_instruction_access(op, args, plc_model=member, device_state=device_state)
             reads.update(member_reads)
             writes.update(member_writes)
         return (
             sorted(reads, key=_device_sort_key),
             sorted(writes, key=_device_sort_key),
         )
-    if op.startswith(("LD", "AND", "OR")):
+    if op.startswith(("LD", "AND", "OR")) and not (len(args) == 2 and re.search(r'[<=>]', op)):
         for operand in args:
             reads.update(_device_tokens(operand, plc_model))
-    elif op in {"OUT", "SET", "RST", "PLS", "PLF"}:
-        reads, writes = _instruction_access(op, args, plc_model=plc_model)
     elif op not in {"ANB", "ORB", "MPS", "MRD", "MPP", "INV", "NOP"}:
-        reads, writes = _instruction_access(op, args, plc_model=plc_model)
+        reads, writes = _instruction_access(op, args, plc_model=plc_model, device_state=device_state)
     return (
         sorted(reads, key=_device_sort_key),
         sorted(writes, key=_device_sort_key),
     )
 
 
-def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U'):
+def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U', device_state=None):
     """Source-defined symbolic storage that cannot be replaced by head addresses."""
     from plc.target_identity import target_identity_state
 
@@ -850,13 +1018,23 @@ def analyze_instruction_access_regions(opcode, operands, *, plc_model='FX3U'):
     if members and reason is None and len(members) > 1:
         regions = []
         for member in members:
-            for region in analyze_instruction_access_regions(op, args, plc_model=member):
+            for region in analyze_instruction_access_regions(op, args, plc_model=member, device_state=device_state):
                 if region not in regions:
                     regions.append(region)
         return regions
-    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=plc_model, operand_count=len(args))
-    regions = [region for region in _instruction_operand_access_regions(spec, op, args, plc_model)
+    from plc.native_data import no_operation
+    if no_operation(op, args, plc_model):
+        return []
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_source_form(op, len(args), cpu=plc_model)
+    from plc.native_bytes import selected_regions
+    available = _instruction_operand_access_regions(spec, op, args, plc_model, device_state=device_state)
+    regions = [region for region in selected_regions(available, op, plc_model, device_state)
                if isinstance(region['count'], Mapping) or region.get('requires')]
+    from plc.native_storage import bmov_directions, bmov_regions
+    if directions := bmov_directions(op, args, plc_model, device_state):
+        regions = list(bmov_regions(regions, directions, plc_model))
+    from plc.native_queue import table_access
+    table_access(spec, op, args, plc_model, device_state, set(), set(), unresolved=regions)
     _instruction_state_access(spec, op, args, plc_model, unresolved=regions)
     return regions
 
@@ -1176,6 +1354,28 @@ def build_plc_ir(
     return payload
 
 
+def build_scan_view(program, *, plc_model=None, config=None):
+    """Recompute ordered ladder effects from IR or its canonical networks.
+
+    The detailed trace stays local. ST syntax trees and FBD connection graphs
+    have their own evaluation/binding rules and are not ladder sequences.
+    """
+    from plc.scan_flow import derive_scan_view
+    from plc.static_analysis import normalize_scan_context
+
+    if isinstance(program, Mapping):
+        if not is_plc_ir(program):
+            raise PLCIRValidationError("build_scan_view requires ladder IR or canonical networks")
+        networks = program["networks"]
+        plc_model = plc_model or program["plc"]["cpu"]
+        if config is None:
+            config = program.get("analysis", {}).get("config")
+    else:
+        networks = program
+    return derive_scan_view(networks, plc_model=str(plc_model or "FX3U").upper(),
+                            context=normalize_scan_context((config or {}).get("scan")))
+
+
 def ir_to_ladder(program: Mapping[str, Any]) -> Dict[str, Any]:
     if not is_plc_ir(program):
         if isinstance(program, Mapping) and isinstance(program.get("rungs"), list):
@@ -1209,6 +1409,13 @@ def validate_plc_ir(
     validate_ladder: bool = True,
     require_catalogued_instructions: bool | None = None,
 ) -> Mapping[str, Any]:
+    _validated_ir(program, confirmed_spec=confirmed_spec, validate_ladder=validate_ladder,
+                  require_catalogued_instructions=require_catalogued_instructions)
+    return program
+
+
+def _validated_ir(program, *, confirmed_spec=None, validate_ladder=True, require_catalogued_instructions=None):
+    """Check the saved version unchanged and return the current derived view."""
     if not is_plc_ir(program):
         raise PLCIRValidationError(f"kind must be {IR_KIND!r}")
     if program.get("schema_version") != IR_SCHEMA_VERSION:
@@ -1276,8 +1483,7 @@ def validate_plc_ir(
     expected_hash = str(source.get("ladder_sha256", "") or "")
     if expected_hash and expected_hash != canonical_sha256(ladder):
         raise PLCIRValidationError("source.ladder_sha256 does not match IR contents")
-    rebuilt = build_plc_ir(
-        ladder,
+    options = dict(
         plc_model=str(plc.get("cpu", "FX3U")),
         program_name=str(program.get("program_name", "MAIN")),
         revision=revision,
@@ -1286,15 +1492,29 @@ def validate_plc_ir(
         analysis_config=(program.get("analysis") or {}).get("config", {}),
         _canonicalize_devices=False,
     )
-    for field in (
-        "networks", "devices", "timing", "logic", "analysis", "io_map", "source"
-    ):
-        if program.get(field) != rebuilt.get(field):
-            if field == 'analysis' and source.get('format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
-                from plc.ordered_source import source_analysis_equivalent
-                if source_analysis_equivalent(program.get(field), rebuilt.get(field)):
-                    continue
-            raise PLCIRValidationError(f"{field} is stale or inconsistent")
+    rebuilt = build_plc_ir(ladder, **options)
+    mismatch = _ir_mismatch(program, rebuilt)
+    if mismatch in {'networks', 'timing', 'analysis'}:
+        # A previous GX2 IR may use a narrower special-device and timing
+        # table. Accept a complete reconstruction, never a mix of versions.
+        from plc.runtime_semantics import _scan_revision
+        from plc.gx2_scan_facts import gx2_scan
+        revisions = (['before_gx2_review'] if gx2_scan(options['plc_model'])
+                     or options['plc_model'].startswith('FX5') else [])
+        if options['plc_model'] == 'FX3U/FX3UC':
+            revisions.append('before_menu_facts')
+        if mismatch == 'analysis':
+            revisions.append('before_decoders')
+        for revision_name in revisions:
+            token = _scan_revision.set(revision_name)
+            try:
+                if not _ir_mismatch(program, build_plc_ir(ladder, **options)):
+                    mismatch = None
+                    break
+            finally:
+                _scan_revision.reset(token)
+    if mismatch:
+        raise PLCIRValidationError(f"{mismatch} is stale or inconsistent")
     if validate_ladder:
         from plc.validation import validate_ladder_full
 
@@ -1307,7 +1527,30 @@ def validate_plc_ir(
             confirmed_spec=confirmed_spec,
             require_catalogued_instructions=require_catalogued_instructions,
         )
-    return program
+    return rebuilt
+
+
+def _ir_mismatch(program, rebuilt):
+    for field in ("networks", "devices", "timing", "logic", "analysis", "io_map", "source"):
+        if program.get(field) == rebuilt.get(field):
+            continue
+        if field == 'analysis':
+            from plc.static_analysis import previous_explicit_graph, previous_scan_analysis
+            saved = program.get(field)
+            if previous_explicit_graph(saved, rebuilt[field]):
+                saved = {**saved, 'dependency_graph': rebuilt[field]['dependency_graph']}
+                if saved == rebuilt[field]:
+                    continue
+            previous = previous_scan_analysis(rebuilt[field])
+            if saved == previous:
+                continue
+            if program['source'].get('format') in {'instruction_sequence_v1', 'instruction_sequence_v2'}:
+                from plc.ordered_source import source_analysis_equivalent
+                if (source_analysis_equivalent(saved, rebuilt[field])
+                        or source_analysis_equivalent(saved, previous)):
+                    continue
+        return field
+    return None
 
 
 def apply_network_patch(program: Mapping[str, Any], patch: Mapping[str, Any]) -> Dict[str, Any]:

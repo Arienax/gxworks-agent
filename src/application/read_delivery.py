@@ -334,23 +334,135 @@ def manual_binding(context, language=None):
 
 
 _INSTRUCTION_SECTIONS = {'analysis_instructions', 'generation_instructions'}
+_PROFILE_PATH = ('generation_input', 'target_profile')
+_KNOWLEDGE_LISTS = {('results',), ('knowledge',), ('generation_input', 'knowledge'),
+                    ('instruction_research', 'manual', 'knowledge')}
+GROUP_PAGE = 'additional_knowledge_page'
 
 
-def merge_read_documents(left, right, *, in_place=False):
+def _instruction_groups(item):
+    """Locate whole condition groups in a result row or a context knowledge unit."""
+    if not isinstance(item, dict):
+        return {}
+    units = item.get('knowledge', [item])
+    if not isinstance(units, list):
+        return {}
+    groups = {}
+    for i, unit in enumerate(units):
+        if (not isinstance(unit, dict) or GROUP_PAGE in unit
+                or unit.get('kind', unit.get('fact_kind')) != 'instruction'
+                or not isinstance(unit.get('value'), dict)):
+            continue
+        rows = unit['value'].get('additional_knowledge')
+        if isinstance(rows, list) and rows and all(isinstance(row, dict) for row in rows):
+            groups[i] = rows
+    return groups
+
+
+def _continuation_header(unit):
+    head = dict(unit)
+    head.pop(GROUP_PAGE, None)
+    head['value'] = {k: v for k, v in unit['value'].items()
+                     if k not in {'forms', 'parameter_tables', 'additional_knowledge'}}
+    return head
+
+
+def _instruction_section(item, groups, start, end, *, first):
+    """The first section owns all headers and siblings. Later ones repeat just the relevant identities."""
+    result, base = [], 0
+    for i, unit in enumerate(item.get('knowledge', [item])):
+        if i not in groups:
+            if first:
+                result.append(unit)
+            continue
+        rows = groups[i]
+        # A result can contain several units. Map this run onto each list
+        # without flattening the conditions or repeating the other units.
+        lo, hi = max(start - base, 0), max(0, min(end - base, len(rows)))
+        base += len(rows)
+        if not first and lo >= hi:
+            continue
+        head = unit if first else _continuation_header(unit)
+        part = {**head, 'value': {**head['value'], 'additional_knowledge': rows[lo:hi]}}
+        if not first or hi < len(rows):
+            part[GROUP_PAGE] = {'total': len(rows)}
+            if not first:
+                part[GROUP_PAGE].update(unit=i, offset=lo)
+        result.append(part)
+    return {**item, 'knowledge': result} if 'knowledge' in item else result[0]
+
+
+def _join_instruction_section(previous, item):
+    """Only an explicit continuation can extend the preceding item, even for identical citations."""
+    if not isinstance(item, dict):
+        return False
+    parts = item.get('knowledge', [item])
+    if (not isinstance(parts, list) or not parts or not isinstance(parts[0], dict)
+            or not isinstance(parts[0].get(GROUP_PAGE), dict) or 'offset' not in parts[0][GROUP_PAGE]):
+        return False
+    if (not isinstance(previous, dict) or ('knowledge' in item) != ('knowledge' in previous)
+            or 'knowledge' in item and {**previous, 'knowledge': parts} != item):
+        raise ValueError('Conflicting instruction result headers')
+    units = previous.get('knowledge', [previous])
+    for part in parts:
+        marker = part.get(GROUP_PAGE) if isinstance(part, dict) else None
+        if (not isinstance(marker, dict) or not isinstance(units, list)
+                or any(type(marker.get(key)) is not int for key in ('unit', 'offset', 'total'))
+                or not 0 <= marker['unit'] < len(units)):
+            raise ValueError('Invalid instruction continuation')
+        unit = units[marker['unit']]
+        if (not isinstance(unit, dict) or unit.get(GROUP_PAGE) != {'total': marker['total']}
+                or not isinstance(unit.get('value'), dict) or not isinstance(part.get('value'), dict)):
+            raise ValueError('Unmatched instruction continuation')
+        rows = unit['value'].get('additional_knowledge')
+        chunk = part['value'].get('additional_knowledge')
+        if (not isinstance(rows, list) or not isinstance(chunk, list) or not chunk
+                or len(rows) != marker['offset'] or len(rows) + len(chunk) > marker['total']
+                or {'forms', 'parameter_tables'}.intersection(part['value'])
+                or _continuation_header(unit) != _continuation_header(part)):
+            raise ValueError('Conflicting or out-of-order instruction groups')
+        rows.extend(copy.deepcopy(chunk))
+        if len(rows) == marker['total']:
+            del unit[GROUP_PAGE]
+    return True
+
+
+def merge_read_documents(left, right, *, in_place=False, _path=()):
     """Application consumers join readable sections; models simply read them."""
     result = left if in_place else copy.deepcopy(left)
     for key, value in right.items():
         if key not in result:
             result[key] = copy.deepcopy(value)
         elif isinstance(result[key], dict) and isinstance(value, dict):
-            result[key] = merge_read_documents(result[key], value, in_place=True)
+            result[key] = merge_read_documents(result[key], value, in_place=True, _path=(*_path, key))
         elif isinstance(result[key], list) and isinstance(value, list):
+            if (key in {'knowledge', 'results'} and result[key] and value
+                    and _join_instruction_section(result[key][-1], value[0])):
+                value = value[1:]
             result[key].extend(copy.deepcopy(value))
-        elif key in _INSTRUCTION_SECTIONS and isinstance(result[key], str) and isinstance(value, str):
+        elif ((key in _INSTRUCTION_SECTIONS or (*_path, key) == _PROFILE_PATH)
+              and isinstance(result[key], str) and isinstance(value, str)):
             result[key] += value
         elif result[key] != value:
             raise ValueError('Conflicting resolved document sections')
     return result
+
+
+def _fitting_end(start, stop, fits):
+    """Grow a run, then locate the last complete element that fits."""
+    low, high = start, start + 1
+    while fits(high):
+        low = high
+        if low == stop:
+            return low
+        high = min(stop, start + 2 * (low - start))
+    while high - low > 1:
+        middle = (high + low) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle
+    return low
 
 
 def _split_document(document):
@@ -495,13 +607,13 @@ class ReadDeliveryStore:
                 'fact_scope': _binding_value(saved.get('fact_scope')), 'pages': [], 'last_read': -1}
 
     def finish_host_read(self, tool, identity, project_id, *, accepted):
-        """Publish a read only once the host can deliver the assembled document."""
+        """Publish after the final page fits. A rejected page invalidates its pending sequence."""
         with self._lock:
             saved = self._documents.get(identity) or self._resume_pending(identity, None)
             if saved is None and accepted:
                 saved = self._load_completed_review(identity)
             if (saved is None or saved['tool'] != tool or saved.get('project_id') != project_id
-                    or saved['last_read'] != len(saved['pages']) - 1):
+                    or (accepted and saved['last_read'] != len(saved['pages']) - 1)):
                 return None
             if saved.get('defer_read'):
                 if accepted:
@@ -548,22 +660,25 @@ class ReadDeliveryStore:
                         break
             return copy.deepcopy(found)
 
-    def resume(self, tool, arguments, binding):
+    def resume(self, tool, arguments, binding, *, project_id=None, defer_read=False):
         cursor = str(arguments.get('cursor') or '')
-        identity, separator, page = cursor.rpartition(':')
+        identity, separator, number = cursor.rpartition(':')
+        page = int(number) if separator and re.fullmatch(r'0|[1-9][0-9]*', number) else -1
         with self._lock:
             key = self._binding_key(binding)
             saved = self._documents.get(identity) or (self._resume_pending(identity, key)
-                    if separator and page.isdigit() else None)
+                    if page >= 0 else None)
             request = {k: v for k, v in arguments.items() if k != 'cursor'}
-            if (not separator or not page.isdigit() or saved is None or saved['tool'] != tool
-                    or saved['binding'] != key
-                    or not 0 <= int(page) < len(saved['pages'])):
+            # A manual's CPU and language survive a program save. A cursor
+            # still belongs to the project that initiated the read.
+            if (saved is None or saved['tool'] != tool or saved['binding'] != key
+                    or (project_id is not None and saved.get('project_id') != project_id)
+                    or not 0 <= page < len(saved['pages'])):
                 raise ToolPreconditionError('STALE_READ_CURSOR',
                     '读取游标已失效或 CPU、工程版本、事实库发生变化；请去掉 cursor 重新读取。',
                     next_actions=[{'tool': tool}])
             follow = saved['pages'][saved['last_read']]['data']['delivery']['next']
-            if int(page) > saved['last_read'] + 1:
+            if page > saved['last_read'] + 1:
                 raise ToolPreconditionError('READ_PAGE_SKIPPED', '按 delivery.next 顺序读取，不能跳过中间页。',
                                             next_actions=[follow])
             expected = saved['arguments']
@@ -574,12 +689,18 @@ class ReadDeliveryStore:
             if request and tool not in _CONTEXT_READ_TOOLS:
                 changed.extend(sorted(expected.keys() - request.keys()))
             if changed:
-                retry = saved['pages'][int(page) - 1]['data']['delivery']['next'] if int(page) else follow
+                retry = saved['pages'][page - 1]['data']['delivery']['next'] if page else follow
                 raise ToolPreconditionError('STALE_READ_CURSOR',
                     '续页参数与游标绑定的原查询不一致；按返回的 delivery.next 续读，另开查询请去掉 cursor。',
                     details={'changed_arguments': changed}, next_actions=[retry] if retry else [])
-            if int(page) > saved['last_read']:
-                saved['last_read'] = int(page)
+            if page > saved['last_read']:
+                # A caller can hand an existing application cursor to MCP.
+                # Never publish the last page before its host has accepted it.
+                if defer_read and not saved.get('defer_read'):
+                    saved['defer_read'] = True
+                    if self._receipt_store is not None:
+                        self._receipt_store.write('pending_reads', identity, saved)
+                saved['last_read'] = page
                 if saved['last_read'] == len(saved['pages']) - 1 and not saved.get('defer_read'):
                     self._save_completed_review(identity, saved)
                     if self._receipt_store is not None:
@@ -591,7 +712,7 @@ class ReadDeliveryStore:
             self._documents.move_to_end(identity)
             while len(self._documents) > self.capacity:
                 self._documents.popitem(last=False)
-            return PreparedReadEnvelope(copy.deepcopy(saved['pages'][int(page)]))
+            return PreparedReadEnvelope(copy.deepcopy(saved['pages'][page]))
 
     def prepare(self, envelope, arguments, binding, *, review_binding=None, manual_scope=None,
                 origins=None, fact_owner=None, defer_read=False):
@@ -632,9 +753,11 @@ class ReadDeliveryStore:
                     if error.code != 'READ_OBJECT_TOO_LARGE':
                         raise
                     required = error.details['required_read_budget_tokens']
+                    if error.details.get('object_kind') in {'instruction_header', 'additional_knowledge_group'}:
+                        required = self._instruction_retry_budget(complete, continuation, required)
                     raise ToolPreconditionError('READ_BUDGET_TOO_SMALL',
                         '当前单页预算容不下完整对象；资料未截断。先提高宿主输出预算，再用原查询和所需 read_budget_tokens 重读，不缩小工艺或检索范围。',
-                        details={**error.details, 'host_output_tokens': required * 2},
+                        details={**error.details, 'required_read_budget_tokens': required, 'host_output_tokens': required * 2},
                         next_actions=[{'tool': tool, 'arguments': {**request, 'read_budget_tokens': required}}]
                             if required <= 128000 else []) from error
         if not pages:
@@ -682,8 +805,31 @@ class ReadDeliveryStore:
                     result.update(doc['citations'])
             return copy.deepcopy(result)
 
+    def _instruction_retry_budget(self, complete, continuation, required):
+        # The first blocked header can be smaller than a later group. Check the
+        # whole projected read, including the amended next arguments, without
+        # re-running retrieval or registering any of the trial pages.
+        while True:
+            tokens = min(required, 128000)
+            limit = max(MAX_RESOLVED_BYTES, tokens * 8)
+            follow = ({} if complete['tool'] in _CONTEXT_READ_TOOLS
+                      else {**continuation, 'read_budget_tokens': tokens})
+            data = complete['data']
+            delivery = {**data['delivery'], 'limits': {'estimated_tokens': tokens, 'utf8_bytes': limit}}
+            retry = {**complete, 'data': {**data, 'delivery': delivery}}
+            try:
+                if not _fits(retry, tokens, limit):
+                    self._resolved_pages(retry, follow, tokens, limit)
+                return tokens
+            except ToolPreconditionError as error:
+                if error.code != 'READ_OBJECT_TOO_LARGE':
+                    raise
+                required = error.details['required_read_budget_tokens']
+                if tokens == 128000:
+                    return required
+
     def _resolved_pages(self, complete, continuation, tokens, byte_limit):
-        """Split containers into readable sections, never facts, schemas or source bodies."""
+        """Split containers into readable sections, keeping condition groups and source bodies intact."""
         tool = complete['tool']
         identity = complete['data']['delivery']['document_id']
         document = complete['data']['document']
@@ -708,16 +854,54 @@ class ReadDeliveryStore:
                 value = {key: value}
             return value
 
+        def fits_next(part):
+            combined = merge_read_documents(current, part) if current else part
+            return _fits(page(combined, len(pages)), tokens, byte_limit)
+
+        def instruction_sections(path, index, item, groups):
+            first, start, count = True, 0, sum(map(len, groups.values()))
+            while start < count:
+                def section(end):
+                    return _instruction_section(item, groups, start, end, first=first)
+
+                end = _fitting_end(start, count, lambda n: fits_next(wrap(path, [section(n)])))
+                if end == start:
+                    if current:
+                        yield None
+                        continue
+                    # A complete header may need its own page. Every later
+                    # page must carry at least one whole condition group.
+                    atom = section(start if first else start + 1)
+                    part = wrap(path, [atom])
+                    if not first or not fits_next(part):
+                        location = (*path, index)
+                        value = atom
+                        if not first:
+                            marker = atom.get('knowledge', [atom])[0][GROUP_PAGE]
+                            if 'knowledge' in item:
+                                location += ('knowledge', marker['unit'])
+                            location += ('value', 'additional_knowledge', marker['offset'])
+                            value = groups[marker['unit']][marker['offset']]
+                        details = oversize(part, value, location)
+                        details['object_kind'] = 'instruction_header' if first else 'additional_knowledge_group'
+                        raise ToolPreconditionError('READ_OBJECT_TOO_LARGE',
+                            '完整指令头或单个条件分组超过单页上限。', details=details)
+                yield wrap(path, [section(end)])
+                first, start = False, end
+                if start < count:
+                    yield None
+
         def sections(value, path=()):
             part = wrap(path, value)
             if _fits(page(part, 99999), tokens, byte_limit):
                 yield part
                 return
             key = str(path[-1]) if path else ''
-            if len(path) == 1 and key in _INSTRUCTION_SECTIONS and isinstance(value, str):
+            if ((len(path) == 1 and key in _INSTRUCTION_SECTIONS or path == _PROFILE_PATH)
+                    and isinstance(value, str)):
                 # Long host-authored instructions are independent titled sections.
                 # Keep paragraphs, JSON examples, evidence and source bodies intact.
-                for section in re.split(r'(?<=\n)(?=# )', value):
+                for section in re.split(r'(?s)(?<=.\n)(?=# )', value):
                     part = wrap(path, section)
                     if not _fits(page(part, 99999), tokens, byte_limit):
                         raise ToolPreconditionError('READ_OBJECT_TOO_LARGE', '完整说明章节超过单页上限。',
@@ -733,29 +917,16 @@ class ReadDeliveryStore:
             if isinstance(value, list) and not atomic:
                 start = 0
                 while start < len(value):
-                    # Grow by runs, then locate the last complete object that
-                    # fits. Include the preceding section in the first page.
-                    def fits_until(end):
-                        chunk = wrap(path, value[start:end])
-                        if current:
-                            chunk = merge_read_documents(current, chunk)
-                        return _fits(page(chunk, len(pages)), tokens, byte_limit)
-
-                    low, high = start, start + 1
-                    while fits_until(high):
-                        low = high
-                        if low == len(value):
-                            break
-                        high = min(len(value), start + 2 * (low - start))
-                    while high - low > 1:
-                        middle = (high + low) // 2
-                        if fits_until(middle):
-                            low = middle
-                        else:
-                            high = middle
+                    low = _fitting_end(start, len(value), lambda n: fits_next(wrap(path, value[start:n])))
                     if low > start:
                         yield wrap(path, value[start:low])
                         start = low
+                    elif (tool in REVIEWED_READ_TOOLS and path in _KNOWLEDGE_LISTS
+                          and (groups := _instruction_groups(value[start]))
+                          and (not current or not _fits(page(wrap(path, [value[start]]), len(pages) + 1),
+                                                         tokens, byte_limit))):
+                        yield from instruction_sections(path, start, value[start], groups)
+                        start += 1
                     elif current:
                         # Flush the preceding page and retry at full capacity.
                         yield None
@@ -867,7 +1038,11 @@ class ReadDeliveryStore:
     def check_review(self, binding, review, receipt=None, *, manual_scope=None, fact_owner=None, references=()):
         from application.instruction_research import normalize_review_assumptions
         with self._lock:
-            documents = {key: doc for key, doc in self._documents.items() if not doc.get('defer_read')}
+            # Keep an unfinished generation visible as an incomplete task, so
+            # implicit submissions cannot fall back to an older complete read.
+            documents = {key: doc for key, doc in self._documents.items()
+                         if not doc.get('defer_read') or (doc['tool'] == 'get_generation_context'
+                             and doc['last_read'] < len(doc['pages']) - 1)}
             document_id = review.get('context_document') if review else None
             manuals = set(review.get('manual_documents', ())) if review else set()
             receipt_document = None
@@ -937,6 +1112,7 @@ class ReadDeliveryStore:
                     review['context_document'] = document_id
             manuals = {key for key in manuals if key in matching
                        and matching[key]['tool'] == 'search_plc_manual'
+                       and matching[key].get('project_id') == generation.get('project_id')
                        and matching[key]['last_read'] == len(matching[key]['pages']) - 1}
             if review is not None and 'manual_documents' in review:
                 review['manual_documents'] = sorted(manuals)

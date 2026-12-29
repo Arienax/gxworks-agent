@@ -53,6 +53,43 @@ def _wanted(fact, aspects, *, include_mandatory=True):
     return False
 
 
+def _since_first_release(fact, condition, *, model, opcode, language, context):
+    """A missing installed version cannot disqualify an all-releases identity.
+
+    JY997D16601-R pp.918-920 give each CPU's first release. This implication
+    is for a positive model admission only. A change of flag behaviour (e.g.
+    MUL at 2.30), a later feature or an explicit version request stays guarded.
+    """
+    if (language != 'ladder' or context.get('project_mode') not in ('native_ladder_instruction', 'native_ladder')
+            or 'cpu_version' in context or context.get('check_cpu_version') or context.get('$CHECK_CPU_VERSION')
+            or fact.get('dimension') != 'identity.applicability' or fact.get('status') != 'source_verified'
+            or fact.get('verification') != 'source_checked'
+            or not isinstance(condition, Mapping) or set(condition) != {'context', 'minimum_by_model'}
+            or condition['context'] != 'cpu_version'):
+        return False
+    scope = fact.get('scope') or {}
+    value = fact.get('value')
+    if (scope.get('models') != [model] or scope.get('forms') != [opcode] or scope.get('languages') != ['ladder']
+            or not isinstance(value, Mapping) or value.get('available') is not True
+            or value.get('minimum_cpu_versions') != condition['minimum_by_model']):
+        return False
+    from plc.instruction_constraints import version_condition_bounds, documented_version_parts
+    from plc.fx_native import fx3_form_since_release
+    from plc.runtime_semantics import _control_facts
+    domain = _control_facts().get('cpu_version_domain', {}).get(model)
+    if not domain or not fx3_form_since_release(opcode, model):
+        return False
+    edition = {(s['manual_id'], s['revision']) for s in domain['sources']}
+    if not any((s.get('manual_id'), s.get('revision')) in edition
+               and (s.get('pdf_page') or s.get('pdf_pages')) for s in fact.get('sources', ())):
+        return False
+    try:
+        bounds = version_condition_bounds(condition, model=model)
+        return bounds == ('cpu_version', documented_version_parts(domain['first_release']), None, False)
+    except (DefinitionError, TypeError, ValueError, KeyError):
+        return False
+
+
 def _applicability(fact, *, opcode, model, language, version, context):
     unknown = bool(set(fact.get('scope', {})) - {'forms', 'models', 'languages', 'versions'})
     for key, actual in (('forms', opcode), ('models', model), ('languages', language), ('versions', version)):
@@ -67,11 +104,66 @@ def _applicability(fact, *, opcode, model, language, version, context):
         try:
             if not _condition(condition, values, context): return 'not_applicable'
         except (DefinitionError, TypeError, ValueError, KeyError):
+            if _since_first_release(fact, condition, model=model, opcode=opcode, language=language, context=context):
+                continue
             unknown = True
     # Source-level conditions must not disappear through a projection.
     if any(source.get('conditions') or source.get('applicability') for source in fact.get('sources', ())):
         unknown = True
     return 'unverified' if unknown else 'applicable'
+
+
+def _ladder_query_operands(query, *, opcode, model):
+    """One literal native instruction. Do not bind prose, labels or another owner's query."""
+    from plc.validation import parse_device_address, parse_indexed_device_address
+
+    if not isinstance(query, str) or not query.isascii() or '\n' in query or '\r' in query:
+        return None
+    fields = query.upper().split()
+    if len(fields) < 2 or fields[0] != opcode:
+        return None
+    # An unqualified S device may select an SFC step in these forms.
+    # A matching count alone cannot determine the enclosing block.
+    if (opcode in {'OUT', 'SET', 'RST'} and model in {'FX5S', 'FX5UJ', 'FX5U', 'FX5UC'}
+            and re.match(r'(?:S|BL)[0-9]', fields[1])):
+        return None
+    for token in fields[1:]:
+        if re.fullmatch(r'K[+-]?[0-9]{1,10}|H[0-9A-F]{1,8}', token):
+            continue
+        if (len(token) > 48 or not re.fullmatch(r'[A-Z][A-Z0-9.]*', token)
+                or not (parse_device_address(token, model) or parse_indexed_device_address(token, model))):
+            return None
+    return fields[1:]
+
+
+def _other_ladder_form(fact, *, opcode, model, tokens):
+    """A matched table can rule out other counts, never prove a range or machine state."""
+    if fact.get('status') != 'source_verified' or fact.get('verification') != 'source_checked':
+        return False
+    value = fact.get('value') or {}
+    if isinstance(value, Mapping) and value.get('representation') == 'native_ladder_instruction':
+        dimension = fact.get('dimension')
+        if dimension == 'parameters.arity' and value.get('minimum') == value.get('maximum'):
+            count = value.get('maximum')
+        elif dimension == 'parameters.order' and isinstance(value.get('symbols'), list):
+            count = len(value['symbols'])
+        elif dimension == 'parameters.typed_operands':
+            count = value.get('operand_count')
+        else:
+            count = None
+        if type(count) is int and count >= 0 and count != len(tokens):
+            return True
+    # FX5 JY997D55801-AC pp.981-982,987-992: the SFC forms take BL or S.
+    # This does not decide whether the enclosing *program* is an SFC.
+    if (model in {'FX5U', 'FX5UC', 'FX5UJ', 'FX5S'} and opcode in {'OUT', 'SET', 'RST'}
+            and {'context': 'program_context', 'equals': 'sfc'} in fact.get('conditions', ())):
+        from plc.validation import parse_device_address, parse_indexed_device_address
+        direct = parse_device_address(tokens[0], model)
+        if not direct:
+            indexed = parse_indexed_device_address(tokens[0], model)
+            direct = indexed['base'] if indexed else None
+        return bool(direct and direct[0] not in {'BL', 'S'})
+    return False
 
 
 def _owner_key(packet):
@@ -112,9 +204,17 @@ def project_packet(packet, *, plc_model, language=None, aspects=None, project_mo
     facts = value['facts']
     from plc.instruction_constraints import bind_operand_signature
     context.pop('$OPERAND_ROLES', None)
+    tokens = None
+    if (not owner_mismatch and language == 'ladder' and 'parameter_values' not in context
+            and context.get('project_mode') in ('native_ladder', 'native_ladder_instruction')):
+        tokens = _ladder_query_operands(query, opcode=opcode, model=model)
+        if tokens:
+            context['parameter_values'] = {'$OPERANDS': tokens}
     try:
+        inputs = context.get('parameter_values')
         signature = bind_operand_signature(facts, target=opcode, plc_model=model, language=language,
-                                           version=version, context=context)
+                                           version=version, context=context,
+                                           operand_tokens=inputs.get('$OPERANDS') if isinstance(inputs, Mapping) else None)
     except DefinitionError:
         signature = None  # The dependency selector below reports malformed graphs.
     if signature is not None:
@@ -127,6 +227,10 @@ def project_packet(packet, *, plc_model, language=None, aspects=None, project_mo
         return result  # Do not arbitrarily choose an ambiguous fact.
     applicability = {identity: _applicability(f, opcode=opcode, model=model, language=language,
         version=version, context=context) for identity, f in by_id.items()}
+    if tokens and signature is not None and len(signature) == len(tokens):
+        for identity, fact in by_id.items():
+            if _other_ladder_form(fact, opcode=opcode, model=model, tokens=tokens):
+                applicability[identity] = 'not_applicable'
     signature_pool = (_dependency_pool or {}).get(_owner_key(packet), {})
     def signature_complete(identity):
         closure_facts, seen, active = {}, set(), set()

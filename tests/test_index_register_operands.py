@@ -125,8 +125,12 @@ def test_issue22_ql_indexed_w_r_b_operands_validate_and_track_ir(tmp_path):
         {"op": "MOV", "args": ["D0", "W900ZZ0"]},
     ]
     ordered_rung = {"rung_id": 1, "ordered_instructions": issue22_instructions}
-    with pytest.raises(ValueError, match='instruction is not catalogued for Q03UDV: AND'):
-        validate_ordered_rung(ordered_rung, plc_model="Q03UDV")
+    # SH-080809ENG-X pp.134–135: AND is a normal series A contact.
+    validate_ordered_rung(ordered_rung, plc_model="Q03UDV")
+    unknown = [issue22_instructions[0], {"op": "AND_MISSING", "args": ["B600Z0"]},
+               issue22_instructions[9]]
+    with pytest.raises(ValueError, match='instruction is not catalogued for Q03UDV: AND_MISSING'):
+        validate_ordered_rung({"rung_id": 1, "ordered_instructions": unknown}, plc_model="Q03UDV")
     validate_ordered_rung(ordered_rung, plc_model="Q03UDV", require_catalogued=False)
 
     typed_coil_rung = {
@@ -173,8 +177,9 @@ def test_issue22_ql_indexed_w_r_b_operands_validate_and_track_ir(tmp_path):
     full_validation = core.validate_project(program)
     assert full_validation["counts"]["error"] == 0
 
-    # The indexed W/R/B operands introduce no gaps. The stored AND has no
-    # reviewed execution contract and remains visible in Core's report.
+    assert {f["code"] for f in full_validation["findings"]} == {
+        "SOURCE_GROUPED_DEVICE_SEMANTICS_UNVERIFIED", "SOURCE_QUALIFIED_DEVICE_SEMANTICS_UNVERIFIED"}
+    # The ordinary indexed W/R/B operands introduce no validation gaps.
     single_index_ladder = {
         "device_comments": {},
         "rungs": [
@@ -184,12 +189,9 @@ def test_issue22_ql_indexed_w_r_b_operands_validate_and_track_ir(tmp_path):
         ],
     }
     single_validation = core.validate_project(build_plc_ir(single_index_ladder, plc_model="Q03UDV"))
-    assert single_validation["valid"] is False
-    assert single_validation["status"] == "unverified"
+    assert single_validation["valid"] is True
     assert single_validation["counts"]["error"] == 0
-    finding, = single_validation["findings"]
-    assert finding["code"] == "SOURCE_RECORD_SEMANTICS_UNVERIFIED"
-    assert finding["severity"] == "unverified" and finding["message"].endswith(": AND")
+    assert not single_validation["findings"]
 
     # Project/session loading must succeed without CONTEXT_UNAVAILABLE.
     with EngineeringSession(tmp_path / "ws", state_dir=tmp_path / "state") as session:

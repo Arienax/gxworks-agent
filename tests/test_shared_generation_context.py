@@ -3,6 +3,7 @@
 
 """API/MCP context parity without model calls or private workspace state."""
 
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import copy
 import json
@@ -462,9 +463,10 @@ def test_confirmed_device_conditions_survive_projection_and_reach_shared_retriev
     assert device in context.knowledge_context and 'source_verified' not in context.knowledge_context
 
 
-@pytest.mark.parametrize("row", json.loads(
+@pytest.mark.private_materials
+@pytest.mark.parametrize("row", private_cases(lambda: json.loads(
     (private_path('tests/fixtures/gxworks2_native_cpu_menu.json')).read_text(encoding="utf-8")
-)["rows"], ids=lambda row: row["cpu"])
+)["rows"]), ids=lambda row: row["cpu"])
 def test_every_observed_native_menu_and_member_retains_generation_identity(monkeypatch, row):
     monkeypatch.setattr(api, "load_full_config", lambda: pytest.fail("Native target must not fall back"))
     menu = row["cpu"]
@@ -682,6 +684,7 @@ def test_fbd_value_behavior_uses_live_official_interfaces(cpu):
     assert [port['name'] for port in preferred['function:MOVE_E']['ports']] == ['EN', '_IN', 'ENO', 'MOVE_E']
 
 
+@pytest.mark.private_materials
 def test_unreferenced_saved_fbd_definition_publishes_only_its_interface():
     from application.fbd import catalog_snapshot
     from application.fbd_context import select_task_catalog
@@ -699,6 +702,7 @@ def test_unreferenced_saved_fbd_definition_publishes_only_its_interface():
     assert 'st_text' not in row
 
 
+@pytest.mark.private_materials
 def test_fbd_saved_engineering_input_is_identical_for_web_and_mcp():
     from application.fbd import build_fbd_generation_context, catalog_snapshot
     from gxw.object_model import read_project_context
@@ -994,6 +998,7 @@ def test_empty_arguments_use_bound_model_and_api_retrieval_failure_fallback(monk
         assert '"model": "FX5U"' in data["generation_input"]["target_profile"]
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('instruction_details', [False, True])
 def test_public_context_projects_current_ladder_and_cleans_annotation_paths_and_credentials(monkeypatch, instruction_details):
     secret = "do-not-copy-private-state"

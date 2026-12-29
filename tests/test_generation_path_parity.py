@@ -39,6 +39,7 @@ PROFILE = "generation_structural"
 ARTIFACT_NAMES = {"json", "ir", "svg", "program_csv", "comment_csv"}
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('mode,edit_kind', [(mode, 'source') for mode in ['ladder', 'st', 'fbd', 'sfc']]
     + [(mode, 'labels') for mode in ['ladder', 'st', 'sfc']])
 def test_existing_gxw_model_edit_job_keeps_whole_project_and_offline_backend(tmp_path, monkeypatch, mode, edit_kind):
@@ -153,6 +154,7 @@ def test_existing_gxw_model_edit_job_keeps_whole_project_and_offline_backend(tmp
         service.close()
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize("case_id", ["motor_latch", "delayed_start"])
 @pytest.mark.parametrize("fault", [False, True])
 def test_teaching_acceptance_uses_independent_expectations_not_protocol_success(case_id, fault):
@@ -181,6 +183,7 @@ def test_teaching_acceptance_uses_independent_expectations_not_protocol_success(
     assert confirmed["intent_context"]["requests"][0]["text"] == text
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('destination,status', [('K2Y0','fail'),('K8Y0','unverified')])
 def test_teaching_display_effect_distinguishes_known_failure_from_unsupported_scope(destination,status):
     from scripts.benchmark_direct_generation import evaluate_program
@@ -199,6 +202,7 @@ def test_teaching_display_effect_distinguishes_known_failure_from_unsupported_sc
         assert any(row['failures'] for row in result['traces'])
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('case_id,fault', [
     ('segd_countdown', False), ('segd_countdown', True),
     ('traffic_cycle', False), ('traffic_cycle', True), ('traffic_cycle', 'self_reset'),
@@ -256,6 +260,7 @@ def test_teaching_elapsed_time_witness_checks_boundaries_restart_and_continuous_
     assert csv_result['status'] == result['status'], csv_result
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize('csv_fault', [False, True])
 def test_offline_review_requires_delivered_csv_behavior_as_well_as_ir(tmp_path, csv_fault):
     from scripts.benchmark_direct_generation import evaluate_program, expected_traces, review_saved_measurement
@@ -454,7 +459,8 @@ def _parity(candidate, store, project_id, directory, monkeypatch, *, previous=No
     assert data["validation_profile"] == api["metadata"]["validation_profile"] == PROFILE
     assert data["normalization"] == api["metadata"]["normalization"]
     for key in ("changes", "skipped"):
-        assert all(set(item) == {"message", "network_ids"} for item in data["normalization"][key])
+        fields = {"message", "network_ids"} | ({"reason"} if key == "skipped" else set())
+        assert all(set(item) == fields for item in data["normalization"][key])
     assert set(api["artifacts"]) == ARTIFACT_NAMES
     # Check actual CSV, comments, SVG, ladder JSON and IR bytes, not just
     # that both paths claim to have compiled or supply identically named files.
@@ -601,7 +607,7 @@ def _save(service, project_id, api, action, *, path, base_id=None, request_id):
 @pytest.mark.parametrize("path", ["api", "mcp"])
 @pytest.mark.parametrize("mode", ["full", "partial"])
 def test_full_and_partial_edits_save_reload_and_preview_with_generation_profile(
-    tmp_path, monkeypatch, path, mode,
+    tmp_path, monkeypatch, path, mode, source_only_ladder,
 ):
     store, project_id = _project(tmp_path, conflict=True)
     # Both versions retain duplicate Y0 writers and a selected-approach

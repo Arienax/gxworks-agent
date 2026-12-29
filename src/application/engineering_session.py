@@ -29,7 +29,7 @@ from application.design_session import DesignSession
 from application.engineering_requests import mcp_call_path
 from application.instruction_research import new_candidate
 from application.workspace import (
-    ConflictError, WorkspaceBusyError, atomic_json, canonical_hash,
+    ConflictError, WorkspaceBusyError, WorkspaceWriterLock, atomic_json, canonical_hash, directory_writable,
     default_state_dir, read_json, record_id,
 )
 from storage.session import default_workspace_dir
@@ -41,6 +41,10 @@ SESSION_TOOL_NAMES = (
     "export_project_review",
     "get_project_artifacts", "get_operation_status", "get_design_context", "propose_design_plan", "confirm_design_plan",
 )
+
+_SESSION_READS = frozenset({"list_projects", "select_project", "get_project_artifacts", "export_project_review"})
+_WRITER_BUSY = ("另一个正在运行的 MCP 进程持有工作区写入锁。可继续只读查询，"
+                "写入前请关闭持锁会话或使用独立的 --workspace。")
 
 
 def default_mcp_workspace() -> Path:
@@ -73,6 +77,7 @@ class EngineeringSession:
             raise ValueError("Application state must be outside the engineering workspace")
         self.service = WorkbenchService(self.workspace, state_dir, exclusive_workspace=True,
                                         settings=_ExternalClientSettings())
+        self.receipt_subject = 'local:' + self.service.gx2_requests.caller_scope
         self.design = DesignSession(self.service, separate_tasks=True)
         self.project_id = record_id(project_id, "project") if project_id else None
         self.version_id = record_id(version_id, "version") if version_id else None
@@ -94,10 +99,11 @@ class EngineeringSession:
 
     @classmethod
     def attach(cls, service, *, project_id, version_id=None, change_scope=None, program=None, before_write=None,
-               design_job_id=None, direct_input=None):
+               design_job_id=None, direct_input=None, receipt_subject='workbench'):
         """Bind host-owned tools to the Web service without creating another workspace."""
         session = cls.__new__(cls)
         session.service = service
+        session.receipt_subject = receipt_subject
         session.workspace = service.projects.workspace
         session.project_id = record_id(project_id, 'project')
         session.version_id = record_id(version_id, 'version') if version_id else None
@@ -159,7 +165,7 @@ class EngineeringSession:
                  for key in ("path", "output_dir", "base_path")},
               **{key: {"type": "string", "minLength": 1, "maxLength": 128}
                  for key in ("version_id", "base_version_id")}}, ("output_dir",), self._export_review),
-            ('import_gxw_project', 'Import a supplied local GXW path or data_base64 as a new source version, without GX Works2. CPU and source language come from the file. program is required for a multi-program file. Specify project_id/version_id only to import against that explicit existing baseline.',
+            ('import_gxw_project', 'Import a local GXW path or data_base64 and follow the active version. CPU and source language come from the file. program is required for a multi-program file. project_id/version_id specify the import base. Use select_project with version_id to pin a saved version.',
              {'data_base64': {'type': 'string', 'minLength': 1, 'maxLength': 41943040},
               'path': {'type': 'string', 'minLength': 1, 'maxLength': 32767},
               'filename': {'type': 'string', 'maxLength': 255},
@@ -190,7 +196,25 @@ class EngineeringSession:
 
     def check(self):
         """Read-only setup diagnostics; do not create state or inspect credentials."""
-        return {"ok": True, "mode": "local", "project_id": self.project_id,
+        writable = directory_writable(self.workspace)
+        state_writable = directory_writable(self.service.state_dir)
+        owned = getattr(self.service.lock, "acquired", False)
+        status = "owned" if owned else WorkspaceWriterLock.probe(self.workspace)
+        warnings = []
+        if not writable:
+            warnings.append("工作区不存在且无法创建，或目录不可写。请检查 --workspace。")
+        if not state_writable:
+            warnings.append("状态目录不可写，请检查 --state-dir。")
+        if status == "busy":
+            warnings.append(_WRITER_BUSY)
+        elif status not in {"owned", "available"}:
+            warnings.append("工作区锁文件不可用，请检查临时目录的权限和锁文件状态。")
+        if not writable and status == "available":
+            status = "unwritable"
+        return {"ok": not warnings, "mode": "local", "project_id": self.project_id,
+                "workspace_exists": self.workspace.is_dir(), "workspace_writable": writable,
+                "state_writable": state_writable, "writer_lock_status": status,
+                "ready_for_writes": not warnings, "warnings": warnings,
                 "tool_count": len(self.list_tools()), "local_autosave": True,
                 "approval_mode": self.approval_mode or self.service.approval.read()["mode"]}
 
@@ -249,9 +273,12 @@ class EngineeringSession:
 
     def finish_host_read(self, tool, document_id, accepted):
         with self._call_lock:
-            # Manual lookup can be scoped to an explicit CPU without a project.
-            project_id = (self.project_id or '') if tool == 'search_plc_manual' else self._require_project()
-            workspace_lock = self.service.lock.thread_lock if project_id else nullcontext()
+            # Read-only manual lookup doesn't start the workspace writer, even
+            # with a selected project. The session and read store still lock it.
+            manual = tool == 'search_plc_manual'
+            project_id = (self.project_id or '') if manual else self._require_project()
+            workspace_lock = (nullcontext() if self.service.lock is None or (manual and not project_id)
+                              else self.service.lock.thread_lock)
             with workspace_lock:
                 registry = self.registry if tool == 'get_design_context' else self.service.projects.runtime.registry
                 store = registry._read_delivery
@@ -263,7 +290,7 @@ class EngineeringSession:
                 if accepted and tool == 'get_design_context':
                     analysis_id = completed['receipt']
                     self.design.mark_read_complete(project_id, analysis_id, citations=store.design_citations(analysis_id))
-                if accepted and tool == 'search_plc_manual' and project_id:
+                if accepted and manual and project_id:
                     self._manual_reads.setdefault(project_id, set()).add(document_id)
                 return True
 
@@ -315,8 +342,34 @@ class EngineeringSession:
 
     def _import_gxw(self, _context, arguments):
         result = self.service.gxw_files.import_project(**arguments)
-        self.project_id, self.version_id = result['project_id'], result['version_id']
-        return {**result, 'selected_project_id': self.project_id, 'pinned_version_id': self.version_id}
+        # The import base belongs to the transaction. Only an explicit
+        # selection (or --version) pins later calls to a historical version.
+        self.project_id, self.version_id = result['project_id'], None
+        data = {**result, 'selected_project_id': self.project_id, 'pinned_version_id': None}
+        if result.get('version_id'):
+            saved = self.service.projects.raw_version(self.project_id, result['version_id'])
+            data['activation_blocked'] = bool(saved.get('activation_blocked'))
+            self._saved_selection(data)
+        return data
+
+    def _saved_selection(self, data):
+        saved_id = data['version_id']
+        pinned = self.version_id is not None and self.version_id != saved_id
+        if not (pinned or data['activation_blocked']):
+            return
+        data['pinned_version_id'] = self.version_id
+        if data['activation_blocked']:
+            action = {'tool': 'get_project_artifacts', 'arguments': {'version_id': saved_id}}
+            message = '该版本未激活。请先查看诊断产物，继续编辑此版本需显式选择。'
+        else:
+            action = {'tool': 'select_project', 'arguments': {'project_id': self.project_id, 'version_id': saved_id}}
+            message = (f'会话仍固定在 {self.version_id}。继续编辑 {saved_id} 请先选择该版本，'
+                       '或调用 select_project 仅指定 project_id 以跟随活动版本。')
+        data['next_actions'] = [action]
+        data['message'] = (data.get('message', '') + ' ' + message).strip()
+        if 'continuation' in data:
+            data['continuation'] = {**action, 'version_id': saved_id, 'instructions': message,
+                                    'pinned_version_id': self.version_id}
 
     def _export_review(self, _context, arguments):
         from application.project_review import review_path, review_version
@@ -328,6 +381,8 @@ class EngineeringSession:
         output = Path(arguments['output_dir']).resolve()
         if output.is_relative_to(Path(self.workspace).resolve()):
             raise ValueError('请将审阅目录放在受管工程工作区外。')
+        if output.is_relative_to(Path(self.service.state_dir).resolve()):
+            raise ValueError('请将审阅目录放在应用状态目录外。')
         before = None
         selected = {}
         try:
@@ -402,9 +457,27 @@ class EngineeringSession:
         envelope = {"ok": False, "tool": call.name, "error": {"code": code, "message": message, "next_actions": []}}
         return ToolResult(call.id, call.name, json.dumps(envelope, ensure_ascii=False), envelope, is_error=True)
 
+    def restore_detail(self, arguments):
+        with self._call_lock:
+            if self._closed:
+                raise ToolPreconditionError('SESSION_CLOSED', 'The engineering session is closed')
+            return self.service.restore_normalization(arguments, subject=self.receipt_subject,
+                project_id=self.project_id, version_id=self.version_id,
+                inspection=None if getattr(self, '_host_owned', False) else self.inspection)
+
+    def _public_result(self, call, envelope):
+        if envelope.get('proposal_id') and (envelope.get('data') or {}).get('normalization'):
+            envelope = self.service.candidate_receipt(envelope, project_id=self._require_project(),
+                                                      subject=self.receipt_subject)
+        public = public_tool_result_data(ToolResult(call.id, call.name, "", envelope, is_error=not envelope.get('ok')))
+        return ToolResult(call.id, call.name, json.dumps(public, ensure_ascii=False), public, is_error=not bool(public.get("ok")))
+
     def invoke(self, call: ToolCall, context=None) -> ToolResult:
         if self._closed:
             return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
+        from application.context_units import RESTORE_TOOL, restore_detail
+        if call.name == RESTORE_TOOL:
+            return self._public_result(call, restore_detail(call.arguments, self.restore_detail))
         if call.name not in (*SESSION_TOOL_NAMES, *SAFE_TOOL_NAMES):
             return self._error(call, "UNKNOWN_TOOL", "Tool is not in the engineering tool registry")
         if call.name == 'export_project_review' and getattr(self, '_host_owned', False):
@@ -446,6 +519,10 @@ class EngineeringSession:
             with nullcontext() if call.name == GX3_COMPILE_STATUS_TOOL else self._call_lock:
                 if self._closed:
                     return self._error(call, 'SESSION_CLOSED', 'The engineering session is closed')
+                if call.name in _SESSION_READS:
+                    # Selection is session-local. Review files go to their own
+                    # destination. Neither operation changes workspace history.
+                    return self._public_result(call, self.registry.call(call.name, arguments, None))
                 if (call.name in GX2_REQUEST_TOOLS and "request_key" in arguments
                         and not getattr(self, "_host_owned", False)):
                     key = arguments.pop("request_key")
@@ -455,9 +532,8 @@ class EngineeringSession:
                         version_id=self.version_id, operation=call.name, arguments=arguments,
                         change_scope=getattr(self, "change_scope", None), program=getattr(self, "program", None),
                         direct_input=getattr(self, "direct_input", None),
-                        access="local", invoke=dispatch)
-                    return ToolResult(call.id, call.name, json.dumps(envelope, ensure_ascii=False),
-                                      envelope, is_error=not envelope["ok"])
+                        access="local", invoke=dispatch, before_dispatch=self.service.start)
+                    return self._public_result(call, envelope)
                 if call.name in {'configure_native_environment', 'save_gxworks2_ui_profile'}:
                     context = replace(build_tool_context({}), inspection=self.inspection)
                     return self.service.projects.runtime.invoke(call, context)
@@ -466,6 +542,8 @@ class EngineeringSession:
                         return self._error(call, 'PERMISSION_DENIED', 'This operation requires MCP --mode local.')
                     live_editor = call.name in LIVE_EDITOR_TOOL_NAMES
                     context = replace(build_tool_context({}), inspection=self.inspection, allow_live_editor=live_editor,
+                                      normalization_receipts=self.service.normalization_receipts,
+                                      receipt_subject=self.receipt_subject,
                                       allow_simulator2_write=call.name in SIMULATOR2_WRITE_TOOLS,
                                       cancelled=self.cam_cancelled.is_set if call.name in CANCELLABLE_LOCAL_TOOLS else None,
                                       allow_gx3_file_output=not live_editor, allow_gx3_scenario=not live_editor)
@@ -475,7 +553,11 @@ class EngineeringSession:
                     self.design.guard_generation(self.project_id, arguments, tool_name=call.name)
                 # Inspection never initializes a writer, migrates projects, or
                 # inherits an execution approval merely to read a source.
-                if call.name in READ_ONLY_TOOL_NAMES and not arguments.get("native"):
+                generation_read = (call.name == 'get_generation_context' and self.service.lock is None
+                                   and not getattr(self, '_host_owned', False))
+                if generation_read:
+                    self._require_project()
+                if generation_read or (call.name in READ_ONLY_TOOL_NAMES and not arguments.get("native")):
                     version_id = self.version_id
                     if call.name == "read_st_project":
                         if "data_base64" in arguments or "source_ref" in arguments:
@@ -502,6 +584,12 @@ class EngineeringSession:
                                       operation_status=self.service.operation_status,
                                       native_session_status=self.service.native_session_status,
                                       native_session_pause=self.service.native_session_pause)
+                    if generation_read:
+                        # Generation and pagination own their version-bound
+                        # receipts. No job recovery, consent or writer is needed.
+                        from application.fbd import in_process_artifacts
+                        with in_process_artifacts():
+                            return self.service.projects.runtime.invoke(call, context)
                     return self.service.projects.runtime.invoke(call, context)
                 if call.name in SAFE_TOOL_NAMES:
                     definition = self.service.projects.runtime.registry._tools[call.name]
@@ -575,10 +663,9 @@ class EngineeringSession:
             if call.name in {'get_design_context', 'get_generation_context', 'search_plc_manual'} and envelope.get('ok'):
                 from application.read_delivery import PreparedReadEnvelope
                 envelope = PreparedReadEnvelope(envelope)
-            public = public_tool_result_data(ToolResult(call.id, call.name, "", envelope))
-            return ToolResult(call.id, call.name, json.dumps(public, ensure_ascii=False), public, is_error=not bool(public.get("ok")))
+            return self._public_result(call, envelope)
         except WorkspaceBusyError:
-            return self._error(call, "WORKSPACE_BUSY", "Another operation owns this workspace. Retry after it finishes or configure a separate --local --workspace.")
+            return self._error(call, "WORKSPACE_BUSY", _WRITER_BUSY)
         except ConflictError:
             return self._error(call, "CONFLICT", "The call or saved engineering inputs changed; reload the selected context")
         except ToolPreconditionError as error:
@@ -635,23 +722,13 @@ class EngineeringSession:
                 envelope['ok'] = False
             return envelope
         if proposal["action"] == "accept_local" and proposal["status"] == "accepted":
-            status = result.get('status')
-            envelope["status"] = status if status in {'saved_native_diagnostic', 'saved_behavior_draft'} else 'saved'
-            data.update(requires_confirmation=False, version_id=result["version_id"], save_result=result)
+            from application.normalization_receipts import apply_saved_version
             saved = self.service.projects.raw_version(self.project_id, result['version_id'])
-            data.update(delivery=saved.get('delivery'), validation=saved.get('validation'))
-            for key in ('program_size', 'behavior_result', 'behavior_check'):
-                if key in saved:
-                    data[key] = copy.deepcopy(saved[key])
-            data['activation_blocked'] = bool(saved.get('activation_blocked'))
+            apply_saved_version(envelope, result, saved)
             manifest = self._version_artifacts(self.project_id, result['version_id'])
             data.update(artifacts=manifest["artifacts"], engineering_delivery=manifest["engineering_delivery"])
             if 'st_check' in manifest:
                 data['st_check'] = manifest['st_check']
-            data["message"] = {
-                'saved_native_diagnostic': "原生操作未通过，已保存诊断版本，未激活。请核对 validation 的失败阶段和原因。",
-                'saved_behavior_draft': "Candidate saved with validation findings. Activation is blocked.",
-            }.get(status, "Local version saved. See validation and behavior results for the checks performed.")
             if saved.get('target_mode') == 'st':
                 data["next_actions"] = [{"tool": "get_project_artifacts", "arguments": {"version_id": result["version_id"]}}]
                 if 'gxw' in saved.get('artifacts', {}):
@@ -669,7 +746,7 @@ class EngineeringSession:
                     'instructions': 'For a correction, read the saved version edit context with only the change request. '
                                     'Reuse previously read manuals; do not resubmit the original generation receipt. '
                                     'Canonical ladder edits retain compact syntax and accept partial rungs.'}
-            data.pop("pending_action", None)
+            self._saved_selection(data)
         elif proposal["status"] == "pending":
             envelope["status"] = "execution_consent_required"
             data["message"] = "This native engineering operation requires operator startup consent: --approval-mode full --confirm-full-access. Submit a new operation call after configuration; existing pending actions are not executed automatically."

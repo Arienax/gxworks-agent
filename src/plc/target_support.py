@@ -169,7 +169,8 @@ class TargetSupportRegistry:
         return {"requested_cpu": str(cpu), "menu_cpu": None, "family": series,
                 "members": [member], "engineering_platform": PLATFORM_GXWORKS3,
                 "status": "scoped" if software_version else "identity_only",
-                "program_supported": target_boundary is None, "operations": operations}
+                "program_supported": target_boundary is None, "operations": operations,
+                "scan_fact_status": "source_scoped_subset" if control_runtime_facts(member).get("control") else "unverified"}
 
     def live_capabilities(self, cpu, *, software_version, native_ui_language, scope="live_native_session"):
         """Look up exact menu/version/language/operation receipts, with no family fallback."""

@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from knowledge.mode import is_references_only
 from knowledge.structured_facts import resolve_instruction_records
 from application.generation_context import _select_system_prompt
 from plc.generation_contract import ladder_response_schema
@@ -70,6 +71,11 @@ def test_verified_opcode_identity_does_not_harden_partial_signature():
         if opcode == "ABS":
             assert opcode not in generation_app_instr_mnemonics("FX3U")
             assert DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(opcode, cpu="FX3U").spec.replacement_for_cpu("FX3U") == "DABS"
+        elif opcode == "MODBUS":
+            # JY997D16601-R pp.686, 699: MODBUS is the protocol. The
+            # instruction diagram for FNC 276 names the call ADPRW.
+            assert opcode not in generation_app_instr_mnemonics("FX3U")
+            assert "ADPRW" in generation_app_instr_mnemonics("FX3U")
         else:
             assert opcode in generation_app_instr_mnemonics("FX3U")
 
@@ -162,11 +168,18 @@ def test_exact_opcode_retrieval_uses_audited_manual_precedence():
         assert results, opcode
         from knowledge.structured_facts import authored_packet
         packet = authored_packet(results[0])
+        assert len({row['id'] for row in results}) == len(results)
+        if is_references_only():
+            assert not packet
+            assert results[0]['structured_fact_target'] == opcode
+            assert results[0]['plc_model'] == 'FX3U'
+            assert results[0]['instruction_source_authority']['manual_id'] == manual_id
+            assert results[0]['instruction_source_authority_status'] == 'unavailable'
+            continue
         assert packet["target"] == opcode and packet["scope"]["models"] == ["FX3U"]
         owner = DEFAULT_INSTRUCTION_REGISTRY.definition_entry(opcode, cpu="FX3U")
         assert any(row.get("manual_id") == manual_id and row.get("primary_semantic_source")
                    for row in owner["source_materials"])
-        assert len({row['id'] for row in results}) == len(results)
 
 
 
@@ -248,13 +261,18 @@ def test_native_order_is_not_replaced_by_structured_st_argument_order():
     assert row["native_order"] == ["S", "D", "N1", "N2"]
     spec = DEFAULT_INSTRUCTION_REGISTRY.resolve("WSFL", cpu="FX3U")
     assert spec.native_operand_order == ("S", "D", "N1", "N2")
-    assert "operand_types" not in spec.verified_fields
+    assert "operand_types" in spec.verified_fields
+    assert [o.data_type for o in spec.operands] == ["word"] * 4
+    assert [o.role.value for o in spec.operands] == ["read", "read_write", "read", "read"]
+    assert any(s["manual"] == "JY997D16601" and s["revision"] == "R" and s["pdf_page"] == 310
+               for s in spec.contract_sources)
     assert "completion_ownership" not in spec.verified_fields
-    # An invalid ledger is rejected before adding any partial override state.
+    # The native order and storage widths are independent of ledger imports.
     from plc.instructions import InstructionRegistry
     registry = InstructionRegistry.from_files([CATALOG / name for name in
         ("common.json", "fx3u.json", "fx5u.json", "fx3u_verified_opcodes.json", "modifier_rules.json")])
-    assert registry.resolve("MOV", cpu="FX3U").min_operands is None
+    assert registry.resolve("WSFL", cpu="FX3U").native_operand_order == spec.native_operand_order
+    assert registry.resolve("MOV", cpu="FX3U").min_operands == 2
 
 
 @pytest.mark.parametrize("opcode", ["MOV", "DMOVP", "WSFL", "PID", "DRVA", "DDRVA", "ANR"])
@@ -335,9 +353,13 @@ def test_promotion_ledger_is_validated_before_registry_mutation(tmp_path, mutati
         payload["entries"][-1]["execution_forms"] = []
     file = tmp_path / "invalid.json"
     file.write_text(json.dumps(payload), encoding="utf-8")
+    before = dict(registry._cpu_contracts)
+    move = registry.resolve("MOV", cpu="FX3U")
+    assert "arity" in move.verified_fields
     with pytest.raises(ValueError):
         registry.load_contract_promotions(file)
-    assert not registry.resolve("MOV", cpu="FX3U").verified_fields
+    assert registry._cpu_contracts == before
+    assert registry.resolve("MOV", cpu="FX3U") == move
 
 
 def test_operand_semantic_audit_covers_entire_registry_and_is_read_only():
@@ -395,7 +417,12 @@ def test_operand_semantic_verification_is_target_scoped():
 
     assert fx3_add["operand_order_status"] == "source_verified"
     assert fx3_add["operand_role_status"] == "source_verified"
-    assert fx5_add["operand_role_status"] != "source_verified"
+    assert fx5_add["operand_role_status"] == "source_verified"
+    for cpu, book, edition, page in (("FX3U", "JY997D16601", "R", 273), ("FX5U", "JY997D55801", "AC", 218)):
+        spec = DEFAULT_INSTRUCTION_REGISTRY.resolve("ADD", cpu=cpu)
+        assert any(s.get("target_model") == cpu and s.get("manual") == book and
+                   s.get("revision") == edition and s.get("pdf_page") == page and
+                   "operand_roles" in s["verified_fields"] for s in spec.contract_sources)
     assert fx3_dadd["operand_type_status"] == "source_verified"
 
 def test_operand_semantic_overlay_cannot_change_declared_roles(tmp_path):
@@ -419,7 +446,8 @@ def test_operand_semantic_overlay_cannot_change_declared_roles(tmp_path):
         registry.load_operand_semantic_promotions(broken)
 
 
-def test_mcp_and_compact_do_not_restore_duplicate_instruction_contract_lane(monkeypatch):
+@pytest.mark.parametrize('model', ['FX3U', 'Q03UDV', 'FX5U', 'FX5UJ', 'R04CPU', 'MXF100-16-EC'])
+def test_mcp_and_compact_do_not_restore_duplicate_instruction_contract_lane(monkeypatch, model):
     from application.compact_protocol import compact_capability_prompt
     from agent_runtime.plc_tools import build_tool_context, build_default_tool_registry
     import knowledge.retriever as retriever
@@ -427,8 +455,9 @@ def test_mcp_and_compact_do_not_restore_duplicate_instruction_contract_lane(monk
     monkeypatch.setattr(retriever, "build_knowledge_context", lambda *a, **k: "")
     spec = {"summary": "MOV WSFL", "selected_approach": {"name": "selected",
             "generation_contract": {"required_opcodes": ["MOV", "WSFL"]}}}
-    context = build_tool_context({"id": "contract-test", "plc_model": "FX3U", "confirmed_spec": spec})
+    context = build_tool_context({"id": "contract-test", "plc_model": model, "confirmed_spec": spec})
     from application.read_delivery import assemble_read_pages
+    from application.generation_support import _build_model_context
     registry = build_default_tool_registry()
     pages, arguments = [], {}
     while True:
@@ -439,9 +468,31 @@ def test_mcp_and_compact_do_not_restore_duplicate_instruction_contract_lane(monk
         if not follow:
             break
         arguments = follow["arguments"]
-    full = assemble_read_pages(pages)["generation_instructions"]
+    doc = assemble_read_pages(pages)
+    full = doc["generation_instructions"]
+    assert doc["generation_input"]["target_profile"] == _build_model_context(model, spec)
+    from application.generation_support import technical_value
+    from plc.device_profiles import device_address_rules
+    records = [json.loads(line) for line in doc["generation_input"]["target_profile"].splitlines()
+               if line.startswith('{')]
+    rules, = [r["device_address_rules"] for r in records if "device_address_rules" in r]
+    if separate := rules.pop("separate_special_families", None):
+        detail, = [r for r in records if "special_families" in r]
+        assert list(detail["special_families"]) == separate and detail["cpu"] == model
+        assert not set(separate).intersection(rules["families"])
+        rules["families"].update(detail["special_families"])
+        rules["special_regions"] = {k: rules["families"][k]["regions"] for k in separate}
+        rules["special_access"] = detail["special_access"]
+    assert rules == technical_value(device_address_rules(model))
+    for page in pages:
+        block = page['data']['document'].get('generation_input', {}).get('target_profile')
+        if block:
+            assert model in block.strip().splitlines()[0]
+            for line in block.splitlines():
+                if line.startswith('{'):
+                    assert json.loads(line)['model'] == model
     marker = "# Selected instruction capability snapshot\n"
-    assert compact_capability_prompt("FX3U", spec) == ""
+    assert compact_capability_prompt(model, spec) == ""
     assert marker not in full
     assert "signature_verified" not in full
 
@@ -659,11 +710,17 @@ def test_an_authored_match_does_not_claim_to_be_a_replayed_chapter():
     assert rows
     for row in rows:
         packet = authored_packet(row)
-        assert packet["content_origin"] == "authored_fact"
-        assert packet["target"] == "DRVA"
+        if is_references_only():
+            assert not packet and row['structured_fact_target'] == 'DRVA'
+        else:
+            assert packet["content_origin"] == "authored_fact"
+            assert packet["target"] == "DRVA"
         assert row.get("instruction_lookup_basis") != "official_section_heading"
         assert not row.get("full_chapter_replayed")
     owner = DEFAULT_INSTRUCTION_REGISTRY.definition_entry("DRVA", cpu="FX3U")
+    if is_references_only():
+        assert owner is None
+        return
     materials = owner["source_materials"]
     assert any(s.get("manual_id") == "fx3_positioning_k" and s.get("primary_semantic_source") for s in materials)
     assert any(s.get("manual_id") == "fx3_programming_r" for s in materials)

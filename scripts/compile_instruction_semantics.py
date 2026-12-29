@@ -557,7 +557,8 @@ def compile_semantics(manifest, output_dir, *, source_index=None, source_pdf_roo
                 counts['parameter_storage_fields_added'] += enrich_operand_storage(entry.get('facts', []), entry['opcode'], source_rows)
             before = len(entry.get('facts', []))
             entry['facts'], replaced = compose_programming_facts(DEFAULT_INSTRUCTION_REGISTRY,
-                entry['opcode'], cpu=entry['target_model'], existing=entry.get('facts', []))
+                entry['opcode'], cpu=entry['target_model'], existing=entry.get('facts', []),
+                superseded=entry.get('superseded_facts', ()))
             if replaced:
                 entry.setdefault('superseded_facts', []).extend(replaced)
             if refresh_reviewed_calls and (entry['target_model'], entry['opcode']) in (source_batches or {}):
@@ -567,7 +568,8 @@ def compile_semantics(manifest, output_dir, *, source_index=None, source_pdf_roo
                     counts['reviewed_call_contracts_refreshed'] += 1
                     if entry['facts'] != previous_facts:
                         entry['facts'], replaced = compose_programming_facts(DEFAULT_INSTRUCTION_REGISTRY,
-                            entry['opcode'], cpu=entry['target_model'], existing=entry['facts'])
+                            entry['opcode'], cpu=entry['target_model'], existing=entry['facts'],
+                            superseded=entry.get('superseded_facts', ()))
                         if replaced:
                             entry.setdefault('superseded_facts', []).extend(replaced)
                 elif withdraw_native_call_admission(entry):

@@ -876,7 +876,7 @@ def _materialize_ordered_csv_version(
     from plc.ir import IR_SCHEMA_VERSION, canonical_sha256, ir_to_ladder, validate_plc_ir
     from plc.semantics import SEMANTICS_SCHEMA_VERSION
     from plc.st_renderer import ST_RENDERER_SCHEMA_VERSION, render_plc_ir_to_st, validate_st_traceability
-    from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION
+    from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, dependency_edge_count
     from plc.timing import TIMING_ANALYSIS_SCHEMA_VERSION
     from rendering.ladder_svg import AdvancedSVGLadder
 
@@ -1007,7 +1007,7 @@ def _materialize_ordered_csv_version(
             "counts": dict(analysis.get("counts") or {}),
             "rules_checked": list(analysis.get("rules_checked") or []),
             "dependency_nodes": len((analysis.get("dependency_graph") or {}).get("nodes") or []),
-            "dependency_edges": len((analysis.get("dependency_graph") or {}).get("device_edges") or []),
+            "dependency_edges": dependency_edge_count(analysis),
         },
         "timing_analysis_schema_version": TIMING_ANALYSIS_SCHEMA_VERSION,
         "timing_summary": {
@@ -1104,7 +1104,7 @@ def materialize_gxworks2_version(
     from plc.ir import IR_SCHEMA_VERSION, build_plc_ir, canonical_sha256, ir_to_ladder, validate_plc_ir
     from plc.validation import validate_ladder_full
     from plc.semantics import SEMANTICS_SCHEMA_VERSION
-    from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION
+    from plc.static_analysis import STATIC_ANALYSIS_SCHEMA_VERSION, dependency_edge_count
     from plc.st_renderer import ST_RENDERER_SCHEMA_VERSION, render_plc_ir_to_st, validate_st_traceability
     from plc.timing import TIMING_ANALYSIS_SCHEMA_VERSION
 
@@ -1212,7 +1212,7 @@ def materialize_gxworks2_version(
             "counts": dict(analysis.get("counts") or {}),
             "rules_checked": list(analysis.get("rules_checked") or []),
             "dependency_nodes": len((analysis.get("dependency_graph") or {}).get("nodes") or []),
-            "dependency_edges": len((analysis.get("dependency_graph") or {}).get("device_edges") or []),
+            "dependency_edges": dependency_edge_count(analysis),
         },
         "timing_analysis_schema_version": TIMING_ANALYSIS_SCHEMA_VERSION,
         "timing_summary": {

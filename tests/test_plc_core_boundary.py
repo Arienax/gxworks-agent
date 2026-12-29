@@ -65,6 +65,31 @@ def test_warning_review_never_closes_without_current_native_evidence(damage):
     assert report['status'] == 'unverified'
 
 
+@pytest.mark.parametrize('target,menu,code,expected', [
+    ('FX3UC', 'FX3U/FX3UC', 'C9215', 'passed'),
+    ('L02', 'L02/L02-P', 'C9215', 'passed'),
+    ('Q03UDV', 'Q03UDV', 'C9215', 'passed'),
+    ('Q03UDV', 'FX3U/FX3UC', 'C9215', 'unverified'),
+    ('FX3U', 'Q03UDV', 'F0207', 'unverified'),
+    ('FX3U', 'FX3UC', 'C9215', 'unverified'),
+    ('FX3U/FX3UC', 'FX3U', 'F0207', 'unverified'),
+    ('FX3U', None, 'C9215', 'unverified'),
+    ('Q03UDV', 'Q03UDV', 'F0207', 'unverified'),
+    ('L02', 'L02/L02-P', 'F0207', 'unverified'),
+])
+def test_native_warning_identity_and_reset_device_must_belong_to_reviewed_target(target, menu, code, expected):
+    from plc.st_validation import inspect_st_program, review_native_warnings
+
+    receipt = native_warning_receipt(code)
+    receipt['identity']['cpu_menu'] = menu
+    source = 'IF D0 < 0 THEN D10:=1; END_IF;'
+    receipt_before = dict(receipt['identity'])
+    report = review_native_warnings(source, inspect_st_program(source, plc_model=target), receipt,
+                                    owner='MAIN', plc_model=target)
+    assert report['status'] == expected
+    assert receipt['identity'] == receipt_before
+
+
 @pytest.mark.parametrize('cpu', ['Q00U', 'Q03UDV', 'Q06UDEH', 'L02', 'L06', 'L26'])
 @pytest.mark.parametrize('bits,result,expected', [
     (32, 0.0, 'passed'), (32, 2**-127, 'passed'), (32, 2**128, 'failed'),
@@ -162,6 +187,58 @@ def test_bound_manual_range_remains_enforced(number, expected):
             'scope': {'models': ['FX3U'], 'forms': ['TEST']},
             'sources': [{'manual_id': 'synthetic'}]}
     assert check_fact_constraints([fact], {'$0': number}, target='TEST', plc_model='FX3U')['status'] == expected
+
+
+@pytest.mark.parametrize('number,result', [(1, 'failed'), (2, 'passed'), (32767, 'passed'),
+                                            (32768, 'unverified'), (32769, 'failed')])
+def test_only_the_disputed_boundary_needs_additional_evidence(number, result):
+    from plc.instruction_constraints import check_fact_constraints
+    fact = {'id': 'range', 'dimension': 'constraints.numeric_ranges',
+            'value': {'ranges': [{'operand_index': 1, 'minimum': 2, 'maximum': 32768,
+                                  'disputed_values': [32768]}]},
+            'status': 'source_verified', 'verification': 'source_checked',
+            'scope': {'models': ['FX5U'], 'forms': ['TEST']}, 'sources': [{'manual_id': 'synthetic'}]}
+    actual = check_fact_constraints([fact], {'$1': number}, target='TEST', plc_model='FX5U')
+    assert actual['status'] == result
+    if number == 32768:
+        assert actual['findings'][0]['reason'] == 'numeric_boundary_sources_disagree'
+
+
+def test_disputed_number_cannot_hide_a_definite_failure_on_another_operand():
+    from plc.instruction_constraints import _numeric_range_check
+    first = dict(operand_index=0, minimum=0, maximum=9, disputed_values=[0])
+    second = dict(operand_index=1, minimum=0, maximum=9)
+    assert _numeric_range_check({'ranges': [first, second]}, {'$0': 0, '$1': 10}) == (
+        'failed', 'operand_outside_numeric_range')
+    for bad in ('0', [None], [True], [float('nan')], []):
+        assert _numeric_range_check({'ranges': [dict(first, disputed_values=bad)]}, {'$0': 0})[0] == 'unverified'
+
+
+@pytest.mark.parametrize('damage', ['empty', 'cpu_only', 'missing_result', 'inactive_result', 'second_site'])
+def test_power_warning_requires_applicable_domain_checks_at_each_site(damage):
+    from plc.st_validation import inspect_st_program, review_native_warnings
+    source = 'VAR r: REAL; END_VAR r := 2.0 ** 3.0 + 3.0 ** 2.0;'
+    inspection = inspect_st_program(source, plc_model='FX3U')
+
+    def review():
+        return review_native_warnings(source, inspection, native_warning_receipt('C9146'),
+                                      owner='MAIN', plc_model='FX3U')['status']
+
+    assert review() == 'passed'
+    rules = inspection['constraint_checks']
+    if damage == 'empty':
+        rules.clear()
+    elif damage == 'cpu_only':
+        rules[:] = [r for r in rules if r['dimension'] == 'constraints.cpu_availability']
+    elif damage == 'missing_result':
+        rules[:] = [r for r in rules if r['phase'] != 'result']
+    elif damage == 'inactive_result':
+        for rule in rules:
+            if rule['phase'] == 'result':
+                rule['status'] = 'not_applicable'
+    else:
+        rules[:] = [r for r in rules if r.get('source_offset') == rules[0].get('source_offset')]
+    assert review() == 'unverified'
 
 
 @pytest.mark.parametrize('expression,expected', [('2.0 ** 3.0', 'passed'), ('0.0 ** 3.0', 'failed'),
@@ -416,12 +493,103 @@ def test_additional_gxworks3_device_prefixes_do_not_extend_gxworks2_profiles():
     ('FX3G/FX3GC', ['X177', 'T319', 'R23999'], ['X200', 'X8', 'T320', 'R24000', 'M7680']),
     ('FX3S', ['X17', 'Y15', 'T137', 'C200'], ['X20', 'Y16', 'T138', 'C32', 'D3000', 'R0']),
     ('FX1S', ['D2499', 'C235'], ['D2500', 'C234', 'M512']),
+    ('FX1', ['X137', 'Y137', 'M1023', 'M8000', 'S999', 'T245', 'D127', 'D8000', 'D8069',
+             'C135', 'C235', 'C237', 'C241', 'C244', 'C246', 'C247', 'C249', 'C251', 'C252', 'C254'],
+            ['X138', 'X140', 'Y140', 'T246', 'D128', 'D1000', 'D8070', 'D8120',
+             'C136', 'C199', 'C200', 'C234', 'C238', 'C240', 'C242', 'C245', 'C248', 'C250', 'C253', 'C255']),
     ('FX0S/FX0', ['C254', 'T55', 'V', 'Z'], ['C255', 'C239', 'T56', 'D32', 'V0', 'Z1']),
 ])
 def test_manual_numbering_boundaries_include_radices_holes_and_extended_regions(cpu, good, bad):
     from plc.validation import device_address_status
     assert [(address, device_address_status(address, cpu)) for address in good] == [(address, 'valid') for address in good]
     assert [(address, device_address_status(address, cpu)) for address in bad] == [(address, 'invalid') for address in bad]
+
+
+def test_fx1_numbering_uses_the_japanese_fx1_rows_independently_of_fx_and_fx2():
+    from plc.device_profiles import device_address_rules, native_word_value_bits
+    from plc.validation import device_address_status
+    rules = device_address_rules('FX1')
+    assert rules['sources'][0]['manual'] == 'JY992D59101'
+    assert rules['sources'][0]['pdf_page'] == 29
+    assert rules['allocation_constraints']['io_combined_maximum_points'] == 128
+    assert rules['families']['X']['maximum_number'] == 0o137
+    assert rules['families']['C']['maximum_number'] == 254
+    assert rules['families']['C']['allocation']['high_speed_simultaneous_max'] == 3
+    assert rules['program_pointer_domain']['maximum_number'] == 63
+    assert rules['program_pointer_domain']['allocation_verified'] is False
+    assert native_word_value_bits('C', 135, 'FX1') == 16
+    assert native_word_value_bits('C', 235, 'FX1') == 32
+    for model in ('FXU', 'FX2C', 'FX1N', 'FX2N'):
+        assert all(device_address_status(token, model) == 'valid'
+                   for token in ('C199', 'C200', 'T246', 'D128'))
+
+
+@pytest.mark.parametrize('op', ['CJ', 'CJP', 'CALL', 'CALLP'])
+def test_direct_fx1_end_jump_pointer_is_never_a_call_target(op):
+    from dataclasses import replace
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY as registry
+    from plc.validation import _validate_program_pointer_number_domain as check, PLCJsonValidationError
+    # Isolate the P-number rule, including pulse spellings that may lack callable owners.
+    actual = replace(registry.resolve(op.removesuffix('P'), cpu='FX1', operand_count=1), mnemonic=op)
+    assert check(actual, ['P62'], 0, 'address', 'FX1')
+    with pytest.raises(PLCJsonValidationError, match='outside'):
+        check(actual, ['P64'], 0, 'address', 'FX1')
+    if op.startswith('CALL'):
+        with pytest.raises(PLCJsonValidationError, match='END'):
+            check(actual, ['P063'], 0, 'address', 'FX1')
+    else:
+        assert check(actual, ['P063'], 0, 'address', 'FX1')
+    assert not check(actual, ['P62Z'], 0, 'address', 'FX1')
+
+
+@pytest.mark.parametrize('cpu,roots', [
+    ('FX0N', ('T', 'C')), ('FX1NC', ('T', 'C')), ('FX3U/FX3UC', ('T', 'C')),
+    ('Q03UDV', ('T', 'ST', 'C')), ('Q02/Q02H', ('T', 'ST', 'C')),
+    ('L02', ('T', 'ST', 'C')), ('L26/L26-P', ('T', 'ST', 'C')),
+    ('FX5UJ', ('T', 'ST', 'C', 'LC')),
+    ('R08PCPU', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('R08PSFCPU', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('L04HCPU', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('MXR300-16', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+    ('MXF100S-0', ('T', 'ST', 'LT', 'LST', 'C', 'LC')),
+])
+def test_structured_device_views_share_the_numbering_of_the_selected_member(cpu, roots):
+    from plc.device_profiles import device_address_rules, native_word_value_bits
+    from plc.device_identity import canonical_reference_device
+    from plc.validation import parse_device_address, device_address_status, is_bit_device
+
+    rules = device_address_rules(cpu)
+    for family in roots:
+        base = rules['families'][family]
+        for suffix, view in [('C', 'coil'), ('S', 'contact'), ('N', 'current_value')]:
+            name = family + suffix
+            number = base['maximum_number']
+            address = name + str(number)
+            alias = rules['families'][name]
+            assert alias['allocation']['shares_allocation_with'] == family
+            assert alias['allocation']['view'] == view
+            assert alias['regions'] == base['regions']
+            assert parse_device_address(address, cpu) == (name, number)
+            assert device_address_status(address, cpu) == 'valid'
+            assert is_bit_device(address, cpu) == (suffix != 'N')
+            assert parse_device_address(name + str(number + 1), cpu) is None
+            assert canonical_reference_device(name + '003') == name + '3'
+            if suffix == 'N':
+                assert native_word_value_bits(name, number, cpu) == native_word_value_bits(family, number, cpu)
+
+
+def test_device_view_exceptions_keep_model_specific_limits():
+    from plc.device_profiles import device_address_rules, native_word_value_bits
+    from plc.validation import parse_device_address
+
+    assert 'TN' not in device_address_rules('FX1')['families']
+    assert parse_device_address('CN32', 'FX0N') is None
+    assert parse_device_address('CN235', 'FX0N') == ('CN', 235)
+    assert native_word_value_bits('CN', 200, 'FX3U') == 32
+    assert parse_device_address('STN0', 'FX2N') is None
+    assert parse_device_address('LTN0', 'FX5U') is None
+    assert parse_device_address('LCN0', 'L02') is None
+    assert native_word_value_bits('LSTN', 12, 'MXF100-8') == 32
 
 
 def test_device_numbering_facts_keep_configuration_and_model_conditions():
@@ -438,34 +606,47 @@ def test_device_numbering_facts_keep_configuration_and_model_conditions():
     assert device_address_rules('L26-BT')['allocation_constraints']['shared_file_capacity_points'] == 393216
 
 
-@pytest.mark.parametrize('cpu,address', [('Q13UDV', 'D41983'), ('Q01U', 'X1FFF'), ('L26-BT', 'D143359'), ('FX3G/FX3GC', 'T319')])
+@pytest.mark.parametrize('cpu,address', [('Q13UDV', 'D41983'), ('Q01U', 'X1FFF'), ('L26-BT', 'D143359'),
+                                         ('FX3G/FX3GC', 'T319'), ('FX1', 'C135')])
 def test_runtime_address_lookup_and_generation_use_the_shared_cpu_rules(cpu, address):
     from knowledge.structured_facts import resolve_device_records, resolve_device_family_records, retrieval_coverage
     from plc.device_profiles import device_address_rules
     from plc.validation import DEVICE_ADDRESS_RE
     from application.fbd_context import compose_fbd_context
+    from knowledge.mode import is_references_only
+    from knowledge.retriever import build_knowledge_context
+    prefix = DEVICE_ADDRESS_RE.fullmatch(address)[1]
+    expected = device_address_rules(cpu)['families'][prefix]['maximum_number']
+    payload = compose_fbd_context(request='Use ' + address, plc_model=cpu,
+                                  catalog={'program': 'MAIN', 'nodes': []}).payload
+    assert payload['device_address_rules']['cpu'] == cpu
+    assert payload['device_address_rules']['families'][prefix]['maximum_number'] == expected
     rows = resolve_device_records([address], plc_model=cpu)
     exact = [row for row in rows if row.get('device_address_rule')]
+    knowledge = build_knowledge_context(address + ' 地址编号范围', plc_model=cpu, task_type='analysis')
+    if is_references_only():
+        references = knowledge.manifest['manual_references']
+        assert not exact and address in knowledge and 'maximum_number' not in knowledge
+        assert any(address in r['matched_targets'] and r['manual_id'] and r['pdf_pages'] for r in references)
+        return
     assert len(exact) == 1
     fact = exact[0]['device_address_rule']
     assert fact['cpu'] == cpu and fact['numbering_status'] == 'valid'
-    prefix = DEVICE_ADDRESS_RE.fullmatch(address)[1]
-    expected = device_address_rules(cpu)
-    assert fact['maximum_number'] == expected['families'][prefix]['maximum_number']
+    assert fact['maximum_number'] == expected
+    if cpu == 'FX1':
+        assert exact[0]['manual_id'] == 'jy992d59101c'
+        assert fact['maximum_number'] == 254 and fact['regions'][0] == [0, 135]
+        rejected = resolve_device_records(['C136'], plc_model=cpu)
+        (invalid,) = [r['device_address_rule'] for r in rejected if r.get('device_address_rule')]
+        assert invalid['numbering_status'] == 'invalid' and invalid['maximum_number'] == 254
     families = resolve_device_family_records([prefix], plc_model=cpu)
     from knowledge.structured_facts import authored_packet
     assert authored_packet(families[0])['value']['cpu'] == cpu
     report = retrieval_coverage(address + ' 地址编号范围', rows, plc_model=cpu)
     assert report['status'] == 'complete', report
-    from knowledge.retriever import build_knowledge_context
-    knowledge = build_knowledge_context(address + ' 地址编号范围', plc_model=cpu, task_type='analysis')
     assert address in knowledge and 'maximum_number' in knowledge
     assert '"cpu":"' + cpu + '"' in knowledge
     assert knowledge.manifest['retrieval_coverage']['status'] == 'complete'
-    payload = compose_fbd_context(request='Use ' + address, plc_model=cpu,
-                                  catalog={'program': 'MAIN', 'nodes': []}).payload
-    assert payload['device_address_rules']['cpu'] == cpu
-    assert payload['device_address_rules']['families'][prefix]['maximum_number'] == fact['maximum_number']
 
 
 @pytest.mark.parametrize("address,valid", [
@@ -675,7 +856,10 @@ def test_l02_structured_timer_counter_views_preserve_type_range_and_native_limit
     assert family['value_type'] == ('bit' if bit else 'word')
     with pytest.raises(DevicePolicyError):
         device_address(prefix + '0', 'L02', native=True)
-    assert parse_device_address(prefix + '0', 'L06') is None
+    assert parse_device_address(prefix + '0', 'L06') == (prefix, 0)
+    assert device_address_rules('L06')['families'][prefix]['allocation']['shares_allocation_with'] == base
+    with pytest.raises(DevicePolicyError):
+        device_address(prefix + '0', 'L06', native=True)
 
 
 @pytest.mark.parametrize('cpu', ['FX3U', 'FX3UC', 'FX3U/FX3UC'])
@@ -1085,6 +1269,7 @@ def test_every_native_menu_target_has_the_official_language_matrix(profile):
             assert chosen['use_labels'] == mode['labels_required']
 
 
+@pytest.mark.private_materials
 def test_all_declared_creation_modes_keep_cpu_and_language_in_native_menu_witness():
     import json
     from pathlib import Path

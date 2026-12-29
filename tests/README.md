@@ -266,6 +266,22 @@ The generation and model workflows run their explicitly listed public contract
 tests; adding a test file to a PR does not automatically select the entire suite.
 These workflows do not build executable packages or the production Web bundle.
 
+Run the public tests without the external materials checkout from the repository root.
+
+```powershell
+$env:GXW2_KNOWLEDGE_MODE = "references_only"
+python -m pytest -m "not private_materials"
+```
+
+Tests that need archived projects, captured responses or historical research
+use `pytest.mark.private_materials`. With no checkout, an unfiltered run skips
+those cases. To include them, set `GXWORKS_AGENT_PRIVATE_ROOT` to the external
+checkout and run the relevant files, optionally with `-m private_materials`.
+Use `tests.private_materials.require_private_path` for individual inputs and
+`private_cases` for parameter lists loaded during collection. Keep public
+examples in mixed modules independently runnable. Missing evidence skips a
+case. Invalid evidence still fails.
+
 Captured-response replay in `test_analysis_format_repair.py` and
 `test_intent_evidence_handoff.py`, private definition coverage in
 `test_instruction_fact_context.py`, and original-corpus/ledger alignment in
@@ -325,6 +341,8 @@ Owns prompt assembly, token/context budgeting, RAG query construction, retrieval
 | `tests/test_gxw2_skill_ranking.py` | GX Works2 skill routing, candidate expansion and unified RRF boundary |
 | `tests/test_instruction_fact_context.py` | task-directed instruction evidence assembly, source integrity and final-budget receipts; no behavioral certification |
 | `tests/test_manual_locator.py` | official manual catalog, CPU and language scope, and references-only delivery |
+| `tests/test_gx2_instruction_sections.py` | FX mnemonic and FNC sections, Q/L edge contacts and process control aliases |
+| `tests/test_gx3_control_manuals.py` | GX Works3 control pages, CPU scope, local-only publications, full-facts gaps and both MCP routes |
 | `tests/test_official_manual_pages.py` | official PDF page reading, bounds and rendering |
 | Private `tests/review_tools/` | manual excerpt matchers and frozen source-review assertions, run from the private repository with `GXWORKS_AGENT_SOURCE_ROOT`; public owners retain synthetic and runtime tests |
 | `tests/test_instruction_applicability_rag.py` | focused coverage for instruction applicability rag |
@@ -338,12 +356,15 @@ Owns prompt assembly, token/context budgeting, RAG query construction, retrieval
 | `tests/test_example_context.py` | model-facing example retention of code and behavior without preview reports |
 | `tests/test_st_examples.py` | GX2 and GX3 process example selection, shared declarations, composed ST preflight and Web/MCP context parity |
 | `tests/test_functional_fact_delivery.py` | natural requirements and confirmed plans reaching generation with source-scoped instruction semantics |
+| `tests/test_process_recall.py` | Chinese process intent, source-checked effects, bounded index fallback and comparison options |
 | `tests/test_hybrid_resource_delivery.py` | hybrid dense/sparse resource loader binding and text-id preservation |
+| `tests/test_knowledge_presentation.py` | model-facing instruction and device facts, constraint preservation and scoped deduplication |
 | `tests/test_rag_integration_compatibility.py` | compatibility between public runtime resolution and compiled RAG owner facts |
 | `tests/test_retrieval_reuse.py` | retrieval batching, per-term limits, CPU scope preservation and owner replacement |
 | `tests/test_shared_generation_context.py` | focused coverage for shared generation context |
 | `tests/test_projection_boundaries.py` | final model projection preserves engineering content, version opt-in and complete delivery receipts |
 | `tests/test_selection_review_projection.py` | source-review annotations stay out of model context while technical facts and actionable errors survive |
+| `tests/test_scan_record_scope.py` | model and operand scope for scan definitions, inverse contacts and parameter clocks |
 | `tests/test_selection_timer_delivery.py` | selected implementation guidance, timer retention and saved-version progression across delivery |
 | `tests/test_structured_fact_lookup.py` | exact instruction/device/error resolution outside broad RAG, residual-query separation and agent manual-search boundary |
 | `tests/test_structured_knowledge_quality.py` | focused coverage for structured knowledge quality |
@@ -399,7 +420,10 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_gx_identifiers.py` | GX2 and GX3 Unicode identifier rules, ST source positions and references, code-page round trips and FBD pin spacing |
 | `tests/test_index_register_operands.py` | focused coverage for index register operands |
 | `tests/test_instruction_contract_alignment.py` | instruction registry/manual evidence/validator/schema/prompt alignment, including model-specific analog and zone-reset contracts |
+| `tests/test_instruction_expression_refresh.py` | independent ladder, ST and FBD interfaces when an ST expression is reviewed or withdrawn |
 | `tests/test_instruction_registry.py` | focused coverage for instruction registry |
+| `tests/test_instruction_family_review.py` | exact owner reviews, superseded family declarations and dependency preservation |
+| `tests/test_native_instruction_scope.py` | Native LD forms, CPU/serial exclusions, version conditions and stored-source review |
 | `tests/test_cam_curves.py` | QD77MS and RD77GF4 coordinate CSV round trips, point-count convergence, continuity, synchronization and motor limits |
 | `tests/test_cam_sampling.py` | Flying-shear sampling, quantization, cyclic motion limits and minimum point counts against exhaustive subsets |
 | `tests/test_motion_control_regressions.py` | focused coverage for motion control regressions |
@@ -414,9 +438,21 @@ Owns deterministic PLC IR, semantic checks, instruction/device registry, timing 
 | `tests/test_plc_multi_agent.py` | focused coverage for plc multi agent |
 | `tests/test_plc_semantics.py` | PLC semantic interpretation and saved SFC document projection without GUI |
 | `tests/test_plc_static_analysis.py` | focused coverage for plc static analysis |
+| `tests/test_scan_flow.py` | Ordered ladder guards, operand storage and bounded scan data flow |
+| `tests/test_scan_diagnostics.py` | State synchronization, storage conflicts, event and single-step review |
 | `tests/test_plc_timing.py` | focused coverage for plc timing |
 | `tests/test_compiled_instruction_catalog.py` | compiled instruction catalog build, validation and reload lifecycle |
 | `tests/test_cpu_version_check_policy.py` | opt-in CPU version applicability checks alongside ordinary operand constraints |
+| `tests/test_iqr_native_scope.py` | iQ-R CPU marks, process versus redundant control, firmware, production and GX Works3 release constraints |
+| `tests/test_native_storage.py` | Native arithmetic results, transfer counts, shift limits, rotations and conditional FX storage |
+| `tests/test_fx5_positioning.py` | FX5 terminal and axis variants, motion status flags, table selectors and model limits |
+| `tests/test_native_data.py` | FX and GX Works3 native searches, reductions, packed data and implicit devices |
+| `tests/test_native_queue.py` | FIFO and last-out pointers, data-table edits, ST argument order and live storage |
+| `tests/test_native_block_compare.py` | Signed and unsigned block comparisons, count widths, result bits and GX3 instruction calls |
+| `tests/test_native_inplace.py` | In-place word exchange, increment and decrement, saved ST and LD operands |
+| `tests/test_fx_strings.py` | FX3U(C) character storage, termination, overlap and encoded instruction steps |
+| `tests/test_ql_network.py` | Q/L network refresh selection, serial restrictions and I/O interpretation |
+| `tests/test_ql_data.py` | Q/L mixed-access tables, transfer lengths, matrix input, string and byte data, clocks and index stacks |
 | `tests/test_cpu_version_domain.py` | CPU first-release version domain bindings and manual metadata |
 | `tests/test_documented_operand_constraints.py` | source-shaped operand relations and native execution binding checks |
 | `tests/test_timer_semantics_regressions.py` | focused coverage for timer semantics regressions |
@@ -531,6 +567,9 @@ Owns simulator/workbench execution, verification, reporting and GX Works2 simula
 | `tests/test_simulator2_mcp.py` | local Simulator2 MCP device reads and writes, multi-step scenarios, prepared test plans, cancellation and connection changes |
 | `tests/test_simulator_reporting.py` | Version-bound simulation report data and evidence, not dialog layout |
 | `tests/test_simulator_verification.py` | focused coverage for simulator verification |
+| `tests/test_simulator_indexed.py` | execution-time Mitsubishi index addressing, memory aliases, CPU-specific numbering and unknown write destinations |
+| `tests/test_gx2_scan.py` | GX Works2 scan control, FX and Q/L timer ranges, clocks and counter limits |
+| `tests/test_gx3_scan.py` | manual-scoped GX Works3 standard scan rules, indexed transfers, system relays, timers, counters and exclusions |
 | `tests/test_simulator_cpu_catalog.py` | native simulator CPU catalog mappings and run-status device policies |
 | `tests/test_simulator_model_routing.py` | CPU model identity routing through native program inspection and simulator entries |
 | `tests/test_simulator_workflow.py` | focused coverage for simulator workflow |
@@ -653,6 +692,7 @@ Owns cross-cutting orchestration that does not fit a narrower stable owner. New 
 | `tests/test_execution_coordinator.py` | focused coverage for execution coordinator |
 | `tests/test_execution_read.py` | focused coverage for execution read |
 | `tests/test_read_continuation.py` | saved-program repair and readable document continuation paging contract |
+| `tests/test_normalization_receipts.py` | normalization summaries, permission-bound detail pages, replay and MCP transport limits |
 | `tests/test_hardware_read_only.py` | focused coverage for hardware read only |
 <!-- TEST-BOUNDARY-REGISTRY-END -->
 

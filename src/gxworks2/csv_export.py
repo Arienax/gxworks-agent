@@ -5,19 +5,11 @@
 """Canonical GX Works2 CSV export, native step widths, and export-only lowering."""
 import csv
 import logging
-from gxworks2.csv_manager import CSVManager
-from gxworks2.native_export import GXNativeLoweringError, lower_large_parallel_blocks_for_gxworks2
-from plc.ir import ir_to_ladder, is_plc_ir
-from plc.instruction_steps import StepCursor, instruction_step_width
-from plc.comments import short_device_comment
-
-"""Canonical GX Works2 CSV export, native step widths, and export-only lowering."""
-import csv
-import logging
 from dataclasses import dataclass
+
 from gxworks2.csv_manager import CSVManager
 from gxworks2.native_export import GXNativeLoweringError, lower_large_parallel_blocks_for_gxworks2
-from plc.ir import ir_to_ladder, is_plc_ir
+from plc.ir import input_opcode, input_operands, ir_to_ladder, is_plc_ir
 from plc.instruction_steps import StepCursor, instruction_step_width
 from plc.comments import short_device_comment
 
@@ -152,9 +144,9 @@ def lower_ladder_program(json_data, *, plc_model=None, infer_device_comments=Tru
                 if header.get("address"):
                     add_missing_comment(header["address"], header["label"])
                 else:
-                    parts = header.get("expression", "").strip().split()
-                    if len(parts) >= 2:
-                        addr = parts[1] if parts[0] in ["=", ">", "<", "<=", ">=", "<>"] else parts[0]
+                    parts = input_operands(header)
+                    if parts:
+                        addr = parts[0]
                         if re.fullmatch(r'[A-Za-z]+\d+', addr):
                             add_missing_comment(addr, header["label"])
 
@@ -179,16 +171,6 @@ def lower_ladder_program(json_data, *, plc_model=None, infer_device_comments=Tru
     cursor = StepCursor()
     width_findings = []
     rung_index = [0]
-
-    def get_operands(elem):
-        t, expr = elem.get("type", ""), elem.get("expression", "").strip()
-        if t == "COMPARE" or re.search(r'[<=>]', expr):
-            parts = expr.split()
-            if not parts: return [""]
-            if parts[0] in ["=", ">", "<", "<=", ">=", "<>"]: return parts[1:]
-            if len(parts) >= 3: return [parts[0], parts[2]]
-            return parts
-        return [elem.get("address", "")]
 
     def add_instruction(inst, operands, comment=""):
         width = instruction_step_width(inst, operands, plc_model=plc_model, context=storage_context)
@@ -215,18 +197,7 @@ def lower_ladder_program(json_data, *, plc_model=None, infer_device_comments=Tru
         cursor.advance(width)
 
     def get_input_inst(elem, is_first, is_sub=False):
-        t, expr = elem.get("type", ""), elem.get("expression", "").strip()
-        if t == "COMPARE" or re.search(r'[<=>]', expr):
-            sym = re.search(r'([<=>]+)', expr)
-            sym = sym.group(1) if sym else "="
-            return f"LD{sym}" if is_first else (f"OR{sym}" if is_sub else f"AND{sym}")
-
-        if is_first:
-            return "LDI" if t == "NC" else "LDP" if t in ["P", "RISING"] else "LDF" if t in ["F", "FALLING"] else "LD"
-        elif is_sub:
-            return "ORI" if t == "NC" else "ORP" if t in ["P", "RISING"] else "ORF" if t in ["F", "FALLING"] else "OR"
-        else:
-            return "ANI" if t == "NC" else "ANDP" if t in ["P", "RISING"] else "ANDF" if t in ["F", "FALLING"] else "AND"
+        return input_opcode(elem, first=is_first, parallel=is_sub)
 
     def parse_input_list(inputs, is_first_input):
         for i, elem in enumerate(inputs):
@@ -239,22 +210,22 @@ def lower_ladder_program(json_data, *, plc_model=None, infer_device_comments=Tru
                 if len(valid_branches) == 1:
                     for k, sub_elem in enumerate(valid_branches[0]):
                         inst = get_input_inst(sub_elem, is_first=(is_first and k==0))
-                        add_instruction(inst, get_operands(sub_elem), sub_elem.get("label", ""))
+                        add_instruction(inst, input_operands(sub_elem), sub_elem.get("label", ""))
                 else:
                     for j, sub_b in enumerate(valid_branches):
                         if len(sub_b) == 1:
                             sub_elem = sub_b[0]
                             inst = get_input_inst(sub_elem, is_first=(j==0), is_sub=(j>0))
-                            add_instruction(inst, get_operands(sub_elem), sub_elem.get("label", ""))
+                            add_instruction(inst, input_operands(sub_elem), sub_elem.get("label", ""))
                         else:
                             for k, sub_elem in enumerate(sub_b):
                                 inst = get_input_inst(sub_elem, is_first=(k==0))
-                                add_instruction(inst, get_operands(sub_elem), sub_elem.get("label", ""))
+                                add_instruction(inst, input_operands(sub_elem), sub_elem.get("label", ""))
                             if j > 0: add_instruction("ORB", [])
                     if not is_first: add_instruction("ANB", [])
             else:
                 inst = get_input_inst(elem, is_first=is_first)
-                add_instruction(inst, get_operands(elem), elem.get("label", ""))
+                add_instruction(inst, input_operands(elem), elem.get("label", ""))
 
     def parse_outputs(outputs):
         for out in outputs:
@@ -282,7 +253,7 @@ def lower_ladder_program(json_data, *, plc_model=None, infer_device_comments=Tru
 
         if header:
             inst = get_input_inst(header, is_first=True)
-            add_instruction(inst, get_operands(header), header.get("label", ""))
+            add_instruction(inst, input_operands(header), header.get("label", ""))
             has_prefix = True
 
         if shared_inputs:

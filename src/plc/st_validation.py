@@ -16,7 +16,7 @@ def inspect_st_program(source, *, plc_model, hardware_context=None, confirmed_sp
                        project_context=None, callable_sources=None, language='st'):
     """Inspect an ST body or Inline ST row without modifying source.
 
-    GX3 LST allocation can be supplied as project_context['device_points']['LST'].
+    Timer/counter allocations can be supplied by family in project_context['device_points'].
     """
     analysis = STAnalysis(source, plc_model, language=language, project_context=project_context,
                           callable_sources=callable_sources)
@@ -166,6 +166,14 @@ def review_native_warnings(source, inspection, receipt, *, owner, plc_model, pro
             or type(compilation.get('revision')) is not int or grid.get('revision') != compilation['revision']
             or grid.get('identity') != identity):
         return dict(status='unverified', checks=[], reason='warning_evidence_context_not_bound')
+    # Matching the grid to its own receipt does not tie it to the source
+    # target. A combined menu may represent a selected member, never the
+    # reverse or a different member of that same menu.
+    from plc.target_identity import target_identity_state
+    models, target_error = target_identity_state(plc_model)
+    observed, menu_error = target_identity_state(identity.get('cpu_menu'))
+    if target_error or menu_error or not models or not observed or not set(models) <= set(observed):
+        return dict(status='unverified', checks=[], reason='warning_cpu_menu_not_bound')
     checks = []
     try:
         parsed = _Parser(source)
@@ -184,8 +192,6 @@ def review_native_warnings(source, inspection, receipt, *, owner, plc_model, pro
         check = dict(code=row.get('code'), native_row=row.get('native_row'), owner=row.get('data_name'), status='unverified')
         checks.append(check)
         feature = DEFAULT_INSTRUCTION_REGISTRY.language_feature('ST.DIAGNOSTIC.' + str(row.get('code', '')))
-        from plc.instruction_constraints import _cpu_members
-        models = _cpu_members(str(plc_model).upper())
         facts = [f for f in (feature or {}).get('facts', []) if f['dimension'] == 'parameters.compiler_diagnostic'
                  and f['status'] == 'source_verified' and f.get('verification') == 'source_checked'
                  and set(models) <= set(f.get('scope', {}).get('models', []))]
@@ -199,6 +205,11 @@ def review_native_warnings(source, inspection, receipt, *, owner, plc_model, pro
             check['reason'] = 'compiler_version_not_bound'
         elif rule.get('check') == 'special_relay_reset':
             device = rule['effect']['device']
+            # Older publications list the GX2 message on every CPU.
+            # On Q/L, M8023 can be an ordinary relay, not FX special M.
+            if device == 'M8023' and any(not model.startswith('FX') for model in models):
+                check['reason'] = 'warning_special_relay_not_bound_for_cpu'
+                continue
             accesses = [node for node in ast if node[0] == 'atom' and (node[1].upper() == device
                 or (symbols.lookup(node[1]) and symbols.lookup(node[1]).address.upper() == device))]
             check.update(effect=rule['effect'], status='unverified' if accesses else 'passed',
@@ -227,11 +238,19 @@ def review_native_warnings(source, inspection, receipt, *, owner, plc_model, pro
         elif rule.get('evaluation') == 'EXP(In2*LOG(In1))':
             numeric = [item for item in inspection.get('constraint_checks', [])
                        if item['target'] in {'ST.OPERATOR.POWER', 'EXPT', 'EXPT_E'}]
+            offsets = [node[-1] for node in ast if node[0] == 'binary' and node[1] == '**'
+                       or node[0] == 'call' and node[1].upper() in {'EXPT', 'EXPT_E'}]
+            # A profile or CPU match alone says nothing about the domain
+            # of the base or the actual result at another expression.
+            domains = {(item.get('source_offset'), item.get('phase')) for item in numeric
+                       if item.get('dimension') in {'constraints.predicate', 'constraints.numeric_domain'}
+                       and item['status'] == 'passed' and item.get('sources')}
             statuses = {item['status'] for item in numeric}
-            status = 'failed' if 'failed' in statuses else 'unverified' if not numeric or 'unverified' in statuses else 'passed'
+            complete = offsets and all((pos, phase) in domains for pos in offsets for phase in ('input', 'result'))
+            status = ('failed' if 'failed' in statuses else 'passed'
+                      if complete and statuses <= {'passed', 'not_applicable'} else 'unverified')
             check.update(status=status, reason='power_input_and_result_constraints_' + status,
-                         source_offsets=[node[-1] for node in ast if node[0] == 'binary' and node[1] == '**'
-                                         or node[0] == 'call' and node[1].upper() in {'EXPT', 'EXPT_E'}],
+                         source_offsets=offsets,
                          constraint_fact_ids=sorted({item['fact_id'] for item in numeric}))
         else:
             check['reason'] = 'warning_semantic_check_not_defined'

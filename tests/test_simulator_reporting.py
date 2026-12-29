@@ -3,8 +3,9 @@
 
 import os
 
+import pytest
 
-
+from simulator import InMemoryTestBackend, PLCTestRunner
 from simulator.reporting import build_simulator_report, render_simulator_report_text
 
 
@@ -17,6 +18,57 @@ def _workflow(result, *, message="仿真测试已结束。", run_id="sim_fixture
             "record": {"run_id": run_id, "suite_name": result.get("name", "")},
         },
     }
+
+
+@pytest.mark.parametrize("expect, status", [({}, "executed"), ({"M0": 1}, "self_written_only")])
+def test_completed_debug_runs_do_not_claim_behavioral_success(expect, status):
+    from simulator.models import normalize_test_suite
+    from simulator.observation import recorded_observation
+    suite = {"tests": [{"name": "debug", "initial": {"M0": 0},
+                        "steps": [{"id": "send", "after_ms": 100, "set": {"M0": 1}, "expect": expect}]}]}
+    result = PLCTestRunner(InMemoryTestBackend()).run_suite(suite)
+    report = build_simulator_report(_workflow(result), suite=suite)
+    text = render_simulator_report_text(report)
+    assert report["status"] == report["cases"][0]["status"] == status
+    assert report["counts"]["passed"] == 0 and report["counts"]["unverified"] == 1
+    assert "测试未完成" not in text and "全部通过" not in text and "未验证程序响应" in text
+    assert report["cases"][0]["timeline"][0]["at_ms"] == 100
+    replay = recorded_observation(normalize_test_suite(suite), result)
+    assert replay["status"] == status
+    if expect:
+        check = next(event for event in replay["events"] if event["kind"] == "assertion")
+        assert check["self_written"] and check["written_devices"] == ["M0"]
+
+
+def test_cleanup_error_is_reported_alongside_the_primary_failure():
+    suite = {"tests": [dict(name="cleanup", steps=[dict(expect={"Y0": 0})])]}
+
+    class Broken(InMemoryTestBackend):
+        def disconnect(self):
+            super().disconnect()
+            raise RuntimeError("disconnect rejected")
+
+    result = PLCTestRunner(Broken()).run_suite(suite)
+    case, = build_simulator_report(_workflow(result), suite=suite)["cases"]
+    assert case["stage_label"] == "清理仿真环境" and case["issues"] == ["disconnect rejected"]
+    result["results"][0].update(setup_stage="initial_sample", error="observation failed")
+    case, = build_simulator_report(_workflow(result), suite=suite)["cases"]
+    assert case["stage_label"] == "读取初始状态" and case["issues"] == ["observation failed", "disconnect rejected"]
+
+
+def test_report_uses_confirmed_writes_and_omits_skipped_stimuli():
+    suite = {"tests": [{"name": "pulse", "steps": [
+        {"id": "first", "at_ms": 5, "set": {"M0": 1, "M1": 1, "M2": 1}},
+        {"id": "late", "at_ms": 10, "set": {"M3": 1}}]}]}
+    case = {"name": "pulse", "status": "error", "duration_ms": 12, "error": "MX_WRITE_FAILED",
+            "steps": [{"step_id": "first", "at_ms": 7, "writes": {"M0": 1}},
+                      {"step_id": "late", "at_ms": 12, "skipped": True}]}
+    report = build_simulator_report(_workflow({"status": "error", "results": [case]}), suite=suite)
+    timeline = report["cases"][0]["timeline"]
+    assert len(timeline) == 1 and timeline[0]["at_ms"] == 7
+    assert "M0" in timeline[0]["text"] and "M1" not in timeline[0]["text"] and "M2" not in timeline[0]["text"]
+    case["steps"] = []
+    assert not build_simulator_report(_workflow({"status": "error", "results": [case]}), suite=suite)["cases"][0]["timeline"]
 
 
 def test_report_exposes_failed_assertion_instead_of_only_summary_counts(tmp_path):

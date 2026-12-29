@@ -99,7 +99,15 @@ def test_reviewed_manual_contracts_align_schema_and_exact_cpu(cpu, opcode, arity
     assert registry.resolve_st_call(st_name, cpu=cpu).opcode == opcode
     assert spec.contract_sources and all(s['target_model'] == cpu for s in spec.contract_sources)
     other = 'Q00J' if cpu != 'Q00J' else 'L02'
-    assert opcode not in generation_app_instr_mnemonics(other)
+    if opcode == 'DUTY':
+        # SH080809ENG-X p.762 explicitly includes LCPU. The Q00J ST
+        # contract still cannot authorize a call for L02.
+        ld = registry.resolve(opcode, cpu=other)
+        assert opcode in generation_app_instr_mnemonics(other)
+        assert all(s['target_model'] == other for s in ld.contract_sources)
+        assert 'st_call' not in ld.verified_fields
+    else:
+        assert opcode not in generation_app_instr_mnemonics(other)
     assert registry.resolve_st_call(st_name, cpu=other) is None
 
 
@@ -214,7 +222,8 @@ def test_literal_definition_heading_ownership_excludes_common_reference_topics(h
 
 @requires_instruction_definitions
 @pytest.mark.parametrize('entry', DEFAULT_INSTRUCTION_REGISTRY.definition_inventory or (None,),
-                         ids=lambda e: e['target_model'] + ':' + e['opcode'] if e else None)
+                         # Truth testing a lazy Mapping reads its complete payload during collection.
+                         ids=lambda e: e['target_model'] + ':' + e['opcode'] if e is not None else None)
 def test_every_compiled_owner_enters_the_same_view_without_admission_or_review_inheritance(entry):
     from plc.instruction_definition import instruction_task_view, DEFINITION_DIMENSIONS
     from plc.instruction_resolution import resolve_instruction_lanes
@@ -502,12 +511,83 @@ def test_validator_accepts_catalogued_modifier_forms(opcode, operands):
 
 def test_modifier_forms_reuse_registry_access_roles():
     reads, writes = analyze_instruction_access("DMOVP", ["D0", "D10"])
-    assert reads == ["D0"]
-    assert writes == ["D10"]
+    assert reads == ["D0", "D1"]
+    assert writes == ["D10", "D11"]
 
     reads, writes = analyze_instruction_access("DANDP", ["D0", "D2", "D10"])
-    assert reads == ["D0", "D2"]
-    assert writes == ["D10"]
+    assert reads == ["D0", "D1", "D2", "D3"]
+    assert writes == ["D10", "D11"]
+
+
+@pytest.mark.parametrize("cpu", [
+    "FX0N", "FX1", "FXU", "FX1S", "FX2NC", "FX3G", "FX3U/FX3UC", "Q00", "Q03UDV",
+    "L02/L02-P", "FX5U", "R04CPU", "L04HCPU", "MXR300-16", "MXF100-8-EC",
+])
+@pytest.mark.parametrize("name", ["AND", "OR", "XOR"])
+def test_native_word_logic_width_and_accumulating_destination(cpu, name):
+    from plc.target_identity import target_family
+    fx = target_family(cpu) == "FX"
+    for suffix in (("",) if cpu == "FX0N" else ("", "P")):
+        for prefix, width in (("W", 1), ("D", 2)):
+            op = prefix + name + suffix
+            def data(start):
+                return [f"D{i}" for i in range(start, start + width)]
+            source, other, destination = data(0), data(2), data(20)
+            spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=cpu)
+            assert spec.accepts_arity(3) and not spec.accepts_arity(4)
+            assert spec.accepts_arity(2) == (not fx)
+            assert analyze_instruction_access(op, ["D0", "D2", "D20"], plc_model=cpu) == (
+                sorted(source + other), destination)
+            if not fx:
+                assert analyze_instruction_access(op, ["D0", "D20"], plc_model=cpu) == (
+                    sorted(source + destination), destination)
+
+
+def test_word_logic_only_accepts_reviewed_standard_control_members_and_edition():
+    from plc.instructions import _standard_cpu_pages
+    from plc.runtime_semantics import gx3_scan_groups
+
+    groups = {g['id']: g for g in gx3_scan_groups()}
+    for key in ('iqr', 'lh', 'mx_r', 'mx_f', 'mx_fs'):
+        group = groups[key]
+        book = group['instructions']
+        for cpu in group['models']:
+            spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form('DANDP', cpu=cpu).spec
+            assert 'cpu_applicability' in spec.verified_fields
+            sources = [s for s in spec.contract_sources if s.get('program_scope') == 'standard_control']
+            assert [s['pdf_page'] for s in sources] == book['pdf_pages']
+            assert all(s['target_model'] == cpu and s['manual_id'] == book['manual_id']
+                       and s['revision'] == book['revision'] for s in sources)
+            assert 'st_call' not in spec.verified_fields
+
+    row = dict(cpus=groups['iqr']['models'], standard_cpu_groups=['iqr'], source=groups['iqr']['instructions'])
+    for change in (dict(cpus=row['cpus'] + ['R16NCCPU']), dict(standard_cpu_groups=['mx_r']),
+                   dict(source=dict(row['source'], revision='older'))):
+        with pytest.raises(ValueError):
+            _standard_cpu_pages({**row, **change})
+    assert _standard_cpu_pages({}) == []
+
+
+def test_word_logic_checks_terminal_word_and_preserves_digit_groups():
+    for operands in (["R32767", "K1", "D0"], ["D0", "K1", "R32767"]):
+        validate_ladder_full(_ladder_with_app_instruction("WAND", operands), plc_model="FX3U")
+        with pytest.raises(PLCJsonValidationError, match="extent|range|allocation"):
+            validate_ladder_full(_ladder_with_app_instruction("DAND", operands), plc_model="FX3U")
+    assert analyze_instruction_access("DXOR", ["K2M0", "K1", "D2"], plc_model="FX3U") == (
+        [f"M{i}" for i in range(8)], ["D2", "D3"])
+    assert analyze_instruction_access("DOR", ["C200", "D2", "D4"], plc_model="FX3U") == (
+        ["C200", "D2", "D3"], ["D4", "D5"])
+
+
+def test_native_word_logic_arity_is_checked_even_when_fact_constraints_are_empty():
+    from plc.instruction_constraints import check_instruction_constraints
+    for cpu, args in [('FX3U', ['D0', 'D10']), ('R04CPU', ['D0']), ('FX5U', ['D0', 'D1', 'D2', 'D3'])]:
+        report = check_instruction_constraints('DANDP', {'$OPERANDS': args}, plc_model=cpu, language='ladder')
+        assert report['status'] == 'failed'
+        assert report['findings'][0]['code'] == 'PLC_NATIVE_ARITY'
+        assert report['findings'][0]['sources'][0]['target_model'] == cpu
+    result = check_instruction_constraints('DANDP', {'$OPERANDS': ['D0', 'D10']}, plc_model='FX3U', language='st')
+    assert not any(issue.get('code') == 'PLC_NATIVE_ARITY' for issue in result.get('findings', ()))
 
 
 def test_invalid_repeated_modifier_is_still_rejected():
@@ -556,11 +636,13 @@ def test_operand_usage_cannot_claim_evidence_without_its_own_source(fact):
 @pytest.mark.parametrize('family', [
     'HSCS', 'HSCR', 'HSZ', 'ECMP', 'EZCP', 'EMOV', 'ESTR', 'EVAL', 'EBCD', 'EBIN',
     'EADD', 'ESUB', 'EMUL', 'EDIV', 'EXP', 'LOGE', 'LOG10', 'ESQR', 'ENEG',
-    'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'RAD', 'DEG', 'SORT2', 'TBL', 'ABS', 'HCMOV', 'HSCT',
+    'SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'RAD', 'DEG', 'TBL', 'ABS', 'HCMOV', 'HSCT',
 ])
 def test_source_reviewed_family_icon_is_not_an_FX3U_literal_call(family):
     from plc.instructions import generation_app_instr_mnemonics
-    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(family, cpu='FX3U')
+    # A reviewed ST function may own the non-D spelling. Its presence
+    # must not remove the catalogue's native LD replacement hint.
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(family, cpu='FX3U').spec
     assert not spec.supports_cpu('FX3U') and spec.replacement_for_cpu('FX3U') == 'D' + family
     assert family not in generation_app_instr_mnemonics('FX3U')
     source = next(s for s in spec.contract_sources if s.get('review', {}).get('method') ==
@@ -580,8 +662,25 @@ class _StubOwnerRegistry:
         return self._owners.get((vendor, str(opcode).upper(), str(cpu).upper()))
 
 
+@pytest.fixture
+def withdrawn_add(monkeypatch):
+    """Exercise a withdrawal without requiring an old gap in the installed revision."""
+    from plc import target_capabilities
+
+    lookup = target_capabilities.owner_admission
+
+    def withdrawn(opcode, model, *, registry=None):
+        entry = lookup(opcode, model, registry=registry)
+        if (opcode, model) == ('ADD', 'FX2N'):
+            assert entry and entry['opcode'] == opcode and entry['target_model'] == model
+            return dict(entry, call_available=False, gaps=['native_call_withdrawn'])
+        return entry
+
+    monkeypatch.setattr(target_capabilities, 'owner_admission', withdrawn)
+
+
 @requires_instruction_definitions
-def test_the_exact_owner_admission_reaches_both_availability_layers():
+def test_the_exact_owner_admission_reaches_both_availability_layers(withdrawn_add):
     """One admission record answers the direct query, the lane and the definition.
 
     A form the compiled build did not admit must read unavailable everywhere, and the
@@ -601,8 +700,7 @@ def test_the_exact_owner_admission_reaches_both_availability_layers():
         assert layer["support_status"] == "definition_only"
         assert layer["owner_admission"]["reasons"] == admission["reasons"]
     # The admission state is now recorded inside the applicability answer, so the
-    # caller can see that the shared spec alone would have said available: this pair
-    # is one of the 769 where the generic answer reported a shared-catalog match.
+    # caller can see that the shared spec alone would have said available.
     assert admission["generic_definition_available"] is True
 
 
@@ -652,7 +750,7 @@ def test_an_owner_that_admits_a_missing_form_reports_the_disagreement():
 
 
 @requires_instruction_definitions
-def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form():
+def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form(withdrawn_add):
     """Another CPU or another literal form must not carry the record over."""
     from plc.target_capabilities import resolve_target_applicability
 
@@ -664,7 +762,7 @@ def test_an_owner_record_only_speaks_for_its_own_model_and_literal_form():
     assert fx3u["owner_admission"]["reasons"] == []
 
 @requires_instruction_definitions
-def test_the_materializer_revalidates_a_lane_carrying_an_older_projection():
+def test_the_materializer_revalidates_a_lane_carrying_an_older_projection(withdrawn_add):
     """A stale projection must not survive a call made with the current registry."""
     from plc.instruction_definition import materialize_instruction_definition
     from plc.instruction_resolution import resolve_instruction_lanes
@@ -970,3 +1068,115 @@ def test_reviewed_native_fact_groups_evaluates_member_conditions_and_dependencie
     )
     selected = [g.id for g in reviewed_native_fact_groups(synthetic, 'SYNTH', [], 'FX3U/FX3UC')]
     assert selected == ['synth:dep:fx3uc', 'synth:effect:fx3uc']
+
+
+@pytest.mark.parametrize('cpu', ['FX3U', 'FX3UC', 'FX3U/FX3UC'])
+@pytest.mark.parametrize('op,bits', [('SORT2', 16), ('DSORT2', 32)])
+def test_fnc149_table_sort_has_distinct_storage_and_limits(cpu, op, bits):
+    from plc.instruction_constraints import check_instruction_constraints
+    from plc.ir import analyze_instruction_access, analyze_instruction_access_regions
+    from plc.ordered_source import validate_ordered_rung
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(op, cpu=cpu)
+    assert spec.supports_cpu(cpu) and not spec.replacement_for_cpu(cpu)
+    assert spec.instruction_width == bits
+    assert spec.native_operand_order == ('S', 'm1', 'm2', 'D', 'n')
+    args = ['D0', 'K3', 'K2', 'D30', 'K2']
+    reads, writes = analyze_instruction_access(op, args, plc_model=cpu)
+    count = bits // 16 * 6
+    assert set(reads) == {'M8165', *(f'D{i}' for i in range(count))}
+    assert set(writes) == {'M8029', *(f'D{30+i}' for i in range(count))}
+    regions = analyze_instruction_access_regions(op, ['D0', 'D20', 'K2', 'D30', 'D40'], plc_model=cpu)
+    assert {r['operand_index'] for r in regions if r.get('requires')} == {0, 3}
+    for i, value in [(1, 'K0'), (1, 'K33'), (2, 'H7'), (2, 'D0'), (3, 'D5'), (4, 'K3')]:
+        bad = list(args)
+        bad[i] = value
+        r = check_instruction_constraints(op, {'$OPERANDS': bad}, plc_model=cpu, language='ladder')
+        assert r['status'] == 'failed' and r['findings'][0]['code'] == 'PLC_SORT_TABLE_RANGE'
+        with pytest.raises(ValueError, match=op):
+            validate_ordered_rung({'rung_id': 1, 'ordered_instructions': [
+                {'op': 'LD', 'args': ['M0']}, {'op': op, 'args': bad}]}, plc_model=cpu)
+    from plc.fx_tables import table_issue
+    assert table_issue(op, ['D0', 'K3', 'K2', 'D0', 'K1'], cpu) is None
+    limit = 32768 - count
+    assert table_issue(op, ['D0', 'K3', 'K2', f'R{limit}', 'K1'], cpu) is None
+    assert table_issue(op, ['D0', 'K3', 'K2', f'R{limit+1}', 'K1'], cpu)['operand_index'] == 3
+    assert table_issue('SORT', ['D0', 'K33', 'K2', 'D30', 'K3'], 'Q03UDV') is None
+
+
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2C', 'FXU/FX2C', 'FX2N', 'FX2NC', 'FX2N/FX2NC', 'FX3U', 'FX3UC'])
+def test_fnc69_does_not_lose_a_table_to_two_equivalent_length_expressions(cpu):
+    from plc.ir import analyze_instruction_access
+    reads, writes = analyze_instruction_access('SORT', ['D0', 'K3', 'K2', 'D30', 'K1'], plc_model=cpu)
+    assert set(reads) == {f'D{i}' for i in range(6)}
+    assert set(writes) == {'M8029', *(f'D{i}' for i in range(30, 36))}
+
+
+@pytest.mark.parametrize('cpu,revision', [('FXU', 'J'), ('FX2C', 'J'), ('FX2N', 'E'), ('FX2NC', 'E')])
+def test_older_table_sort_allows_in_place_but_rejects_partial_overlap(cpu, revision):
+    from plc.fx_tables import table_issue
+    from plc.ir import analyze_instruction_access
+    assert table_issue('SORT', ['D10', 'K3', 'H2', 'D10', 'D25'], cpu) is None
+    issue = table_issue('SORT', ['D10', 'K3', 'H2', 'D15', 'D25'], cpu)
+    assert issue['source']['revision'] == revision and issue['operand_index'] == 3
+    assert table_issue('SORT', ['D10', 'K3', 'H2', 'D16', 'D25'], cpu) is None
+    assert table_issue('SORT2', ['D10', 'K3', 'H2', 'D15', 'D25'], cpu) is None
+    reads, writes = analyze_instruction_access('SORT', ['D10', 'K3', 'H2', 'D10', 'D25'], plc_model=cpu)
+    assert set(reads) == {'D25', *(f'D{i}' for i in range(10, 16))}
+    assert set(writes) == {'M8029', *(f'D{i}' for i in range(10, 16))}
+
+
+@pytest.mark.parametrize('cpu', ['FXU', 'FX2C', 'FX2N', 'FX2NC', 'FX3S', 'FX3G', 'FX3GC', 'FX3U',
+                                 'FX3UC', 'FX5S', 'FX5UJ', 'FX5U', 'FX5UC'])
+@pytest.mark.parametrize('op,high', [('BON', 15), ('BONP', 15), ('DBON', 31), ('DBONP', 31)])
+def test_bon_native_bit_destination_precedes_selector(cpu, op, high):
+    from plc.instruction_constraints import check_instruction_constraints
+    from plc.ordered_source import validate_ordered_rung
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form(op, cpu=cpu).spec
+    assert spec.native_operand_order == ('S', 'D', 'N')
+    assert spec.operands[2].word_count == (1 if high == 15 or cpu.startswith('FX5') else 2)
+    args = ['D10', 'M20', f'K{high}']
+    reads, writes = analyze_instruction_access(op, args, plc_model=cpu)
+    assert set(reads) == ({'D10'} if high == 15 else {'D10', 'D11'})
+    assert writes == ['M20']
+    def check(values):
+        return check_instruction_constraints(op, {'$OPERANDS': values}, plc_model=cpu, language='ladder',
+                                             root_dimensions=['constraints.operand_range'])
+    def ordered(values):
+        validate_ordered_rung({'rung_id': 1, 'ordered_instructions': [
+            {'op': 'LD', 'args': ['M1']}, {'op': op, 'args': values}]}, plc_model=cpu)
+    assert check(args)['status'] != 'failed'
+    ordered(args)
+    for token in ('K-1', f'K{high+1}', f'H{high+1:X}'):
+        bad = [*args[:2], token]
+        result = check(bad)
+        assert result['status'] == 'failed' and result['findings'][0]['operand_index'] == 2
+        with pytest.raises(ValueError, match='bit position'):
+            ordered(bad)
+    with pytest.raises(ValueError, match='writable'):
+        ordered(['D10', 'K0', 'M20'])
+
+
+def test_bind_literal_table_counts_keeps_unbound_inputs_and_conditions_symbolic():
+    from plc.device_identity import instruction_operand_regions
+    spec = DEFAULT_INSTRUCTION_REGISTRY.resolve_catalog_form("DBK+", cpu="Q03UDV").spec
+    args = ['D0', 'K5', 'D10', 'H3']
+    def region(text, n='H3'):
+        rows = [[{'name': 'S1', 'word_device_layout': {'word_count': text}}], [], [], []]
+        return instruction_operand_regions(spec, 'DBK+', [*args[:3], n], 'Q03UDV', parameters=rows)[0]
+    assert region('2*n')['addresses'] == [f'D{i}' for i in range(6)]
+    assert region('2 * N', 'K0')['addresses'] == []
+    assert region('2*n', 'D42')['requires'] == ['parameter_value:n']
+    for text in ('m', 'S1[9]', '2*n when a flag is set', 'n+1', '4 for FD'):
+        assert region(text)['requires'] == ['storage_count_not_resolved']
+    assert 'addresses' not in region('4*n', 'K1073741824')
+
+
+@requires_instruction_definitions
+@pytest.mark.parametrize('cpu', ['Q03UDV', 'Q03UD', 'FX3U', 'FX3UC'])
+def test_dbk_typed_and_text_counts_preserve_both_device_blocks_and_repeated_literal(cpu):
+    for second in ['K100', 'D10']:
+        operands = ['D0', second, 'D20', 'K3']
+        reads, writes = analyze_instruction_access('DBK+', operands, plc_model=cpu)
+        sources = [0, 10] if second == 'D10' else [0]
+        assert {r for r in reads if r.startswith('D')} == {f'D{s+i}' for s in sources for i in range(6)}
+        assert {w for w in writes if w.startswith('D')} == {f'D{20+i}' for i in range(6)}

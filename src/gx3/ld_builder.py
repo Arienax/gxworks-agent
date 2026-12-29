@@ -103,13 +103,14 @@ def _device(value, cpu, path, prefixes, *, span=1, word_bit=False):
     return _Operand(data, symbols, number, prefix)
 
 
-def _number(value, cpu, path, bits, *, writable=False, literal_min=None, span=1):
+def _number(value, cpu, path, bits, *, writable=False, literal_min=None, span=1, unsigned=False):
     if type(value) is int and not writable:
-        limit = 1 << (bits - 1)
+        limit = 1 << (bits if unsigned else bits - 1)
         minimum = -limit if literal_min is None else literal_min
         _require(minimum <= value < limit, path, "GX3_LD_CONSTANT_RANGE", "整数常量超出操作数范围。",
                  f"请使用 {minimum} 到 {limit - 1} 的整数。")
-        return _Operand(f"c{{s=#:v={value}:si=s}}", ((3, "K_2" if bits == 32 else "K_1"),), value)
+        sign = "u" if value >= 1 << (bits - 1) else "s"
+        return _Operand(f"c{{s=#:v={value}:si={sign}}}", ((3, "K_2" if bits == 32 else "K_1"),), value)
     _require(isinstance(value, str), path, "GX3_LD_OPERAND_TYPE", "此处需要数值软元件或整数。",
              "请使用 D0 形式的地址。" if writable else "请填写 D0 或 JSON 整数，例如 5。")
     return _device(value, cpu, path, {"D"}, span=max(span, bits // 16))
@@ -156,7 +157,7 @@ def _output(node, cpu, path):
     if op in _TIMER_OUTPUTS:
         _fields(node, {"op", "device", "preset"}, path)
         operands = (_device(node.get("device"), cpu, path + ".device", {_TIMER_OUTPUTS[op]}),
-                    _number(node.get("preset"), cpu, path + ".preset", 16, literal_min=0))
+                    _number(node.get("preset"), cpu, path + ".preset", 16, literal_min=0, unsigned=op == "OUT_C"))
     else:
         _fields(node, {"op", "device", "args"}, path)
         if "device" in node:
@@ -165,7 +166,10 @@ def _output(node, cpu, path):
             values, paths = [node["device"]], [path + ".device"]
         else:
             values = node.get("args")
-            inplace = _INPLACE_ARITHMETIC.get({"ADD": "+", "SUB": "-"}.get(op, op))
+            # On iQ-F ADD and SUB also set flags and take three operands.
+            # Only iQ-R treats these editor names as aliases of + and -.
+            symbol = {"ADD": "+", "SUB": "-"}.get(op, op) if cpu in IQR_LD_CPUS else op
+            inplace = _INPLACE_ARITHMETIC.get(symbol)
             if inplace and isinstance(values, list) and len(values) == 2:
                 form = inplace
             suggestion = "请提供 2 或 3 个操作数。" if inplace else f"请提供 {len(form.types)} 个操作数。"
@@ -363,4 +367,7 @@ def build_ld_rungs(rungs, *, plc_model):
 
 def validate_gx3_ladder(rungs, *, plc_model):
     """Validate structured GX3 LD rungs without reading or writing a project."""
-    return build_ld_rungs(rungs, plc_model=plc_model)[0]
+    from .ld_mld import review_ld_plan
+    result = build_ld_rungs(rungs, plc_model=plc_model)[0]
+    review_ld_plan(result, rungs)
+    return result

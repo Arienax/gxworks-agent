@@ -33,6 +33,7 @@ def test_instruction_aliases_match_whole_mnemonics(query, alias, expected):
     assert core._alias_occurs(query, alias) is expected
 
 
+@pytest.mark.private_materials
 @pytest.mark.parametrize(
     "query,section",
     [("AND<>", "28.2"), ("AND=", "28.2"), ("AND>=", "28.2"),
@@ -136,6 +137,7 @@ def test_declared_natural_language_aliases_resolve_outside_broad_ranking():
     assert structured_fact_targets("please revise this program")["instructions"] == []
 
 
+@pytest.mark.private_materials
 def test_section_fallback_keeps_manual_bytes_and_instance_step_facts():
     from knowledge.structured_facts import resolve_instruction_records, compact_structured_fact_record
 

@@ -1085,3 +1085,23 @@ def test_ladder_safety_lint(tmp_path, clean):
     members["other_STDB.db"] = b"unreadable source"
     partial = lint_gx3_project(read_gx3_project(archive(members)))["findings"]
     assert not any(row["code"] == "commented_io_unused" for row in partial)
+
+
+def test_long_preset_lddb_reads_the_second_word_and_keeps_decimal_sign(tmp_path):
+    form = 'ce{op=cl{op=#:ct=a:as=[as{vt=Abl}:as{vt=A32}]}:args=[%s:%s]}'
+    def block(symbol, value):
+        return ladder(['a', 'M', 'OUT__32', 'LC', symbol],
+                      [(_CONTACT % dev(0), 0, 0), (form % (dev(5), value), 1, 0)], 4)
+
+    text = block('K_2', 'c{s=#:v=4294967295:si=u}')
+    assert verify_lddb_roundtrip(text, parse_ladder(text, 'FX5U'), 'FX5U')
+    for invalid in ('4294967296', '-1'):
+        with pytest.raises(GX3FormatError):
+            parse_ladder(text.replace('4294967295', invalid), 'FX5U')
+    database = db(tmp_path, 'long', '''CREATE TABLE LadderBlocks(
+        id TEXT, pos REAL, blocktype INTEGER, data TEXT, rowsize INTEGER, translated INTEGER, ConvTarget INTEGER)''',
+        [('INSERT INTO LadderBlocks VALUES (?,1,0,?,1,1,0)', [(RUNG, block('D', dev(8)))])])
+    raw = archive({'Config.xml': config(), LD_MEMBER: database})
+    refs = build_gx3_xref(read_gx3_project(raw))['devices']
+    assert refs['D9'][0]['base_device'] == 'D8' and refs['D9'][0]['access'] == 'read'
+    assert 'LC6' not in refs and 'D10' not in refs

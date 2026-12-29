@@ -2,6 +2,7 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+import pytest
 from tools.offline_inputs import private_path
 import base64
 import json
@@ -10,6 +11,9 @@ from pathlib import Path
 from src.gxw.connectivity import build_connectivity_graph
 from src.gxw.models import NodeKind, Point
 from src.gxw.structured_pou import parse_structured_pou
+
+
+pytestmark = pytest.mark.private_materials
 
 
 _FIXTURE_PATH = private_path('tests/fixtures/gxw_structured_65_66.json')

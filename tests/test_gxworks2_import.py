@@ -3,6 +3,8 @@
 # GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
 
 
+from functools import cache
+from tests.private_materials import private_cases
 from tools.offline_inputs import private_path
 import csv
 from dataclasses import replace
@@ -45,7 +47,11 @@ from gxworks2.models import GXWorks2Session, ImportErrorCode, ImportResult
 from gxworks2.ui_automation import PywinautoGXWorks2UIAutomation
 from gxworks2.project_profiles import NATIVE_PROJECT_PROFILES, native_project_profile, can_prepare_program_project
 
-_NATIVE_CPU_MENU = json.loads((private_path('tests/fixtures/gxworks2_native_cpu_menu.json')).read_text(encoding="utf-8"))["rows"]
+
+
+@cache
+def _load_native_cpu_menu():
+    return json.loads((private_path('tests/fixtures/gxworks2_native_cpu_menu.json')).read_text(encoding="utf-8"))["rows"]
 
 
 def _write_program(
@@ -1388,7 +1394,8 @@ def test_new_target_requires_same_native_session_before_import(tmp_path, changed
     assert automation.events == []
 
 
-@pytest.mark.parametrize("row", _NATIVE_CPU_MENU, ids=lambda row: row["cpu"])
+@pytest.mark.private_materials
+@pytest.mark.parametrize("row", private_cases(_load_native_cpu_menu), ids=lambda row: row["cpu"])
 @pytest.mark.parametrize('ui_language,new_title,save_title,simple_type,ladder_type', [
     ('zh-CN', '新建', '工程另存为', '简单工程', '梯形图'),
     ('en', 'New Project', 'Save As', 'Simple Project', 'Ladder'),
@@ -1456,10 +1463,11 @@ def test_native_project_creation_selects_explicit_cpu_type_and_language(
         automation.create_simple_project(_session(False), path, cpu="FX3U/FX3UC")
 
 
+@pytest.mark.private_materials
 def test_native_cpu_catalogue_matches_frozen_menu_and_excludes_developer_entries():
-    assert len(NATIVE_PROJECT_PROFILES) == len(_NATIVE_CPU_MENU) == 60
-    assert {p.cpu for p in NATIVE_PROJECT_PROFILES} == {r["cpu"] for r in _NATIVE_CPU_MENU}
-    for row in _NATIVE_CPU_MENU:
+    assert len(NATIVE_PROJECT_PROFILES) == len(_load_native_cpu_menu()) == 60
+    assert {p.cpu for p in NATIVE_PROJECT_PROFILES} == {r["cpu"] for r in _load_native_cpu_menu()}
+    for row in _load_native_cpu_menu():
         profile = native_project_profile(row["cpu"])
         assert row["series"] in profile.series
         assert profile.program_supported == row["language_enabled"]
@@ -1469,8 +1477,9 @@ def test_native_cpu_catalogue_matches_frozen_menu_and_excludes_developer_entries
         assert native_project_profile(name) is None
 
 
+@pytest.mark.private_materials
 @settings(max_examples=60)
-@given(row=st.sampled_from(_NATIVE_CPU_MENU), lower=st.booleans(), whitespace=st.sampled_from(["", " ", "\t"]))
+@given(row=st.sampled_from(private_cases(_load_native_cpu_menu)), lower=st.booleans(), whitespace=st.sampled_from(["", " ", "\t"]))
 def test_native_cpu_aliases_preserve_the_merged_menu_identity(row, lower, whitespace):
     for member in [row["cpu"], *row["cpu"].removesuffix("(RemoteI/O)").split("/")]:
         name = member.lower() if lower else member
@@ -1889,6 +1898,7 @@ def test_csv_analysis_keeps_the_ordered_ir_when_the_drawing_preview_fails():
     assert coverage["runtime_verified"] is False
 
 
+@pytest.mark.private_materials
 def test_csv_analysis_reports_the_supplied_export_as_ordered_ir_with_csv_coordinates():
     from gxworks2.csv_importer import inspect_gxworks2_csv, locate_csv_source
     warehouse = private_path("research/fixtures/gxw-offline/warehouse")

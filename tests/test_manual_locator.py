@@ -91,20 +91,26 @@ def test_locator_checks_cpu_scope_before_ranking_and_prefers_language():
     ("SM409 SM410 SM411 SM412", "JY997D55401", [843], {"SM409", "SM410", "SM411", "SM412"}),
     ("T0 T200 timer", "JY997D55401", [62, 63, 64], {"T0", "T200"}),
     ("BMOV", "JY997D55801", [411, 412], {"BMOV"}),
-    ("MOV", "JY997D55801", [401, 402], {"MOV"}),
-    ("MOVP", "JY997D55801", [401, 402], {"MOVP"}),
-    ("DMOV", "JY997D55801", [403, 404], {"DMOV"}),
-    ("OUT_T", "JY997D55801", [136, 137, 138], {"OUT_T"}),
-    ("OUTH", "JY997D55801", [136, 137, 138], {"OUTH"}),
-    ("OUT_C", "JY997D55801", [139, 140], {"OUT_C"}),
-    ("OUT", "JY997D55801", [134, 135], {"OUT"}),
-    ("SET", "JY997D55801", [145, 146], {"SET"}),
-    ("RST", "JY997D55801", [147, 148], {"RST"}),
+    ("MOV", "JY997D55801", [403, 404], {"MOV"}),
+    ("MOVP", "JY997D55801", [403, 404], {"MOVP"}),
+    ("DMOV", "JY997D55801", [405, 406], {"DMOV"}),
+    ("OUT_T", "JY997D55801", [138, 139, 140], {"OUT_T"}),
+    ("OUTH", "JY997D55801", [138, 139, 140], {"OUTH"}),
+    ("OUT_C", "JY997D55801", [141, 142], {"OUT_C"}),
+    ("OUT", "JY997D55801", [136, 137], {"OUT"}),
+    ("SET", "JY997D55801", [147, 148], {"SET"}),
+    ("RST", "JY997D55801", [149, 150], {"RST"}),
     ("FMOV", "JY997D55801", [413, 414], {"FMOV"}),
-    ("+", "JY997D55801", list(range(212, 218)), {"+"}),
-    ("-", "JY997D55801", list(range(218, 224)), {"-"}),
-    ("*", "JY997D55801", list(range(236, 240)), {"*"}),
-    ("/", "JY997D55801", list(range(240, 244)), {"/"}),
+    # AC separates the symbol's two- and three-operand entries from
+    # the named operation. Do not return the whole AB chapter for both.
+    ("+", "JY997D55801", list(range(214, 218)), {"+"}),
+    ("-", "JY997D55801", list(range(220, 224)), {"-"}),
+    ("*", "JY997D55801", [238, 239], {"*"}),
+    ("/", "JY997D55801", [242, 243], {"/"}),
+    ("ADD", "JY997D55801", [218, 219], {"ADD"}),
+    ("SUB", "JY997D55801", [224, 225], {"SUB"}),
+    ("MUL", "JY997D55801", [240, 241], {"MUL"}),
+    ("DIV", "JY997D55801", [244, 245], {"DIV"}),
 ])
 def test_fx5u_manual_pages(query, manual, pages, targets):
     reference, = locate_manuals(query, plc_model="FX5U", language="ladder", top_k=1)["references"]
@@ -164,8 +170,9 @@ def test_explicit_instruction_beats_natural_language(query, pages, related_pages
 
 @pytest.mark.parametrize(("model", "query", "legacy", "device", "pages"), [
     ("FX5U", "M8012 100ms 时钟脉冲", "M8012", "SM410", [843]),
-    ("FX5U", "M8002 初始脉冲", "M8002", "SM402", [67]),
-    ("R04CPU", "M8013", "M8013", "SM411", [444]),
+    ("FX5U", "M8002 初始脉冲", "M8002", "SM402", [843]),
+    ("R04CPU", "M8013", "M8013", "SM412", [941]),
+    ("FX5U", "M8014", "M8014", "SM8014", [150, 862]),
     ("Q03UDV", "M8012", "M8012", "SM410", [383]),
     ("L02", "D8000", "D8000", "SD", [318]),
 ])
@@ -178,8 +185,6 @@ def test_legacy_special_devices(model, query, legacy, device, pages):
 
 
 @pytest.mark.parametrize(("query", "legacy", "pages"), [
-    ("SFTL", "SFTL", [379, 380, 381, 382]),
-    ("WSFL", "WSFL", [387, 388, 389, 390]),
     ("ALT", "ALT", [197, 198]),
     ("block move", "BMOV", [541, 542, 543]),
 ])
@@ -192,6 +197,49 @@ def test_iqr_cross_series_concept(query, legacy, pages):
     assert ref["lookup_state"] == "legacy_concept_read_manual_to_verify"
     assert ref["legacy_fallback_from"] == [legacy]
     assert technical_value({"mode": "references_only", "references": [ref]})["references"] == [ref]
+
+
+@pytest.mark.parametrize("cpu,language,query,edition,start", [
+    ("R04CPU", "ladder", "SFTL", "sh081266engaf", 381),
+    ("R04CPU", "ladder", "WSFL", "sh081266engaf", 389),
+    ("R04CPU", "ladder", "DBKCMP>=P_U", "sh081266engaf", 234),
+    ("R04CPU", "ladder", "WAND", "sh081266engaf", 301),
+    ("R04CPU", "st", "WAND", "sh081266engaf", 303),
+    ("R04CPU", "sfc", "BMOV", "sh081266engaf", 1317),
+    ("L04HCPU", "ladder", "BMOV", "sh082172chnc", 508),
+    ("L04HCPU", "ladder", "LD<>_U", "sh082172chnc", 200),
+    ("MXR300-16", "ladder", "WANDP", "sh082644enge", 326),
+    ("MXR300-16", "fbd", "M+MX-SQ_ConnectionClose", "sh082644enge", 1806),
+    ("MXR500-128", "st", "S_DATEMINUS", "sh082644enge", 1025),
+    ("MXF100-8", "ladder", "D*P_U", "sh082691engf", 294),
+    ("MXF100-16", "fbd", "M+MXF-SQ_ConnectionClose", "sh082691engf", 2130),
+    ("FX5U", "ladder", "G.ABRST1", "jy997d55801ac", 1196),
+    ("FX3U", "ladder", "DBKCMP>=P", "fx3_programming_r", 609),
+    ("FX3U", "st", "DHSCS_I", "fxcpu_basic_applied_m", 269),
+    ("FX3U", "st", "NOT_E", "fxcpu_application_k", 189),
+    ("FX3U", "structured_ladder", "AND(...)", "fxcpu_basic_applied_m", 73),
+    ("FX3U", "structured_ladder", "DRVI", "fxcpu_basic_applied_m", 536),
+    ("Q03UDV", "fbd", "AND", "sh080784engn", 215),
+    ("Q03UDV", "ladder", "S.ZCOM", "sh080809engx", 829),
+    ("Q03UDV", "ladder", "WSFL", "sh080809engx", 414),
+    ("L02", "ladder", "WAND", "sh080809engx", 360),
+    ("L02", "st", "WAND", "sh080783engp", 321),
+])
+def test_exact_instruction_page_precedes_related_chapters(cpu, language, query, edition, start):
+    row, = locate_manuals(query, plc_model=cpu, language=language, top_k=1)["references"]
+    assert row["manual_id"] == edition
+    assert row["pdf_pages"][0] == start
+    assert row["matched_targets"] == [query.upper()]
+    assert row["lookup_state"] == "located_read_manual_to_verify"
+
+
+def test_symbolic_names_do_not_rewrite_program_expressions():
+    from knowledge.manual_instruction_tables import take_symbols
+
+    text = "IF a>=b THEN D1:=D0+1; END_IF; D-1 X+Y LD<>_UNKNOWN"
+    books = {"example": {"D+": [], "D-": [], "A>=": [], "LD<>_U": []}}
+    assert take_symbols(text, books) == (text, {})
+    assert take_symbols("LD<>_U D0 K1", {}) == ("LD<>_U D0 K1", {})
 
 
 def test_model_names_do_not_route_to_file_register_or_annunciator():
@@ -297,7 +345,7 @@ FIELD_QUERIES = {
         ("实时时钟 RTC", r"Reading Clock Data"),
         ("看门狗 WDT", r"Watchdog Timer"),
         ("M8002", r"Special Relay"),
-        ("M8012", r"Scan Information"),
+        ("M8012", r"System clock"),
         ("M8029", r"Special Relays"),
         ("M8340", r"Special Relays"),
         ("D8340", r"Special Registers"),
@@ -552,6 +600,26 @@ def test_direct_generation_retains_explicit_manual_targets(cpu, request_text, op
     assert any(opcode in row["matched_targets"] for row in context.knowledge_context.manual_references)
 
 
+@pytest.mark.parametrize("query", ["可逆计数", "双向计数", "C200"])
+def test_fx3_counter_manual_requests_include_contact_and_width(query):
+    from application.generation_context import _build_knowledge_context, generation_lookup_requested
+    from knowledge.manual_locator import manual_read_workflow
+    assert generation_lookup_requested(query, "FX3U", target_mode="ladder")
+    refs = _build_knowledge_context(query, plc_model="FX3U").manual_references
+    assert refs[0]["section"] == "4.6 Counter [C]"
+    assert "Data Comparison" in refs[1]["section"]
+    requests = manual_read_workflow(refs)["page_requests"]
+    assert 105 in requests[0]["pdf_pages"] and requests[1]["pdf_pages"] == [656, 657]
+
+
+@pytest.mark.parametrize("cpu, pages", [("FX3U/FX3UC", [119, 125]), ("FX3G", [110, 113, 114])])
+def test_fx3_counter_high_speed_uses_the_model_direction_table(cpu, pages):
+    from knowledge.manual_locator import locate_manuals, manual_read_workflow
+    refs = locate_manuals("C246", plc_model=cpu, language="ladder")["references"]
+    requests = manual_read_workflow(refs)["page_requests"]
+    assert requests[0]["pdf_pages"] == pages and requests[1]["pdf_pages"] == [656, 657]
+
+
 def test_fx_comparison_contacts_select_operand_tables_instead_of_logical_operations():
     from knowledge.manual_locator import locate_manuals, manual_read_workflow
     for op, page in [('LD>=', 656), ('AND>=', 658), ('ANDD<>', 658), ('OR<=', 660)]:
@@ -559,7 +627,11 @@ def test_fx_comparison_contacts_select_operand_tables_instead_of_logical_operati
         assert refs[0]['matched_targets'][0] == op
         assert manual_read_workflow(refs)['page_requests'] == [
             {'manual_id': 'fx3_programming_r', 'pdf_pages': [page, page + 1]}]
-    assert 'Logical product' in locate_manuals('AND', plc_model='FX3U')['references'][0]['section']
+    for language in (None, 'ladder'):
+        contact = locate_manuals('AND', plc_model='FX3U', language=language)['references'][0]
+        assert (contact['manual_id'], contact['section_number'], contact['pdf_pages'][0]) == (
+            'fx3_programming_r', '7.3', 190)
+    assert 'Logical product' in locate_manuals('AND', plc_model='FX3U', language='st')['references'][0]['section']
 
 
 def test_fx_double_word_manual_requests_use_base_fnc_sections():
@@ -587,6 +659,7 @@ def test_mcp_context_and_design_preserve_public_references(tmp_path, monkeypatch
 
     monkeypatch.setattr("knowledge.retriever.retrieve_fact_aware_knowledge", unexpected)
     monkeypatch.setattr("knowledge.retriever.discover_capabilities", unexpected)
+    monkeypatch.setattr("knowledge.device_presentation.select_device_evidence", unexpected)
     store = ProjectSession(tmp_path)
     project = store.create_project({"name": "Manual references", "plc_model": "FX3U", "target_mode": "ladder"})
     provider = SessionToolContextProvider(store.base_dir, project["id"])
@@ -629,7 +702,31 @@ def _rung(*rows):
     return {"rung_id": 1, "ordered_instructions": [{"op": op, "args": list(arguments)} for op, *arguments in rows]}
 
 
-def test_bundled_ladder_executes_boolean_core_and_transfers():
+@pytest.fixture(scope="module")
+def bundled_registry():
+    from plc import instructions
+
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("GXW2_KNOWLEDGE_MODE", "references_only")
+        registry = instructions.DEFAULT_INSTRUCTION_REGISTRY
+        if registry.has_selected_owner_store:
+            registry = instructions.load_default_instruction_registry()
+    assert not registry.has_selected_owner_store
+    return registry
+
+
+@pytest.fixture
+def bundled_simulator(public_mode, monkeypatch, bundled_registry):
+    # A full-facts suite can import both executors during collection. Changing
+    # the environment after that point does not replace their startup registry.
+    from plc import instructions, st_semantics, st_validation
+    from simulator import bounded, st_execution
+
+    for module in (instructions, st_semantics, st_validation, bounded, st_execution):
+        monkeypatch.setattr(module, "DEFAULT_INSTRUCTION_REGISTRY", bundled_registry)
+
+
+def test_bundled_ladder_executes_boolean_core_and_transfers(bundled_simulator):
     from simulator.bounded import ScanMachine
 
     ladder = {"rungs": [_rung(("LD", "X0"), ("ANI", "X1"), ("OUT", "Y0"), ("MOV", "K12", "D0"))]}
@@ -644,7 +741,7 @@ def test_bundled_ladder_executes_boolean_core_and_transfers():
     ("BMOV", ["D0", "D10", "K2"]),
     ("ADD", ["K1", "K2", "D0"]),
 ])
-def test_application_instruction_stops_local_execution_with_next_actions(opcode, arguments):
+def test_application_instruction_stops_local_execution_with_next_actions(bundled_simulator, opcode, arguments):
     from simulator.bounded import check_bounded_traces
 
     ladder = {"rungs": [_rung(("LD", "X0"), (opcode, *arguments), ("OUT", "Y0"))]}
@@ -668,7 +765,7 @@ def test_application_instruction_stops_local_execution_with_next_actions(opcode,
     assert "unverified" not in json.dumps(report)
 
 
-def test_st_application_call_without_a_bundled_signature_reports_exact_opcode():
+def test_st_application_call_without_a_bundled_signature_reports_exact_opcode(bundled_simulator):
     from simulator.bounded import check_bounded_traces
 
     report = check_bounded_traces({"st_code": "ADD(TRUE, D0, D1, D2);"}, {"plc_model": "FX3U"},
