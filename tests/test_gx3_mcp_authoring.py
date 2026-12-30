@@ -16,11 +16,14 @@ import anyio
 from jsonschema import Draft202012Validator
 from mcp import Client
 
+from agent_runtime.gx3_output_schema import gx3_output_schema
 from agent_runtime.messages import ToolCall
 from agent_runtime.plc_tools import DISCOVERY_TOOL_NAMES, READ_ONLY_TOOL_NAMES, SAFE_TOOL_NAMES, build_tool_context
 from agent_runtime.runtime import build_default_tool_runtime
+from agent_runtime.tool_context import ToolContext
 from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_LOCAL_TOOL_NAMES, GX3_SCENARIO_TOOL
 from application.engineering_session import EngineeringSession
+from application.program_inspection import ProgramInspectionService
 from gx3.container import read_container, read_database
 from gx3.ld_builder import build_ld_rungs
 from gx3.models import GX3FormatError
@@ -31,6 +34,7 @@ from gxworks3.adapter import (ColdReopenReceipt, CommentVisibilityReceipt, Compi
                               CompileReceipt, CreateReceipt, GxWorks3Adapter, GxWorks3Error, WorkerReceipt)
 from integrations.mcp.server import create_local_server
 from integrations.mcp.service_client import ServiceMCPToolAdapter
+from integrations.mcp.tool_adapter import to_mcp_result
 from tests.test_gx3_ld_builder import blank_ladder, contact, group, output, rung
 from tests.test_gx3_mcp import _server
 from tests.test_gx3_offline import (COMMENT_MEMBER, COMMENT_SCHEMA, FBD_MEMBER, FBD_SCHEMA, INLINE, LD_MEMBER,
@@ -655,6 +659,77 @@ Y1 := bActive;"""
     _run(tmp_path, exercise)
 
 
+def _fx5u_edit(tmp_path, **edits):
+    source = synthetic(tmp_path, unit="FX5U", unit_id=528)
+    output = tmp_path / "edited.gx3"
+    context = ToolContext(project={}, inspection=ProgramInspectionService(), allow_gx3_file_output=True)
+    call = ToolCall("edit", "edit_gx3_project", dict(path=str(source), output_path=str(output), **edits))
+    reply = to_mcp_result(build_default_tool_runtime().invoke(call, context))
+    text = reply.content[0].text
+    assert len(text.encode("utf-8")) < 8000
+    envelope = json.loads(text)
+    assert envelope == reply.structured_content
+    Draft202012Validator(gx3_output_schema("edit_gx3_project")).validate(envelope)
+    assert envelope["ok"] and not reply.is_error, text
+    data = envelope["data"]
+    assert len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) < 7400
+    return data, output
+
+
+def _repeated_st(n, errors=20):
+    return "\n".join([f"M{i} := FALSE; M{i} := X0;" for i in range(1, n + 1)] + ["M0 := M8000;"] * errors)
+
+
+@pytest.mark.parametrize("n", [15, 32])
+@pytest.mark.parametrize("allow_static_errors", [False, True])
+def test_edit_retains_oversized_static_errors(tmp_path, n, allow_static_errors):
+    st = _repeated_st(n)
+    data, output = _fx5u_edit(tmp_path, st_edits=[dict(st_text=st)], allow_static_errors=allow_static_errors)
+    if allow_static_errors:
+        assert data["status"] == "passed" and data["code"] is None and output.is_file()
+        saved = next(row for row in read_gx3_project(output)["sources"] if row["language"] == "ST")
+        assert saved["blocks"][0]["source"] == st
+    else:
+        assert data["status"] == "failed" and data["code"] == "GX3_STATIC_ERRORS"
+        assert data["applied_edits"] == 0 and not output.exists()
+        assert data["next_actions"][0]["arguments"]["language"] == "st"
+    assert data["static_summary"] == dict(status="failed", errors=20, warnings=0, unverified=0,
+                                          checked_blocks=1, details_truncated=True)
+    assert not data["static_checks_truncated"]
+    check, = data["static_checks"]
+    assert check["error_count"] == 20 and check["truncated"]
+    assert check["diagnostics"][0]["code"] == "GX3_DEVICE_UNAVAILABLE"
+    review = check["bit_write_review"]
+    assert review["truncated"] and len(review["targets"]) < review["target_count"] == n + 1
+
+
+@pytest.mark.parametrize("visible_count", [1, 0])
+def test_edit_counts_omitted_checks_and_routes_to_the_most_errors(tmp_path, monkeypatch, visible_count):
+    if not visible_count:
+        # Even a check stripped of optional details may not fit.
+        monkeypatch.setattr("application.gx3_authoring._EDIT_CHECK_BYTES", 1)
+    data, output = _fx5u_edit(tmp_path, st_edits=[dict(st_text=_repeated_st(32, 5))],
+                              inline_st_edits=[dict(block_id=INLINE, st_text=_repeated_st(32))])
+    assert data["code"] == "GX3_STATIC_ERRORS" and not output.exists()
+    assert data["static_checks_truncated"] and data["static_check_count"] == 2
+    assert len(data["static_checks"]) == visible_count
+    assert data["next_actions"][0]["arguments"]["language"] == "inline_st"
+    if visible_count:
+        assert data["static_checks"][0]["error_count"] == 20
+    assert data["static_summary"] == dict(status="failed", errors=25, warnings=0, unverified=0,
+                                          checked_blocks=2, details_truncated=True)
+
+
+def test_edit_marks_static_details_trimmed_by_the_outer_receipt_budget(tmp_path):
+    rungs = [dict(rung(contact("X0"), output("OUT", f"M{100 + i}")), comment="中" * 80) for i in range(12)]
+    data, _ = _fx5u_edit(tmp_path, st_edits=[dict(st_text=_repeated_st(30, 1))],
+                         ld_rungs=dict(mode="append", rungs=rungs))
+    check, = data["static_checks"]
+    assert not check["truncated"] and check["bit_write_review"]["truncated"]
+    assert data["static_summary"] == dict(status="failed", errors=1, warnings=0, unverified=0,
+                                          checked_blocks=2, details_truncated=True)
+
+
 def test_st_edit_checks_new_label_type_without_mutating_saved_snapshot(tmp_path):
     path, output = tmp_path / "old.gx3", tmp_path / "new.gx3"
     path.write_bytes(_raw(tmp_path))
@@ -706,6 +781,7 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
         denied = await call("edit_gx3_project", gx3_ref=created["gx3_ref"], output_path=str(edited),
                             ld_rungs=dict(rungs=[bad]), allow_static_errors=True)
         assert denied["code"] == "GX3_STATIC_ERRORS" and not edited.exists()
+        assert denied["static_summary"]["errors"] == 1 and denied["static_summary"]["status"] == "failed"
         changed = await call("edit_gx3_project", gx3_ref=created["gx3_ref"], output_path=str(edited),
                              ld_rungs=dict(mode="append", rungs=[extra]), device_comments={"D0": "初始值"})
         assert changed["applied_edits"] == 2 and changed["compile_state"] == "stale"
@@ -900,6 +976,7 @@ def test_edit_without_registered_comments_uses_native_import(tmp_path, monkeypat
         assert unavailable["code"] == "GXWORKS3_UNAVAILABLE" and not output.exists()
         edited = await call("edit_gx3_project", **args)
         assert edited["status"] == "passed"
+        assert edited["static_summary"]["checked_blocks"] == 0 and edited["static_summary"]["status"] == "unverified"
         assert edited["comment_registration"] == "native_registered"
         changes = {COMMENT_MEMBER, "_Project.txc"} | ({orphan, extra_native} if with_orphan else set())
         assert set(edited["changed_members"]) == changes

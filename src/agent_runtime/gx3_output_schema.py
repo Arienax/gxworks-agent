@@ -61,6 +61,8 @@ _STATIC_COUNTS = {key: _COUNT for key in ("error_count", "warning_count", "unver
 _DIAGNOSTICS = {"dialect": {"const": "gx3_strict"}, **_STATIC_COUNTS, "truncated": _FLAG,
                 "diagnostics": {"type": "array", "items": _DIAGNOSTIC, "maxItems": 30}}
 _ST_STATUS = {"enum": ["passed", "failed", "unverified"]}
+_STATIC_SUMMARY = {"status": _ST_STATUS, "errors": _COUNT, "warnings": _COUNT, "unverified": _COUNT,
+                   "checked_blocks": _COUNT, "details_truncated": _FLAG}
 _STATIC_CHECK = {**_DIAGNOSTICS, "plc_model": _TEXT, "status": _ST_STATUS, "syntax": _ST_STATUS,
                  "language": {"enum": ["st", "inline_st"]}, "diagnostic_count": _COUNT}
 _WRITE_REVIEW = {"type": "object", "required": ["target_count", "targets", "truncated", "message"],
@@ -169,11 +171,12 @@ _AUTHORING = {
          "ladder_static_check": _LD_CHECK_OBJECT,
          "compile": {"type": "object", "required": ["status", "code", "compile", "cold_reopen"], "properties": _COMPILE},
          "changed_member_count": _COUNT, "applied_edits": _COUNT, "static_check_count": _COUNT,
+         "static_summary": {"type": "object", "required": list(_STATIC_SUMMARY), "properties": _STATIC_SUMMARY},
          "static_checks_truncated": _FLAG, "static_checks": {"type": "array", "items": {"type": "object",
              "required": [*list(_STATIC_CHECK), "source_id", "block_id"],
              "properties": {**_STATIC_PROPERTIES, "source_id": _TEXT, "block_id": _TEXT, "reference_impact": _OBJECT}}}},
         ["status", "code", *list(_ARTIFACT), "changed_members", "applied_edits", "static_checks",
-         "static_check_count", "static_checks_truncated"]),
+         "static_check_count", "static_checks_truncated", "static_summary"]),
     "compile_gx3_project": (
         {**_COMPILE, **_ARTIFACT, "request": _REQUEST, "static_diagnostics": {"type": "object",
              "required": [*list(_DIAGNOSTICS), "checked_blocks"],

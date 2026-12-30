@@ -7,7 +7,6 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict
 from itertools import islice
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -29,6 +28,7 @@ _STALE = "离线修改后编译态为 stale。请调用 compile_gx3_project 编�
 _NATIVE = "原生编译与冷重开依据回执中的阶段状态。PLC 现场运行尚未验证。"
 _FBD_STATIC = "FBD/LD 静态编写上下文使用目标 CPU 的块目录。交付前须通过 GX Works3 原生编译和冷重开。"
 _COMMENT_SAMPLE_SIZE = 16
+_EDIT_CHECK_BYTES = 4650
 
 
 def _scenario_coverage(project, xref, receipt):
@@ -358,6 +358,46 @@ def _summary(report, context, *, limit=30, budget=4300):
                 **{f"{key}_count": count for key, count in report["counts"].items()})
 
 
+def _trim_arrays(result, arrays, *, max_bytes):
+    for owner, key in arrays:
+        values = owner.get(key)
+        while values:
+            if _size(result) <= max_bytes:
+                return
+            values.pop()
+            if key in {"diagnostics", "rung_summaries", "targets", "source_corrections"}:
+                owner["truncated"] = True
+                if "static_summary" in result:
+                    result["static_summary"]["details_truncated"] = True
+
+
+def _edit_static_evidence(checks, ld_check):
+    # The separately reported ladder plan counts as one check, regardless of rung count.
+    all_checks = [*checks, ld_check] if ld_check is not None else checks
+    errors = sum(check["error_count"] for check in all_checks)
+    warnings = sum(check.get("warning_count", 0) for check in all_checks)
+    unverified = sum(check.get("unverified_count", 0) for check in all_checks)
+
+    def compact(check):
+        # _part charges one extra byte per item and stops at the first that does not fit.
+        arrays = [(check.get("bit_write_review", {}), "targets"), (check, "source_corrections"), (check, "diagnostics")]
+        _trim_arrays(check, arrays, max_bytes=_EDIT_CHECK_BYTES - 1)
+        return check
+
+    visible = _part(checks, 30, compact, budget=_EDIT_CHECK_BYTES)
+    omitted = len(visible) < len(checks)
+    summary = dict(
+        status="failed" if errors else "unverified" if unverified or not all_checks else "passed",
+        errors=errors, warnings=warnings, unverified=unverified, checked_blocks=len(all_checks),
+        details_truncated=omitted or any(check.get("truncated") or check.get("bit_write_review", {}).get("truncated")
+                                         for check in all_checks))
+    evidence = dict(static_checks=visible, static_check_count=len(checks), static_checks_truncated=omitted,
+                    static_summary=summary)
+    if ld_check is not None:
+        evidence["ladder_static_check"] = ld_check
+    return evidence
+
+
 def _select_edit_source(entry, kind, selector=None):
     if selector is not None:
         source, summary = _select_source(entry, selector, kind)
@@ -545,24 +585,21 @@ class GX3Authoring:
                   (result, "changed_members"), (detail.get("static_diagnostics", {}), "diagnostics"),
                   (result.get("static_check", {}), "diagnostics")])
         arrays.extend((item, "diagnostics") for item in reversed(result.get("static_checks", ())))
-        for owner, key in arrays:
-            values = owner.get(key)
-            while values and len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 7400:
-                values.pop()
-                if key in {"diagnostics", "rung_summaries", "targets", "source_corrections"}:
-                    owner["truncated"] = True
+        max_bytes = 7399 if name == "edit_gx3_project" else 7400
+        _trim_arrays(result, arrays, max_bytes=max_bytes)
         goal = detail.get("engineering_delivery")
         if goal and name != "get_gx3_compile_status":
             # The keyed status reader retains the full failure locations and original observations.
-            def oversized():
-                return len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 7400
-
-            if oversized():
+            if _size(result) > max_bytes:
                 goal["artifact"].pop("program", None)
-            if goal["scenarios"] and oversized():
+            if goal["scenarios"] and _size(result) > max_bytes:
                 goal["scenario_details_truncated"] = True
                 goal["scenarios"] = [{k: row[k] for k in ("scenario_id", "status", "reason") if k in row}
                                      for row in goal["scenarios"]]
+        while result.get("static_checks") and _size(result) > max_bytes:
+            result["static_checks"].pop()
+            result["static_checks_truncated"] = True
+            result["static_summary"]["details_truncated"] = True
         return result
 
     @staticmethod
@@ -1186,17 +1223,14 @@ class GX3Authoring:
                 declarations["stage_ladder_calls"] = True
         if ld_rungs is None and not operations and not device_comments and not declarations:
             raise ToolPreconditionError("INVALID_ARGUMENTS", "请至少提供一项编辑。")
+        checks.sort(key=lambda check: (-check["error_count"], -check["warning_count"]))
         rejected = any(check["error_count"] for check in checks) and not allow_static_errors
-        visible = _part(sorted(checks, key=lambda check: (-check["error_count"], -check["warning_count"])),
-                        30, lambda check: check, budget=4650)
-        evidence = dict(static_checks=visible, static_check_count=len(checks), static_checks_truncated=len(visible) < len(checks))
-        if ld_check is not None:
-            evidence["ladder_static_check"] = ld_check
+        evidence = _edit_static_evidence(checks, ld_check)
         if rejected or ld_check is not None and ld_check["error_count"]:
             action = (_action("validate_gx3_ladder", dict(plc_model=cpu), required=("rungs",))
                       if ld_check is not None and ld_check["error_count"] else
                       _action("validate_gx3_st", dict(plc_model=cpu, gx3_ref=entry.ref,
-                                                    language=visible[0]["language"]), required=("st_text",)))
+                                                    language=checks[0]["language"]), required=("st_text",)))
             return dict(status="failed", code="GX3_STATIC_ERRORS", output_path=None, gx3_ref=None, compile_state=None,
                         applied_edits=0, changed_members=[], **evidence,
                         evidence_boundary=[(_MLD_STATIC if ld_check["write_path"] == "bodyMLD" else _LD_STATIC)
