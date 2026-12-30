@@ -380,6 +380,6 @@ GXWorks Agent が作業時間の短縮に役立ったら、コーヒー一杯分
 
 <img src="resources/assets/wechat-reward.jpg" width="320" alt="WeChat の支援用コード">
 
-## 商用ライセンス
+## 共同開発・連携
 
-AGPL と適用される追加条項に従う商用利用に別途の許諾は不要です。別条件での再配布や OEM 組み込みをご希望の場合は Arienax（[Arienax1226@gmail.com](mailto:Arienax1226@gmail.com)）までお問い合わせください。
+GXWorks Agent の新機能の共同開発や他のツールとの連携にご興味のある方は、Arienax（[Arienax1226@gmail.com](mailto:Arienax1226@gmail.com)）までお気軽にご連絡ください。

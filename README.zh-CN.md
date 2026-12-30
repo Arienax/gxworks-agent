@@ -380,6 +380,6 @@ py -3.13 -m venv .venv-mcp
 
 <img src="resources/assets/wechat-reward.jpg" width="320" alt="微信赞赏码">
 
-## 商业授权
+## 合作
 
-遵守 AGPL 及适用附加条款的商业使用无需额外许可。如需专有再分发或 OEM 集成等其他授权条款，请联系 Arienax（[Arienax1226@gmail.com](mailto:Arienax1226@gmail.com)）。
+如果你想一起开发新功能，或将 GXWorks Agent 与其他工具集成，欢迎联系 Arienax（[Arienax1226@gmail.com](mailto:Arienax1226@gmail.com)）。

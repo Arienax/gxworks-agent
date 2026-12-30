@@ -59,12 +59,8 @@ Section 8 of the AGPL governs termination and reinstatement.
 
 ライセンスの終了と回復には AGPL 第 8 条が適用されます。
 
-## Commercial licensing / 商业授权 / 商用ライセンス
+---
 
-Commercial use under the AGPL and the applicable terms above requires no separate license. For other terms, including proprietary redistribution or OEM integration, contact Arienax. Any separate grant requires a written agreement and is limited to rights the licensor can grant.
-
-遵守 AGPL 及适用附加条款即可商用，无需另行授权。如需以其他条件闭源分发或进行 OEM 集成，可联系 Arienax 洽谈。另行授权以书面协议为准，范围限于许可人有权授予的权利。
-
-AGPL と適用される追加条項に従う商用利用に別途の許諾は不要です。別条件での非公開ソースの再配布や OEM 組み込みについては Arienax にお問い合わせください。個別の許諾は書面による契約に基づき、許諾者が付与できる権利に限ります。
+## Collaboration / 合作 / 共同開発・連携
 
 **Arienax** · [Arienax1226@gmail.com](mailto:Arienax1226@gmail.com)

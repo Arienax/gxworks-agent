@@ -380,6 +380,6 @@ If GXWorks Agent has saved you time, you can buy me a coffee on [Afdian](https:/
 
 <img src="resources/assets/wechat-reward.jpg" width="320" alt="WeChat tip code">
 
-## Commercial licensing
+## Collaboration
 
-Commercial use under the AGPL and applicable additional terms requires no separate license. To discuss other terms for proprietary redistribution or OEM integration, contact Arienax at [Arienax1226@gmail.com](mailto:Arienax1226@gmail.com).
+If you'd like to build new features together or integrate GXWorks Agent with other tools, contact Arienax at [Arienax1226@gmail.com](mailto:Arienax1226@gmail.com).
