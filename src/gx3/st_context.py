@@ -87,6 +87,21 @@ def draft_context(context, *, structs=(), global_labels=(), local_labels=(), new
     return draft
 
 
+def check_draft_in_outs(context, caller, calls, new_blocks):
+    """Check unambiguous draft instances before saving new definitions on the private copy."""
+    blocks = {p["name"].casefold(): p for p in context["pous"]
+              if p["kind"] == "function_block" and p["name"].casefold() in new_blocks}
+    locals_ = [r for p in context["pous"] if p["name"].casefold() == caller.casefold() for r in p["declarations"]]
+    globals_ = [r for group in context["globals"] for r in group["declarations"]]
+    for call in calls:
+        for scope in (locals_, globals_):
+            matches = [r for r in scope if r["name"].casefold() == call.instance.casefold()]
+            if matches:
+                if len(matches) == 1 and (block := blocks.get(matches[0]["data_type"].casefold())):
+                    call.check_in_outs(r["name"] for r in block["declarations"] if r["class_name"] == "VAR_IN_OUT")
+                break
+
+
 class GX3STContext:
     def __init__(self, project):
         self.cpu = project["cpu"]

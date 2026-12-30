@@ -4,7 +4,7 @@
 
 """Build the PLCopen document for a narrowly scoped GX Works3 import."""
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from xml.etree import ElementTree as ET
 
@@ -27,7 +27,7 @@ _CLASSES = {"VAR": "localVars", "VAR_INPUT": "inputVars", "VAR_OUTPUT": "outputV
 _POU_TYPES = {"program": "program", "function_block": "functionBlock", "function": "function"}
 _LOCAL_CLASSES = {"program": {"VAR"}, "function": {"VAR", "VAR_INPUT"},
                   "function_block": {"VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"}}
-_LD_FB_CLASSES = {"VAR", "VAR_INPUT", "VAR_OUTPUT"}
+_LD_FB_CLASSES = {"VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"}
 _LD_FB_SCALARS = {"BOOL", "INT", "DINT", "REAL"}
 _LD_TYPED_CPUS = {"R04ENCPU", "FX5U"}
 _PIN_MOVE = {"INT": "MOV", "WORD": "MOV", "DINT": "DMOV", "DWORD": "DMOV", "REAL": "EMOV"}
@@ -358,12 +358,12 @@ def ladder_fb_body(spec, cpu):
         structure = (cpu in _LD_TYPED_CPUS and gx3_name(dtype) and dtype.upper() not in _PRIMITIVES
                      and dtype.upper() != "STRING" and dtype.casefold() not in ST_LIBRARY_FB_TYPES)
         if (not structure and dtype.upper() not in _LD_FB_SCALARS
-                or bounds and cpu not in _LD_TYPED_CPUS
+                or (bounds or row.get("class") == "VAR_IN_OUT") and cpu not in _LD_TYPED_CPUS
                 or row.get("class", "VAR") not in _LD_FB_CLASSES
                 or row["name"].upper() in {"EN", "ENO"}):
             raise _ld_fb_label_error(spec, row, "is invalid. Use BOOL, INT, DINT, REAL or a declared structure "
-                                     "and arrays of these types (R04ENCPU/FX5U) with VAR_INPUT, VAR_OUTPUT or VAR. "
-                                     "EN/ENO are implicit.")
+                                     "and arrays of these types with VAR_INPUT, VAR_OUTPUT, VAR or VAR_IN_OUT. "
+                                     "Structures, arrays and VAR_IN_OUT require R04ENCPU/FX5U. EN/ENO are implicit.")
     report, lowered = plan_ladder_rungs(spec["rungs"], plc_model=cpu, force_mld=True)
     if report["error_count"]:
         raise ValueError(report["diagnostics"][0]["message"])
@@ -825,6 +825,7 @@ class _LdPin:
     kind: str
     structure: str | None = None
     bounds: tuple[tuple[int, int], ...] = ()
+    in_out: bool = False
 
     @property
     def composite(self):
@@ -865,14 +866,28 @@ def _ld_type(row, structures, owner):
     return _LdPin(kind, bounds=bounds)
 
 
-def _check_ld_operand(original, program, structures, operand, expected, pin, *, output, required=False):
+def _check_ld_operand(original, program, structures, operand, expected, pin, *, output, cpu, required=False):
     """Resolve a declared root and every subscript and member before comparing the full pin type."""
     path = structure_reference(operand)
     # A subscript expression can fail the constant-index grammar. Still identify
     # its root so that a scalar pin cannot silently skip a known array's bounds.
     name = path[0][0] if path else operand.split("[", 1)[0].split(".", 1)[0]
     root = _ld_variable(original, program, name, f"label for {pin}", required=False)
-    if not required and not expected.composite:
+    if expected.in_out:
+        pin = f"in_outs.{pin}"
+        output = True
+        if root is None and not required and not expected.composite:
+            family = "M" if expected.kind == "BOOL" else "D"
+            if re.fullmatch(f"{family}[0-9]+", operand, re.I):
+                if cpu is not None:
+                    device = parse_device_reference(operand, cpu)
+                    if not device or (expected.kind in {"DINT", "REAL"} and
+                                      not parse_device_reference(f"D{device['number'] + 1}", cpu)):
+                        raise ValueError(f"{pin}: {operand} exceeds the {expected.kind} device range.")
+                return None
+        if root is None:
+            raise ValueError(f"{pin} requires a writable {expected.data_type} operand, got {operand}.")
+    elif not required and not expected.composite:
         # Keep device, literal and simple scalar bindings on the existing scalar path.
         if root is None or (root[1].find("./{*}type/{*}array") is None and
                             not _derived_names(root[1]) & (structures or {}).keys()):
@@ -995,11 +1010,17 @@ def _ld_pou_pins(pou, section, structures=None):
 
 
 def _ld_fb_pins(pou, structures, *, allow_unconverted_fb=False):
-    if pou.find("./{*}interface/{*}inOutVars/{*}variable") is not None:
-        raise ValueError("LD calls with VAR_IN_OUT pins are unavailable.")
     inputs = _ld_pou_pins(pou, "inputVars", structures)
     outputs = _ld_pou_pins(pou, "outputVars", structures)
-    if any(pin.composite for pin in (*inputs.values(), *outputs.values())):
+    shared = _ld_pou_pins(pou, "inOutVars", structures)
+    if shared:
+        if structures is None:
+            raise ValueError(f"{pou.get('name')}: VAR_IN_OUT requires R04ENCPU/FX5U.")
+        for name, pin in shared.items():
+            if not pin.structure and pin.kind not in _LD_FB_SCALARS:
+                raise ValueError(f"{pou.get('name')}.{name}: unsupported VAR_IN_OUT type {pin.data_type}.")
+        inputs, outputs = _ordered_io_pins(pou, inputs, outputs, shared)
+    if shared or any(pin.composite for pin in (*inputs.values(), *outputs.values())):
         if pou.find("./{*}body/{*}LD") is not None:
             # A free-form canvas can also carry the LD marker.
             ladder_mld_contents(pou, allow_unconverted_fb=allow_unconverted_fb)
@@ -1007,8 +1028,36 @@ def _ld_fb_pins(pou, structures, *, allow_unconverted_fb=False):
             bodies = pou.findall(_tag("body"))
             if (len(bodies) != 1 or [x.tag for x in bodies[0] if x.tag != _tag("addData")] != [_tag("ST")]
                     or bodies[0].find("./{*}ST/{*}html") is None):
-                raise ValueError(f"{pou.get('name')} needs an ordinary LD or ST FB body for structure or array pins.")
+                raise ValueError(f"{pou.get('name')} needs an ordinary LD or ST FB body for typed pins.")
     return inputs, outputs
+
+
+def _ordered_io_pins(pou, inputs, outputs, shared):
+    # PLCopen groups declarations by class. GX Works3 interleaves the two
+    # appearances of inOutVars by their original row in each direction.
+    positions, seen = {}, set()
+    for section in ("inputVars", "outputVars", "inOutVars"):
+        for group in pou.findall(f"./{{*}}interface/{{*}}{section}"):
+            for row in group.findall(_tag("variable")):
+                name = row.get("name")
+                if name.casefold() in seen or name.upper() in {"EN", "ENO"}:
+                    raise ValueError(f"Ambiguous FB pin {pou.get('name')}.{name}.")
+                seen.add(name.casefold())
+                if section == "inOutVars" and any(_access_flags(row, group)):
+                    raise ValueError(f"VAR_IN_OUT pin {pou.get('name')}.{name} must be writable.")
+                lines = row.findall("./{*}addData/{*}data/{*}variableLineNumber")
+                if not lines and not inputs and not outputs:
+                    continue
+                if len(lines) != 1 or not lines[0].get("number", "").isdecimal():
+                    raise ValueError(f"Cannot determine VAR_IN_OUT pin order for {pou.get('name')}.{name}.")
+                positions[name] = int(lines[0].get("number"))
+    if positions and (len(positions) != len(seen) or len(set(positions.values())) != len(positions)):
+        raise ValueError(f"Ambiguous VAR_IN_OUT pin order for {pou.get('name')}.")
+
+    def ordered(ordinary):
+        pins = {**ordinary, **{name: replace(pin, in_out=True) for name, pin in shared.items()}}
+        return {name: pins[name] for name in sorted(pins, key=positions.__getitem__)} if positions else pins
+    return ordered(inputs), ordered(outputs)
 
 
 def _ld_transfer(pin, source, target):
@@ -1047,10 +1096,12 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
         typed = cpu is None or cpu in _LD_TYPED_CPUS
         inputs, outputs = _ld_fb_pins(definition, structures if typed else None, allow_unconverted_fb=True)
         actual_inputs, actual_outputs = _ld_fb_pins(observed, observed_structures if typed else None)
+        call.check_in_outs(key for key, pin in inputs.items() if pin.in_out)
         used_structures.update(_derived_names(definition) & structures.keys())
         pins = []
         for direction, declared, current, bindings in (("IN", inputs, actual_inputs, call.inputs),
                                                         ("OUT", outputs, actual_outputs, call.outputs)):
+            bindings = (*bindings, *call.in_outs)
             given = {key.casefold(): value for key, value in bindings}
             if (len(given) != len(bindings) or given.keys() - {key.casefold() for key in declared}
                     or list(current.items()) != list(declared.items())):
@@ -1084,11 +1135,11 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
             else:
                 src, dst = (value, alias) if incoming else (alias, value)
                 # The scoped import carries the requested locals. Globals stay in the original export.
-                before = _check_ld_operand(original, planned, structures, value, pin, alias, output=not incoming)
+                before = _check_ld_operand(original, planned, structures, value, pin, alias, output=not incoming, cpu=cpu)
                 if before is not None:
                     try:
                         after = _check_ld_operand(actual, program, observed_structures, value, pin, alias,
-                                                  output=not incoming, required=True)
+                                                  output=not incoming, cpu=cpu, required=True)
                     except ValueError as error:
                         raise ValueError(f"Native operand declaration differs for {value}: {error}") from error
                     used_structures.update(_check_operand_root(before, after, f"{alias}: {value}"))
@@ -1156,22 +1207,23 @@ def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False, check_
         yield from _ld_transfer(pin, left, right)
 
 
-def _ld_fb_call(original, program, call, structures):
+def _ld_fb_call(original, program, call, structures, cpu):
     instance, pou = _ld_fb_instance(original, program, call.instance)
     owner = f"{instance} ({pou.get('name')})"
     inputs, outputs = _ld_fb_pins(pou, structures, allow_unconverted_fb=True)
+    call.check_in_outs(key for key, pin in inputs.items() if pin.in_out)
     enabled = _ld_fb_enabled(pou)
     if not enabled and (call.enable or call.eno is not None):
         raise ValueError(f"{instance}'s FB declaration does not use EN/ENO.")
 
     def check_operand(operand, expected, alias, *, output):
-        _check_ld_operand(original, program, structures, operand, expected, alias, output=output)
+        _check_ld_operand(original, program, structures, operand, expected, alias, output=output, cpu=cpu)
 
     yield ";*;FB BLK START"
     if enabled:
         yield from call.enable or ("LD SM400",)
         yield f"OUT {instance}.EN"
-    yield from _ld_pin_moves(call.inputs, inputs, owner, instance=instance, check_operand=check_operand)
+    yield from _ld_pin_moves((*call.inputs, *call.in_outs), inputs, owner, instance=instance, check_operand=check_operand)
     yield f"FBCALL {pou.get('name')} ({instance})"
     if enabled:
         yield "EN IN:BOOL"
@@ -1182,7 +1234,7 @@ def _ld_fb_call(original, program, call, structures):
     if call.eno is not None:
         yield f"LD {instance}.ENO"
         yield f"OUT {call.eno}"
-    yield from _ld_pin_moves(call.outputs, outputs, owner, instance=instance, reading=True,
+    yield from _ld_pin_moves((*call.outputs, *call.in_outs), outputs, owner, instance=instance, reading=True,
                              check_operand=check_operand)
     yield ";*;FB BLK END"
 
@@ -1254,7 +1306,7 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
     new = []
     for line in ladder.instructions:
         if isinstance(line, LadderFbCall):
-            new.extend(_ld_fb_call(original, selected, line, structures))
+            new.extend(_ld_fb_call(original, selected, line, structures, cpu))
         elif isinstance(line, LadderFunCall):
             new.extend(_ld_fun_call(original, line))
         elif match := re.fullmatch(r"STB(\d+)", line):

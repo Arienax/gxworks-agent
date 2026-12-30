@@ -1340,12 +1340,21 @@ class GX3Authoring:
                 other_locals.append(label_group)
         declarations = _declarations(structs, global_labels, other_locals, new_pous)
         new_ld_fbs = tuple(spec for spec in new_pous or () if spec.get("language") == "ladder")
-        if new_ld_fbs and ladder is not None:
+        if new_pous and ladder is not None:
             from gx3.ld_mld import LadderFbCall
+            from gx3.st_context import check_draft_in_outs
+
+            calls = [line for line in ladder.instructions if isinstance(line, LadderFbCall)]
+            if calls and pou:
+                try:
+                    check_draft_in_outs(draft_labels, pou, calls, {s["name"].casefold() for s in new_pous})
+                except ValueError as error:
+                    raise ToolPreconditionError("invalid_ladder_import", f"{error} {_KEEP_LANGUAGE}",
+                                                next_actions=[read_ld]) from error
 
             # A definition not yet called can export an empty bodyMLD. Keep that
             # intermediate save private and require both complete final exports.
-            if any(isinstance(line, LadderFbCall) for line in ladder.instructions):
+            if new_ld_fbs and calls:
                 declarations["stage_ladder_calls"] = True
         if ld_rungs is None and not operations and not device_comments and not declarations:
             raise ToolPreconditionError("INVALID_ARGUMENTS", "请至少提供一项编辑。")

@@ -597,6 +597,161 @@ def test_array_scope_does_not_enable_unconfirmed_cpu_or_derived_elements():
             _call_readback(original, [_array_call()])
 
 
+def _inout_xml(dtype="INT", *, cpu="FX5U", language="ladder", actual=None):
+    args = _robot_declarations()
+    fb, = args["new_pous"]
+    fb["local_labels"] = [dict(name=n, data_type=t, **{"class": k}) for n, t, k in [
+        ("bFirst", "BOOL", "VAR_INPUT"), ("refFirst", dtype, "VAR_IN_OUT"), ("bStatus", "BOOL", "VAR_OUTPUT"),
+        ("iSeed", "INT", "VAR_INPUT"), ("refSecond", dtype, "VAR_IN_OUT"), ("iResult", "INT", "VAR_OUTPUT")]]
+    fb["rungs"] = [dict(outputs=[dict(op="MOV", args=["iSeed", "iResult"])])]
+    if language == "st":
+        del fb["rungs"]
+        fb.update(language="st", st_text="iResult := iSeed;")
+    args["global_labels"].extend(dict(name=n, data_type=actual or dtype) for n in ("vFirst", "vSecond"))
+    args["local_labels"] = [dict(pou="MainPou", declarations=[dict(name="RobotA", data_type=fb["name"])])]
+    preflight_st_declarations(cpu, dict(pous=[dict(name="MainPou", kind="program")]), **args)
+    return ET.fromstring(declaration_import_xml(project(), cpu, **args))
+
+
+def _inout_call(first="vFirst", second="vSecond"):
+    return dict(fb_call=dict(instance="RobotA", in_outs={"refSecond": second, "RefFirst": first}))
+
+
+@pytest.mark.parametrize("cpu", ["R04ENCPU", "FX5U"])
+@pytest.mark.parametrize("language", ["ladder", "st"])
+@pytest.mark.parametrize("dtype,header,move", [
+    ("BOOL", "BOOL", "OUT"), ("INT", "INT", "MOV"), ("DINT", "DINT", "DMOV"), ("REAL", "REAL", "EMOV"),
+    ("ST_RobotIn", "ST_RobotIn", "MOVE"), ("ARRAY[0..7] OF BOOL", "BOOL(0..7)", "MOVE"),
+    ("ARRAY[0..1,0..2] OF INT", "INT(0..1,0..2)", "MOVE"),
+    ("ARRAY[0..2] OF ST_RobotIn", "ST_RobotIn(0..2)", "MOVE")])
+def test_inout_both_directions_follow_native_declaration_rows(cpu, language, dtype, header, move):
+    original = _inout_xml(dtype, cpu=cpu, language=language)
+    actual, lines, check = _call_readback(original, [_inout_call()], cpu=cpu)
+    assert check()["connected_pins"] == 5
+    assert lines[7:17] == ("FBCALL FB_RobotCtrl (RobotA)", "EN IN:BOOL", "bFirst IN:BOOL",
+                            f"refFirst IN:{header}", "iSeed IN:INT", f"refSecond IN:{header}",
+                            "ENO OUT:BOOL", f"refFirst OUT:{header}", "bStatus OUT:BOOL", f"refSecond OUT:{header}")
+    assert lines[17] == "iResult OUT:INT"
+    for i, suffix in enumerate(("First", "Second")):
+        value, pin = "v" + suffix, "RobotA.ref" + suffix
+        for start, left, right in ((3, value, pin), (18, pin, value)):
+            expected = (f"LD {left}", f"OUT {right}") if move == "OUT" else ("LD TRUE", f"{move} {left} {right}")
+            assert lines[start + 2*i:start + 2*i + 2] == expected
+    actual.find(".//{*}variable[@name='refFirst']//{*}variableLineNumber").set("number", "9")
+    with pytest.raises(ValueError, match="declarations"):
+        check()
+
+
+@pytest.mark.parametrize("dtype", ["BOOL", "ST_RobotIn", "ARRAY[0..1,0..2] OF INT"])
+@pytest.mark.parametrize("field", [None, "inputs", "outputs"])
+def test_inout_cannot_be_omitted_or_bound_on_an_optional_side(dtype, field):
+    call = _inout_call()
+    missing = call["fb_call"]["in_outs"].pop("RefFirst")
+    if field:
+        call["fb_call"][field] = {"refFirst": missing}
+    with pytest.raises(ValueError, match="in_outs.*refFirst|refFirst.*in_outs"):
+        _call_readback(_inout_xml(dtype), [call])
+
+
+@pytest.mark.parametrize("value", ["TRUE", "FALSE", "K5", "H0A", "E1.5", "aGrid[idx]", 11, 2.5, "vFirst+1"])
+def test_inout_ladder_planner_rejects_literals_and_expressions(value):
+    report, ladder = plan_ladder_rungs([_inout_call(value)], plc_model="FX5U")
+    assert report["error_count"] and ladder is None
+    assert "in_outs" in str(report["diagnostics"]) and "RefFirst" in str(report["diagnostics"])
+
+
+def test_inout_binding_names_are_case_insensitive_and_distinct():
+    call = _inout_call()
+    call["fb_call"]["in_outs"]["REFFIRST"] = "vSecond"
+    report, ladder = plan_ladder_rungs([call], plc_model="FX5U")
+    assert report["error_count"] and ladder is None and "REFFIRST" in str(report["diagnostics"])
+    call["fb_call"]["in_outs"] = dict(refFirst="vFirst", refSecond="vSecond", iSeed="D1")
+    with pytest.raises(ValueError, match="in_outs.*iSeed"):
+        _call_readback(_inout_xml(), [call])
+
+
+@pytest.mark.parametrize("dtype,operand", [
+    ("BOOL", "M0"), ("INT", "D10"), ("DINT", "D12"), ("REAL", "D14"),
+    ("BOOL", "g_stRB_In[1].bEnable"), ("ST_RobotIn", "g_stRB_In[1]"),
+    ("ARRAY[0..1] OF INT", "g_stRB_In[1].iHistory")])
+def test_inout_aliases_bind_the_same_writable_operand_twice(dtype, operand):
+    _, _, check = _call_readback(_inout_xml(dtype), [_inout_call(operand, operand)])
+    assert check()["connected_pins"] == 5
+
+
+@pytest.mark.parametrize("dtype,operand", [
+    ("INT", "M0"), ("BOOL", "D0"), ("BOOL", "X0"), ("DINT", "D999999"), ("INT", "UnknownName"),
+    ("ARRAY[0..1,0..2] OF INT", "D0"), ("ST_RobotIn", "g_stRB_In"), ("BOOL", "g_stRB_In[1].iCmd")])
+def test_inout_rejects_untyped_storage_or_wrong_kind(dtype, operand):
+    with pytest.raises(ValueError, match="in_outs.*refFirst"):
+        _call_readback(_inout_xml(dtype), [_inout_call(operand)])
+
+
+@pytest.mark.parametrize("dtype", ["INT", "ST_RobotIn", "ARRAY[0..2] OF ST_RobotIn"])
+@pytest.mark.parametrize("where", [".//{*}globalVars", ".//{*}variable[@name='vFirst']"])
+@pytest.mark.parametrize("attr", ["constant", "readOnly"])
+def test_inout_requires_writable_actual_on_import_and_readback(dtype, where, attr):
+    original = _inout_xml(dtype)
+    actual, _, check = _call_readback(original, [_inout_call()])
+    actual.find(where).set(attr, "true")
+    with pytest.raises(ValueError, match="writable"):
+        check()
+    original.find(where).set(attr, "1")
+    with pytest.raises(ValueError, match="writable"):
+        _call_readback(original, [_inout_call()])
+
+
+@pytest.mark.parametrize("side", ["in", "out", "both", "header", "bounds", "class", "element"])
+def test_inout_independent_readback_catches_changed_binding_type_or_direction(side):
+    original = _inout_xml("ARRAY[0..2] OF ST_RobotIn")
+    actual, _, check = _call_readback(original, [_inout_call()])
+    if side == "bounds":
+        actual.find(".//{*}variable[@name='vFirst']//{*}dimension").set("lower", "1")
+    elif side == "class":
+        actual.find(".//{*}inOutVars").tag = "{http://www.plcopen.org/xml/tc6_0201}localVars"
+    elif side == "element":
+        actual.find(".//{*}variable[@name='iHistory']//{*}dimension").set("upper", "4")
+    else:
+        for ins in actual.findall(".//{*}pou[@name='MainPou']//{*}instruction"):
+            s = ins.get("content")
+            if side == "header" and s.startswith("refFirst OUT:"):
+                ins.set("content", s.replace("OUT:", "IN:"))
+            if (side in {"in", "both"} and s.startswith("MOVE v") or
+                    side in {"out", "both"} and s.startswith("MOVE RobotA.")):
+                ins.set("content", s.replace("vFirst", "_tmp").replace("vSecond", "vFirst").replace("_tmp", "vSecond"))
+    with pytest.raises(ValueError):
+        check()
+
+
+@pytest.mark.parametrize("dtype", ["WORD", "DWORD", "TIME", "ARRAY[0..2] OF WORD", "TON"])
+def test_inout_excludes_unverified_st_types_and_unsupported_cpus(dtype):
+    with pytest.raises(ValueError, match="R04ENCPU/FX5U"):
+        _inout_xml("BOOL", cpu="R04CPU")
+    with pytest.raises(ValueError):
+        _call_readback(_inout_xml(dtype, language="st"), [_inout_call()])
+
+
+@pytest.mark.parametrize("formal,actual", [
+    ("ARRAY[0..3] OF INT", "ARRAY[1..4] OF INT"),
+    ("ARRAY[0..1,0..2] OF INT", "ARRAY[0..5] OF INT"),
+    ("ARRAY[0..1,0..2] OF INT", "ARRAY[0..2,0..1] OF INT")])
+def test_inout_preserves_ordered_bounds_even_when_storage_size_matches(formal, actual):
+    with pytest.raises(ValueError, match="in_outs.*expected ARRAY"):
+        _call_readback(_inout_xml(formal, actual=actual), [_inout_call()])
+
+
+def test_inout_member_flags_and_ambiguous_order_prevent_import():
+    original = _inout_xml("INT")
+    first = original.find(".//{*}variable[@name='refFirst']//{*}variableLineNumber")
+    first.set("number", "1")
+    with pytest.raises(ValueError, match="pin order"):
+        _call_readback(original, [_inout_call()])
+    first.set("number", "2")
+    original.find(".//{*}variable[@name='iCmd']").set("readOnly", "true")
+    with pytest.raises(ValueError, match="writable"):
+        _call_readback(original, [_inout_call(first="g_stRB_In[1].iCmd")])
+
+
 def test_composite_pins_do_not_enable_library_fbs_or_fun_calls():
     original = _robot_xml("FX5U", "st")
     _, body = plan_ladder_rungs([_robot_call()], plc_model="FX5U")

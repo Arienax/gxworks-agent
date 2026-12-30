@@ -555,6 +555,24 @@ def test_whole_array_native_cold_checks_prevent_publication(fake_adapter, tmp_pa
     assert result.code == "declaration_readback_mismatch" and result.readback_diff["reason"] and not output.exists()
 
 
+@pytest.mark.parametrize("name,attr,value", [("vFirst", "readOnly", "true"), ("vSecond", "constant", "1"),
+                                             ("vSecond", "lower", "1"), ("iHistory", "upper", "9")])
+def test_ladder_cold_inout_operands_are_checked_before_publish(fake_adapter, tmp_path, monkeypatch, name, attr, value):
+    from test_gx3_ladder_fb import _inout_xml, _inout_call
+    from gx3.ld_mld import plan_ladder_rungs
+
+    original = _inout_xml("ARRAY[0..2] OF ST_RobotIn")
+    source, output, _ = _ladder_xml_project(tmp_path, monkeypatch, original, "FB_RobotCtrl")
+    xpath = f".//{{*}}variable[@name='{name}']" + ("//{*}dimension" if attr in {"lower", "upper"} else "")
+    monkeypatch.setenv("GX3_FAKE_COLD_CHANGE", json.dumps([xpath, attr, value]))
+    controller, _ = fake_adapter
+    _, ladder = plan_ladder_rungs([_inout_call()], plc_model="FX5U")
+    result = controller.import_ladder_and_reopen(source, output, ladder, plc_model="FX5U", pou_name="MainPou")
+    assert result.compile.errors == 0 and result.cold_reopen.status == "passed"
+    assert result.code == "declaration_readback_mismatch" and not output.exists()
+    assert ("ST_RobotIn" if name == "iHistory" else name) in result.readback_diff["reason"]
+
+
 def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, tmp_path, monkeypatch):
     from gx3.ld_mld import LadderMld
 

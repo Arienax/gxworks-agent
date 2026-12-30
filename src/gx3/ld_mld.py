@@ -51,6 +51,25 @@ class LadderFbCall:
     outputs: tuple[tuple[str, str], ...]
     enable: tuple[str, ...]
     eno: str | None
+    in_outs: tuple[tuple[str, str], ...] = ()
+
+    def check_in_outs(self, names):
+        """Unlike optional inputs and outputs, each bidirectional pin needs one binding."""
+        required = {n.casefold(): n for n in names}
+        for field, bindings in (("inputs", self.inputs), ("outputs", self.outputs)):
+            for name, _ in bindings:
+                if name.casefold() in required:
+                    raise ValueError(f"{self.instance}.{name} is VAR_IN_OUT. Use in_outs instead of {field}.")
+        seen = set()
+        for name, _ in self.in_outs:
+            key = name.casefold()
+            if key in seen or key not in required:
+                issue = "duplicate" if key in seen else "unknown"
+                raise ValueError(f"{self.instance}.in_outs has a {issue} VAR_IN_OUT pin {name}.")
+            seen.add(key)
+        missing = [name for key, name in required.items() if key not in seen]
+        if missing:
+            raise ValueError(f"{self.instance}.in_outs missing VAR_IN_OUT: {', '.join(missing)}.")
 
 
 @dataclass(frozen=True)
@@ -420,17 +439,28 @@ def _call_pins(values, cpu, path):
 def _fb_call(call, conditions, cpu, path):
     from plc.ir import lower_rung_instructions
 
-    _fields(call, {"instance", "inputs", "outputs", "eno"}, path)
+    _fields(call, {"instance", "inputs", "outputs", "in_outs", "eno"}, path)
     instance = _call_name(call.get("instance"), path + ".instance")
     inputs = _call_pins(call.get("inputs", {}), cpu, path + ".inputs")
     outputs = _call_pins(call.get("outputs", {}), cpu, path + ".outputs")
+    in_outs = _call_pins(call.get("in_outs", {}), cpu, path + ".in_outs")
+    seen = set()
+    for name, value in in_outs:
+        key = name.casefold()
+        field = f"{path}.in_outs.{name}"
+        _require(key not in seen, field, "GX3_LD_CALL_PINS",
+                 f"in_outs 重复绑定了 {name}。", "同名引脚不区分大小写，请只绑定一次。")
+        seen.add(key)
+        _require(structure_reference(value) and not _INTEGER_LITERAL.fullmatch(value)
+                 and not _REAL_LITERAL.fullmatch(value) and value.upper() not in {"TRUE", "FALSE"},
+                 field, "GX3_LD_CALL_PINS", f"in_outs.{name} 需要可写实参。", "请使用可写标签、常量下标成员或匹配的软元件。")
     eno = _operand(call["eno"], cpu, path + ".eno") if "eno" in call else None
     enable = ()
     if conditions != []:
         shared = _conditions(conditions, cpu, path.removesuffix(".fb_call") + ".conditions")
         instructions = lower_rung_instructions(dict(shared_inputs=shared), preserve_operand_case=True)
         enable = tuple(" ".join((row["op"], *row["args"])) for row in instructions)
-    return LadderFbCall(instance, inputs, outputs, enable, eno)
+    return LadderFbCall(instance, inputs, outputs, enable, eno, in_outs)
 
 
 def _fun_call(call, cpu, path):

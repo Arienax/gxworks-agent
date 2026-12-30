@@ -929,7 +929,7 @@ def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
         ref = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
         for data_type, category in [("ST_Status", "VAR_INPUT"), ("ST_Missing", "VAR_INPUT"), ("ARRAY[0..3] OF WORD", "VAR"),
                                     ("ARRAY[0..2] OF ST_RobotIn", "VAR_OUTPUT"), ("WORD", "VAR_INPUT"),
-                                    ("TIME", "VAR"), ("STRING[16]", "VAR_OUTPUT"), ("BOOL", "VAR_IN_OUT"),
+                                    ("TIME", "VAR"), ("STRING[16]", "VAR_OUTPUT"), ("DWORD", "VAR_IN_OUT"),
                                     ("ST_RobotIn", "VAR_IN_OUT")]:
             fb = _spec()
             fb["local_labels"][0].update({"data_type": data_type, "class": category})
@@ -947,6 +947,36 @@ def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
         assert wrong["code"] == "INVALID_ARGUMENTS" and "function_block" in wrong["message"]
         assert "用户确认" in wrong["message"] and wrong["next_actions"][0]["tool"] == "edit_gx3_project"
         assert not output_path.exists()
+
+    _run(tmp_path, exercise)
+
+
+def test_mcp_ld_inout_draft_reports_missing_pin_before_native_import(tmp_path, monkeypatch):
+    from tests.test_gx3_ladder_fb import _spec
+
+    monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
+    source, dest = tmp_path / "source.gx3", tmp_path / "result.gx3"
+    source.write_bytes(blank_ladder(tmp_path))
+    monkeypatch.setattr("application.gx3_authoring._native_adapter", lambda: pytest.fail("unexpected native write"))
+
+    async def exercise(client, call, tools):
+        fb = _spec()
+        fb["local_labels"][0]["class"] = "VAR_IN_OUT"
+        ref = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
+        args = dict(gx3_ref=ref, output_path=str(dest), new_pous=[fb],
+                    local_labels=[dict(pou="ProgPou", declarations=[dict(name="RunA", data_type="KeepRun")])],
+                    ld_rungs=dict(source="ProgPou", rungs=[dict(fb_call=dict(instance="RunA"))]))
+        validator = Draft202012Validator(tools["edit_gx3_project"].input_schema)
+        for fields in ({}, {"inputs": {"RequestBit": "M10"}}, {"outputs": {"RequestBit": "M10"}}):
+            args["ld_rungs"]["rungs"][0]["fb_call"] = dict(instance="RunA", **fields)
+            validator.validate(args)
+            error = await call("edit_gx3_project", **args)
+            assert error["code"] == "invalid_ladder_import" and not dest.exists()
+            assert all(text in error["message"] for text in ("in_outs", "RequestBit", "用户确认"))
+        node = args["ld_rungs"]["rungs"][0]["fb_call"] = dict(instance="RunA", in_outs={"RequestBit": "M10"})
+        validator.validate(args)
+        node["in_outs"]["RequestBit"] = 1
+        assert not validator.is_valid(args)
 
     _run(tmp_path, exercise)
 

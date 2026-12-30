@@ -286,9 +286,13 @@ def _register_gx3_authoring_tools(registry):
                     "用 inputs/outputs 按引脚名绑定操作数。由 new_pous 创建的 FB 启用 EN/ENO。"
                     "R04ENCPU、FX5U 的普通 LD 或 ST FB 结构体引脚接同类型标签或单个数组元素（如 g_stRB_In[1]），"
                     "g_stRB_In[1].bEnable 接 BOOL。整数组引脚接元素类型、维数和每维上下界一致的数组标签。"
+                    "这两种 CPU 的 VAR_IN_OUT 须逐针填入 in_outs，调用前读入、调用后写回同一实参。"
                     "启用 EN/ENO 的 FB 由顶层 conditions 接 EN，省略或 [] 时以 SM400 接 EN，"
                     "用 eno 绑定 ENO 的位软元件或标签。", "properties": {
-                        "instance": text, "inputs": call_pins, "outputs": call_pins, "eno": text},
+                        "instance": text, "inputs": call_pins, "outputs": call_pins,
+                        "in_outs": {"type": "object", "maxProperties": 64, "additionalProperties": text,
+                                    "description": "VAR_IN_OUT 引脚名到可写实参。可用同类型标签或成员，BOOL 可接 M，INT、DINT、REAL 可接 D。"},
+                        "eno": text},
                     "required": ["instance"], "additionalProperties": False},
         "fun_call": {"type": "object", "description": "独占梯级调用无 EN/ENO 的自定义 Function。"
                      "用 inputs 按引脚名绑定全部输入，用 result 指定返回值目标。省略顶层 conditions。",
@@ -344,7 +348,8 @@ def _register_gx3_authoring_tools(registry):
     edit_pous = {**declarations["new_pous"], "items": {"oneOf": [declarations["new_pous"]["items"], ladder_fb]},
                  "description": "ST 用 st_text。普通 LD FB 填 function_block、language=ladder、local_labels 和 rungs，"
                                 "VAR_INPUT、VAR_OUTPUT、VAR 可声明 BOOL、INT、DINT、REAL，"
-                                "R04ENCPU、FX5U 还可用已声明的结构体名及这些类型的一至三维数组。EN/ENO 隐式提供。定义不进扫描任务，"
+                                "R04ENCPU、FX5U 还可用已声明的结构体名及这些类型的一至三维数组，也可声明 VAR_IN_OUT。"
+                                "EN/ENO 隐式提供。定义不进扫描任务，"
                                 "在同一请求用 Program 的局部实例和 fb_call 接线。"}
 
     def flag(default=False):
