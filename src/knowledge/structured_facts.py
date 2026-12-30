@@ -116,33 +116,28 @@ def _owner_spellings(connection, tokens, plc_model):
             if len(targets) == 1 or name in targets}
 
 
-def _merge_owner_spellings(instructions, aliases, excluded, *, plc_model, query, positive, has_spec):
+def _merge_owner_spellings(instructions, aliases, excluded, *, plc_model, selected, current, negative):
     """Canonicalize indexed spellings without promoting a selected instance to an explicit request."""
-    from knowledge.analysis_router import negative_requirement_text
-
     mapping = {item['requested_alias']: item for item in aliases
                if item.get('target_resolution') == 'declared_source_opcode'
                and item.get('requested_alias') and item['requested_alias'] != item['opcode']}
-    selected = [r['opcode'] for r in instructions if '_' in r['opcode']] if has_spec else []
-    negative = _owner_tokens(negative_requirement_text(query))
     if selected or negative:
         _, _, db, _, meta = _runtime('instruction')
         if db is not None and meta.get('owner_store_serialization') == 'instruction-owner-store-v1':
-            current = _owner_tokens(positive) if negative else []
             names = _owner_spellings(db, list(dict.fromkeys(selected + current + negative)), plc_model)
             for name in selected:
                 if name in names and name != names[name]:
                     mapping.setdefault(name, {'opcode': names[name], 'base_opcode': names[name]})
             blocked = {names[n] for n in negative if n in names}
             wanted = {names[n] for n in current if n in names}
-            excluded = (excluded | blocked) - wanted
+            excluded = ({names.get(n, n) for n in excluded} | blocked) - wanted
     if not mapping:
-        return [r for r in instructions if r['opcode'] not in excluded], excluded
+        return instructions, excluded
     merged, seen = [], set()
     for original in instructions:
         row = {**original, **mapping.get(original['opcode'], {})}
         key = row['opcode'], tuple(row['operands']) if 'operands' in row else None
-        if key not in seen and row['opcode'] not in excluded:
+        if key not in seen:
             merged.append(row)
             seen.add(key)
     instances = {row['opcode'] for row in merged if 'operands' in row}
@@ -151,7 +146,7 @@ def _merge_owner_spellings(instructions, aliases, excluded, *, plc_model, query,
 
 def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, language=None):
     """Return exact fact identities without retrieving any manual prose."""
-    from knowledge.analysis_router import excluded_instruction_names, route_analysis_request
+    from knowledge.analysis_router import excluded_instruction_names, negative_requirement_text, route_analysis_request
     from knowledge.instruction_facts import instruction_fact_targets
     from knowledge.motion_intent import LITERAL_NAMES, rejects_motion_control
     from plc.device_identity import canonical_reference_device
@@ -170,8 +165,9 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
     scoped_query = query
     if plc_model and re.match(r'^\s*' + re.escape(str(plc_model)) + r'\s*[:：]', str(query), re.I):
         scoped_query = re.sub(r'^\s*' + re.escape(str(plc_model)) + r'\s*[:：]\s*', '', str(query), count=1, flags=re.I)
+    scoped_text = _instruction_query_text(scoped_query)
     route = route_analysis_request(
-        _instruction_query_text(scoped_query),
+        scoped_text,
         confirmed_context=None,
         resolve_opcode=DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form,
     )
@@ -181,13 +177,17 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         entity_query = KnowledgeQuery(entity_query, precompiled=getattr(query, 'precompiled', False),
                                       metadata=query.metadata, truncated=getattr(query, 'truncated', False))
     excluded = excluded_instruction_names(scoped_query)
-    instructions = [target for target in instruction_fact_targets(entity_query, spec)
-                    if target['opcode'] not in excluded]
+    instructions = instruction_fact_targets(entity_query, spec)
+    selected = [row['opcode'] for row in instructions] if spec else []
+    negative = _owner_tokens(negative_requirement_text(scoped_text))
+    current = _owner_tokens(route.query_text) if negative else []
+    # A confirmed spelling may be absent from the unscoped registry, even when explicitly excluded.
+    excluded.update(set(negative).intersection(selected).difference(current))
     try:
         alias_targets = _declared_instruction_alias_targets(route.query_text, plc_model=plc_model)
         instructions, excluded = _merge_owner_spellings(
-            instructions, alias_targets, excluded, plc_model=plc_model, query=_instruction_query_text(scoped_query),
-            positive=route.query_text, has_spec=bool(spec))
+            instructions, alias_targets, excluded, plc_model=plc_model,
+            selected=selected, current=current, negative=negative)
     except (OSError, sqlite3.Error):
         # Alias enrichment is optional during query planning. A missing,
         # corrupt, or unhydrated index must not discard explicit identities or
@@ -195,6 +195,8 @@ def structured_fact_targets(query, confirmed_spec=None, *, plc_model=None, langu
         # existing diagnostic boundary; it is not made successful here.
         index_access.close_thread_connection()
         alias_targets = []
+    # Apply exclusions once, after model-specific resolution or with literal names if the index failed.
+    instructions = [row for row in instructions if row['opcode'] not in excluded]
     identified = {str(row.get("opcode") or "").upper() for row in instructions}
     named_owners = {t['opcode'] for t in alias_targets if t.get('target_resolution') == 'declared_source_opcode'}
     for target in alias_targets:

@@ -92,17 +92,22 @@ def test_selection_is_distinct_from_comparing_numbers():
 @pytest.fixture
 def spelling_index(monkeypatch):
     from knowledge import structured_facts
-    from knowledge.runtime_fact_publication import _SCHEMA_SQL
+    from knowledge.runtime_fact_publication import _SCHEMA_SQL, _index_instruction_names
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
 
     with closing(sqlite3.connect(':memory:')) as db:
         db.row_factory = sqlite3.Row
         db.executescript(_SCHEMA_SQL)
         for cpu, op, token in [('FX5U', 'CHECK.ONE', 'CHECK_ONE'), ('FX5U', 'CHECK.TWO', 'CHECK_TWO'),
-                               ('FX5UC', 'CHECK.OTHER', 'CHECK_ONE'), ('FX5UC', 'CHECK.TWO', 'CHECK_TWO')]:
+                               ('FX5UC', 'CHECK.OTHER', 'CHECK_ONE'), ('FX5UC', 'CHECK.TWO', 'CHECK_TWO'),
+                               ('FX5U', 'TEST.EXAMPLE', 'ALPHA'), ('FX5UC', 'TEST.OTHER', 'ALPHA')]:
             key = cpu + ':' + op
             db.execute('INSERT INTO facts VALUES (?,?,?,?,?,?)', (key, 'instruction', op, cpu, key, '{}'))
-            db.executemany('INSERT INTO entity_index VALUES (?,?)', [(name, key) for name in (token, op)])
+            scope = {'models': [cpu], 'forms': [op]}
+            _index_instruction_names(db, key, {'target_model': cpu, 'opcode': op, 'facts': [
+                _fact('identity.form', {'st_name': token}, scope=scope),
+                _fact('parameters.st_signature', {'call_form': token.lower()}, scope={**scope, 'languages': ['st']}),
+            ]})
         # Simulate an unscoped catalogue recognizing the spelling on another CPU.
         original = DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form
 
@@ -143,20 +148,69 @@ def test_alias_does_not_pick_an_arbitrary_model_or_drop_operands(spelling_index)
         ('CHECK.ONE', ['D0'], 'generation_contract'), ('CHECK.ONE', ['D2'], 'generation_contract')]
 
 
+@pytest.mark.parametrize('alias, owner', [('CHECK_ONE', 'CHECK.ONE'), ('ALPHA', 'TEST.EXAMPLE')])
 @pytest.mark.parametrize('query, expected', [
-    ('', ['CHECK.ONE']), ('CHECK.ONE', ['CHECK.ONE']),
-    ('不要 CHECK.ONE，改用 CHECK_TWO', ['CHECK.TWO']),
-    ('不要 CHECK_ONE，改用 CHECK_TWO', ['CHECK.TWO']),
-    ('不要 CHECK.ONE，改用 CHECK_ONE', ['CHECK.ONE']),
+    ('', 'selected'), ('{alias}', 'named'), ('{owner}', 'named'),
+    ('不要 {alias}，改用 {owner}', 'named'), ('不要 {owner}，改用 {alias}', 'named'),
+    ('不要 {alias}', 'excluded'), ('不要 {owner}', 'excluded'),
+    ('不要 {alias}，改用 CHECK_TWO', 'replaced'), ('不要 {owner}，改用 CHECK_TWO', 'replaced'),
 ])
-def test_confirmed_alias_keeps_its_instance_and_honors_exclusions(spelling_index, query, expected):
+def test_confirmed_alias_keeps_its_instance_and_honors_exclusions(spelling_index, alias, owner, query, expected):
     spec = {'selected_approach': {'generation_contract': {
-        'instruction_instances': [{'opcode': 'CHECK_ONE', 'operands': ['D0']}]}}}
-    result = spelling_index.structured_fact_targets(query, spec, plc_model='FX5U')
-    assert [row['opcode'] for row in result['instructions']] == expected
-    if expected == ['CHECK.ONE']:
-        assert result['instructions'][0]['operands'] == ['D0']
-        assert result['_instruction_origins']['CHECK.ONE'] == ('named' if query else 'selected')
+        'instruction_instances': [{'opcode': alias, 'operands': ['D0']}]}}}
+    query = query.format(alias=alias, owner=owner)
+    result = spelling_index.structured_fact_targets(query, spec, plc_model='FX5U', language='st')
+    if expected == 'excluded':
+        assert result['instructions'] == [] and result['_instruction_origins'] == {}
+    elif expected == 'replaced':
+        row, = result['instructions']
+        assert row['opcode'] == 'CHECK.TWO' and 'operands' not in row and 'instance_source' not in row
+        assert result['_instruction_origins'] == {'CHECK.TWO': 'named'}
+    else:
+        row, = result['instructions']
+        assert row['opcode'] == row['base_opcode'] == owner
+        assert row['operands'] == ['D0'] and row['instance_source'] == 'generation_contract'
+        assert result['_instruction_origins'] == {owner: expected}
+    assert result['_excluded_instructions'] == ([owner] if expected in ('excluded', 'replaced') else [])
+
+
+@pytest.mark.parametrize('alias, owner', [('CHECK_ONE', 'CHECK.ONE'), ('ALPHA', 'TEST.EXAMPLE')])
+def test_owner_merge_deduplicates_only_identical_calls(spelling_index, alias, owner):
+    spec = {'selected_approach': {
+        'generation_contract': {'instruction_instances': [{'opcode': alias, 'operands': ['D0']}]},
+        'implementation_preferences': {'instruction_instances': [
+            {'opcode': owner, 'operands': ['D0']}, {'opcode': owner, 'operands': ['D2']}]}}}
+    result = spelling_index.structured_fact_targets(f'不要 {alias}，改用 {owner}', spec, plc_model='FX5U', language='st')
+    assert [(r['opcode'], r['operands'], r['instance_source']) for r in result['instructions']] == [
+        (owner, ['D0'], 'generation_contract'), (owner, ['D2'], 'implementation_preferences')]
+    assert result['_instruction_origins'] == {owner: 'named'}
+
+
+@pytest.mark.parametrize('cpu, expected', [('FX5UC', 'TEST.OTHER'), ('FX3U', 'ALPHA'), (None, 'ALPHA')])
+def test_selected_plain_alias_respects_model_and_preserves_unmapped_names(spelling_index, cpu, expected):
+    spec = {'selected_approach': {'generation_contract': {'instruction_instances': [
+        {'opcode': 'ALPHA', 'operands': ['D0']}, {'opcode': 'UNMAPPED.OP', 'operands': ['D1']}]}}}
+    result = spelling_index.structured_fact_targets('', spec, plc_model=cpu, language='st')
+    assert [(r['opcode'], r['operands'], r['instance_source']) for r in result['instructions']] == [
+        (expected, ['D0'], 'generation_contract'), ('UNMAPPED.OP', ['D1'], 'generation_contract')]
+    assert result['_instruction_origins'] == {expected: 'selected', 'UNMAPPED.OP': 'selected'}
+
+
+@pytest.mark.parametrize('failure', [None, sqlite3.OperationalError, OSError])
+@pytest.mark.parametrize('alias', ['CHECK_ONE', 'ALPHA'])
+def test_missing_owner_index_keeps_literal_exclusions(spelling_index, monkeypatch, failure, alias):
+    def unavailable(kind=None):
+        if failure:
+            raise failure('index unavailable')
+        return None, None, None, None, {}
+
+    monkeypatch.setattr(spelling_index, '_runtime', unavailable)
+    spec = {'selected_approach': {'generation_contract': {'instruction_instances': [
+        {'opcode': alias, 'operands': ['D0']}, {'opcode': 'UNMAPPED.OP', 'operands': ['D2']}]}}}
+    result = spelling_index.structured_fact_targets(f'不要 {alias}', spec, plc_model='FX5U', language='st')
+    row, = result['instructions']
+    assert (row['opcode'], row['operands'], row['instance_source']) == ('UNMAPPED.OP', ['D2'], 'generation_contract')
+    assert result['_instruction_origins'] == {'UNMAPPED.OP': 'selected'}
 
 
 def test_alias_is_not_a_width_decision_and_explicit_calls_stay_named():
