@@ -170,6 +170,7 @@ class ToolRegistry:
                     "next_actions": [],
                 },
             }
+        decoded = {}
         try:
             decoded = self._decode_arguments(arguments)
             if name == 'create_program_candidate':
@@ -186,6 +187,12 @@ class ToolRegistry:
             if definition.name in {'execute_native_engineering', 'create_fbd_candidate', 'create_st_candidate'} | NATIVE_INSPECTION_TOOL_NAMES:
                 _validate_engineering_input(definition.name, definition.parameters, decoded)
         except ValueError as error:
+            if definition.name in {"create_gx3_project", "edit_gx3_project", "validate_gx3_ladder"}:
+                from application.gx3_authoring import ladder_argument_error
+
+                guidance = ladder_argument_error(definition.name, decoded, error)
+                if guidance is not None:
+                    return {"ok": False, "tool": definition.name, "error": guidance.payload()}
             return {
                 "ok": False,
                 "tool": definition.name,

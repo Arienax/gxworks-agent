@@ -17,6 +17,8 @@ metadata:
 
 先确定输入是新需求、Agent 保存版本、外部 GXW/CSV，还是已打开的 GX Works2 / GX Works3 工程，再选择对应入口。用户指定的工作目录、CPU、语言、程序名和版本直接沿用。当前连接的 MCP 可能来自另一份安装；更新本技能不会重启或切换服务，不能把某份源码的能力当成当前连接已支持的能力。
 
+**逐个保持编程语言。** 工程和每个 POU（Program / FB / Function）都按用户指定的语言编写。保留明确要求的混合工程，例如 LD 主程序 + ST FB。工具受限或报错时，报告具体 POU、受限项和原始诊断，先在原语言内修正。更换任何语言前必须等待用户明确确认，禁止擅自将 LD 改为 ST 或将 LD FB 改为 ST FB。
+
 若当前连接列出 `gxworks_discover`、`gxworks_read`、`gxworks_apply`，下文工具名均为操作名。用 `query` 搭配工程格式或 CPU 搜索。连续读取可一次说明顺序，例如“先盘点 .gx3，再追踪 Y3”。复用各项的 `inputSchema`，按 `via` 逐项传 `name` 和 `arguments`，后一步使用上一步实际返回的引用。缺少参数定义时用 `gxworks_discover(name=操作名)` 单独查询。返回的 `next_actions` 也按同一方式调用。
 
 源码版以 `scripts/mcp_entry.py --local --dev` 启动时，热重载会保留所选工程和固定版本。重载后刷新工具列表，精简模式重新查询操作参数。临时文件引用、窗口或仿真会话失效时，按原目标重新检查或列举。写入结果不明确时先查回执。修改网关或初始化说明后需重连，修改本技能后通过宿主重新加载技能。
@@ -57,6 +59,8 @@ metadata:
 新建 ST 时，GX2 查看 `get_generation_context` 的 `generation_input.st_examples`，GX3 编写前用 `get_gx3_st_context(plc_model, requirement)` 传入原工艺需求。按 `usage` 判断适用性，地址、数量、时序和复位以实际需求为准。没有匹配范例时直接编写。
 
 GX2 新建完整 ST 工程时，用 `create_st_candidate(operation="generate")` 提交包含一个显式 `PROGRAM` 的完整源码。确认后由 GX Works2 读取 ASC、全部编译、保存并冷重开。检查 `delivery.primary_artifact`、`validation` 和 `st_check`。仅提交正文时交付源码。
+
+带声明或自定义 FB 的 GX3 梯形图工程分两步创建。先用 `create_gx3_project(language="ladder")` 建空工程，再用返回的 `gx3_ref` 和新路径调用 `edit_gx3_project`，按需提交 `structs`、`global_labels`、`local_labels`、`new_pous` 和 `ld_rungs`。LD FB 使用 `language="ladder"` 和 `rungs`。交付文件保存后，用 `inspect_gx3_project(path=最终文件)` 分页核对每个来源的 `pou`、`kind` 和 `language`，与用户逐项要求对照。
 
 支持声明导入的 CPU 在 `validate_gx3_st`、ST 新建 `create_gx3_project` 和 `edit_gx3_project` 中共用 `structs`、`global_labels`、`local_labels`、`new_pous`。现有 ST Function 和 FB 的局部变量与接口按名合并。由 `new_pous` 创建的 FB 默认启用 EN/ENO，LD 的 `fb_call` 省略条件时自动用 `SM400` 接 EN，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
 

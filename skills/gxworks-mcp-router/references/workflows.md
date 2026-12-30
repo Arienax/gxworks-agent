@@ -121,7 +121,9 @@ ST 正文、接口、FBD 调用者和声明有联动时，优先使用 `edit_gxw
 
 ### GX Works3 编写与交付
 
-新工程主程序为 `ProgPou`。预检、创建均用顶层 `st_text`，创建也接受原字段 `initial_st_text`，两者不能并传。额外 POU 用 `new_pous`。物理 X/Y 地址可直接在正文使用。一次创建并编译可用 `compile_after_create=true`。分步发布时将最终路径留给 `save_output_path`，创建和编辑使用各自的新路径。已占用时检查 `suggested_output_path`。改变断言或时序需另传 `scenarios` 并省略 `recheck_of`，新场景结果与原场景分别报告。
+先按用户要求确定工程语言，分别记录每个 Program、FB、Function 的名称和语言。工具报错时保留每个 POU 的要求，报告实际限制，未经用户明确确认不得换语言。用户指定 LD 主程序 + ST FB 时，主程序保持 LD，只有指定的 ST FB 用 `language="st"` 和 `st_text`。
+
+新建 ST 工程的主程序为 `ProgPou`。预检、创建均用顶层 `st_text`，创建也接受原字段 `initial_st_text`，两者不能并传。额外 ST POU 用 `new_pous`。物理 X/Y 地址可直接在正文使用。一次创建并编译可用 `compile_after_create=true`。分步发布时将最终路径留给 `save_output_path`，创建和编辑使用各自的新路径。已占用时检查 `suggested_output_path`。改变断言或时序需另传 `scenarios` 并省略 `recheck_of`，新场景结果与原场景分别报告。
 
 用户要求在编译成品上验证指定行为时，给 `compile_gx3_project` 传入新的 `request_key`、`save_output_path` 和 `scenarios`。按 `engineering_delivery.goal_status` 判断交付，在 `get_gx3_compile_status` 中用原标识和 `scenario_id` 查看观测。环境中断时先核实执行状态。断言不符时核对失败步骤和写入位置，按授权范围修改后另存，用新请求和 `recheck_of` 指向原请求重跑各组。
 
@@ -139,7 +141,13 @@ iQ-F/iQ-R 梯形图先按 CPU 调用 `validate_gx3_ladder(plc_model, rungs)`。i
 `{"conditions":{"kind":"no","device":"X0"},"outputs":[{"op":"OUT","device":"Y0"}]}`。
 `conditions` 可使用 `series` 或 `parallel` 的递归 `items`，多个 `outputs` 自动并联。省略条件或传 `[]` 时自动用 `SM400` 实现无条件执行。梯级 `comment` 显示在预检摘要中。
 检查 `write_path`。`supported_ops` 列出离线 LDDB 网格能力，`body_mld_capabilities` 列出扩展能力。扩展应用指令按 `{"op":"SFTL","args":["M10","M100",8,1]}` 提交，整数操作数转为 `K` 常量。积算定时器可写 `{"op":"OUT_ST","device":"ST0","preset":10}`。变址和已声明的标签使用原操作数拼写。无条件的 `FOR`、`NEXT`、`FEND`、`P0`、`SRET` 各独占一条梯级并省略 `conditions`。`CALL` 使用 `args:["P0"]`。新 Inline ST 写 `{"op":"INLINE_ST","st_text":"D0 := 1;"}`。iQ-F 与 iQ-R 都可用 `FF` 反转位软元件。`ALT` 仅用于 iQ-F。
-新建用 `create_gx3_project(language="ladder", initial_rungs=..., device_comments=...)`。
+不依赖新增声明的梯级可用 `create_gx3_project(language="ladder", initial_rungs=..., device_comments=...)` 一次创建。带结构体、标签或自定义 FB 的梯形图工程分两步处理。
+
+1. 用 `create_gx3_project(plc_model=目标CPU, language="ladder", output_path=中间路径)` 建空工程。保留返回的 `gx3_ref`。
+2. 调用 `edit_gx3_project`，传该 `gx3_ref` 和另一条新 `output_path`。按需提交 `structs`、`global_labels`、主程序 `local_labels`、`new_pous` 和 `ld_rungs`。普通 LD FB 填 `pou_type="function_block"`、`language="ladder"`、自己的 `local_labels` 与 `rungs`。主程序实例放到所属标签组，调用梯级放到 `ld_rungs.rungs`，用 `fb_call` 接线。LD FB 标签当前接受 BOOL、INT、DINT、REAL 的 VAR、VAR_INPUT、VAR_OUTPUT。遇到结构体、数组或 VAR_IN_OUT 限制时说明具体项，禁止自动改写成 ST FB。
+
+交付文件保存后用 `inspect_gx3_project(path=最终文件)` 按 `next_offset` 读完 `sources`，按 `pou` 和 `kind` 核对每个 `language`。缺失、未知或不符时按[结果处理](result-handling.md#保存批准与产物)报告。
+
 改造用 `edit_gx3_project(ld_rungs={"mode":"replace","rungs":[...]}, device_comments=...)`。
 追加用 `append`。多个 LD 来源时用 `ld_rungs.source` 指定成员或 POU。填写各梯级的 `comment`，每条最多 1024 个 UTF-16 码元，换行占两个。`rung_comment_count` 统计本次新增并落盘的行声明，`device_comment_count` 统计结果文件已有及新写入的原生软元件注释。若出现 `comment_warnings`，可用 `device_comments` 补齐软元件注释。冷重开后用 `read_gx3_source` 读取紧邻梯级之前的 `kind="statement"` 条目，用 `trace_gx3_device` 核对条件和软元件注释。
 当 `write_path="bodyMLD"` 时，使用本机 GX Works3 原生导入、隔离编译并冷重开，核对预期指令和两次导出。`compile.import_version.previously_verified` 记录该版本此前是否已实测，未知版本也执行相同检查。追加合并现有指令流、行声明和 Inline ST 正文。导入失败看 `compile.xml_import`，编译后核对 `compile.cold_reopen` 和 `compile.xml_export`。基础离线整段替换仍要求来源没有旧布局的 Inline ST 或控制元数据引用。

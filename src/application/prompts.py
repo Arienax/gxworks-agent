@@ -11,6 +11,10 @@ from plc.specification.approach import SUPPORTED_STRUCTURES
 from plc.specification.explicit_constraint_claims import explicit_constraint_protocol
 
 
+POU_LANGUAGE_RULE = """保持用户指定的工程语言和每个 POU（Program / FB / Function）的编程语言。保留用户明确要求的混合语言，例如 LD 主程序 + ST FB。
+遇到工具限制或报错，说明受影响的 POU 和真实限制。任何语言变更须等待用户明确确认，禁止擅自将 LD 改为 ST 或将 LD FB 改为 ST FB。"""
+
+
 LADDER_CONTACT_PROMPT = """常开/常闭默认按梯形图编程语境理解：常开触点用 NO / LD，常闭触点用 NC / LDI；串联分别用 AND / ANI，并联分别用 OR / ORI。
 仅在用户明确说明实际电气接线或输入电平时，按其说明处理；不从常开/常闭名称自行推断物理接线或输入有效电平。"""
 
@@ -20,6 +24,7 @@ ANALYSIS_SYSTEM_PROMPT = """# Role
 
 # Priority
 协议/应用阶段>本轮>确认规格>型号/证据>历史；检索只读。
+""" + POU_LANGUAGE_RULE + """
 
 # 输出要求
 approaches 含 approach_id、name、description、pros、cons、generation_guide、instruction_choices、implementation_semantics、decision_basis；generation_contract 由 Core 生成。

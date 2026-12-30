@@ -69,7 +69,8 @@ def _check_st_fb_input_names(cpu, spec):
         return
     for row in spec.get("local_labels") or ():
         if row.get("class") == "VAR_INPUT" and str(row.get("name", "")).upper() == "STOP":
-            raise ValueError("FX5U ST function block input 'Stop' conflicts with native mnemonic STOP. "
+            language = "LD" if spec.get("language") == "ladder" else "ST"
+            raise ValueError(f"FX5U {language} function block input 'Stop' conflicts with native mnemonic STOP. "
                              "Use a descriptive name such as 'bStopRequest'.")
 
 
@@ -87,7 +88,7 @@ def preflight_declarations(cpu, *, structs=(), global_labels=(), local_labels=()
         if spec.get("language") == "ladder":
             ladder_fb_body(spec, cpu)
         elif spec.get("language", "st") != "st" or "rungs" in spec or "st_text" not in spec:
-            raise ValueError("Use either st_text or a Ladder FB body.")
+            raise ValueError("The POU body must match its declared language. LD FBs require rungs and local_labels.")
         if spec["pou_type"] == "function":
             _require_function_input(spec)
 
@@ -96,7 +97,7 @@ def preflight_st_declarations(cpu, context, *, structs=(), global_labels=(), loc
     """Use the import writer's type, initializer, class and address rules for draft labels."""
     preflight_declarations(cpu, structs=structs, global_labels=global_labels, local_labels=local_labels, new_pous=new_pous)
     if cpu not in DECLARATION_CPUS:
-        raise ValueError(f"ST declaration import is unavailable for {cpu}.")
+        raise ValueError(f"Declaration import is unavailable for {cpu}.")
     owners = {p["name"].casefold(): p["kind"] for p in context.get("pous", ())}
     known = {**ST_LIBRARY_FB_TYPES, **{p["name"].casefold(): p["name"] for p in context.get("structures", ())}}
     known.update({key: key for key, kind in owners.items() if kind == "function_block"})
@@ -222,7 +223,7 @@ def _set_device(row, value, cpu, data_type):
             or data_type.upper() not in {"BOOL", "INT", "WORD", "DINT", "DWORD", "REAL"}):
         raise ValueError(f"Unsupported device assignment for {data_type}: {value!r}. "
                          "global_labels[].device 的 BOOL 绑定 M，数值标量 INT/WORD/DINT/DWORD/REAL 绑定 D。"
-                         "X/Y 地址请直接在 ST 正文引用。")
+                         "X/Y 地址请在程序中直接引用。")
     row.set("address", parsed["text"])
 
 
@@ -312,7 +313,8 @@ def ladder_fb_body(spec, cpu):
     from gx3.ld_mld import plan_ladder_rungs
 
     if spec.get("pou_type") != "function_block":
-        raise ValueError("Use Structured Text for new Programs and Functions. Ladder new_pous requires function_block.")
+        raise ValueError("LD new_pous requires function_block. Use ld_rungs to edit an existing LD Program. "
+                         "Adding an LD Program or Function here is unavailable. Confirm any language change with the user.")
     if (set(spec) != {"name", "pou_type", "language", "local_labels", "rungs"}
             or spec["language"] != "ladder" or not isinstance(spec["local_labels"], list)
             or not spec["local_labels"] or not isinstance(spec["rungs"], list) or not spec["rungs"]):
@@ -321,7 +323,8 @@ def ladder_fb_body(spec, cpu):
         if (not isinstance(row.get("data_type"), str) or row["data_type"].upper() not in {"BOOL", "INT", "DINT", "REAL"}
                 or row.get("class", "VAR") not in {"VAR", "VAR_INPUT", "VAR_OUTPUT"}
                 or row["name"].upper() in {"EN", "ENO"}):
-            raise ValueError("LD FB labels require BOOL, INT, DINT or REAL VAR_INPUT, VAR_OUTPUT or VAR. EN/ENO are implicit.")
+            raise ValueError(f"LD FB {spec['name']}.{row['name']} ({row.get('class', 'VAR')} {row.get('data_type')}) "
+                             "is invalid. Use BOOL, INT, DINT or REAL with VAR_INPUT, VAR_OUTPUT or VAR. EN/ENO are implicit.")
     report, lowered = plan_ladder_rungs(spec["rungs"], plc_model=cpu, force_mld=True)
     if report["error_count"]:
         raise ValueError(report["diagnostics"][0]["message"])
@@ -348,7 +351,7 @@ def _new_pou(target, spec, *, cpu, type_names, folders):
         _data(pou, "pouFolder", name=folder)
         return "functionBlock", folder
     if spec.get("language", "st") != "st" or kind not in _POU_TYPES or "rungs" in spec:
-        raise ValueError("Only verified Structured Text POU types can be added.")
+        raise ValueError("POU type, language and body do not match the new_pous contract.")
     text = _text(spec.get("st_text"), "ST body", 512000)
     if not text.strip():
         raise ValueError("A new ST POU requires an executable body.")

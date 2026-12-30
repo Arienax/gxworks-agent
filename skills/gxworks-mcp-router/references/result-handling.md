@@ -45,6 +45,10 @@ Codex 的 `functions.exec` 读取资料时，每次只输出一页，设置 `max
 
 ## 保存、批准与产物
 
+工程和每个 POU（Program / FB / Function）分别保持用户指定语言，包括明确要求的 LD 主程序 + ST FB。梯形图创建遇到声明或 `new_pous` 报错时，先用 `create_gx3_project(language="ladder")` 建空工程，再用 `edit_gx3_project` 提交声明、定义和梯级。若 LD FB 的接口类型或正文受限，报告具体 POU、字段和诊断。未经用户明确确认，不得更换任何语言，也不得把 LD FB 改成 ST FB 继续交付。
+
+对最终保存或编译发布的文件执行 `inspect_gx3_project(path=最终文件)`，以 `next_offset` 续读。按 `sources[].pou` 和 `kind`（`PROGRAM`、`FUNCTION_BLOCK`、`FUNCTION`）逐项核对 `language`（如 `LD`、`ST`）。项目级 `languages` 和编译成功都不能证明每个 POU 的语言正确。名称有歧义时按 `source_id` 调用 `read_gx3_source` 核实。缺项、未知或无法读取时标记未核实，不符时列出要求值和实际值，不能声称交付符合要求。
+
 `confirmation_required` 或 proposal pending 只表示产生待处理动作。MCP 工具调用的宿主批准不自动等于工程提案批准。不得修改工作区记录或绕过操作端接口强行批准。
 
 local 会话按已有授权策略执行共享事务；`version_id` 和保存回执证明版本已保存，`active_version_id` 才说明活动版本。保存的行为草稿可能仍不激活。service 模式 pending 应交给其工作台流程；local 模式 pending 则读取实际 `get_operation_status`，不要虚构必须去 Web 确认。context 模式可能不具备提交能力。

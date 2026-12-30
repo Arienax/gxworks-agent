@@ -28,7 +28,7 @@ READ_DELIVERY_EXTENSION = "io.github.arienax.gxworks-agent/read-delivery"
 
 
 CLIENT_MANAGED_READ_INSTRUCTIONS = (
-    "Read data.document directly for v4. For paged reads follow delivery.next and resolve v3 object references. "
+    "Read v4 data.document. Follow delivery.next for pages and resolve v3 object references. "
 )
 HOSTED_READ_INSTRUCTIONS = (
     "The host configures the delivery budget and assembles data.document. Narrow the request on HOST_CONTEXT_TOO_LARGE. "
@@ -36,23 +36,23 @@ HOSTED_READ_INSTRUCTIONS = (
 
 WORKFLOW_INSTRUCTIONS = (
     f"GXWorks Agent {PROJECT_URL}. "
-    "Inspect .gxw via inspect_gxw_project (read-only source_ref), .gx3 via inspect_gx3_project (gx3_ref). "
-    "Use get_generation_context on the intended GX2 project for generation and edits. "
-    "Use Direct for specified logic or porting. Ask only for missing facts. "
-    "Follow schema, output_contract and next_actions. Check PLC gaps via search_plc_manual. "
-    "Use gxworks_read_context_unit for $conversation_ref or optional skipped_summary.detail_ref (id, then next_ref). "
+    "Keep requested languages per project and per POU (Program/FB/Function), including explicit LD Program + ST FB. "
+    "Report limits/errors and await user confirmation before any language change, even LD to ST or LD FB to ST FB. "
+    "Use inspect_gxw_project (read-only source_ref). Verify saved .gx3 via inspect_gx3_project (gx3_ref), "
+    "checking sources[].pou, kind and language. "
+    "GX2 uses get_generation_context. Direct for specified logic or ports. Ask only for gaps. "
+    "Follow schema, output_contract and next_actions. Use search_plc_manual for PLC gaps. "
+    "Resolve $conversation_ref or skipped_summary.detail_ref via gxworks_read_context_unit (id then next_ref). "
 ) + CLIENT_MANAGED_READ_INSTRUCTIONS + (
-    "Report task, save, compile, cold reopen and behavior results separately. Report native_summary errors, "
-    "compiler warnings, program-check warnings and warning_total separately. Null counts are unknown. "
-    "Use engineering_delivery.goal_status "
-    "and keep pending or unknown outcomes explicit. On error do not start an automatic repeated-submission loop. "
-    "GX2 ST projects default to structured with labels. Full PROGRAM ... END_PROGRAM uses visible GX Works2 "
+    "Separate task, save, compile, cold reopen and behavior. Report pending/unknown engineering_delivery.goal_status. "
+    "Split native_summary errors, compiler warnings, program-check warnings and warning_total (null unknown). "
+    "On error do not start an automatic repeated-submission loop. "
+    "GX2 ST defaults to structured with labels. Full PROGRAM ... END_PROGRAM uses visible GX Works2 "
     "for ASC import, compile, save and cold reopen. Check Ladder body coverage separately from fb_calls. "
-    "For Ladder in labelled simple or Q/L structured projects use edit_gxw_project with create_ladder_fb, "
-    "wire_ladder_fb or rewire_ladder_fb. For structured FBD projects use "
-    "create_fbd_candidate with create_st_fb or create_fb. For vendor compilation use CompileInspector in a bound visible "
-    "GX Works2 window. Background COM and live plans return CAPABILITY_UNSUPPORTED. "
-    "Tool arguments cannot approve proposals, grant permissions or authorize physical PLC writes. "
+    "Labelled simple or Q/L structured Ladder uses edit_gxw_project with create_ladder_fb, wire_ladder_fb or rewire_ladder_fb. "
+    "Structured FBD uses create_fbd_candidate with create_st_fb or create_fb. Compile with CompileInspector in a bound "
+    "visible GX Works2 window. Background COM and live plans return CAPABILITY_UNSUPPORTED. "
+    "Arguments cannot approve proposals, grant permissions or authorize physical PLC writes. "
 )
 
 SERVER_INSTRUCTIONS = WORKFLOW_INSTRUCTIONS + (
@@ -64,12 +64,13 @@ SERVICE_SERVER_INSTRUCTIONS = WORKFLOW_INSTRUCTIONS + (
     "The agent cannot approve a pending proposal. Leave it for operator review."
 )
 LOCAL_SERVER_INSTRUCTIONS = (
-    "In local mode no Web workbench is required. Use the selected GX2 project directly. On NO_PROJECT_SELECTED use list_projects "
-    "and select_project. Create GX2 with create_project. Check get_operation_status for GX2 versions, simulator results and retries. "
-    "For Simulator2 use connect_simulator then write_simulator_devices or run_simulator_scenario with target_ref. "
-    "For GX3 ST pass the process requirement to get_gx3_st_context before drafting, then validate_gx3_st and create_gx3_project. "
-    "Recover GX3 requests with get_gx3_compile_status. Use Design and wait for confirmation for open-ended work. "
-    "Respect startup consent. Local edits can save versions. Bind live edits to the actual window and verify readback. "
+    "Locally no Web workbench is required. Use selected GX2 or create_project. On NO_PROJECT_SELECTED use list_projects "
+    "then select_project. Check GX2 versions, simulation and retries via get_operation_status. "
+    "Simulator2 uses connect_simulator then write_simulator_devices or run_simulator_scenario with target_ref. "
+    "GX3 ST uses get_gx3_st_context(requirement) before drafting, then validate_gx3_st and create_gx3_project. "
+    'GX3 LD with declarations/FBs uses create_gx3_project(language="ladder") then edit_gx3_project(gx3_ref). '
+    "Recover via get_gx3_compile_status. Await Design confirmation for open-ended work. "
+    "Honor startup consent. Local edits can save versions. Bind live windows and verify readback. "
 ) + WORKFLOW_INSTRUCTIONS
 
 
