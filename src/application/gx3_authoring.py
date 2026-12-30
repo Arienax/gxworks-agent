@@ -607,7 +607,7 @@ class GX3Authoring:
                        (detail.get("static_diagnostics", {}), "diagnostics"),
                        (result.get("static_check", {}), "diagnostics")]
         diagnostics.extend((item, "diagnostics") for item in reversed(checks))
-        if detail.get("next_actions"):
+        if name == "edit_gx3_project" and detail.get("next_actions"):
             _trim_arrays(result, diagnostics, max_bytes=max_bytes, keep_first=True)
         _trim_arrays(result, [(detail, "next_actions"), (result, "migration_findings"),
                               (result, "changed_members"), *diagnostics], max_bytes=max_bytes)
@@ -758,13 +758,25 @@ class GX3Authoring:
         canvas = _fbd_canvas(sheet, canvas_index)
 
         def repair(code, diagnostics):
-            visible = _part(diagnostics, 20, lambda row: row, budget=3900)
+            def project(rows):
+                return _part(rows, 20, lambda row: row, budget=3900)
+
+            visible = project(diagnostics)
+            truncated = len(visible) < len(diagnostics)
+            if truncated and not any(row["severity"] == "error" for row in visible):
+                # Keep lint order unless the visible prefix missed the reason for rejection.
+                error = next(row for row in diagnostics if row["severity"] == "error")
+                # A large list of symbols can appear in both evidence and repair.
+                core = {key: error[key] for key in ("code", "severity", "path", "message", "repair")}
+                visible = project([error, *visible]) or project([core, *visible])
+                if not visible:
+                    visible = [dict(core, message=_short(core["message"], 400), repair=_short(core["repair"], 400))]
             names = list(dict.fromkeys(row["evidence"]["block"] for row in diagnostics
                                        if row["code"] == "FBD_UNKNOWN_PORT"))
             if names:
                 context_args["block_names"] = names
             return dict(reply, status="needs_repair", code=code, diagnostics=visible, diagnostic_count=len(diagnostics),
-                        truncated=len(visible) < len(diagnostics), next_actions=[_action("get_gx3_fbd_context", context_args)])
+                        truncated=truncated, next_actions=[_action("get_gx3_fbd_context", context_args)])
 
         def reject(code, error, path, suggestion):
             return repair(code, [dict(code=code, severity="error", path=path, message=_short(str(error), 400),

@@ -231,6 +231,64 @@ END_PROGRAM""")
     assert service.call_tool("create_gx3_project", {}, "service").is_error
 
 
+def _fbd_static_repair(tmp_path, monkeypatch, length, reuse):
+    monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: SimpleNamespace(executable_version="1.128.0.1"))
+    monkeypatch.setattr("application.gx3_authoring._native_adapter", lambda: pytest.fail("unexpected native call"))
+    output = tmp_path / "failed.gx3"
+    nodes = [dict(key=k, kind="block", type_name="TON", instance_name="Timer" + k) for k in ("a", "b")]
+    wire = dict(source=dict(node="a", port="Q"), target=dict(node="b", port="IN"))
+    candidate = dict(networks=[dict(nodes=nodes, connections=[wire])], reuse_requirements=reuse)
+    context = ToolContext(project={}, inspection=ProgramInspectionService(), allow_gx3_file_output=True)
+    call = ToolCall("fbd", "author_gx3_fbd", dict(plc_model="FX5U", requirement="中" * length,
+                                                  candidate=candidate, output_path=str(output)))
+    reply = to_mcp_result(build_default_tool_runtime().invoke(call, context))
+    text = reply.content[0].text
+    assert len(text.encode("utf-8")) < 8000
+    envelope = json.loads(text)
+    assert envelope == reply.structured_content
+    Draft202012Validator(gx3_output_schema("author_gx3_fbd")).validate(envelope)
+    assert envelope["ok"] and not reply.is_error and not output.exists()
+    data = envelope["data"]
+    assert len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 7400
+    assert data["status"] == "needs_repair" and data["code"] == "GX3_FBD_STATIC_ERRORS"
+    return data
+
+
+@pytest.mark.parametrize("length, warnings, keep_action", [(16, 1, True), (2150, 1, False),
+                                                         (2600, 1, False), (16, 20, True)])
+def test_fbd_static_repair_keeps_the_error_after_warnings(tmp_path, monkeypatch, length, warnings, keep_action):
+    reuse = [dict(type_name="TON", min_instances=2) for _ in range(warnings)]
+    reuse[-1]["output_symbols"] = ["Y0"]
+    data = _fbd_static_repair(tmp_path, monkeypatch, length, reuse)
+    assert data["diagnostic_count"] == warnings + 1
+    errors = [row for row in data["diagnostics"] if row["severity"] == "error"]
+    assert [row["code"] for row in errors] == ["FBD_REUSE_VISIBLE_OUTPUT"]
+    assert errors[0]["path"] == f"reuse_requirements[{warnings - 1}].output_symbols"
+    assert errors[0]["repair"] and errors[0]["evidence"]["missing"] == ["Y0"]
+    if warnings == 1:
+        assert len(data["diagnostics"]) == 2 and not data["truncated"]
+        assert any(row["code"] == "FBD_REUSE_PRIVATE_STATE" for row in data["diagnostics"])
+    else:
+        assert data["truncated"] and len(data["diagnostics"]) < data["diagnostic_count"]
+    if keep_action:
+        assert data["next_actions"][0]["tool"] == "get_gx3_fbd_context"
+    else:
+        assert not data["next_actions"]
+
+
+@pytest.mark.parametrize("count", [3, 10])
+def test_fbd_static_repair_retains_location_when_one_error_exceeds_the_detail_budget(tmp_path, monkeypatch, count):
+    missing = ["未接线" * 100 + str(i) for i in range(count)]
+    data = _fbd_static_repair(tmp_path, monkeypatch, 2600, [dict(output_symbols=missing)])
+    assert data["diagnostic_count"] == 1 and data["truncated"]
+    error, = data["diagnostics"]
+    assert error["severity"] == "error" and error["code"] == "FBD_REUSE_VISIBLE_OUTPUT"
+    assert error["path"] == "reuse_requirements[0].output_symbols" and error["repair"]
+    if count == 3:
+        # The full repair fits once the duplicate evidence is removed.
+        assert all(symbol in error["repair"] for symbol in missing)
+
+
 @pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1", "1.135.0.1"])
 def test_fbd_mcp_preflight_cold_layout_and_existing_symbol_edit(tmp_path, monkeypatch, version):
     blank = archive({"Config.xml": config(), FBD_MEMBER: db(tmp_path, "native-fbd", FBD_SCHEMA)})
