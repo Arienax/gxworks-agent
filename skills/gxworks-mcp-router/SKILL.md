@@ -62,7 +62,7 @@ GX2 新建完整 ST 工程时，用 `create_st_candidate(operation="generate")` 
 
 带声明或自定义 FB 的 GX3 梯形图工程分两步创建。先用 `create_gx3_project(language="ladder")` 建空工程，再用返回的 `gx3_ref` 和新路径调用 `edit_gx3_project`，按需提交 `structs`、`global_labels`、`local_labels`、`new_pous` 和 `ld_rungs`。LD FB 使用 `language="ladder"` 和 `rungs`。交付文件保存后，用 `inspect_gx3_project(path=最终文件)` 分页核对每个来源的 `pou`、`kind` 和 `language`，与用户逐项要求对照。
 
-R04ENCPU 和 FX5U 的普通 LD Program 可用 `fb_call` 调用带结构体引脚的普通 LD FB 或已有 ST FB。`g_stRB_In[1].bEnable` 接 BOOL，`g_stRB_In[1]` 接同类型结构体引脚，保留完整结构体。整数组形参和 VAR_IN_OUT 仍受限。按[工作流](references/workflows.md#gx3-ld-结构体引脚)核对实参、声明和两次原生回读。
+R04ENCPU 和 FX5U 的普通 LD Program 可用 `fb_call` 调用普通 LD FB 或已有 ST FB。`g_stRB_In[1].bEnable` 接 BOOL，`g_stRB_In[1]` 接同类型结构体，`g_stRB_In` 接元素类型和逐维上下界相同的整数组。每个 VAR_IN_OUT 在 `in_outs` 中绑定一次可写实参。按[工作流](references/workflows.md#gx3-ld-结构体引脚)核对双向写回、调用来源和两次原生回读。
 
 支持声明导入的 CPU 在 `validate_gx3_st`、ST 新建 `create_gx3_project` 和 `edit_gx3_project` 中共用 `structs`、`global_labels`、`local_labels`、`new_pous`。现有 ST Function 和 FB 的局部变量与接口按名合并。由 `new_pous` 创建的 FB 默认启用 EN/ENO，LD 的 `fb_call` 省略条件时自动用 `SM400` 接 EN，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
 

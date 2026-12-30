@@ -1309,7 +1309,12 @@ class GX3Authoring:
                     if set(ld_rungs) != {"source", "contact"}:
                         raise GX3FormatError("Use source and contact together without replacement rungs.")
                     ladder = fb_contact_edit(ld_source, ld_rungs["contact"])
-                    ld_check = dict(status="passed", error_count=0, write_path="bodyMLD")
+                    # The bound edit checks one existing contact. It neither
+                    # synthesizes an output nor resubmits the rest of the rung.
+                    ld_check = dict(plc_model=cpu, status="passed", write_path="bodyMLD",
+                                    error_count=0, warning_count=0, rung_count=1, truncated=False,
+                                    diagnostics=[], rung_summaries=[],
+                                    supported_ops=dict(conditions=["no", "nc"], outputs=[]))
                 else:
                     ld_check, ladder = plan_ladder_rungs(ld_rungs["rungs"], plc_model=cpu,
                                                        device_comments=device_comments,

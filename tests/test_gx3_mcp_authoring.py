@@ -1407,6 +1407,48 @@ def test_edit_without_registered_comments_uses_native_import(tmp_path, monkeypat
     _run(tmp_path, exercise)
 
 
+@pytest.mark.parametrize("code,diff", [
+    ("fb_conversion_failed", dict(phase="referenced", reason="Native OUT transfer differs for TempConvert0.refA.")),
+    ("declaration_readback_mismatch", dict(reason="Temporary FB label remains: TempArg0.")),
+])
+def test_bound_ld_fb_contact_preserves_static_and_readback_evidence(tmp_path, monkeypatch, code, diff):
+    from gx3.lddb import LadderTarget
+
+    source = tmp_path / "contact.gx3"
+    source.write_bytes(blank_ladder(tmp_path))
+    destination = tmp_path / "edited.gx3"
+    cell = dict(kind="contact", pos=(0, 0), polarity="normally_open",
+                operands=[dict(label_id="42", symbol="Gate", label_type="BOOL")])
+    fb = dict(member=LD_MEMBER, name="Latch", kind="FUNCTION_BLOCK", label_id="42",
+              blocks=[dict(id="r1", cells=[cell])])
+    monkeypatch.setattr("application.gx3_authoring._select_edit_source",
+                        lambda entry, kind, selector: (fb, dict(source_id=LD_MEMBER)))
+    monkeypatch.setattr("gx3.lddb.bind_ladder_target", lambda project, selected, snapshot:
+                        LadderTarget(LD_MEMBER, "Latch", "functionBlock", "42", (("VAR", "Gate", "BOOL"),), snapshot))
+
+    conversion = dict(caller="ProgPou", final_method="BuildProject", temporary_files=[],
+                      existing_instance=False, temporary_symbol_count=2)
+
+    def fail(self, before, after, ladder, **options):
+        assert ladder.contact == ("LD Gate", "LDI Gate")
+        return CompileAndReopenReceipt("failed", code, readback_diff=diff, fb_conversion=conversion)
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_ladder_and_reopen", fail)
+
+    async def exercise(client, call, tools):
+        reply = await call("edit_gx3_project", path=str(source), output_path=str(destination),
+                           ld_rungs=dict(source=LD_MEMBER, contact=dict(block_id="r1", symbol="Gate", expected="no")))
+        assert reply["code"] == code and not destination.exists()
+        assert reply["compile"]["readback_diff"] == diff and reply["compile"]["fb_conversion"] == conversion
+        check = reply["ladder_static_check"]
+        assert check["status"] == "passed" and check["write_path"] == "bodyMLD"
+        assert check["plc_model"] == "FX5U" and check["source_id"] == LD_MEMBER
+        assert check["rung_count"] == 1 and not check["diagnostics"] and not check["truncated"]
+        assert check["supported_ops"] == dict(conditions=["no", "nc"], outputs=[])
+
+    _run(tmp_path, exercise)
+
+
 def test_extended_ladder_edit_with_first_native_comment_import_keeps_source_binding(tmp_path, monkeypatch):
     monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
     original = blank_ladder(tmp_path)

@@ -149,10 +149,11 @@ def test_unchanged_peer_must_survive_in_the_same_fb_file():
 def test_unused_fb_private_reference_must_be_removed_before_publication():
     original = project()
     payload, *_ = ladder_mld_import_xml(original, BODY, cpu="FX5U", target=TARGET)
-    stage, restore, instance = stage_unused_ladder_fb(original, payload, "Latch", "FX5U")
-    staged = ET.fromstring(stage)
+    stage = stage_unused_ladder_fb(original, payload, "Latch", "FX5U")
+    assert not stage.instantiated and stage.symbols == (stage.call.instance,) and stage.caller == "MainPou"
+    staged = ET.fromstring(stage.temporary)
     caller = staged.find(".//{*}pou[@name='MainPou']")
-    assert f"FBCALL Latch ({instance})" in ladder_mld_contents(caller)
+    assert f"FBCALL Latch ({stage.call.instance})" in ladder_mld_contents(caller)
     requested = staged.find(".//{*}pou[@name='Latch']")
     assert ladder_mld_contents(requested) == BODY.instructions
     cold = deepcopy(original)
@@ -161,7 +162,7 @@ def test_unused_fb_private_reference_must_be_removed_before_publication():
     assert stage_unused_ladder_fb(cold, payload, "Latch", "FX5U") is None
     with pytest.raises(ValueError, match="Program"):
         check_ladder_context(original, requested, cold)
-    restored, = ET.fromstring(restore).findall(".//{*}pou")
+    restored, = ET.fromstring(stage.restore).findall(".//{*}pou")
     cold.find(".//{*}pous")[0] = restored
     check_ladder_context(original, requested, cold)
     assert restored.find(".//{*}derived") is None
@@ -611,6 +612,128 @@ def _inout_xml(dtype="INT", *, cpu="FX5U", language="ladder", actual=None):
     args["local_labels"] = [dict(pou="MainPou", declarations=[dict(name="RobotA", data_type=fb["name"])])]
     preflight_st_declarations(cpu, dict(pous=[dict(name="MainPou", kind="program")]), **args)
     return ET.fromstring(declaration_import_xml(project(), cpu, **args))
+
+
+def _idle_inout_xml(instance="local", dtype="INT"):
+    original = _inout_xml(dtype)
+    original.find(".//{*}configuration").append(project().find(".//{*}resource"))
+    group = original.find(".//{*}pou[@name='MainPou']/{*}interface/{*}localVars")
+    row = group.find("{*}variable")
+    if instance == "scalar":
+        row.find("{*}type")[0] = ET.Element(original.tag.replace("project", "INT"))
+    elif instance != "local":
+        group.remove(row)
+        if instance == "global":
+            original.find(".//{*}globalVars").append(row)
+    return original
+
+
+def _stage_inout(original, **options):
+    from gxworks3.project_xml import _fb_labels
+    target = LadderTarget("fb_LDDB.db", "FB_RobotCtrl", "functionBlock", "42",
+                          _fb_labels(original.find(".//{*}pou[@name='FB_RobotCtrl']")), "v1")
+    body = LadderMld(("LD bFirst", "OUT bStatus"), ())
+    payload, *_ = ladder_mld_import_xml(original, body, cpu="FX5U", target=target)
+    return stage_unused_ladder_fb(original, payload, target.name, "FX5U", **options)
+
+
+@pytest.mark.parametrize("instance", ["none", "local", "global", "scalar"])
+@pytest.mark.parametrize("dtype", ["INT", "ST_RobotIn", "ARRAY[0..1,0..2] OF INT", "ARRAY[0..2] OF ST_RobotIn"])
+def test_unused_inout_private_locals_follow_formals_and_avoid_existing_names(instance, dtype):
+    from gxworks3.project_xml import _fb_labels
+
+    original = _idle_inout_xml(instance, dtype)
+    for name, replacement in [("vFirst", "TEMPCONVERT0"), ("vSecond", "tempArg1")]:
+        original.find(f".//{{*}}variable[@name='{name}']").set("name", replacement)
+    main = original.find(".//{*}pou[@name='MainPou']")
+    mld = main.find(".//{*}bodyMLD")
+    mld.insert(1, ET.Element(mld[0].tag, content="FEND"))
+    stage = _stage_inout(original, reserved=("tempconvert1", "temparg0"))
+    assert stage.instantiated == (instance in {"local", "global"})
+    assert (stage.detach is not None) == (instance == "scalar")
+    assert stage.symbols == ("TempConvert2", "TempArg2", "TempArg3")
+    assert stage.call.in_outs == (("refFirst", "TempArg2"), ("refSecond", "TempArg3"))
+    assert stage.caller == "MainPou"
+    staged = ET.fromstring(stage.temporary)
+    caller = staged.find(".//{*}pou[@name='MainPou']")
+    assert {("VAR", "TempConvert2", "FB_RobotCtrl"), ("VAR", "TempArg2", dtype),
+            ("VAR", "TempArg3", dtype)} <= set(_fb_labels(caller))
+    lines = ladder_mld_contents(caller)
+    assert lines.index("FBCALL FB_RobotCtrl (TempConvert2)") < lines.index("FEND")
+    stage.check_removed(original)
+    restored = ET.fromstring(stage.restore).find(".//{*}pou")
+    assert ladder_mld_contents(restored) == ladder_mld_contents(main)
+    assert (restored.find("{*}interface") is None) == stage.instantiated
+
+
+def _add_st_caller(original, source):
+    ns = original.tag.split("}")[0] + "}"
+    program = ET.SubElement(original.find(".//{*}pous"), ns + "pou", name="StCaller", pouType="program")
+    st = ET.SubElement(ET.SubElement(program, ns + "body"), ns + "ST")
+    ET.SubElement(st, "{http://www.w3.org/1999/xhtml}html").text = source
+    ET.SubElement(original.find(".//{*}resource"), ns + "pouInstance", name="StCaller")
+    return program
+
+
+@pytest.mark.parametrize("language", ["ladder", "st", "inline"])
+def test_called_ld_fb_uses_existing_call_in_any_readable_caller(language):
+    original = _idle_inout_xml("global" if language == "st" else "local")
+    source = "IF M10 THEN robotA(refFirst := vFirst, refSecond := vSecond); END_IF;"
+    if language == "st":
+        _add_st_caller(original, source)
+    elif language == "inline":
+        mld = original.find(".//{*}pou[@name='MainPou']//{*}bodyMLD")
+        mld[:] = [ET.Element(mld[0].tag, content=s) for s in ("LD SM400", "STB1", "END", "<STB1>", source, "</STB1>")]
+    else:
+        original, _, _ = _call_readback(original, [_inout_call()])
+    assert _stage_inout(original) is None
+
+
+def test_comments_literals_and_shadowed_names_are_not_st_calls_to_the_target():
+    original = _idle_inout_xml("global")
+    st = _add_st_caller(original, "(* RobotA(); *) txt := 'RobotA()'; // robotA();\n")
+    assert _stage_inout(original).instantiated
+    other = deepcopy(original.find(".//{*}pou[@name='MainPou']/{*}interface"))
+    row = deepcopy(original.find(".//{*}variable[@name='RobotA']"))
+    row.find(".//{*}derived").set("name", "OtherFB")
+    other.find("{*}localVars").append(row)
+    st.insert(0, other)
+    st.find(".//{*}html").text = "RobotA();"
+    assert _stage_inout(original).instantiated
+
+
+@pytest.mark.parametrize("source", ["FBD", "canvas", "partial_ld", "bad_st", "inline", "orphan", "indirect",
+                                     "wrong_instance", "missing_body", "other_source", "missing_type", "unlisted"])
+def test_unreadable_or_ambiguous_callers_cannot_prove_unused(source):
+    original = _idle_inout_xml("global")
+    main = original.find(".//{*}pou[@name='MainPou']")
+    mld = main.find(".//{*}bodyMLD")
+    if source == "FBD":
+        main.find(".//{*}LD").tag = original.tag.replace("project", "FBD")
+    elif source == "canvas":
+        ET.SubElement(main.find(".//{*}data"), original.tag.replace("project", "bodyFBD"))
+    elif source == "partial_ld":
+        ET.SubElement(main.find(".//{*}LD"), original.tag.replace("project", "block"), typeName="FB_RobotCtrl")
+    elif source == "missing_body":
+        st = _add_st_caller(original, "RobotA();")
+        st.remove(st.find("{*}body"))
+    elif source == "other_source":
+        ET.SubElement(main.find(".//{*}data"), original.tag.replace("project", "bodyUnknown"))
+    elif source == "missing_type":
+        _add_st_caller(original, "RobotA();")
+        original.find(".//{*}variable[@name='RobotA']/{*}type").clear()
+    elif source == "unlisted":
+        ET.SubElement(original.find(".//{*}resource"), original.tag.replace("project", "pouInstance"), name="Missing")
+    elif source in ("bad_st", "indirect"):
+        _add_st_caller(original, "RobotA(" if source == "bad_st" else "owner.RobotA();")
+    elif source == "wrong_instance":
+        mld[0].set("content", "FBCALL FB_RobotCtrl (missing)")
+    else:
+        mld[0].set("content", "STB1")
+        if source == "inline":
+            mld.extend(ET.Element(mld[0].tag, content=line) for line in ("<STB1>", "RobotA(", "</STB1>"))
+    with pytest.raises(ValueError, match="Cannot determine whether FB_RobotCtrl is called"):
+        _stage_inout(original)
 
 
 def _inout_call(first="vFirst", second="vSecond"):

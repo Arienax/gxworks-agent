@@ -144,7 +144,7 @@ iQ-F/iQ-R 梯形图先按 CPU 调用 `validate_gx3_ladder(plc_model, rungs)`。i
 不依赖新增声明的梯级可用 `create_gx3_project(language="ladder", initial_rungs=..., device_comments=...)` 一次创建。带结构体、标签或自定义 FB 的梯形图工程分两步处理。
 
 1. 用 `create_gx3_project(plc_model=目标CPU, language="ladder", output_path=中间路径)` 建空工程。保留返回的 `gx3_ref`。
-2. 调用 `edit_gx3_project`，传该 `gx3_ref` 和另一条新 `output_path`。按需提交 `structs`、`global_labels`、主程序 `local_labels`、`new_pous` 和 `ld_rungs`。普通 LD FB 填 `pou_type="function_block"`、`language="ladder"`、自己的 `local_labels` 与 `rungs`。主程序实例放到所属标签组，调用梯级放到 `ld_rungs.rungs`，用 `fb_call` 接线。LD FB 的 VAR、VAR_INPUT、VAR_OUTPUT 接受 BOOL、INT、DINT、REAL，R04ENCPU 和 FX5U 还接受已声明的结构体名。遇到限制时指出具体 POU 和引脚，更换语言须先取得用户确认。
+2. 调用 `edit_gx3_project`，传该 `gx3_ref` 和另一条新 `output_path`。按需提交 `structs`、`global_labels`、主程序 `local_labels`、`new_pous` 和 `ld_rungs`。普通 LD FB 填 `pou_type="function_block"`、`language="ladder"`、自己的 `local_labels` 与 `rungs`。主程序实例放到所属标签组，调用梯级放到 `ld_rungs.rungs`，用 `fb_call` 接线。LD FB 的 VAR、VAR_INPUT、VAR_OUTPUT 接受 BOOL、INT、DINT、REAL。R04ENCPU 和 FX5U 还接受已声明的结构体，以及上述标量或结构体的一至三维数组。两种 CPU 的 VAR_IN_OUT 也可用这些类型。遇到限制时指出具体 POU 和引脚，更换语言须先取得用户确认。
 
 交付文件保存后用 `inspect_gx3_project(path=最终文件)` 按 `next_offset` 读完 `sources`，按 `pou` 和 `kind` 核对每个 `language`。缺失、未知或不符时按[结果处理](result-handling.md#保存批准与产物)报告。
 
@@ -170,7 +170,7 @@ SFCPU 和 PSFCPU 无头新建返回受保护空工程的 `output_path`，`gx3_re
 
 可先用 `new_pous` 保存 FB/FUN，再按需对新 `gx3_ref` 添加实例和调用。默认模式下，编译和冷重开可完成，下载列表未验证时 `pou_download.status` 为 `unsupported`。在受支持版本显式开启下载检查后，缺失或 0 字节的必需文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。[GX Works3 接口来源与下载列表限制](../../../docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)
 
-LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 `{conditions, fb_call:{instance, inputs, outputs, eno}}`。`inputs` 和 `outputs` 以引脚名为键、设备或标签为值。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 用 `conditions` 接 EN、`eno` 接 ENO，省略 `conditions` 或传 `[]` 时用 `SM400` 接 EN。ST / Inline ST 无条件调用此类 FB 时显式传 `EN := TRUE`，有条件调用时传入相应 BOOL。调用无 EN/ENO 的自定义 FUN 使用 `{fun_call:{function, inputs, result}}`，绑定全部输入及一个返回值。编译回执可核对同会话的 `warm_pou_download` 与冷重开的 `pou_download`。
+LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 `{conditions, fb_call:{instance, inputs, outputs, in_outs, eno}}`。`inputs` 和 `outputs` 以引脚名为键、设备或标签为值，可省略普通引脚。VAR_IN_OUT 必须逐一写入 `in_outs`。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 用 `conditions` 接 EN、`eno` 接 ENO，省略 `conditions` 或传 `[]` 时用 `SM400` 接 EN。ST / Inline ST 无条件调用此类 FB 时显式传 `EN := TRUE`，有条件调用时传入相应 BOOL。调用无 EN/ENO 的自定义 FUN 使用 `{fun_call:{function, inputs, result}}`，绑定全部输入及一个返回值。编译回执可核对同会话的 `warm_pou_download` 与冷重开的 `pou_download`。
 
 #### GX3 LD 结构体引脚
 
@@ -180,9 +180,19 @@ R04ENCPU 和 FX5U 的普通 LD Program 调用普通 LD FB 或已有 ST FB 时，
 {"fb_call":{"instance":"RobotA","inputs":{"stIn":"g_stRB_In[1]"},"outputs":{"stOut":"g_stRB_Out[1]"}}}
 ```
 
-同类型标签 `stMainIn`、同类型成员 `stMachine.stRobot` 也可以直接接 `stIn`。一维结构体数组须选一个界内常量下标。`g_stRB_In[1].bEnable` 接 BOOL，保留结构体形参时直接传元素。不要拆成多个标量引脚。已有 ST FB 先核实调用者和实例类型，来源为 `unknown` 时先核对编译后另存的工程。整数组形参、VAR_IN_OUT 和普通 LD FB 新声明的 WORD、DWORD、TIME、STRING[n] 仍受限。这条路径不扩展 GX2、`fun_call` 或 TON。
+同类型标签 `stMainIn`、同类型成员 `stMachine.stRobot` 也能直接接 `stIn`。传单个元素时，每维均需一个界内整数常量下标。`g_stRB_In[1].bEnable` 接 BOOL。整数组引脚直接传数组，逐维比对上下界和顺序，结构体元素还要核对类型名。例如下面的 `srcRobots` 与实参均为 `ARRAY[0..2] OF ST_RobotIn`，`refGrid` 与实参均为 `ARRAY[0..1,0..2] OF INT`。
 
-检查 `ladder_fb_calls.compile` 与 `cold_reopen` 是否均为 `matched`，再用 `inspect_gx3_project(include_declarations=true)` 分页核对接口类别、结构体名和数组范围。自动化测试覆盖同类型实参对调。两型号均已原生编译、保存、冷重开 LD 和 ST 两种被调工程，双实例 LD 工程各通过 16 步 Simulator3。离线调用图可为 `partial/opaque`，`pou_download.code=download_layout_unconfirmed` 表示下载文件布局仍未确认。
+```json
+{"fb_call":{"instance":"GridA","inputs":{"srcRobots":"g_stRB_In"},"in_outs":{"refGrid":"g_aiGrid","refAmount":"D40"}}}
+```
+
+每个 VAR_IN_OUT 需要同类型的可写标签、成员或数组。BOOL 也可接 M，INT、DINT、REAL 可接 D，DINT 和 REAL 占连续两字。不要重复绑定同一引脚或传入常量、只读成员。需要两份修改都生效时，给不同引脚分配独立存储区。两种 CPU 的 Simulator3 同址 INT 测试中，第一引脚从 111 改为 118，第二引脚和全局量仍读到 111，写回后实参为 111。
+
+已有 ST FB 先核实调用者和实例类型，来源为 `unknown` 时核对编译后另存的工程。普通 LD FB 新声明不接受 WORD、DWORD、TIME、STRING[n]。已有 ST FB 的标量 WORD、DWORD 调用规则保持不变。这条路径不扩展 GX2、`fun_call` 或 TON。
+
+编辑已有 LD FB 正文时，以 LD 调用、ST 和 Inline ST 解析结果确定调用关系。已有实例可以尚未调用。若无法排除 FBD 或不完整正文中的调用，停止自动转换并报告来源。确定未调用时需要唯一可识别的已调度 LD Program。适配器私下补齐临时实例和所有双向实参，校验调用后恢复原调用者，按 `fb_conversion` 分开核对临时重建与最终 `BuildProject`。
+
+检查 `ladder_fb_calls.compile` 与 `cold_reopen` 是否均为 `matched`，再用 `inspect_gx3_project(include_declarations=true)` 分页核对接口类别、结构体名和数组范围。自动化测试涵盖同容量错布局、读写属性变化、实参对调和临时变量残留。两型号均已原生编译、保存、冷重开 LD 和 ST 两种被调工程。各型号的双实例 LD 工程通过 20 步整数组和 22 步双向写回仿真。离线调用图可为 `partial/opaque`，`pou_download.code=download_layout_unconfirmed` 表示下载文件布局仍未确认。
 
 #### Simulator3 采样
 

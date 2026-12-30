@@ -16,6 +16,7 @@ from gx3.native_support import DECLARATION_CPUS
 from gxw.declarations import _type_parts
 from plc.identifiers import gx3_name
 from plc.st_frontend import STParseError, parse_body
+from plc.st_source_edits import nodes as st_nodes
 from plc.target_identity import gx3_native_menu_alias
 from plc.validation import parse_device_reference
 
@@ -743,10 +744,19 @@ def check_new_ladder_fbs(original, actual, specs, cpu):
             raise ValueError(f"LD FB {spec['name']} source changed during call import.")
 
 
-def check_ladder_context(original, requested, actual):
+def _global_fb_instances(root, name):
+    return tuple((group.get("name"), _declaration_fields(row, group))
+                 for group in root.findall("./{*}instances/{*}configurations/{*}configuration/{*}globalVars")
+                 for row in group.findall(_tag("variable")) if name.casefold() in _derived_names(row))
+
+
+def check_ladder_context(original, requested, actual, *, staged_caller=None, detached=False):
     """Compare a scoped FB edit with the complete native export from one phase."""
     check_ladder_fb(requested, actual)
-    check_peer_fbs(original, actual, (requested.get("name"),))
+    name = requested.get("name")
+    check_peer_fbs(original, actual, (name,))
+    if _global_fb_instances(original, name) != _global_fb_instances(actual, name):
+        raise ValueError(f"Global instances of {name} changed during LD FB editing.")
     if _scan_order(original) != _scan_order(actual):
         raise ValueError("Scan registration changed during LD FB editing.")
     program_path = "./{*}types/{*}pous/{*}pou[@pouType='program']"
@@ -755,7 +765,11 @@ def check_ladder_context(original, requested, actual):
         raise ValueError("Program membership changed during LD FB editing.")
     for old in original.findall(program_path):
         current = _native_pou(actual, old.get("name"), "program")
-        if _declaration_fields(old) != _declaration_fields(current) or _peer_body(old) != _peer_body(current):
+        expected = old
+        if staged_caller is not None and old.get("name") == staged_caller.get("name"):
+            expected = staged_caller
+        body = old if detached else expected
+        if _declaration_fields(expected) != _declaration_fields(current) or _peer_body(body) != _peer_body(current):
             raise ValueError("A Program changed during LD FB editing.")
 
 
@@ -956,6 +970,9 @@ def check_ladder_dependencies(original, requested, actual, name):
     if selected.get("pouType") == "functionBlock":
         # A caller can pass a global that is not mentioned in the FB's own body.
         # Do not follow operands of other calls in the same Program.
+        for caller, arguments in _ladder_fb_calls(original, name) or ():
+            if arguments:
+                check_roots(caller, (node[1] for node in st_nodes(arguments) if node.kind == "atom"))
         for caller in definitions.values():
             block, operands, matched = None, [], False
             for line in caller.findall(instructions):
@@ -1381,33 +1398,195 @@ def fb_file_names(original, names):
     return tuple(result.values())
 
 
-def stage_unused_ladder_fb(original, payload, name, cpu):
-    """Materialize an unreferenced definition on a private copy, then restore the original caller."""
-    if any(node.get("name", "").casefold() == name.casefold() for node in original.iter(_tag("derived"))):
+def _st_call_sites(source):
+    unit = parse_body(source, gx3=True)
+    if unit.declarations or unit.types or not unit.body:
+        raise ValueError("Expected a complete executable ST body.")
+    for node in st_nodes(unit.body):
+        if node.kind == "call":
+            if not gx3_name(node[1]):
+                raise ValueError("Cannot resolve an indirect ST call.")
+            yield node[1], None, node[2]
+
+
+def _pou_call_sites(pou):
+    """Yield the instance, explicit LD type and ST argument nodes from each readable body."""
+    body, = pou.findall(_tag("body"))
+    formats = {child.tag.rsplit("}", 1)[-1].lower() for child in body.findall("./{*}addData/{*}data/*")}
+    sources = {tag for tag in formats if tag.startswith("body") and tag != "bodyproperties"}
+    if body.find(_tag("ST")) is not None:
+        st, = [child for child in body if child.tag != _tag("addData")]
+        html, = st
+        if (sources or html.tag.rsplit("}", 1)[-1] != "html" or len(html)
+                or (st.text or "").strip() or (html.tail or "").strip()):
+            raise ValueError("Incomplete ST export.")
+        yield from _st_call_sites(html.text or "")
+        return
+
+    lines = ladder_mld_contents(pou)
+    ld = body.find(_tag("LD"))
+    if sources != {"bodymld"} or len(ld) or (ld.text or "").strip():
+        raise ValueError("Cannot resolve additional LD source records.")
+    end = lines.index("END") if "END" in lines else len(lines)
+    inline = set()
+    for line in lines[:end]:
+        line = line.strip()
+        if re.match(r"FBCALL\b", line, re.I):
+            match = re.fullmatch(r"FBCALL\s+(\S+)\s+\(([^()\s]+)\)", line, re.I)
+            if not match:
+                raise ValueError("Malformed LD FB call.")
+            yield match[2], match[1], None
+        elif re.match(r"(?:</?)?STB(?:\d|\b)", line, re.I):
+            if not re.fullmatch(r"STB\d+", line) or line in inline:
+                raise ValueError("Invalid Inline ST reference.")
+            inline.add(line)
+    pos = end + 1
+    while pos < len(lines):
+        match = re.fullmatch(r"<(STB\d+)>", lines[pos])
+        if not match or match[1] not in inline:
+            raise ValueError("Unmatched Inline ST body.")
+        inline.remove(match[1])
+        stop = lines.index(f"</{match[1]}>", pos + 1)
+        yield from _st_call_sites("\n".join(lines[pos + 1:stop]))
+        pos = stop + 1
+    if inline:
+        raise ValueError("Missing Inline ST body.")
+
+
+def _ladder_fb_calls(original, name, *, native_pous=None):
+    """Return known sites, an empty list for proven absence, or None for an unreadable call graph."""
+    target = name.casefold()
+    sites = []
+    pous = original.findall("./{*}types/{*}pous/{*}pou")
+    names = {p.get("name", "").casefold() for p in pous}
+    scheduled = {node.get("name", "").casefold() for node in original.findall(".//{*}resource/{*}pouInstance")}
+    unknown = "" in names or len(names) != len(pous) or not scheduled.issubset(names)
+    if native_pous is not None and (len(names) != len(native_pous) or names != {n.casefold() for n in native_pous}):
+        unknown = True
+    for pou in pous:
+        if pou.get("pouType") not in _POU_TYPES.values():
+            unknown = True
+            continue
+        try:
+            for instance, explicit, arguments in _pou_call_sites(pou):
+                binding = _ld_variable(original, pou, instance, "FB instance", required=False)
+                if binding is None:
+                    if explicit or instance.casefold() == target:
+                        unknown = True
+                    continue
+                types = binding[1].findall("./{*}type/*")
+                if len(types) != 1 or types[0].tag != _tag("derived") or not types[0].get("name"):
+                    unknown = True
+                    continue
+                kind = types[0].get("name").casefold()
+                if explicit and explicit.casefold() != kind:
+                    unknown = True
+                elif kind == target:
+                    sites.append((pou, arguments))
+        except (KeyError, ValueError, RecursionError):
+            # This includes STParseError, indirect calls, free-form FBD and incomplete exports.
+            unknown = True
+    return None if unknown and not sites else sites
+
+
+def _temporary_tokens(root):
+    for element in root.iter():
+        for text in (*element.attrib.values(), element.text or ""):
+            if "temp" in text.casefold():
+                for match in re.finditer(r"\bTemp(?:Convert|Arg)\d+\b", text, re.I):
+                    yield match[0].casefold()
+
+
+@dataclass(frozen=True)
+class LadderFbStage:
+    temporary: bytes
+    restore: bytes
+    caller: str
+    call: LadderFbCall
+    instantiated: bool
+    detach: bytes | None
+
+    @property
+    def symbols(self):
+        return (self.call.instance, *(value for _, value in self.call.in_outs))
+
+    def check_removed(self, root):
+        remaining = set(_temporary_tokens(root)).intersection(s.casefold() for s in self.symbols)
+        if remaining:
+            raise ValueError(f"Temporary LD FB symbols remain in XML: {sorted(remaining)}.")
+
+    def check_private(self, original, requested, staged, actual, name, phase, cpu, normalize):
+        """Check the referenced call before any cleanup can hide a bad binding."""
+        caller = None if phase == "retained" else _native_pou(staged, self.caller, "program")
+        check_declaration_readback(requested if caller is None else staged, actual)
+        definition = _native_pou(requested, name, "functionBlock")
+        check_ladder_dependencies(original, requested, actual, name)
+        if phase == "referenced":
+            check_ladder_calls(original, staged, actual, self.caller, (self.call,), "append", normalize, cpu=cpu)
+        elif phase == "retained":
+            self.check_removed(actual)
+        check_ladder_context(original, definition, actual, staged_caller=caller, detached=phase == "detached")
+
+
+def stage_unused_ladder_fb(original, payload, name, cpu, *, native_pous=None, reserved=()):
+    """Prepare a private reference only when all potential calls have been accounted for."""
+    sites = _ladder_fb_calls(original, name, native_pous=native_pous)
+    if sites is None:
+        raise ValueError(f"Cannot determine whether {name} is called. Check FBD, ST and LD caller sources.")
+    if sites:
         return None
-    for line in original.iter(_tag("instruction")):
-        parts = line.get("content", "").split()
-        if len(parts) >= 2 and parts[0].upper() == "FBCALL" and parts[1].casefold() == name.casefold():
-            return None
+    instantiated = name.casefold() in _derived_names(original)
     scheduled = {node.get("name") for node in original.findall(".//{*}resource/{*}pouInstance")}
     programs = [p for p in original.findall("./{*}types/{*}pous/{*}pou[@pouType='program']")
                 if p.get("name") in scheduled and p.find("./{*}body/{*}LD") is not None]
     if len(programs) != 1:
         raise ValueError("An unused LD FB needs one unambiguous scheduled LD Program for private conversion.")
     program, = programs
-    existing = {node.get("name", "").casefold() for node in original.iter()}
-    instance = next(f"TempConvert{i}" for i in range(len(existing) + 1) if f"tempconvert{i}" not in existing)
-    call = LadderFbCall(instance, (), (), (), None)
+    caller = program.get("name")
+    staged = ET.fromstring(payload)
+    existing = set(_temporary_tokens(original)) | set(_temporary_tokens(staged))
+    existing.update(label.casefold() for label in reserved if label)
+
+    def fresh(prefix):
+        for index in range(len(existing) + 1):
+            candidate = f"{prefix}{index}"
+            if candidate.casefold() not in existing:
+                existing.add(candidate.casefold())
+                return candidate
+
+    instance = fresh("TempConvert")
+    labels = [dict(name=instance, data_type=name)]
+    structures = _ld_structures(original) if cpu in _LD_TYPED_CPUS else None
+    inputs, _ = _ld_fb_pins(_native_pou(original, name, "functionBlock"), structures)
+    bindings = []
+    for formal, pin in inputs.items():
+        if pin.in_out:
+            argument = fresh("TempArg")
+            labels.append(dict(name=argument, data_type=pin.data_type))
+            bindings.append((formal, argument))
+    call = LadderFbCall(instance, (), (), (), None, tuple(bindings))
     temporary, _, _, _ = ladder_mld_import_xml(
-        original, LadderMld((call,), ()), pou_name=program.get("name"), mode="append", cpu=cpu,
-        local_labels=[dict(name=instance, data_type=name)])
+        original, LadderMld((call,), ()), pou_name=caller, mode="append", cpu=cpu, local_labels=labels)
     caller_import = ET.fromstring(temporary)
     callers = caller_import.find("./{*}types/{*}pous")
-    staged = ET.fromstring(payload)
     staged.find("./{*}types/{*}pous").append(callers[0])
     callers[0] = deepcopy(program)
-    return (ET.tostring(staged, encoding="utf-16", xml_declaration=True),
-            ET.tostring(caller_import, encoding="utf-16", xml_declaration=True), instance)
+
+    def serialize(root):
+        return ET.tostring(root, encoding="utf-16", xml_declaration=True)
+
+    restore = serialize(caller_import)
+    detach = None
+    interface = callers[0].find(_tag("interface"))
+    if interface is not None:
+        # Omitting the interface retains the current label table. Never replace a
+        # nonempty table while the native caller still refers to temporary labels.
+        callers[0].remove(interface)
+        if instantiated:
+            restore = serialize(caller_import)
+        elif interface.find("./*/{*}variable") is not None:
+            detach = serialize(caller_import)
+    return LadderFbStage(serialize(staged), restore, caller, call, instantiated, detach)
 
 
 def declaration_import_xml(original, cpu, *, structs=(), global_labels=(), local_labels=(), new_pous=(),

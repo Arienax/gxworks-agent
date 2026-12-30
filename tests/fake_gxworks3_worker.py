@@ -20,14 +20,25 @@ def local_path(value):
 
 def export_project(path):
     """Reflect a scoped POU overwrite in a complete XML export, with optional cold-only drift."""
-    project = ElementTree.parse(os.environ["GX3_FAKE_PROJECT_XML"])
-    source = Path.cwd().parent / "compile" / "ladder.xml"
+    root = Path.cwd().parent
+    previous = [root.parent / "referenced"] if root.name == "detached" else [
+        root / phase for phase in ("retained", "detached", "referenced")]
+    base = next((d / "compile" / "compiled.xml" for d in previous if d.is_dir()), os.environ["GX3_FAKE_PROJECT_XML"])
+    project = ElementTree.parse(base)
+    source = root / "compile" / "ladder.xml"
     if source.exists():
         pous = project.find(".//{*}pous")
         for pou in ElementTree.parse(source).findall(".//{*}pou"):
             old = pous.find(f"./{{*}}pou[@name='{pou.get('name')}']")
+            if pou.find("{*}interface") is None and old.find("{*}interface") is not None:
+                pou.insert(0, old.find("{*}interface"))
             pous[list(pous).index(old)] = pou
-    if Path.cwd().name == "cold" and "GX3_FAKE_COLD_CHANGE" in os.environ:
+    if root.name == "referenced" and "GX3_FAKE_STAGE_CHANGE" in os.environ:
+        phase, xpath, attr, value = json.loads(os.environ["GX3_FAKE_STAGE_CHANGE"])
+        if Path.cwd().name == phase:
+            project.find(xpath).set(attr, value)
+    if (Path.cwd().name == "cold" and root.name not in {"referenced", "retained", "detached"}
+            and "GX3_FAKE_COLD_CHANGE" in os.environ):
         xpath, attr, value = json.loads(os.environ["GX3_FAKE_COLD_CHANGE"])
         project.find(xpath).set(attr, value)
     project.write(path, encoding="utf-8")
@@ -67,6 +78,10 @@ def main():
         def describe():
             call("GetPlcTypeString", name="FX5U")
             names = ["Unexpected"] if mode == "wrong_pou" and operation == "inspect_cold" else ["ProgPou", "FB"]
+            if mode == "project_xml":
+                names = [p.get("name") for p in ElementTree.parse(os.environ["GX3_FAKE_PROJECT_XML"]).findall(".//{*}pou")]
+                if os.environ.get("GX3_FAKE_EXTRA_POU"):
+                    names.append(os.environ["GX3_FAKE_EXTRA_POU"])
             call("GetPOUNames", filter=0, count=len(names), names=names)
 
         def download_files():
@@ -167,9 +182,10 @@ def main():
                 stream.write('{"method":')
                 stream.flush()
                 time.sleep(60)
-            if operation == "compile_and_verify":
-                assert opened == b"uncompiled"
-                compiled("open", False)
+            if operation in {"compile_and_verify", "build_and_verify"}:
+                incremental = operation == "build_and_verify"
+                assert opened == (b"compiled" if incremental else b"uncompiled")
+                compiled("open", incremental)
                 if data.get("declaration_import_path"):
                     xml_path = local_path(data["declaration_import_path"])
                     assert xml_path.parent == project.parent
@@ -180,8 +196,9 @@ def main():
                     call("ImportProjectXml", errors=0)
                 check_program = data.get("check_program", True)
                 observed = {} if mode == "legacy_check_receipt" else {"check_program": int(check_program)}
-                call("RebuildProject", errors=0, warnings=1, checkWarnings=2 if check_program else 0, **observed)
-                compiled("after_rebuild", True)
+                call("BuildProject" if incremental else "RebuildProject",
+                     errors=0, warnings=1, checkWarnings=2 if check_program else 0, **observed)
+                compiled("after_build" if incremental else "after_rebuild", True)
                 describe()
                 download_files()
                 saved = local_path(data["save_path"])

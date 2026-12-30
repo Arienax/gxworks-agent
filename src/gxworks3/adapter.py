@@ -667,6 +667,27 @@ def _check_rebuilt_ladder_fbs(source, saved):
             raise GX3FormatError(f"Rebuild changed or left an unconverted Ladder FB: {prior['name']}.")
 
 
+def _check_restored_ladder_labels(original, saved, name, symbols):
+    """Compare the FB's actual LabelData rows even if the exported caller is unchanged."""
+    if saved["dirty_rungs"]:
+        raise ValueError("Unconverted rungs remain after LD FB restoration.")
+    temporary = {symbol.casefold() for symbol in symbols}
+
+    def instances(project):
+        result = []
+        for group in project["labels"]["groups"].values():
+            for row in group["rows"]:
+                label = row.get("name") or ""
+                if label.casefold() in temporary:
+                    raise ValueError(f"Temporary symbol {label} remains in LabelData.db.")
+                if (row.get("type") or "").casefold() == name.casefold():
+                    result.append((group.get("scope", ""), label))
+        return sorted(result)
+
+    if instances(original) != instances(saved):
+        raise ValueError(f"LabelData.db instances of {name} changed during LD FB restoration.")
+
+
 def _pou_parameter_entries(path: Path) -> tuple[tuple[int, str], ...]:
     from gx3.container import SIGNATURES, read_container
     from gx3.metadata import pou_parameter_entries
@@ -1350,7 +1371,7 @@ class GxWorks3Adapter:
         from gx3.models import GX3FormatError
         from gx3.offline_project import read_gx3_project
         from .project_xml import (_native_pou, check_declaration_readback, check_ladder_calls, check_ladder_context,
-                                  check_ladder_dependencies, check_ladder_fb,
+                                  check_ladder_dependencies,
                                   check_new_ladder_fbs, check_peer_fbs, fb_file_names, ladder_mld_contents,
                                   ladder_mld_import_xml, stage_unused_ladder_fb)
 
@@ -1386,6 +1407,7 @@ class GxWorks3Adapter:
                     return replace(prepared, status="failed", code="ladder_append_source_compile_failed",
                                    import_version=version)
                 export = prepared_dir / "cold" / "compiled.xml"
+                native_pous = prepared.cold_reopen.pous
                 if gx3_target_identity(prepared.cold_reopen.cpu) != identity:
                     raise GxWorks3Error("ladder_export_failed", "Exported LD Program uses a different CPU.",
                                         prepared.cold_reopen.worker)
@@ -1396,11 +1418,12 @@ class GxWorks3Adapter:
                 shutil.copyfile(source, copied)
                 readback = self._run(installation, exported, "inspect_cold", timeout,
                                      project_path=_windows_path(copied), xml_path=_windows_path(export))
-                actual, _ = _describe(readback)
+                actual, native_pous = _describe(readback)
                 if (readback.code or not _passed(readback.call("CloseProject"))
                         or gx3_target_identity(actual) != identity
                         or _xml_receipt(readback, export, keep=False).status != "passed"):
-                    raise GxWorks3Error("ladder_export_failed", "Could not export the current LD Program for this CPU.", readback)
+                    raise GxWorks3Error(readback.code or "ladder_export_failed",
+                                        "Could not export the current LD Program for this CPU.", readback)
             try:
                 registered = _pou_parameter_entries(source)
                 functions = tuple(name for kind, name in registered if kind == 0x000A)
@@ -1409,7 +1432,12 @@ class GxWorks3Adapter:
                     original, ladder, pou_name=pou_name, mode=mode, cpu=plc_model, target=target,
                     local_labels=local_labels, function_files=functions)
                 requested = ElementTree.fromstring(payload, parser=ElementTree.XMLParser(target=_ExportTreeBuilder()))
-                staging = stage_unused_ladder_fb(original, payload, pou, plc_model) if fb else None
+                staging = None
+                if fb:
+                    reserved = (row.get("name") for group in project["labels"]["groups"].values()
+                                for row in group["rows"])
+                    staging = stage_unused_ladder_fb(original, payload, pou, plc_model,
+                                                     native_pous=native_pous, reserved=reserved)
                 calls = tuple(line for line in ladder.instructions if isinstance(line, LadderFbCall))
                 names = [pou] if fb else [line.split()[1] for line in expected
                                          if calls and line.upper().startswith("FBCALL ")]
@@ -1428,41 +1456,52 @@ class GxWorks3Adapter:
             conversion = {"registered_files": list(missing), "final_method": "RebuildProject"} if missing else None
             final_payload = payload
             if staging:
-                # RebuildProject drops unused LD FB code, even on an unchanged native project.
-                # Compile the definition with a private reference, then incrementally compile
-                # the exact original caller. Never publish the referenced intermediate.
-                temporary, final_payload, instance = staging
-                stage = directory / "referenced"
-                stage.mkdir()
-                built, intermediate = self._compile_copy(
-                    installation, stage, source, timeout, export_xml=True, check_program=check_program,
-                    expected_comments={}, comment_context=comment_context, keep_diagnostics=False,
-                    project_import=(temporary, refreshed), include_pou_download_metadata=False)
-                if built.status != "passed":
-                    return replace(built, status="failed", code=built.code or "fb_conversion_failed",
-                                   import_version=version)
-                try:
-                    definition = _native_pou(requested, pou, "functionBlock")
-                    staged = ElementTree.fromstring(temporary)
-                    for phase in ("compile", "cold"):
-                        observed = xml(stage / phase / "compiled.xml")
-                        check_ladder_fb(definition, observed)
-                        check_peer_fbs(original, observed, (pou,))
-                        check_ladder_dependencies(original, staged, observed, pou)
-                    if settings:
-                        source = directory / "restored.gx3"
-                        source.write_bytes(settings.apply(intermediate, restore=True))
-                    else:
-                        source = intermediate
-                except GX3ProtectionError:
-                    raise
-                except (ElementTree.ParseError, GX3FormatError, KeyError, OSError, ValueError) as error:
-                    return replace(built, status="failed", code="fb_conversion_failed", import_version=version,
-                                   readback_diff=dict(reason=str(error)[:240]))
+                # The referenced rebuild proves the edit on a private copy. When an instance
+                # already exists, a clean rebuild of the FB alone retains its code. In that
+                # case restore the caller body without reimporting its live instance table.
+                steps = [("referenced", staging.temporary, refreshed)]
+                if staging.instantiated:
+                    steps.append(("retained", payload, refreshed))
+                elif staging.detach:
+                    steps.append(("detached", staging.detach, ()))
+                staged = ElementTree.fromstring(staging.temporary)
+                wanted = (*registered, *((9, name) for name in missing))
                 conversion = dict(temporary_files=list(missing), final_method="BuildProject",
-                                  referenced_rebuild=dict(errors=built.compile.errors, warnings=built.compile.warnings,
-                                                          check_warnings=built.compile.check_warnings,
-                                                          cold_reopen=built.cold_reopen.status))
+                                  caller=staging.caller, existing_instance=staging.instantiated,
+                                  temporary_symbol_count=len(staging.symbols))
+                intermediate = source
+                for phase, document, files_to_refresh in steps:
+                    stage = directory / phase
+                    stage.mkdir()
+                    built, intermediate = self._compile_copy(
+                        installation, stage, intermediate if phase == "detached" else source, timeout,
+                        export_xml=True, check_program=check_program, expected_comments={},
+                        comment_context=comment_context, keep_diagnostics=False, incremental=phase == "detached",
+                        project_import=(document, files_to_refresh), include_pou_download_metadata=False)
+                    imported = built.worker.call("ImportProjectXml")
+                    if (built.status != "passed" or not _passed(imported) or imported.data.get("errors") != 0):
+                        return replace(built, status="failed", code=built.code or "fb_conversion_failed",
+                                       import_version=version, fb_conversion=conversion)
+                    try:
+                        if _pou_parameter_entries(intermediate) != wanted:
+                            raise ValueError("CPU file registration changed during private FB conversion.")
+                        for export_phase in ("compile", "cold"):
+                            observed = xml(stage / export_phase / "compiled.xml")
+                            staging.check_private(original, requested, staged, observed, pou, phase, plc_model,
+                                                  lambda lines: _normalized_mld(lines, plc_model))
+                        if settings and phase == steps[-1][0]:
+                            restored = directory / "restored.gx3"
+                            restored.write_bytes(settings.apply(intermediate, restore=True))
+                            intermediate = restored
+                    except GX3ProtectionError:
+                        raise
+                    except (ElementTree.ParseError, GX3FormatError, KeyError, OSError, ValueError) as error:
+                        return replace(built, status="failed", code="fb_conversion_failed", import_version=version,
+                                       fb_conversion=conversion, readback_diff=dict(phase=phase, reason=str(error)[:240]))
+                    key = "detached_build" if phase == "detached" else f"{phase}_rebuild"
+                    conversion[key] = dict(errors=built.compile.errors, warnings=built.compile.warnings,
+                                           check_warnings=built.compile.check_warnings, cold_reopen=built.cold_reopen.status)
+                source, final_payload = intermediate, staging.restore
             result, saved = self._compile_copy(
                 installation, directory, source, timeout, export_xml=True, check_program=check_program,
                 expected_comments=expected_comments or {}, comment_context=comment_context, keep_diagnostics=False,
@@ -1473,7 +1512,7 @@ class GxWorks3Adapter:
             imported = result.worker.call("ImportProjectXml")
             if (imported is None and result.status == "passed") or (
                     imported is not None and (not imported.succeeded() or imported.data.get("errors") != 0)):
-                return replace(result, status="failed", code="ladder_import_failed",
+                return replace(result, status="failed", code=result.worker.code or "ladder_import_failed",
                                ladder_import_diagnostic=None if staging else _ladder_import_diagnostic(expected, result.worker))
             if result.status != "passed":
                 return result
@@ -1503,12 +1542,11 @@ class GxWorks3Adapter:
                         if final_entries != wanted:
                             raise ValueError("The saved CPU FB/FUN file list differs from the requested settings.")
                     if staging:
-                        project = read_gx3_project(saved)
-                        if (project["dirty_rungs"] or any((row.get("name") or "").casefold() == instance.casefold()
-                                for group in project["labels"]["groups"].values() for row in group["rows"])):
-                            raise ValueError("Unconverted rungs or a temporary local instance remain.")
+                        _check_restored_ladder_labels(project, read_gx3_project(saved), pou, staging.symbols)
                     verified_calls = []
                     for readback in (warm_xml, cold_xml):
+                        if staging:
+                            staging.check_removed(readback)
                         check_declaration_readback(requested, readback)
                         if fb:
                             check_ladder_context(original, _native_pou(requested, pou, "functionBlock"), readback)

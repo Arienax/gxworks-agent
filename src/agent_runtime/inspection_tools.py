@@ -287,6 +287,7 @@ def _register_gx3_authoring_tools(registry):
                     "R04ENCPU、FX5U 的普通 LD 或 ST FB 结构体引脚接同类型标签或单个数组元素（如 g_stRB_In[1]），"
                     "g_stRB_In[1].bEnable 接 BOOL。整数组引脚接元素类型、维数和每维上下界一致的数组标签。"
                     "这两种 CPU 的 VAR_IN_OUT 须逐针填入 in_outs，调用前读入、调用后写回同一实参。"
+                    "多个引脚写回同一位置可能覆盖先前结果。"
                     "启用 EN/ENO 的 FB 由顶层 conditions 接 EN，省略或 [] 时以 SM400 接 EN，"
                     "用 eno 绑定 ENO 的位软元件或标签。", "properties": {
                         "instance": text, "inputs": call_pins, "outputs": call_pins,
@@ -462,6 +463,8 @@ def _register_gx3_authoring_tools(registry):
                        {"required": ["rungs"], "not": {"required": ["contact"]}},
                        {"required": ["source", "contact"], "not": {"anyOf": [{"required": ["mode"]}, {"required": ["rungs"]}]}}],
                        "additionalProperties": False,
+                       "description": "编辑已有普通 LD FB 时按 LD、ST 和 Inline ST 核对调用。若未调用，"
+                                      "需要唯一已调度的 LD Program 临时接线并恢复。无法确认调用关系时停止自动转换。",
                        "properties": {"source": text, "mode": {"enum": ["replace", "append"], "default": "replace"},
                                       "contact": {"type": "object", "additionalProperties": False,
                                                   "description": "翻转普通 LD FB 左母线上唯一的局部 BOOL 触点，填原极性，不同时传 mode 或 rungs。",

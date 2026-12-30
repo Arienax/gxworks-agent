@@ -98,11 +98,27 @@ _POU_DOWNLOAD = {"type": "object", "properties": {
     "missing_count": _COUNT, "required_count": _COUNT, "method": _NULLABLE_TEXT,
     "hresult": {"type": ["integer", "null"]}, "return_code": {"type": ["integer", "null"]},
 }}
-_LD_READBACK_DIFF = {"type": "object", "required": ["index", "comparison", "expected", "actual", "warm_equals_cold"],
+_LD_READBACK_DIFF = {"type": "object",
+                     "oneOf": [{"required": ["index", "comparison", "expected", "actual", "warm_equals_cold"]},
+                               {"required": ["reason"]}],
                      "properties": {"index": _COUNT, "comparison": {"enum": ["expected_vs_cold", "warm_vs_cold"]},
                                     "expected": {**_NULLABLE_TEXT, "maxLength": 120},
                                     "actual": {**_NULLABLE_TEXT, "maxLength": 120},
+                                    "reason": {**_TEXT, "maxLength": 240},
+                                    "phase": {"enum": ["referenced", "detached", "retained"]},
                                     "warm_equals_cold": _FLAG}}
+_FB_PHASE = {"type": "object", "required": ["errors", "warnings", "check_warnings", "cold_reopen"],
+             "properties": {"errors": _NULLABLE_COUNT, "warnings": _NULLABLE_COUNT,
+                            "check_warnings": _NULLABLE_COUNT, "cold_reopen": _STAGE_STATUS}}
+_FB_CONVERSION = {"type": "object", "required": ["final_method"], "properties": {
+    "final_method": {"enum": ["BuildProject", "RebuildProject"]},
+    "registered_files": _TEXTS, "temporary_files": _TEXTS, "caller": _TEXT,
+    "existing_instance": _FLAG, "temporary_symbol_count": _COUNT,
+    "referenced_rebuild": _FB_PHASE, "retained_rebuild": _FB_PHASE, "detached_build": _FB_PHASE}}
+_LD_FB_CALLS = {"type": "object", "properties": {
+    "caller": _TEXT, "call_count": _COUNT, "connected_pins": _COUNT, "truncated": _FLAG,
+    "sites": {**_OBJECTS, "maxItems": 8}, "native_xml": _TEXT, "compile": _TEXT,
+    "cold_reopen": _TEXT, "offline": _TEXT}}
 _LD_IMPORT_DIAGNOSTIC = {"type": "object", "required": ["instruction_count", "native_message", "sample"],
                          "properties": {"instruction_count": _COUNT,
                                         "native_message": {**_NULLABLE_TEXT, "maxLength": 160},
@@ -125,6 +141,7 @@ _COMPILE = {"status": {"enum": ["passed", "failed"]}, "code": _NULLABLE_TEXT,
                                            "pous": _TEXTS, "total_pous": _COUNT, "comment_visibility": _COMMENT_VISIBILITY}},
             "xml_export": _OBJECT, "xml_import": _OBJECT, "pou_download": _POU_DOWNLOAD,
             "warm_pou_download": _OBJECT, "message": _TEXT,
+            "fb_conversion": _FB_CONVERSION, "ladder_fb_calls": _LD_FB_CALLS,
             "readback_diff": _LD_READBACK_DIFF, "ladder_import_diagnostic": _LD_IMPORT_DIAGNOSTIC}
 _REQUEST = {"type": "object", "required": ["request_key", "task_id", "state", "replayed", "cpu", "save_output_path"],
             "properties": {"request_key": _TEXT, "task_id": _TEXT, "cpu": _TEXT, "save_output_path": _TEXT,
@@ -166,6 +183,7 @@ _AUTHORING = {
         ["status", "code", *list(_ARTIFACT), "cpu", "language"]),
     "edit_gx3_project": (
         {"status": _STAGE_STATUS, "code": _NULLABLE_TEXT, **_ARTIFACT, "changed_members": _TEXTS,
+         "ladder_fb_calls": _LD_FB_CALLS, "ladder_fb_readback": _OBJECT,
          "declaration_import_version": _IMPORT_VERSION,
          "comment_registration": _COMMENT_REGISTRATION, **_COMMENT_COUNTS,
          "ladder_static_check": _LD_CHECK_OBJECT,

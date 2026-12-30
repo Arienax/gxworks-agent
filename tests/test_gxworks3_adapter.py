@@ -573,6 +573,178 @@ def test_ladder_cold_inout_operands_are_checked_before_publish(fake_adapter, tmp
     assert ("ST_RobotIn" if name == "iHistory" else name) in result.readback_diff["reason"]
 
 
+@pytest.mark.parametrize("instance,intermediate", [
+    ("none", []), ("local", ["compile_and_verify"]), ("global", ["compile_and_verify"]),
+    ("scalar", ["build_and_verify"]),
+])
+def test_unused_ld_fb_stages_then_restores_full_caller(fake_adapter, tmp_path, monkeypatch, instance, intermediate):
+    from test_gx3_ladder_fb import _idle_inout_xml
+    from gx3.ld_mld import LadderMld
+
+    original = _idle_inout_xml(instance, "ARRAY[0..1,0..2] OF ST_RobotIn")
+    source, output, target = _ladder_xml_project(tmp_path, monkeypatch, original, "FB_RobotCtrl")
+    controller, requests = fake_adapter
+    result = controller.import_ladder_and_reopen(
+        source, output, LadderMld(("LD bFirst", "OUT bStatus"), ()), plc_model="FX5U", target=target)
+    assert result.status == "passed" and output.read_bytes() == b"compiled"
+    assert result.fb_conversion["existing_instance"] == (instance in {"local", "global"})
+    assert result.fb_conversion["temporary_symbol_count"] == 3
+    assert result.fb_conversion["referenced_rebuild"]["cold_reopen"] == "passed"
+    assert result.fb_conversion["final_method"] == "BuildProject"
+    phases = ["compile_and_verify", *intermediate, "build_and_verify"]
+    assert [r["operation"] for r in requests()] == ["inspect_cold", *(op for s in phases for op in (s, "inspect_cold"))]
+
+
+@pytest.mark.parametrize("phase,before,after,reason", [
+    ("compile", "MOV TempArg0 TempConvert0.refFirst", "MOV TempArg1 TempConvert0.refFirst", "IN transfer"),
+    ("cold", "MOV TempConvert0.refSecond TempArg1", "MOV TempConvert0.refSecond TempArg0", "OUT transfer"),
+    ("cold", "refSecond IN:INT", "refSecond OUT:INT", "direction"),
+    ("cold", "refFirst OUT:INT", "refFirst OUT:DINT", "type differs"),
+    ("cold", "LD M1", "LD M2", "Program"),
+])
+def test_bad_temporary_call_cannot_be_hidden_by_clean_final_export(
+        fake_adapter, tmp_path, monkeypatch, phase, before, after, reason):
+    from test_gx3_ladder_fb import _idle_inout_xml
+    from gx3.ld_mld import LadderMld
+
+    source, output, target = _ladder_xml_project(tmp_path, monkeypatch, _idle_inout_xml("none"), "FB_RobotCtrl")
+    xpath = f".//{{*}}instruction[@content='{before}']"
+    monkeypatch.setenv("GX3_FAKE_STAGE_CHANGE", json.dumps([phase, xpath, "content", after]))
+    controller, requests = fake_adapter
+    result = controller.import_ladder_and_reopen(
+        source, output, LadderMld(("LD bFirst", "OUT bStatus"), ()), plc_model="FX5U", target=target)
+    assert result.compile.errors == 0 and result.cold_reopen.status == "passed"
+    assert result.status == "failed" and result.code == "fb_conversion_failed" and not output.exists()
+    assert result.readback_diff["phase"] == "referenced" and reason in result.readback_diff["reason"]
+    assert [r["operation"] for r in requests()] == ["inspect_cold", "compile_and_verify", "inspect_cold"]
+
+
+@pytest.mark.parametrize("where,symbol,reason", [
+    ("cold", "TempArg0", "XML"), ("cold", "TEMPARG1", "XML"), ("cold", "TempConvert0", "XML"),
+    ("labels", "TempArg0", "LabelData.db"), ("labels", "temparg1", "LabelData.db"),
+    ("labels", "TempConvert0", "LabelData.db"), ("dirty", None, "Unconverted rungs"),
+    ("lost_label", "RobotA", "LabelData.db instances"),
+    ("global", "OtherInstance", "Global instances"), ("local", "OtherInstance", "Program"),
+])
+def test_ld_fb_restore_rejects_residue_or_lost_instance(fake_adapter, tmp_path, monkeypatch, where, symbol, reason):
+    from test_gx3_ladder_fb import _idle_inout_xml
+    from gx3.ld_mld import LadderMld
+    from gx3 import offline_project
+
+    original = _idle_inout_xml("global" if where == "global" else "local")
+    source, output, target = _ladder_xml_project(tmp_path, monkeypatch, original, "FB_RobotCtrl")
+    if where in {"labels", "dirty", "lost_label"}:
+        from copy import deepcopy
+        read = offline_project.read_gx3_project
+
+        def read_with_residue(path):
+            project = deepcopy(read(path))
+            if where == "lost_label":
+                if path == source:
+                    project["labels"]["groups"]["23"] = dict(scope="program", rows=[dict(name=symbol, type="FB_RobotCtrl")])
+            elif path.name == "compiled.gx3":
+                if where == "labels":
+                    project["labels"]["groups"]["23"] = dict(rows=[dict(name=symbol)])
+                else:
+                    project["dirty_rungs"] = ["FB_RobotCtrl"]
+            return project
+
+        monkeypatch.setattr(offline_project, "read_gx3_project", read_with_residue)
+    else:
+        name = "vFirst" if where == "cold" else "RobotA"
+        monkeypatch.setenv("GX3_FAKE_COLD_CHANGE", json.dumps([f".//{{*}}variable[@name='{name}']", "name", symbol]))
+    controller, requests = fake_adapter
+    result = controller.import_ladder_and_reopen(
+        source, output, LadderMld(("LD bFirst", "OUT bStatus"), ()), plc_model="FX5U", target=target)
+    assert [r["operation"] for r in requests()][-2:] == ["build_and_verify", "inspect_cold"]
+    assert result.compile.errors == 0 and result.cold_reopen.status == "passed"
+    assert result.status == "failed" and result.code == "declaration_readback_mismatch"
+    assert reason in result.readback_diff["reason"] and not output.exists()
+
+
+@pytest.mark.parametrize("failure", [None, "referenced", "final"])
+def test_private_ld_fb_file_registration_is_checked_and_restored(fake_adapter, tmp_path, monkeypatch, failure):
+    from test_gx3_ladder_fb import _idle_inout_xml
+    from gx3.ld_mld import LadderMld
+    from gx3.fb_files import FBFileEdit
+
+    source, output, target = _ladder_xml_project(tmp_path, monkeypatch, _idle_inout_xml("none"), "FB_RobotCtrl")
+    edits = []
+
+    def register(path, missing):
+        assert path == source and missing == ("FBFILE",)
+        return FBFileEdit("cpu.w3pa", b"before", b"private")
+
+    def apply(self, path, *, restore=False):
+        edits.append(restore)
+        assert restore == (path.parent.parent.name == "referenced")
+        return path.read_bytes()
+
+    def entries(path):
+        private = path.parent.parent.name == "referenced"
+        if failure == "referenced" and private or failure == "final" and path.name == "compiled.gx3" and not private:
+            private = not private
+        return ((9, "FBFILE"),) if private else ()
+
+    monkeypatch.setattr(FBFileEdit, "plan", staticmethod(register))
+    monkeypatch.setattr(FBFileEdit, "apply", apply)
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", entries)
+    controller, _ = fake_adapter
+    result = controller.import_ladder_and_reopen(
+        source, output, LadderMld(("LD bFirst", "OUT bStatus"), ()), plc_model="FX5U", target=target)
+    assert edits == ([False] if failure == "referenced" else [False, True])
+    if failure:
+        assert result.status == "failed" and not output.exists()
+        assert "CPU" in result.readback_diff["reason"]
+    else:
+        assert result.status == "passed" and output.exists()
+        assert result.fb_conversion["temporary_files"] == ["FBFILE"]
+
+
+@pytest.mark.parametrize("language", ["st", "inline"])
+@pytest.mark.parametrize("operand,accepted", [("vSecond", False), ("g_stRB_In", True)])
+def test_ld_fb_edit_checks_bound_st_array_arguments_only(
+        fake_adapter, tmp_path, monkeypatch, language, operand, accepted):
+    from xml.etree import ElementTree
+    from test_gx3_ladder_fb import _add_st_caller, _idle_inout_xml
+    from gx3.ld_mld import LadderMld
+
+    original = _idle_inout_xml("global" if language == "st" else "local", "ARRAY[0..1,0..2] OF INT")
+    text = "M30 := g_stRB_In[1].bEnable; RobotA(refFirst := vFirst, refSecond := vSecond);"
+    if language == "st":
+        _add_st_caller(original, text)
+    else:
+        mld = original.find(".//{*}pou[@name='MainPou']//{*}bodyMLD")
+        mld[:] = [ElementTree.Element(mld[0].tag, content=line)
+                  for line in ("LD SM400", "STB1", "END", "<STB1>", text, "</STB1>")]
+    source, output, target = _ladder_xml_project(tmp_path, monkeypatch, original, "FB_RobotCtrl")
+    xpath = f".//{{*}}variable[@name='{operand}']//{{*}}dimension"
+    monkeypatch.setenv("GX3_FAKE_COLD_CHANGE", json.dumps([xpath, "lower", "1"]))
+    controller, requests = fake_adapter
+    result = controller.import_ladder_and_reopen(
+        source, output, LadderMld(("LD bFirst", "OUT bStatus"), ()), plc_model="FX5U", target=target)
+    assert [r["operation"] for r in requests()] == ["inspect_cold", "compile_and_verify", "inspect_cold"]
+    assert output.exists() == accepted
+    if accepted:
+        assert result.status == "passed"
+    else:
+        assert result.code == "declaration_readback_mismatch" and operand in result.readback_diff["reason"]
+
+
+def test_unexported_native_pou_prevents_private_ld_conversion(fake_adapter, tmp_path, monkeypatch):
+    from test_gx3_ladder_fb import _idle_inout_xml
+    from gx3.ld_mld import LadderMld
+
+    source, output, target = _ladder_xml_project(tmp_path, monkeypatch, _idle_inout_xml("none"), "FB_RobotCtrl")
+    monkeypatch.setenv("GX3_FAKE_EXTRA_POU", "MissingCaller")
+    controller, requests = fake_adapter
+    with pytest.raises(adapter.GxWorks3Error, match="Cannot determine whether FB_RobotCtrl is called") as failure:
+        controller.import_ladder_and_reopen(
+            source, output, LadderMld(("LD bFirst", "OUT bStatus"), ()), plc_model="FX5U", target=target)
+    assert failure.value.code == "invalid_ladder_import" and not output.exists()
+    assert [r["operation"] for r in requests()] == ["inspect_cold"]
+
+
 def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, tmp_path, monkeypatch):
     from gx3.ld_mld import LadderMld
 
