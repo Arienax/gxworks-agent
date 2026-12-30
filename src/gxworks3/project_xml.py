@@ -9,7 +9,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from gx3.labels import (DECLARATION_PRIMITIVES as _PRIMITIVES, ST_LIBRARY_FB_TYPES, ST_LOCAL_NAME_CONFLICTS,
-                        validate_declaration_name as _identifier, validate_initial_value)
+                        declaration_type, validate_declaration_name as _identifier, validate_initial_value)
 from gx3.fbd_catalog import instance_types
 from gx3.ld_mld import LadderFbCall, LadderFunCall, LadderMld, structure_reference
 from gx3.native_support import DECLARATION_CPUS
@@ -29,7 +29,7 @@ _LOCAL_CLASSES = {"program": {"VAR"}, "function": {"VAR", "VAR_INPUT"},
                   "function_block": {"VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"}}
 _LD_FB_CLASSES = {"VAR", "VAR_INPUT", "VAR_OUTPUT"}
 _LD_FB_SCALARS = {"BOOL", "INT", "DINT", "REAL"}
-_LD_STRUCT_CPUS = {"R04ENCPU", "FX5U"}
+_LD_TYPED_CPUS = {"R04ENCPU", "FX5U"}
 _PIN_MOVE = {"INT": "MOV", "WORD": "MOV", "DINT": "DMOV", "DWORD": "DMOV", "REAL": "EMOV"}
 _XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
@@ -158,14 +158,18 @@ def _text(value, label, limit):
     return value
 
 
+def _check_bounds(bounds):
+    if not 1 <= len(bounds) <= 3 or any(not -32768 <= low <= high <= 32767 for low, high in bounds):
+        raise ValueError("Use one to three dimensions with ordered signed 16-bit array bounds.")
+
+
 def _data_type(text, type_names):
     raw = _text(text, "data type", 180).strip()
     text, bounds = _type_parts(raw)
     node = ET.Element(_tag("type"))
     parent = node
     if bounds:
-        if len(bounds) > 3 or any(not -32768 <= low <= high <= 32767 for low, high in bounds):
-            raise ValueError("Use one to three dimensions with ordered signed 16-bit array bounds.")
+        _check_bounds(bounds)
         group = _add(node, "array")
         for lower, upper in bounds:
             _add(group, "dimension", lower=str(lower), upper=str(upper))
@@ -327,7 +331,7 @@ def _ld_fb_locals(pou, spec, cpu, structures):
     # A derived XML type can also name a project or library FB. LD FB declarations
     # resolve against the structure table, never the combined ST type namespace.
     for row in spec["local_labels"]:
-        dtype = row["data_type"].strip()
+        dtype, _ = _type_parts(row["data_type"])
         if dtype.upper() not in _LD_FB_SCALARS and dtype.casefold() not in structures:
             raise _ld_fb_label_error(spec, row, "requires a declared structure type.")
     _local_rows(pou, spec["local_labels"], cpu, structures, _LD_FB_CLASSES)
@@ -344,16 +348,22 @@ def ladder_fb_body(spec, cpu):
             or not spec["local_labels"] or not isinstance(spec["rungs"], list) or not spec["rungs"]):
         raise ValueError("A Ladder FB requires local_labels and nonempty rungs without st_text.")
     for row in spec["local_labels"]:
-        raw = row.get("data_type")
-        dtype = raw.strip() if isinstance(raw, str) else ""
+        try:
+            dtype, bounds = _type_parts(row.get("data_type"))
+            if bounds:
+                _check_bounds(bounds)
+        except ValueError as error:
+            raise _ld_fb_label_error(spec, row, str(error)) from error
         # This pass precedes construction of the declaration namespace.
-        structure = (cpu in _LD_STRUCT_CPUS and gx3_name(dtype) and dtype.upper() not in _PRIMITIVES
+        structure = (cpu in _LD_TYPED_CPUS and gx3_name(dtype) and dtype.upper() not in _PRIMITIVES
                      and dtype.upper() != "STRING" and dtype.casefold() not in ST_LIBRARY_FB_TYPES)
         if (not structure and dtype.upper() not in _LD_FB_SCALARS
+                or bounds and cpu not in _LD_TYPED_CPUS
                 or row.get("class", "VAR") not in _LD_FB_CLASSES
                 or row["name"].upper() in {"EN", "ENO"}):
             raise _ld_fb_label_error(spec, row, "is invalid. Use BOOL, INT, DINT, REAL or a declared structure "
-                                     "(R04ENCPU/FX5U) with VAR_INPUT, VAR_OUTPUT or VAR. EN/ENO are implicit.")
+                                     "and arrays of these types (R04ENCPU/FX5U) with VAR_INPUT, VAR_OUTPUT or VAR. "
+                                     "EN/ENO are implicit.")
     report, lowered = plan_ladder_rungs(spec["rungs"], plc_model=cpu, force_mld=True)
     if report["error_count"]:
         raise ValueError(report["diagnostics"][0]["message"])
@@ -631,13 +641,22 @@ def _fb_labels(pou):
     for kind, section in _CLASSES.items():
         for var in pou.findall(f"./{{*}}interface/{{*}}{section}/{{*}}variable"):
             dtype, = var.findall("./{*}type/*")
-            prefix = ""
+            bounds = ()
             if dtype.tag == _tag("array"):
-                bounds = ",".join(f'{d.get("lower")}..{d.get("upper")}' for d in dtype.findall(_tag("dimension")))
-                prefix = f"ARRAY[{bounds}] OF "
+                bounds = _array_bounds(dtype)
                 dtype, = dtype.findall("./{*}baseType/*")
-            rows.append((kind, var.get("name"), prefix + (dtype.get("name") or dtype.tag.rsplit("}", 1)[-1])))
+            base = dtype.get("name") or dtype.tag.rsplit("}", 1)[-1]
+            rows.append((kind, var.get("name"), declaration_type(base, bounds)))
     return tuple(sorted(rows))
+
+
+def _array_bounds(node):
+    try:
+        bounds = tuple((int(d.attrib["lower"]), int(d.attrib["upper"])) for d in node.findall(_tag("dimension")))
+    except (KeyError, ValueError) as error:
+        raise ValueError("Missing or invalid native array bounds.") from error
+    _check_bounds(bounds)
+    return bounds
 
 
 def _scan_order(root):
@@ -801,17 +820,71 @@ def _ld_fb_enabled(pou):
     return pou.find("./{*}addData/{*}data/{*}pouProperties[@isEnEno='true']") is not None
 
 
-def _check_struct_operand(original, program, structures, operand, expected, pin, *, output):
-    """Resolve a local/global label and its members, including a scalar leaf."""
+@dataclass(frozen=True)
+class _LdPin:
+    kind: str
+    structure: str | None = None
+    bounds: tuple[tuple[int, int], ...] = ()
+
+    @property
+    def composite(self):
+        return bool(self.structure or self.bounds)
+
+    @property
+    def header_type(self):
+        base = self.structure or ("UINT_WORD" if self.kind == "WORD" else self.kind)
+        if self.bounds:
+            return base + "(" + ",".join(f"{lo}..{hi}" for lo, hi in self.bounds) + ")"
+        return base
+
+    @property
+    def data_type(self):
+        return declaration_type(self.structure or self.kind, self.bounds)
+
+
+def _ld_type(row, structures, owner):
+    dtype = row.find(_tag("type"))
+    if dtype is None or len(dtype) != 1:
+        raise ValueError(f"Cannot read the type of {owner}.")
+    leaf, bounds = dtype[0], ()
+    if leaf.tag == _tag("array"):
+        if structures is None:
+            raise ValueError(f"{owner} has an unsupported LD pin type: ARRAY. Use an LD or ST FB (R04ENCPU/FX5U).")
+        bounds = _array_bounds(leaf)
+        leaf, = leaf.findall("./{*}baseType/*")
+    kind = leaf.tag.rsplit("}", 1)[-1].upper()
+    if kind == "DERIVED":
+        name = leaf.get("name", "")
+        if structures is None:
+            raise ValueError(f"{owner} has an unsupported LD pin type: DERIVED. Use an LD or ST FB (R04ENCPU/FX5U).")
+        if name.casefold() not in structures:
+            raise ValueError(f"{owner} needs a declared structure on an LD or ST FB (R04ENCPU/FX5U), got {name!r}.")
+        return _LdPin(kind, name, bounds)
+    if kind not in _LD_FB_SCALARS and (bounds or kind not in _PIN_MOVE):
+        raise ValueError(f"{owner} has an unsupported LD pin type: {declaration_type(kind, bounds)}.")
+    return _LdPin(kind, bounds=bounds)
+
+
+def _check_ld_operand(original, program, structures, operand, expected, pin, *, output, required=False):
+    """Resolve a declared root and every subscript and member before comparing the full pin type."""
     path = structure_reference(operand)
+    # A subscript expression can fail the constant-index grammar. Still identify
+    # its root so that a scalar pin cannot silently skip a known array's bounds.
+    name = path[0][0] if path else operand.split("[", 1)[0].split(".", 1)[0]
+    root = _ld_variable(original, program, name, f"label for {pin}", required=False)
+    if not required and not expected.composite:
+        # Keep device, literal and simple scalar bindings on the existing scalar path.
+        if root is None or (root[1].find("./{*}type/{*}array") is None and
+                            not _derived_names(root[1]) & (structures or {}).keys()):
+            return None
     if not path:
-        raise ValueError(f"{pin}: use a {expected} label or a single constant-index element, got {operand}.")
-    group, root = _ld_variable(original, program, path[0][0], f"structure label for {pin}")
-    container, row = group, root
-    actual = ""
-    for depth, (name, index) in enumerate(path):
+        raise ValueError(f"{pin}: use a {expected.data_type} label or a constant-index element, got {operand}.")
+    if root is None:
+        raise ValueError(f"{pin}: select a unique local or global {expected.data_type} label, got {operand}.")
+    container, row = root
+    for depth, (name, indices) in enumerate(path):
         if depth:
-            definition = structures.get(actual.casefold())
+            definition = structures.get(actual.structure.casefold()) if actual.structure and not actual.bounds else None
             container = definition.find("./{*}baseType/{*}struct") if definition is not None else None
             members = [v for v in container.findall(_tag("variable"))
                        if v.get("name", "").casefold() == name.casefold()] if container is not None else []
@@ -820,29 +893,16 @@ def _check_struct_operand(original, program, structures, operand, expected, pin,
             row = members[0]
         if output and (container.tag not in {_tag("localVars"), _tag("globalVars"), _tag("struct")} or
                        any(_access_flags(row, container))):
-            raise ValueError(f"{pin}: output requires a writable structure label, got {operand}.")
-        dtype = row.find(_tag("type"))
-        if dtype is None or len(dtype) != 1:
-            raise ValueError(f"{pin}: cannot read the type of {operand}.")
-        if dtype[0].tag == _tag("array"):
-            dims = dtype[0].findall(_tag("dimension"))
-            if (index is None or len(dims) != 1 or not {"lower", "upper"} <= dims[0].attrib.keys()
-                    or not int(dims[0].get("lower")) <= index <= int(dims[0].get("upper"))):
-                raise ValueError(f"{pin}: select one in-range structure array element, got {operand}.")
-            dtype = dtype[0].find(_tag("baseType"))
-        elif index is not None:
-            raise ValueError(f"{pin}: {name} is not an array.")
-        if dtype is None or len(dtype) != 1:
-            raise ValueError(f"{pin}: cannot read the type of {operand}.")
-        if dtype[0].tag == _tag("derived"):
-            actual = dtype[0].get("name", "")
-        elif depth == len(path) - 1 and (expected == "BOOL" or expected in _PIN_MOVE):
-            actual = dtype[0].tag.rsplit("}", 1)[-1]
-        else:
-            raise ValueError(f"{pin}: expected {expected}, got a non-structure operand {operand}.")
-    if actual.casefold() != expected.casefold():
-        raise ValueError(f"{pin}: expected {expected}, got {actual or 'an invalid reference'} ({operand}).")
-    return group, root
+            raise ValueError(f"{pin}: output requires a writable label, got {operand}.")
+        actual = _ld_type(row, structures, f"{pin}: {operand}")
+        if indices:
+            if len(indices) != len(actual.bounds) or any(
+                    not lo <= index <= hi for index, (lo, hi) in zip(indices, actual.bounds)):
+                raise ValueError(f"{pin}: use one in-range index per dimension of {actual.data_type}, got {operand}.")
+            actual = _LdPin(actual.kind, actual.structure)
+    if actual.data_type.casefold() != expected.data_type.casefold():
+        raise ValueError(f"{pin}: expected {expected.data_type}, got {actual.data_type} ({operand}).")
+    return root
 
 
 def _check_operand_root(before, after, operand):
@@ -856,14 +916,6 @@ def _check_operand_root(before, after, operand):
             or _declaration_fields(row, group) != _declaration_fields(observed, current)):
         raise ValueError(f"Native root declaration differs for {operand}.")
     return _derived_names(row)
-
-
-def _structure_member(original, program, structures, operand):
-    path = structure_reference(operand)
-    if len(path) < 2:
-        return False
-    root = _ld_variable(original, program, path[0][0], "structure label", required=False)
-    return root is not None and bool(_derived_names(root[1]) & structures.keys())
 
 
 def check_ladder_dependencies(original, requested, actual, name):
@@ -930,37 +982,15 @@ def check_ladder_dependencies(original, requested, actual, name):
     _check_struct_definitions(structures, _ld_structures(actual), used)
 
 
-@dataclass(frozen=True)
-class _LdPin:
-    kind: str
-    structure: str | None = None
-
-    @property
-    def header_type(self):
-        return self.structure or ("UINT_WORD" if self.kind == "WORD" else self.kind)
-
-
 def _ld_pou_pins(pou, section, structures=None):
     pins = {}
     seen = set()
     for row in pou.findall(f"./{{*}}interface/{{*}}{section}/{{*}}variable"):
         name = row.get("name")
-        dtype = row.find(_tag("type"))
-        if not name or dtype is None or len(dtype) != 1:
-            raise ValueError(f"Cannot read a pin of {pou.get('name')}.")
-        kind = dtype[0].tag.rsplit("}", 1)[-1].upper()
-        structure = None
-        if kind == "DERIVED" and structures is not None:
-            structure = dtype[0].get("name", "")
-            if structure.casefold() not in structures:
-                raise ValueError(f"{pou.get('name')}.{name} needs a declared structure on an LD or ST FB "
-                                 f"(R04ENCPU/FX5U), got {structure!r}.")
-        elif kind != "BOOL" and kind not in _PIN_MOVE:
-            raise ValueError(f"{pou.get('name')}.{name} has an unsupported LD pin type: {kind}.")
-        if name.casefold() in seen:
+        if not name or name.casefold() in seen:
             raise ValueError(f"Ambiguous {section} pin of {pou.get('name')}: {name}.")
         seen.add(name.casefold())
-        pins[name] = _LdPin(kind, structure)
+        pins[name] = _ld_type(row, structures, f"{pou.get('name')}.{name}")
     return pins
 
 
@@ -969,7 +999,7 @@ def _ld_fb_pins(pou, structures, *, allow_unconverted_fb=False):
         raise ValueError("LD calls with VAR_IN_OUT pins are unavailable.")
     inputs = _ld_pou_pins(pou, "inputVars", structures)
     outputs = _ld_pou_pins(pou, "outputVars", structures)
-    if any(pin.structure for pin in (*inputs.values(), *outputs.values())):
+    if any(pin.composite for pin in (*inputs.values(), *outputs.values())):
         if pou.find("./{*}body/{*}LD") is not None:
             # A free-form canvas can also carry the LD marker.
             ladder_mld_contents(pou, allow_unconverted_fb=allow_unconverted_fb)
@@ -977,18 +1007,18 @@ def _ld_fb_pins(pou, structures, *, allow_unconverted_fb=False):
             bodies = pou.findall(_tag("body"))
             if (len(bodies) != 1 or [x.tag for x in bodies[0] if x.tag != _tag("addData")] != [_tag("ST")]
                     or bodies[0].find("./{*}ST/{*}html") is None):
-                raise ValueError(f"{pou.get('name')} needs an ordinary LD or ST FB body for structure pins.")
+                raise ValueError(f"{pou.get('name')} needs an ordinary LD or ST FB body for structure or array pins.")
     return inputs, outputs
 
 
 def _ld_transfer(pin, source, target):
-    if pin.kind == "BOOL":
+    if pin.kind == "BOOL" and not pin.bounds:
         return f"LD {source}", f"OUT {target}"
-    move = "MOVE" if pin.structure else _PIN_MOVE[pin.kind]
+    move = "MOVE" if pin.composite else _PIN_MOVE[pin.kind]
     return "LD TRUE", f"{move} {source} {target}"
 
 
-def check_ladder_calls(original, requested, actual, caller, calls, mode, normalize):
+def check_ladder_calls(original, requested, actual, caller, calls, mode, normalize, *, cpu=None):
     """Read native scan calls in order and compare with the submitted bindings, independent of lowering."""
     if _scan_order(original) != _scan_order(actual):
         raise ValueError("Scan registration changed during FB call import.")
@@ -1014,8 +1044,9 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
         if (name != instance or observed.get("name") != fb or enabled != _ld_fb_enabled(observed) or
                 lines[site].casefold() != f"FBCALL {fb} ({instance})".casefold()):
             raise ValueError(f"FB instance or definition differs at {caller}[{site}].")
-        inputs, outputs = _ld_fb_pins(definition, structures, allow_unconverted_fb=True)
-        actual_inputs, actual_outputs = _ld_fb_pins(observed, observed_structures)
+        typed = cpu is None or cpu in _LD_TYPED_CPUS
+        inputs, outputs = _ld_fb_pins(definition, structures if typed else None, allow_unconverted_fb=True)
+        actual_inputs, actual_outputs = _ld_fb_pins(observed, observed_structures if typed else None)
         used_structures.update(_derived_names(definition) & structures.keys())
         pins = []
         for direction, declared, current, bindings in (("IN", inputs, actual_inputs, call.inputs),
@@ -1052,18 +1083,16 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
                 transfer = (*value, f"OUT {alias}")
             else:
                 src, dst = (value, alias) if incoming else (alias, value)
-                if pin.structure or _structure_member(original, planned, structures, value):
-                    # The scoped import carries the requested locals. Globals stay in the original export.
-                    expected = pin.structure or pin.kind
-                    before = _check_struct_operand(original, planned, structures, value, expected, alias,
-                                                   output=not incoming)
+                # The scoped import carries the requested locals. Globals stay in the original export.
+                before = _check_ld_operand(original, planned, structures, value, pin, alias, output=not incoming)
+                if before is not None:
                     try:
-                        after = _check_struct_operand(actual, program, observed_structures, value, expected, alias,
-                                                      output=not incoming)
+                        after = _check_ld_operand(actual, program, observed_structures, value, pin, alias,
+                                                  output=not incoming, required=True)
                     except ValueError as error:
                         raise ValueError(f"Native operand declaration differs for {value}: {error}") from error
                     used_structures.update(_check_operand_root(before, after, f"{alias}: {value}"))
-                if pin.structure:
+                if pin.composite:
                     transfer = ("LD TRUE", f"MOVE {src} {dst}")
                 elif pin.kind == "BOOL":
                     transfer = (f"LD {src}", f"OUT {dst}")
@@ -1099,7 +1128,7 @@ def _ld_pin_names(names):
     return f"{shown}{suffix}"
 
 
-def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False, check_structure=None):
+def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False, check_operand=None):
     known = {name.casefold() for name in pins}
     direction = "output" if reading else "input"
     actual, duplicates, unknown = {}, [], []
@@ -1120,8 +1149,8 @@ def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False, check_
         if name.casefold() not in actual:
             continue
         left, right = actual[name.casefold()], f"{instance}.{name}" if instance else name
-        if pin.structure:
-            check_structure(left, pin.structure, right, output=reading)
+        if check_operand:
+            check_operand(left, pin, right, output=reading)
         if reading:
             left, right = right, left
         yield from _ld_transfer(pin, left, right)
@@ -1135,14 +1164,14 @@ def _ld_fb_call(original, program, call, structures):
     if not enabled and (call.enable or call.eno is not None):
         raise ValueError(f"{instance}'s FB declaration does not use EN/ENO.")
 
-    def check_structure(operand, expected, alias, *, output):
-        _check_struct_operand(original, program, structures, operand, expected, alias, output=output)
+    def check_operand(operand, expected, alias, *, output):
+        _check_ld_operand(original, program, structures, operand, expected, alias, output=output)
 
     yield ";*;FB BLK START"
     if enabled:
         yield from call.enable or ("LD SM400",)
         yield f"OUT {instance}.EN"
-    yield from _ld_pin_moves(call.inputs, inputs, owner, instance=instance, check_structure=check_structure)
+    yield from _ld_pin_moves(call.inputs, inputs, owner, instance=instance, check_operand=check_operand)
     yield f"FBCALL {pou.get('name')} ({instance})"
     if enabled:
         yield "EN IN:BOOL"
@@ -1154,7 +1183,7 @@ def _ld_fb_call(original, program, call, structures):
         yield f"LD {instance}.ENO"
         yield f"OUT {call.eno}"
     yield from _ld_pin_moves(call.outputs, outputs, owner, instance=instance, reading=True,
-                             check_structure=check_structure)
+                             check_operand=check_operand)
     yield ";*;FB BLK END"
 
 
@@ -1221,7 +1250,7 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
                  for node in (*original.findall("./{*}types/{*}dataTypes/{*}dataType"),
                               *original.findall("./{*}types/{*}pous/{*}pou[@pouType='functionBlock']"))}
         _local_rows(selected, local_labels, cpu, names, {"VAR"})
-    structures = _ld_structures(original) if cpu in _LD_STRUCT_CPUS else {}
+    structures = _ld_structures(original) if cpu in _LD_TYPED_CPUS else None
     new = []
     for line in ladder.instructions:
         if isinstance(line, LadderFbCall):

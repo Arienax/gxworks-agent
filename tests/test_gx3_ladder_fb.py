@@ -275,10 +275,10 @@ def _robot_call(instance="RobotA", source="g_stRB_In[1]", target="g_stRB_Out[1]"
                              outputs=dict(stOut=target)))
 
 
-def _call_readback(original, rungs, local_labels=()):
-    report, body = plan_ladder_rungs(rungs, plc_model="FX5U")
+def _call_readback(original, rungs, local_labels=(), *, cpu="FX5U"):
+    report, body = plan_ladder_rungs(rungs, plc_model=cpu)
     assert report["status"] == "passed"
-    payload, caller, lines, _ = ladder_mld_import_xml(original, body, cpu="FX5U", pou_name="MainPou",
+    payload, caller, lines, _ = ladder_mld_import_xml(original, body, cpu=cpu, pou_name="MainPou",
                                                      local_labels=local_labels)
     requested = ET.fromstring(payload)
     actual = deepcopy(original)
@@ -289,7 +289,7 @@ def _call_readback(original, rungs, local_labels=()):
 
     def check():
         return check_ladder_calls(original, requested, actual, caller, calls, "replace",
-                                  lambda rows: _normalized_mld(rows, "FX5U"))
+                                  lambda rows: _normalized_mld(rows, cpu), cpu=cpu)
 
     return actual, lines, check
 
@@ -333,9 +333,11 @@ def test_ld_fb_draft_resolves_saved_structures_and_retains_pin_classes():
         ("stOut", "VAR_OUTPUT", "ST_RobotOut"), ("stPrivate", "VAR", "ST_RobotIn")]
 
 
-@pytest.mark.parametrize("dtype", ["ST_Missing", "FB_RobotCtrl", "TON", "ARRAY[0..2] OF ST_RobotIn",
+@pytest.mark.parametrize("dtype", ["ST_Missing", "FB_RobotCtrl", "TON", "ARRAY[0..2] OF FB_RobotCtrl",
+                                    "ARRAY[0..2] OF TON", "ARRAY[0..2] OF WORD", "ARRAY[0..2] OF STRING[4]",
+                                    "ARRAY[1..2,1..2,1..2,1..2] OF INT", "ARRAY[0..32768] OF INT",
                                     "WORD", "DWORD", "TIME", "STRING[16]"])
-def test_ld_fb_type_scope_excludes_other_derived_types_and_arrays(dtype):
+def test_ld_fb_type_scope_excludes_nonstructure_derived_types_and_invalid_arrays(dtype):
     args = _robot_declarations()
     args["new_pous"][0]["local_labels"][0]["data_type"] = dtype
     for validate in (lambda: preflight_st_declarations("FX5U", {}, **args),
@@ -489,16 +491,119 @@ def test_readback_requires_unique_nested_types_and_ignores_unrelated_types():
         check()
 
 
-def test_structure_pin_does_not_enable_whole_arrays_library_fbs_or_fun_calls():
+def _array_xml(dtype, *, actual=None, cpu="FX5U", language="ladder"):
+    args = _robot_declarations()
+    args["structs"].append(dict(name="ST_Other", fields=deepcopy(args["structs"][0]["fields"])))
+    args["global_labels"].extend(dict(name=n, data_type=actual or dtype) for n in ("aSource", "aDest"))
+    fb, = args["new_pous"]
+    fb["local_labels"] = [dict(name=n, data_type=dtype, **{"class": c}) for n, c in (
+        ("aInput", "VAR_INPUT"), ("aScratch", "VAR"), ("aOutput", "VAR_OUTPUT"))]
+    fb["rungs"] = [dict(outputs=[dict(op="MOV", args=["D0", "D1"])])]
+    if language == "st":
+        del fb["rungs"]
+        fb.update(language="st", st_text="D1 := D0;")
+    args["local_labels"] = [dict(pou="MainPou", declarations=[dict(name="RobotA", data_type=fb["name"])])]
+    preflight_st_declarations(cpu, dict(pous=[dict(name="MainPou", kind="program")]), **args)
+    return ET.fromstring(declaration_import_xml(project(), cpu, **args))
+
+
+def _array_call(source="aSource", dest="aDest"):
+    return dict(fb_call=dict(instance="RobotA", inputs={"aInput": source} if source else {},
+                             outputs={"aOutput": dest} if dest else {}))
+
+
+@pytest.mark.parametrize("cpu", ["R04ENCPU", "FX5U"])
+@pytest.mark.parametrize("language", ["ladder", "st"])
+@pytest.mark.parametrize("dtype,header", [
+    ("ARRAY[0..3] OF INT", "INT(0..3)"), ("ARRAY[0..7] OF BOOL", "BOOL(0..7)"),
+    ("ARRAY[0..1, 0..2] OF INT", "INT(0..1,0..2)"), ("ARRAY[-1..1] OF REAL", "REAL(-1..1)"),
+    ("ARRAY[0..1,0..1,0..2] OF DINT", "DINT(0..1,0..1,0..2)"),
+    ("ARRAY[0..2] OF ST_RobotIn", "ST_RobotIn(0..2)")])
+def test_whole_array_headers_and_moves_for_both_fb_languages(dtype, header, cpu, language):
+    original = _array_xml(dtype, cpu=cpu, language=language)
+    actual, lines, check = _call_readback(original, [_array_call()], cpu=cpu)
+    assert lines == (";*;FB BLK START", "LD SM400", "OUT RobotA.EN", "LD TRUE", "MOVE aSource RobotA.aInput",
+                     "FBCALL FB_RobotCtrl (RobotA)", "EN IN:BOOL", "aInput IN:" + header, "ENO OUT:BOOL",
+                     "aOutput OUT:" + header, "LD TRUE", "MOVE RobotA.aOutput aDest", ";*;FB BLK END", "END")
+    assert check()["connected_pins"] == 3
+    actual.find(".//{*}variable[@name='aDest']//{*}dimension").set("upper", "8")
+    with pytest.raises(ValueError, match="declaration differs.*aDest"):
+        check()
+
+
+@pytest.mark.parametrize("direction", ["in", "out"])
+@pytest.mark.parametrize("formal,actual", [
+    ("ARRAY[0..3] OF INT", "ARRAY[1..4] OF INT"),
+    ("ARRAY[0..1,0..2] OF INT", "ARRAY[0..5] OF INT"),
+    ("ARRAY[0..1,0..2] OF INT", "ARRAY[0..2,0..1] OF INT"),
+    ("ARRAY[0..2] OF ST_RobotIn", "ARRAY[0..2] OF ST_Other"),
+    ("ARRAY[0..2] OF INT", "ARRAY[0..2] OF BOOL"), ("ARRAY[0..2] OF INT", "INT")])
+def test_array_pin_requires_identical_layout_and_named_element(formal, actual, direction):
+    row = _array_call(dest=None) if direction == "in" else _array_call(source=None)
+    with pytest.raises(ValueError, match="expected ARRAY"):
+        _call_readback(_array_xml(formal, actual=actual), [row])
+
+
+def test_whole_array_member_and_nested_definition_are_checked_on_readback():
+    original = _array_xml("ARRAY[0..1] OF INT")
+    actual, lines, check = _call_readback(original, [_array_call("g_stRB_In[1].iHistory")])
+    assert "MOVE g_stRB_In[1].iHistory RobotA.aInput" in lines and check()["call_count"] == 1
+    actual.find(".//{*}variable[@name='iCmd']").set("name", "iEdited")
+    with pytest.raises(ValueError, match="ST_RobotIn"):
+        check()
+    for wrong in ("aSource[1]", "g_stRB_In.iHistory", "g_stRB_In[3].iHistory", "D0", "TON"):
+        with pytest.raises(ValueError, match="RobotA.aInput"):
+            _call_readback(original, [_array_call(wrong)])
+
+
+@pytest.mark.parametrize("operand", ["aSource", "aSource[0]", "aSource[0,3]", "aSource[2,0]",
+                                     "aSource[1,idx]", "aSource[1,1,1]"])
+def test_scalar_pin_requires_a_complete_constant_subscript_on_known_arrays(operand):
+    original = _array_xml("ARRAY[0..1,0..2] OF INT")
+    original.find(".//{*}variable[@name='aInput']/{*}type")[0] = ET.Element(
+        "{http://www.plcopen.org/xml/tc6_0201}INT")
+    assert _call_readback(original, [_array_call("aSource[1,2]")])[2]()["call_count"] == 1
+    with pytest.raises(ValueError, match="RobotA.aInput"):
+        _call_readback(original, [_array_call(operand)])
+
+
+def test_array_draft_and_native_label_data_agree_on_all_dimensions():
+    from gx3.labels import label_type
+    from gx3.st_context import draft_context
+    from gxworks3.project_xml import _fb_labels
+
+    dtype = "ARRAY[-1..1, 0..2] OF ST_RobotIn"
+    original = _array_xml(dtype)
+    saved = label_type(dict(type="ST_RobotIn", dimensions=[dict(start=-1, count=3), dict(start=0, count=3)]))
+    assert saved == "ARRAY[-1..1,0..2] OF ST_RobotIn"
+    assert {t for _, _, t in _fb_labels(original.find(".//{*}pou[@name='FB_RobotCtrl']"))} == {saved}
+    args = _robot_declarations()
+    args["new_pous"][0]["local_labels"][0]["data_type"] = dtype
+    draft = draft_context({}, **args)
+    assert draft["pous"][0]["declarations"][2]["data_type"] == saved
+    assert args["new_pous"][0]["local_labels"][0]["data_type"] == dtype
+
+
+def test_array_scope_does_not_enable_unconfirmed_cpu_or_derived_elements():
+    for cpu in ("R04CPU", "FX5UC"):
+        with pytest.raises(ValueError, match="R04ENCPU/FX5U"):
+            _array_xml("ARRAY[0..3] OF INT", cpu=cpu)
+        with pytest.raises(ValueError, match="R04ENCPU/FX5U"):
+            _call_readback(_array_xml("ARRAY[0..3] OF INT", language="st"), [_array_call()], cpu=cpu)
+    for name in ("TON", "FB_RobotCtrl", "ST_Missing"):
+        original = _array_xml("ARRAY[0..2] OF ST_RobotIn", language="st")
+        original.find(".//{*}variable[@name='aInput']//{*}derived").set("name", name)
+        with pytest.raises(ValueError, match="declared structure"):
+            _call_readback(original, [_array_call()])
+
+
+def test_composite_pins_do_not_enable_library_fbs_or_fun_calls():
     original = _robot_xml("FX5U", "st")
     _, body = plan_ladder_rungs([_robot_call()], plc_model="FX5U")
-    for kind in ("array", "TON", "FB_RobotCtrl"):
+    for kind in ("TON", "FB_RobotCtrl"):
         changed = deepcopy(original)
         dtype = changed.find(".//{*}variable[@name='stIn']/{*}type")
-        if kind == "array":
-            dtype[0] = deepcopy(changed.find(".//{*}variable[@name='g_stRB_In']/{*}type/{*}array"))
-        else:
-            dtype[0].set("name", kind)
+        dtype[0].set("name", kind)
         with pytest.raises(ValueError, match="FB_RobotCtrl.stIn"):
             ladder_mld_import_xml(changed, body, cpu="FX5U", pou_name="MainPou")
     fun = dict(name="ReadCmd", pou_type="function", return_type="INT", st_text="ReadCmd := stIn.iCmd;",
@@ -508,6 +613,10 @@ def test_structure_pin_does_not_enable_whole_arrays_library_fbs_or_fun_calls():
     _, call = plan_ladder_rungs([dict(fun_call=dict(function="ReadCmd", inputs=dict(stIn="stMainIn"),
                                                   result="D0"))], plc_model="FX5U")
     with pytest.raises(ValueError, match="unsupported LD pin type: DERIVED"):
+        ladder_mld_import_xml(original, call, cpu="FX5U", pou_name="MainPou")
+    original.find(".//{*}pou[@name='ReadCmd']//{*}variable/{*}type")[0] = deepcopy(
+        original.find(".//{*}variable[@name='g_stRB_In']/{*}type/{*}array"))
+    with pytest.raises(ValueError, match="unsupported LD pin type: ARRAY"):
         ladder_mld_import_xml(original, call, cpu="FX5U", pou_name="MainPou")
 
 

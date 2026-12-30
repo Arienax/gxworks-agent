@@ -1520,7 +1520,7 @@ class GxWorks3Adapter:
                         if calls:
                             verified_calls.append(check_ladder_calls(
                                 original, requested, readback, pou, calls, mode,
-                                lambda lines: _normalized_mld(lines, plc_model)))
+                                lambda lines: _normalized_mld(lines, plc_model), cpu=plc_model))
                     if calls:
                         if verified_calls[0] != verified_calls[1]:
                             raise ValueError("FB call sites changed on cold reopen.")

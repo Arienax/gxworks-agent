@@ -927,7 +927,7 @@ def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
 
     async def exercise(client, call, tools):
         ref = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
-        for data_type, category in [("ST_Status", "VAR_INPUT"), ("ST_Missing", "VAR_INPUT"), ("ARRAY[0..3] OF INT", "VAR"),
+        for data_type, category in [("ST_Status", "VAR_INPUT"), ("ST_Missing", "VAR_INPUT"), ("ARRAY[0..3] OF WORD", "VAR"),
                                     ("ARRAY[0..2] OF ST_RobotIn", "VAR_OUTPUT"), ("WORD", "VAR_INPUT"),
                                     ("TIME", "VAR"), ("STRING[16]", "VAR_OUTPUT"), ("BOOL", "VAR_IN_OUT"),
                                     ("ST_RobotIn", "VAR_IN_OUT")]:

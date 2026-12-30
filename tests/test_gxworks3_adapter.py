@@ -538,6 +538,23 @@ def test_ladder_cold_declaration_dependencies(fake_adapter, tmp_path, monkeypatc
         assert result.status == "passed" and output.exists()
 
 
+@pytest.mark.parametrize("name,field,attr,value", [
+    ("aSource", "dimension", "lower", "1"), ("aDest", "derived", "name", "ST_Other"),
+    ("iHistory", "dimension", "upper", "5"), ("aScratch", "dimension", "upper", "4")])
+def test_whole_array_native_cold_checks_prevent_publication(fake_adapter, tmp_path, monkeypatch, name, field, attr, value):
+    from test_gx3_ladder_fb import _array_xml, _array_call
+    from gx3.ld_mld import plan_ladder_rungs
+
+    original = _array_xml("ARRAY[0..2] OF ST_RobotIn")
+    source, output, _ = _ladder_xml_project(tmp_path, monkeypatch, original, "FB_RobotCtrl")
+    monkeypatch.setenv("GX3_FAKE_COLD_CHANGE", json.dumps([f".//{{*}}variable[@name='{name}']//{{*}}{field}", attr, value]))
+    controller, _ = fake_adapter
+    _, ladder = plan_ladder_rungs([_array_call()], plc_model="FX5U")
+    result = controller.import_ladder_and_reopen(source, output, ladder, plc_model="FX5U", pou_name="MainPou")
+    assert result.compile.errors == 0 and result.cold_reopen.status == "passed"
+    assert result.code == "declaration_readback_mismatch" and result.readback_diff["reason"] and not output.exists()
+
+
 def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, tmp_path, monkeypatch):
     from gx3.ld_mld import LadderMld
 

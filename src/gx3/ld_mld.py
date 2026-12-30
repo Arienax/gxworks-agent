@@ -33,7 +33,7 @@ _REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(?:E([+-]?[
 _INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
 _SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
 _REFERENCE = re.compile(rf"@?{GX3_NAME}(?:[.\\]{GX3_NAME}|{_SUBSCRIPT})*")
-_STRUCT_PART = re.compile(rf"({GX3_NAME})(?:\[(-?[0-9]+)\])?")
+_STRUCT_PART = re.compile(rf"({GX3_NAME})(?:\[(-?[0-9]+(?:,-?[0-9]+){{0,2}})\])?")
 _BIT_REFERENCE = re.compile(_REFERENCE.pattern + r"\.[0-9]+")
 _REAL_ARITHMETIC = {prefix + symbol + suffix for prefix in ("E", "ED")
                     for symbol in "+-*/" for suffix in ("", "P")}
@@ -397,7 +397,7 @@ def _call_name(value, path):
 
 
 def structure_reference(value):
-    """Split a whole label or a single indexed element without folding the user's spelling."""
+    """Keep each member's complete constant subscript, including the order of its axes."""
     if not _REFERENCE.fullmatch(value):
         return ()
     parts = []
@@ -405,7 +405,8 @@ def structure_reference(value):
         match = _STRUCT_PART.fullmatch(token)
         if not match:
             return ()
-        parts.append((match[1], int(match[2]) if match[2] is not None else None))
+        indices = tuple(map(int, match[2].split(","))) if match[2] else ()
+        parts.append((match[1], indices))
     return tuple(parts)
 
 

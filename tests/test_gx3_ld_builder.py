@@ -376,9 +376,11 @@ def test_ld_structure_operands_keep_case_members_and_element_identity(cpu):
     assert report["status"] == "passed" and report["write_path"] == "bodyMLD"
     call, = body.instructions
     assert dict(call.inputs) == bindings and call.outputs == (("stOut", "g_stRB_Out[2]"),)
-    assert structure_reference(bindings["stIn"]) == (("g_stRB_In", 1),)
-    assert structure_reference(bindings["stAlt"]) == (("stMachine", None), ("stRobot", None))
-    assert structure_reference(bindings["bPermit"]) == (("g_stRB_In", 1), ("bEnable", None))
+    assert structure_reference(bindings["stIn"]) == (("g_stRB_In", (1,)),)
+    assert structure_reference(bindings["stAlt"]) == (("stMachine", ()), ("stRobot", ()))
+    assert structure_reference(bindings["bPermit"]) == (("g_stRB_In", (1,)), ("bEnable", ()))
+    assert structure_reference("cells[1,2].parts[0,-1,3]") == (("cells", (1, 2)), ("parts", (0, -1, 3)))
+    assert not structure_reference("cells[1,2,3,4]") and not structure_reference("cells[1,idx]")
     normalize = lambda line: _normalized_mld((line,), cpu)
     expected = normalize("MOVE g_stRB_In[1] RobotA.stIn")
     assert expected == normalize("move  G_STRB_IN[1]  robota.STIN")
