@@ -358,10 +358,10 @@ def _summary(report, context, *, limit=30, budget=4300):
                 **{f"{key}_count": count for key, count in report["counts"].items()})
 
 
-def _trim_arrays(result, arrays, *, max_bytes):
+def _trim_arrays(result, arrays, *, max_bytes, keep_first=False):
     for owner, key in arrays:
         values = owner.get(key)
-        while values:
+        while values and (not keep_first or len(values) > 1):
             if _size(result) <= max_bytes:
                 return
             values.pop()
@@ -569,24 +569,48 @@ class GX3Authoring:
             result = getattr(self, name)(**arguments)
         except GX3FormatError as error:
             raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", _short(str(error), 240)) from error
+        except ToolPreconditionError as error:
+            evidence = error.details
+            if "static_summary" in evidence:
+                # payload() flattens details. Keep the existing fields and expose the summary under error.details too.
+                evidence["details"] = {"static_summary": evidence["static_summary"]}
+                envelope = {"ok": False, "tool": name, "error": error.payload()}
+                max_bytes = 7400 - (_size(envelope) - _size(evidence))
+                self._trim_result(name, evidence, max_bytes=max_bytes)
+                if "ladder_static_check" in evidence and _size(evidence) > max_bytes:
+                    ladder = evidence["ladder_static_check"]
+                    fields = ("plc_model", "status", "write_path", "rung_count", "error_count", "warning_count")
+                    evidence["ladder_static_check"] = {key: ladder[key] for key in fields if key in ladder}
+                    evidence["ladder_static_check"]["truncated"] = True
+                    evidence["static_summary"]["details_truncated"] = True
+            raise
+        return self._trim_result(name, result, max_bytes=7399 if name == "edit_gx3_project" else 7400)
+
+    @staticmethod
+    def _trim_result(name, result, *, max_bytes):
         # Preserve handles, counts and stage outcomes while reducing optional detail.
         detail = (result.get("result") or {}) if name == "get_gx3_compile_status" else result
         if (name in {"compile_gx3_project", "get_gx3_compile_status"} and "compile" in detail
                 and "native_summary" not in detail):
             # Previously recorded requests have the original native counters.
             detail["native_summary"] = _native_summary(detail)
-        reviews = [result, result.get("static_check", {}), detail.get("static_diagnostics", {}),
-                   *reversed(result.get("static_checks", ()))]
+        if _size(result) <= max_bytes:
+            return result
+        ladder = result.get("ladder_static_check", {})
+        checks = result.get("static_checks", ())
+        reviews = [result, result.get("static_check", {}), detail.get("static_diagnostics", {}), *reversed(checks)]
         arrays = [(check["bit_write_review"], "targets") for check in reviews if "bit_write_review" in check]
         arrays.extend((check, "source_corrections") for check in reviews if "source_corrections" in check)
-        arrays.extend([(detail, "next_actions"), (result, "migration_findings"), (result, "diagnostics"),
-                  (result, "rung_summaries"), (result.get("ladder_static_check", {}), "rung_summaries"),
-                  (result.get("ladder_static_check", {}), "diagnostics"),
-                  (result, "changed_members"), (detail.get("static_diagnostics", {}), "diagnostics"),
-                  (result.get("static_check", {}), "diagnostics")])
-        arrays.extend((item, "diagnostics") for item in reversed(result.get("static_checks", ())))
-        max_bytes = 7399 if name == "edit_gx3_project" else 7400
+        arrays.extend([(result, "rung_summaries"), (ladder, "rung_summaries")])
         _trim_arrays(result, arrays, max_bytes=max_bytes)
+        diagnostics = [(result, "diagnostics"), (ladder, "diagnostics"),
+                       (detail.get("static_diagnostics", {}), "diagnostics"),
+                       (result.get("static_check", {}), "diagnostics")]
+        diagnostics.extend((item, "diagnostics") for item in reversed(checks))
+        if detail.get("next_actions"):
+            _trim_arrays(result, diagnostics, max_bytes=max_bytes, keep_first=True)
+        _trim_arrays(result, [(detail, "next_actions"), (result, "migration_findings"),
+                              (result, "changed_members"), *diagnostics], max_bytes=max_bytes)
         goal = detail.get("engineering_delivery")
         if goal and name != "get_gx3_compile_status":
             # The keyed status reader retains the full failure locations and original observations.
@@ -599,7 +623,8 @@ class GX3Authoring:
         while result.get("static_checks") and _size(result) > max_bytes:
             result["static_checks"].pop()
             result["static_checks_truncated"] = True
-            result["static_summary"]["details_truncated"] = True
+            if "static_summary" in result:
+                result["static_summary"]["details_truncated"] = True
         return result
 
     @staticmethod
@@ -1223,7 +1248,8 @@ class GX3Authoring:
                 declarations["stage_ladder_calls"] = True
         if ld_rungs is None and not operations and not device_comments and not declarations:
             raise ToolPreconditionError("INVALID_ARGUMENTS", "请至少提供一项编辑。")
-        checks.sort(key=lambda check: (-check["error_count"], -check["warning_count"]))
+        checks.sort(key=lambda check: (-check["error_count"], -check["warning_count"],
+                                       -check.get("unverified_count", 0)))
         rejected = any(check["error_count"] for check in checks) and not allow_static_errors
         evidence = _edit_static_evidence(checks, ld_check)
         if rejected or ld_check is not None and ld_check["error_count"]:

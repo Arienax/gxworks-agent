@@ -659,18 +659,27 @@ Y1 := bActive;"""
     _run(tmp_path, exercise)
 
 
-def _fx5u_edit(tmp_path, **edits):
+def _fx5u_edit_envelope(tmp_path, **edits):
     source = synthetic(tmp_path, unit="FX5U", unit_id=528)
     output = tmp_path / "edited.gx3"
     context = ToolContext(project={}, inspection=ProgramInspectionService(), allow_gx3_file_output=True)
     call = ToolCall("edit", "edit_gx3_project", dict(path=str(source), output_path=str(output), **edits))
     reply = to_mcp_result(build_default_tool_runtime().invoke(call, context))
     text = reply.content[0].text
-    assert len(text.encode("utf-8")) < 8000
+    size = len(text.encode("utf-8"))
+    assert size < 8000
     envelope = json.loads(text)
     assert envelope == reply.structured_content
     Draft202012Validator(gx3_output_schema("edit_gx3_project")).validate(envelope)
-    assert envelope["ok"] and not reply.is_error, text
+    assert reply.is_error == (not envelope["ok"])
+    if reply.is_error:
+        assert size <= 7400
+    return envelope, output
+
+
+def _fx5u_edit(tmp_path, **edits):
+    envelope, output = _fx5u_edit_envelope(tmp_path, **edits)
+    assert envelope["ok"], envelope
     data = envelope["data"]
     assert len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) < 7400
     return data, output
@@ -720,14 +729,43 @@ def test_edit_counts_omitted_checks_and_routes_to_the_most_errors(tmp_path, monk
                                           checked_blocks=2, details_truncated=True)
 
 
+def _commented_ladder_edit(length):
+    rungs = [dict(rung(contact("X0"), output("OUT", f"M{100 + i}")), comment="中" * length) for i in range(12)]
+    return dict(mode="append", rungs=rungs)
+
+
 def test_edit_marks_static_details_trimmed_by_the_outer_receipt_budget(tmp_path):
-    rungs = [dict(rung(contact("X0"), output("OUT", f"M{100 + i}")), comment="中" * 80) for i in range(12)]
     data, _ = _fx5u_edit(tmp_path, st_edits=[dict(st_text=_repeated_st(30, 1))],
-                         ld_rungs=dict(mode="append", rungs=rungs))
+                         ld_rungs=_commented_ladder_edit(80))
     check, = data["static_checks"]
     assert not check["truncated"] and check["bit_write_review"]["truncated"]
     assert data["static_summary"] == dict(status="failed", errors=1, warnings=0, unverified=0,
                                           checked_blocks=2, details_truncated=True)
+
+
+def test_edit_preserves_error_and_static_summary_on_oversized_mixed_edit(tmp_path):
+    envelope, output = _fx5u_edit_envelope(
+        tmp_path, st_edits=[dict(st_text=_repeated_st(32, 20))], ld_rungs=_commented_ladder_edit(80),
+        allow_static_errors=True, device_comments={"invalid": "oops"})
+    assert envelope["ok"] is False and not output.exists()
+    error = envelope["error"]
+    assert error["code"] == "GX3_EDIT_UNSUPPORTED"
+    assert error["message"] == "Unsupported comment address 'invalid'"
+    assert error["static_summary"] == error["details"]["static_summary"]
+    assert error["details"]["static_summary"] == dict(status="failed", errors=20, warnings=0, unverified=0,
+                                                      checked_blocks=2, details_truncated=True)
+
+
+def test_edit_static_rejection_keeps_validation_action_before_rung_summaries(tmp_path):
+    st = "\n".join(f"M{i} := M8000;" for i in range(1, 21))
+    data, output = _fx5u_edit(tmp_path, st_edits=[dict(st_text=st)], ld_rungs=_commented_ladder_edit(51),
+                              allow_static_errors=False)
+    assert data["code"] == "GX3_STATIC_ERRORS" and not output.exists()
+    assert data["static_summary"]["errors"] == 20
+    assert data["static_checks"][0]["diagnostics"][0]["code"] == "GX3_DEVICE_UNAVAILABLE"
+    assert any(action["tool"] == "validate_gx3_st" for action in data["next_actions"])
+    ladder = data["ladder_static_check"]
+    assert ladder["truncated"] and len(ladder["rung_summaries"]) < ladder["rung_count"] == 12
 
 
 def test_st_edit_checks_new_label_type_without_mutating_saved_snapshot(tmp_path):
