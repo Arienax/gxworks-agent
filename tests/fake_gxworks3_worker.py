@@ -18,6 +18,21 @@ def local_path(value):
     return Path(value) if os.name == "nt" else Path("/", *path.parts[1:])
 
 
+def export_project(path):
+    """Reflect a scoped POU overwrite in a complete XML export, with optional cold-only drift."""
+    project = ElementTree.parse(os.environ["GX3_FAKE_PROJECT_XML"])
+    source = Path.cwd().parent / "compile" / "ladder.xml"
+    if source.exists():
+        pous = project.find(".//{*}pous")
+        for pou in ElementTree.parse(source).findall(".//{*}pou"):
+            old = pous.find(f"./{{*}}pou[@name='{pou.get('name')}']")
+            pous[list(pous).index(old)] = pou
+    if Path.cwd().name == "cold" and "GX3_FAKE_COLD_CHANGE" in os.environ:
+        xpath, attr, value = json.loads(os.environ["GX3_FAKE_COLD_CHANGE"])
+        project.find(xpath).set(attr, value)
+    project.write(path, encoding="utf-8")
+
+
 def main():
     request, result = map(local_path, sys.argv[1:])
     data = json.loads(request.read_text(encoding="utf-8"))
@@ -69,6 +84,10 @@ def main():
         def export():
             if data.get("xml_path"):
                 path = local_path(data["xml_path"])
+                if mode == "project_xml":
+                    export_project(path)
+                    call("ExportProjectXml", path=str(path), errors=0)
+                    return
                 if mode.startswith("import_"):
                     root = Path.cwd().parent
                     payload = next((file for file in (root / "import" / "declarations.xml",
@@ -156,7 +175,8 @@ def main():
                     assert xml_path.parent == project.parent
                     xml = ElementTree.parse(xml_path)
                     expected = "ProgPou" if mode.startswith("import_") else "MyFun"
-                    assert [row.get("name") for row in xml.findall(".//{*}pou")] == [expected]
+                    if mode != "project_xml":
+                        assert [row.get("name") for row in xml.findall(".//{*}pou")] == [expected]
                     call("ImportProjectXml", errors=0)
                 check_program = data.get("check_program", True)
                 observed = {} if mode == "legacy_check_receipt" else {"check_program": int(check_program)}

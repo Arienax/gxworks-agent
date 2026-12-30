@@ -1349,7 +1349,8 @@ class GxWorks3Adapter:
         from gx3.fb_files import FBFileEdit
         from gx3.models import GX3FormatError
         from gx3.offline_project import read_gx3_project
-        from .project_xml import (_native_pou, check_declaration_readback, check_ladder_calls, check_ladder_context, check_ladder_fb,
+        from .project_xml import (_native_pou, check_declaration_readback, check_ladder_calls, check_ladder_context,
+                                  check_ladder_dependencies, check_ladder_fb,
                                   check_new_ladder_fbs, check_peer_fbs, fb_file_names, ladder_mld_contents,
                                   ladder_mld_import_xml, stage_unused_ladder_fb)
 
@@ -1442,10 +1443,12 @@ class GxWorks3Adapter:
                                    import_version=version)
                 try:
                     definition = _native_pou(requested, pou, "functionBlock")
+                    staged = ElementTree.fromstring(temporary)
                     for phase in ("compile", "cold"):
                         observed = xml(stage / phase / "compiled.xml")
                         check_ladder_fb(definition, observed)
                         check_peer_fbs(original, observed, (pou,))
+                        check_ladder_dependencies(original, staged, observed, pou)
                     if settings:
                         source = directory / "restored.gx3"
                         source.write_bytes(settings.apply(intermediate, restore=True))
@@ -1490,7 +1493,9 @@ class GxWorks3Adapter:
             if diff := _ladder_readback_diff(expected, warm, cold, plc_model):
                 return replace(result, status="failed", code="ladder_readback_mismatch", readback_diff=diff)
             has_fbs = original.find("./{*}types/{*}pous/{*}pou[@pouType='functionBlock']") is not None
-            if fb or local_labels or verify_fbs or calls or has_fbs:
+            has_types = (original.find("./{*}types/{*}dataTypes/{*}dataType/{*}baseType/{*}struct") is not None
+                         or original.find(".//{*}array") is not None)
+            if fb or local_labels or verify_fbs or calls or has_fbs or has_types:
                 try:
                     if staging or missing:
                         final_entries = _pou_parameter_entries(saved)
@@ -1511,6 +1516,7 @@ class GxWorks3Adapter:
                             check_peer_fbs(original, readback, (spec["name"] for spec in verify_fbs))
                         if verify_fbs:
                             check_new_ladder_fbs(original, readback, verify_fbs, plc_model)
+                        check_ladder_dependencies(original, requested, readback, pou)
                         if calls:
                             verified_calls.append(check_ladder_calls(
                                 original, requested, readback, pou, calls, mode,

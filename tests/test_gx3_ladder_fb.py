@@ -413,6 +413,50 @@ def test_constant_structure_input_is_readable_but_expressions_are_not_output_lab
         _call_readback(original, [_robot_call(target="stMainOut")])
 
 
+@pytest.mark.parametrize("attribute", ["constant", "readOnly"])
+@pytest.mark.parametrize("where", [".//{*}globalVars", ".//{*}variable[@name='g_stRB_In']",
+                                   ".//{*}variable[@name='bEnable']", ".//{*}dataType[@name='ST_RobotIn']//{*}struct"])
+def test_scalar_member_input_checks_its_own_root_and_effective_permissions(where, attribute):
+    original = _robot_xml("FX5U")
+    rows = [_robot_call(source="stMainIn", target="stMainOut")]
+    actual, _, check = _call_readback(original, rows)
+    actual.find(where).set(attribute, "false")
+    assert check()["call_count"] == 1
+    actual.find(where).set(attribute, "true")
+    with pytest.raises(ValueError, match="declaration differs"):
+        check()
+    original.find(where).set(attribute, "1")
+    assert check()["call_count"] == 1
+
+
+def test_scalar_member_readback_does_not_rely_on_another_structure_pin():
+    original = _robot_xml("FX5U")
+    actual, _, check = _call_readback(original, [_robot_call(source="stMainIn", target="stMainOut")])
+    actual.find(".//{*}variable[@name='g_stRB_In']//{*}dimension").set("lower", "1")
+    with pytest.raises(ValueError, match="root declaration differs.*bPermit.*g_stRB_In"):
+        check()
+    for device in ("M0", "X0"):
+        row = _robot_call()
+        row["fb_call"]["inputs"]["bPermit"] = device
+        assert _call_readback(original, [row])[2]()["call_count"] == 1
+
+
+@pytest.mark.parametrize("dtype,operand", [("INT", "D10"), ("INT", "K10"), ("REAL", "E1.5"),
+                                           ("INT", "g_stRB_In[2].iHistory[1]")])
+def test_numeric_input_checks_declared_members_without_requiring_device_or_literal_roots(dtype, operand):
+    original = _robot_xml("FX5U")
+    pin = original.find(".//{*}variable[@name='bPermit']/{*}type")
+    pin[0].tag = pin[0].tag.replace("BOOL", dtype)
+    row = _robot_call(source="stMainIn", target="stMainOut")
+    row["fb_call"]["inputs"]["bPermit"] = operand
+    actual, _, check = _call_readback(original, [row])
+    assert check()["call_count"] == 1
+    if "iHistory" in operand:
+        actual.find(".//{*}variable[@name='g_stRB_In']//{*}dimension").set("lower", "1")
+        with pytest.raises(ValueError, match="root declaration differs"):
+            check()
+
+
 @pytest.mark.parametrize("where,attribute,value", [
     (".//{*}variable[@name='g_stRB_In']//{*}dimension", "lower", "1"),
     (".//{*}variable[@name='g_stRB_In']//{*}derived", "name", "ST_RobotOut"),

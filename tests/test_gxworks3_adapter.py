@@ -478,6 +478,66 @@ def test_ladder_import_matches_native_menu_without_merging_iqf_owners(fake_adapt
         assert target_members(model) == ("FX5UC",)
 
 
+def _ladder_xml_project(tmp_path, monkeypatch, original, fb_name):
+    """Supply the fake worker with a complete export and the opaque archive's offline metadata."""
+    from types import SimpleNamespace
+    from xml.etree import ElementTree
+    from gx3.lddb import bind_ladder_target
+    from gxworks3.project_xml import _fb_labels
+
+    path = tmp_path / "original.xml"
+    ElementTree.ElementTree(original).write(path, encoding="utf-8")
+    monkeypatch.setenv("GX3_FAKE_MODE", "project_xml")
+    monkeypatch.setenv("GX3_FAKE_PROJECT_XML", str(path))
+    monkeypatch.setattr(adapter, "_pou_parameter_entries", lambda path: ((9, "FBFILE"),))
+    labels = _fb_labels(original.find(f".//{{*}}pou[@name='{fb_name}']"))
+    group = dict(scope="function_block", rows=[
+        {"RowID": i, "name": name, "type": dtype, "class": kind} for i, (kind, name, dtype) in enumerate(labels)])
+    source = dict(name=fb_name, member="fb_LDDB.db", snapshot="v1", language="LD", body_kind="ladder",
+                  label_id="42", kind="FUNCTION_BLOCK")
+    project = dict(container=SimpleNamespace(fingerprint="v1"), sources=[source], labels=dict(groups={"42": group}),
+                   dirty_rungs=[])
+    monkeypatch.setattr("gx3.offline_project.read_gx3_project", lambda path: project)
+    input_file = tmp_path / "input.gx3"
+    input_file.write_bytes(b"uncompiled")
+    return input_file, tmp_path / "out.gx3", bind_ladder_target(project, source, "v1")
+
+
+@pytest.mark.parametrize("edit,xpath,attr,value,reason", [
+    ("call", ".//{*}variable[@name='g_stRB_In']//{*}dimension", "lower", "1", "g_stRB_In"),
+    ("call", ".//{*}globalVars", "constant", "true", "g_stRB_In"),
+    ("append", ".//{*}variable[@name='iHistory']//{*}dimension", "upper", "5", "ST_RobotIn"),
+    ("append", ".//{*}variable[@name='g_stRB_In']//{*}dimension", "lower", "1", "g_stRB_In"),
+    ("body", ".//{*}variable[@name='iHistory']//{*}dimension", "upper", "5", "ST_RobotIn"),
+    ("body", ".//{*}variable[@name='g_stRB_In']//{*}dimension", "lower", "1", "g_stRB_In"),
+    ("append", ".//{*}variable[@name='stReply']", "name", "Unrelated", None),
+])
+def test_ladder_cold_declaration_dependencies(fake_adapter, tmp_path, monkeypatch, edit, xpath, attr, value, reason):
+    from test_gx3_ladder_fb import _robot_xml, _robot_call, _call_readback
+    from gx3.ld_mld import LadderMld, plan_ladder_rungs
+
+    original = _robot_xml("FX5U")
+    rows = [_robot_call(source="stMainIn", target="stMainOut")]
+    if edit != "call":
+        original, _, _ = _call_readback(original, rows)
+    source, output, target = _ladder_xml_project(tmp_path, monkeypatch, original, "FB_RobotCtrl")
+    monkeypatch.setenv("GX3_FAKE_COLD_CHANGE", json.dumps([xpath, attr, value]))
+    ladder = {"call": plan_ladder_rungs(rows, plc_model="FX5U")[1],
+              "append": LadderMld(("LD M0", "OUT Y0"), ()),
+              "body": LadderMld(("LDI stIn.bEnable", "OUT stOut.bReady"), ())}[edit]
+    controller, requests = fake_adapter
+    result = controller.import_ladder_and_reopen(
+        source, output, ladder, plc_model="FX5U", target=target if edit == "body" else None,
+        pou_name=None if edit == "body" else "MainPou", mode="append" if edit == "append" else "replace")
+    assert [row["operation"] for row in requests()] == ["inspect_cold", "compile_and_verify", "inspect_cold"]
+    assert result.compile.errors == 0 and result.cold_reopen.status == "passed"
+    if reason:
+        assert result.status == "failed" and result.code == "declaration_readback_mismatch"
+        assert reason in result.readback_diff["reason"] and not output.exists()
+    else:
+        assert result.status == "passed" and output.exists()
+
+
 def test_matching_ladder_exports_cannot_mask_a_dropped_local_edit(fake_adapter, tmp_path, monkeypatch):
     from gx3.ld_mld import LadderMld
 
