@@ -13,6 +13,12 @@ metadata:
   version: '2.3.1'
 ---
 
+<!--
+Copyright 2026 Arienax
+SPDX-License-Identifier: AGPL-3.0-only
+GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+-->
+
 # GXWorks MCP 任务路由
 
 先确定输入是新需求、Agent 保存版本、外部 GXW/CSV，还是已打开的 GX Works2 / GX Works3 工程，再选择对应入口。用户指定的工作目录、CPU、语言、程序名和版本直接沿用。当前连接的 MCP 可能来自另一份安装；更新本技能不会重启或切换服务，不能把某份源码的能力当成当前连接已支持的能力。
