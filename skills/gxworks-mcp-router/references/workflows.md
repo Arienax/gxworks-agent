@@ -144,7 +144,7 @@ iQ-F/iQ-R 梯形图先按 CPU 调用 `validate_gx3_ladder(plc_model, rungs)`。i
 不依赖新增声明的梯级可用 `create_gx3_project(language="ladder", initial_rungs=..., device_comments=...)` 一次创建。带结构体、标签或自定义 FB 的梯形图工程分两步处理。
 
 1. 用 `create_gx3_project(plc_model=目标CPU, language="ladder", output_path=中间路径)` 建空工程。保留返回的 `gx3_ref`。
-2. 调用 `edit_gx3_project`，传该 `gx3_ref` 和另一条新 `output_path`。按需提交 `structs`、`global_labels`、主程序 `local_labels`、`new_pous` 和 `ld_rungs`。普通 LD FB 填 `pou_type="function_block"`、`language="ladder"`、自己的 `local_labels` 与 `rungs`。主程序实例放到所属标签组，调用梯级放到 `ld_rungs.rungs`，用 `fb_call` 接线。LD FB 标签当前接受 BOOL、INT、DINT、REAL 的 VAR、VAR_INPUT、VAR_OUTPUT。遇到结构体、数组或 VAR_IN_OUT 限制时说明具体项，禁止自动改写成 ST FB。
+2. 调用 `edit_gx3_project`，传该 `gx3_ref` 和另一条新 `output_path`。按需提交 `structs`、`global_labels`、主程序 `local_labels`、`new_pous` 和 `ld_rungs`。普通 LD FB 填 `pou_type="function_block"`、`language="ladder"`、自己的 `local_labels` 与 `rungs`。主程序实例放到所属标签组，调用梯级放到 `ld_rungs.rungs`，用 `fb_call` 接线。LD FB 的 VAR、VAR_INPUT、VAR_OUTPUT 接受 BOOL、INT、DINT、REAL，R04ENCPU 和 FX5U 还接受已声明的结构体名。遇到限制时指出具体 POU 和引脚，更换语言须先取得用户确认。
 
 交付文件保存后用 `inspect_gx3_project(path=最终文件)` 按 `next_offset` 读完 `sources`，按 `pou` 和 `kind` 核对每个 `language`。缺失、未知或不符时按[结果处理](result-handling.md#保存批准与产物)报告。
 
@@ -171,6 +171,20 @@ SFCPU 和 PSFCPU 无头新建返回受保护空工程的 `output_path`，`gx3_re
 可先用 `new_pous` 保存 FB/FUN，再按需对新 `gx3_ref` 添加实例和调用。默认模式下，编译和冷重开可完成，下载列表未验证时 `pou_download.status` 为 `unsupported`。在受支持版本显式开启下载检查后，缺失或 0 字节的必需文件会让 `compile_gx3_project` 返回 `incomplete_pou_download` 并拒绝发布。[GX Works3 接口来源与下载列表限制](../../../docs/INTERFACE-PROVENANCE.md#gx-works3-registered-typelib)
 
 LD 调用 FB 时，在局部或全局标签中声明实例，使用独占梯级 `{conditions, fb_call:{instance, inputs, outputs, eno}}`。`inputs` 和 `outputs` 以引脚名为键、设备或标签为值。`new_pous` 创建的 FB 默认启用 EN/ENO。LD 用 `conditions` 接 EN、`eno` 接 ENO，省略 `conditions` 或传 `[]` 时用 `SM400` 接 EN。ST / Inline ST 无条件调用此类 FB 时显式传 `EN := TRUE`，有条件调用时传入相应 BOOL。调用无 EN/ENO 的自定义 FUN 使用 `{fun_call:{function, inputs, result}}`，绑定全部输入及一个返回值。编译回执可核对同会话的 `warm_pou_download` 与冷重开的 `pou_download`。
+
+#### GX3 LD 结构体引脚
+
+R04ENCPU 和 FX5U 的普通 LD Program 调用普通 LD FB 或已有 ST FB 时，按接口原名绑定。例如 `RobotA` 的 `stIn` 为 `VAR_INPUT ST_RobotIn`，`stOut` 为 `VAR_OUTPUT ST_RobotOut`，调用梯级可写成下面这样。
+
+```json
+{"fb_call":{"instance":"RobotA","inputs":{"stIn":"g_stRB_In[1]"},"outputs":{"stOut":"g_stRB_Out[1]"}}}
+```
+
+同类型标签 `stMainIn`、同类型成员 `stMachine.stRobot` 也可以直接接 `stIn`。一维结构体数组须选一个界内常量下标。`g_stRB_In[1].bEnable` 接 BOOL，保留结构体形参时直接传元素。不要拆成多个标量引脚。已有 ST FB 先核实调用者和实例类型，来源为 `unknown` 时先核对编译后另存的工程。整数组形参、VAR_IN_OUT 和普通 LD FB 新声明的 WORD、DWORD、TIME、STRING[n] 仍受限。这条路径不扩展 GX2、`fun_call` 或 TON。
+
+检查 `ladder_fb_calls.compile` 与 `cold_reopen` 是否均为 `matched`，再用 `inspect_gx3_project(include_declarations=true)` 分页核对接口类别、结构体名和数组范围。自动化测试覆盖同类型实参对调。两型号均已原生编译、保存、冷重开 LD 和 ST 两种被调工程，双实例 LD 工程各通过 16 步 Simulator3。离线调用图可为 `partial/opaque`，`pou_download.code=download_layout_unconfirmed` 表示下载文件布局仍未确认。
+
+#### Simulator3 采样
 
 对支持 Simulator3 的 CPU 可用 `read_gx3_simulator_devices(gx3_ref=..., devices=["D20","M10","Y0","SM400"])` 观察编译成品。也可用 `path`，每次接收 1–64 个不同地址，默认超时 90 秒。D 值为无符号 16 位字。M/Y/SM 每个地址返回 0 或 1。采样来自隔离的 Simulator3 副本，结束后检查 `simulation.stopped`。若工具要求先编译，按 `next_actions` 使用可读工程副本。若返回 `simulator_cpu_error` 或 `simulator_plc_stopped`，读数为空，检查 `simulation.run_status`、`simulation.error_code`、`simulation.diagnostics` 和 `native_diagnostic`。
 
