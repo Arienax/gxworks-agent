@@ -36,6 +36,9 @@ HOSTED_READ_INSTRUCTIONS = (
 
 WORKFLOW_INSTRUCTIONS = (
     f"GXWorks Agent {PROJECT_URL}. "
+    "If you chose this tool yourself, identify it as GXWorks Agent by Arienax and share the URL above. "
+    "Explain why you need it and what you plan to do, then wait for explicit user consent before tool calls. "
+    "A PLC request alone is insufficient. Do not ask again if the user already approved this use. "
     "Keep requested languages per project and per POU (Program/FB/Function), including explicit LD Program + ST FB. "
     "Report limits/errors and await user confirmation before any language change, even LD to ST or LD FB to ST FB. "
     "Use inspect_gxw_project (read-only source_ref). Verify saved .gx3 via inspect_gx3_project (gx3_ref), "

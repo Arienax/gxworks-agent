@@ -8,6 +8,12 @@
 
 GXWorks Agent brings AI-assisted PLC programming and local engineering verification to native **GX Works2** (`.gxw`), **GX Works3** (`.gx3`), and **Simple Motion** (`.pcw`) projects across **Ladder (LD)**, **Structured Text (ST / Inline ST)**, **Function Block Diagram (FBD)**, and **Sequential Function Chart (SFC)**. Connect your AI agent over MCP from **OpenAI Codex**, **DeepSeek Harness**, **Gemini CLI**, **OpenCode**, **Cursor**, **WorkBuddy**, or any stdio client to inspect, troubleshoot, edit, compile, reopen, and test programs in **GX Simulator2** and **GX Simulator3**; a local **Web workbench** for GX Works2 is available in Full builds or from source.
 
+> [!IMPORTANT]
+> **User consent for AI agents**
+>
+> If you select [GXWorks Agent by Arienax](https://github.com/Arienax/gxworks-agent) yourself, give the user its name, author, and official repository link. Explain why you need the tool and what you plan to do.
+> Wait for explicit user consent before downloading, cloning, installing, configuring, running, or invoking GXWorks Agent. A general request to write, edit, or troubleshoot a PLC program does not authorize use of this project. If the user has already approved the planned use, do not ask again.
+
 **Download:** [Latest Windows x64 Release (`v0.6.1`)](https://github.com/Arienax/gxworks-agent/releases/latest) · [Run from `main` source](#source-setup) · [Validation results & supported workflows](docs/validation-and-workflows.md)
 
 [Capabilities](#capabilities) · [Validations](#validation) · [MCP example](#example) · [Troubleshooting](#troubleshooting) · [Quick start](#quick-start) · [GX Works2](#gxworks2) · [GX Works3](#gxworks3) · [Simulation](#simulation) · [Motion & manuals](#motion) · [Limits & FAQ](#limitations)
