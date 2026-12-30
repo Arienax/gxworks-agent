@@ -226,7 +226,8 @@ def test_q_ladder_instruction_uses_exact_cfb_source_offsets():
 def test_gx3_words_and_write_targets_use_program_coordinates():
     from gx3.stdb import parse_st
 
-    block = dict(id="body", **parse_st("D1001 := D1000;"))
+    text = "D1001 := D1000;"
+    block = dict(id="body", source=text, **parse_st(text))
     member = "Main_STDB.db"
     source = dict(member=member, name="Main", language="ST", blocks=[block],
                   analysis_state=block["analysis_state"])
@@ -248,7 +249,7 @@ def test_gx3_words_and_write_targets_use_program_coordinates():
     ("G2-1.gxw", {"tcp_port": 50171, "slot": 1}, "Slot 1 is not a configured MC TCP"),
     ("G3-1-ip-offline.gx3", {"ip": "192.0.2.61"}, "inconsistent: .*0x6e71"),
 ])
-def test_ethernet_write_refusal_preserves_input_and_publishes_nothing(tmp_path, sample, variant, changes, reason):
+def test_ethernet_write_refusal_preserves_input_and_publishes_nothing(tmp_path, sample, variant, changes, reason, request):
     from application.bus_motion import rewrite_plc_ethernet
     from gxw.project_templates import blank_fbd_baseline
     from tests.test_gx3_offline import archive, config
@@ -256,6 +257,7 @@ def test_ethernet_write_refusal_preserves_input_and_publishes_nothing(tmp_path, 
     if variant == "L02":
         raw, suffix = blank_fbd_baseline("L02/L02-P"), ".gxw"
     elif variant == "R04CPU":
+        request.getfixturevalue("synthetic_gx3_access")
         raw, suffix = archive({"!!Config.xml": config("R04", 4097)}), ".gx3"
     else:
         raw, suffix = sample(variant), Path(variant).suffix
@@ -321,7 +323,7 @@ def r04_project(ip, *, binary_ip=None, cpu="R04", extra_w3pa=False):
     return archive(members)
 
 
-def test_r04_three_view_audit_and_rewrite():
+def test_r04_three_view_audit_and_rewrite(synthetic_gx3_access):
     raw = r04_project("192.0.2.47")
     cfg = fx5.read_communication(raw)
     assert cfg.cpu == "R04CPU"
@@ -334,7 +336,7 @@ def test_r04_three_view_audit_and_rewrite():
     assert fx5.rewrite_ethernet(result, ip="192.0.2.63") == result
 
 
-def test_r04_rejects_divergent_and_ambiguous_views():
+def test_r04_rejects_divergent_and_ambiguous_views(synthetic_gx3_access):
     inconsistent = r04_project("192.0.2.47", binary_ip="192.0.2.48")
     assert fx5.read_communication(inconsistent).ethernet.state == "inconsistent"
     with pytest.raises(GX3FormatError, match="IP copies are inconsistent"):

@@ -27,6 +27,7 @@ from typing import Any, Literal
 from xml.etree import ElementTree
 
 from gx3.devices import canonical_device
+from gx3.models import GX3ProtectionError
 from gx3.native_support import DECLARATION_CPUS, PROTECTED_DEFAULT_CPUS, SIMULATOR_CPUS
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, gx3_previously_verified
 from plc.target_identity import (
@@ -38,7 +39,8 @@ from .catalog_cache import CatalogCache, NativeCatalog, NativeCpu, NativeMenuIte
 from .finder import GxWorks3Installation, find_gxworks3
 
 
-_PROTOCOL = 1
+# Existing-project operations require the worker's own lock check after OpenProject.
+_PROTOCOL = 2
 _EXECUTABLE = "PlcAi.GxWorks3Adapter.exe"
 _LANGUAGE_IDS = {"ladder": 1, "st": 2, "sfc": 3, "fbd": 4, "unspecified": 0xFFFFFFFF}
 _DEVICE = re.compile(r"[A-Za-z]{1,6}[0-9A-Fa-f]{1,8}", re.ASCII)
@@ -464,10 +466,23 @@ def _workspace(keep: bool) -> Iterator[Path]:
                     time.sleep(0.1)
 
 
+def _check_access(source: Path | bytes) -> None:
+    from gx3.container import check_project_access
+    from gx3.models import GX3FormatError
+
+    try:
+        check_project_access(source)
+    except GX3ProtectionError as error:
+        raise GxWorks3Error(error.code, str(error)) from None
+    except GX3FormatError:
+        raise GxWorks3Error("GX3_PROTECTION_UNKNOWN", "Could not verify GX3 protection.") from None
+
+
 def _source(path: PathArg) -> Path:
     source = Path(path).expanduser().resolve(strict=True)
     if source.suffix.casefold() != ".gx3" or not source.is_file():
         raise ValueError("Expected a GX Works3 .gx3 project file")
+    _check_access(source)
     return source
 
 
@@ -628,6 +643,8 @@ def _check_rebuilt_ladder_fbs(source, saved):
 
     try:
         before = read_gx3_project(source)
+    except GX3ProtectionError:
+        raise
     except GX3FormatError:
         # Native compilation also accepts inputs outside the offline reader's scope.
         return
@@ -648,15 +665,10 @@ def _check_rebuilt_ladder_fbs(source, saved):
 def _pou_parameter_entries(path: Path) -> tuple[tuple[int, str], ...]:
     from gx3.container import SIGNATURES, read_container
     from gx3.metadata import pou_parameter_entries
-    from gx3.models import GX3ProtectionError
-
     with path.open("rb") as project:
         if not project.read(6).startswith(SIGNATURES):
             return ()
-    try:
-        container = read_container(path)
-    except GX3ProtectionError:
-        return ()
+    container = read_container(path)
     return pou_parameter_entries(container.members.get("CPU.PRM", b""))
 
 
@@ -978,6 +990,15 @@ class GxWorks3Adapter:
     ) -> WorkerReceipt:
         return _run_worker(self._executable(), installation, directory, operation, timeout, **arguments)
 
+    def check_protection(self, raw: bytes, *, timeout: float = DEFAULT_TIMEOUT) -> WorkerReceipt:
+        """Open a read-only copy, count locked POUs and close without source or compile calls."""
+        installation = self._installation()
+        with _workspace(False) as directory:
+            project = directory / "input.gx3"
+            project.write_bytes(raw)
+            return self._run(installation, directory, "check_protection", _timeout_seconds(timeout),
+                             project_path=_windows_path(project))
+
     def _catalog_worker(
         self, installation: GxWorks3Installation, timeout: float, *, include_cpus: bool, language_cpus: Sequence[int],
     ) -> WorkerReceipt:
@@ -1168,6 +1189,8 @@ class GxWorks3Adapter:
                                                  local_labels=local_labels, new_pous=new_pous,
                                                  fbd_library_types=fbd_library_types,
                                                  fbd_version=installation.executable_version)
+            except GX3ProtectionError:
+                raise
             except (ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
                 raise GxWorks3Error("invalid_declarations", str(error)) from error
             change.write_bytes(payload)
@@ -1273,6 +1296,8 @@ class GxWorks3Adapter:
                 # FB and SlibFbFile need no function reimport.
                 registered = tuple(name for file_type, name in _pou_parameter_entries(source)
                                    if file_type not in {0x0009, 0x000D})
+            except GX3ProtectionError:
+                raise
             except GX3FormatError:
                 registered = ()
             if registered:
@@ -1290,6 +1315,8 @@ class GxWorks3Adapter:
             if publish and output is not None:
                 try:
                     _check_rebuilt_ladder_fbs(directory / "compile" / "input.gx3", saved)
+                except GX3ProtectionError:
+                    raise
                 except GX3FormatError as error:
                     result = replace(result, status="failed", code="ladder_readback_mismatch",
                                      readback_diff=dict(reason=str(error)[:240]))
@@ -1332,6 +1359,8 @@ class GxWorks3Adapter:
                 project = read_gx3_project(source)
                 matches = [s for s in project["sources"] if s["member"] == target.member]
                 current = bind_ladder_target(project, matches[0], project["container"].fingerprint) if len(matches) == 1 else None
+            except GX3ProtectionError:
+                raise
             except GX3FormatError as error:
                 raise GxWorks3Error("invalid_ladder_import", str(error)) from error
             if current != target or fb and project["dirty_rungs"]:
@@ -1386,6 +1415,8 @@ class GxWorks3Adapter:
                     registered_copy = directory / "registered.gx3"
                     registered_copy.write_bytes(settings.apply(source))
                     source = registered_copy
+            except GX3ProtectionError:
+                raise
             except (ElementTree.ParseError, GX3FormatError, KeyError, ValueError) as error:
                 raise GxWorks3Error("invalid_ladder_import", str(error)) from error
             conversion = {"registered_files": list(missing), "final_method": "RebuildProject"} if missing else None
@@ -1415,6 +1446,8 @@ class GxWorks3Adapter:
                         source.write_bytes(settings.apply(intermediate, restore=True))
                     else:
                         source = intermediate
+                except GX3ProtectionError:
+                    raise
                 except (ElementTree.ParseError, GX3FormatError, KeyError, OSError, ValueError) as error:
                     return replace(built, status="failed", code="fb_conversion_failed", import_version=version,
                                    readback_diff=dict(reason=str(error)[:240]))
@@ -1482,6 +1515,8 @@ class GxWorks3Adapter:
                             raise ValueError("FB call sites changed on cold reopen.")
                         result = replace(result, ladder_fb_calls=dict(
                             native_xml="matched", compile="matched", cold_reopen="matched", **verified_calls[1]))
+                except GX3ProtectionError:
+                    raise
                 except (GX3FormatError, KeyError, ValueError) as error:
                     return replace(result, status="failed", code="declaration_readback_mismatch",
                                    readback_diff=dict(reason=str(error)[:240]))
@@ -1554,6 +1589,8 @@ class GxWorks3Adapter:
             try:
                 entries = _pou_parameter_entries(saved)
                 required = tuple(name for _, name in entries)
+            except GX3ProtectionError:
+                raise
             except GX3FormatError:
                 entries = ()
                 required = ()
@@ -1621,6 +1658,8 @@ class GxWorks3Adapter:
             addresses = tuple(dict.fromkeys(address for address, _ in plan.values()))
         timeout = _timeout_seconds(timeout)
         source = source_path if isinstance(source_path, bytes) else _source(source_path)
+        if isinstance(source, bytes):
+            _check_access(source)
         installation = self._installation()
         expected_cpu = plc_model
         if identity := gx3_target_identity(plc_model):
@@ -1656,6 +1695,8 @@ class GxWorks3Adapter:
         plan = _scenario_plan(cpu, steps)
         timeout = _timeout_seconds(timeout)
         source = source_path if isinstance(source_path, bytes) else _source(source_path)
+        if isinstance(source, bytes):
+            _check_access(source)
         installation = self._installation()
         alias = gx3_native_menu_alias(cpu)
         expected_cpu = alias.name if alias else cpu.removesuffix("CPU")

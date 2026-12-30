@@ -270,7 +270,9 @@ Full パッケージまたは[ソースビルド](#source-setup)の `GXWorks-Age
 
 ## GX Works3（`.gx3`）エンジニアリング
 
-GX Works3 は専用 MCP ツールで `.gx3` と Simulator3 を扱います。オフライン検査は ZIP / 7z 形式の `.gx3` に対応します。ネイティブコンパイル、XML/宣言インポート、Simulator3 には Windows、ローカルのライセンス済み GX Works3、および `PlcAi.GxWorks3Adapter.exe` が必要です（リリース同梱。ソースからは [tools/build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) でビルドするか `GXWORKS3_ADAPTER_EXE` を設定）。
+GX Works3 は専用 MCP ツールで `.gx3` と Simulator3 を扱います。ZIP / 7z 形式のプロジェクトを読み取る前に、読み取り専用のコピーでブロックパスワードを確認します。プログラム、FB、ファンクションのいずれかが保護されている場合は、プロジェクト全体の処理を拒否します（`GX3_BLOCK_PASSWORD_PROTECTED`）。確認できない場合も処理を中止します（`GX3_PROTECTION_UNKNOWN`）。暗号化されたコンテナーはネイティブ検査の前に拒否します（`GX3_PROTECTED`）。
+
+この確認、ネイティブコンパイル、XML/宣言インポート、Simulator3 には Windows、ローカルのライセンス済み GX Works3 と更新済みの `PlcAi.GxWorks3Adapter.exe` が必要です。ソースから実行する場合は [tools/build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) で再ビルドするか、`GXWORKS3_ADAPTER_EXE` に更新済みの実行ファイルを指定してください。ST テキスト単体の静的検査には引き続き GX Works3 は不要です。
 
 - **対応 CPU とネイティブ検証範囲：** LD / ST / Simulator3 は **プログラム可能な非安全系 CPU 21 機種** に対応——iQ-F 4 機種（`FX5S`、`FX5U`、FX5U メニュー経由の `FX5UC`、`FX5UJ`）および iQ-R 17 機種（標準型 8 機種 `R00`–`R120CPU`、Ethernet 内蔵 5 機種 `R04`–`R120ENCPU`、プロセス型 4 機種 `R08`–`R120PCPU`）。全 21 機種を `1.128.0.1` でネイティブ検証し、FX5U/R04CPU の主要経路を `1.130.0.1` で再検証済み。未検証ビルドは実行時の機能プローブで整合確認します。
 
@@ -363,6 +365,8 @@ py -3.13 -m venv .venv-mcp
 ---
 
 ## 安全上の注意、ライセンスおよびサポート
+
+**プロジェクトへのアクセス。** アクセス権限のあるプロジェクトを扱ってください。本ツールを使用してプロジェクトパスワード、POU のブロックパスワード、その他のアクセス制限を解除・回避することを禁止します。アクセスが拒否された場合は、プロジェクトの所有者に連絡し、三菱電機の公式ツールで認証を受けてください。
 
 実機への試運転前に、生成ロジックを実際の CPU、配線、運転モード、機械動作範囲と照合し、対応する GX エディターで検証したうえでメーカー製ソフトウェアから書き込んでください。非常停止、安全インターロック、オーバートラベル保護は独立したハードウェア安全回路または安全システムで実装してください。
 

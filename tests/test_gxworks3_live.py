@@ -122,12 +122,13 @@ class _Editor:
 @pytest.mark.parametrize("version,verified", [
     ("1.128.0.1", True), ("1.130.0.1", True), ("1.123.0.1", False), ("2.0.0.0", False), ("", False),
 ])
-def test_st_window_uses_bound_editor_across_versions(tmp_path, monkeypatch, version, verified):
+def test_st_window_uses_bound_editor_across_versions(tmp_path, monkeypatch, version, verified, synthetic_gx3_access):
     from gxworks2.finder import GXWorks2Finder
     from gxworks3 import live_windows
+    from tests.test_gx3_offline import archive, config
 
     project = tmp_path / "active.gx3"
-    project.touch()
+    project.write_bytes(archive({"Config.xml": config()}))
     target = dict(process_id=42, project_path=project, program="ProgPou")
     monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(error=OSError))
     monkeypatch.setattr(live_windows.ctypes, "windll", SimpleNamespace(kernel32=object()), raising=False)

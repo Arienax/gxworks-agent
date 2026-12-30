@@ -29,7 +29,7 @@ from tests.test_pcw_creation import coordinates, design
 
 
 @pytest.mark.parametrize("compact", [False, True])
-def test_motion_project_mcp(tmp_path, compact):
+def test_motion_project_mcp(tmp_path, compact, synthetic_gx3_access):
     from tests.test_motion_settings import CONFIG, CAM, project
 
     source, target, copy = [tmp_path / name for name in ("template.pcw", "out.pcw", "copy.pcw")]
@@ -113,9 +113,9 @@ def test_bus_motion_local_tools_and_file_delivery(tmp_path):
     anyio.run(exercise)
 
 
-async def _run_stdio(tmp_path, exercise):
+async def _run_stdio(tmp_path, exercise, synthetic_gx3=False):
     executable, *args = isolated_mcp_command("--mode", "local", "--workspace", str(tmp_path / "workspace"),
-                                             "--state-dir", str(tmp_path / "state"))
+                                             "--state-dir", str(tmp_path / "state"), synthetic_gx3=synthetic_gx3)
     parameters = StdioServerParameters(
         command=executable, args=args, cwd=tmp_path,
         env=isolated_mcp_environment(PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
@@ -160,7 +160,7 @@ def _creation_paths(tmp_path, name):
 
 
 @pytest.mark.parametrize("name", ["create_pcw_project", "create_gx3_cam_project"])
-def test_create_cam_project_over_stdio(tmp_path, name):
+def test_create_cam_project_over_stdio(tmp_path, name, synthetic_gx3_access):
     source, output = _creation_paths(tmp_path, name)
     original = source.read_bytes()
     args = dict(template_path=str(source), cams=[design()], axes=[dict(axis=1, speed_limit=200000)])
@@ -186,14 +186,14 @@ def test_create_cam_project_over_stdio(tmp_path, name):
         duplicate = await invoke(name, write, error=True)
         assert duplicate["code"] == "OUTPUT_EXISTS" and source.read_bytes() == original
 
-    anyio.run(_run_stdio, tmp_path, exercise)
+    anyio.run(_run_stdio, tmp_path, exercise, name == "create_gx3_cam_project")
 
 
 @pytest.mark.parametrize("name,queries", [
     ("create_pcw_project", ("空白模板生成PCW多凸轮", "PCW 生成电子凸轮", "PCW 新規作成 複数カム", "create PCW from blank template")),
     ("create_gx3_cam_project", ("GX3 RD77GF4 追加凸轮", "GX3 生成电子凸轮", "GX3 カム新規 複数カム", "create GX3 multiple cams")),
 ])
-def test_compact_create_cam_project(tmp_path, name, queries):
+def test_compact_create_cam_project(tmp_path, name, queries, synthetic_gx3_access):
     source, output = _creation_paths(tmp_path, name)
 
     async def exercise():
@@ -249,7 +249,7 @@ def test_cam_limits_and_constrained_export_over_stdio(tmp_path):
     anyio.run(_run_stdio, tmp_path, exercise)
 
 
-def test_compact_cam_discovery_and_execution(tmp_path):
+def test_compact_cam_discovery_and_execution(tmp_path, synthetic_gx3_access):
     args, sampling = shear_request(tmp_path / "source.gx3")
     output = tmp_path / "optimized.gx3"
 
@@ -284,7 +284,8 @@ def test_compact_cam_discovery_and_execution(tmp_path):
     ("configure_motion_project", "QD77MS2"),
     ("configure_motion_project", "RD77GF4"),
 ])
-def test_cancelled_mcp_cam_call_releases_slot_after_worker_stops(tmp_path, monkeypatch, operation, model):
+def test_cancelled_mcp_cam_call_releases_slot_after_worker_stops(tmp_path, monkeypatch, operation, model,
+                                                               synthetic_gx3_access):
     from application import bus_motion
     from tests.test_motion_settings import project
 
@@ -393,7 +394,7 @@ def test_bus_motion_native_samples_over_real_stdio(tmp_path, sample):
     assert all(path.read_bytes() == original for path, original in inputs.items())
 
 
-def test_rd77_copies_over_real_stdio(tmp_path):
+def test_rd77_copies_over_real_stdio(tmp_path, synthetic_gx3_access):
     member = "123456789abcdef0_RD77GF4_202600000000001.iut"
     motion = motion_iut("RD77GF4", 4, _coordinate() + bytes(1693), axis_unit=0)
     cases = [
@@ -418,4 +419,4 @@ def test_rd77_copies_over_real_stdio(tmp_path):
             else:
                 assert result["changed"] and result["before"] != result["after"]
 
-    anyio.run(_run_stdio, tmp_path, exercise)
+    anyio.run(_run_stdio, tmp_path, exercise, True)

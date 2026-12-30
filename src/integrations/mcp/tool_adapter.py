@@ -25,7 +25,7 @@ from agent_runtime.tool_policy import (
 )
 from application.context_units import ContextUnits, RESTORE_TOOL, detail_action, restore_tool_schema
 from application.generation_receipts import DETAIL_REF, NormalizationReceipts
-from gxw.protection import GXWProtectionError
+from application.offline_project import PROTECTION_ERRORS
 
 from .context_provider import ToolContextProvider
 from agent_runtime.inspection_tools import output_schema
@@ -309,7 +309,7 @@ class MCPToolAdapter:
             context = build_tool_context({}) if independent else get_context()
             context = replace(context, inspection=self.inspection, normalization_receipts=self.receipts,
                               receipt_subject=self.receipt_subject)
-        except GXWProtectionError as error:
+        except PROTECTION_ERRORS as error:
             return _error(call, error.code, str(error))
         except Exception:
             logger.exception("Unable to load context for call_id=%s tool=%s", call_id, name)

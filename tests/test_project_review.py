@@ -10,6 +10,8 @@ from zipfile import ZipFile
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("synthetic_gx3_access")
+
 from application.project_review import ProjectReview, compare_reviews, review_bytes, review_path
 from application.review_export import export_review
 from gx3.container import read_container

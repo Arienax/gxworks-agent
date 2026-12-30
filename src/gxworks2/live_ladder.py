@@ -650,9 +650,12 @@ def _storage_context(target):
         return None
     from gxw.offline_project import read_offline_project
     from gxw.models import GXWFormatError
+    from gxw.protection import GXWProtectionError
 
     try:
         return read_offline_project(target.project_path.read_bytes()).token_storage_context()
+    except GXWProtectionError:
+        raise
     except (OSError, GXWFormatError) as error:
         raise LiveLadderDiffError("unknown_step_width", "无法从已绑定的 Q 工程读取软元件分配。") from error
 

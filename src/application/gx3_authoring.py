@@ -9,18 +9,17 @@ from dataclasses import asdict
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
 from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
 from application.engineering_delivery import gx3_delivery, gx3_file_id, native_compile_summary
 from gx3.fbd_catalog import fbd_capability
+from gx3.models import GX3ProtectionError
 from application.gx3_inspection import _fbd_node, _part, _select_source, _short, _size
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 from plc.scenario_evidence import assertion_coverage, scenario_outcome, step_assertions
 
 
-_NATIVE_LOCK = Lock()
 _STATIC = "gx3_strict 静态预检用于定位问题。交付前请用 GX Works3 原生编译并冷重开。"
 _LD_STATIC = "静态检查覆盖梯形图 JSON 和 LDDB 回读。原生结果需编译和冷重开确认。"
 _MLD_STATIC = "扩展梯级按 bodyMLD 指令流预检。助记符、标签绑定和操作数适用性由 GX Works3 原生编译确认。"
@@ -115,16 +114,13 @@ def _comment_receipt(project, *, writes_source, old_statements=()):
 
 @contextmanager
 def _native_adapter():
-    from filelock import FileLock, Timeout
+    from filelock import Timeout
     from gxworks3.adapter import GxWorks3Adapter, GxWorks3Error
-    from shared.paths import local_data_dir
+    from shared.gx3_access import native_operation
 
     try:
-        with _NATIVE_LOCK:
-            directory = local_data_dir() / "gxworks3-adapter"
-            directory.mkdir(parents=True, exist_ok=True)
-            with FileLock(str(directory / "authoring.lock"), timeout=180):
-                yield GxWorks3Adapter()
+        with native_operation():
+            yield GxWorks3Adapter()
     except Timeout as error:
         raise ToolPreconditionError("GXWORKS3_BUSY", "另一个 GX Works3 无头操作仍在运行，请稍后重试。") from error
     except GxWorks3Error as error:
@@ -614,6 +610,8 @@ class GX3Authoring:
 
         try:
             result = getattr(self, name)(**arguments)
+        except GX3ProtectionError as error:
+            raise ToolPreconditionError(error.code, str(error)) from None
         except GX3FormatError as error:
             raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", _short(str(error), 240)) from error
         except ToolPreconditionError as error:
@@ -677,6 +675,9 @@ class GX3Authoring:
 
     @staticmethod
     def _readable(entry):
+        from application.gx3_inspection import require_gx3_access
+
+        require_gx3_access(entry)
         if isinstance(entry, dict):
             status = entry["status"]
             raise ToolPreconditionError("GX3_" + status.upper(),
@@ -875,6 +876,8 @@ class GX3Authoring:
             raw = self.inspection.project_bytes(entry)
             try:
                 edit_plan = plan(raw, body, sheet, program)
+            except GX3ProtectionError:
+                raise
             except GX3FormatError as error:
                 return reject("GX3_FBD_PLAN_INVALID", error, "candidate", "请校对工作表、所属 Program 和图元修改。")
         with TemporaryDirectory(prefix="gx3-fbd-authoring-") as directory:
@@ -895,6 +898,8 @@ class GX3Authoring:
                     body, _, sheet, _ = _fbd_target(blank, source, worksheet_id, canvas_index)
                     try:
                         edit_plan = plan(raw, body, sheet, "ProgPou")
+                    except GX3ProtectionError:
+                        raise
                     except GX3FormatError as error:
                         return reject("GX3_FBD_PLAN_INVALID", error, "candidate", "请校对声明和图元修改。")
                 result = apply_fbddb_edits(raw, edit_plan, adapter=adapter)
@@ -1161,12 +1166,13 @@ class GX3Authoring:
             raw = stage.read_bytes()
             if protected:
                 entry = self.inspection.preview(raw)
-                if isinstance(entry, dict) and entry["status"] == "protected":
+                if isinstance(entry, dict) and entry.get("code") == "GX3_PROTECTED":
                     _publish_artifact(raw, output)
                     return dict(reply, output_path=str(output), rung_comment_count=0, device_comment_count=0,
                                 engineering_delivery=gx3_delivery(cpu, output_id=gx3_file_id(output, raw)),
                                 evidence_boundary=[protected_boundary],
                                 next_actions=[_action("inspect_gx3_project", dict(path=str(output)))])
+                self._readable(entry)
             if language == "st":
                 seeded, block_id = seed_empty_st_block(raw)
                 raw = seeded.raw
@@ -1402,6 +1408,8 @@ class GX3Authoring:
                 declared_raw = _import_declarations(raw, cpu, declarations, evidence)
                 record_changes(raw, declared_raw)
                 raw = declared_raw
+        except GX3ProtectionError:
+            raise
         except GX3FormatError as error:
             raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", _short(str(error), 240), details=evidence) from error
         state = "stale"

@@ -10,6 +10,8 @@ from struct import pack, pack_into
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("synthetic_gx3_access")
+
 from application.bus_motion import (adjust_cam_curve, diagnose_cam_curve, rewrite_gx3_axis_parameters,
                                     rewrite_pcw_axis_parameters)
 from gx3.container import read_container

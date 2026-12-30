@@ -17,6 +17,12 @@ pytest_plugins = ['tests.check_approval']
 from shared.i18n import set_language
 
 
+@pytest.fixture
+def synthetic_gx3_access(monkeypatch):
+    """Hand-built test archives have no GX Works3 lock metadata or native runtime."""
+    monkeypatch.setattr("gx3.protection.locked_pous", lambda raw: False)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
     root = private_root()

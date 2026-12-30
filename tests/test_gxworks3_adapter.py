@@ -22,6 +22,8 @@ from plc.target_support import DEFAULT_TARGET_SUPPORT, GXWORKS3_NATIVE_VERSION, 
 
 @pytest.fixture
 def fake_adapter(tmp_path, monkeypatch):
+    # This transport double exchanges opaque byte strings, not GX3 archives.
+    monkeypatch.setattr(adapter, "_check_access", lambda source: None)
     trace = tmp_path / "trace.ndjson"
     monkeypatch.setenv("GX3_FAKE_TRACE", str(trace))
     monkeypatch.delenv("GX3_FAKE_MODE", raising=False)
@@ -43,6 +45,22 @@ def fake_adapter(tmp_path, monkeypatch):
         return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()] if trace.exists() else []
 
     return controller, requests
+
+
+@pytest.mark.parametrize(("mode", "locked"), [
+    ("", False), ("block_password", True), ("missing_method", None), ("legacy_protocol", None)])
+def test_check_protection_worker_uses_disposable_read_only_copy(fake_adapter, monkeypatch, mode, locked):
+    from shared.gx3_access import _locked
+
+    controller, requests = fake_adapter
+    monkeypatch.setenv("GX3_FAKE_MODE", mode)
+    worker = controller.check_protection(b"copy of project")
+    assert _locked(worker) is locked
+    request, = requests()
+    assert request["operation"] == "check_protection" and request["protocol"] == 2
+    assert [row.method for row in worker.calls if row.method != "GetPOUsLockedByBlockPassword"] == [
+        "VendorAuthenticode", "Project.CoCreateInstance", "Project.InitializeEX", "OpenProject", "CloseProject"]
+    assert not Path(request["workspace"]).exists()
 
 
 def test_windows_paths_are_absolute_and_use_backslashes():

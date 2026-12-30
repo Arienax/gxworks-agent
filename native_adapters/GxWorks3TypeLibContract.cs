@@ -40,6 +40,7 @@ internal sealed class GxWorks3TypeLibContract
                 { "RebuildProject", Id + " I4 I4 P(UI4) P(UI4) P(UI4) P(I4)" },
                 { "BuildProject", Id + " P(UI4) P(UI4) P(UI4) P(I4)" },
                 { "GetPOUNames", Id + " I4 P(UI4) P(P(_ST_OBJNAME)) P(I4)" },
+                { "GetPOUsLockedByBlockPassword", Id + " I4 P(UI4) P(P(_ST_OBJNAME)) P(I4)" },
                 { "GetFileListForDownload", Id + " P(UI4) P(P(_ST_PLC_FILE_DATA)) P(I4)" },
                 { "GetLabelDeviceComment", Id + " BSTR BSTR I4 I4 P(BSTR) P(I4)" }
             }},
@@ -70,21 +71,27 @@ internal sealed class GxWorks3TypeLibContract
 
     internal static bool RequiresInterface(string operation, string name)
     {
+        if (operation == "check_protection") return name == "Project";
         return !IsSimulator(operation) || name != "Product";
     }
 
     private static Dictionary<string, string> RequiredMethods(string operation, string name, bool includeDownloadFiles)
     {
         var methods = Methods[name];
+        if (operation == "check_protection")
+            return new[] { "InitializeEX", "OpenProject", "GetPOUsLockedByBlockPassword", "CloseProject" }
+                .ToDictionary(key => key, key => methods[key], StringComparer.Ordinal);
         if (!IsSimulator(operation))
         {
             if (name != "Project") return methods;
             return methods.Where(row => (includeDownloadFiles || row.Key != "GetFileListForDownload")
+                    && ((operation != "catalog" && operation != "create") || row.Key != "GetPOUsLockedByBlockPassword")
                     && (operation == "build_and_verify" || row.Key != "BuildProject"))
                 .ToDictionary(row => row.Key, row => row.Value, StringComparer.Ordinal);
         }
         if (name == "Project")
-            return new[] { "InitializeEX", "OpenProject", "IsProjectCompiled", "GetPlcTypeString", "CloseProject" }
+            return new[] { "InitializeEX", "OpenProject", "GetPOUsLockedByBlockPassword",
+                           "IsProjectCompiled", "GetPlcTypeString", "CloseProject" }
                 .ToDictionary(key => key, key => methods[key], StringComparer.Ordinal);
         if (name == "Communication" && operation == "simulate_read")
             return new[] { "InitializeEX", "ReadDeviceRandom" }
@@ -95,11 +102,9 @@ internal sealed class GxWorks3TypeLibContract
     private GxWorks3TypeLibContract(CT.ITypeLib library, string operation, IDictionary<string, Guid> interfaces,
                                   bool includeDownloadFiles)
     {
-        if (!IsSimulator(operation))
-        {
+        if (!IsSimulator(operation) && operation != "check_protection")
             ValidateRecord(library, "ST_PRODUCT_INFO", 48, 4, "dwID:0:UI4", "wcNameStr:4:A22(UI2)");
-            ValidateRecord(library, "_ST_OBJNAME", 514, 2, "wcNameStr:0:A257(UI2)");
-        }
+        ValidateRecord(library, "_ST_OBJNAME", 514, 2, "wcNameStr:0:A257(UI2)");
         if (includeDownloadFiles)
         {
             var download = ValidateRecord(library, "_ST_PLC_FILE_DATA", 568, 8,

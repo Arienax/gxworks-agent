@@ -177,8 +177,11 @@ def register_inspection_tools(registry):
                 inspection[query_key] = queries
             from gxw.native_diagnostics import native_inspection_queries
             from gxw.models import GXWFormatError
+            from gxw.protection import GXWProtectionError
             try:
                 inspection = native_inspection_queries(snapshot, inspection)
+            except GXWProtectionError:
+                raise
             except GXWFormatError as error:
                 raise ToolPreconditionError("INVALID_ARGUMENTS", str(error)) from error
             result = validate_native_snapshot(snapshot, project_id=context.project_id, version_id=context.version_id,
@@ -213,7 +216,7 @@ def _register_gx3_tools(registry):
         return {"type": "integer", "minimum": 1, "maximum": maximum, "default": default}
 
     definitions = (
-        ("inspect_gx3_project", "离线盘点 .gx3 的 CPU、语言、执行程序和来源。提供 path 或 data_base64。受保护时返回 protected；可读时复用 gx3_ref。include_declarations 可读取标签和结构字段。清单用 next_offset 续读。",
+        ("inspect_gx3_project", "盘点 .gx3 的 CPU、语言、执行程序和来源。提供 path 或 data_base64。本机 GX Works3 无头查询块口令，受保护或状态未知时返回 code 且无 gx3_ref。可读时复用 gx3_ref。include_declarations 可读取标签和结构字段。清单用 next_offset 续读。",
          {"path": path, "data_base64": {"type": "string", "minLength": 4, "maxLength": MAX_BASE64_LENGTH},
           "offset": offset, "limit": integer(12, 50),
           "include_declarations": {"type": "boolean", "default": False}}, (), ("path", "data_base64")),

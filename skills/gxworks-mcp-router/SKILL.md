@@ -32,7 +32,7 @@ metadata:
 | 查看/修改已有 Agent 工程 | `list_projects` → `select_project`，需要指定版本时传 `version_id`；读取该版本实际源码，再使用返回的编辑合同。选择版本不等于激活版本。 |
 | 修改或确认需求规格 | `get_project_spec` → `update_project_spec`；用户明确确认展示的草稿后才用 `confirm_project_spec`。普通 Direct 生成不额外插入规格确认流程。 |
 | 只读分析外部文件/已打开工程 | `.gxw` 用 `inspect_gxw_project`；CSV 用 `inspect_gxworks2_csv_files`；窗口用 `list_gxworks2_sessions` → `read_gxworks2_snapshot`。不为只读分析创建无关工程。 |
-| 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，再用 `gx3_ref` 调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读；受保护时报告证据边界。 |
+| 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，由本机 GX Works3 检查块口令。只有返回有效 `gx3_ref` 后，才调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读。遇到[保护拒绝](references/result-handling.md#工程保护)时停止处理该工程。 |
 | 审计或改写通信参数 | 本地保存的 GXW/GX3 用 `audit_plc_communication`；用户授权写副本时用 `rewrite_plc_ethernet`，提供全新输出路径。适用型号及物理总线参数见[工具目录](references/tool-catalog.md#离线通信与电子凸轮)。 |
 | 新建或追加坐标凸轮并配置轴参数 | RD77GF4 GX3 用本地 `create_gx3_cam_project`，QD77MS2/4/16 PCW 用 `create_pcw_project`。选择模板和多模块时见[工作流](references/workflows.md#创建-gx3-或-pcw-坐标凸轮)。 |
 | 编辑系统、标记检测、特殊定位、多轴插补、块启动、同步编码器、指令生成轴和同步控制 | `inspect_motion_project` 读现状，`configure_motion_project` 预览或另存。新建时共用 [`motion` 参数](references/workflows.md#配置-simple-motion-工程)。 |

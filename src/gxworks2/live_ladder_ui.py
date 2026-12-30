@@ -104,6 +104,7 @@ class LiveLadderWindow(WarmWindowAutomation):
     def local_ladder(self, session, target):
         from gxw.offline_project import read_offline_project
         from gxw.models import GXWFormatError
+        from gxw.protection import GXWProtectionError
         from gxw.project_metadata import read_project_settings
         from .live_ladder_local import LocalLadderUnsupported
         from .live_ladder_local_ui import LocalLadderWindow
@@ -115,6 +116,8 @@ class LiveLadderWindow(WarmWindowAutomation):
             context = read_project_settings(metadata, info)
             source, = (source for source in project.sources()
                        if source["name"] == target.program_name and source["language"] == "ladder")
+        except GXWProtectionError:
+            raise
         except (GXWFormatError, OSError, ValueError) as error:
             raise LocalLadderUnsupported("无法从已绑定工程确认简单 LD 工程类型。") from error
         if (context.get("native_project_type") != "simple" or context.get("use_labels") is not False
@@ -221,12 +224,15 @@ class LiveLadderWindow(WarmWindowAutomation):
         return sorted(handles)
 
     def inspect_live_ladder_target(self, session, *, project_path, program_name, activate=False):
-        import win32gui
+        from gxw.protection import check_project_access
 
         path = Path(project_path).expanduser()
         if not path.is_absolute() or path.suffix.casefold() != ".gxw" or not path.is_file():
             raise LiveLadderDiffError("unbound_project", "请指定当前工程文件的绝对 GXW 路径。")
         path = path.resolve()
+        check_project_access(path)
+        import win32gui
+
         current = self._frame(session, path)
         try:
             language = inspect_native_language(current.process_id, current.executable)

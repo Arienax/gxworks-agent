@@ -7,7 +7,7 @@
 | Capability | Provider | Dependencies and provenance | Unavailable behavior |
 | --- | --- | --- | --- |
 | gxw2_offline_read, gxw2_offline_write | OfflineProjectProvider | Saved GXW or supported template. self_authored_offline. | Core rejects unsupported formats, project types and edits. |
-| gxw3_offline_read, gxw3_offline_write | OfflineProjectProvider | Supported saved GX3. self_authored_offline. | Unsupported edits or unreadable source are rejected. |
+| gxw3_offline_read, gxw3_offline_write | OfflineProjectProvider | Saved GX3. The self-authored offline parser requires a read-only protection check by GX Works3 and the protocol 2 adapter. | Encrypted containers, locked POUs and unknown protection states prevent file access. |
 | mx_simulator2 | OfficialComSdkProvider | Released x86 helper, compatible MX Component ActProgType and Simulator2. vendor_documented_sdk. | Missing registration makes the capability unavailable. Session connection uses the selected Simulator2 route. |
 | mx_hardware_read | OfficialComSdkProvider | Released x86 helper, licensed MX Component ActUtlType and configured logical station. vendor_documented_sdk. | Missing registration makes the capability unavailable. A rejected station connection produces no reading. |
 | gxw3_com | RegisteredComProvider | Licensed GX Works3 x86 installation, matching COM and TypeLib registration, and local adapter. `vendor_registered_typelib`. | Path and contract mismatches prevent COM activation. See [GX Works3 interface provenance](INTERFACE-PROVENANCE.md#gx-works3-registered-typelib) for download-list limitations and the authorization status. |
@@ -187,6 +187,8 @@ Native validation used offline project files. GX Works2 1.635.0.1 checked and co
 GX Works3 1.128.0.1 reported zero module parameter errors on the RD77GF4 offline copy. Independent cold opens reproduced all three axis values and both native CSV exports matched all 256 coordinates after growth from 17 points.
 
 ### Active-window editing
+
+The editor tools check the protection state of the saved project bound to the window before accessing program text. Changes to protection settings that have not been saved are outside that file check.
 
 The six tools below are available in MCP `--mode local` on an interactive Windows desktop with a bound native window, project and editor. Use them when the operator explicitly requests active-window or foreground work. Saved source editing defaults to the offline path. Verified writes leave changes in the editor for the operator to save. A complete read that exceeds the MCP response limit returns `READ_OBJECT_TOO_LARGE`.
 

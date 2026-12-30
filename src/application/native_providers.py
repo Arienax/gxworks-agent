@@ -61,11 +61,21 @@ def _availability(name, provenance, requires, available, reason, alternatives=()
 class OfflineProjectProvider:
     def probe(self, compatibility):
         tier = ProvenanceTier.SELF_AUTHORED_OFFLINE
+        gx3_ready = _registered(compatibility, 'gxw3_com')
+        if gx3_ready:
+            from gxworks3.adapter import GxWorks3Adapter, GxWorks3Error
+            try:
+                GxWorks3Adapter()._executable()
+            except (GxWorks3Error, OSError, ValueError):
+                gx3_ready = False
+        requires = ('GX Works3 x86', 'matching GXW3CallLib registration', 'GX Works3 adapter protocol 2',
+                    'confirmed absence of locked POUs')
+        reason = 'GX3 file access requires a local GX Works3 block password check and the updated adapter.'
         return ProviderStatus('offline_project', (
             CapabilityDescriptor('gxw2_offline_read', tier, ('GXW snapshot',)),
             CapabilityDescriptor('gxw2_offline_write', tier, ('supported template or GXW snapshot',)),
-            CapabilityDescriptor('gxw3_offline_read', tier, ('GX3 snapshot',)),
-            CapabilityDescriptor('gxw3_offline_write', tier, ('supported GX3 snapshot',)),
+            _availability('gxw3_offline_read', tier, ('GX3 snapshot', *requires), gx3_ready, reason),
+            _availability('gxw3_offline_write', tier, ('supported GX3 snapshot', *requires), gx3_ready, reason),
         ))
 
 
@@ -86,7 +96,7 @@ class RegisteredComProvider:
             _availability('gxw3_com', ProvenanceTier.VENDOR_REGISTERED_TYPELIB,
                           ('GX Works3 x86', 'matching GXW3CallLib and COM registration'),
                           _registered(compatibility, 'gxw3_com'), 'Matching GX Works3 COM registration is unavailable.',
-                          ('gxw3_offline_read', 'gxw3_offline_write', 'gxw3_plcopen_xml')),
+                          ('gxw3_plcopen_xml',)),
         ))
 
 

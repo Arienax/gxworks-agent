@@ -1,5 +1,11 @@
 # 结果、分页与失败恢复
 
+## 工程保护
+
+先查看工具的 `error.code` 或盘点结果的 `data.code`。`GXW_PROJECT_PROTECTED`、`GX3_PROTECTED`、`GXW_BLOCK_PASSWORD_PROTECTED`、`GX3_BLOCK_PASSWORD_PROTECTED` 都要求停止整份工程的处理。即使部分 POU 没有上锁，也不要切换工具、提取源码或另存副本。请工程所有者通过厂商软件处理授权。
+
+`GXW_PROTECTION_UNKNOWN` 和 `GX3_PROTECTION_UNKNOWN` 表示无法确认保护状态，同样停止。GX3 可核对本机 GX Works3 与协议 2 适配器是否可用。单独的 ST 文本静态检查无需读取工程文件。
+
 ## 文档分页
 
 Codex 的 `functions.exec` 读取资料时，每次只输出一页，设置 `max_output_tokens: 16000`，逐个 `text(block.text)` 输出 MCP 的文本内容，不输出整个 MCP 包装对象。检查实际工具输出是否出现 `truncated`：出现时用更大的输出预算重读同一页；不要直接续到下一页，也不要把服务端 `delivery.complete` 当作宿主已完整显示的证明。单页预算不是项目总资料预算。遇到 READ_BUDGET_TOO_SMALL，按返回的 host_output_tokens 提高宿主输出预算，再使用 next_actions 中原查询和 read_budget_tokens 重试；禁止缩减需求、检索范围或自行截取正文。复杂接口与多轴工程也按实际对象体积协商，不按案例或轴数裁减资料。

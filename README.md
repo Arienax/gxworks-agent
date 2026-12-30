@@ -270,7 +270,9 @@ Retired GX Works2 headless COM and process-memory paths return `CAPABILITY_UNSUP
 
 ## GX Works3 (`.gx3`) engineering
 
-GX Works3 uses dedicated MCP tools for `.gx3` files and Simulator3. Offline inspection supports ZIP and 7z `.gx3` archives. Native compilation, XML/declaration import, and Simulator3 require Windows, licensed GX Works3, and `PlcAi.GxWorks3Adapter.exe` (bundled in releases; from source, run [tools/build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) or set `GXWORKS3_ADAPTER_EXE`).
+GX Works3 uses dedicated MCP tools for `.gx3` files and Simulator3. Before reading a ZIP or 7z project, the agent checks a read-only copy for block passwords. A single locked POU blocks the entire file (`GX3_BLOCK_PASSWORD_PROTECTED`). An inconclusive check also stops processing (`GX3_PROTECTION_UNKNOWN`). Encrypted containers are refused before the native check (`GX3_PROTECTED`).
+
+This check, native compilation, XML/declaration import and Simulator3 require Windows, licensed GX Works3 and an up-to-date `PlcAi.GxWorks3Adapter.exe`. For source installs, run [tools/build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) or point `GXWORKS3_ADAPTER_EXE` at the updated adapter. Static checks on standalone ST text still work without GX Works3.
 
 - **CPU support vs. native validation:** **21 programmable non-safety CPUs** are supported for LD/ST/Simulator3—4 iQ-F (`FX5S`, `FX5U`, `FX5UC` via FX5U menu, `FX5UJ`) and 17 iQ-R (8 standard `R00`–`R120CPU`, 5 Ethernet `R04`–`R120ENCPU`, 4 process `R08`–`R120PCPU`). All 21 passed native validation on `1.128.0.1`, with FX5U/R04CPU re-verified on `1.130.0.1`; runtime capability probing checks untested builds dynamically.
 
@@ -363,6 +365,8 @@ Append `--dev` for [MCP hot reload](CONTRIBUTING.md#mcp-hot-reload) ([docs/mcp-d
 ---
 
 ## Safety notice, license & support
+
+**Project access.** Work with projects you are authorized to access. Do not use this project to remove or bypass project passwords, POU block passwords, or other access restrictions. If access is denied, contact the project owner and use Mitsubishi's official tools for authorization.
 
 Before commissioning any machine, verify generated logic against the actual CPU, wiring, operating modes, and mechanical limits, and validate the project in the corresponding GX editor before writing through vendor software. Emergency stops, safety interlocks, and overtravel protection must be implemented in independent hardware safety circuits or safety systems.
 

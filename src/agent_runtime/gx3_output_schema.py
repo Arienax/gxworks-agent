@@ -267,7 +267,8 @@ def gx3_output_schema(name):
                "allOf": [{"if": {"properties": {"status": {"const": "inspected"}}},
                           "then": {"required": list(detail)}}]}
     if name == "inspect_gx3_project":
-        payload["properties"].update(declarations=_OBJECTS, total_declarations=_COUNT)
+        payload["properties"].update(declarations=_OBJECTS, total_declarations=_COUNT, code={
+            "enum": ["GX3_PROTECTED", "GX3_BLOCK_PASSWORD_PROTECTED", "GX3_PROTECTION_UNKNOWN"]})
     return _envelope(name, payload)
 
 

@@ -16,7 +16,7 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipCompressionError
 
 from .models import GX3FormatError, GX3ProtectionError
-from .protection import check_7z_protection, check_zip_protection
+from .protection import check_7z_protection, check_block_protection, check_zip_protection
 
 ZIP_SIGNATURE = b"PK\x03\x04"
 SEVEN_Z_SIGNATURE = b"7z\xbc\xaf\x27\x1c"
@@ -51,16 +51,20 @@ def _unique_members(pairs):
     return MappingProxyType(members)
 
 
-def _zip_members(raw):
+def _zip_members(raw, *, check_only=False):
     with ZipFile(BytesIO(raw)) as archive:
         infos = archive.infolist()
         check_zip_protection(infos, raw)
         if sum(info.file_size for info in infos) > _MEMBER_LIMIT:
             raise GX3FormatError("ZIP project exceeds the offline extraction size limit")
+        _unique_members((info.filename, b"") for info in infos)
+        check_block_protection(raw)
+        if check_only:
+            return
         return _unique_members((info.filename, archive.read(info)) for info in infos)
 
 
-def _seven_z_members(raw):
+def _seven_z_members(raw, *, check_only=False):
     try:
         from py7zr import SevenZipFile
         from py7zr.exceptions import ArchiveError, PasswordRequired
@@ -77,30 +81,43 @@ def _seven_z_members(raw):
             if sum(row.uncompressed or 0 for row in entries) > _MEMBER_LIMIT:
                 raise GX3FormatError("7z project exceeds the offline extraction size limit")
             _unique_members((row.filename, b"") for row in entries)
+            check_block_protection(raw)
+            if check_only:
+                return
             factory = BytesIOFactory(_MEMBER_LIMIT)
             archive.extractall(factory=factory)
             return _unique_members(
                 (row.filename, b"" if row.is_directory or row.uncompressed == 0 else factory.get(row.filename).read())
                 for row in entries
             )
-    except PasswordRequired as error:
-        raise GX3ProtectionError("GX3 has an encrypted 7z directory") from error
+    except PasswordRequired:
+        raise GX3ProtectionError() from None
     except ArchiveError as error:
         raise GX3FormatError(f"Unreadable 7z project: {error}") from error
 
 
-def read_container(source: bytes | str | Path) -> GX3Container:
+def _read(source, *, check_only):
     try:
         raw = source if isinstance(source, bytes) else Path(source).read_bytes()
         if raw.startswith(ZIP_SIGNATURE):
-            kind, members = "zip", _zip_members(raw)
+            kind, members = "zip", _zip_members(raw, check_only=check_only)
         elif raw.startswith(SEVEN_Z_SIGNATURE):
-            kind, members = "7z", _seven_z_members(raw)
+            kind, members = "7z", _seven_z_members(raw, check_only=check_only)
         else:
             raise GX3FormatError("Unrecognized GX3 container header")
     except (OSError, BadZipFile, EOFError, RuntimeError, KeyError, ZipCompressionError) as error:
         raise GX3FormatError(f"Unreadable GX3 container: {error}") from error
-    return GX3Container(kind, sha256(raw).hexdigest(), members)
+    if not check_only:
+        return GX3Container(kind, sha256(raw).hexdigest(), members)
+
+
+def check_project_access(source: bytes | str | Path) -> None:
+    """Reject protected or indeterminate inputs before a native operation."""
+    _read(source, check_only=True)
+
+
+def read_container(source: bytes | str | Path) -> GX3Container:
+    return _read(source, check_only=False)
 
 
 @contextmanager

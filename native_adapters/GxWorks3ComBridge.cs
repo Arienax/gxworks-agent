@@ -344,11 +344,13 @@ internal sealed unsafe class GxWorks3ComBridge
                     return;
                 }
 
-                int readOnly = 0;
+                int readOnly = request.operation == "check_protection" ? 1 : 0;
                 hr = com.Method<Open>("OpenProject")(com.Value, path.Value, CallTimeout, Hidden, id, ref readOnly, out code);
                 opened = Succeeded(hr, code);
                 worker.Record("OpenProject", clock, hr, code, new { path = request.project_path, read_only = readOnly != 0, user_interface_mode = Hidden });
                 Require(hr, code, "OpenProject");
+                CheckBlockProtection(com, id);
+                if (request.operation == "check_protection") return;
 
                 bool compiled = IsCompiled(com, id, "open");
                 string cpu = ReadCpu(com, id);
@@ -448,6 +450,23 @@ internal sealed unsafe class GxWorks3ComBridge
         if (String.IsNullOrWhiteSpace(name))
             throw new GxWorks3Failure("missing_cpu", "The project did not return its CPU name.");
         return name;
+    }
+
+    private void CheckBlockProtection(ComPtr com, ProjectId* id)
+    {
+        const string method = "GetPOUsLockedByBlockPassword";
+        const int filter = 0;
+        uint count;
+        IntPtr rows;
+        int code;
+        var clock = worker.Begin();
+        int hr = com.Method<GetNames>(method)(com.Value, id, filter, out count, out rows, out code);
+        // The count is sufficient. Never enumerate or return protected object names.
+        worker.Record(method, clock, hr, code, new { filter, count });
+        if (hr != 0 || code != 0 || (count > 0 && rows == IntPtr.Zero))
+            throw new GxWorks3Failure("GX3_PROTECTION_UNKNOWN", "Could not determine the POU protection state.");
+        if (count != 0)
+            throw new GxWorks3Failure("GX3_BLOCK_PASSWORD_PROTECTED", "The project contains locked POUs.");
     }
 
     private void ReadPous(ComPtr com, ProjectId* id)

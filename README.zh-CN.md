@@ -270,7 +270,9 @@ env_vars = ["CommonProgramFiles(x86)"]
 
 ## GX Works3（`.gx3`）工程能力
 
-GX Works3 通过专用 MCP 工具处理 `.gx3` 工程与 Simulator3。离线检查兼容 ZIP 与 7z 封装 `.gx3`。原生编译、XML/声明导入与 Simulator3 需要 Windows、本机授权 GX Works3 及 `PlcAi.GxWorks3Adapter.exe`（发布版已内置；源码运行可通过 [tools/build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) 编译或设置 `GXWORKS3_ADAPTER_EXE`）。
+GX Works3 通过专用 MCP 工具处理 `.gx3` 工程与 Simulator3。读取 ZIP 或 7z 工程内容前，先通过只读副本检查块口令。任一程序、FB 或函数受保护，整份工程拒绝处理（`GX3_BLOCK_PASSWORD_PROTECTED`）。状态无法确认时同样拒绝（`GX3_PROTECTION_UNKNOWN`）。加密容器在原生检查前直接拒绝（`GX3_PROTECTED`）。
+
+上述检查、原生编译、XML/声明导入与 Simulator3 需要 Windows、本机授权 GX Works3 及新版 `PlcAi.GxWorks3Adapter.exe`。从源码运行时请执行 [tools/build_gxworks3_adapter.ps1](tools/build_gxworks3_adapter.ps1) 重新编译，或将 `GXWORKS3_ADAPTER_EXE` 指向新版适配器。单独检查 ST 文本仍无需安装 GX Works3。
 
 - **CPU 支持与原生验证范围：** LD/ST/Simulator3 支持 **21 款可编程非安全 CPU**——4 款 iQ-F（`FX5S`、`FX5U`、经 FX5U 菜单映射的 `FX5UC`、`FX5UJ`）与 17 款 iQ-R（8 款标准型 `R00`–`R120CPU`、5 款内置以太网型 `R04`–`R120ENCPU`、4 款过程型 `R08`–`R120PCPU`）。全部 21 款在 `1.128.0.1` 上通过原生验证，FX5U/R04CPU 重点流程在 `1.130.0.1` 上复测通过；未测版本按运行时能力探测校验。
 
@@ -363,6 +365,8 @@ py -3.13 -m venv .venv-mcp
 ---
 
 ## 安全提示、许可证与支持
+
+**工程访问保护。** 请仅处理有权访问的工程。禁止利用本项目解除或绕过工程口令、POU 块口令或其他访问限制。遇到保护提示时，请联系工程所有者，通过三菱官方工具办理授权。
 
 实机调试前，必须结合实际 CPU、接线、运行模式与机械行程复核生成逻辑，并在对应 GX 编辑器中校验后通过官方软件下载。急停、安全互锁与超程保护必须由独立硬件安全回路或安全系统实现。
 

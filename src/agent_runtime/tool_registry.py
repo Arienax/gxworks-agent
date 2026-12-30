@@ -8,7 +8,7 @@ import copy
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
-from gxw.protection import GXWProtectionError
+from application.offline_project import PROTECTION_ERRORS
 from application.instruction_research import CANDIDATE_TOOLS, REVIEW_SCHEMA, new_candidate, research_plan
 from application.candidate_edits import CandidateEdits, candidate_arguments
 from agent_runtime.tool_schema import validate_schema
@@ -264,7 +264,7 @@ class ToolRegistry:
                     data.update(valid=False, status="unverified", reason="source_coverage_incomplete")
         except ToolPreconditionError as error:
             return {"ok": False, "tool": definition.name, "error": error.payload()}
-        except GXWProtectionError as error:
+        except PROTECTION_ERRORS as error:
             return {"ok": False, "tool": definition.name, "error": {
                 "code": error.code, "message": str(error), "next_actions": []}}
         except PermissionError as error:

@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-    $OutputDirectory = Join-Path $env:LOCALAPPDATA "gxworks-agent\gxworks3-adapter\v1"
+    $OutputDirectory = Join-Path $env:LOCALAPPDATA "gxworks-agent\gxworks3-adapter\v2"
 }
 $resolvedOutput = [IO.Path]::GetFullPath($OutputDirectory)
 $repositoryPrefix = $repositoryRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar

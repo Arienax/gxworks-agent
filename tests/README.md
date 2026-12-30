@@ -495,6 +495,7 @@ Owns GXW container/object/ABI/declaration/network parsing, preservation and roun
 | `tests/test_motion_projects.py` | QD77MS PCW and RD77GF4 GX3 coordinate growth, axis updates, record preservation and layout refusals |
 | `tests/test_pcw_creation.py` | QD77MS2/4/16 PCW template initialization, append, capacity limits and output policy |
 | `tests/test_gx3_cam_creation.py` | RD77GF4 template creation, module selection and preservation of other GX3 entries |
+| `tests/test_gx3_protection.py` | GX3 container and block password refusals, native query evidence, file safety and shared host behavior |
 | `tests/test_motion_settings.py` | Simple Motion parameter codecs, synchronization, mark detection and block references |
 | `tests/test_motion_interpolation.py` | QD77MS and RD77GF4 positioning methods, coordinated axes and invalid partner combinations |
 | `tests/test_gxw_offline_project.py` | whole-project offline instruction/comment transactions, ordered warehouse source and refusal boundaries |
@@ -538,6 +539,8 @@ Owns GX Works2 import/export, native bridge, comment CSV, live/read-only boundar
 ### GX Works3 native adapter
 
 Owns GX Works3 installation discovery, native menus, isolated project operations and Simulator3 reads. The local acceptance test requires `GXWORKS3_LIVE_TEST=1` and external project inputs.
+
+For the optional block password tests, set `GXWORKS_PROTECTION_SAMPLE_DIR` to a private directory containing locally created project copies. GX2 uses `control.gxw` and `program.gxw` (one protected program). GX3 uses a three-POU `control.gx3`, single-lock copies `program.gx3`, `fb.gx3`, `fun.gx3`, and `mixed.gx3` with two locked POUs. Keep passwords and native projects outside this repository. The GX3 test also requires `GXWORKS3_LIVE_TEST=1`.
 
 | Test file | File-level focus |
 | --- | --- |

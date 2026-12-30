@@ -7,6 +7,8 @@ from struct import unpack_from
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("synthetic_gx3_access")
+
 from application.bus_motion import create_gx3_cam_project, create_pcw_project, diagnose_cam_curve
 from gx3.container import read_container
 from gx3.motion import read_rd77_motion

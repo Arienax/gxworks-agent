@@ -5,6 +5,8 @@
 """Structured LD tests with temporary, generated GX3 containers."""
 import pytest
 
+pytestmark = pytest.mark.usefixtures("synthetic_gx3_access")
+
 from gx3.analysis import build_gx3_xref, lint_gx3_project, trace_gx3_device
 from gx3.container import read_container, read_database
 from gx3.devices import device_radix, format_ld_device, ld_device_number

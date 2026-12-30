@@ -11,8 +11,21 @@ class GX3FormatError(ValueError):
     """The archive or a project record cannot be decoded faithfully."""
 
 
+_PROTECTION_MESSAGES = {
+    "GX3_PROTECTED": "工程容器受保护，已拒绝读取。",
+    "GX3_BLOCK_PASSWORD_PROTECTED": "工程包含设置了块口令的程序部件，已拒绝读取。",
+    "GX3_PROTECTION_UNKNOWN": "无法确认工程的块口令状态，已拒绝读取。请检查本机 GX Works3 和无头适配器版本。",
+}
+GX3_PROTECTION_CODES = frozenset(_PROTECTION_MESSAGES)
+
+
 class GX3ProtectionError(GX3FormatError):
-    """Archive metadata indicates password protection."""
+    """A classified denial. Never include archive paths or native object names."""
+
+    def __init__(self, code="GX3_PROTECTED"):
+        super().__init__(_PROTECTION_MESSAGES[code])
+        self.code = code
+        self.status = "unreadable" if code == "GX3_PROTECTION_UNKNOWN" else "protected"
 
 
 @dataclass(frozen=True)

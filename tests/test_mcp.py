@@ -2063,12 +2063,18 @@ def test_provider_loads_copies_and_follows_active_or_pinned_versions(saved_proje
 
 
 def test_session_context_binds_st_source_and_gxw_to_selected_version(tmp_path):
+    from gxw.project_templates import blank_fbd_baseline
+    from gxw.protection import GXWProtectionError
+    from tests.test_gxw_protection_services import gxw_with_protection
+
     store = SessionStore(base_dir=tmp_path)
     project = store.create_project(name='isolated', plc_model='L02', target_mode='st')
     version_id, _ = store.prepare_version(project['id'])
     folder = store.version_dir(project['id'], version_id)
     (folder / 'program.st').write_text('IF M0 THEN D100 := 5; END_IF;', encoding='utf-8')
-    (folder / 'program.gxw').write_bytes(b'snapshot fixture, not a native acceptance receipt')
+    # The context binds the saved ST and native container independently of compilation.
+    snapshot = blank_fbd_baseline('L02/L02-P')
+    (folder / 'program.gxw').write_bytes(snapshot)
     store.complete_version(project['id'], version_id, {'target_mode':'st','plc_model':'L02',
         'artifacts':{'st':'program.st','gxw':'program.gxw'}})
     provider = SessionToolContextProvider(tmp_path, project['id'], version_id)
@@ -2076,8 +2082,16 @@ def test_session_context_binds_st_source_and_gxw_to_selected_version(tmp_path):
     context = provider.get_context()
     assert context.version_id == version_id and context.plc_model == 'L02'
     assert context.st_text == 'IF M0 THEN D100 := 5; END_IF;'
-    assert context.native_snapshot == b'snapshot fixture, not a native acceptance receipt'
+    assert context.native_snapshot == snapshot
     assert _files(tmp_path) == before
+    for code, raw in [('GXW_PROTECTION_UNKNOWN', b'snapshot fixture, not a native acceptance receipt'),
+                      ('GXW_BLOCK_PASSWORD_PROTECTED', gxw_with_protection('GXW_BLOCK_PASSWORD_PROTECTED'))]:
+        (folder / 'program.gxw').write_bytes(raw)
+        before = _files(tmp_path)
+        with pytest.raises(GXWProtectionError) as denied:
+            provider.get_context()
+        assert denied.value.code == code
+        assert _files(tmp_path) == before
 
 
 def test_legacy_context_and_direct_reads_require_explicit_migration(saved_project):

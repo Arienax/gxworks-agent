@@ -23,7 +23,7 @@ def main():
     data = json.loads(request.read_text(encoding="utf-8"))
     operation = data["operation"]
     assert request.parent == result.parent == Path.cwd()
-    assert data["protocol"] == 1
+    assert data["protocol"] == 2
     local_path(data["installation"])
     with Path(os.environ["GX3_FAKE_TRACE"]).open("a", encoding="utf-8") as trace:
         trace.write(json.dumps({"pid": os.getpid(), "workspace": str(Path.cwd()), **data}) + "\n")
@@ -42,7 +42,8 @@ def main():
             call(method, count=len(items), items=[{"id": key, "name": name} for key, name in items], **details)
 
         def finish(code=None):
-            write("worker_complete", data={"protocol": 1, "status": "error" if code else "ok", "code": code})
+            protocol = 1 if mode == "legacy_protocol" else 2
+            write("worker_complete", data={"protocol": protocol, "status": "error" if code else "ok", "code": code})
             return 1 if code else 0
 
         def compiled(phase, value):
@@ -126,6 +127,16 @@ def main():
 
         project = local_path(data["project_path"])
         assert project.parent == Path.cwd()
+        if operation == "check_protection":
+            assert project.read_bytes() == b"copy of project"
+            for method in ("VendorAuthenticode", "Project.CoCreateInstance", "Project.InitializeEX"):
+                call(method, None)
+            call("OpenProject", read_only=True, user_interface_mode=2)
+            count = int(mode == "block_password")
+            if mode != "missing_method":
+                call("GetPOUsLockedByBlockPassword", filter=0, count=count)
+            call("CloseProject")
+            return finish("GX3_BLOCK_PASSWORD_PROTECTED" if count else None)
         if operation == "create":
             project.write_bytes(b"new gx3")
             call("CreateNewProject", user_interface_mode=2)

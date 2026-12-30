@@ -4,6 +4,7 @@
 
 """Opt-in GX3 edits, isolated native rebuild and independently reopened output."""
 import os
+from pathlib import Path
 from shutil import rmtree
 from time import monotonic, sleep
 from xml.etree import ElementTree
@@ -17,6 +18,53 @@ from gxworks3.adapter import GxWorks3Adapter, compile_and_reopen_gx3
 from gxworks3.finder import find_gxworks3
 from tests.test_gxworks3_native import _gxworks3_processes
 from tools.offline_inputs import private_path
+
+
+@pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
+                    reason="enable GXWORKS3_LIVE_TEST=1 on a local Windows GX Works3 installation")
+def test_native_block_password_project_copies(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from application.gx3_inspection import GX3Inspection
+    from application.project_review import review_bytes
+    from gx3.models import GX3ProtectionError
+    from gxworks3.adapter import GxWorks3Error
+    from shared import gx3_access
+
+    directory = os.environ.get("GXWORKS_PROTECTION_SAMPLE_DIR")
+    if not directory:
+        pytest.skip("Set GXWORKS_PROTECTION_SAMPLE_DIR to the local block-password samples")
+    query = gx3_access._query
+    workers = []
+
+    def record(raw):
+        worker = query(raw)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(gx3_access, "_query", record)
+    monkeypatch.setattr(gx3_access, "_decisions", OrderedDict())
+    for name, count in (("control", 0), ("program", 1), ("fb", 1), ("fun", 1), ("mixed", 2)):
+        inspection = GX3Inspection(monotonic, 60)
+        source = Path(directory) / (name + ".gx3")
+        raw = source.read_bytes()
+        result = inspection.inspect_gx3_project(path=str(source))
+        assert len(workers) == 1
+        worker = workers.pop()
+        assert gx3_access._locked(worker) is bool(count)
+        assert worker.call("GetPOUsLockedByBlockPassword").data == {"filter": 0, "count": count}
+        if count:
+            assert result["code"] == "GX3_BLOCK_PASSWORD_PROTECTED" and result["status"] == "protected"
+            assert result["gx3_ref"] is None and not result["sources"] and not inspection.entries
+            with pytest.raises(GX3ProtectionError) as review:
+                review_bytes(raw)
+            target = tmp_path / (name + ".gx3")
+            with pytest.raises(GxWorks3Error) as compile_error:
+                GxWorks3Adapter().compile_and_reopen_gx3(source, save_output_path=target)
+            assert compile_error.value.code == review.value.code == result["code"] and not target.exists()
+        else:
+            assert result["status"] == "inspected" and result["total_sources"] == 3
+            assert result["gx3_ref"] in inspection.entries
+        assert not workers and source.read_bytes() == raw
 
 
 @pytest.mark.skipif(os.name != "nt" or os.getenv("GXWORKS3_LIVE_TEST") != "1",
