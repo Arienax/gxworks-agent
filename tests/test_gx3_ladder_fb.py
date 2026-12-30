@@ -598,13 +598,48 @@ def test_array_scope_does_not_enable_unconfirmed_cpu_or_derived_elements():
             _call_readback(original, [_array_call()])
 
 
-def _inout_xml(dtype="INT", *, cpu="FX5U", language="ladder", actual=None):
-    args = _robot_declarations()
-    fb, = args["new_pous"]
-    fb["local_labels"] = [dict(name=n, data_type=t, **{"class": k}) for n, t, k in [
+def test_array_prefixed_structure_keeps_ld_fb_label_identity():
+    from gx3.labels import label_type
+    from gx3.st_context import draft_context
+    from gxworks3.project_xml import _fb_labels
+
+    fb = _spec()
+    array = "ARRAY[0..2] OF ArrayRobot"
+    fb["local_labels"].extend([dict(name="robot", data_type="ArrayRobot"), dict(name="fleet", data_type=array)])
+    args = dict(structs=[dict(name="ArrayRobot", fields=[dict(name="bReady", data_type="BOOL")])], new_pous=[fb])
+    original = ET.fromstring(declaration_import_xml(project(), "FX5U", **args))
+    definition = original.find(".//{*}pou[@name='KeepRun']")
+    rows = [{"RowID": i, "class": row.get("class", "VAR"), "name": row["name"], "type": row["data_type"]}
+            for i, row in enumerate(fb["local_labels"])]
+    rows[-1].update(type="ArrayRobot", dimensions=[dict(start=0, count=3)])
+    assert label_type(rows[-1]) == array and label_type(rows[-2]) == "ArrayRobot"
+    assert label_type(dict(rows[-1], type=" array [0..2] OF ArrayRobot")) == " array [0..2] OF ArrayRobot"
+    draft = draft_context({}, **args)
+    assert [row["data_type"] for row in draft["pous"][0]["declarations"][-2:]] == ["ArrayRobot", array]
+    source = dict(name="KeepRun", member="fb_LDDB.db", snapshot="v1", language="LD", body_kind="ladder",
+                  label_id="42", kind="FUNCTION_BLOCK")
+    decoded = dict(sources=[source], labels=dict(groups={"42": dict(scope="function_block", rows=rows)}))
+    target = bind_ladder_target(decoded, source, "v1")
+    assert target.declarations == _fb_labels(definition)
+    _, name, lines, _ = ladder_mld_import_xml(original, BODY, cpu="FX5U", target=target)
+    assert name == "KeepRun" and lines == BODY.instructions
+    definition.find(".//{*}dimension").set("lower", "1")
+    with pytest.raises(ValueError, match="label table"):
+        ladder_mld_import_xml(original, BODY, cpu="FX5U", target=target)
+
+
+def _inout_spec(dtype="INT"):
+    labels = [dict(name=n, data_type=t, **{"class": k}) for n, t, k in [
         ("bFirst", "BOOL", "VAR_INPUT"), ("refFirst", dtype, "VAR_IN_OUT"), ("bStatus", "BOOL", "VAR_OUTPUT"),
         ("iSeed", "INT", "VAR_INPUT"), ("refSecond", dtype, "VAR_IN_OUT"), ("iResult", "INT", "VAR_OUTPUT")]]
-    fb["rungs"] = [dict(outputs=[dict(op="MOV", args=["iSeed", "iResult"])])]
+    return dict(name="FB_RobotCtrl", pou_type="function_block", language="ladder", local_labels=labels,
+                rungs=[dict(outputs=[dict(op="MOV", args=["iSeed", "iResult"])])])
+
+
+def _inout_xml(dtype="INT", *, cpu="FX5U", language="ladder", actual=None):
+    args = _robot_declarations()
+    fb = _inout_spec(dtype)
+    args["new_pous"] = [fb]
     if language == "st":
         del fb["rungs"]
         fb.update(language="st", st_text="iResult := iSeed;")
@@ -738,6 +773,66 @@ def test_unreadable_or_ambiguous_callers_cannot_prove_unused(source):
 
 def _inout_call(first="vFirst", second="vSecond"):
     return dict(fb_call=dict(instance="RobotA", in_outs={"refSecond": second, "RefFirst": first}))
+
+
+@pytest.mark.parametrize("edited", ["MainPou", "FB_RobotCtrl"])
+def test_existing_inout_dependencies_respect_local_shadowing(edited):
+    from gxworks3.project_xml import check_ladder_dependencies
+
+    original, _, _ = _call_readback(_inout_xml(), [_inout_call()], [dict(name="vFIRST", data_type="INT")])
+    actual = deepcopy(original)
+    actual.find(".//{*}globalVars/{*}variable[@name='vFirst']").set("readOnly", "true")
+    check_ladder_dependencies(original, original, actual, edited)
+    actual.find(".//{*}localVars/{*}variable[@name='vFIRST']").set("readOnly", "true")
+    with pytest.raises(ValueError, match="vFIRST.*readOnly"):
+        check_ladder_dependencies(original, original, actual, edited)
+
+
+def test_ld_dependency_roots_ignore_members_literals_and_comments():
+    from gx3.ld_mld import instruction_roots
+
+    assert instruction_roots("MOV aRows[ix+1,stPos.col].values[iSlot].word target[1]") == {
+        "arows", "ix", "stpos", "islot", "target"}
+    assert instruction_roots('MOV "x vFirst vSecond" vCount') == {"vcount"}
+    assert not instruction_roots(";*; vFirst vSecond")
+
+
+def test_inout_caller_and_operand_checks_propagate_protection(monkeypatch):
+    from gxworks3 import project_xml
+
+    original = _idle_inout_xml()
+    actual, _, check = _call_readback(original, [_inout_call()])
+    resolve = project_xml._ld_variable
+
+    def protected(root, pou, name, *args, **kwargs):
+        if root is actual and name.casefold() == blocked:
+            raise GX3ProtectionError()
+        return resolve(root, pou, name, *args, **kwargs)
+
+    monkeypatch.setattr(project_xml, "_ld_variable", protected)
+    blocked = "robota"
+    with pytest.raises(GX3ProtectionError):
+        project_xml._ladder_fb_calls(actual, "FB_RobotCtrl")
+    blocked = "vfirst"
+    with pytest.raises(GX3ProtectionError):
+        check()
+
+
+@pytest.mark.parametrize("language", ["ladder", "st"])
+@pytest.mark.parametrize("other", ["refSecond", "bFirst", "bStatus"])
+def test_inout_readback_compares_effective_order_in_each_direction(language, other):
+    from gxworks3.project_xml import check_declaration_readback
+
+    original = _inout_xml(language=language)
+    actual = deepcopy(original)
+    for line in actual.findall(".//{*}interface//{*}variableLineNumber"):
+        line.set("number", str(10 * int(line.get("number"))))
+    check_declaration_readback(original, actual)
+    first, second = [actual.find(f".//{{*}}variable[@name='{key}']//{{*}}variableLineNumber")
+                     for key in ("refFirst", other)]
+    first.attrib["number"], second.attrib["number"] = second.attrib["number"], first.attrib["number"]
+    with pytest.raises(ValueError, match="FB_RobotCtrl"):
+        check_declaration_readback(original, actual)
 
 
 @pytest.mark.parametrize("cpu", ["R04ENCPU", "FX5U"])
@@ -896,6 +991,51 @@ def test_composite_pins_do_not_enable_library_fbs_or_fun_calls():
         original.find(".//{*}variable[@name='g_stRB_In']/{*}type/{*}array"))
     with pytest.raises(ValueError, match="unsupported LD pin type: ARRAY"):
         ladder_mld_import_xml(original, call, cpu="FX5U", pou_name="MainPou")
+
+
+@pytest.mark.parametrize("cpu", ["FX5U", "R04ENCPU"])
+@pytest.mark.parametrize("dtype,move", [("WORD", "MOV"), ("DWORD", "DMOV")])
+def test_existing_st_scalar_pin_accepts_word_array_element_and_checks_bounds(cpu, dtype, move):
+    original = _array_xml(dtype, actual=f"ARRAY[0..2] OF {dtype}", cpu=cpu, language="st")
+    original.find(".//{*}variable[@name='aSource']").set("name", "gValues")
+    actual, lines, check = _call_readback(original, [_array_call("gValues[1]", "aDest[2]")], cpu=cpu)
+    assert f"{move} gValues[1] RobotA.aInput" in lines and f"{move} RobotA.aOutput aDest[2]" in lines
+    assert check()["call_count"] == 1
+    for invalid in ("gValues[3]", "gValues", "gValues[1,1]"):
+        with pytest.raises(ValueError, match="RobotA.aInput"):
+            _call_readback(original, [_array_call(invalid, "aDest[2]")], cpu=cpu)
+    actual.find(".//{*}variable[@name='gValues']//{*}dimension").set("lower", "1")
+    with pytest.raises(ValueError, match="root declaration differs.*gValues"):
+        check()
+    with pytest.raises(ValueError, match="unsupported LD pin type: ARRAY"):
+        _call_readback(_array_xml(f"ARRAY[0..2] OF {dtype}", cpu=cpu, language="st"), [_array_call()], cpu=cpu)
+
+
+@pytest.mark.parametrize("cpu", ["R04CPU", "FX5UC"])
+@pytest.mark.parametrize("kind,operand", [("INT", "gInts[1]"), ("BOOL", "g_stRB_In[1].bEnable")])
+def test_scalar_pin_resolves_arrays_without_enabling_typed_formals(cpu, kind, operand):
+    original = _array_xml(kind, actual="ARRAY[0..2] OF INT", cpu=cpu, language="st")
+    original.find(".//{*}variable[@name='aSource']").set("name", "gInts")
+    actual, _, check = _call_readback(original, [_array_call(operand, None)], cpu=cpu)
+    assert check()["call_count"] == 1
+    actual.find(f".//{{*}}variable[@name='{operand.split('[')[0]}']//{{*}}dimension").set("lower", "1")
+    with pytest.raises(ValueError, match="root declaration differs"):
+        check()
+    for invalid in (operand.replace("[1]", "[3]"), "g_stRB_In[1].iCmd" if kind == "BOOL" else "gInts"):
+        with pytest.raises(ValueError, match="RobotA.aInput"):
+            _call_readback(original, [_array_call(invalid, None)], cpu=cpu)
+
+
+@pytest.mark.parametrize("cpu", ["R04CPU", "FX5UC"])
+def test_scalar_array_operands_do_not_enable_composite_or_inout_pins(cpu):
+    scalar = _array_xml("INT", cpu=cpu, language="st")
+    with pytest.raises(ValueError, match="in-range index"):
+        _call_readback(scalar, [_array_call("aSource[1]", None)], cpu=cpu)
+    for formal, call in [(_robot_xml("FX5U", "st"), _robot_call()),
+                         (_array_xml("ARRAY[0..2] OF INT", language="st"), _array_call()),
+                         (_inout_xml(language="st"), _inout_call())]:
+        with pytest.raises(ValueError, match="R04ENCPU/FX5U"):
+            _call_readback(formal, [call], cpu=cpu)
 
 
 def test_scalar_funcall_and_existing_st_word_dword_fb_preserve_native_transfers():

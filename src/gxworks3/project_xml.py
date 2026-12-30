@@ -11,7 +11,8 @@ from xml.etree import ElementTree as ET
 from gx3.labels import (DECLARATION_PRIMITIVES as _PRIMITIVES, ST_LIBRARY_FB_TYPES, ST_LOCAL_NAME_CONFLICTS,
                         declaration_type, validate_declaration_name as _identifier, validate_initial_value)
 from gx3.fbd_catalog import instance_types
-from gx3.ld_mld import LadderFbCall, LadderFunCall, LadderMld, structure_reference
+from gx3.ld_mld import LadderFbCall, LadderFunCall, LadderMld, instruction_roots, structure_reference
+from gx3.models import GX3ProtectionError
 from gx3.native_support import DECLARATION_CPUS
 from gxw.declarations import _type_parts
 from plc.identifiers import gx3_name
@@ -461,7 +462,7 @@ def _access_flags(row, group=None):
 
 
 def _declaration_fields(node, group=None):
-    """Compare declaration content without vendor timestamps or editor line numbers."""
+    """Compare declarations and effective FB pin order, ignoring timestamps and absolute row numbers."""
     def shape(element):
         if element is None:
             return None
@@ -487,7 +488,8 @@ def _declaration_fields(node, group=None):
     groups = tuple((group.tag, variables(group)) for group in node.findall("./{*}interface/*")
                    if group.find(_tag("variable")) is not None)
     st = node.find("./{*}body/{*}ST/{*}html")
-    return (node.get("pouType"), groups, shape(node.find("./{*}interface/{*}returnType")),
+    order = _effective_io_order(node) if node.get("pouType") == "functionBlock" else ()
+    return (node.get("pouType"), groups, order, shape(node.find("./{*}interface/{*}returnType")),
             (st.text or "").rstrip("\r\n") if st is not None else None)
 
 
@@ -857,27 +859,34 @@ class _LdPin:
         return declaration_type(self.structure or self.kind, self.bounds)
 
 
-def _ld_type(row, structures, owner):
+def _ld_declared_type(row, owner):
+    """Read the XML type before applying subscripts or any formal pin restrictions."""
     dtype = row.find(_tag("type"))
     if dtype is None or len(dtype) != 1:
         raise ValueError(f"Cannot read the type of {owner}.")
     leaf, bounds = dtype[0], ()
     if leaf.tag == _tag("array"):
-        if structures is None:
-            raise ValueError(f"{owner} has an unsupported LD pin type: ARRAY. Use an LD or ST FB (R04ENCPU/FX5U).")
         bounds = _array_bounds(leaf)
         leaf, = leaf.findall("./{*}baseType/*")
     kind = leaf.tag.rsplit("}", 1)[-1].upper()
-    if kind == "DERIVED":
-        name = leaf.get("name", "")
-        if structures is None:
-            raise ValueError(f"{owner} has an unsupported LD pin type: DERIVED. Use an LD or ST FB (R04ENCPU/FX5U).")
-        if name.casefold() not in structures:
-            raise ValueError(f"{owner} needs a declared structure on an LD or ST FB (R04ENCPU/FX5U), got {name!r}.")
-        return _LdPin(kind, name, bounds)
-    if kind not in _LD_FB_SCALARS and (bounds or kind not in _PIN_MOVE):
-        raise ValueError(f"{owner} has an unsupported LD pin type: {declaration_type(kind, bounds)}.")
-    return _LdPin(kind, bounds=bounds)
+    name = leaf.get("name") if kind == "DERIVED" else None
+    if kind == "DERIVED" and not name:
+        raise ValueError(f"Cannot read the derived type of {owner}.")
+    return _LdPin(kind, name, bounds)
+
+
+def _ld_pin_type(row, structures, owner):
+    pin = _ld_declared_type(row, owner)
+    if structures is None and pin.composite:
+        kind = "ARRAY" if pin.bounds else "DERIVED"
+        raise ValueError(f"{owner} has an unsupported LD pin type: {kind}. Use an LD or ST FB (R04ENCPU/FX5U).")
+    if pin.structure:
+        if pin.structure.casefold() not in structures:
+            raise ValueError(f"{owner} needs a declared structure on an LD or ST FB (R04ENCPU/FX5U), "
+                             f"got {pin.structure!r}.")
+    elif pin.kind not in _LD_FB_SCALARS and (pin.bounds or pin.kind not in _PIN_MOVE):
+        raise ValueError(f"{owner} has an unsupported LD pin type: {pin.data_type}.")
+    return pin
 
 
 def _check_ld_operand(original, program, structures, operand, expected, pin, *, output, cpu, required=False):
@@ -903,8 +912,8 @@ def _check_ld_operand(original, program, structures, operand, expected, pin, *, 
             raise ValueError(f"{pin} requires a writable {expected.data_type} operand, got {operand}.")
     elif not required and not expected.composite:
         # Keep device, literal and simple scalar bindings on the existing scalar path.
-        if root is None or (root[1].find("./{*}type/{*}array") is None and
-                            not _derived_names(root[1]) & (structures or {}).keys()):
+        if root is None or ("[" not in operand and root[1].find("./{*}type/{*}array") is None and
+                            not _derived_names(root[1]) & structures.keys()):
             return None
     if not path:
         raise ValueError(f"{pin}: use a {expected.data_type} label or a constant-index element, got {operand}.")
@@ -923,13 +932,13 @@ def _check_ld_operand(original, program, structures, operand, expected, pin, *, 
         if output and (container.tag not in {_tag("localVars"), _tag("globalVars"), _tag("struct")} or
                        any(_access_flags(row, container))):
             raise ValueError(f"{pin}: output requires a writable label, got {operand}.")
-        actual = _ld_type(row, structures, f"{pin}: {operand}")
+        actual = _ld_declared_type(row, f"{pin}: {operand}")
         if indices:
             if len(indices) != len(actual.bounds) or any(
                     not lo <= index <= hi for index, (lo, hi) in zip(indices, actual.bounds)):
                 raise ValueError(f"{pin}: use one in-range index per dimension of {actual.data_type}, got {operand}.")
-            actual = _LdPin(actual.kind, actual.structure)
-    if actual.data_type.casefold() != expected.data_type.casefold():
+            actual = replace(actual, bounds=())
+    if actual.kind != expected.kind or actual.data_type.casefold() != expected.data_type.casefold():
         raise ValueError(f"{pin}: expected {expected.data_type}, got {actual.data_type} ({operand}).")
     return root
 
@@ -953,44 +962,26 @@ def check_ladder_dependencies(original, requested, actual, name):
     definitions = _by_name(original.find("./{*}types/{*}pous"), "pou")
     selected = _by_name(requested.find("./{*}types/{*}pous"), "pou")[name.casefold()]
     used, visited, pending = set(), set(), [selected]
-    globals_ = original.findall("./{*}instances/{*}configurations/{*}configuration/{*}globalVars/{*}variable")
-    instructions = "./{*}body/{*}addData/{*}data/{*}bodyMLD/{*}instruction"
+    globals_ = {row.get("name", "").casefold() for row in original.findall(
+        "./{*}instances/{*}configurations/{*}configuration/{*}globalVars/{*}variable")}
 
-    def check_roots(pou, operands):
+    def check_roots(pou, roots):
         observed = _native_pou(actual, pou.get("name"), pou.get("pouType"))
-        locals_ = pou.findall("./{*}interface/*/{*}variable")
-        names = {row.get("name", "").casefold() for row in (*locals_, *globals_)
-                 if row.find("./{*}type/{*}array") is not None or _derived_names(row) & structures.keys()}
-        roots = {path[0][0].casefold() for word in operands if (path := structure_reference(word))}
-        for root in sorted(roots & names):
+        locals_ = {row.get("name", "").casefold() for row in pou.findall("./{*}interface/*/{*}variable")}
+        instances = {}
+        for root in sorted(roots & (locals_ | globals_)):
             before = _ld_variable(original, pou, root, "operand")
             current = _ld_variable(actual, observed, root, "operand")
             used.update(_check_operand_root(before, current, before[1].get("name")) & structures.keys())
+            derived = before[1].find("./{*}type/{*}derived")
+            if derived is not None:
+                instances[root] = derived.get("name", "").casefold()
+        return instances
 
     if selected.get("pouType") == "functionBlock":
-        # A caller can pass a global that is not mentioned in the FB's own body.
-        # Do not follow operands of other calls in the same Program.
-        for caller, arguments in _ladder_fb_calls(original, name) or ():
-            if arguments:
-                check_roots(caller, (node[1] for node in st_nodes(arguments) if node.kind == "atom"))
-        for caller in definitions.values():
-            block, operands, matched = None, [], False
-            for line in caller.findall(instructions):
-                content = line.get("content", "")
-                if content == ";*;FB BLK START":
-                    block, matched = [], False
-                elif block is None:
-                    continue
-                elif content == ";*;FB BLK END":
-                    if matched:
-                        operands.extend(block)
-                    block, matched = None, False
-                elif (words := content.split()) and words[0].upper() == "FBCALL":
-                    matched = len(words) > 1 and words[1].casefold() == name.casefold()
-                else:
-                    block.extend(words[1:])
-            if operands:
-                check_roots(caller, operands)
+        # Reverse edges contribute the target's actuals, not other statements in the caller.
+        for caller, roots in _ladder_fb_calls(original, name) or ():
+            check_roots(caller, roots)
     while pending:
         pou = pending.pop()
         key = pou.get("name").casefold()
@@ -998,31 +989,31 @@ def check_ladder_dependencies(original, requested, actual, name):
             continue
         visited.add(key)
         if pou.get("pouType") == "functionBlock":
+            observed = _native_pou(actual, pou.get("name"), "functionBlock")
+            if _effective_io_order(pou) != _effective_io_order(observed):
+                raise ValueError(f"VAR_IN_OUT pin order changed for {pou.get('name')}.")
             used.update(_derived_names(pou) & structures.keys())
-        operands = []
-        for line in pou.findall(instructions):
-            words = line.get("content", "").split()
-            if not words or words[0].startswith(";"):
-                continue
-            if words[0].upper() == "FBCALL" and len(words) > 1:
-                callee = definitions.get(words[1].casefold())
-                if callee is not None and callee.get("pouType") == "functionBlock":
-                    pending.append(callee)
-                continue
-            operands.extend(words[1:])
-        check_roots(pou, operands)
+        roots, calls = _pou_references(pou, allow_unconverted_fb=True)
+        instances = check_roots(pou, roots)
+        for instance, explicit, _ in calls:
+            callee = definitions.get(explicit.casefold() if explicit else instances.get(instance.casefold()))
+            if callee is not None and callee.get("pouType") == "functionBlock":
+                pending.append(callee)
     _check_struct_definitions(structures, _ld_structures(actual), used)
 
 
 def _ld_pou_pins(pou, section, structures=None):
     pins = {}
     seen = set()
-    for row in pou.findall(f"./{{*}}interface/{{*}}{section}/{{*}}variable"):
-        name = row.get("name")
-        if not name or name.casefold() in seen:
-            raise ValueError(f"Ambiguous {section} pin of {pou.get('name')}: {name}.")
-        seen.add(name.casefold())
-        pins[name] = _ld_type(row, structures, f"{pou.get('name')}.{name}")
+    for group in pou.findall(f"./{{*}}interface/{{*}}{section}"):
+        for row in group.findall(_tag("variable")):
+            name = row.get("name")
+            if not name or name.casefold() in seen:
+                raise ValueError(f"Ambiguous {section} pin of {pou.get('name')}: {name}.")
+            if section == "inOutVars" and any(_access_flags(row, group)):
+                raise ValueError(f"VAR_IN_OUT pin {pou.get('name')}.{name} must be writable.")
+            seen.add(name.casefold())
+            pins[name] = _ld_pin_type(row, structures, f"{pou.get('name')}.{name}")
     return pins
 
 
@@ -1036,7 +1027,13 @@ def _ld_fb_pins(pou, structures, *, allow_unconverted_fb=False):
         for name, pin in shared.items():
             if not pin.structure and pin.kind not in _LD_FB_SCALARS:
                 raise ValueError(f"{pou.get('name')}.{name}: unsupported VAR_IN_OUT type {pin.data_type}.")
-        inputs, outputs = _ordered_io_pins(pou, inputs, outputs, shared)
+        in_order, out_order = _effective_io_order(pou)
+        pins = {**inputs, **outputs, **{name: replace(pin, in_out=True) for name, pin in shared.items()}}
+        for name in pins:
+            if name.upper() in {"EN", "ENO"}:
+                raise ValueError(f"Ambiguous FB pin {pou.get('name')}.{name}.")
+        inputs = {name: pins[name] for name in in_order}
+        outputs = {name: pins[name] for name in out_order}
     if shared or any(pin.composite for pin in (*inputs.values(), *outputs.values())):
         if pou.find("./{*}body/{*}LD") is not None:
             # A free-form canvas can also carry the LD marker.
@@ -1049,31 +1046,32 @@ def _ld_fb_pins(pou, structures, *, allow_unconverted_fb=False):
     return inputs, outputs
 
 
-def _ordered_io_pins(pou, inputs, outputs, shared):
-    # PLCopen groups declarations by class. GX Works3 interleaves the two
-    # appearances of inOutVars by their original row in each direction.
+def _effective_io_order(pou):
+    """GX Works3 interleaves inOutVars with each direction by row, including ordered writeback."""
+    shared = pou.findall("./{*}interface/{*}inOutVars/{*}variable")
+    if not shared:
+        return ()
+    inputs = pou.findall("./{*}interface/{*}inputVars/{*}variable")
+    outputs = pou.findall("./{*}interface/{*}outputVars/{*}variable")
     positions, seen = {}, set()
-    for section in ("inputVars", "outputVars", "inOutVars"):
-        for group in pou.findall(f"./{{*}}interface/{{*}}{section}"):
-            for row in group.findall(_tag("variable")):
-                name = row.get("name")
-                if name.casefold() in seen or name.upper() in {"EN", "ENO"}:
-                    raise ValueError(f"Ambiguous FB pin {pou.get('name')}.{name}.")
-                seen.add(name.casefold())
-                if section == "inOutVars" and any(_access_flags(row, group)):
-                    raise ValueError(f"VAR_IN_OUT pin {pou.get('name')}.{name} must be writable.")
-                lines = row.findall("./{*}addData/{*}data/{*}variableLineNumber")
-                if not lines and not inputs and not outputs:
-                    continue
-                if len(lines) != 1 or not lines[0].get("number", "").isdecimal():
-                    raise ValueError(f"Cannot determine VAR_IN_OUT pin order for {pou.get('name')}.{name}.")
-                positions[name] = int(lines[0].get("number"))
+    for row in (*inputs, *outputs, *shared):
+        name = row.get("name")
+        if not name or name.casefold() in seen:
+            raise ValueError(f"Ambiguous FB pin {pou.get('name')}.{name}.")
+        seen.add(name.casefold())
+        lines = row.findall("./{*}addData/{*}data/{*}variableLineNumber")
+        if not lines and not inputs and not outputs:
+            continue
+        if len(lines) != 1 or not lines[0].get("number", "").isdecimal():
+            raise ValueError(f"Cannot determine VAR_IN_OUT pin order for {pou.get('name')}.{name}.")
+        positions[name] = int(lines[0].get("number"))
     if positions and (len(positions) != len(seen) or len(set(positions.values())) != len(positions)):
         raise ValueError(f"Ambiguous VAR_IN_OUT pin order for {pou.get('name')}.")
 
     def ordered(ordinary):
-        pins = {**ordinary, **{name: replace(pin, in_out=True) for name, pin in shared.items()}}
-        return {name: pins[name] for name in sorted(pins, key=positions.__getitem__)} if positions else pins
+        names = [row.get("name") for row in ordinary + shared]
+        return tuple(sorted(names, key=positions.__getitem__) if positions else names)
+
     return ordered(inputs), ordered(outputs)
 
 
@@ -1157,6 +1155,8 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
                     try:
                         after = _check_ld_operand(actual, program, observed_structures, value, pin, alias,
                                                   output=not incoming, cpu=cpu, required=True)
+                    except GX3ProtectionError:
+                        raise
                     except ValueError as error:
                         raise ValueError(f"Native operand declaration differs for {value}: {error}") from error
                     used_structures.update(_check_operand_root(before, after, f"{alias}: {value}"))
@@ -1227,7 +1227,7 @@ def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False, check_
 def _ld_fb_call(original, program, call, structures, cpu):
     instance, pou = _ld_fb_instance(original, program, call.instance)
     owner = f"{instance} ({pou.get('name')})"
-    inputs, outputs = _ld_fb_pins(pou, structures, allow_unconverted_fb=True)
+    inputs, outputs = _ld_fb_pins(pou, structures if cpu in _LD_TYPED_CPUS else None, allow_unconverted_fb=True)
     call.check_in_outs(key for key, pin in inputs.items() if pin.in_out)
     enabled = _ld_fb_enabled(pou)
     if not enabled and (call.enable or call.eno is not None):
@@ -1319,7 +1319,7 @@ def ladder_mld_import_xml(original, ladder, *, pou_name=None, mode="replace", cp
                  for node in (*original.findall("./{*}types/{*}dataTypes/{*}dataType"),
                               *original.findall("./{*}types/{*}pous/{*}pou[@pouType='functionBlock']"))}
         _local_rows(selected, local_labels, cpu, names, {"VAR"})
-    structures = _ld_structures(original) if cpu in _LD_TYPED_CPUS else None
+    structures = _ld_structures(original)
     new = []
     for line in ladder.instructions:
         if isinstance(line, LadderFbCall):
@@ -1398,19 +1398,26 @@ def fb_file_names(original, names):
     return tuple(result.values())
 
 
-def _st_call_sites(source):
+def _st_roots(body):
+    # Members of a simple path share an atom. Index expressions have their own child nodes.
+    return {node[1].partition(".")[0].casefold() for node in st_nodes(body) if node.kind in {"atom", "call"}}
+
+
+def _st_references(source):
     unit = parse_body(source, gx3=True)
     if unit.declarations or unit.types or not unit.body:
         raise ValueError("Expected a complete executable ST body.")
+    calls = []
     for node in st_nodes(unit.body):
         if node.kind == "call":
             if not gx3_name(node[1]):
                 raise ValueError("Cannot resolve an indirect ST call.")
-            yield node[1], None, node[2]
+            calls.append((node[1], None, _st_roots(node[2])))
+    return _st_roots(unit.body), calls
 
 
-def _pou_call_sites(pou):
-    """Yield the instance, explicit LD type and ST argument nodes from each readable body."""
+def _pou_references(pou, *, allow_unconverted_fb=False):
+    """Collect body roots and each call's instance, explicit LD type and argument roots."""
     body, = pou.findall(_tag("body"))
     formats = {child.tag.rsplit("}", 1)[-1].lower() for child in body.findall("./{*}addData/{*}data/*")}
     sources = {tag for tag in formats if tag.startswith("body") and tag != "bodyproperties"}
@@ -1420,26 +1427,37 @@ def _pou_call_sites(pou):
         if (sources or html.tag.rsplit("}", 1)[-1] != "html" or len(html)
                 or (st.text or "").strip() or (html.tail or "").strip()):
             raise ValueError("Incomplete ST export.")
-        yield from _st_call_sites(html.text or "")
-        return
+        return _st_references(html.text or "")
 
-    lines = ladder_mld_contents(pou)
+    lines = ladder_mld_contents(pou, allow_unconverted_fb=allow_unconverted_fb)
     ld = body.find(_tag("LD"))
     if sources != {"bodymld"} or len(ld) or (ld.text or "").strip():
         raise ValueError("Cannot resolve additional LD source records.")
     end = lines.index("END") if "END" in lines else len(lines)
-    inline = set()
+    inline, roots, calls = set(), set(), []
+    block = None
     for line in lines[:end]:
         line = line.strip()
-        if re.match(r"FBCALL\b", line, re.I):
+        if line == ";*;FB BLK START":
+            block = set()
+        elif line == ";*;FB BLK END":
+            block = None
+        elif re.match(r"FBCALL\b", line, re.I):
             match = re.fullmatch(r"FBCALL\s+(\S+)\s+\(([^()\s]+)\)", line, re.I)
             if not match:
                 raise ValueError("Malformed LD FB call.")
-            yield match[2], match[1], None
+            roots.add(match[2].casefold())
+            # The same block gathers transfers both before and after the FBCALL header.
+            calls.append((match[2], match[1], block if block is not None else set()))
         elif re.match(r"(?:</?)?STB(?:\d|\b)", line, re.I):
             if not re.fullmatch(r"STB\d+", line) or line in inline:
                 raise ValueError("Invalid Inline ST reference.")
             inline.add(line)
+        else:
+            operands = instruction_roots(line)
+            roots.update(operands)
+            if block is not None:
+                block.update(operands)
     pos = end + 1
     while pos < len(lines):
         match = re.fullmatch(r"<(STB\d+)>", lines[pos])
@@ -1447,10 +1465,13 @@ def _pou_call_sites(pou):
             raise ValueError("Unmatched Inline ST body.")
         inline.remove(match[1])
         stop = lines.index(f"</{match[1]}>", pos + 1)
-        yield from _st_call_sites("\n".join(lines[pos + 1:stop]))
+        st_roots, st_calls = _st_references("\n".join(lines[pos + 1:stop]))
+        roots.update(st_roots)
+        calls.extend(st_calls)
         pos = stop + 1
     if inline:
         raise ValueError("Missing Inline ST body.")
+    return roots, calls
 
 
 def _ladder_fb_calls(original, name, *, native_pous=None):
@@ -1468,7 +1489,8 @@ def _ladder_fb_calls(original, name, *, native_pous=None):
             unknown = True
             continue
         try:
-            for instance, explicit, arguments in _pou_call_sites(pou):
+            _, calls = _pou_references(pou)
+            for instance, explicit, arguments in calls:
                 binding = _ld_variable(original, pou, instance, "FB instance", required=False)
                 if binding is None:
                     if explicit or instance.casefold() == target:
@@ -1482,7 +1504,9 @@ def _ladder_fb_calls(original, name, *, native_pous=None):
                 if explicit and explicit.casefold() != kind:
                     unknown = True
                 elif kind == target:
-                    sites.append((pou, arguments))
+                    sites.append((pou, arguments | {instance.casefold()}))
+        except GX3ProtectionError:
+            raise
         except (KeyError, ValueError, RecursionError):
             # This includes STParseError, indirect calls, free-form FBD and incomplete exports.
             unknown = True

@@ -1260,6 +1260,8 @@ class GxWorks3Adapter:
                 for pou in expected.findall("./{*}types/{*}pous/{*}pou[@pouType='functionBlock']"):
                     if pou.find("./{*}body/{*}LD") is not None and not registration:
                         check_ladder_fb(pou, actual)
+        except GX3ProtectionError:
+            raise
         except (OSError, ElementTree.ParseError, ValueError) as error:
             raise GxWorks3Error("declaration_readback_mismatch", str(error), result.worker) from error
 

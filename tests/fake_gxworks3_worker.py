@@ -19,17 +19,23 @@ def local_path(value):
 
 
 def export_project(path):
-    """Reflect a scoped POU overwrite in a complete XML export, with optional cold-only drift."""
+    """Reflect POU additions and overwrites in a complete export, with optional cold-only drift."""
     root = Path.cwd().parent
     previous = [root.parent / "referenced"] if root.name == "detached" else [
         root / phase for phase in ("retained", "detached", "referenced")]
     base = next((d / "compile" / "compiled.xml" for d in previous if d.is_dir()), os.environ["GX3_FAKE_PROJECT_XML"])
     project = ElementTree.parse(base)
     source = root / "compile" / "ladder.xml"
+    if not source.exists():
+        source = root / "import" / "declarations.xml"
     if source.exists():
         pous = project.find(".//{*}pous")
         for pou in ElementTree.parse(source).findall(".//{*}pou"):
             old = pous.find(f"./{{*}}pou[@name='{pou.get('name')}']")
+            if old is None:
+                assert source.name == "declarations.xml"
+                pous.append(pou)
+                continue
             if pou.find("{*}interface") is None and old.find("{*}interface") is not None:
                 pou.insert(0, old.find("{*}interface"))
             pous[list(pous).index(old)] = pou
@@ -39,8 +45,13 @@ def export_project(path):
             project.find(xpath).set(attr, value)
     if (Path.cwd().name == "cold" and root.name not in {"referenced", "retained", "detached"}
             and "GX3_FAKE_COLD_CHANGE" in os.environ):
-        xpath, attr, value = json.loads(os.environ["GX3_FAKE_COLD_CHANGE"])
-        project.find(xpath).set(attr, value)
+        changes = json.loads(os.environ["GX3_FAKE_COLD_CHANGE"])
+        for xpath, attr, value in ([changes] if isinstance(changes[0], str) else changes):
+            node = project.find(xpath)
+            if attr is None:
+                node.tag = node.tag.rsplit("}", 1)[0] + "}" + value
+            else:
+                node.set(attr, value)
     project.write(path, encoding="utf-8")
 
 
@@ -76,12 +87,17 @@ def main():
             call("IsProjectCompiled", phase=phase, compiled=value)
 
         def describe():
-            call("GetPlcTypeString", name="FX5U")
+            cpu = "FX5U"
             names = ["Unexpected"] if mode == "wrong_pou" and operation == "inspect_cold" else ["ProgPou", "FB"]
             if mode == "project_xml":
-                names = [p.get("name") for p in ElementTree.parse(os.environ["GX3_FAKE_PROJECT_XML"]).findall(".//{*}pou")]
+                source = ElementTree.parse(os.environ["GX3_FAKE_PROJECT_XML"])
+                plc = source.find(".//{*}projectPlcType")
+                if plc is not None:
+                    cpu = plc.get("name")
+                names = [p.get("name") for p in source.findall(".//{*}pou")]
                 if os.environ.get("GX3_FAKE_EXTRA_POU"):
                     names.append(os.environ["GX3_FAKE_EXTRA_POU"])
+            call("GetPlcTypeString", name=cpu)
             call("GetPOUNames", filter=0, count=len(names), names=names)
 
         def download_files():

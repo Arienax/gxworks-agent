@@ -171,10 +171,14 @@ def declaration_type(element, bounds):
     return f"ARRAY[{shape}] OF {element}" if shape else element
 
 
+def is_array_type(dtype):
+    return re.match(r"ARRAY\s*\[", dtype.lstrip(), re.I) is not None
+
+
 def label_type(row):
     """Keep storage bounds when comparing LD and ST declaration types."""
     dimensions = row.get("dimensions")
-    if not dimensions or row["type"].upper().startswith("ARRAY"):
+    if not dimensions or is_array_type(row["type"]):
         return row["type"]
     return declaration_type(row["type"], ((d["start"], d["start"] + d["count"] - 1) for d in dimensions))
 

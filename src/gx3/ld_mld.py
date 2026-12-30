@@ -35,6 +35,7 @@ _SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
 _REFERENCE = re.compile(rf"@?{GX3_NAME}(?:[.\\]{GX3_NAME}|{_SUBSCRIPT})*")
 _STRUCT_PART = re.compile(rf"({GX3_NAME})(?:\[(-?[0-9]+(?:,-?[0-9]+){{0,2}})\])?")
 _BIT_REFERENCE = re.compile(_REFERENCE.pattern + r"\.[0-9]+")
+_REFERENCE_ROOT = re.compile(rf"(?:^@?|[\[,(+\-*/])({GX3_NAME})")
 _REAL_ARITHMETIC = {prefix + symbol + suffix for prefix in ("E", "ED")
                     for symbol in "+-*/" for suffix in ("", "P")}
 _REAL_SOURCES = {op + suffix: count for suffix in ("", "P") for op, count in
@@ -427,6 +428,16 @@ def structure_reference(value):
         indices = tuple(map(int, match[2].split(","))) if match[2] else ()
         parts.append((match[1], indices))
     return tuple(parts)
+
+
+def instruction_roots(line):
+    """Read LD operand roots, including index expressions, without treating members as labels."""
+    tokens = _TOKEN.findall(line)
+    if not tokens or tokens[0].startswith(";") or tokens[0].upper() in {"FBCALL", "FUNCALL"}:
+        return set()
+    return {name.casefold() for token in tokens[1:]
+            if _REFERENCE.fullmatch(token) or _BIT_REFERENCE.fullmatch(token)
+            for name in _REFERENCE_ROOT.findall(token)}
 
 
 def _call_pins(values, cpu, path):

@@ -9,7 +9,7 @@ from copy import deepcopy
 from plc.st_references import STAnalysis
 from plc.target_identity import gx3_target_identity
 from gxw.declarations import _type_parts
-from .labels import DECLARATION_PRIMITIVES, declaration_type, label_group_names, label_type
+from .labels import DECLARATION_PRIMITIVES, declaration_type, is_array_type, label_group_names, label_type
 from .stdb import st_interfaces
 
 
@@ -42,7 +42,7 @@ def draft_context(context, *, structs=(), global_labels=(), local_labels=(), new
             elif row["class_name"] != category:
                 raise ValueError(f"Cannot change the declaration class of {spec['name']}.")
             dtype = spec["data_type"]
-            if dtype.lstrip().upper().startswith("ARRAY"):
+            if is_array_type(dtype):
                 base, bounds = _type_parts(dtype)
                 if bounds and (base.upper() in DECLARATION_PRIMITIVES or base.casefold() in structures):
                     dtype = declaration_type(structures.get(base.casefold(), base.upper()), bounds)
