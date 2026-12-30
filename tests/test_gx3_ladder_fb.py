@@ -9,12 +9,14 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from gx3.ld_mld import LadderFbCall, LadderMld
+from gx3.ld_mld import LadderFbCall, LadderMld, plan_ladder_rungs
 from gx3.lddb import LadderTarget, _ladder_owner, bind_ladder_target
-from gx3.models import GX3FormatError
+from gx3.models import GX3FormatError, GX3ProtectionError
+from gxworks3.adapter import _normalized_mld
 from gxworks3.project_xml import (check_ladder_calls, check_ladder_context, check_ladder_registration,
                                   check_new_ladder_fbs, declaration_import_xml,
-                                  fb_file_names, ladder_mld_contents, ladder_mld_import_xml, stage_unused_ladder_fb)
+                                  fb_file_names, ladder_mld_contents, ladder_mld_import_xml,
+                                  preflight_st_declarations, stage_unused_ladder_fb)
 
 
 def project():
@@ -231,6 +233,239 @@ def _spec():
                        dict(conditions=dict(kind="no", device="Held"), outputs=[dict(op="OUT", device="Running")])])
 
 
+def _robot_declarations():
+    structures = [
+        dict(name="ST_RobotIn", fields=[dict(name="bEnable", data_type="BOOL"), dict(name="iCmd", data_type="INT"),
+                                        dict(name="iHistory", data_type="ARRAY[0..1] OF INT")]),
+        dict(name="ST_RobotOut", fields=[dict(name="bReady", data_type="BOOL"), dict(name="iStatus", data_type="INT")]),
+        dict(name="ST_Machine", fields=[dict(name="stRobot", data_type="ST_RobotIn")]),
+    ]
+    labels = [dict(name="g_stRB_" + side, data_type="ARRAY[0..2] OF ST_Robot" + side) for side in ("In", "Out")]
+    fb = dict(name="FB_RobotCtrl", pou_type="function_block", language="ladder",
+              local_labels=[{"name": "stIn", "class": "VAR_INPUT", "data_type": "ST_RobotIn"},
+                            {"name": "bPermit", "class": "VAR_INPUT", "data_type": "BOOL"},
+                            {"name": "stOut", "class": "VAR_OUTPUT", "data_type": "ST_RobotOut"},
+                            dict(name="stPrivate", data_type="ST_RobotIn")],
+              rungs=[dict(conditions=dict(kind="no", device="stIn.bEnable"),
+                          outputs=[dict(op="OUT", device="stOut.bReady")]),
+                     dict(outputs=[dict(op="MOV", args=["stIn.iCmd", "stPrivate.iCmd"])]),
+                     dict(outputs=[dict(op="MOV", args=["stPrivate.iCmd", "stOut.iStatus"])])])
+    return dict(structs=structures, global_labels=labels, new_pous=[fb])
+
+
+def _robot_xml(cpu, language="ladder"):
+    args = _robot_declarations()
+    fb, = args["new_pous"]
+    if language == "st":
+        del fb["rungs"]
+        fb.update(language="st", st_text="stOut.bReady := stIn.bEnable; stOut.iStatus := stIn.iCmd;")
+    args["local_labels"] = [dict(pou="MainPou", declarations=[
+        dict(name="RobotA", data_type=fb["name"]), dict(name="RobotB", data_type=fb["name"]),
+        dict(name="stMainIn", data_type="ST_RobotIn"), dict(name="stMainOut", data_type="ST_RobotOut"),
+        dict(name="stMachine", data_type="ST_Machine")])]
+    preflight_st_declarations(cpu, dict(pous=[dict(name="MainPou", kind="program")]), **args)
+    return ET.fromstring(declaration_import_xml(project(), cpu, **args))
+
+
+def _robot_call(instance="RobotA", source="g_stRB_In[1]", target="g_stRB_Out[1]"):
+    return dict(fb_call=dict(instance=instance, inputs=dict(bPermit="g_stRB_In[1].bEnable", stIn=source),
+                             outputs=dict(stOut=target)))
+
+
+@pytest.mark.parametrize("cpu", ["R04ENCPU", "FX5U"])
+@pytest.mark.parametrize("language", ["ladder", "st"])
+def test_ld_program_passes_one_structure_per_pin_to_project_fb(cpu, language):
+    original = _robot_xml(cpu, language)
+    definition = original.find(".//{*}pou[@name='FB_RobotCtrl']")
+    if language == "ladder":
+        assert ladder_mld_contents(definition) == (
+            "LD stIn.bEnable", "OUT stOut.bReady", "LD SM400", "MOV stIn.iCmd stPrivate.iCmd",
+            "LD SM400", "MOV stPrivate.iCmd stOut.iStatus")
+    else:
+        assert definition.find("./{*}body/{*}ST") is not None
+    report, body = plan_ladder_rungs([_robot_call(), _robot_call("RobotB", "stMainIn", "stMainOut"),
+                                      _robot_call(source="stMachine.stRobot")], plc_model=cpu)
+    assert report["status"] == "passed"
+    _, _, lines, _ = ladder_mld_import_xml(original, body, cpu=cpu, pou_name="MainPou")
+    assert lines[:16] == (
+        ";*;FB BLK START", "LD SM400", "OUT RobotA.EN", "LD TRUE", "MOVE g_stRB_In[1] RobotA.stIn",
+        "LD g_stRB_In[1].bEnable", "OUT RobotA.bPermit", "FBCALL FB_RobotCtrl (RobotA)", "EN IN:BOOL",
+        "stIn IN:ST_RobotIn", "bPermit IN:BOOL", "ENO OUT:BOOL", "stOut OUT:ST_RobotOut",
+        "LD TRUE", "MOVE RobotA.stOut g_stRB_Out[1]", ";*;FB BLK END")
+    assert "MOVE stMainIn RobotB.stIn" in lines and "MOVE RobotB.stOut stMainOut" in lines
+    assert "MOVE stMachine.stRobot RobotA.stIn" in lines
+
+
+def test_ld_fb_draft_resolves_saved_structures_and_retains_pin_classes():
+    from gx3.st_context import draft_context
+
+    args = _robot_declarations()
+    saved = dict(structures=[dict(name=s["name"], members=s["fields"]) for s in args.pop("structs")], pous=[])
+    preflight_st_declarations("FX5U", saved, **args)
+    draft = draft_context(saved, **args)
+    fb, = draft["pous"]
+    assert fb["language"] == "ladder" and fb["kind"] == "function_block" and saved["pous"] == []
+    assert [(v["name"], v["class_name"], v["data_type"]) for v in fb["declarations"]] == [
+        ("EN", "VAR_INPUT", "BOOL"), ("ENO", "VAR_OUTPUT", "BOOL"),
+        ("stIn", "VAR_INPUT", "ST_RobotIn"), ("bPermit", "VAR_INPUT", "BOOL"),
+        ("stOut", "VAR_OUTPUT", "ST_RobotOut"), ("stPrivate", "VAR", "ST_RobotIn")]
+
+
+@pytest.mark.parametrize("dtype", ["ST_Missing", "FB_RobotCtrl", "TON", "ARRAY[0..2] OF ST_RobotIn",
+                                    "WORD", "DWORD", "TIME", "STRING[16]"])
+def test_ld_fb_type_scope_excludes_other_derived_types_and_arrays(dtype):
+    args = _robot_declarations()
+    args["new_pous"][0]["local_labels"][0]["data_type"] = dtype
+    for validate in (lambda: preflight_st_declarations("FX5U", {}, **args),
+                     lambda: declaration_import_xml(project(), "FX5U", **args)):
+        with pytest.raises(ValueError, match=r"LD FB FB_RobotCtrl\.stIn \(VAR_INPUT"):
+            validate()
+
+
+@pytest.mark.parametrize("cpu", ["R08ENCPU", "FX5UC"])
+def test_structure_pin_scope_is_narrower_than_general_declaration_import(cpu):
+    with pytest.raises(ValueError, match="R04ENCPU/FX5U"):
+        preflight_st_declarations(cpu, {}, **_robot_declarations())
+    original = _robot_xml("FX5U", "st")
+    _, body = plan_ladder_rungs([_robot_call()], plc_model=cpu)
+    with pytest.raises(ValueError, match="R04ENCPU/FX5U"):
+        ladder_mld_import_xml(original, body, cpu=cpu, pou_name="MainPou")
+
+
+@pytest.mark.parametrize("source,target", [
+    ("g_stRB_In", "stMainOut"), ("stMainIn", "g_stRB_Out"), ("g_stRB_In[3]", "stMainOut"),
+    ("g_stRB_In[-1]", "stMainOut"), ("g_stRB_In[idx]", "stMainOut"), ("stMainIn[0]", "stMainOut"),
+    ("g_stRB_In[1].bEnable", "stMainOut"), ("stMainOut", "stMainIn"), ("stMainIn", "g_stRB_In[1]"),
+    ("stMachine.unknown", "stMainOut"), ("K1", "stMainOut"), ("stMainIn", "M0")])
+def test_ld_struct_bindings_require_an_element_or_label_of_the_declared_type(source, target):
+    original = _robot_xml("FX5U")
+    _, body = plan_ladder_rungs([_robot_call(source=source, target=target)], plc_model="FX5U")
+    with pytest.raises(ValueError, match=r"RobotA\.st(In|Out)"):
+        ladder_mld_import_xml(original, body, cpu="FX5U", pou_name="MainPou")
+
+
+def test_structure_pin_does_not_enable_whole_arrays_library_fbs_or_fun_calls():
+    original = _robot_xml("FX5U", "st")
+    _, body = plan_ladder_rungs([_robot_call()], plc_model="FX5U")
+    for kind in ("array", "TON", "FB_RobotCtrl"):
+        changed = deepcopy(original)
+        dtype = changed.find(".//{*}variable[@name='stIn']/{*}type")
+        if kind == "array":
+            dtype[0] = deepcopy(changed.find(".//{*}variable[@name='g_stRB_In']/{*}type/{*}array"))
+        else:
+            dtype[0].set("name", kind)
+        with pytest.raises(ValueError, match="FB_RobotCtrl.stIn"):
+            ladder_mld_import_xml(changed, body, cpu="FX5U", pou_name="MainPou")
+    fun = dict(name="ReadCmd", pou_type="function", return_type="INT", st_text="ReadCmd := stIn.iCmd;",
+               local_labels=[{"name": "stIn", "class": "VAR_INPUT", "data_type": "ST_RobotIn"}])
+    payload = declaration_import_xml(original, "FX5U", new_pous=[fun])
+    original.find(".//{*}pous").append(ET.fromstring(payload).find(".//{*}pou"))
+    _, call = plan_ladder_rungs([dict(fun_call=dict(function="ReadCmd", inputs=dict(stIn="stMainIn"),
+                                                  result="D0"))], plc_model="FX5U")
+    with pytest.raises(ValueError, match="unsupported LD pin type: DERIVED"):
+        ladder_mld_import_xml(original, call, cpu="FX5U", pou_name="MainPou")
+
+
+@pytest.mark.parametrize("language", ["ladder", "st"])
+def test_structure_pins_do_not_admit_free_form_fb_bodies(language):
+    original = _robot_xml("FX5U", language)
+    fb = original.find(".//{*}pou[@name='FB_RobotCtrl']")
+    body = fb.find("{*}body")
+    if language == "ladder":
+        ET.SubElement(body.find("{*}addData/{*}data"), "{http://www.plcopen.org/xml/tc6_0201}bodyFBD")
+    else:
+        ET.SubElement(body, "{http://www.plcopen.org/xml/tc6_0201}FBD")
+    _, plan = plan_ladder_rungs([_robot_call()], plc_model="FX5U")
+    with pytest.raises(ValueError, match="ordinary"):
+        ladder_mld_import_xml(original, plan, cpu="FX5U", pou_name="MainPou")
+
+
+@pytest.mark.parametrize("bad", ["swap_in", "swap_out", "declaration", "header", "direction", "order", "move",
+                                 "instance", "enable", "bounds", "empty_body"])
+def test_native_structure_calls_compare_submitted_bindings_independently(bad):
+    original = _robot_xml("R04ENCPU")
+    actual = deepcopy(original)
+    # The intermediate declaration export can lack converted instructions.
+    original.find(".//{*}pou[@name='FB_RobotCtrl']/{*}body/{*}addData/{*}data/{*}bodyMLD").clear()
+    _, body = plan_ladder_rungs([_robot_call(), _robot_call("RobotB", "g_stRB_In[2]", "g_stRB_Out[2]")],
+                                plc_model="R04ENCPU")
+    payload, caller, _, _ = ladder_mld_import_xml(original, body, cpu="R04ENCPU", pou_name="MainPou")
+    old = actual.find(".//{*}pou[@name='MainPou']")
+    old.find("./{*}body")[1] = ET.fromstring(payload).find(".//{*}body/{*}addData")
+
+    def check():
+        # Even when the generated document and the native export agree, the request is authoritative.
+        return check_ladder_calls(original, actual, actual, caller, body.instructions, "replace",
+                                  lambda rows: _normalized_mld(rows, "R04ENCPU"))
+
+    assert check()["connected_pins"] == 8
+    if bad == "declaration":
+        actual.find(".//{*}variable[@name='stIn']/{*}type/{*}derived").set("name", "ST_RobotOut")
+    elif bad == "enable":
+        actual.find(".//{*}pou[@name='FB_RobotCtrl']/{*}addData/{*}data/{*}pouProperties").set("isEnEno", "false")
+    elif bad == "bounds":
+        actual.find(".//{*}variable[@name='g_stRB_In']/{*}type/{*}array/{*}dimension").attrib.pop("upper")
+    elif bad == "empty_body":
+        actual.find(".//{*}pou[@name='FB_RobotCtrl']/{*}body/{*}addData/{*}data/{*}bodyMLD").clear()
+    else:
+        replacements = {
+            "instance": {"FBCALL FB_RobotCtrl (RobotA)": "FBCALL FB_RobotCtrl (RobotB)"},
+            "swap_in": {"MOVE g_stRB_In[1] RobotA.stIn": "MOVE g_stRB_In[2] RobotA.stIn",
+                        "MOVE g_stRB_In[2] RobotB.stIn": "MOVE g_stRB_In[1] RobotB.stIn"},
+            "swap_out": {"MOVE RobotA.stOut g_stRB_Out[1]": "MOVE RobotA.stOut g_stRB_Out[2]",
+                         "MOVE RobotB.stOut g_stRB_Out[2]": "MOVE RobotB.stOut g_stRB_Out[1]"},
+            "header": {"stIn IN:ST_RobotIn": "stIn IN:ST_RobotOut"},
+            "direction": {"stIn IN:ST_RobotIn": "stIn OUT:ST_RobotIn"},
+            "order": {"stIn IN:ST_RobotIn": "bPermit IN:BOOL", "bPermit IN:BOOL": "stIn IN:ST_RobotIn"},
+            "move": {"MOVE RobotA.stOut g_stRB_Out[1]": "MOV RobotA.stOut g_stRB_Out[1]"},
+        }[bad]
+        for row in old.findall(".//{*}instruction"):
+            if row.get("content") in replacements:
+                row.set("content", replacements[row.get("content")])
+    with pytest.raises(ValueError):
+        check()
+
+
+def test_readback_rejects_same_type_structure_swap_inside_one_call():
+    original = _robot_xml("FX5U")
+    pins = original.find(".//{*}pou[@name='FB_RobotCtrl']/{*}interface/{*}inputVars")
+    other = deepcopy(pins.find("./{*}variable[@name='stIn']"))
+    other.set("name", "stOther")
+    pins.append(other)
+    row = _robot_call()
+    row["fb_call"]["inputs"]["stOther"] = "g_stRB_In[2]"
+    _, body = plan_ladder_rungs([row], plc_model="FX5U")
+    payload, caller, _, _ = ladder_mld_import_xml(original, body, cpu="FX5U", pou_name="MainPou")
+    requested = ET.fromstring(payload)
+    actual = deepcopy(original)
+    main = actual.find(".//{*}pou[@name='MainPou']")
+    main.find("./{*}body")[1] = deepcopy(requested.find(".//{*}body/{*}addData"))
+
+    def check():
+        return check_ladder_calls(original, requested, actual, caller, body.instructions, "replace",
+                                  lambda rows: _normalized_mld(rows, "FX5U"))
+
+    assert check()["connected_pins"] == 5
+    main.find(".//{*}instruction[@content='MOVE g_stRB_In[1] RobotA.stIn']").set(
+        "content", "MOVE g_stRB_In[2] RobotA.stIn")
+    main.find(".//{*}instruction[@content='MOVE g_stRB_In[2] RobotA.stOther']").set(
+        "content", "MOVE g_stRB_In[1] RobotA.stOther")
+    with pytest.raises(ValueError, match=r"IN transfer differs for RobotA\.stIn"):
+        check()
+
+
+def test_ld_draft_preserves_protection_errors(monkeypatch):
+    from application.gx3_authoring import _draft
+
+    def denied(*args, **kwargs):
+        raise GX3ProtectionError("GX3_BLOCK_PASSWORD_PROTECTED")
+
+    monkeypatch.setattr("gxworks3.project_xml.preflight_st_declarations", denied)
+    with pytest.raises(GX3ProtectionError) as exc:
+        _draft("FX5U", {}, _robot_declarations())
+    assert exc.value.code == "GX3_BLOCK_PASSWORD_PROTECTED"
+
+
 def test_ld_fb_definition_does_not_schedule_or_terminate_program():
     root = ET.fromstring(declaration_import_xml(project(), "FX5U", new_pous=[_spec()]))
     fb, = root.findall(".//{*}pou")
@@ -291,8 +526,6 @@ def test_ld_fb_staging_accepts_empty_body_but_checks_properties_schedule_and_pee
 
 @pytest.mark.parametrize("bad", ["swap", "definition", "instance", "alias", "kind", "direction", "enable", "eno"])
 def test_ld_fb_native_calls_compare_submitted_pins_even_when_generated_xml_agrees(bad):
-    from gxworks3.adapter import _normalized_mld
-
     spec = _spec()
     spec["local_labels"].append({"name": "ReadyBit", "class": "VAR_OUTPUT", "data_type": "BOOL"})
     original = project()

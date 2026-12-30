@@ -33,6 +33,7 @@ _REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(?:E([+-]?[
 _INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
 _SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
 _REFERENCE = re.compile(rf"@?{GX3_NAME}(?:[.\\]{GX3_NAME}|{_SUBSCRIPT})*")
+_STRUCT_PART = re.compile(rf"({GX3_NAME})(?:\[(-?[0-9]+)\])?")
 _BIT_REFERENCE = re.compile(_REFERENCE.pattern + r"\.[0-9]+")
 _REAL_ARITHMETIC = {prefix + symbol + suffix for prefix in ("E", "ED")
                     for symbol in "+-*/" for suffix in ("", "P")}
@@ -393,6 +394,19 @@ def _call_name(value, path):
     _require(gx3_name(value), path, "GX3_LD_CALL_NAME",
              "实例、函数和引脚名称须为标识符。", "请填写声明中的名称。")
     return value
+
+
+def structure_reference(value):
+    """Split a whole label or a single indexed element without folding the user's spelling."""
+    if not _REFERENCE.fullmatch(value):
+        return ()
+    parts = []
+    for token in value.split("."):
+        match = _STRUCT_PART.fullmatch(token)
+        if not match:
+            return ()
+        parts.append((match[1], int(match[2]) if match[2] is not None else None))
+    return tuple(parts)
 
 
 def _call_pins(values, cpu, path):

@@ -927,8 +927,10 @@ def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
 
     async def exercise(client, call, tools):
         ref = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
-        for data_type, category in [("ST_Status", "VAR_INPUT"), ("ARRAY[0..3] OF INT", "VAR"),
-                                    ("BOOL", "VAR_IN_OUT")]:
+        for data_type, category in [("ST_Missing", "VAR_INPUT"), ("ARRAY[0..3] OF INT", "VAR"),
+                                    ("ARRAY[0..2] OF ST_RobotIn", "VAR_OUTPUT"), ("WORD", "VAR_INPUT"),
+                                    ("TIME", "VAR"), ("STRING[16]", "VAR_OUTPUT"), ("BOOL", "VAR_IN_OUT"),
+                                    ("ST_RobotIn", "VAR_IN_OUT")]:
             fb = _spec()
             fb["local_labels"][0].update({"data_type": data_type, "class": category})
             args = dict(gx3_ref=ref, output_path=str(output_path), new_pous=[fb])
@@ -945,6 +947,60 @@ def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
         assert wrong["code"] == "INVALID_ARGUMENTS" and "function_block" in wrong["message"]
         assert "用户确认" in wrong["message"] and wrong["next_actions"][0]["tool"] == "edit_gx3_project"
         assert not output_path.exists()
+
+    _run(tmp_path, exercise)
+
+
+def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path, monkeypatch):
+    from xml.etree import ElementTree as ET
+    from gxworks3.project_xml import declaration_import_xml, ladder_mld_import_xml
+    from tests.test_gx3_ladder_fb import _robot_call, _robot_declarations, project
+
+    monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
+    _mock_create(monkeypatch, blank_ladder(tmp_path))
+    args = _robot_declarations()
+    local = [dict(name="RobotA", data_type="FB_RobotCtrl")]
+    original = project()
+    original.find(".//{*}pou[@name='MainPou']").set("name", "ProgPou")
+    stages = []
+
+    def declare(self, before, saved, *, plc_model, stage_ladder_calls, **declarations):
+        assert stage_ladder_calls and declarations == args
+        packet = ET.fromstring(declaration_import_xml(original, plc_model, **declarations))
+        original.find(".//{*}dataTypes").extend(packet.findall(".//{*}dataType"))
+        original.find(".//{*}pous").append(packet.find(".//{*}pou"))
+        original.find(".//{*}configuration").append(packet.find(".//{*}globalVars"))
+        saved.write_bytes(archive({**read_container(before).members, "declared.txt": b"registered"}))
+        stages.append("declarations")
+        return SimpleNamespace(import_version=None)
+
+    def wire(self, before, saved, ladder, *, plc_model, pou_name, local_labels, verify_fbs, **options):
+        assert stages == ["declarations"] and pou_name == "ProgPou" and local_labels == local
+        assert list(verify_fbs) == args["new_pous"] and options["target"].name == pou_name
+        _, _, lines, _ = ladder_mld_import_xml(original, ladder, cpu=plc_model, pou_name=pou_name,
+                                               local_labels=local_labels)
+        assert "MOVE g_stRB_In[1] RobotA.stIn" in lines and "MOVE RobotA.stOut g_stRB_Out[1]" in lines
+        assert "stIn IN:ST_RobotIn" in lines and "stOut OUT:ST_RobotOut" in lines
+        saved.write_bytes(archive({**read_container(before).members, "wired.txt": b"compiled"}))
+        stages.append("ladder")
+        return CompileAndReopenReceipt("passed", None,
+            CompileReceipt("passed", compiled_after=True, errors=0, warnings=0, check_program=True, check_warnings=0),
+            cold_reopen=ColdReopenReceipt("passed", compiled=True, cpu=plc_model, pous=(pou_name, "FB_RobotCtrl")))
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_project_declarations", declare)
+    monkeypatch.setattr(GxWorks3Adapter, "import_ladder_and_reopen", wire)
+
+    async def exercise(client, call, tools):
+        created = await call("create_gx3_project", plc_model="FX5U", language="ladder",
+                             output_path=str(tmp_path / "empty.gx3"))
+        payload = dict(gx3_ref=created["gx3_ref"], output_path=str(tmp_path / "wired.gx3"), **args,
+                       local_labels=[dict(pou="ProgPou", declarations=local)],
+                       ld_rungs=dict(source="ProgPou", rungs=[_robot_call()]))
+        Draft202012Validator(tools["edit_gx3_project"].input_schema).validate(payload)
+        result = await call("edit_gx3_project", **payload)
+        assert result["status"] == "passed" and result["compile_state"] == "compiled"
+        assert stages == ["declarations", "ladder"]
+        assert result["ladder_fb_readback"] == dict(compile="matched", cold_reopen="matched")
 
     _run(tmp_path, exercise)
 

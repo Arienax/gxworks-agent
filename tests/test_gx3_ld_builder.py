@@ -365,6 +365,28 @@ def test_bodymld_append_preserves_statements_and_inline_blocks():
     )
 
 
+@pytest.mark.parametrize("cpu", ["R04ENCPU", "FX5U"])
+def test_ld_structure_operands_keep_case_members_and_element_identity(cpu):
+    from gx3.ld_mld import plan_ladder_rungs, structure_reference
+    from gxworks3.adapter import _normalized_mld
+
+    bindings = dict(stIn="g_stRB_In[1]", bPermit="g_stRB_In[1].bEnable", stAlt="stMachine.stRobot")
+    row = dict(fb_call=dict(instance="RobotA", inputs=bindings, outputs=dict(stOut="g_stRB_Out[2]")))
+    report, body = plan_ladder_rungs([row], plc_model=cpu)
+    assert report["status"] == "passed" and report["write_path"] == "bodyMLD"
+    call, = body.instructions
+    assert dict(call.inputs) == bindings and call.outputs == (("stOut", "g_stRB_Out[2]"),)
+    assert structure_reference(bindings["stIn"]) == (("g_stRB_In", 1),)
+    assert structure_reference(bindings["stAlt"]) == (("stMachine", None), ("stRobot", None))
+    assert structure_reference(bindings["bPermit"]) == (("g_stRB_In", 1), ("bEnable", None))
+    normalize = lambda line: _normalized_mld((line,), cpu)
+    expected = normalize("MOVE g_stRB_In[1] RobotA.stIn")
+    assert expected == normalize("move  G_STRB_IN[1]  robota.STIN")
+    assert expected != normalize("MOVE g_stRB_In[2] RobotA.stIn")
+    assert expected != normalize("MOV g_stRB_In[1] RobotA.stIn")
+    assert normalize("MOVE H01 RobotA.stIn") != normalize("MOVE H1 RobotA.stIn")
+
+
 def test_local_ld_declarations_preserve_body_and_enable_fb_calls():
     from xml.etree import ElementTree as ET
 

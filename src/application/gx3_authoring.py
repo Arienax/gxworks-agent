@@ -260,6 +260,8 @@ def _draft(cpu, context, declarations):
     try:
         preflight_st_declarations(cpu, context, **declarations)
         return draft_context(context, **declarations)
+    except GX3ProtectionError:
+        raise
     except (KeyError, TypeError, ValueError) as error:
         raise ToolPreconditionError("invalid_declarations", _short(str(error), 220)) from error
 

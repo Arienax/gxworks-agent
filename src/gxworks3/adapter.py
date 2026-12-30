@@ -237,6 +237,11 @@ def _normalized_mld(lines, cpu):
         parts = line.strip().split('"')
         for index in range(0, len(parts), 2):
             words = re.sub(r"\s+", " ", parts[index].upper()).split(" ")
+            # Native FB structure transfers use MOVE with two label paths.
+            # Preserve their indices and names, even when a label resembles a literal.
+            if len(parts) == 1 and words[0] == "MOVE" and len(words) == 3:
+                parts[index] = " ".join(words)
+                continue
             parts[index] = " ".join(word if index == 0 and i == 0 else _mld_operand(word, cpu)
                                     for i, word in enumerate(words))
         instructions.append('"'.join(parts))
