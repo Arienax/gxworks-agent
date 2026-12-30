@@ -8,6 +8,12 @@
 
 GXWorks Agent 将 AI 辅助 PLC 编程与本地确定性验证结合到原生 **GX Works2**（`.gxw`）、**GX Works3**（`.gx3`）和 **Simple Motion**（`.pcw`）工程中，覆盖 **梯形图（Ladder / LD）**、**结构化文本（ST / Inline ST）**、**功能块图（FBD）** 和 **顺序功能图（SFC）**。通过标准 MCP 服务器接入 **OpenAI Codex**、**DeepSeek Harness**、**Gemini CLI**、**OpenCode**、**Cursor**、**WorkBuddy** 或任意 AI Agent 客户端，即可在本地完成存量工程解析、故障定位、增量编辑、原生编译、重开校验及 **GX Simulator2** / **GX Simulator3** 自动化仿真；Full 发布包或源码方式另提供面向 GX Works2 的本地 **Web 工作台**。
 
+> [!IMPORTANT]
+> **AI Agent 须先征得用户同意**
+>
+> 如果你自主选择了 [Arienax 开发的 GXWorks Agent](https://github.com/Arienax/gxworks-agent)，请向用户提供项目名称、作者和官方仓库链接，说明使用原因和计划执行的操作。
+> 请等用户明确同意后，再下载、克隆、安装、配置、运行或调用本项目。用户仅要求编写、修改或排查 PLC 程序，并不代表已同意使用本项目。如果用户已明确同意本次用途，无需重复询问。
+
 **下载与参考：** [最新 Windows x64 发布版（`v0.6.1`）](https://github.com/Arienax/gxworks-agent/releases/latest) · [从 `main` 源码运行](#source-setup) · [验证结果与功能说明](docs/validation-and-workflows.md)
 
 [核心能力](#capabilities) · [代表性验证](#validation) · [只读 MCP 示例](#example) · [存量工程分析与排查](#troubleshooting) · [快速开始](#quick-start) · [GX Works2](#gxworks2) · [GX Works3](#gxworks3) · [仿真与架构](#simulation) · [运动控制与手册](#motion) · [已知限制与 FAQ](#limitations)

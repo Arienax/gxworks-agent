@@ -134,8 +134,15 @@ def test_ambiguous_source_offers_both_families_and_small_schemas_inline(catalog)
         assert first["inputSchema"] == full["inputSchema"] and first["summary"] == full["description"]
 
 
+def test_initialization_guidance_for_agent_selected_tools():
+    for text in (LOCAL_SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS, SERVICE_SERVER_INSTRUCTIONS):
+        assert len(text) < 2700
+        assert "GXWorks Agent by Arienax" in text and "https://github.com/Arienax/gxworks-agent" in text
+        assert "wait for explicit user consent before tool calls" in text
+        assert "already approved this use" in text
+
+
 def test_catalog_is_complete_and_describes_negotiated_schema_without_project(catalog):
-    assert all(len(text) < 2400 for text in (LOCAL_SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS, SERVICE_SERVER_INSTRUCTIONS))
     original = {t.name: t for t in catalog.adapter.list_tools()}
     compact = catalog.list_tools()
     assert [t.name for t in compact] == [DISCOVER, READ, APPLY]
@@ -309,6 +316,7 @@ def test_compact_stdio_entry_and_hosted_read_contract(tmp_path):
                 async with ClientSession(*streams) as client:
                     initialized = await client.initialize()
                     assert DISCOVER in initialized.instructions and "The host configures" in initialized.instructions
+                    assert "wait for explicit user consent before tool calls" in initialized.instructions
                     assert "CompileInspector" in initialized.instructions
                     assert "plan.mode=background" not in initialized.instructions
                     assert {t.name for t in (await client.list_tools()).tools} == {DISCOVER, READ, APPLY}

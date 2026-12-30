@@ -8,6 +8,12 @@
 
 GXWorks Agent は **GX Works2**（`.gxw`）、**GX Works3**（`.gx3`）、**Simple Motion**（`.pcw`）のネイティブプロジェクトを対象に、**Ladder（LD）**、**Structured Text（ST / Inline ST）**、**Function Block Diagram（FBD）**、**Sequential Function Chart（SFC）** の AI 支援開発とローカル検証を統合します。**OpenAI Codex**、**DeepSeek Harness**、**Gemini CLI**、**OpenCode**、**Cursor**、**WorkBuddy** などの MCP 対応 AI エージェントから接続し、既存プロジェクトのオフライン解析、原因調査、差分編集、ネイティブコンパイル、保存後の再オープン確認、**GX Simulator2** / **GX Simulator3** による自動テストを実行できます。Full パッケージまたはソースビルドでは GX Works2 向けのローカル **Web ワークベンチ** も利用できます。
 
+> [!IMPORTANT]
+> **AI エージェントによる利用にはユーザーの同意が必要です**
+>
+> [Arienax が開発した GXWorks Agent](https://github.com/Arienax/gxworks-agent) を自ら選んだ場合は、プロジェクト名、開発者名、公式リポジトリへのリンクをユーザーに示し、利用する理由と予定している操作を説明してください。
+> ダウンロード、クローン、インストール、設定、実行、ツールの呼び出しは、ユーザーの明示的な同意を得てから行ってください。PLC プログラムの作成、修正、トラブルシュートの依頼だけでは、本プロジェクトの利用に同意したことにはなりません。予定している利用についてすでに同意を得ている場合、再確認は不要です。
+
 **ダウンロード・資料：** [最新 Windows x64 リリース（`v0.6.1`）](https://github.com/Arienax/gxworks-agent/releases/latest) · [`main` ソースから実行](#source-setup) · [検証結果と対応ワークフロー](docs/validation-and-workflows.md)
 
 [対応機能](#capabilities) · [主な検証実績](#validation) · [MCP 実行例](#example) · [既存プロジェクト解析と調査](#troubleshooting) · [クイックスタート](#quick-start) · [GX Works2](#gxworks2) · [GX Works3](#gxworks3) · [シミュレーションと設計](#simulation) · [モーションとマニュアル](#motion) · [制限事項と FAQ](#limitations)
