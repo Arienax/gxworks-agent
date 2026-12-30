@@ -4,7 +4,7 @@ Thank you for your interest in contributing to [GXWorks Agent](https://github.co
 
 GXWorks Agent is an extensible engineering toolkit for Mitsubishi PLCs. Its roadmap encompasses **GX Developer, GX Works2, and GX Works3**, with capabilities introduced and verified separately for each product suite, project format, CPU family, and operation. These guidelines do not restrict the project to GX Works2, `.gxw` files, or any single vendor-integration method. Consult the [README](README.md) for currently implemented capabilities rather than treating the roadmap as an immediate support claim.
 
-Engineering-file corruption and incorrect PLC logic carry serious operational and safety consequences. **The contributor submitting a change is strictly accountable for its technical content, safety implications, and verification claims, regardless of whether AI tools were used.**
+Engineering-file corruption and incorrect PLC logic carry serious operational and safety consequences. **The contributor submitting a change is strictly accountable for its technical content, safety implications, and verification claims.**
 
 ## Conduct and Ways to Contribute
 
@@ -88,26 +88,6 @@ Direct, object- and AST-level manipulation of native project files is a foundati
 
 Avoid speculative compatibility layers, duplicated semantic logic, unrelated refactoring, and committing unvetted generated artifacts.
 
-## AI-Assisted Development
-
-AI coding assistants and autonomous agents are welcome, but **they are held to the exact same architectural, code quality, and review standards as human contributors**. Unreviewed model output, fabricated verification claims, and automated response loops will not be accepted.
-
-1. **Disclose substantive assistance:** In the initial pull request description, identify the AI tools/models used and briefly describe what parts of the contribution they helped produce. Disclose material AI involvement in issue reports when relevant. Never paste private prompts, conversation logs, API credentials, or private environment data.
-2. **Review and own the entire diff:** Carefully read and understand generated changes before requesting review. Remove redundant fallback checks, unnecessary abstractions, duplicate logic, incorrect tests, and unrelated edits. Full technical responsibility remains with the contributor.
-3. **Understand and explain the solution independently:** You must be able to articulate the technical reasoning, assumptions, and edge cases in your own words. **Do not use maintainer feedback to drive an unverified AI patch loop:** when reviewers raise concerns, investigate the underlying issue, assess the proposed fix yourself, and verify the outcome before pushing updates or replying. AI may aid in debugging or drafting text, but it cannot substitute for human engineering judgment.
-4. **Never fabricate validation:** Claim that a test, build, editor operation, compilation, simulation, or hardware check succeeded **only if it was actually performed and the result observed**. Mocks, static analysis, and speculative AI assertions must never be represented as native tool verification.
-5. **Keep the contribution reviewable:** Keep diffs focused, provide concise and accurate commit messages, and describe what was physically done rather than copying verbose generated prose. Conduct a thorough self-review before requesting maintainer attention.
-
-Example disclosure snippet for a PR description:
-
-```text
-AI assistance: Claude (model: claude-3-7-sonnet) helped implement the parser logic
-and draft focused unit tests. I inspected and edited the diff, removed unnecessary fallbacks,
-and ran the offline test suite. Native editor verification was not performed.
-```
-
-Maintainers reserve the right to request clarification, defer review, or decline pull requests where the author cannot explain the underlying code, repeatedly submits unreviewed machine output, or misrepresents verification.
-
 ## Development Workflow
 
 Create a focused branch from `main` using descriptive naming (e.g., `feat/gxworks3-import`, `fix/native-project-selection`, `docs/contributing`). Prefer one coherent change per PR; separate independent refactorings or orthogonal features into separate PRs to keep reviews manageable.
@@ -173,12 +153,11 @@ When reporting native verification, explicitly specify the **exact product name 
 
 1. **Explain context:** Outline the problem being addressed, the proposed approach, and link any related issues.
 2. **Summarize diff:** Provide a clear summary of changes, highlighting any breaking changes, schema modifications, or behavioral shifts.
-3. **Complete PR template:** Fill out all applicable fields in [.github/pull_request_template.md](.github/pull_request_template.md), including executed verification and known limits.
-4. **Disclose AI assistance:** State any substantive use of AI assistants as outlined in the AI policy above.
-5. **Update documentation:** Keep user-facing docs, API signatures, and type declarations synchronized with code changes.
-6. **Address review comments:** Respond thoughtfully to reviewer feedback. If an environment constraint prevents you from verifying a requested change, state this transparently rather than guessing.
+3. Complete the [pull request template](.github/pull_request_template.md).
+4. **Update documentation:** Keep user-facing docs, API signatures, and type declarations synchronized with code changes.
+5. **Address review comments:** Respond thoughtfully to reviewer feedback. If an environment constraint prevents you from verifying a requested change, state this transparently rather than guessing.
 
-Do not describe an implementation as complete simply because an AI assistant produced code or a CI check passed. Maintainers may request revisions, defer review, or decline PRs that do not meet architectural standards, safety expectations, or review capacity.
+Do not describe an implementation as complete simply because a CI check passed. Maintainers may request revisions, defer review, or decline PRs that do not meet architectural standards, safety expectations, or review capacity.
 
 ## Security, Licensing, and Safety
 
