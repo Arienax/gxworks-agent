@@ -927,7 +927,7 @@ def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
 
     async def exercise(client, call, tools):
         ref = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
-        for data_type, category in [("ST_Missing", "VAR_INPUT"), ("ARRAY[0..3] OF INT", "VAR"),
+        for data_type, category in [("ST_Status", "VAR_INPUT"), ("ST_Missing", "VAR_INPUT"), ("ARRAY[0..3] OF INT", "VAR"),
                                     ("ARRAY[0..2] OF ST_RobotIn", "VAR_OUTPUT"), ("WORD", "VAR_INPUT"),
                                     ("TIME", "VAR"), ("STRING[16]", "VAR_OUTPUT"), ("BOOL", "VAR_IN_OUT"),
                                     ("ST_RobotIn", "VAR_IN_OUT")]:
@@ -951,7 +951,44 @@ def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
     _run(tmp_path, exercise)
 
 
-def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path, monkeypatch):
+def _structure_label_db(tmp_path, packet):
+    """Give the mock native save the derived globals and pins emitted by the XML writer."""
+    rows, cells, dimensions = [], [], []
+    fb = packet.find(".//{*}pou[@pouType='functionBlock']")
+    rows.append(("fb", -1, -1))
+    cells.append(("fb", -1, 2, fb.get("name"), 0))
+    for group, parent, category in (("g", packet.find(".//{*}globalVars"), "VAR_GLOBAL"),
+                                    ("fb", fb.find("./{*}interface/{*}inputVars"), "VAR_INPUT"),
+                                    ("fb", fb.find("./{*}interface/{*}outputVars"), "VAR_OUTPUT")):
+        for variable in parent.findall("./{*}variable"):
+            derived = variable.find("./{*}type//{*}derived")
+            if derived is None:
+                continue
+            index = len(rows)
+            rows.append((group, index, index))
+            cells.extend([(group, index, 1, category, 0), (group, index, 2, variable.get("name"), 0),
+                          (group, index, 3, derived.get("name"), 99)])
+            for axis, dim in enumerate(variable.findall("./{*}type/{*}array/{*}dimension"), 1):
+                start = int(dim.get("lower"))
+                dimensions.append((group, index, axis, start, int(dim.get("upper")) - start + 1))
+    return db(tmp_path, "structure-labels", """
+        CREATE TABLE ColumnDefineMst (ColumnID INTEGER);
+        CREATE TABLE ColumnMappingMst (LabelTypeID INTEGER);
+        CREATE TABLE LabelTbl (LabelID TEXT, LabelTypeID INTEGER);
+        CREATE TABLE RowTbl (LabelID TEXT, RowID INTEGER, RowNo INTEGER);
+        CREATE TABLE ColumnDataTbl (LabelID TEXT, RowID INTEGER, ColumnID INTEGER, ColumnStrValue TEXT, ColumnIntValue INTEGER);
+        CREATE TABLE ArrayInfoTbl (LabelID TEXT, RowID INTEGER, ArrayNo INTEGER, StartNo INTEGER, ArrayCount INTEGER);
+        CREATE TABLE RowRelationTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT);
+        CREATE TABLE DeviceAssignTbl (LabelID TEXT);
+        CREATE TABLE StructureLayerTbl (LabelID TEXT);
+        CREATE TABLE InstanceLayerTbl (LabelID TEXT);
+        INSERT INTO LabelTbl VALUES ('g',5122), ('fb',5126);
+    """, [("INSERT INTO RowTbl VALUES (?,?,?)", rows), ("INSERT INTO ColumnDataTbl VALUES (?,?,?,?,?)", cells),
+          ("INSERT INTO ArrayInfoTbl VALUES (?,?,?,?,?)", dimensions)])
+
+
+@pytest.mark.parametrize("input_type", ["ST_RobotIn", "ST_Status"])
+def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path, monkeypatch, input_type):
     from xml.etree import ElementTree as ET
     from gxworks3.project_xml import declaration_import_xml, ladder_mld_import_xml
     from tests.test_gx3_ladder_fb import _robot_call, _robot_declarations, project
@@ -959,6 +996,12 @@ def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path
     monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
     _mock_create(monkeypatch, blank_ladder(tmp_path))
     args = _robot_declarations()
+    if input_type == "ST_Status":
+        args["structs"].append(dict(name="ST_Status", fields=[dict(name="bEnable", data_type="BOOL")]))
+        args["global_labels"][0]["data_type"] = "ARRAY[0..2] OF ST_Status"
+        fb = args["new_pous"][0]
+        fb["local_labels"][0]["data_type"] = "ST_Status"
+        fb["rungs"] = [rung(contact("stIn.bEnable"), output("OUT", "stOut.bReady"))]
     local = [dict(name="RobotA", data_type="FB_RobotCtrl")]
     original = project()
     original.find(".//{*}pou[@name='MainPou']").set("name", "ProgPou")
@@ -967,10 +1010,11 @@ def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path
     def declare(self, before, saved, *, plc_model, stage_ladder_calls, **declarations):
         assert stage_ladder_calls and declarations == args
         packet = ET.fromstring(declaration_import_xml(original, plc_model, **declarations))
+        assert packet.find(".//{*}bodyMLD/{*}instruction").get("content") == "LD stIn.bEnable"
         original.find(".//{*}dataTypes").extend(packet.findall(".//{*}dataType"))
         original.find(".//{*}pous").append(packet.find(".//{*}pou"))
         original.find(".//{*}configuration").append(packet.find(".//{*}globalVars"))
-        saved.write_bytes(archive({**read_container(before).members, "declared.txt": b"registered"}))
+        saved.write_bytes(archive({**read_container(before).members, "LabelData.db": _structure_label_db(tmp_path, packet)}))
         stages.append("declarations")
         return SimpleNamespace(import_version=None)
 
@@ -980,7 +1024,7 @@ def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path
         _, _, lines, _ = ladder_mld_import_xml(original, ladder, cpu=plc_model, pou_name=pou_name,
                                                local_labels=local_labels)
         assert "MOVE g_stRB_In[1] RobotA.stIn" in lines and "MOVE RobotA.stOut g_stRB_Out[1]" in lines
-        assert "stIn IN:ST_RobotIn" in lines and "stOut OUT:ST_RobotOut" in lines
+        assert f"stIn IN:{input_type}" in lines and "stOut OUT:ST_RobotOut" in lines
         saved.write_bytes(archive({**read_container(before).members, "wired.txt": b"compiled"}))
         stages.append("ladder")
         return CompileAndReopenReceipt("passed", None,
@@ -1001,6 +1045,21 @@ def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path
         assert result["status"] == "passed" and result["compile_state"] == "compiled"
         assert stages == ["declarations", "ladder"]
         assert result["ladder_fb_readback"] == dict(compile="matched", cold_reopen="matched")
+        offset, rows = 0, []
+        while offset is not None:
+            page = await call("inspect_gx3_project", path=result["output_path"], include_declarations=True,
+                              offset=offset, limit=1)
+            rows.extend(page["declarations"])
+            assert page["next_offset"] in (None, offset + 1)
+            offset = page["next_offset"]
+        assert len(rows) == page["total_declarations"] == 4
+        shape = [dict(index=1, start=0, count=3)]
+        assert {r["name"]: (r["owner"], r["class_name"], r["data_type"], r["dimensions"]) for r in rows} == {
+            "g_stRB_In": (None, "VAR_GLOBAL", input_type, shape),
+            "g_stRB_Out": (None, "VAR_GLOBAL", "ST_RobotOut", shape),
+            "stIn": ("FB_RobotCtrl", "VAR_INPUT", input_type, []),
+            "stOut": ("FB_RobotCtrl", "VAR_OUTPUT", "ST_RobotOut", []),
+        }
 
     _run(tmp_path, exercise)
 

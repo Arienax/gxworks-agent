@@ -237,8 +237,11 @@ def _robot_declarations():
     structures = [
         dict(name="ST_RobotIn", fields=[dict(name="bEnable", data_type="BOOL"), dict(name="iCmd", data_type="INT"),
                                         dict(name="iHistory", data_type="ARRAY[0..1] OF INT")]),
-        dict(name="ST_RobotOut", fields=[dict(name="bReady", data_type="BOOL"), dict(name="iStatus", data_type="INT")]),
-        dict(name="ST_Machine", fields=[dict(name="stRobot", data_type="ST_RobotIn")]),
+        dict(name="ST_Detail", fields=[dict(name="iCount", data_type="INT")]),
+        dict(name="ST_RobotOut", fields=[dict(name="bReady", data_type="BOOL"), dict(name="iStatus", data_type="INT"),
+                                         dict(name="parts", data_type="ARRAY[0..1] OF ST_Detail")]),
+        dict(name="ST_Machine", fields=[dict(name="stRobot", data_type="ST_RobotIn"),
+                                        dict(name="stReply", data_type="ST_RobotOut")]),
     ]
     labels = [dict(name="g_stRB_" + side, data_type="ARRAY[0..2] OF ST_Robot" + side) for side in ("In", "Out")]
     fb = dict(name="FB_RobotCtrl", pou_type="function_block", language="ladder",
@@ -270,6 +273,25 @@ def _robot_xml(cpu, language="ladder"):
 def _robot_call(instance="RobotA", source="g_stRB_In[1]", target="g_stRB_Out[1]"):
     return dict(fb_call=dict(instance=instance, inputs=dict(bPermit="g_stRB_In[1].bEnable", stIn=source),
                              outputs=dict(stOut=target)))
+
+
+def _call_readback(original, rungs, local_labels=()):
+    report, body = plan_ladder_rungs(rungs, plc_model="FX5U")
+    assert report["status"] == "passed"
+    payload, caller, lines, _ = ladder_mld_import_xml(original, body, cpu="FX5U", pou_name="MainPou",
+                                                     local_labels=local_labels)
+    requested = ET.fromstring(payload)
+    actual = deepcopy(original)
+    pous = actual.find(".//{*}pous")
+    pous.remove(pous.find("./{*}pou[@name='MainPou']"))
+    pous.append(deepcopy(requested.find(".//{*}pou[@name='MainPou']")))
+    calls = tuple(row for row in body.instructions if isinstance(row, LadderFbCall))
+
+    def check():
+        return check_ladder_calls(original, requested, actual, caller, calls, "replace",
+                                  lambda rows: _normalized_mld(rows, "FX5U"))
+
+    return actual, lines, check
 
 
 @pytest.mark.parametrize("cpu", ["R04ENCPU", "FX5U"])
@@ -344,6 +366,85 @@ def test_ld_struct_bindings_require_an_element_or_label_of_the_declared_type(sou
         ladder_mld_import_xml(original, body, cpu="FX5U", pou_name="MainPou")
 
 
+def test_structure_pin_requires_the_named_type_even_when_members_match():
+    original = _robot_xml("FX5U")
+    types = original.find(".//{*}dataTypes")
+    clone = deepcopy(types.find("./{*}dataType[@name='ST_RobotIn']"))
+    clone.set("name", "ST_RobotInCopy")
+    types.append(clone)
+    original.find(".//{*}variable[@name='g_stRB_In']//{*}derived").set("name", "ST_RobotInCopy")
+    with pytest.raises(ValueError, match="expected ST_RobotIn, got ST_RobotInCopy"):
+        _call_readback(original, [_robot_call()])
+
+
+@pytest.mark.parametrize("target,where", [
+    ("g_stRB_Out[1]", ".//{*}globalVars"),
+    ("g_stRB_Out[1]", ".//{*}variable[@name='g_stRB_Out']"),
+    ("stMainOut", ".//{*}pou[@name='MainPou']//{*}localVars"),
+    ("stMachine.stReply", ".//{*}variable[@name='stMachine']"),
+    ("stMachine.stReply", ".//{*}variable[@name='stReply']"),
+])
+def test_structure_output_requires_a_writable_path_on_import_and_readback(target, where):
+    original = _robot_xml("FX5U")
+    rows = [_robot_call(target=target)]
+    actual, _, check = _call_readback(original, rows)
+    assert check()["call_count"] == 1
+    actual.find(where).set("constant", "true")
+    with pytest.raises(ValueError, match="writable"):
+        check()
+    original.find(where).set("constant", "true")
+    with pytest.raises(ValueError, match="writable"):
+        _call_readback(original, rows)
+
+
+def test_constant_structure_input_is_readable_but_expressions_are_not_output_labels():
+    original = _robot_xml("FX5U")
+    original.find(".//{*}globalVars").set("constant", "true")
+    _, _, check = _call_readback(original, [_robot_call(target="stMainOut")])
+    assert check()["call_count"] == 1
+    with pytest.raises(ValueError, match="constant-index element"):
+        _call_readback(original, [_robot_call(target="g_stRB_Out[idx+1]")])
+    interface = original.find(".//{*}pou[@name='MainPou']/{*}interface")
+    local = interface.find("{*}localVars")
+    target = local.find("./{*}variable[@name='stMainOut']")
+    local.remove(target)
+    ET.SubElement(interface, "{http://www.plcopen.org/xml/tc6_0201}constantVars").append(target)
+    with pytest.raises(ValueError, match="writable"):
+        _call_readback(original, [_robot_call(target="stMainOut")])
+
+
+@pytest.mark.parametrize("where,attribute,value", [
+    (".//{*}variable[@name='g_stRB_In']//{*}dimension", "lower", "1"),
+    (".//{*}variable[@name='g_stRB_In']//{*}derived", "name", "ST_RobotOut"),
+    (".//{*}variable[@name='g_stRB_Out']//{*}dimension", "upper", "3"),
+    (".//{*}variable[@name='bEnable']", "name", "bDifferent"),
+    (".//{*}variable[@name='iHistory']//{*}dimension", "upper", "4"),
+    (".//{*}dataType[@name='ST_Detail']//{*}variable", "name", "iChanged"),
+    (".//{*}variable[@name='localInputs']//{*}dimension", "lower", "1"),
+    (".//{*}variable[@name='stReply']", "name", "stChanged"),
+])
+def test_structure_readback_rejects_declaration_drift_with_identical_mld(where, attribute, value):
+    rows = [_robot_call(), _robot_call("RobotB", "localInputs[1]", "stMainOut"),
+            _robot_call(source="stMachine.stRobot")]
+    actual, lines, check = _call_readback(_robot_xml("FX5U"), rows, [
+        dict(name="localInputs", data_type="ARRAY[0..2] OF ST_RobotIn")])
+    assert check()["call_count"] == 3
+    actual.find(where).set(attribute, value)
+    assert ladder_mld_contents(actual.find(".//{*}pou[@name='MainPou']")) == lines
+    with pytest.raises(ValueError, match="declaration differs|expected ST_RobotIn"):
+        check()
+
+
+def test_readback_requires_unique_nested_types_and_ignores_unrelated_types():
+    actual, _, check = _call_readback(_robot_xml("FX5U"), [_robot_call()])
+    types = actual.find(".//{*}dataTypes")
+    types.find("./{*}dataType[@name='ST_Machine']//{*}variable[@name='stReply']").set("name", "ignored")
+    assert check()["call_count"] == 1
+    types.append(deepcopy(types.find("./{*}dataType[@name='ST_Detail']")))
+    with pytest.raises(ValueError, match="ambiguous native structure type"):
+        check()
+
+
 def test_structure_pin_does_not_enable_whole_arrays_library_fbs_or_fun_calls():
     original = _robot_xml("FX5U", "st")
     _, body = plan_ladder_rungs([_robot_call()], plc_model="FX5U")
@@ -364,6 +465,29 @@ def test_structure_pin_does_not_enable_whole_arrays_library_fbs_or_fun_calls():
                                                   result="D0"))], plc_model="FX5U")
     with pytest.raises(ValueError, match="unsupported LD pin type: DERIVED"):
         ladder_mld_import_xml(original, call, cpu="FX5U", pou_name="MainPou")
+
+
+def test_scalar_funcall_and_existing_st_word_dword_fb_preserve_native_transfers():
+    fun = dict(name="AddOne", pou_type="function", return_type="INT", st_text="AddOne := iRaw + 1;",
+               local_labels=[{"name": "iRaw", "data_type": "INT", "class": "VAR_INPUT"}])
+    fb = dict(name="WordPair", pou_type="function_block", st_text="wOut := wIn; dwOut := dwIn;",
+              local_labels=[{"name": prefix + suffix, "data_type": kind, "class": category}
+                            for suffix, category in (("In", "VAR_INPUT"), ("Out", "VAR_OUTPUT"))
+                            for prefix, kind in (("w", "WORD"), ("dw", "DWORD"))])
+    original = ET.fromstring(declaration_import_xml(project(), "FX5U", new_pous=[fun, fb], local_labels=[
+        dict(pou="MainPou", declarations=[dict(name="PairA", data_type="WordPair")])]))
+    _, lines, check = _call_readback(original, [
+        dict(fun_call=dict(function="AddOne", inputs=dict(iRaw="D0"), result="D1")),
+        dict(fb_call=dict(instance="PairA", inputs=dict(wIn="D2", dwIn="D4"),
+                          outputs=dict(wOut="D6", dwOut="D8")))])
+    assert lines == (
+        ";*;FUN BLK START", "LD TRUE", "MOV D0 iRaw", "FUNCALL AddOne", "iRaw IN:INT", "AddOne OUT:INT",
+        "LD TRUE", "MOV AddOne D1", ";*;FUN BLK END",
+        ";*;FB BLK START", "LD SM400", "OUT PairA.EN", "LD TRUE", "MOV D2 PairA.wIn", "LD TRUE",
+        "DMOV D4 PairA.dwIn", "FBCALL WordPair (PairA)", "EN IN:BOOL", "wIn IN:UINT_WORD", "dwIn IN:DWORD",
+        "ENO OUT:BOOL", "wOut OUT:UINT_WORD", "dwOut OUT:DWORD", "LD TRUE", "MOV PairA.wOut D6",
+        "LD TRUE", "DMOV PairA.dwOut D8", ";*;FB BLK END", "END")
+    assert check()["sites"] == [dict(instruction_index=16, instance="PairA", definition="WordPair", connected_pins=5)]
 
 
 @pytest.mark.parametrize("language", ["ladder", "st"])
@@ -434,17 +558,8 @@ def test_readback_rejects_same_type_structure_swap_inside_one_call():
     pins.append(other)
     row = _robot_call()
     row["fb_call"]["inputs"]["stOther"] = "g_stRB_In[2]"
-    _, body = plan_ladder_rungs([row], plc_model="FX5U")
-    payload, caller, _, _ = ladder_mld_import_xml(original, body, cpu="FX5U", pou_name="MainPou")
-    requested = ET.fromstring(payload)
-    actual = deepcopy(original)
+    actual, _, check = _call_readback(original, [row])
     main = actual.find(".//{*}pou[@name='MainPou']")
-    main.find("./{*}body")[1] = deepcopy(requested.find(".//{*}body/{*}addData"))
-
-    def check():
-        return check_ladder_calls(original, requested, actual, caller, body.instructions, "replace",
-                                  lambda rows: _normalized_mld(rows, "FX5U"))
-
     assert check()["connected_pins"] == 5
     main.find(".//{*}instruction[@content='MOVE g_stRB_In[1] RobotA.stIn']").set(
         "content", "MOVE g_stRB_In[2] RobotA.stIn")

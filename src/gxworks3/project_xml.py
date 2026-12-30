@@ -451,16 +451,16 @@ def _declaration_fields(node):
         return (element.tag, sorted(element.attrib.items()), (element.text or "").strip(),
                 tuple(shape(child) for child in element if child.tag != _tag("addData")))
 
-    def variables(parent):
-        if parent is None:
-            return ()
-        rows = []
-        for row in parent.findall(_tag("variable")):
-            comment = row.find(".//{*}variableComments/{*}comment[@number='7']/{*}html")
-            rows.append((row.get("name"), row.get("address"), shape(row.find(_tag("type"))),
-                         shape(row.find(_tag("initialValue"))), comment.text if comment is not None else None))
-        return tuple(rows)
+    def variable(row):
+        comment = row.find(".//{*}variableComments/{*}comment[@number='7']/{*}html")
+        return (row.get("name"), row.get("address"), shape(row.find(_tag("type"))),
+                shape(row.find(_tag("initialValue"))), comment.text if comment is not None else None)
 
+    def variables(parent):
+        return tuple(variable(row) for row in parent.findall(_tag("variable"))) if parent is not None else ()
+
+    if node.tag == _tag("variable"):
+        return variable(node)
     if node.tag == _tag("dataType"):
         return variables(node.find("./{*}baseType/{*}struct"))
     if node.tag == _tag("globalVars"):
@@ -735,18 +735,20 @@ def check_ladder_context(original, requested, actual):
 
 
 def _ld_variable(original, program, name, role):
-    local = program.findall("./{*}interface/*/{*}variable")
-    globals_ = original.findall("./{*}instances/{*}configurations/{*}configuration/{*}globalVars/{*}variable")
-    matches = [row for row in local if row.get("name", "").casefold() == name.casefold()]
+    def find(groups):
+        return [(group, row) for group in groups for row in group.findall(_tag("variable"))
+                if row.get("name", "").casefold() == name.casefold()]
+
+    matches = find(program.findall("./{*}interface/*"))
     if not matches:
-        matches = [row for row in globals_ if row.get("name", "").casefold() == name.casefold()]
+        matches = find(original.findall("./{*}instances/{*}configurations/{*}configuration/{*}globalVars"))
     if len(matches) != 1:
         raise ValueError(f"Select a unique local or global {role}: {name}.")
     return matches[0]
 
 
 def _ld_fb_instance(original, program, name):
-    variable = _ld_variable(original, program, name, "FB instance")
+    _, variable = _ld_variable(original, program, name, "FB instance")
     derived = variable.find("./{*}type/{*}derived")
     type_name = derived.get("name", "") if derived is not None else ""
     block = [pou for pou in original.findall("./{*}types/{*}pous/{*}pou[@pouType='functionBlock']")
@@ -757,31 +759,61 @@ def _ld_fb_instance(original, program, name):
 
 
 def _ld_structures(root):
-    return {node.get("name").casefold(): struct
-            for node in root.findall("./{*}types/{*}dataTypes/{*}dataType")
-            if node.get("name") and (struct := node.find("./{*}baseType/{*}struct")) is not None}
+    # A repeated name cannot identify a unique type, even if the last declaration matches.
+    types = {}
+    for node in root.findall("./{*}types/{*}dataTypes/{*}dataType"):
+        key = node.get("name", "").casefold()
+        if key:
+            types[key] = node if key not in types else None
+    return {key: node for key, node in types.items()
+            if node is not None and node.find("./{*}baseType/{*}struct") is not None}
+
+
+def _derived_names(node):
+    return {ref.get("name", "").casefold() for ref in node.findall(".//{*}type//{*}derived")}
+
+
+def _check_struct_definitions(structures, observed, used):
+    """Compare the types reachable from FB declarations and caller operands, including arrays of structures."""
+    checked, pending = set(), list(used)
+    while pending:
+        key = pending.pop()
+        if key in checked:
+            continue
+        checked.add(key)
+        before, after = structures.get(key), observed.get(key)
+        if before is None or after is None or before.get("name") != after.get("name"):
+            raise ValueError(f"Missing or ambiguous native structure type {key}.")
+        if _declaration_fields(before) != _declaration_fields(after):
+            raise ValueError(f"Native structure declaration differs for {before.get('name')}.")
+        pending.extend(_derived_names(before))
 
 
 def _ld_fb_enabled(pou):
     return pou.find("./{*}addData/{*}data/{*}pouProperties[@isEnEno='true']") is not None
 
 
-def _check_struct_operand(original, program, structures, operand, expected, pin):
+def _check_struct_operand(original, program, structures, operand, expected, pin, *, output):
     """Resolve a local/global label and its members. An array needs an explicit element."""
     path = structure_reference(operand)
     if not path:
         raise ValueError(f"{pin}: use a {expected} label or a single constant-index element, got {operand}.")
+    group, root = _ld_variable(original, program, path[0][0], f"structure label for {pin}")
+    container, row = group, root
     actual = ""
     for depth, (name, index) in enumerate(path):
-        if depth == 0:
-            row = _ld_variable(original, program, name, f"structure label for {pin}")
-        else:
-            fields = structures.get(actual.casefold())
-            members = [v for v in fields.findall(_tag("variable"))
-                       if v.get("name", "").casefold() == name.casefold()] if fields is not None else []
+        if depth:
+            definition = structures.get(actual.casefold())
+            container = definition.find("./{*}baseType/{*}struct") if definition is not None else None
+            members = [v for v in container.findall(_tag("variable"))
+                       if v.get("name", "").casefold() == name.casefold()] if container is not None else []
             if len(members) != 1:
                 raise ValueError(f"{pin}: missing or ambiguous structure member in {operand}.")
             row = members[0]
+        if output and (container.tag not in {_tag("localVars"), _tag("globalVars"), _tag("struct")} or
+                       any(node.get(attr, "").strip().casefold() in {"true", "1"}
+                           for node in (container, row) for attr in ("constant", "readOnly"))):
+            raise ValueError(f"{pin}: output requires a writable structure label, got {operand}.")
         dtype = row.find(_tag("type"))
         if dtype is None or len(dtype) != 1:
             raise ValueError(f"{pin}: cannot read the type of {operand}.")
@@ -798,6 +830,7 @@ def _check_struct_operand(original, program, structures, operand, expected, pin)
         actual = dtype[0].get("name", "")
     if actual.casefold() != expected.casefold():
         raise ValueError(f"{pin}: expected {expected}, got {actual or 'an invalid reference'} ({operand}).")
+    return (group.tag, group.get("name")), root
 
 
 @dataclass(frozen=True)
@@ -865,6 +898,7 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
     planned = _native_pou(requested, caller, "program")
     program = _native_pou(actual, caller, "program")
     structures, observed_structures = _ld_structures(original), _ld_structures(actual)
+    used_structures = set()
     lines = ladder_mld_contents(program)
     start = 0
     if mode == "append":
@@ -885,6 +919,7 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
             raise ValueError(f"FB instance or definition differs at {caller}[{site}].")
         inputs, outputs = _ld_fb_pins(definition, structures, allow_unconverted_fb=True)
         actual_inputs, actual_outputs = _ld_fb_pins(observed, observed_structures)
+        used_structures.update(_derived_names(definition) & structures.keys())
         pins = []
         for direction, declared, current, bindings in (("IN", inputs, actual_inputs, call.inputs),
                                                         ("OUT", outputs, actual_outputs, call.outputs)):
@@ -921,7 +956,14 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
             else:
                 src, dst = (value, alias) if incoming else (alias, value)
                 if pin.structure:
-                    _check_struct_operand(actual, program, observed_structures, value, pin.structure, alias)
+                    # The scoped import carries the requested locals. Globals stay in the original export.
+                    scope, root = _check_struct_operand(original, planned, structures, value, pin.structure, alias,
+                                                        output=not incoming)
+                    seen_scope, seen_root = _check_struct_operand(actual, program, observed_structures, value,
+                                                                  pin.structure, alias, output=not incoming)
+                    if scope != seen_scope or _declaration_fields(root) != _declaration_fields(seen_root):
+                        raise ValueError(f"Native root declaration differs for {alias}: {value}.")
+                    used_structures.update(_derived_names(root))
                     transfer = ("LD TRUE", f"MOVE {src} {dst}")
                 elif pin.kind == "BOOL":
                     transfer = (f"LD {src}", f"OUT {dst}")
@@ -939,6 +981,7 @@ def check_ladder_calls(original, requested, actual, caller, calls, mode, normali
         if len(summary) < 8:
             summary.append(dict(instruction_index=site, instance=instance, definition=fb, connected_pins=connected))
         start = right + 1
+    _check_struct_definitions(structures, observed_structures, used_structures)
     return dict(caller=caller, call_count=len(sites), connected_pins=total, sites=summary,
                 truncated=len(sites) > len(summary))
 
@@ -978,7 +1021,7 @@ def _ld_pin_moves(bindings, pins, owner, *, instance=None, reading=False, check_
             continue
         left, right = actual[name.casefold()], f"{instance}.{name}" if instance else name
         if pin.structure:
-            check_structure(left, pin.structure, right)
+            check_structure(left, pin.structure, right, output=reading)
         if reading:
             left, right = right, left
         yield from _ld_transfer(pin, left, right)
@@ -992,8 +1035,8 @@ def _ld_fb_call(original, program, call, structures):
     if not enabled and (call.enable or call.eno is not None):
         raise ValueError(f"{instance}'s FB declaration does not use EN/ENO.")
 
-    def check_structure(operand, expected, alias):
-        _check_struct_operand(original, program, structures, operand, expected, alias)
+    def check_structure(operand, expected, alias, *, output):
+        _check_struct_operand(original, program, structures, operand, expected, alias, output=output)
 
     yield ";*;FB BLK START"
     if enabled:
