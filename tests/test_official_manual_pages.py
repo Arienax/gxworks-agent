@@ -71,6 +71,7 @@ def test_mcp_reader_without_project(tmp_path, cached_pdf):
         assert data["cache_path"] == str(cached_pdf)
         assert data["total_pages"] == 2
         assert [page["pdf_page"] for page in data["pages"]] == [1, 2]
+        assert data["read_pages"] == [1, 2] and "verified_rules" not in data
         for page in data["pages"]:
             assert page["text"] == ""
             png = Path(page["image_path"]).read_bytes()

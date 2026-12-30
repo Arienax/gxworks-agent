@@ -531,6 +531,294 @@ def _names(result):
     return [c["name"] for c in result["candidates"] if c["kind"] == "instruction"]
 
 
+@pytest.mark.parametrize("cpu,language,stage,text,expected", [
+    ("FX3U", "ladder", "analysis", "双轴相对定位 X0 Y0 Y4 X1 Y1 Y5", ["RELATIVE_POSITIONING"]),
+    ("FX3U", "ladder", "generate", "双轴相对定位 X0 Y0 Y4 X1 Y1 Y5", ["RELATIVE_POSITIONING"]),
+    ("FX3UC", "ladder", "generate", "双轴相对定位 X0 Y0 Y4 X1 Y1 Y5", ["RELATIVE_POSITIONING"]),
+    ("FX3U", "ladder", "edit", "改为 dual-axis relative positioning x10 y12 y16 x11 y13 y17",
+     ["RELATIVE_POSITIONING"]),
+    ("FX5U", "ladder", "generate", "双轴绝对定位，完成后再启动其他设备", ["ABSOLUTE_POSITIONING"]),
+    ("FX3U", "st", "edit", "先回原点再做相对定位，两轴都到位后继续",
+     ["RELATIVE_POSITIONING", "ZERO_RETURN", "WAIT_ALL_DONE"]),
+])
+def test_motion_query_is_shared_by_analysis_generation_and_edit(cpu, language, stage, text, expected):
+    from application.generation_context import _build_knowledge_context
+    from knowledge.evidence import KnowledgeQuery
+    from knowledge.fact_queries import positioning_targets
+    from knowledge.mode import is_references_only
+    from knowledge.structured_facts import structured_fact_targets
+    from shared.model_context import technical_knowledge_coverage
+
+    planned = positioning_targets(text, plc_model=cpu, language=language)
+    assert [t["target"] for t in planned] == expected
+    assert structured_fact_targets(text, plc_model=cpu, language=language)["positioning"] == planned
+    assert [q["positioning_target"] for q in functional_queries(text) if q.get("positioning_target")] == expected
+    # The compiled packet can include implementation options and examples.
+    query = KnowledgeQuery("DVIT\n" + text, precompiled=True, metadata={
+        "target_mode": language, "capability_requirement": text,
+    })
+    context = _build_knowledge_context(query, plc_model=cpu, task_type=stage)
+    manifest = context.manifest
+    assert "failure" not in manifest
+    report = manifest["motion_retrieval"]
+    assert report["targets"] == expected
+    assert technical_knowledge_coverage(context)["motion_retrieval"]["targets"] == expected
+    assert report["read_pages"] == []
+    assert any(expected[0].lower() in ref["motion_topics"] for ref in report["manual_locations"])
+    # A homing owner's resource-conflict rule may refer to the interrupt
+    # instruction. That mention cannot become a retrieved call or chapter.
+    assert "DVIT" not in str(report)
+    assert not any(r.get("instruction_opcode") in {"DVIT", "DDVIT"} for r in manifest["records"])
+    if is_references_only():
+        assert not report["verified_rules"] and not manifest["records"]
+        assert {"target": expected[0], "reason": "manual_not_read"} in report["unresolved"]
+        return
+    assert manifest["structured_facts"]["targets"]["positioning"] == planned
+    assert not manifest["structured_facts"]["targets"]["instructions"]
+    assert {r["target"] for r in report["verified_rules"]} == set(expected) - {"WAIT_ALL_DONE"}
+    assert all(r["source_refs"] and r["opcode"] for r in report["verified_rules"])
+    assert all(r["target"] not in {s["target"] for s in report["verified_rules"]} for r in report["unresolved"])
+    discovery = manifest["capability_discovery"]
+    assert discovery["candidates"] and all("explicit" not in c["functions"] for c in discovery["candidates"])
+    assert all(c["_origin"] == "candidate" for c in discovery["candidates"])
+    if "WAIT_ALL_DONE" in expected:
+        assert any(item["target"] == "WAIT_ALL_DONE" for item in report["unresolved"])
+
+
+def test_english_axis_move_is_not_a_move_instruction():
+    from knowledge.analysis_router import instruction_reference_text
+    from knowledge.structured_facts import structured_fact_targets
+    for suffix in ("", " X0 Y0 Y4 X1 Y1 Y5"):
+        plan = structured_fact_targets("sequential two-axis move" + suffix, plc_model="FX3U", language="ladder")
+        assert not plan["instructions"]
+        assert plan["positioning"][0]["qualifiers"]["sequential"]
+    assert "MOVE D0 D2" in instruction_reference_text("sequential two-axis move, then MOVE D0 D2")
+    combined = structured_fact_targets("sequential two-axis move, then MOV D0 D2", plc_model="FX3U")
+    assert "MOV" in {r["opcode"] for r in combined["instructions"]}
+
+
+@pytest.mark.parametrize("text", [
+    "A轴和B轴相对定位", "Axis A and axis B, relative positioning",
+    "Dual-axis relative positioning x0 y0 and x1 y1",
+    "DUAL-AXIS RELATIVE POSITIONING X0 AND X1 CONTROL Y0 AND Y1",
+])
+def test_motion_labels_and_wiring_lists_do_not_name_instructions(text):
+    from knowledge.manual_locator import locate_manuals
+    from knowledge.query_vocabulary import exact_instruction_targets
+    from knowledge.structured_facts import structured_fact_targets
+    plan = structured_fact_targets(text, plc_model="FX3U", language="ladder")
+    assert not exact_instruction_targets(plan)["instructions"]
+    result = locate_manuals(text, plc_model="FX3U", language="ladder", top_k=1)
+    assert "relative_positioning" in result["references"][0]["motion_topics"]
+
+
+def test_motion_lookup_keeps_real_calls_and_final_punctuation():
+    from knowledge.fact_queries import scoped_fact_targets
+    from knowledge.structured_facts import structured_fact_targets
+    for text, expected in [("Dual-axis relative positioning with DRVI. No interrupt input.", {"DRVI"}),
+                           ("双轴定位，LD X0 AND X1", {"LD", "AND"})]:
+        plan = structured_fact_targets(text, plc_model="FX3U", language="ladder")
+        targets = scoped_fact_targets(text, plan, plc_model="FX3U", language="ladder")
+        assert set(targets["_instruction_origins"]) == expected
+        assert all(origin == "named" for origin in targets["_instruction_origins"].values())
+
+
+@pytest.mark.parametrize("edit", ["不需要定位控制", "no servo or positioning"])
+def test_withdrawing_motion_in_an_edit_does_not_restore_the_previous_instruction(edit):
+    from application.generation_context import _build_knowledge_context
+    from knowledge.analysis_router import route_analysis_request
+    spec = {"summary": "双轴相对定位", "selected_approach": {
+        "name": "相对定位", "generation_guide": "用 DRVI 实现相对定位",
+        "instruction_choices": [{"opcode": "DRVI", "role": "定位"}]}}
+    route = route_analysis_request(edit, confirmed_context=spec)
+    assert not route.motion.active and "DRVI" not in route.query_text
+    result = _build_knowledge_context(edit, task_type="edit", plc_model="FX3U", confirmed_context=spec)
+    manifest = result.manifest
+    assert "motion_retrieval" not in manifest
+    assert not any(r.get("instruction_opcode") == "DRVI" for r in manifest["records"])
+    assert not manifest.get("capability_discovery", {}).get("candidates")
+
+
+def test_motion_wiring_contract_and_qualifiers_remain_separate():
+    from knowledge.evidence import KnowledgeQuery
+    from knowledge.fact_queries import positioning_targets, scoped_fact_targets
+    profile = {"output_type": "transistor"}
+    q = KnowledgeQuery("FX3U-2HSY-ADP direction output fixed pair", metadata={"hardware_context": profile})
+    assert positioning_targets(q, plc_model="FX3U", language="ladder") == [
+        {"target": "DIRECTION_OUTPUT_ASSIGNMENT", "plc_model": "FX3U",
+         "products": ["FX3U-2HSY-ADP"], "hardware_context": profile}]
+    mixed = positioning_targets("双轴相对定位，Y0 的方向输出要固定配对吗？", plc_model="FX3U")
+    assert {t["target"] for t in mixed} == {"DIRECTION_OUTPUT_ASSIGNMENT", "RELATIVE_POSITIONING"}
+    assert next(t for t in mixed if t["target"] == "RELATIVE_POSITIONING")["qualifiers"]["multiple_axes"]
+    mixed = positioning_targets("双轴定位，Y0 的方向输出必须固定配对吗？", plc_model="FX3U")
+    assert {t["target"] for t in mixed} == {"DIRECTION_OUTPUT_ASSIGNMENT", "POSITIONING"}
+    assert not positioning_targets("DRVI direction signal ON/OFF timing", plc_model="FX3U")
+    assert positioning_targets("双轴相对定位", plc_model="FX3U")[0]["language"] == "ladder"
+    assert positioning_targets("ST 双轴相对定位", plc_model="FX3U")[0]["language"] == "st"
+    assert positioning_targets("SFC 双轴相对定位", plc_model="FX3U")[0]["language"] == "sfc"
+    text = "Y0 pulse output: must direction output be fixed to Y4?"
+    plan = {"positioning": positioning_targets(text, plc_model="FX3U", confirmed_spec={"hardware_context": profile})}
+    assert scoped_fact_targets(text, plan, plc_model="FX3U")["positioning"] == plan["positioning"]
+
+
+def test_process_search_keeps_confirmed_calls_separate_from_user_literals():
+    from application.generation_context import _build_knowledge_context
+    from knowledge.mode import is_references_only
+    spec = {"selected_approach": {"generation_contract": {"required_opcodes": ["BMOV"]}}}
+    context = _build_knowledge_context("双轴相对定位", plc_model="FX3U", confirmed_context=spec)
+    manifest = context.manifest
+    assert manifest["motion_retrieval"]["targets"] == ["RELATIVE_POSITIONING"]
+    assert not manifest["motion_retrieval"]["intent"]["literals"]
+    if is_references_only():
+        assert any("BMOV" in row["matched_targets"] for row in manifest["manual_references"])
+    else:
+        assert any(row.get("instruction_opcode") == "BMOV" and row["_origin"] == "selected"
+                   for row in manifest["records"])
+        assert all("explicit" not in row["functions"] for row in manifest["capability_discovery"]["candidates"])
+
+
+def test_motion_fact_gap_uses_the_requested_cpu_and_reports_missing_chapters():
+    from types import SimpleNamespace
+    from agent_runtime.manual_tools import _search_plc_manual
+    from agent_runtime.tool_errors import ToolPreconditionError
+    from knowledge.manual_locator import official_manual
+    from knowledge.scope import scope_matches
+    model = "R04CPU"
+    context = SimpleNamespace(plc_model=model, project={}, project_id=None, version=None,
+                              manual_fact_gap={"status": "no_facts_for_model", "missing_members": [model]})
+    result = _search_plc_manual(context, {"query": "双轴相对定位 X0 Y0 Y4 X1 Y1 Y5", "language": "ladder"})
+    assert result["mode"] == "references_only" and result["references"]
+    assert all(scope_matches(official_manual(r["manual_id"])["plc_models"], model) for r in result["references"])
+    with pytest.raises(ToolPreconditionError) as error:
+        _search_plc_manual(context, {"query": "双轴相对定位", "language": "ladder"})
+    assert error.value.code == "KNOWLEDGE_UNAVAILABLE"
+    for report in (result["motion_retrieval"], error.value.details["motion_retrieval"]):
+        assert {"target": "RELATIVE_POSITIONING", "reason": "no_matching_chapter"} in report["unresolved"]
+        assert not report["verified_rules"] and not report["read_pages"]
+
+
+@pytest.mark.parametrize("origin", ["advisory", "candidate"])
+def test_motion_advisory_identity_never_becomes_an_explicit_requirement(origin):
+    from application.generation_context import _build_knowledge_context
+    from knowledge.evidence import KnowledgeQuery
+    from knowledge.query_vocabulary import exact_instruction_targets
+    text = "双轴相对定位，路径必须是直线"
+    supplied = {"instructions": [{"opcode": "DVIT"}, {"opcode": "DRVI", "_origin": origin}],
+                "_instruction_origins": {"DVIT": origin}}
+    assert not exact_instruction_targets(supplied)["instructions"]
+    query = KnowledgeQuery("DRVI DVIT", precompiled=True, metadata={
+        "target_mode": "ladder", "capability_requirement": text, "structured_fact_targets": supplied})
+    context = _build_knowledge_context(query, plc_model="FX3U", task_type="generate")
+    report = context.manifest["motion_retrieval"]
+    assert not context.manifest.get("structured_facts", {}).get("targets", {}).get("instructions")
+    assert not any(r["target"] == "PATH_INTERPOLATION" for r in report["verified_rules"])
+    assert any(r["target"] == "PATH_INTERPOLATION" for r in report["unresolved"])
+    assert "DVIT" not in str(report)
+    candidates = context.manifest.get("capability_discovery", {}).get("candidates", [])
+    assert not any("explicit" in c["functions"] or "path_interpolation" in c["functions"] for c in candidates)
+    assert len(supplied["instructions"]) == 2
+
+
+def test_direct_python_motion_lookup_keeps_compiled_examples_out_of_exact_targets():
+    from knowledge.evidence import KnowledgeQuery
+    from knowledge.retriever import build_knowledge_context, retrieve_fact_aware_knowledge
+    from knowledge.structured_facts import structured_fact_targets
+    text = "双轴相对定位 X0 Y0 Y4 X1 Y1 Y5"
+    query = KnowledgeQuery("DVIT", precompiled=True,
+                           metadata={"capability_requirement": text, "target_mode": "ladder"})
+    plan = structured_fact_targets(query, plc_model="FX3U")
+    assert "DVIT" not in plan["_instruction_origins"]
+    rows = retrieve_fact_aware_knowledge(query, plc_model="FX3U", language="ladder")
+    assert all(r.get("instruction_opcode") != "DVIT" for r in rows)
+    context = build_knowledge_context(query, plc_model="FX3U", language="ladder")
+    report = context.manifest["motion_retrieval"]
+    assert report["targets"] == ["RELATIVE_POSITIONING"]
+    assert "DVIT" not in str(report)
+    assert not context.manifest.get("structured_facts", {}).get("targets", {}).get("instructions")
+
+
+def test_direct_and_application_motion_lookup_respect_withdrawal_in_a_legacy_plan():
+    from application.generation_context import _build_knowledge_context
+    from knowledge.evidence import KnowledgeQuery
+    from knowledge.fact_queries import positioning_targets
+    from knowledge.mode import is_references_only
+    from knowledge.retriever import build_knowledge_context
+    old = {"instructions": [{"opcode": "DRVI"}, {"opcode": "MOV"}],
+           "_instruction_origins": {"DRVI": "selected", "MOV": "named"},
+           "positioning": positioning_targets("双轴相对定位", plc_model="FX3U")}
+    query = KnowledgeQuery("DRVI MOV", precompiled=True, metadata={
+        "capability_requirement": "不要定位控制，改为 MOV D0 D1", "target_mode": "ladder",
+        "structured_fact_targets": old})
+    for build in (build_knowledge_context, _build_knowledge_context):
+        context = build(query, task_type="generate", plc_model="FX3U")
+        manifest = context.manifest
+        assert "failure" not in manifest and "motion_retrieval" not in manifest
+        if is_references_only():
+            assert any("MOV" in ref["matched_targets"] for ref in manifest["manual_references"])
+        else:
+            assert {r["opcode"] for r in manifest["structured_facts"]["targets"]["instructions"]} == {"MOV"}
+            assert not any(row.get("instruction_opcode") == "DRVI" for row in manifest["records"])
+    assert query.metadata["structured_fact_targets"] == old
+
+
+def test_motion_selected_call_and_named_call_are_distinct(scoped_recall):
+    from application.capability_context import augment_generation_knowledge
+    from knowledge.fact_queries import positioning_targets
+    from knowledge.retriever import discover_capabilities
+    from knowledge.structured_facts import resolve_positioning_records, structured_fact_targets
+    for text, expected in (("两轴相对定位", "selected"), ("两轴相对定位，用 drvi", "explicit")):
+        spec = {"selected_approach": {"instruction_choices": [{"opcode": "DRVI", "role": "相对定位"}]}}
+        manifest = augment_generation_knowledge(text, plc_model="FX3U", confirmed_spec=spec).manifest
+        candidate = next(c for c in manifest["capability_discovery"]["candidates"] if c["name"] == "DRVI")
+        assert set(candidate["functions"]) & {"selected", "explicit"} == {expected}
+    plan = structured_fact_targets("双轴相对定位", plc_model="FX3U", language="ladder")
+    rows = resolve_positioning_records(positioning_targets("双轴相对定位", plc_model="FX3U"), plc_model="FX3U")
+    assert rows and all(r.get("_origin") == "candidate" for r in rows)
+    discovery = discover_capabilities("双轴相对定位", plc_model="FX3U", explicit_targets=plan["instructions"])
+    assert discovery["candidates"] and all("explicit" not in c["functions"] for c in discovery["candidates"])
+    plan = structured_fact_targets("两轴相对定位，不用 DRVI", plc_model="FX3U", language="ladder")
+    rows = resolve_positioning_records(plan["positioning"], plc_model="FX3U")
+    assert all(row.get("instruction_opcode") not in {"DRVI", "DVIT"} for row in rows)
+    assert not resolve_positioning_records(plan["positioning"], plc_model="FX5U")
+    assert not resolve_positioning_records(plan["positioning"], plc_model="FX3U", language="st")
+    assert "DRVI" not in _names(scoped_recall("双轴相对定位，不用 DRVI"))
+    assert "DRVI" not in _names(scoped_recall("双轴定位，不要相对定位"))
+    assert "DRVA" not in _names(scoped_recall("双轴定位，不要绝对定位"))
+
+
+def test_motion_coverage_never_uses_a_heading_or_unverified_owner_as_a_rule():
+    import json
+    from knowledge.motion_evidence import instruction_rules
+    goals = [{"target": "RELATIVE_POSITIONING"}]
+    fact = {"dimension": "effects.documented_operation", "status": "source_verified",
+            "selection_applicability": "applicable", "verification": "source_checked",
+            "scope": {"forms": ["EXAMPLE"], "models": ["FX3U"], "languages": ["ladder"]},
+            "value": {"operation": "positioning", "reference": "relative"},
+            "sources": [{"manual_id": "test", "revision": "A", "pdf_pages": [42]}]}
+
+    def rules(cpu="FX3U", **changes):
+        packet = {"kind": "instruction", "content_origin": "authored_fact",
+                  "value": {"opcode": "EXAMPLE", "facts": [{**fact, **changes}]}}
+        row = {"instruction_opcode": "EXAMPLE", "section": "Relative positioning", "text": json.dumps(packet)}
+        return instruction_rules(row, goals, plc_model=cpu, language="ladder")
+
+    assert rules()[0]["opcode"] == "EXAMPLE"
+    assert not rules(status="declared_unverified") and not rules(verification="not_checked")
+    assert not rules(selection_applicability="unverified") and not rules(sources=[])
+    assert not rules(scope={**fact["scope"], "languages": ["st"]})
+    assert not rules(scope={**fact["scope"], "models": ["FX5U"]})
+    assert not rules(cpu="FX3U/FX3UC")
+    assert not rules(value={"operation": "interrupt_positioning", "reference": "relative"})
+    assert not rules(value={"operation": "positioning", "reference": "absolute"})
+    goals = [{"target": "POSITIONING", "qualifiers": {"excluded_actions": ["relative_positioning"]}}]
+    assert not rules()
+    assert rules(value={"operation": "positioning", "reference": "absolute"})
+    goals = [{"target": "PATH_INTERPOLATION", "qualifiers": {"path": "linear"}}]
+    assert not rules(value={"operation": "path_interpolation"})
+    assert not rules(value={"operation": "path_interpolation", "path": "circular"})
+    assert rules(value={"operation": "path_interpolation", "path": "linear"})
+
+
 @pytest.mark.parametrize("first, second, keys, names", [
     ("16 位传送", "32 位双字传送", ("move:16", "move:32"), ("MOV", "DMOV")),
     ("左移", "右移", ("shift:left", "shift:right"), ("SFL", "SFR")),

@@ -7,6 +7,8 @@
 from functools import lru_cache
 import re
 
+from knowledge.motion_intent import MOTION_TERMS, motion_intent
+
 
 # The first heading is preferred vocabulary. Other headings are searchable
 # alternatives used in different manual generations.
@@ -33,13 +35,7 @@ _DOMAINS = {
     ),
     "motion and counting": (
         ("手动脉冲发生器|手轮|脉冲发生器", "manual pulse generator"),
-        ("定位控制|定位", "positioning control"),
-        ("脉冲输出", "pulseoutput", "pulse output"),
-        ("加减速脉冲|加减速", "acceleration deceleration", "variable speed pulse"),
-        ("相对定位", "relative positioning", "incremental positioning"),
-        ("绝对定位", "absolute positioning"),
-        ("原点回归|回原点|回零|zero return|home position return", "homereturn", "opr hpr"),
-        ("寸动|点动", "jog"),
+        ("加减速", "acceleration deceleration", "variable speed pulse"),
         ("脉宽调制", "pwm", "pulse width modulation"),
         ("高速计数器|高速计数|hsc", "high speed counter"),
         ("计数器", "counter"),
@@ -221,9 +217,11 @@ def _aliases():
 _ALIAS_PATTERN, _ALIAS_HEADINGS = _aliases()
 
 
-def query_vocabulary(text):
+def query_vocabulary(text, *, motion=None):
     """Return literal and expanded terms, plus the primary heading phrases."""
-    normalized = text.casefold()
+    from knowledge.analysis_router import positive_requirement_text
+    motion = motion if motion is not None else motion_intent(text)
+    normalized = positive_requirement_text(text).casefold()
     weights = {}
     phrases = []
     pos = 0
@@ -239,6 +237,12 @@ def query_vocabulary(text):
                 weights[term] = max(weights.get(term, 0), 1.65 if not idx else 0.55)
     for word in words(normalized[pos:]):
         weights[word] = max(weights.get(word, 0), 1.0)
+    for role in motion.roles:
+        for heading in MOTION_TERMS[role]:
+            terms = tuple(dict.fromkeys(words(heading)))
+            phrases.append(terms)
+            for term in terms:
+                weights[term] = max(weights.get(term, 0), 1.65)
     # Bare AD/DA is normal notation in a mixed-language analog query.
     if "analog" in weights:
         described = weights.keys() & {"analoginput", "analogoutput"}

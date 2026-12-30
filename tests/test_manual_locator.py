@@ -534,6 +534,107 @@ def test_hosted_manual_lookup_without_project(tmp_path):
         session.close()
 
 
+@pytest.mark.parametrize("cpu, language", [
+    ("FX3U", "ladder"), ("FX3UC", "ladder"), ("FX3U/FX3UC", "ladder"),
+    ("FX3U", "st"), ("FX5U", "ladder"), ("FX5U", "st"),
+])
+@pytest.mark.parametrize("query", [
+    "双轴相对定位", "双轴相对定位 X0 Y0 Y4 X1 Y1 Y5",
+    "DUAL-axis Relative Positioning x10 y12 y14 x11 y13 y16, no interrupt input",
+])
+def test_motion_chapters_cover_action_before_io_without_interrupt(cpu, language, query):
+    from knowledge.manual_locator import manual_read_workflow, official_manual
+    from knowledge.scope import scope_matches
+    result = locate_manuals(query, plc_model=cpu, language=language, top_k=5)
+    report = result["motion_retrieval"]
+    assert report["targets"] == ["RELATIVE_POSITIONING"]
+    assert report["manual_locations"] and not report["read_pages"] and not report["verified_rules"]
+    refs = result["references"]
+    assert len(refs) <= 5 and len({r["source_ref"] for r in refs}) == len(refs)
+    assert len({(r["manual_id"], tuple(r["outline_path"])) for r in refs}) == len(refs)
+    assert all(scope_matches(official_manual(r["manual_id"])["plc_models"], cpu) for r in refs)
+    assert all(not re.search(r"DVIT|interrupt positioning", " ".join(r["outline_path"]), re.I) for r in refs)
+    action = [r for r in refs if "relative_positioning" in r.get("motion_topics", ())]
+    assert any(re.search(r"relative positioning|drive to increment|incremental positioning",
+                         " ".join(r["outline_path"]), re.I) for r in action)
+    assert any(r["manual_id"] == a["manual_id"] for a in action
+               for r in manual_read_workflow(refs)["page_requests"])
+    if cpu == "FX3U":
+        assert all((official_manual(r["manual_id"])["manual_type"] == "structured_instruction")
+                   == (language == "st") for r in action)
+        topics = {t for ref in refs for t in ref.get("motion_topics", ())}
+        assert {"hardware_applicability", "completion", "abnormal_end"} <= topics
+        if re.search(r"\bX\d+", query, re.I):
+            assert "io" in topics
+
+
+def test_motion_chapters_keep_exclusions_across_lines_and_respect_small_budgets():
+    for query in ("无中断输入\n相对定位 X0 Y0 Y4 X1 Y1 Y5", "双轴相对定位，不用 DVIT",
+                  "No interrupt input. Dual-axis relative positioning"):
+        result = locate_manuals(query, plc_model="FX3U", language="ladder", top_k=1)
+        ref, = result["references"]
+        assert "relative_positioning" in ref["motion_topics"]
+        assert "DVIT" not in str(ref["outline_path"])
+        assert any(g["reason"] == "outside_top_k" for g in result["motion_retrieval"]["unresolved"])
+    result = locate_manuals("双轴相对定位，外部中断输入 X1", plc_model="FX3U", language="ladder")
+    topics = {t for row in result["references"] for t in row.get("motion_topics", ())}
+    assert {"relative_positioning", "interrupt_positioning"} <= topics
+    assert not any({"relative_positioning", "interrupt_positioning"} <= set(r.get("motion_topics", ()))
+                   for r in result["references"])
+    banned = locate_manuals("两轴相对定位，不用 DRVI", plc_model="FX3U", language="ladder")
+    assert all("DRVI" not in row["section"].upper() for row in banned["references"])
+
+
+@pytest.mark.parametrize("text", ["step sequence state machine", "步进顺序控制，非步进电机",
+                                  "no servo or positioning", "D0 寄存器清零"])
+def test_non_motion_search_does_not_use_positioning_chapters(text):
+    result = locate_manuals(text, plc_model="FX3U", language="ladder")
+    assert "motion_retrieval" not in result
+    assert all(not re.search(r"positioning|zero return|drive to increment", r["section"], re.I)
+               for r in result["references"])
+
+
+def test_motion_lookup_preserves_the_request_when_the_catalog_is_missing(monkeypatch):
+    from knowledge.motion_manuals import matching_instruction_names
+    def missing():
+        raise FileNotFoundError()
+    monkeypatch.setattr("knowledge.manual_locator._catalog_key", missing)
+    result = locate_manuals("双轴相对定位", plc_model="FX3U", language="ladder")
+    report = result["motion_retrieval"]
+    assert not result["references"] and not report["verified_rules"]
+    assert {"target": "RELATIVE_POSITIONING", "reason": "catalog_unavailable"} in report["unresolved"]
+    assert not matching_instruction_names(["relative_positioning"], plc_model="FX3U", language="ladder")
+
+
+def test_motion_language_filters_use_the_table_role_and_keep_common_hardware():
+    from knowledge.motion_manuals import language_matches
+    for language in ("ladder", "st", "fbd", "sfc"):
+        assert language_matches({"section": "Output specifications"}, "positioning", language,
+                                structured_books=True)
+        for role in ("st", "sfc"):
+            assert language_matches({"table_role": role}, "structured_instruction", language,
+                                    structured_books=True) == (role == language)
+
+
+def test_motion_scope_gaps_and_interpolation_do_not_substitute_another_operation():
+    for model in ("R04CPU", "L02"):
+        result = locate_manuals("双轴相对定位 X0 Y0 Y4 X1 Y1 Y5", plc_model=model, language="ladder")
+        report = result["motion_retrieval"]
+        assert {"target": "RELATIVE_POSITIONING", "reason": "no_matching_chapter"} in report["unresolved"]
+        assert any("io" in row["motion_topics"] for row in report["manual_locations"])
+        assert not any(re.search(r"drive memory|incrementing \d+-bit|module failure|DVIT", r["section"], re.I)
+                       for r in result["references"])
+    query = "两轴共同启动"
+    start = locate_manuals(query, plc_model="FX5U", language="ladder")
+    assert not any("interpolation" in r["section"].lower() for r in start["references"])
+    assert any("simultaneous_start" in r.get("motion_topics", ()) for r in start["references"])
+    assert len({r["section"] for r in start["references"]}) == len(start["references"])
+    path = locate_manuals(query + "，路径必须是直线", plc_model="FX5U", language="ladder")
+    assert any("linear interpolation" in r["section"].lower() and "path_interpolation" in r["motion_topics"]
+               for r in path["references"])
+    assert not path["motion_retrieval"]["verified_rules"]
+
+
 @pytest.mark.parametrize("layout", ["flat", "resources"])
 def test_external_mount_and_runtime_status(monkeypatch, tmp_path, layout):
     from knowledge.dense import _model_path

@@ -32,11 +32,11 @@ def _source_knowledge(context, arguments, source, language, confirmed_spec, *, t
     if task_type == 'generate' and isinstance(confirmed_spec, Mapping):
         from plc.specification.approach import selected_implementation_text
         selected_query = selected_implementation_text(confirmed_spec.get('selected_approach') or {}) or None
-    query = _build_knowledge_query(arguments.get('user_requirement'),
-        confirmed_spec.get('summary') if task_type == 'generate' and isinstance(confirmed_spec, Mapping) else None,
-        selected_query, source)
+    summary = confirmed_spec.get('summary') if task_type == 'generate' and isinstance(confirmed_spec, Mapping) else None
+    requirement = arguments.get('user_requirement') or summary
+    query = _build_knowledge_query(arguments.get('user_requirement'), summary, selected_query, source)
     knowledge = _build_knowledge_context(KnowledgeQuery(query, precompiled=True,
-        metadata={'target_mode': language, 'capability_requirement': str(query),
+        metadata={'target_mode': language, 'capability_requirement': str(query), 'motion_requirement': requirement,
                   'selected_plan_query': selected_query,
                   'hardware_context': copy.deepcopy((confirmed_spec or {}).get('hardware_profile') or {})}),
         plc_model=context.plc_model, task_type=task_type, confirmed_context=confirmed_spec)

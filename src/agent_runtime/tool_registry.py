@@ -324,8 +324,10 @@ class ToolRegistry:
                         request = decoded['user_requirement']
                         language = document.get('target_mode')
                         if generation_lookup_requested(request, context.plc_model, target_mode=language):
-                            document['manual_references'] = locate_manuals(
-                                request, plc_model=context.plc_model, language=language)['references']
+                            located = locate_manuals(request, plc_model=context.plc_model, language=language)
+                            document['manual_references'] = located['references']
+                            if 'motion_retrieval' in located:
+                                document['motion_retrieval'] = located['motion_retrieval']
                     refs = (document.get('references') if name == 'search_plc_manual' else
                             document.get('manual_references') or inputs.get('manual_references'))
                     document['manual_workflow'] = manual_read_workflow(refs or [])

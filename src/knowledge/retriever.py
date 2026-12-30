@@ -213,12 +213,16 @@ def _residual_candidates(rows, targets, prefilters, task):
     """Scope legacy and hybrid hits before loading projected instruction bodies."""
     requested = {name for item in targets.get('instructions', ()) if (name := _fact_identity('instruction', item)[0])}
     excluded = set(targets.get('_excluded_instructions', ()))
+    motion = any(goal["target"] != "DIRECTION_OUTPUT_ASSIGNMENT" for goal in targets.get("positioning", ()))
     for row in rows:
         kind = row.get('fact_kind') or row.get('structured_fact_kind') or row.get('chunk_type')
         if kind in prefilters['exclude_structured_kinds'] and not (kind == 'error' and targets.get('errors')):
             continue
         op = _instruction_name(row)
         if op and (op in excluded or requested and op not in requested):
+            continue
+        if motion and kind in {"device", "device_family"} and row.get("fact_target") not in (
+                *targets.get("devices", ()), *targets.get("device_families", ())):
             continue
         if requested and task in {'generate', 'edit'} and kind == 'device':
             # Task devices and instruction dependencies have their own owners.
@@ -566,6 +570,8 @@ def retrieve_fact_aware_knowledge(
     from knowledge.mode import is_references_only
     if is_references_only():
         return []
+    from knowledge.fact_queries import process_lookup_query, scoped_fact_targets
+    query = process_lookup_query(query)
     from knowledge.scope import retrieval_plan, filter_records
     from knowledge.structured_facts import (
         compact_structured_fact_record,
@@ -614,8 +620,12 @@ def retrieve_fact_aware_knowledge(
     query_meta = getattr(query, 'metadata', {})
     # Functional expansion terms describe a source purpose. They are not
     # user-selected instruction identities (for example the word in word shift).
-    targets = (targets if targets is not None else {} if query_meta.get('semantic_function')
-               else structured_fact_targets(query, plc_model=plc_model, language=language))
+    if targets is None:
+        from knowledge.query_vocabulary import exact_instruction_targets
+        targets = {} if query_meta.get("semantic_function") else exact_instruction_targets(
+            structured_fact_targets(query, plc_model=plc_model, language=language))
+    else:
+        targets = scoped_fact_targets(query, targets, plc_model=plc_model, language=language)
     from knowledge.fact_corpus import resolve
     references = []
     if 'design' in reference_lanes:
@@ -626,8 +636,14 @@ def retrieve_fact_aware_knowledge(
         stored = {row.get('fact_target') for row in examples}
         references.extend(_external_timed_examples([target for target in example_targets if target not in stored],
                                                    plc_model=plc_model, task_type=task))
+    goals = targets.get("positioning") or ()
+    positioning = resolve_positioning_records(
+        goals, plc_model=plc_model, task_type=task, language=language,
+        excluded=targets.get('_excluded_instructions', ()), project_mode=project_mode,
+        instance_context=instance_context, version=version)
+    options = [row for row in positioning if row.get('_origin') == 'candidate']
     direct = [
-        *resolve_positioning_records(targets.get("positioning"), plc_model=plc_model, task_type=task),
+        *(row for row in positioning if row.get('_origin') != 'candidate'),
         *resolve_language_records(targets.get('language_features') or (), plc_model=plc_model, task_type=task),
         *resolve_instruction_records(
             targets.get("instructions") or (),
@@ -651,6 +667,12 @@ def retrieve_fact_aware_knowledge(
     ]
     from knowledge.fact_dependencies import related_device_facts
     direct = [{**row, '_origin': _target_origin(row, targets)} for row in direct]
+    if goals:
+        from knowledge.motion_evidence import instruction_rules
+        for row in direct:
+            if row.get('instruction_opcode') and (rules := instruction_rules(
+                    row, goals, plc_model=plc_model, language=language)):
+                row['motion_rules'] = rules
     dependencies = related_device_facts(direct, plc_model=plc_model, task_type=task)
     direct.extend({**row, '_origin': 'required_dependency'} for row in dependencies)
     direct = [
@@ -698,8 +720,16 @@ def retrieve_fact_aware_knowledge(
     from knowledge.structured_facts import merge_exact_records
     direct = [{**row, '_explicit_target': True} for row in merge_exact_records(direct, plc_model=plc_model)]
     seen = {str(row.get('id')) for row in direct}
-    residual_rows = select_ranked([row for row in broad if str(row.get('id')) not in seen], normalized_top_k)
-    return [*direct, *({**row, '_origin': 'residual'} for row in residual_rows)]
+    if not normalized_top_k:
+        return direct
+    if goals:
+        # Generic ranking can find another motion operation by the shared word
+        # "positioning". Only retain motion opcodes tied to a requested role.
+        from knowledge.motion_intent import LITERAL_NAMES
+        broad = [row for row in broad if _instruction_name(row) not in LITERAL_NAMES]
+    ranked = [*filter_records(options, lanes), *({**row, '_origin': 'residual'} for row in broad)]
+    residual_rows = select_ranked([row for row in ranked if str(row.get('id')) not in seen], normalized_top_k)
+    return [*direct, *residual_rows]
 
 def format_knowledge_reference(result, *, debug=False):
     """Format one evidence unit through the public knowledge facade."""
@@ -731,6 +761,8 @@ def build_knowledge_context(
     char_budget/token_budget parameters are accepted but no longer limit evidence.
     """
     from knowledge.evidence import KnowledgeContext, evidence_record, text_sha256, estimate_tokens, context_reference
+    from knowledge.fact_queries import process_lookup_query, scoped_fact_targets
+    query = process_lookup_query(query)
 
     task = normalize_text(task_type).casefold() or "generate"
     manifest = {"stage": task, "status": "empty_or_unavailable", "plc_model": plc_model,
@@ -846,7 +878,7 @@ def build_knowledge_context(
             and "instruction_fact_targets" in query_meta
         ):
             exact_targets["instructions"] = list(query_meta.get("instruction_fact_targets") or ())
-
+    exact_targets = scoped_fact_targets(query, exact_targets, plc_model=plc_model, language=language)
     if query_meta.get("capability_requirement") and query_meta.get("target_mode") == "ladder" and not query_meta.get("repair_scope"):
         from knowledge.query_vocabulary import literal_targets
         exact_targets = literal_targets(exact_targets, query_meta["capability_requirement"])
@@ -963,7 +995,7 @@ def build_knowledge_context(
     )
     manifest["fact_coverage"] = build_fact_coverage(
         exact_targets,
-        direct_results,
+        [*direct_results, *(row for row in broad_results if row.get("motion_rules"))],
         included_fact_ids,
         instruction_questions=instruction_questions,
         extra_requirements=[*(fact_report.get("operand_requirements") or ()),
@@ -989,6 +1021,12 @@ def build_knowledge_context(
     manifest['retrieval_coverage'] = retrieval_coverage(query, direct_results,
         plc_model=plc_model, targets=exact_targets, language=language, aspects=aspects,
         delivered_records=list(delivered_typed.values()))
+    if exact_targets.get("positioning"):
+        from knowledge.manual_locator import locate_manuals
+        from knowledge.motion_evidence import with_delivered_rules
+        located = locate_manuals(query, plc_model=plc_model, language=language, top_k=count)
+        if report := located.get("motion_retrieval"):
+            manifest["motion_retrieval"] = with_delivered_rules(report, manifest["records"])
     text = "\n\n".join(parts) if len(parts) > 1 else ""
     manifest.update(used_chars=len(text), context_sha256=text_sha256(text))
     manifest["used_tokens"] = estimate_tokens(text)
@@ -1005,7 +1043,9 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
     from knowledge.capability_discovery import coverage_order, discover, functional_queries, selected_purposes
     from knowledge.fact_corpus import resolve
     excluded = set(excluded_instructions) | excluded_instruction_names(requirement)
-    explicit_targets = [row for row in explicit_targets if row.get('opcode') not in excluded]
+    from knowledge.query_vocabulary import exact_instruction_targets
+    explicit_targets = [row for row in exact_instruction_targets({"instructions": explicit_targets})["instructions"]
+                        if row.get('opcode') not in excluded]
     requested = {row['opcode'] for row in explicit_targets}
 
     def lookup(opcodes):
@@ -1025,6 +1065,14 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
     from knowledge.query_vocabulary import resource_queries, selection_requested
     from knowledge.operation_recall import OperationRecall
     queries = functional_queries(requirement)
+    motion_rows = []
+    motion_roles = {q['function'] for q in queries if q.get('positioning_target')}
+    if motion_roles and target_mode != 'fbd':
+        from knowledge.fact_queries import positioning_targets
+        from knowledge.structured_facts import resolve_positioning_records
+        goals = positioning_targets(requirement, plc_model=plc_model, language=target_mode)
+        motion_rows = resolve_positioning_records(goals, plc_model=plc_model, language=target_mode,
+                                                   task_type="generate", excluded=excluded)
     comparison = for_analysis or selection_requested(requirement)
     if comparison:
         satisfied.clear()
@@ -1033,7 +1081,7 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
         operations = OperationRecall(requirement, plc_model, seeds, requested, excluded, comparison, queries)
         satisfied.difference_update(operations.needs)
         satisfied.update(operations.satisfied)
-    terms = list(dict.fromkeys(term for query in queries if query['function'] not in satisfied
+    terms = list(dict.fromkeys(term for query in queries if query['function'] not in satisfied | motion_roles
                               and not (operations and operations.handles(query['function']))
                               for term in (query['query'], *resource_queries(query.get('semantic_function', query['function'])))))
     scope = {'_excluded_instructions': sorted(excluded)}
@@ -1054,6 +1102,8 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
             # Exact relation lookups keep their original retrieval semantics.
             return retrieve_fact_aware_knowledge(query, **options)
         name = query.metadata.get('requested_function', function)
+        if name in motion_roles:
+            return filter_records(motion_rows, options.get('source_lanes'))[:options['top_k']]
         covered = name in satisfied
         indexed = operations and operations.handles(name)
         scoped = () if covered or indexed else resolve('function', [function], plc_model=plc_model, task_type='generate')
@@ -1075,8 +1125,9 @@ def discover_capabilities(requirement, *, plc_model="FX3U", target_mode="ladder"
                       explicit_targets=explicit_targets, catalog=catalog, queries=queries,
                       retrieve=recall, lookup=lookup,
                       relation_records=relation_records, relation_limit=relation_limit)
-    if operations and operations.needs:
+    if motion_roles or operations and operations.needs:
         result['candidates'] = coverage_order(result['candidates'], result['functions'])
+    if operations and operations.needs:
         result['recall_lanes'] = operations.lanes
         result['gaps'].extend(operations.gaps)
     return result

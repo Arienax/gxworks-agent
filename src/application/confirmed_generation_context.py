@@ -213,7 +213,9 @@ def build_confirmed_generation_context(
     fact_query = generation_fact_query(
         fact_requirement if task_type == "edit" or raw_request else "", projected, model,
     )
-    structured_targets = structured_fact_targets(fact_query, projected, plc_model=model)
+    from knowledge.query_vocabulary import exact_instruction_targets
+    structured_targets = exact_instruction_targets(
+        structured_fact_targets(fact_query, projected, plc_model=model, language="ladder"))
     selected = projected.get("selected_approach") or {}
     selected_plan_query = None
     if selected and task_type == "generate" and not raw_request and not repair_scope:
@@ -268,6 +270,10 @@ def build_confirmed_generation_context(
     # Reconcile after final budget compilation, not merely after retrieval.
     delivered_records = manifest.get('records') or (manifest.get('instruction_facts') or {}).get('records', [])
     delivered_ids = included_evidence_ids(knowledge_text, delivered_records)
+    if manifest.get("motion_retrieval"):
+        from knowledge.motion_evidence import with_delivered_rules
+        manifest["motion_retrieval"] = with_delivered_rules(
+            manifest["motion_retrieval"], [row for row in delivered_records if str(row["id"]) in delivered_ids])
     if isinstance(manifest.get("fact_coverage"), dict):
         manifest["fact_coverage"] = reconcile_fact_coverage(
             manifest["fact_coverage"],
@@ -291,6 +297,8 @@ def build_confirmed_generation_context(
         handoff["instruction_facts"] = copy.deepcopy(manifest["instruction_facts"])
     if isinstance(manifest.get("structured_facts"), dict):
         handoff["structured_facts"] = copy.deepcopy(manifest["structured_facts"])
+    if manifest.get("motion_retrieval"):
+        handoff["motion_retrieval"] = copy.deepcopy(manifest["motion_retrieval"])
     if isinstance(manifest.get("capability_discovery"), dict):
         from application.capability_context import reconcile_discovery
         handoff["capability_discovery"] = reconcile_discovery(manifest["capability_discovery"], knowledge_text,

@@ -130,6 +130,12 @@ Simulator2 按顺序逐点调用 `SetDevice`，多个地址可能跨扫描生效
 
 Python 可调用 `knowledge.retriever.discover_capabilities` 查看功能和备选。`recall_lanes` 标识选定属主、效果索引或词法检索的来源，`gaps` 保留未匹配或点名形式冲突。可选侧表的使用方法见[工艺召回](fact-task-projection.md#native-ladder-process-recall)。
 
+### 从运动工艺查找资料
+
+例如查询“双轴相对定位，X0 控制 Y0、Y4，X1 控制 Y1、Y5，两轴都到位后继续”。`search_plc_manual` 和 `get_design_context` 在 `document.motion_retrieval` 返回查询结果，直接生成可查看 `document.generation_input.knowledge_coverage.motion_retrieval`。两种知识模式共用 `intent` 和 `targets`。独立点位、共同启动、等待全部完成、轨迹插补和主从同步可以组合。单写“同步”时保留歧义，影响方案选择时再澄清。
+
+`manual_locations` 列出目标型号和语言对应的章节。按 `manual_workflow.page_requests` 调用 `read_official_manual_pages`，该次响应的 `data.read_pages` 记录交付了正文或图像的页码。搜索本身的 `read_pages` 为空。`verified_rules` 列出本次交付的、有来源且符合适用条件的操作规则。单轴动作的规则不能证明多轴协同、接线或硬件适用性。`unresolved` 区分尚未读页、未找到章节、名额不足及需要澄清的协同要求。检索候选保持 `candidate`，已选方案中的调用保留 `selected`，用户点名的调用才标记为 `explicit`。
+
 ### 梯形图的单扫描诊断
 
 当前程序的 `get_diagnostics`、`validate_project` 和 `validate_current_program` 可返回下列警告。精简模式按发现结果的 `via` 调用。对 GX3，`validate_gx3_ladder` 在网格或 bodyMLD 预检通过后检查可还原为有序指令的梯级，`lint_gx3_project` 检查执行顺序明确、可解析为同一序列的单程序 LD 网格。预检用 `warning_count` 与 `truncated` 标出摘要，工程检查可按 `next_offset` 翻页。

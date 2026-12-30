@@ -11,6 +11,7 @@ import sqlite3
 
 from knowledge.effect_index import indexed_effects
 from knowledge.instruction_effects import verified_effects
+from knowledge.motion_intent import MOTION_TERMS
 from knowledge.query_vocabulary import ProcessIntent, ROLE_ALIASES, ROLE_TERMS, process_intents
 from plc.target_identity import reference_target_identity, target_members
 
@@ -133,7 +134,10 @@ class OperationRecall:
         self.members = target_members(self.model) if self.model else ()
         self.excluded = excluded
         self.comparison = comparison
-        self.needs = process_intents(requirement) if self.members else {}
+        # Motion has scoped operation and resource facts, not data-transfer
+        # port profiles. Its candidates are selected by the positioning lookup.
+        self.needs = {k: i for k, i in process_intents(requirement).items()
+                      if i.role not in MOTION_TERMS} if self.members else {}
         self.lanes = {}
         self.gaps = []
         self.satisfied = set()
