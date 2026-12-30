@@ -81,13 +81,6 @@ APP_INSTR_EXACT_OPERAND_COUNTS = {
 }
 APP_INSTR_OPCODE_RE = re.compile(APP_INSTR_OPCODE_PATTERN, re.IGNORECASE)
 
-FX3U_BUILTIN_PULSE_OUTPUT_MAX_HZ = {
-    0: 100_000,
-    1: 100_000,
-    2: 100_000,
-}
-
-
 VALID_INPUT_TYPES = {
     "NO", "NC", "P", "RISING", "F", "FALLING",
     "COMPARE", "BLOCK_INPUT", "parallel_block",
@@ -134,6 +127,15 @@ WORD_ONLY_OPCODES = {
 
 class PLCJsonValidationError(ValueError):
     pass
+
+
+class MotionValidationError(PLCJsonValidationError):
+    """Keep the first failing path for exception-based full validators."""
+
+    def __init__(self, finding):
+        self.path = finding["path"]
+        self.observed_opcode = finding["opcode"]
+        super().__init__(f"{self.path}: {finding['message']}")
 
 
 class ValidationProfileUnavailableError(PLCJsonValidationError):
@@ -1972,261 +1974,6 @@ def _validate_unique_coils(rungs):
                 seen[address] = path
 
 
-def _extract_hardware_profile(confirmed_spec):
-    if not isinstance(confirmed_spec, dict):
-        return None
-    nested = confirmed_spec.get("hardware_profile")
-    if isinstance(nested, dict):
-        return nested
-    if any(
-        key in confirmed_spec
-        for key in (
-            "plc_family",
-            "cpu_full_model",
-            "output_type",
-            "control_method",
-            "motion_control_method",
-            "positioning_module_model",
-            "positioning_module_quantity",
-        )
-    ):
-        return confirmed_spec
-    return None
-
-
-def _profile_output_is_transistor(profile):
-    text = str(profile.get("output_type", "") or "").strip().casefold()
-    return "晶体管" in text or "transistor" in text
-
-
-def _profile_output_is_relay(profile):
-    text = str(profile.get("output_type", "") or "").strip().casefold()
-    return "继电器" in text or "relay" in text
-
-
-def _parse_decimal_k_constant(value):
-    if not isinstance(value, str):
-        return None
-    match = re.fullmatch(r"K([+-]?\d+)", value.strip(), re.IGNORECASE)
-    return int(match.group(1), 10) if match else None
-
-
-def _profile_has_high_speed_output_adapter(profile):
-    values = [profile.get("positioning_module_model", "")]
-    modules = profile.get("modules", [])
-    if isinstance(modules, (list, tuple, set)):
-        values.extend(modules)
-    elif modules:
-        values.append(modules)
-    text = " ".join(str(value or "") for value in values).casefold().replace(" ", "")
-    return any(
-        marker in text
-        for marker in ("fx3u-2hsy-adp", "2hsy-adp", "高速输出适配器")
-    )
-
-
-def _profile_high_speed_output_adapter_count(profile):
-    if not _profile_has_high_speed_output_adapter(profile):
-        return 0
-
-    explicit_count = profile.get("positioning_module_quantity")
-    try:
-        if explicit_count not in (None, ""):
-            return max(0, int(explicit_count))
-    except (TypeError, ValueError):
-        pass
-
-    model_value = str(profile.get("positioning_module_model", "") or "")
-    modules = profile.get("modules", [])
-    if isinstance(modules, (list, tuple, set)):
-        module_values = [str(value or "") for value in modules]
-    elif modules:
-        module_values = [str(modules)]
-    else:
-        module_values = []
-
-    matching_values = [model_value, *module_values]
-    for value in matching_values:
-        if "2hsy-adp" not in value.casefold().replace(" ", ""):
-            continue
-        for pattern in (
-            r"(?<![A-Za-z0-9])(?:x|×|\*)\s*(\d+)",
-            r"(\d+)\s*(?:pcs?|units?|blocks?|\u5757)",
-        ):
-            matched = re.search(pattern, value, flags=re.IGNORECASE)
-            if matched:
-                return max(1, int(matched.group(1)))
-
-    module_count = sum(
-        "2hsy-adp" in value.casefold().replace(" ", "")
-        for value in module_values
-    )
-    return max(1, module_count)
-
-
-def _validate_fx3u_pulse_hardware(rungs, confirmed_spec):
-    """Validate statically knowable base/adapter pulse-output constraints.
-
-    This check is intentionally activated only when a confirmed hardware
-    profile is supplied.  Old callers remain compatible, while generation and
-    repair paths that bind a confirmed spec can no longer emit pulse
-    instructions for a relay CPU without an adapter or an impossible pulse
-    output. Direction outputs are intentionally not fixed to a Y+4 mapping.
-    """
-
-    profile = _extract_hardware_profile(confirmed_spec)
-    if profile is None:
-        return
-    family = str(profile.get("plc_family", "") or "").strip().upper()
-    if family and family != "FX3U":
-        _fail(
-            "$.confirmed_spec.hardware_profile.plc_family",
-            f"hardware profile {family!r} does not match selected PLC model FX3U",
-        )
-
-    adapter_count = _profile_high_speed_output_adapter_count(profile)
-    has_high_speed_adapter = adapter_count > 0
-    if adapter_count >= 2:
-        pulse_output_max_hz = {0: 200_000, 1: 200_000, 2: 200_000, 3: 200_000}
-    elif adapter_count == 1:
-        pulse_output_max_hz = {0: 200_000, 1: 200_000}
-        if _profile_output_is_transistor(profile):
-            pulse_output_max_hz[2] = FX3U_BUILTIN_PULSE_OUTPUT_MAX_HZ[2]
-    else:
-        pulse_output_max_hz = FX3U_BUILTIN_PULSE_OUTPUT_MAX_HZ
-
-    for rung_idx, rung in enumerate(rungs):
-        for branch_idx, branch in enumerate(rung.get("branches", [])):
-            for output_idx, output in enumerate(branch.get("outputs", [])):
-                if output.get("type") != "APP_INSTR":
-                    continue
-                opcode = str(output.get("opcode", "") or "").strip().upper()
-                spec = DEFAULT_INSTRUCTION_REGISTRY.resolve(opcode, cpu="FX3U")
-                capability = (
-                    spec.pulse_output
-                    if spec is not None
-                    and spec.contract_coverage().get("hardware_applicability")
-                    == "source_verified"
-                    else None
-                )
-                if capability is None:
-                    continue
-                path = (
-                    f"$.rungs[{rung_idx}].branches[{branch_idx}]"
-                    f".outputs[{output_idx}]"
-                )
-                operands = output.get("operands", [])
-                frequency_indexes = capability.frequency_operand_indexes
-                pulse_output_index = capability.pulse_output_operand_index
-                direction_output_index = capability.direction_output_operand_index
-                required_index = max(
-                    (pulse_output_index,)
-                    + frequency_indexes
-                    + (
-                        (direction_output_index,)
-                        if direction_output_index is not None
-                        else ()
-                    )
-                )
-                if len(operands) <= required_index:
-                    _fail(
-                        f"{path}.operands",
-                        f"{opcode} does not contain the operands required to "
-                        "validate its FX3U pulse output",
-                    )
-
-                # Missing output-type metadata is optional. Reject only an
-                # explicit contradiction supplied by the user.
-                if _profile_output_is_relay(profile) and not has_high_speed_adapter:
-                    _fail(
-                        f"{path}.opcode",
-                        f"{opcode} requires an FX3U transistor-output CPU or a "
-                        "confirmed high-speed output adapter; hardware_profile "
-                        "reports confirmed relay output without such an adapter",
-                    )
-
-                method = str(
-                    profile.get("motion_control_method")
-                    or profile.get("control_method")
-                    or ""
-                ).strip()
-                if method and method != "pulse":
-                    _fail(
-                        f"{path}.opcode",
-                        f"{opcode} conflicts with confirmed control_method "
-                        f"{method!r}; confirm pulse control before generating "
-                        "a high-speed pulse instruction",
-                    )
-
-                pulse_device = parse_device_address(
-                    operands[pulse_output_index], "FX3U"
-                )
-                if (
-                    pulse_device is None
-                    or pulse_device[0] != "Y"
-                    or pulse_device[1] not in pulse_output_max_hz
-                ):
-                    if (
-                        pulse_device is not None
-                        and pulse_device[0] == "Y"
-                        and pulse_device[1] in {2, 3}
-                        and adapter_count == 1
-                    ):
-                        _fail(
-                            f"{path}.operands[{pulse_output_index}]",
-                            f"{opcode} pulse output Y{pulse_device[1]} requires "
-                            "two confirmed FX3U-2HSY-ADP adapters for 200 kHz; "
-                            "one adapter provides the Y0/Y1 high-speed axes",
-                        )
-                    allowed = (
-                        "Y0, Y1, Y2, or Y3"
-                        if adapter_count >= 2
-                        else "Y0 or Y1"
-                        if adapter_count == 1 and _profile_output_is_relay(profile)
-                        else "Y0, Y1, or Y2"
-                    )
-                    _fail(
-                        f"{path}.operands[{pulse_output_index}]",
-                        f"{opcode} FX3U pulse output must be {allowed} for the "
-                        "confirmed hardware profile",
-                    )
-                pulse_index = pulse_device[1]
-
-                if direction_output_index is not None:
-                    direction_device = parse_device_address(
-                        operands[direction_output_index], "FX3U"
-                    )
-                    if (
-                        direction_device is None
-                        or direction_device[0] != "Y"
-                    ):
-                        _fail(
-                            f"{path}.operands[{direction_output_index}]",
-                            f"{opcode} direction output must be a valid FX3U Y device",
-                        )
-                    if direction_device[1] == pulse_index:
-                        _fail(
-                            f"{path}.operands[{direction_output_index}]",
-                            f"{opcode} direction output must not reuse pulse output "
-                            f"Y{pulse_index}",
-                        )
-
-                max_hz = pulse_output_max_hz[pulse_index]
-                for frequency_index in frequency_indexes:
-                    frequency = _parse_decimal_k_constant(
-                        operands[frequency_index]
-                    )
-                    if frequency is None:
-                        continue
-                    if abs(frequency) > max_hz:
-                        _fail(
-                            f"{path}.operands[{frequency_index}]",
-                            f"{opcode} constant frequency {frequency} Hz "
-                            f"exceeds the confirmed Y{pulse_index} "
-                            f"range (absolute value <= {max_hz} Hz)",
-                        )
-
-
 def _confirmed_hardware_strings(confirmed_spec):
     """Return only hardware-bound values, excluding unrelated requirement prose."""
 
@@ -2512,9 +2259,19 @@ def validate_ladder_full(
     confirmed_spec=None,
     *,
     require_catalogued_instructions=True,
+    motion_diagnostics=None,
 ):
+    from plc.motion_diagnostics import analyze_motion, fx3_validation_target
+    # GXW stores a shared CPU menu. Apply the confirmed member before the
+    # owner's numeric bounds, so a sibling cannot reject this CPU's speed.
+    plc_model = fx3_validation_target(plc_model, confirmed_spec)
     _validate_ladder_structure(data, plc_model,
                               require_catalogued_instructions=require_catalogued_instructions)
+    # Collect before other engineering checks can fail, but preserve the
+    # exception priority of full validation for existing callers.
+    motion = analyze_motion(data["rungs"], plc_model, confirmed_spec)
+    if motion_diagnostics is not None:
+        motion_diagnostics.extend(motion)
     from plc.ordered_source import break_context_findings, chk_context_findings, cj_context_findings
     context_networks = [{'id': 'N' + str(index + 1).zfill(4), 'rung_id': rung['rung_id'], 'ladder': rung}
                         for index, rung in enumerate(data['rungs'])]
@@ -2545,8 +2302,10 @@ def validate_ladder_full(
     _validate_timer_semantics(data, plc_model)
     _validate_same_scan_set_reset_toggle(data["rungs"])
     _validate_instruction_completion_placement(data["rungs"], plc_model)
+    for finding in motion:
+        if finding["severity"] == "error":
+            raise MotionValidationError(finding)
     if plc_model == "FX3U":
-        _validate_fx3u_pulse_hardware(data["rungs"], confirmed_spec)
         _validate_fx3u_analog_instruction_hardware(data["rungs"], confirmed_spec)
     selected_approach = (
         confirmed_spec.get("selected_approach")

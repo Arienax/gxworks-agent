@@ -143,6 +143,35 @@ def test_selected_approach_does_not_reopen_functional_alternatives(monkeypatch):
     assert spec == before
 
 
+@pytest.mark.parametrize("direct", [True, False])
+def test_motion_wire_and_handoff_preserve_the_same_operation_scope(direct):
+    from application.confirmed_generation_context import build_confirmed_generation_context, build_direct_generation_context
+    from application.generation_agent import _compact_wire_renderer
+    from application.generation_wire import expand_context_document
+    from knowledge.mode import is_references_only
+    text = "双轴相对定位，X0、X1 控制第一轴 Y0、Y4，X2、X3 控制第二轴 Y1、Y5"
+    renderer = _compact_wire_renderer("FX3U", direct=direct)
+    if direct:
+        context = build_direct_generation_context(text, "FX3U", wire_renderer=renderer)
+    else:
+        context = build_confirmed_generation_context({
+            "summary": text, "plc_model": "FX3U",
+            "selected_approach": {"name": "双轴相对定位", "approach_id": "point_control"},
+        }, "FX3U", wire_renderer=renderer)
+    payload = expand_context_document(json.loads(context.wire_packet["messages"][1]["content"]))
+    reports = [payload["knowledge_coverage"]["motion_retrieval"], context.handoff["motion_retrieval"]]
+    for report in reports:
+        assert report["targets"] == ["RELATIVE_POSITIONING"] and report["read_pages"] == []
+        assert any("relative_positioning" in r["motion_topics"] for r in report["manual_locations"])
+        assert {r["target"] for r in report["verified_rules"]} == (
+            set() if is_references_only() else {"RELATIVE_POSITIONING"})
+    if not is_references_only():
+        assert not context.handoff["structured_facts"]["targets"]["instructions"]
+        requirements = context.handoff["fact_coverage"]["requirements"]
+        assert any(r["target"] == "RELATIVE_POSITIONING" and r["status"] == "candidate_evidence"
+                   for r in requirements)
+
+
 def test_confirmed_generation_retrieves_facts_for_the_selected_behavior():
     from application.confirmed_generation_context import build_confirmed_generation_context
     from application.generation_agent import _compact_wire_renderer

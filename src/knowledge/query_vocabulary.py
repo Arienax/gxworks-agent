@@ -8,6 +8,7 @@ from functools import lru_cache
 from dataclasses import dataclass
 
 from knowledge.mode import resolve_knowledge_resource
+from knowledge.motion_intent import LITERAL_NAMES, MOTION_TERMS, motion_intent
 
 
 UP_DOWN_COUNTER = r"加减计数|增减计数|双向计数|可逆计数|up[ /-]*down\s+count"
@@ -49,6 +50,7 @@ def resource_queries(function):
 # These describe a process role, not a preferred mnemonic. Width inferred
 # from a total/accumulator is a tie-break only. An explicit width is a filter.
 ROLE_TERMS = {
+    **{name: " ".join(terms) for name, terms in MOTION_TERMS.items()},
     "move": "scalar data transfer copy source destination",
     "block_move": "block move copy consecutive devices",
     "fill": "fill move replicate same value consecutive destinations",
@@ -198,11 +200,38 @@ def process_intents(query):
             if name in intents:
                 name += f':{len(intents) + 1}'
         intents[name] = intent
+    for role in motion_intent(query).roles:
+        intents[role] = ProcessIntent(role)
     return intents
+
+
+def exact_instruction_targets(targets):
+    """Advisory identities can rank options but never request an exact call."""
+    origins = targets.get("_instruction_origins") or {}
+    options = {"advisory", "candidate"}
+    instructions = targets.get("instructions") or ()
+    def advisory(row):
+        if not isinstance(row, dict):
+            return False
+        name = row.get("opcode")
+        # A caller may pass the list on its own, without the parallel map.
+        if row.get("target_resolution") == "declared_manual_alias" and (
+                name in LITERAL_NAMES or motion_intent(row.get("requested_alias")).active):
+            return True
+        return any(isinstance(origin, str) and origin.casefold() in options for origin in (
+            origins.get(name), row.get("_origin"), row.get("origin"), row.get("target_resolution")))
+
+    retained = [row for row in instructions if not advisory(row)]
+    if len(retained) == len(instructions):
+        return targets
+    return {**targets, "instructions": retained,
+            "_instruction_origins": {t["opcode"]: origins[t["opcode"]] for t in retained
+                                     if isinstance(t, dict) and t.get("opcode") in origins}}
 
 
 def literal_targets(targets, requirement):
     """Descriptive owner aliases suggest a role, not a user-selected width."""
+    targets = exact_instruction_targets(targets)
     instructions = targets.get("instructions") or ()
     if not any(t.get("target_resolution") == "declared_manual_alias" for t in instructions):
         return targets

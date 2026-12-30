@@ -151,6 +151,8 @@ def assemble_analysis_prompt(user_request, *, plc_model, confirmed_context=None,
     # The exact lookup can be narrowed to addresses/opcodes. Discovery still
     # needs the whole process description before a representation is chosen.
     query_metadata = {"target_mode": target_mode}
+    if route.motion.active:
+        query_metadata["motion_requirement"] = user_request
     if route.mode != "pinned":
         query_metadata["capability_requirement"] = route.query_text
         selection = discovery_requirement(user_request, confirmed_context)
@@ -168,6 +170,10 @@ def assemble_analysis_prompt(user_request, *, plc_model, confirmed_context=None,
         deltas.append(ANALYSIS_VFD_PROMPT)
     if "motion" in route.topics:
         deltas.append(ANALYSIS_MOTION_PROMPT)
+        if "path_interpolation" in route.motion.coordination:
+            deltas.append("用户要求轨迹插补。两条独立的点位运动即使共同启动，也不能证明满足轨迹约束。请核对目标型号的插补能力。")
+        if route.motion.needs_clarification:
+            deltas.append("多轴“同步”的含义影响选型时，请澄清是共同启动、同时到位、轨迹插补还是主从跟随。")
         deltas.extend(ANALYSIS_MOTION_FAMILY_PROMPTS[name] for name in route.motion_families
                       if name in ANALYSIS_MOTION_FAMILY_PROMPTS)
     mode_prompt = ANALYSIS_DESIGN_PROMPT if route.include_design else ANALYSIS_DIRECT_PROMPT

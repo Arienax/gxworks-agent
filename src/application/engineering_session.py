@@ -33,7 +33,7 @@ from application.workspace import (
     default_state_dir, read_json, record_id,
 )
 from storage.session import default_workspace_dir
-from gxw.protection import GXWProtectionError
+from application.offline_project import PROTECTION_ERRORS
 
 
 SESSION_TOOL_NAMES = (
@@ -675,7 +675,7 @@ class EngineeringSession:
             return self._error(call, "PERMISSION_DENIED", str(error))
         except KeyError as error:
             return self._error(call, "RESOURCE_NOT_FOUND", str(error))
-        except GXWProtectionError as error:
+        except PROTECTION_ERRORS as error:
             return self._error(call, error.code, str(error))
         except ValueError as error:
             return self._error(call, "CONTEXT_UNAVAILABLE", str(error))

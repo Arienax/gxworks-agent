@@ -50,9 +50,14 @@ def gxw_with_protection(code):
     return replace_project_stream(raw, 'projectlist.xml', updated)[0]
 
 
+@pytest.fixture(params=[ERROR_CODE, BLOCK_ERROR_CODE, UNKNOWN_ERROR_CODE])
+def error_code(request):
+    return request.param
+
+
 @pytest.fixture
-def upload():
-    return encoded(gxw_with_protection(ERROR_CODE))
+def upload(error_code):
+    return encoded(gxw_with_protection(error_code))
 
 
 def encoded(raw):
@@ -63,15 +68,15 @@ def directory_state(root):
     return {path.relative_to(root): path.read_bytes() if path.is_file() else None for path in root.rglob('*')}
 
 
-def test_inspection_rejects_protection_before_registering_a_source(upload):
+def test_inspection_rejects_protection_before_registering_a_source(upload, error_code):
     inspection = ProgramInspectionService()
     with pytest.raises(GXWProtectionError) as rejected:
         inspection.inspect_gxw_project(data_base64=upload, program=PROGRAM)
-    assert rejected.value.code == ERROR_CODE
+    assert rejected.value.code == error_code
     assert inspection._sources == {}
 
 
-def test_gxw_file_service_rejects_inspection_and_import_without_saving(tmp_path, upload):
+def test_gxw_file_service_rejects_inspection_and_import_without_saving(tmp_path, upload, error_code):
     workbench = WorkbenchService(tmp_path / 'workspace', tmp_path / 'state', model_factory=lambda: (None, {}))
     workbench.start()
     try:
@@ -79,7 +84,7 @@ def test_gxw_file_service_rejects_inspection_and_import_without_saving(tmp_path,
         for operation in (workbench.gxw_files.inspect, workbench.gxw_files.import_project):
             with pytest.raises(GXWProtectionError) as rejected:
                 operation(data_base64=upload, program=PROGRAM)
-            assert rejected.value.code == ERROR_CODE
+            assert rejected.value.code == error_code
             assert workbench.projects.list_projects() == []
             assert workbench.proposals.list() == []
             assert directory_state(workbench.projects.workspace) == before
@@ -89,16 +94,15 @@ def test_gxw_file_service_rejects_inspection_and_import_without_saving(tmp_path,
 
 
 @pytest.mark.parametrize('operation', ['inspect_upload', 'read_snapshot', 'libraries_snapshot'])
-def test_fbd_snapshot_services_reject_protection(operation):
-    raw = gxw_with_protection(ERROR_CODE)
+def test_fbd_snapshot_services_reject_protection(operation, error_code):
+    raw = gxw_with_protection(error_code)
     source = encoded(raw) if operation == 'inspect_upload' else raw
     with pytest.raises(GXWProtectionError) as rejected:
         getattr(fbd, operation)(source)
-    assert rejected.value.code == ERROR_CODE
+    assert rejected.value.code == error_code
 
 
-@pytest.mark.parametrize('error_code', [ERROR_CODE, BLOCK_ERROR_CODE, UNKNOWN_ERROR_CODE])
-def test_web_reports_protection_without_saving(tmp_path, error_code):
+def test_web_reports_protection_without_saving(tmp_path, error_code, upload):
     pytest.importorskip('httpx')
     from fastapi.testclient import TestClient
     from integrations.mcp.service_client import ApplicationServiceClient
@@ -108,7 +112,6 @@ def test_web_reports_protection_without_saving(tmp_path, error_code):
     workbench = WorkbenchService(workspace, state, model_factory=lambda: (None, {}))
     origin = 'http://127.0.0.1:8765'
     token = 'protected-gxw-test'
-    upload = encoded(gxw_with_protection(error_code))
     app = create_app(workspace, state_dir=state, origin=origin, agent_token=token, service=workbench)
     with TestClient(app, base_url=origin, headers={'Origin': origin, 'Authorization': f'Bearer {token}'}) as client:
         existing = workbench.create_project(name='FBD import target', target_mode='fbd')
@@ -149,16 +152,17 @@ def test_web_reports_protection_without_saving(tmp_path, error_code):
         assert not (state / 'fbd_commands').exists()
 
 
-def reject_mcp_upload(adapter, tool, upload, *, error_code=ERROR_CODE, call_id=None, **arguments):
-    result = adapter.call_tool(tool, {'data_base64': upload, **arguments}, call_id or tool)
+def reject_mcp_input(adapter, tool, error_code, *, call_id=None, **arguments):
+    result = adapter.call_tool(tool, arguments, call_id or tool)
     payload = json.loads(result.content[0].text)
     assert result.is_error and payload['ok'] is False, (tool, payload)
     assert payload['error']['code'] == error_code, (tool, payload)
-    assert not {'data', 'proposal_id', 'version_id'} & payload.keys()
+    assert not payload['error'].get('next_actions')
+    assert not {'data', 'source_ref', 'proposal_id', 'version_id'} & payload.keys()
     assert adapter.session.inspection._sources == {}
 
 
-def test_mcp_reports_protection_without_registering_or_saving(tmp_path, upload):
+def test_mcp_reports_protection_without_registering_or_saving(tmp_path, upload, error_code):
     pytest.importorskip('mcp')
     from integrations.mcp.local_adapter import LocalMCPToolAdapter
 
@@ -167,8 +171,16 @@ def test_mcp_reports_protection_without_registering_or_saving(tmp_path, upload):
         workbench = session.service
         before = directory_state(session.workspace)
 
-        reject_mcp_upload(adapter, 'inspect_gxw_project', upload, program=PROGRAM)
-        reject_mcp_upload(adapter, 'import_gxw_project', upload, program=PROGRAM)
+        raw = base64.b64decode(upload)
+        path = tmp_path / 'protected.gxw'
+        path.write_bytes(raw)
+        for tool in ('inspect_gxw_project', 'import_gxw_project'):
+            for key, value in [('path', str(path)), ('data_base64', upload)]:
+                reject_mcp_input(adapter, tool, error_code, call_id=f'{tool}-{key}', program=PROGRAM, **{key: value})
+        review = tmp_path / 'review'
+        reject_mcp_input(adapter, 'export_project_review', error_code, path=str(path), output_dir=str(review))
+        assert not review.exists()
+        assert path.read_bytes() == raw
         assert session.project_id is None and session.version_id is None
         assert workbench.projects.list_projects() == []
         assert workbench.proposals.list() == []
@@ -179,10 +191,10 @@ def test_mcp_reports_protection_without_registering_or_saving(tmp_path, upload):
                                    'target_mode': 'fbd', 'generation_mode': 'direct'}, 'create-project')
         assert not result.is_error, result.content
         before = directory_state(session.workspace)
-        reject_mcp_upload(adapter, 'read_fbd_project', upload, call_id='read-fbd-without-program')
-        reject_mcp_upload(adapter, 'read_fbd_project', upload, program=PROGRAM)
-        reject_mcp_upload(adapter, 'read_fbd_libraries', upload, include_source=True)
-        reject_mcp_upload(adapter, 'create_fbd_candidate', upload, operation='import', program=PROGRAM)
+        reject_mcp_input(adapter, 'read_fbd_project', error_code, data_base64=upload, call_id='read-fbd-without-program')
+        reject_mcp_input(adapter, 'read_fbd_project', error_code, data_base64=upload, program=PROGRAM)
+        reject_mcp_input(adapter, 'read_fbd_libraries', error_code, data_base64=upload, include_source=True)
+        reject_mcp_input(adapter, 'create_fbd_candidate', error_code, data_base64=upload, operation='import', program=PROGRAM)
         assert session.version_id is None
         assert workbench.projects.project(session.project_id)['versions'] == []
         assert workbench.proposals.list() == []
@@ -190,7 +202,7 @@ def test_mcp_reports_protection_without_registering_or_saving(tmp_path, upload):
 
 
 @pytest.mark.parametrize('mode', ['st', 'sfc'])
-def test_mcp_rejects_protected_st_and_sfc_uploads(tmp_path, monkeypatch, upload, mode):
+def test_mcp_rejects_protected_st_and_sfc_uploads(tmp_path, monkeypatch, upload, mode, error_code):
     pytest.importorskip('mcp')
     from integrations.mcp.local_adapter import LocalMCPToolAdapter
 
@@ -204,8 +216,9 @@ def test_mcp_rejects_protected_st_and_sfc_uploads(tmp_path, monkeypatch, upload,
         staging = tmp_path / 'candidate-staging'
         staging.mkdir()
         monkeypatch.setattr(tempfile, 'tempdir', str(staging))
-        reject_mcp_upload(adapter, f'read_{mode}_project', upload, program=PROGRAM)
-        reject_mcp_upload(adapter, f'create_{mode}_candidate', upload, operation='import', program=PROGRAM)
+        reject_mcp_input(adapter, f'read_{mode}_project', error_code, data_base64=upload, program=PROGRAM)
+        reject_mcp_input(adapter, f'create_{mode}_candidate', error_code, data_base64=upload,
+                         operation='import', program=PROGRAM)
         assert session.version_id is None
         assert session.service.projects.project(session.project_id)['versions'] == []
         assert session.service.proposals.list() == []
@@ -213,15 +226,36 @@ def test_mcp_rejects_protected_st_and_sfc_uploads(tmp_path, monkeypatch, upload,
         assert list(staging.iterdir()) == []
 
 
-@pytest.mark.parametrize('error_code', [BLOCK_ERROR_CODE, UNKNOWN_ERROR_CODE])
-def test_mcp_preserves_block_password_and_unknown_protection_codes(tmp_path, error_code):
-    pytest.importorskip('mcp')
-    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+def test_protected_project_rejected_before_offline_edit_or_review(error_code):
+    from application.offline_project import inspect_project_container
+    from application.project_review import review_bytes
+    from gxw.offline_edit import edit_offline_project
 
-    with EngineeringSession(tmp_path / 'workspace', state_dir=tmp_path / 'state') as session:
-        adapter = LocalMCPToolAdapter(session)
-        before = directory_state(session.workspace)
-        reject_mcp_upload(adapter, 'inspect_gxw_project', encoded(gxw_with_protection(error_code)),
-                          error_code=error_code, program=PROGRAM)
-        assert session.project_id is None and session.version_id is None
-        assert directory_state(session.workspace) == before
+    raw = gxw_with_protection(error_code)
+    for operation in (inspect_project_container, review_bytes, lambda data: edit_offline_project(data, [])):
+        with pytest.raises(GXWProtectionError) as rejected:
+            operation(raw)
+        assert rejected.value.code == error_code
+
+
+def test_bound_editor_refuses_before_accessing_the_window(tmp_path, error_code, monkeypatch):
+    from gxworks2 import live_st
+    from gxworks2.live_ladder_ui import LiveLadderWindow
+
+    path = tmp_path / 'saved.gxw'
+    raw = gxw_with_protection(error_code)
+    path.write_bytes(raw)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('A protected editor reached the desktop')
+
+    monkeypatch.setattr(live_st.NativeEngineeringDriver, 'attach', unexpected)
+    ladder = LiveLadderWindow(None, program='MAIN')
+    monkeypatch.setattr(ladder, '_frame', unexpected)
+    for run in (lambda: live_st.read_st_source(1, path, 'FX3U', 'MAIN'),
+                lambda: live_st.edit_st_selection(1, path, 'FX3U', 'MAIN', 'X0', 'X1', prefix='', suffix=''),
+                lambda: ladder.inspect_live_ladder_target(None, project_path=path, program_name='MAIN', activate=True)):
+        with pytest.raises(GXWProtectionError) as rejected:
+            run()
+        assert rejected.value.code == error_code
+    assert path.read_bytes() == raw

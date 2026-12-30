@@ -53,7 +53,7 @@ internal sealed class GxWorks3Failure : Exception
 
 internal sealed class GxWorks3Adapter
 {
-    private const int Protocol = 1;
+    private const int Protocol = 2;
     private readonly string workspace;
     private readonly string cancellation;
     private readonly StreamWriter results;
@@ -146,7 +146,7 @@ internal sealed class GxWorks3Adapter
     private void Execute(GxWorks3Request request)
     {
         if (request == null || request.protocol != Protocol)
-            throw new GxWorks3Failure("unsupported_protocol", "Expected GX Works3 adapter protocol 1.");
+            throw new GxWorks3Failure("unsupported_protocol", "Expected GX Works3 adapter protocol " + Protocol + ".");
         switch (request.operation)
         {
             case "catalog":
@@ -180,6 +180,7 @@ internal sealed class GxWorks3Adapter
                 ProjectFile(request.project_path, ".gx3", true);
                 ProjectFile(request.declaration_import_path, ".xml", true);
                 break;
+            case "check_protection":
             case "inspect_cold":
                 ProjectFile(request.project_path, ".gx3", true);
                 break;

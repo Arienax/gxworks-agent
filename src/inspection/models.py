@@ -517,6 +517,8 @@ def normalize_finding(
     ).to_dict()
     supplied_id = _clean_text(payload.get("finding_id") or payload.get("id"))
     normalized["finding_id"] = supplied_id or _stable_finding_id(normalized)
+    if source == "local" and category == "motion" and isinstance(payload.get("motion_diagnostic"), Mapping):
+        normalized["motion_diagnostic"] = dict(payload["motion_diagnostic"])
     return normalized
 
 

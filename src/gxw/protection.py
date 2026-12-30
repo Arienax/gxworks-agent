@@ -8,6 +8,7 @@ from __future__ import annotations
 import struct
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
+from pathlib import Path
 
 from .container import CompoundFile
 from .models import GXWFormatError
@@ -132,6 +133,18 @@ def inspect_gxw_protection(outer: Mapping[str, bytes], nested: Mapping[str, byte
 
 def assert_gxw_unprotected(outer: Mapping[str, bytes], nested: Mapping[str, bytes]) -> None:
     inspect_gxw_protection(outer, nested)
+
+
+def check_project_access(source: str | Path | bytes) -> bytes:
+    """Return the checked snapshot so later reads need not reopen a mutable path."""
+    try:
+        raw = source if isinstance(source, bytes) else Path(source).expanduser().read_bytes()
+        open_unprotected_hdb(CompoundFile(raw))
+        return raw
+    except GXWProtectionError:
+        raise
+    except (OSError, ValueError, struct.error, IndexError):
+        raise _unknown("unreadable_project") from None
 
 
 class _Streams(Mapping):

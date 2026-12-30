@@ -215,6 +215,7 @@ def _support_matches(function, record, packet):
 
 def functional_queries(requirement):
     from knowledge.analysis_router import positive_requirement_text
+    from knowledge.motion_intent import MOTION_TERMS
     text = positive_requirement_text(requirement)
     # A periodic scan clock is not program iteration or a time-based timer.
     if re.search(_PURPOSE_TERMS["scan_clock"], text, re.I) or re.search(r"扫描.{0,12}(?:时钟|循环)|循环时钟", text):
@@ -231,6 +232,10 @@ def functional_queries(requirement):
     from knowledge.query_vocabulary import ROLE_TERMS, matching_entries, process_intents, selection_requested
     for entry in matching_entries(text):
         name, terms = entry['function'], entry['terms']
+        if name in MOTION_TERMS:
+            # Motion roles come from the scoped process intent below. A
+            # generic "positioning" synonym must not add a competing lane.
+            continue
         if name == 'task_execution' and not any(
                 phrase.casefold() in text.casefold() for phrase in entry['phrases']
                 if not re.search(r'首扫|首次扫描|first[ _-]scan', phrase, re.I)):
@@ -238,7 +243,7 @@ def functional_queries(requirement):
             # interrupt/task instruction. Device definitions are resolved separately.
             continue
         queries[name] = queries.get(name, 'PLC') + ' ' + terms
-    needs = process_intents(text)
+    needs = process_intents(requirement)
     functions = {intent.function for intent in needs.values()}
     if "range_shift" in functions and "shift" not in functions:
         queries.pop("shift", None)
@@ -252,6 +257,7 @@ def functional_queries(requirement):
     if selection_requested(text) and not re.search(r"区间|范围|大小|数值|上下限|比较触点", text):
         queries.pop("compare", None)
     specific = [{'function': name, 'query': 'PLC ' + ROLE_TERMS[intent.role],
+                 **({'positioning_target': intent.role.upper()} if intent.role in MOTION_TERMS else {}),
                  **({'semantic_function': intent.function} if name != intent.function else {})}
                 for name, intent in needs.items()]
     return specific + [{'function': name, 'query': query} for name, query in queries.items() if name not in functions]
@@ -259,7 +265,7 @@ def functional_queries(requirement):
 
 def coverage_order(candidates, functions):
     """Keep named calls, then cover distinct roles before offering variants."""
-    ordered = [c for c in candidates if "explicit" in c["functions"]]
+    ordered = [c for c in candidates if {"explicit", "selected"}.intersection(c["functions"])]
     seen = {c["id"] for c in ordered}
     covered = {role for c in ordered for role in c["functions"]}
     for function in [*functions, "project_catalog"]:
@@ -431,6 +437,9 @@ def _instruction_card(opcode, plc_model, record, *, target_mode=None):
 def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalog=(), retrieve, lookup=None,
              relation_records=(), relation_limit=0, queries=None):
     from knowledge.structured_facts import authored_packet
+    from knowledge.motion_intent import MOTION_TERMS
+    from knowledge.query_vocabulary import exact_instruction_targets
+    explicit_targets = exact_instruction_targets({"instructions": explicit_targets})["instructions"]
     if queries is None:
         queries = functional_queries(requirement)
     candidates, seen, gaps = [], {}, []
@@ -449,11 +458,12 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
 
     for target in explicit_targets or ():
         op = str(target.get("opcode") or "")
+        origin = "selected" if target.get("_origin") == "selected" else "explicit"
         card = _instruction_card(op, plc_model, {}, target_mode=target_mode)
         if target_mode != "fbd":
-            add(card, "explicit")
+            add(card, origin)
         if card is None:
-            gaps.append({"function": "explicit", "target": op, "reason": "not_available_in_registry_scope"})
+            gaps.append({"function": origin, "target": op, "reason": "not_available_in_registry_scope"})
     def recall(query):
         from knowledge.evidence import KnowledgeQuery
         function = query['function']
@@ -475,6 +485,8 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
         role = query.get('semantic_function', function)
         recall_function = _RECALL_FUNCTION.get(role, role)
         ranked.append((function, role, hits))
+        if role in MOTION_TERMS:
+            continue
         for record in hits:
             opcode = str(record.get('instruction_opcode') or '').upper()
             if not opcode or target_mode == 'fbd' or record.get('_effect_match'):
@@ -504,7 +516,10 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
                 continue
             if _conflicts_with_purpose(role, record.get('section')):
                 continue
-            if record.get('_effect_match'):
+            if role in MOTION_TERMS:
+                matched = any(rule["target"] == role.upper() and rule["opcode"] == op
+                              for rule in record.get("motion_rules", ()))
+            elif record.get('_effect_match'):
                 matched = True
             elif op in purposes:
                 matched = role in purposes[op]
@@ -570,7 +585,8 @@ def discover(requirement, *, plc_model, target_mode, explicit_targets=(), catalo
         names = {str(c["name"]).upper() for c in candidates if c["kind"] == "project_callable"}
         for target in explicit_targets or ():
             if str(target.get("opcode") or "").upper() not in names:
-                gaps.append({"function": "explicit", "target": target.get("opcode"),
+                gaps.append({"function": "selected" if target.get("_origin") == "selected" else "explicit",
+                             "target": target.get("opcode"),
                              "reason": "not_in_current_language_catalog"})
     result = {"version": "functional-discovery-v1", "target_mode": target_mode,
             "functions": [q["function"] for q in queries], "queries": queries,

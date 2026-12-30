@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from dataclasses import dataclass
 from shared.i18n import tr
 from plc.specification.parameters import hardware_parameter_id, parameter_is_applicable
 from plc.specification.approach import (
@@ -617,12 +618,21 @@ def parameter_values(spec):
     bound = {}
     parameters = (spec or {}).get("parameters", []) or []
     for index, parameter in enumerate(parameters):
-        if not isinstance(parameter, dict) or not parameter_is_applicable(parameter, parameters):
+        if not isinstance(parameter, dict):
+            continue
+        if not parameter_is_applicable(parameter, parameters):
+            if field := hardware_parameter_id(parameter, QUESTION_IDS):
+                indices[f"@inactive:{field}"] = index
             continue
         name = str(parameter.get("name", "")).strip()
         question_id = str(parameter.get("id", "")).strip()
-        value = str(parameter.get("value", "")).strip()
+        raw = parameter.get("value")
+        value = "" if raw is None else str(raw).strip()
         field = hardware_parameter_id(parameter, QUESTION_IDS)
+        if isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+            text = ", ".join(raw) if raw else "none"
+            if hardware_parameter_id({**parameter, "value": text}, QUESTION_IDS) == "modules":
+                field, value = "modules", text
         if field:
             bound.setdefault(field, set()).add(value)
             indices[f"@bound:{field}"] = index
@@ -667,52 +677,150 @@ def build_hardware_profile(spec, plc_model=None):
         if f'@bound:{field}' in _indices or profile.get('source') != 'user_confirmed_spec':
             return _lookup(values, field)
         return profile.get(field, '')
-    family = str(plc_model or (spec or {}).get("plc_model") or "FX3U").strip().upper()
+    family = str(plc_model or (spec or {}).get("plc_model") or profile.get("plc_family") or "FX3U").strip().upper()
+    # An old V1 snapshot serialized both blank and explicitly empty answers
+    # as []. Only an answer or an explicit state can establish absence.
+    if "@bound:modules" in _indices or "@inactive:modules" in _indices:
+        answer = _lookup(values, "modules")
+        modules, modules_state, adapter_absent = _split_modules(answer)
+        profile.pop("pulse_adapter_absent", None)
+        if adapter_absent:
+            profile["pulse_adapter_absent"] = True
+    else:
+        modules = profile.get("modules", [])
+        modules_state = profile.get("modules_state", "unknown")
+
+    def hardware_value(field, normalize=None):
+        if f"@bound:{field}" in _indices or f"@inactive:{field}" in _indices:
+            answer = _lookup(values, field)
+            return normalize(answer) if normalize else answer
+        return profile.get(field, "")
+
     profile.update(
         {
             "schema_version": HARDWARE_PROFILE_SCHEMA_VERSION,
             "min_reader_version": 1,
             "plc_family": family,
             "cpu_full_model": confirmed_nameplate_value("cpu_full_model"),
-            "output_type": _lookup(values, "output_type"),
+            "output_type": hardware_value("output_type"),
             "firmware": confirmed_nameplate_value("firmware"),
-            "modules": _split_modules(_lookup(values, "modules")),
+            "modules": modules,
+            "modules_state": modules_state,
             "drive_model": _lookup(values, "drive_model"),
-            "control_method": control_method_key(_lookup(values, "control_method")),
+            "control_method": hardware_value("control_method", control_method_key),
             "control_method_label": _lookup(values, "control_method"),
             "wiring_mapping": _lookup(values, "wiring_mapping"),
             "motion_drive_model": _lookup(values, "motion_drive_model"),
-            "motion_control_method": control_method_key(
-                _lookup(values, "motion_control_method")
-            ),
+            "motion_control_method": hardware_value("motion_control_method", control_method_key),
             "motion_control_method_label": _lookup(values, "motion_control_method"),
-            "motion_wiring_mapping": _lookup(values, "motion_wiring_mapping"),
+            "motion_wiring_mapping": hardware_value("motion_wiring_mapping"),
             "positioning_implementation": _lookup(values, "positioning_implementation"),
-            "positioning_module_model": _lookup(values, "positioning_module_model"),
-            "positioning_module_quantity": _lookup(
-                values, "positioning_module_quantity"
-            ),
+            "positioning_module_model": hardware_value("positioning_module_model"),
+            "positioning_module_quantity": hardware_value("positioning_module_quantity"),
             "source": "user_confirmed_spec",
         }
     )
     return profile
 
 
+def _no_modules(value):
+    return bool(re.fullmatch(
+        r"(?:无|没有|未安装|未配置)(?:(?:扩展|特殊|扩展功能)?模块(?:/适配器)?)?"
+        r"|(?:仅有?|只有)主机|none(?:\s+installed)?|no\s+(?:extension\s+)?modules?(?:\s+installed)?|0\s*块?|\[\]",
+        value, re.I))
+
+
 def _split_modules(value):
-    text = str(value or "").strip()
-    if not text or text.startswith("无") or re.search(
-        r"(?:^|\s)none(?:\s|$)", text, re.IGNORECASE
-    ):
-        return []
-    return [item.strip() for item in re.split(r"[,，;；\n]+", text) if item.strip()]
+    """Separate installed items, absence of all modules and adapter-only absence."""
+    entries = value if isinstance(value, (list, tuple, set)) else [value]
+    modules = []
+    none = adapter_absent = False
+    for entry in entries:
+        if not isinstance(entry, str):
+            continue
+        for item in re.split(r"[,，;；、\n]+", entry):
+            item = item.strip(" 。.")
+            text = re.sub(r"\s*[(（]\s*(?:仅有?|只有)主机\s*[)）]$", "", item, flags=re.I)
+            if not text or re.match(r"未知|不确定|不清楚|未填|未确认|尚未确认|没有确认|待定|待确认|unknown\b|tbd\b", text, re.I):
+                continue
+            if _no_modules(text):
+                none = True
+                continue
+            negative = re.match(r"(?:无|没有|未安装|未配置|没装|none\b|no\b|without\b)\s*(.*)", text, re.I)
+            if negative:
+                if _has_high_speed_output_adapter(negative[1]):
+                    adapter_absent = True
+                continue
+            modules.append(item)
+    state = "none" if none else "configured" if modules else "unknown"
+    return modules, state, adapter_absent
 
 
 def _has_high_speed_output_adapter(value):
-    text = str(value or "").casefold().replace(" ", "")
-    return any(
-        marker in text
-        for marker in ("fx3u-2hsy-adp", "2hsy-adp", "高速输出适配器")
-    )
+    text = str(value or "").strip().casefold()
+    if text.startswith(("无", "没有", "未安装", "未配置", "no ", "none ", "without ")):
+        return False
+    return bool(re.search(r"(?<![a-z0-9-])(?:fx3u-)?2hsy-adp(?=$|[^a-z0-9-]|x\s*\d)"
+                          r"|高速输出适配器|high[- ]speed output adapter\b", text))
+
+
+@dataclass(frozen=True)
+class PulseAdapter:
+    state: str
+    quantity: int | None = None
+
+    def covers(self, required):
+        if self.quantity is not None:
+            return self.quantity >= required
+        if self.state == "quantity_unknown" and required == 1:
+            return True  # Presence suffices. The installed count is still unknown.
+        return None
+
+
+def pulse_adapter_configuration(profile):
+    """Read confirmed installation facts without filling in an adapter count."""
+    modules, state, adapter_absent = _split_modules(profile.get("modules"))
+    no_modules = profile.get("modules_state") == "none" or state == "none"
+    adapter_absent = adapter_absent or profile.get("pulse_adapter_absent") is True
+    matches = [item for item in modules if _has_high_speed_output_adapter(item)]
+    model = profile.get("positioning_module_model")
+    has_model = _has_high_speed_output_adapter(model)
+    quantity = str(profile.get("positioning_module_quantity", "")).strip()
+    count = re.fullmatch(r"(\d+)\s*(?:pcs?|units?|blocks?|块)?", quantity, re.I)
+    counts = {int(count[1])} if count else set()
+
+    def inline_count(value):
+        match = re.search(r"(?:[x×*]\s*(\d+)(?![a-z0-9])|(\d+)\s*(?:pcs?|units?|blocks?|块))", str(value), re.I)
+        return int(match[1] or match[2]) if match else None
+
+    # A single model name does not establish a quantity. Separate installed
+    # entries do, and must agree with the independently supplied total.
+    if has_model and (number := inline_count(model)) is not None:
+        counts.add(number)
+    installed = [inline_count(item) for item in matches]
+    if len(installed) > 1:
+        counts.add(sum(n if n is not None else 1 for n in installed))
+    elif installed and installed[0] is not None:
+        counts.add(installed[0])
+    if len(counts) > 1:
+        return PulseAdapter("conflict")
+    if counts == {0}:
+        # A model selected with zero units is not installed. A positive
+        # installation in the module list contradicts that declaration.
+        if any(n != 0 for n in installed):
+            return PulseAdapter("conflict")
+        return PulseAdapter("none", 0)
+    if no_modules or adapter_absent:
+        if matches or has_model or (no_modules and count):
+            return PulseAdapter("conflict")
+        return PulseAdapter("none", 0)
+    if not matches and not has_model:
+        if profile.get("modules_state") == "configured" and modules and not count:
+            return PulseAdapter("none", 0)
+        return PulseAdapter("unknown")
+    if counts:
+        return PulseAdapter("configured", counts.pop())
+    return PulseAdapter("quantity_unknown")
 
 
 def validate_hardware_spec(spec, plc_model=None):
@@ -735,13 +843,10 @@ def validate_hardware_spec(spec, plc_model=None):
 
     output_type = _lookup(values, "output_type")
     modules = _lookup(values, "modules")
-    positioning_module = _lookup(values, "positioning_module_model")
     output_is_relay = "继电器" in output_type or "relay" in output_type.casefold()
-    has_pulse_adapter = _has_high_speed_output_adapter(positioning_module) or any(
-        _has_high_speed_output_adapter(item) for item in _split_modules(modules)
-    )
+    no_pulse_adapter = pulse_adapter_configuration(build_hardware_profile(spec, plc_model)).state == "none"
 
-    if requirements.get("pulse") and output_is_relay and not has_pulse_adapter:
+    if requirements.get("pulse") and output_is_relay and no_pulse_adapter:
         issue(
             "pulse_output_conflict",
             "已填写的继电器输出类型与内置高速脉冲输出不兼容",
@@ -769,7 +874,7 @@ def validate_hardware_spec(spec, plc_model=None):
         if (
             method == "pulse"
             and output_is_relay
-            and not has_pulse_adapter
+            and no_pulse_adapter
             and not requirements.get("pulse")
         ):
             issue("pulse_output_conflict", "已填写的继电器输出类型与高速脉冲频率给定不兼容", "output_type")

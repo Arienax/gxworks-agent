@@ -177,8 +177,11 @@ def register_inspection_tools(registry):
                 inspection[query_key] = queries
             from gxw.native_diagnostics import native_inspection_queries
             from gxw.models import GXWFormatError
+            from gxw.protection import GXWProtectionError
             try:
                 inspection = native_inspection_queries(snapshot, inspection)
+            except GXWProtectionError:
+                raise
             except GXWFormatError as error:
                 raise ToolPreconditionError("INVALID_ARGUMENTS", str(error)) from error
             result = validate_native_snapshot(snapshot, project_id=context.project_id, version_id=context.version_id,
@@ -213,7 +216,7 @@ def _register_gx3_tools(registry):
         return {"type": "integer", "minimum": 1, "maximum": maximum, "default": default}
 
     definitions = (
-        ("inspect_gx3_project", "离线盘点 .gx3 的 CPU、语言、执行程序和来源。提供 path 或 data_base64。受保护时返回 protected；可读时复用 gx3_ref。include_declarations 可读取标签和结构字段。清单用 next_offset 续读。",
+        ("inspect_gx3_project", "盘点 .gx3 的 CPU、语言、执行程序和来源。提供 path 或 data_base64。本机 GX Works3 无头查询块口令，受保护或状态未知时返回 code 且无 gx3_ref。可读时复用 gx3_ref。include_declarations 可读取标签和结构字段。清单用 next_offset 续读。",
          {"path": path, "data_base64": {"type": "string", "minLength": 4, "maxLength": MAX_BASE64_LENGTH},
           "offset": offset, "limit": integer(12, 50),
           "include_declarations": {"type": "boolean", "default": False}}, (), ("path", "data_base64")),
@@ -247,6 +250,7 @@ def _register_gx3_tools(registry):
 
 
 def _register_gx3_authoring_tools(registry):
+    from application.gx3_authoring import LD_CREATE_GUIDANCE
     from application.st_guidance import ST_GUIDANCE
     from gx3.labels import DECLARATION_PRIMITIVES
     from agent_runtime.plc_tools import ToolDefinition
@@ -280,9 +284,16 @@ def _register_gx3_authoring_tools(registry):
         "outputs": outputs,
         "fb_call": {"type": "object", "description": "独占梯级调用局部或全局标签中声明的自定义 FB 实例。"
                     "用 inputs/outputs 按引脚名绑定操作数。由 new_pous 创建的 FB 启用 EN/ENO。"
+                    "R04ENCPU、FX5U 的普通 LD 或 ST FB 结构体引脚接同类型标签或单个数组元素（如 g_stRB_In[1]），"
+                    "g_stRB_In[1].bEnable 接 BOOL。整数组引脚接元素类型、维数和每维上下界一致的数组标签。"
+                    "这两种 CPU 的 VAR_IN_OUT 须逐针填入 in_outs，调用前读入、调用后写回同一实参。"
+                    "多个引脚写回同一位置可能覆盖先前结果。"
                     "启用 EN/ENO 的 FB 由顶层 conditions 接 EN，省略或 [] 时以 SM400 接 EN，"
                     "用 eno 绑定 ENO 的位软元件或标签。", "properties": {
-                        "instance": text, "inputs": call_pins, "outputs": call_pins, "eno": text},
+                        "instance": text, "inputs": call_pins, "outputs": call_pins,
+                        "in_outs": {"type": "object", "maxProperties": 64, "additionalProperties": text,
+                                    "description": "VAR_IN_OUT 引脚名到可写实参。可用同类型标签或成员，BOOL 可接 M，INT、DINT、REAL 可接 D。"},
+                        "eno": text},
                     "required": ["instance"], "additionalProperties": False},
         "fun_call": {"type": "object", "description": "独占梯级调用无 EN/ENO 的自定义 Function。"
                      "用 inputs 按引脚名绑定全部输入，用 result 指定返回值目标。省略顶层 conditions。",
@@ -317,14 +328,14 @@ def _register_gx3_authoring_tools(registry):
         "structs": edits({"name": label["name"], "fields": fields}, ["name", "fields"]),
         "global_labels": edits({**label, "class": {"const": "VAR_GLOBAL"},
                                "device": {"type": ["string", "null"], "maxLength": 32,
-                                          "description": "标签绑定 BOOL 用 M，INT/WORD/DINT/DWORD/REAL 标量用 D。物理 X/Y 直接在 ST 正文引用，不填入 device。"}},
+                                          "description": "标签绑定 BOOL 用 M，INT/WORD/DINT/DWORD/REAL 标量用 D。物理 X/Y 在程序中直接引用，不填入 device。"}},
                               ["name", "data_type"]),
         "local_labels": edits({"pou": {**label["name"], "description": "新建工程主程序固定为 ProgPou。编辑已有工程用实际 POU 名。"},
                                "declarations": local}, ["pou", "declarations"]) | {
             "description": "新工程用 [{pou:'ProgPou',declarations:[{name:'iChannel',data_type:'INT'}]}]。避免单字母 i、k。"
                            "现有 ST/LD Program 用 VAR，ST Function 还可用 VAR_INPUT，ST FB 另可用 VAR_OUTPUT、VAR_IN_OUT。按名合并，保留原类别。"},
         "new_pous": edits({"name": label["name"], "pou_type": {"enum": ["program", "function_block", "function"]},
-                           "language": {"const": "st", "default": "st"}, "st_text": st,
+                           "language": {"enum": ["st"], "default": "st"}, "st_text": st,
                            "local_labels": local, "return_type": {"enum": sorted(DECLARATION_PRIMITIVES)}},
                           ["name", "pou_type", "st_text"]) | {"description":
                               "供额外 ST POU 使用，不能代替主程序正文。st_text 填正文，接口放在该项的 local_labels。Function 需 return_type 和至少一个 VAR_INPUT。"
@@ -332,12 +343,14 @@ def _register_gx3_authoring_tools(registry):
                               "ST / Inline ST 调用时显式传 EN := TRUE。"},
     }
 
-    ladder_fb = edits({"name": label["name"], "pou_type": {"const": "function_block"},
-                       "language": {"const": "ladder"}, "local_labels": local, "rungs": rungs},
+    ladder_fb = edits({"name": label["name"], "pou_type": {"enum": ["function_block"]},
+                       "language": {"enum": ["ladder"]}, "local_labels": local, "rungs": rungs},
                       ["name", "pou_type", "language", "local_labels", "rungs"])["items"]
     edit_pous = {**declarations["new_pous"], "items": {"oneOf": [declarations["new_pous"]["items"], ladder_fb]},
                  "description": "ST 用 st_text。普通 LD FB 填 function_block、language=ladder、local_labels 和 rungs，"
-                                "声明 BOOL、INT、DINT 或 REAL 的 VAR_INPUT、VAR_OUTPUT、VAR。定义不进扫描任务，"
+                                "VAR_INPUT、VAR_OUTPUT、VAR 可声明 BOOL、INT、DINT、REAL，"
+                                "R04ENCPU、FX5U 还可用已声明的结构体名及这些类型的一至三维数组，也可声明 VAR_IN_OUT。"
+                                "EN/ENO 隐式提供。定义不进扫描任务，"
                                 "在同一请求用 Program 的局部实例和 fb_call 接线。"}
 
     def flag(default=False):
@@ -405,7 +418,7 @@ def _register_gx3_authoring_tools(registry):
          ["plc_model", "st_text"], {"not": {"required": ["gx3_ref", "path"]}}),
         ("validate_gx3_ladder", "按 iQ-F/iQ-R 型号预检梯形图 JSON。supported_ops 列出离线网格合成能力。"
          "write_path=bodyMLD 时另见 body_mld_capabilities，需要 GX Works3 原生导入及编译确认。"
-         "扩展包括浮点与字符串比较、I[n] 中断指针、branches、扩展输出、Inline ST、fb_call 和 fun_call。",
+         "扩展包括浮点与字符串比较、I[n] 中断指针、branches、扩展输出、Inline ST、fb_call 和 fun_call。" + LD_CREATE_GUIDANCE,
          {"plc_model": model, "rungs": rungs}, ["plc_model", "rungs"], {}),
         ("get_gx3_fbd_context", "按自然语言需求、CPU 和已有工程返回 FBD/LD 编写上下文、可用块和引脚类型。"
          "用返回的编写约定生成逻辑连接图，再把原需求和完整候选传给 author_gx3_fbd。",
@@ -414,7 +427,7 @@ def _register_gx3_authoring_tools(registry):
                           "description": "按块名读取所需接口，如 [\"TON\"]。省略时浏览全部。"},
           "block_offset": {"type": "integer", "minimum": 0, "default": 0}},
          ["plc_model", "requirement"], fbd_selectors),
-        ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。"
+        ("create_gx3_project", "仅 local 模式。无头新建 .gx3 并可写入 ST 或梯形图、软元件注释和编译。" + LD_CREATE_GUIDANCE +
          "ST 主程序 ProgPou 的正文放顶层 st_text。直接交付编译版可用 compile_after_create=true。分步编译时本步用中间路径，最终路径留给编译发布。"
          "梯形图用 language=ladder、initial_rungs=[{conditions:{kind:'no',device:'X0'},outputs:[{op:'OUT',device:'Y0'}]}]。"
          "基础梯级用离线网格合成，扩展梯级自动用 GX Works3 原生 bodyMLD 导入并编译、冷重开。"
@@ -423,7 +436,9 @@ def _register_gx3_authoring_tools(registry):
          "LD、ST 和 FBD/LD 按本机型号菜单开放。无头 SFC 返回 unsupported_headless_sfc，参数专用远程头站返回 parameter_only_target。"
          "SFCPU/PSFCPU 可新建受保护空工程并返回路径。写入源码、声明、注释或编译须在 GX Works3 中操作。",
          {"plc_model": model, "output_path": output, "language": {"enum": ["st", "ladder", "fbd", "sfc"], "default": "st"},
-          **declarations, "initial_st_text": {**st, "description": "兼容字段，与 st_text 二选一。"},
+          **declarations, "new_pous": {**edit_pous, "description": "创建时可随 ST 主程序提交额外 ST POU。"
+                                       "LD FB 必须留到 edit_gx3_project，按该 POU 指定的语言提交。"},
+          "initial_st_text": {**st, "description": "兼容字段，与 st_text 二选一。"},
           "st_text": {**st, "description": "沿用预检的 ST 正文，支持声明导入的 CPU 同时提交 structs、"
               "global_labels、local_labels、new_pous。" + ST_GUIDANCE}, "initial_rungs": rungs, "device_comments": comments,
           "compile_after_create": {**flag(), "description": "创建后编译并冷重开成功后再发布。"},
@@ -435,6 +450,7 @@ def _register_gx3_authoring_tools(registry):
          "扩展梯级自动用原生 bodyMLD，append 保留旧梯级、行声明及 Inline ST，成功后已编译。"
          "支持声明导入的 CPU 可写入 structs、global_labels 和现有 ST POU 或 LD Program 的 local_labels，"
          "并通过 new_pous 添加 ST Program、FB、Function 或普通 LD FB。Function 必须给 return_type。"
+         "逐个保留用户指定的 POU 语言，允许明确要求的混合语言。遇限需先报告并经用户确认才能换语言。"
          "LD 可用独占梯级 fb_call 调用已声明的 FB 实例并绑定引脚及 EN/ENO，也可用 fun_call 调用 Function。"
          "LD 局部 VAR 可独立编辑，也可随 bodyMLD 一起编辑。单 LD 源可省略 ld_rungs.source。注释 null 表示删除。",
          {**handle, **declarations, "new_pous": edit_pous, "output_path": output, "st_edits": edits(st_edit, ["st_text"]),
@@ -447,6 +463,8 @@ def _register_gx3_authoring_tools(registry):
                        {"required": ["rungs"], "not": {"required": ["contact"]}},
                        {"required": ["source", "contact"], "not": {"anyOf": [{"required": ["mode"]}, {"required": ["rungs"]}]}}],
                        "additionalProperties": False,
+                       "description": "编辑已有普通 LD FB 时按 LD、ST 和 Inline ST 核对调用。若未调用，"
+                                      "需要唯一已调度的 LD Program 临时接线并恢复。无法确认调用关系时停止自动转换。",
                        "properties": {"source": text, "mode": {"enum": ["replace", "append"], "default": "replace"},
                                       "contact": {"type": "object", "additionalProperties": False,
                                                   "description": "翻转普通 LD FB 左母线上唯一的局部 BOOL 触点，填原极性，不同时传 mode 或 rungs。",

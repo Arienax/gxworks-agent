@@ -8,11 +8,16 @@ from tools.offline_inputs import private_path
 import sqlite3
 
 import pytest
-pytestmark = pytest.mark.usefixtures('private_manual_evidence')
 
 import knowledge.retriever as retriever
 import knowledge.core as core
-from shared.paths import resource_path
+from knowledge.manual_locator import locate_manuals
+from knowledge.mode import is_references_only
+
+# The historical evidence parser is a private path. A public run should
+# exercise the actual catalogue and must never substitute the legacy database.
+if not is_references_only():
+    pytestmark = pytest.mark.usefixtures("private_manual_evidence")
 
 
 @pytest.mark.parametrize('cpu', ['FX3U', 'FX5U', 'Q03UDV', 'L02'])
@@ -74,6 +79,11 @@ def test_english_preposition_does_not_receive_exact_instruction_priority(query):
     "FX3U for instruction K10", "FX3U for/next loop", "FX3U `for` instruction", "FX3U for循环"])
 def test_explicit_loop_instruction_remains_discoverable(query):
     results = retriever.retrieve_fact_aware_knowledge(query, top_k=4, char_budget=6500)
+    if is_references_only():
+        assert results == []
+        refs = locate_manuals(query, plc_model="FX3U", language="ladder", top_k=4)["references"]
+        assert any("FOR/NEXT" in ref["section"] for ref in refs)
+        return
     assert results
     assert results[0].get("instruction_opcode") in {"FOR", "NEXT"}
     assert results[0].get("manual_type") != "third_party_skill"
@@ -84,6 +94,12 @@ def test_explicit_loop_instruction_remains_discoverable(query):
     "FX3U 定时器 T7 的 K 值和时间基准"])
 def test_timer_preset_question_retains_complete_model_range_evidence(query):
     results = retriever.retrieve_fact_aware_knowledge(query, plc_model="FX3U", task_type="generate", top_k=4, char_budget=6500)
+    if is_references_only():
+        assert results == []
+        refs = locate_manuals(query, plc_model="FX3U", language="ladder")["references"]
+        assert refs and all(row["lookup_state"].endswith("read_manual_to_verify") for row in refs)
+        assert all("FOR/NEXT" not in row["section"] for row in refs)
+        return
     assert results
     first = results[0]
     assert "Numbers of timers" in first["section"]
@@ -110,9 +126,20 @@ def test_timer_preset_question_retains_complete_model_range_evidence(query):
 def test_time_base_route_does_not_replace_clock_or_reset_questions():
     for query in ("FX3U M8013 clock 1 second flashing", "FX3U timer T3 reset input off"):
         results = retriever.retrieve_knowledge(query, top_k=4, char_budget=6500)
+        if is_references_only():
+            assert results == []
+            refs = locate_manuals(query, plc_model="FX3U", language="ladder")["references"]
+            assert refs and "Numbers of timers" not in refs[0]["section"]
+            continue
         assert results
         assert "Numbers of timers" not in results[0]["section"]
     fx5=retriever.retrieve_knowledge(PROSE_QUERIES[2], plc_model="FX5U", top_k=4, char_budget=6500)
+    if is_references_only():
+        assert fx5 == []
+        fx5 = locate_manuals(PROSE_QUERIES[2], plc_model="FX5U", language="ladder")["references"]
+        assert fx5 and any("timer" in row["section"].lower() for row in fx5)
+        assert all(row["manual_id"] not in {"fx3_programming_r", "fxcpu_device_common_l"} for row in fx5)
+        return
     assert fx5 and any(row.get('manual_number')=='JY997D55401' for row in fx5)
     assert all(core._scope_matches(row.get('plc_models'), 'FX5U') for row in fx5)
     assert not any(row.get('manual_id') in {'fx3_programming_r','fxcpu_device_common_l'} for row in fx5)
@@ -143,6 +170,9 @@ def timer_range_index(tmp_path, monkeypatch):
 def test_range_recall_requires_evidence_body_and_preserves_model_task_scope(timer_range_index):
     query = "FX3U timer K units"
     results = retriever.retrieve_knowledge(query, top_k=4, char_budget=6500)
+    if is_references_only():
+        assert results == []  # Even an installed legacy index cannot supply public evidence.
+        return
     assert [item["manual_number"] for item in results] == ["OFFICIAL"]
     assert results[0]["text"] == "FX3U timer T10 to T80 uses 25 ms pulses"
     assert retriever.retrieve_knowledge(query, task_type="debug") == []
@@ -152,6 +182,11 @@ def test_range_recall_requires_evidence_body_and_preserves_model_task_scope(time
 
 def test_explicit_property_lookup_uses_scope_and_body_before_broad_recall(timer_range_index):
     results = retriever.retrieve_fact_aware_knowledge("FX3U timer T20 K units", task_type="generate", char_budget=6500)
+    if is_references_only():
+        assert results == []
+        refs = locate_manuals("FX3U timer T20 K units", plc_model="FX3U")["references"]
+        assert any("T20" in row["matched_targets"] for row in refs)
+        return
     assert results and results[0]["manual_number"] == "OFFICIAL"
     assert results[0]["device_lookup_basis"] == "official_property_section"
     assert results[0]["fact_dimensions"] == ["range", "time_base"]
@@ -159,10 +194,24 @@ def test_explicit_property_lookup_uses_scope_and_body_before_broad_recall(timer_
     assert retriever.retrieve_fact_aware_knowledge("FX3U timer T20 K units", task_type="generate", char_budget=1) == results
 
 
-def test_device_definition_lookup_does_not_prefer_incidental_instruction_mentions():
+def test_device_definition_lookup_does_not_prefer_incidental_instruction_mentions(monkeypatch):
     from knowledge.structured_facts import resolve_device_records
 
     rows = resolve_device_records(["M8013"], plc_model="FX3U", task_type="generate")
+    if is_references_only():
+        assert rows == []
+        refs = locate_manuals("M8013", plc_model="FX3U")["references"]
+        assert any("M8013" in row["matched_targets"] for row in refs)
+        return
+    if rows and rows[0]["device_lookup_basis"] == "reviewed_source_definition":
+        assert rows[0]["device_definition_status"] == "source_verified"
+        assert rows[0]["manual_id"] and rows[0]["revision"] and rows[0]["pdf_page"]
+        assert "M8013" in rows[0]["text"]
+        # Also exercise the original heading lookup on an index without the
+        # newer reviewed definition, retaining its original assertions.
+        monkeypatch.setattr("plc.device_definitions.resolve_device_definition",
+                            lambda *args, **kwargs: {"definitions": []})
+        rows = resolve_device_records(["M8013"], plc_model="FX3U", task_type="generate")
     assert rows and all(row["device_lookup_basis"] == "official_definition_heading" for row in rows)
     assert all("Internal clock" in row["section"] for row in rows)
     assert any("M8013" in row["text"] for row in rows)

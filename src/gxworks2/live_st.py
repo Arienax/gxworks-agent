@@ -85,7 +85,9 @@ def check_st_syntax(source):
 @contextmanager
 def _open_editor(process_id, project_path, cpu, target_session):
     from application.execution import DesktopResourceLock
+    from gxw.protection import check_project_access
 
+    check_project_access(project_path)
     with DesktopResourceLock():
         driver = NativeEngineeringDriver.attach(process_id, project_path, cpu, _live_st=True)
         try:

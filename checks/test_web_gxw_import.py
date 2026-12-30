@@ -308,7 +308,9 @@ def test_st_task_membership_reports_saved_evidence(client, task_state, unbound, 
 
 
 @pytest.mark.parametrize('code', ['GXW_PROJECT_PROTECTED', 'GXW_BLOCK_PASSWORD_PROTECTED', 'GXW_PROTECTION_UNKNOWN'])
-def test_gxw_protection_survives_mixed_source_web_routes(client, code):
+def test_gxw_protection_survives_mixed_source_web_routes(client, code, tmp_path):
+    from types import SimpleNamespace
+    from application.dsh_jobs import ToolBridge
     from tests.test_gxw_protection_services import gxw_with_protection
 
     protected = gxw_with_protection(code)
@@ -323,7 +325,20 @@ def test_gxw_protection_survives_mixed_source_web_routes(client, code):
 
     stored = import_file(client, project_file('st'), 'replace-with-protected', workspace_id=workspace_id)
     service = client.app.state.service.current()
-    service.projects.artifact(stored['project_id'], stored['version_id'], 'gxw').write_bytes(protected)
+    artifact = service.projects.artifact(stored['project_id'], stored['version_id'], 'gxw')
+    # A job bound to a previously readable version must check the bytes it actually reads.
+    bridge = ToolBridge(service, 'protection', tmp_path)
+    try:
+        bridge.bind(SimpleNamespace(job_id='protected', checkpoint=lambda: None, emit=lambda *_: None),
+                    dict(stored, kind='analysis', project=service.projects.project(stored['project_id'])))
+        artifact.write_bytes(protected)
+        for operation, args in [('read_gxw_source', {'program': MAIN}), ('compile_project', {})]:
+            denied = bridge.invoke({'name': operation, 'arguments': args, 'call_id': 'protected-' + operation})
+            assert not denied['ok'] and denied['error']['code'] == code, (operation, denied.get('error'))
+            assert not denied['error'].get('next_actions') and 'data' not in denied
+        assert not bridge.saved and not bridge.proposed
+    finally:
+        bridge.close()
     result = checked(client.get('/api/gxw/source', params={**stored, 'program': MAIN}), 403)
     assert result['error']['code'] == code
     result = checked(client.post('/api/gxw/edit', json={
@@ -334,6 +349,11 @@ def test_gxw_protection_survives_mixed_source_web_routes(client, code):
     path = f"/api/projects/{stored['project_id']}/versions/{stored['version_id']}/explorer"
     result = checked(client.get(path, params={'program': MAIN}), 403)
     assert result['error']['code'] == code
+    version_path = f"/api/projects/{stored['project_id']}/versions/{stored['version_id']}"
+    for suffix in ('program', 'diagnostics', 'artifacts/gxw', 'artifacts/st'):
+        response = client.get(f'{version_path}/{suffix}')
+        assert response.status_code == 403 and response.json()['error']['code'] == code, suffix
+    assert artifact.read_bytes() == protected
 
 
 def test_gxw_import_rejects_old_workspace_binding(client, tmp_path):

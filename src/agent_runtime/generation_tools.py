@@ -32,11 +32,11 @@ def _source_knowledge(context, arguments, source, language, confirmed_spec, *, t
     if task_type == 'generate' and isinstance(confirmed_spec, Mapping):
         from plc.specification.approach import selected_implementation_text
         selected_query = selected_implementation_text(confirmed_spec.get('selected_approach') or {}) or None
-    query = _build_knowledge_query(arguments.get('user_requirement'),
-        confirmed_spec.get('summary') if task_type == 'generate' and isinstance(confirmed_spec, Mapping) else None,
-        selected_query, source)
+    summary = confirmed_spec.get('summary') if task_type == 'generate' and isinstance(confirmed_spec, Mapping) else None
+    requirement = arguments.get('user_requirement') or summary
+    query = _build_knowledge_query(arguments.get('user_requirement'), summary, selected_query, source)
     knowledge = _build_knowledge_context(KnowledgeQuery(query, precompiled=True,
-        metadata={'target_mode': language, 'capability_requirement': str(query),
+        metadata={'target_mode': language, 'capability_requirement': str(query), 'motion_requirement': requirement,
                   'selected_plan_query': selected_query,
                   'hardware_context': copy.deepcopy((confirmed_spec or {}).get('hardware_profile') or {})}),
         plc_model=context.plc_model, task_type=task_type, confirmed_context=confirmed_spec)
@@ -782,6 +782,7 @@ def _create_program_candidate(
     from application.session import ProjectSession
     from application.source_plan import attach_source_check
     validation = {}
+    motion_failed = candidate["diagnostics"].get("status") == "failed"
     attach_source_check(validation, confirmed_spec, "ladder", model=candidate["candidate_ir"])
     with tempfile.TemporaryDirectory(prefix="ladder-candidate-") as directory:
         compiled = core.compile_project(candidate["candidate_ir"], directory, validation_profile=candidate["validation_profile"])
@@ -791,6 +792,8 @@ def _create_program_candidate(
                         delivery_requested=True, behavior_result=copy.deepcopy(behavior_result),
                         io_example_result=copy.deepcopy(example_result),
                         fragment_review=copy.deepcopy((fragment_receipt or {}).get('interference_review')))
+        if motion_failed:
+            metadata.update(activation_blocked=True, lifecycle_status="diagnostic")
         if "program_size" in compiled:
             metadata["program_size"] = compiled["program_size"]
         payload = dict(target_mode="ladder", plc_model=context.plc_model, staging_dir=directory, metadata=metadata,
@@ -846,6 +849,7 @@ def _create_program_candidate(
             canonical_sha256(confirmed_spec) if confirmed_spec is not None else None
         ),
         "diagnostics": copy.deepcopy(candidate["diagnostics"]),
+        "validation": copy.deepcopy(metadata["validation"]),
         "maintainability_review": copy.deepcopy(candidate.get("maintainability_review")),
         "summary": copy.deepcopy(candidate["summary"]),
         "artifact_hashes": copy.deepcopy(compiled.get("hashes") or {}),
@@ -864,7 +868,9 @@ def _create_program_candidate(
     return {
         "requires_confirmation": True,
         **({'local_repairs': local_repairs} if local_repairs else {}),
-        "message": "程序候选已通过结构检查和临时编译，等待工程确认；有限行为回放见独立结果，原生验证尚未执行。",
+        "message": ("运动输出与已确认条件冲突，候选可保存为诊断草稿，修正后才能激活。" if motion_failed else
+                    "程序候选已通过结构检查和临时编译，等待工程确认；有限行为回放见独立结果，原生验证尚未执行。"),
+        **({"activation_blocked": True} if motion_failed else {}),
         "candidate_id": candidate["candidate_id"],
         "revision": candidate["revision"],
         "summary": copy.deepcopy(candidate["summary"]),
@@ -877,7 +883,7 @@ def _create_program_candidate(
         "verification": {
             **validation,
             "structural_checks_passed": True,
-            "deterministic_checks_passed": True,
+            "deterministic_checks_passed": not motion_failed,
             "behavior_verified": False,
             "native_verified": False,
             "scope": "API structural acceptance, IR consistency and temporary artifact compilation only. Static findings are diagnostics. "

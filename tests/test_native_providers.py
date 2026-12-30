@@ -34,14 +34,29 @@ def test_default_providers_expose_distinct_provenance():
     assert registry.unsupported('gxw3_com') is None
 
 
-def test_missing_vendor_installations_keep_offline_and_file_exchange_available():
+def test_missing_vendor_installations_keep_gxw_and_file_exchange_available():
     registry = providers.build_default_registry()
-    for name in ('gxw2_offline_read', 'gxw3_offline_write', 'gxw2_csv', 'gxw3_plcopen_xml'):
+    for name in ('gxw2_offline_read', 'gxw2_offline_write', 'gxw2_csv', 'gxw3_plcopen_xml'):
         assert registry.resolve(name).status == 'available'
-    for name in ('mx_simulator2', 'mx_hardware_read', 'gxw3_com', 'gxw2_gui_compile', 'gxw2_gui_csv'):
+    for name in ('mx_simulator2', 'mx_hardware_read', 'gxw3_com', 'gxw2_gui_compile', 'gxw2_gui_csv',
+                 'gxw3_offline_read', 'gxw3_offline_write'):
         assert registry.resolve(name).status == 'unavailable'
         assert registry.unsupported(name)['status'] == 'unsupported'
         assert registry.unsupported(name)['message']
+
+
+def test_gx3_file_provider_requires_both_registered_interface_and_adapter(monkeypatch, tmp_path):
+    report = {'capabilities': {'gxw3_com': {'status': 'available'}}}
+    adapter = tmp_path / 'adapter.exe'
+    monkeypatch.setenv('GXWORKS3_ADAPTER_EXE', str(adapter))
+    missing = providers.build_default_registry(report)
+    adapter.touch()
+    ready = providers.build_default_registry(report)
+    for name in ('gxw3_offline_read', 'gxw3_offline_write'):
+        assert missing.resolve(name).status == 'unavailable'
+        assert ready.resolve(name).status == 'available'
+        assert 'confirmed absence of locked POUs' in ready.resolve(name).requires
+        assert name not in providers.build_default_registry().resolve('gxw3_com').alternatives
 
 
 def test_retired_capabilities_cannot_be_reenabled_by_local_compatibility():

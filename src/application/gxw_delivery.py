@@ -162,7 +162,7 @@ def fallback(output, mode, cpu, candidate, reason):
     return payload
 
 
-def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None):
+def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None, confirmed_spec=None):
     """Prepare all four languages through their existing source-bound writers."""
     output = Path(output)
     if mode == 'st' and baseline is None and candidate.get('source_text'):
@@ -218,7 +218,7 @@ def prepare_generated(output, mode, cpu, candidate, *, baseline=None, block=None
         lowered = lower_ladder_program(candidate, plc_model=cpu, infer_device_comments=False)
         result = build_ladder_project(lowered, plc_model=cpu, baseline=raw)
         payload = prepare_candidate(output, raw=result.data, program=result.program, write_report=result.report,
-                                    revision=candidate.get('revision', 1))
+                                    revision=candidate.get('revision', 1), confirmed_spec=confirmed_spec)
     elif mode == 'st':
         from gxw.offline_authoring import write_existing_definition
         from application.native_st import prepare_candidate
@@ -462,6 +462,12 @@ def finalize_saved(output, metadata):
     artifacts = metadata.get('artifacts') or {}
     if mode not in {'ladder', 'st', 'fbd', 'sfc'} or not artifacts:
         return
+    from plc.motion_diagnostics import motion_validation_status
+    if mode == 'ladder' and motion_validation_status(
+            (metadata.get('validation') or {}).get('motion_diagnostics', [])) == 'failed':
+        metadata.update(activation_blocked=True, lifecycle_status='diagnostic')
+        metadata['delivery'] = delivery_result(mode, artifacts, '运动输出检查未通过，已保留诊断草稿。')
+        return
     finalized = (metadata.get('generation_metadata') or {}).get('delivery_finalized')
     if finalized and isinstance(metadata.get('delivery'), dict) and (
             mode == 'ladder' or metadata['delivery'].get('route') == 'gx2_asc'):
@@ -493,7 +499,10 @@ def finalize_saved(output, metadata):
         else:
             candidate = json.loads((output / artifacts[mode]).read_bytes())
         try:
-            payload = prepare_generated(output, mode, metadata['plc_model'], candidate)
+            options = {}
+            if mode == 'ladder' and metadata.get('confirmed_spec_snapshot'):
+                options['confirmed_spec'] = metadata['confirmed_spec_snapshot']
+            payload = prepare_generated(output, mode, metadata['plc_model'], candidate, **options)
         except FBDReuseError:
             raise
         except (DeliveryUnavailable, GXWFormatError) as error:

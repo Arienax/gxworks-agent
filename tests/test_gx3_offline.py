@@ -12,6 +12,8 @@ from zipfile import ZipFile
 import py7zr
 import pytest
 
+pytestmark = pytest.mark.usefixtures("synthetic_gx3_access")
+
 from application.offline_project import inspect_project_container
 from gx3.analysis import build_gx3_xref, diff_gx3_projects, lint_gx3_project, trace_gx3_device
 from gx3.container import read_container, read_database

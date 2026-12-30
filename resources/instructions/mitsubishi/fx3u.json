@@ -1,6 +1,42 @@
 {
   "schema_version": 1,
   "vendor": "mitsubishi",
+  "cpu_contracts": [
+    {
+      "method": "reviewed-manual-contract-v1",
+      "cpus": ["FX3U", "FX3UC"],
+      "instruction": {
+        "mnemonic": "DPLSV",
+        "canonical_op": "DPLSV",
+        "category": "action",
+        "semantic_kind": "vendor",
+        "cpu_support": ["FX3U", "FX3UC"],
+        "arity": {"min": 3, "max": 3},
+        "operands": [
+          {"name": "frequency", "role": "read", "data_type": "dword", "word_count": 2, "integer_signed": true},
+          {"name": "pulse_output", "role": "write", "data_type": "bit"},
+          {"name": "direction_output", "role": "write", "data_type": "bit"}
+        ]
+      },
+      "native_order": ["S", "D1", "D2"],
+      "execution_form": "continuous",
+      "instruction_width": 32,
+      "verified_fields": [
+        "arity", "operand_order", "operand_roles", "operand_types",
+        "instruction_width", "cpu_applicability", "execution_form"
+      ],
+      "sources": [
+        {
+          "models": ["FX3U", "FX3UC"],
+          "manual_id": "fx3_positioning_k",
+          "manual": "JY997D16801",
+          "revision": "K",
+          "pdf_page": 187,
+          "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16801/jy997d16801k.pdf"
+        }
+      ]
+    }
+  ],
   "instructions": [
     {
       "mnemonic": "ZRN",
@@ -12,7 +48,8 @@
       "category": "action",
       "semantic_kind": "vendor",
       "cpu_support": [
-        "FX3U"
+        "FX3U",
+        "FX3UC"
       ],
       "operands": [
         {

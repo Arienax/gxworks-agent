@@ -378,7 +378,7 @@ def test_unknown_output_type_does_not_block_pulse_generation():
 
 def test_explicit_relay_output_conflict_is_still_rejected():
     profile = {
-        "hardware_profile": {"plc_family": "FX3U", "output_type": "继电器输出型"}
+        "hardware_profile": {"plc_family": "FX3U", "output_type": "继电器输出型", "modules_state": "none"}
     }
 
     with pytest.raises(PLCJsonValidationError, match="confirmed relay output"):

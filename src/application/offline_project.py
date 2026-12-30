@@ -8,12 +8,25 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, Protocol
 
+from gx3.models import GX3FormatError, GX3ProtectionError, GX3_PROTECTION_CODES
 from gxw.container import CFB_SIGNATURE
+from gxw.protection import GXWProtectionError, GXW_PROTECTION_CODES
 from plc.target_identity import PLATFORM_GXWORKS2, PLATFORM_GXWORKS3
 
 ProjectContainerKind = Literal["gxw", "gx3"]
 
 _GX3_SIGNATURES = (b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c")
+PROTECTION_ERRORS = (GXWProtectionError, GX3ProtectionError)
+
+
+def protection_error(code):
+    """Reconstruct a local, sanitized denial from a tool or loopback response."""
+    if isinstance(code, str):
+        if code in GXW_PROTECTION_CODES:
+            return GXWProtectionError(code)
+        if code in GX3_PROTECTION_CODES:
+            return GX3ProtectionError(code)
+    return None
 
 
 class OfflineProjectProtocol(Protocol):
@@ -43,13 +56,12 @@ def inspect_project_container(raw: bytes, program: str | None = None, *,
                 "format": kind, "platform": PLATFORM_GXWORKS2, "status": "inspected"}
     if kind == "gx3":
         from gx3 import offline_project
-        from gx3.models import GX3FormatError, GX3ProtectionError
 
         platform = {"format": kind, "platform": PLATFORM_GXWORKS3}
         try:
             return {**offline_project.inspect_offline_project(raw, program), **platform, "status": "inspected"}
         except GX3ProtectionError as error:
-            return {**platform, "status": "protected", "message": str(error)}
+            return {**platform, "status": error.status, "code": error.code, "message": str(error)}
         except GX3FormatError as error:
             return {**platform, "status": "unreadable", "message": str(error)}
     return {"format": None, "platform": None, "status": "unrecognized_container",

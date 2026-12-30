@@ -21,21 +21,23 @@ from agent_runtime.messages import ToolCall
 from application.context_units import ContextUnits, RESTORE_TOOL, restore_tool_schema, without_knowledge
 from application.candidate_edits import REPAIR_GUIDANCE, require_repair_task
 from application.instruction_research import new_candidate
+from application.prompts import POU_LANGUAGE_RULE
 from application.read_delivery import PAGED_READ_TOOLS, REVIEWED_READ_TOOLS, collect_host_read, serialized_size
 from application.workspace import ConflictError, atomic_json, read_json
 
 
 SYSTEM_PROMPT = """你在 GXWorks Agent 工作台中协助用户完成 PLC 工程。
 工程和版本由工作台绑定，不要新建其他工程或绕过工程工具直接写工程文件。
+""" + POU_LANGUAGE_RULE + """
 Design/单方案阶段：按工作台提供的分析资料提交 propose_design_plan。
 保存有效草稿后结束本轮，等待工作台用户确认；不要替用户确认或生成程序。
 Direct 阶段不需要额外方案确认。生成、确认后实施、修改均使用工程工具完成；
 按工作台提供的型号规则和输出契约实施，必要时查询 search_plc_manual。
 提交 create_program_candidate 或 patch_program。不要调用其他模型代写。
-新建时工具参数的最外层必须是 ladder，不能空调用。直接提交一个 JSON 对象，不用 Markdown 或字符串包裹。
+新建梯形图时工具参数的最外层必须是 ladder，不能空调用。直接提交一个 JSON 对象，不用 Markdown 或字符串包裹。
 每个梯级的 b 是分支数组，每个分支用 i 和 o 数组。位置指令和操作数写在同一个字符串里，也可用资料给出的 form_ref 对象。
 选型和依据简洁填写，不重复抄写资料。局部返修只传 ladder，按回执给出的索引补交梯级。
-保存成功后根据回执简短报告结果和未验证项，无需重复读取或重新编译。
+保存后按回执或源码回读逐个核对 POU 名称、类型和实际语言。缺失或不符时明确报告，不得宣称已按要求交付。
 工程工具的诊断是继续修正的反馈，不能把一次工具错误当成整个任务结束。
 修正必须保留用户要求和修改范围；资料未知不等于不支持，不自行编造操作数或工艺条件。
 前轮的用户输入和工具结果留在同一会话中，续轮只处理新输入和实际变化，

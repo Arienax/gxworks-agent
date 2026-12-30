@@ -10,12 +10,20 @@ metadata:
     需要已连接 GXWorks Agent MCP；原生工程能力依赖服务端 Windows 与 Mitsubishi 安装。
     以实际连接服务的工具 schema、instructions 和 output_contract 为准。
   source-repository: Arienax/gxworks-agent
-  version: '2.3.0'
+  version: '2.3.1'
 ---
+
+<!--
+Copyright 2026 Arienax
+SPDX-License-Identifier: AGPL-3.0-only
+GXWorks Agent by Arienax. See LICENSE and ADDITIONAL-TERMS.md (AGPLv3 Section 7).
+-->
 
 # GXWorks MCP 任务路由
 
 先确定输入是新需求、Agent 保存版本、外部 GXW/CSV，还是已打开的 GX Works2 / GX Works3 工程，再选择对应入口。用户指定的工作目录、CPU、语言、程序名和版本直接沿用。当前连接的 MCP 可能来自另一份安装；更新本技能不会重启或切换服务，不能把某份源码的能力当成当前连接已支持的能力。
+
+**逐个保持编程语言。** 工程和每个 POU（Program / FB / Function）都按用户指定的语言编写。保留明确要求的混合工程，例如 LD 主程序 + ST FB。工具受限或报错时，报告具体 POU、受限项和原始诊断，先在原语言内修正。更换任何语言前必须等待用户明确确认，禁止擅自将 LD 改为 ST 或将 LD FB 改为 ST FB。
 
 若当前连接列出 `gxworks_discover`、`gxworks_read`、`gxworks_apply`，下文工具名均为操作名。用 `query` 搭配工程格式或 CPU 搜索。连续读取可一次说明顺序，例如“先盘点 .gx3，再追踪 Y3”。复用各项的 `inputSchema`，按 `via` 逐项传 `name` 和 `arguments`，后一步使用上一步实际返回的引用。缺少参数定义时用 `gxworks_discover(name=操作名)` 单独查询。返回的 `next_actions` 也按同一方式调用。
 
@@ -30,7 +38,7 @@ metadata:
 | 查看/修改已有 Agent 工程 | `list_projects` → `select_project`，需要指定版本时传 `version_id`；读取该版本实际源码，再使用返回的编辑合同。选择版本不等于激活版本。 |
 | 修改或确认需求规格 | `get_project_spec` → `update_project_spec`；用户明确确认展示的草稿后才用 `confirm_project_spec`。普通 Direct 生成不额外插入规格确认流程。 |
 | 只读分析外部文件/已打开工程 | `.gxw` 用 `inspect_gxw_project`；CSV 用 `inspect_gxworks2_csv_files`；窗口用 `list_gxworks2_sessions` → `read_gxworks2_snapshot`。不为只读分析创建无关工程。 |
-| 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，再用 `gx3_ref` 调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读；受保护时报告证据边界。 |
+| 只读分析外部 GX Works3 工程 | `.gx3` 用 `inspect_gx3_project`，由本机 GX Works3 检查块口令。只有返回有效 `gx3_ref` 后，才调用 `read_gx3_source`、`trace_gx3_device` 或 `lint_gx3_project`。用返回的 `source_id` 和 `next_offset` 续读。遇到[保护拒绝](references/result-handling.md#工程保护)时停止处理该工程。 |
 | 审计或改写通信参数 | 本地保存的 GXW/GX3 用 `audit_plc_communication`；用户授权写副本时用 `rewrite_plc_ethernet`，提供全新输出路径。适用型号及物理总线参数见[工具目录](references/tool-catalog.md#离线通信与电子凸轮)。 |
 | 新建或追加坐标凸轮并配置轴参数 | RD77GF4 GX3 用本地 `create_gx3_cam_project`，QD77MS2/4/16 PCW 用 `create_pcw_project`。选择模板和多模块时见[工作流](references/workflows.md#创建-gx3-或-pcw-坐标凸轮)。 |
 | 编辑系统、标记检测、特殊定位、多轴插补、块启动、同步编码器、指令生成轴和同步控制 | `inspect_motion_project` 读现状，`configure_motion_project` 预览或另存。新建时共用 [`motion` 参数](references/workflows.md#配置-simple-motion-工程)。 |
@@ -57,6 +65,10 @@ metadata:
 新建 ST 时，GX2 查看 `get_generation_context` 的 `generation_input.st_examples`，GX3 编写前用 `get_gx3_st_context(plc_model, requirement)` 传入原工艺需求。按 `usage` 判断适用性，地址、数量、时序和复位以实际需求为准。没有匹配范例时直接编写。
 
 GX2 新建完整 ST 工程时，用 `create_st_candidate(operation="generate")` 提交包含一个显式 `PROGRAM` 的完整源码。确认后由 GX Works2 读取 ASC、全部编译、保存并冷重开。检查 `delivery.primary_artifact`、`validation` 和 `st_check`。仅提交正文时交付源码。
+
+带声明或自定义 FB 的 GX3 梯形图工程分两步创建。先用 `create_gx3_project(language="ladder")` 建空工程，再用返回的 `gx3_ref` 和新路径调用 `edit_gx3_project`，按需提交 `structs`、`global_labels`、`local_labels`、`new_pous` 和 `ld_rungs`。LD FB 使用 `language="ladder"` 和 `rungs`。交付文件保存后，用 `inspect_gx3_project(path=最终文件)` 分页核对每个来源的 `pou`、`kind` 和 `language`，与用户逐项要求对照。
+
+R04ENCPU 和 FX5U 的普通 LD Program 可用 `fb_call` 调用普通 LD FB 或已有 ST FB。`g_stRB_In[1].bEnable` 接 BOOL，`g_stRB_In[1]` 接同类型结构体，`g_stRB_In` 接元素类型和逐维上下界相同的整数组。每个 VAR_IN_OUT 在 `in_outs` 中绑定一次可写实参。按[工作流](references/workflows.md#gx3-ld-结构体引脚)核对双向写回、调用来源和两次原生回读。
 
 支持声明导入的 CPU 在 `validate_gx3_st`、ST 新建 `create_gx3_project` 和 `edit_gx3_project` 中共用 `structs`、`global_labels`、`local_labels`、`new_pous`。现有 ST Function 和 FB 的局部变量与接口按名合并。由 `new_pous` 创建的 FB 默认启用 EN/ENO，LD 的 `fb_call` 省略条件时自动用 `SM400` 接 EN，ST / Inline ST 无条件调用时显式传 `EN := TRUE`。`fun_call` 调用已声明的 Function。用 `inspect_gx3_project(include_declarations=true)` 分页回读声明。
 

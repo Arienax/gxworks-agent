@@ -16,11 +16,15 @@ def _read_official_manual_pages(context: ToolContext, arguments: Mapping[str, An
     from knowledge.official_manual_pages import ManualReadError, read_official_manual_pages
 
     try:
-        return read_official_manual_pages(
+        result = read_official_manual_pages(
             arguments["manual_id"], arguments["pdf_pages"],
             render_images=arguments.get("render_images", False),
             download_if_missing=arguments.get("download_if_missing", True),
         )
+        # Only this read can report delivered pages. A search (even a repeated
+        # one) neither reads the PDF nor verifies a rule on the reader's behalf.
+        return {**result, "read_pages": [page["pdf_page"] for page in result["pages"]
+                                         if page.get("text", "").strip() or page.get("image_path")]}
     except ManualReadError as error:
         raise ToolPreconditionError(error.code, str(error), details=error.details) from error
 
@@ -130,6 +134,7 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
                 raise ToolPreconditionError('KNOWLEDGE_UNAVAILABLE',
                     f'当前资料未覆盖 {context.plc_model}，官方目录也未定位到可用章节。',
                     details={**context.manual_fact_gap, 'language': language,
+                             **({'motion_retrieval': located['motion_retrieval']} if 'motion_retrieval' in located else {}),
                              'manual_coverage': located.get('coverage', located.get('catalog'))})
             located['coverage'] = {'fact_corpus': dict(context.manual_fact_gap),
                                    'manual_lookup': 'located_read_manual_to_verify'}
@@ -170,6 +175,17 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
         coverage['language'] = _language_coverage(
             rows, languages, debug=bool(debug), explicit_query_langs=explicit_query_langs)
     scope.update(mode='full_facts', coverage=coverage)
+    from knowledge.fact_queries import positioning_targets
+    located = None
+    if positioning_targets(query, plc_model=context.plc_model, language=language):
+        from knowledge.manual_locator import locate_manuals
+        from knowledge.motion_evidence import with_delivered_rules
+        located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
+                                 aspects=arguments.get('aspects'))
+        if report := located.get("motion_retrieval"):
+            scope["motion_retrieval"] = with_delivered_rules(report, rows)
+            if located["references"] and scope["motion_retrieval"]["unresolved"]:
+                scope.update(references=located["references"], guidance=located["guidance"])
     if not debug:
         from shared.model_context import technical_knowledge_results, model_knowledge_coverage
         origins = {}
@@ -184,8 +200,8 @@ def _search_plc_manual(context: ToolContext, arguments: Mapping[str, Any]) -> Di
             incomplete = any(row.get('delivery') != 'delivered' or row.get('status') == 'incomplete'
                              for row in coverage.get('targets', ()))
             if notice or incomplete:
-                located = locate_manuals(query, plc_model=context.plc_model, language=language, top_k=top_k,
-                                         aspects=arguments.get('aspects'))
+                located = located or locate_manuals(query, plc_model=context.plc_model, language=language,
+                                                    top_k=top_k, aspects=arguments.get('aspects'))
                 if notice:
                     scope['guidance'] = notice
                 if located['references']:

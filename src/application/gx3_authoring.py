@@ -7,28 +7,32 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict
 from itertools import islice
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
 from uuid import uuid4
 
 from agent_runtime.tool_errors import ToolPreconditionError
 from application.engineering_delivery import gx3_delivery, gx3_file_id, native_compile_summary
 from gx3.fbd_catalog import fbd_capability
+from gx3.models import GX3ProtectionError
 from application.gx3_inspection import _fbd_node, _part, _select_source, _short, _size
 from plc.gx3_support import SIMULATOR_SCENARIO_TIMEOUT, SIMULATOR_SCENARIO_TIMEOUT_RANGE
 from plc.scenario_evidence import assertion_coverage, scenario_outcome, step_assertions
 
 
-_NATIVE_LOCK = Lock()
 _STATIC = "gx3_strict 静态预检用于定位问题。交付前请用 GX Works3 原生编译并冷重开。"
 _LD_STATIC = "静态检查覆盖梯形图 JSON 和 LDDB 回读。原生结果需编译和冷重开确认。"
 _MLD_STATIC = "扩展梯级按 bodyMLD 指令流预检。助记符、标签绑定和操作数适用性由 GX Works3 原生编译确认。"
+_KEEP_LANGUAGE = "保持工程和各 POU 的指定语言，变更语言须先报告限制并经用户确认。"
+LD_CREATE_GUIDANCE = (
+    '带声明或自定义 FB 的梯形图工程分两步提交。先用 create_gx3_project(language="ladder") 建空工程，'
+    '再用返回的 gx3_ref 和另一个新 output_path 调用 edit_gx3_project，按需传入 structs、global_labels、'
+    'local_labels、new_pous（LD FB 保持 language="ladder"）及 ld_rungs。主程序梯级移到 ld_rungs.rungs。')
 _STALE = "离线修改后编译态为 stale。请调用 compile_gx3_project 编译并冷重开。"
 _NATIVE = "原生编译与冷重开依据回执中的阶段状态。PLC 现场运行尚未验证。"
 _FBD_STATIC = "FBD/LD 静态编写上下文使用目标 CPU 的块目录。交付前须通过 GX Works3 原生编译和冷重开。"
 _COMMENT_SAMPLE_SIZE = 16
+_EDIT_CHECK_BYTES = 4650
 
 
 def _scenario_coverage(project, xref, receipt):
@@ -110,16 +114,13 @@ def _comment_receipt(project, *, writes_source, old_statements=()):
 
 @contextmanager
 def _native_adapter():
-    from filelock import FileLock, Timeout
+    from filelock import Timeout
     from gxworks3.adapter import GxWorks3Adapter, GxWorks3Error
-    from shared.paths import local_data_dir
+    from shared.gx3_access import native_operation
 
     try:
-        with _NATIVE_LOCK:
-            directory = local_data_dir() / "gxworks3-adapter"
-            directory.mkdir(parents=True, exist_ok=True)
-            with FileLock(str(directory / "authoring.lock"), timeout=180):
-                yield GxWorks3Adapter()
+        with native_operation():
+            yield GxWorks3Adapter()
     except Timeout as error:
         raise ToolPreconditionError("GXWORKS3_BUSY", "另一个 GX Works3 无头操作仍在运行，请稍后重试。") from error
     except GxWorks3Error as error:
@@ -184,6 +185,48 @@ def _action(tool, arguments=None, *, required=()):
     return action
 
 
+def _ld_create_actions(cpu, edit_fields):
+    model = {"plc_model": cpu} if isinstance(cpu, str) and 0 < len(cpu) <= 100 else {}
+    return [_action("create_gx3_project", dict(model, language="ladder"),
+                    required=("output_path",) if model else ("plc_model", "output_path")),
+            _action("edit_gx3_project", required=("gx3_ref", "output_path", *edit_fields))]
+
+
+def _ld_create_error(cpu, fields, *, has_rungs=False, reason=""):
+    edits = [key for key in ("structs", "global_labels", "local_labels", "new_pous") if key in fields]
+    if has_rungs or "ld_rungs" in fields or "initial_rungs" in fields:
+        edits.append("ld_rungs")
+    return ToolPreconditionError("INVALID_ARGUMENTS", reason + LD_CREATE_GUIDANCE + _KEEP_LANGUAGE,
+                                 next_actions=_ld_create_actions(cpu, edits))
+
+
+def _has_ld_pou(arguments):
+    pous = arguments.get("new_pous")
+    return isinstance(pous, (list, tuple)) and any(
+        isinstance(pou, dict) and pou.get("language") == "ladder" for pou in pous)
+
+
+def ladder_argument_error(name, arguments, error):
+    """Keep LD recovery available even when malformed input never reaches the handler."""
+    message = str(error)
+    if name == "create_gx3_project" and arguments.get("language") == "ladder":
+        if arguments.keys() & {"structs", "global_labels", "local_labels", "new_pous", "ld_rungs"}:
+            return _ld_create_error(arguments.get("plc_model"), arguments, reason=message + " ")
+        action = _action(name, {"language": "ladder"}, required=("plc_model", "output_path"))
+    elif name == "edit_gx3_project" and (_has_ld_pou(arguments) or "ld_rungs" in arguments):
+        if message.startswith("arguments.new_pous") and _has_ld_pou(arguments):
+            message += (' LD new_pous 只接受普通 FB，需 name、pou_type="function_block"、language="ladder"、'
+                        'local_labels 和 rungs。现有 LD Program 的梯级用 ld_rungs。')
+        binding = "path" if "path" in arguments else "gx3_ref"
+        fields = [key for key in ("new_pous", "ld_rungs") if key in arguments]
+        action = _action(name, required=(binding, "output_path", *fields))
+    elif name == "validate_gx3_ladder":
+        action = _action(name, required=("plc_model", "rungs"))
+    else:
+        return None
+    return ToolPreconditionError("INVALID_ARGUMENTS", f"{message} {_KEEP_LANGUAGE}", next_actions=[action])
+
+
 def _compile_action(entry, path=None):
     path = path or entry.path
     arguments = dict(gx3_ref=entry.ref)
@@ -217,6 +260,8 @@ def _draft(cpu, context, declarations):
     try:
         preflight_st_declarations(cpu, context, **declarations)
         return draft_context(context, **declarations)
+    except GX3ProtectionError:
+        raise
     except (KeyError, TypeError, ValueError) as error:
         raise ToolPreconditionError("invalid_declarations", _short(str(error), 220)) from error
 
@@ -356,6 +401,46 @@ def _summary(report, context, *, limit=30, budget=4300):
                 diagnostics=diagnostics, truncated=len(diagnostics) < len(rows),
                 **_write_review(report.get("repeated_bit_writes"), min(budget, 2600)),
                 **{f"{key}_count": count for key, count in report["counts"].items()})
+
+
+def _trim_arrays(result, arrays, *, max_bytes, keep_first=False):
+    for owner, key in arrays:
+        values = owner.get(key)
+        while values and (not keep_first or len(values) > 1):
+            if _size(result) <= max_bytes:
+                return
+            values.pop()
+            if key in {"diagnostics", "rung_summaries", "targets", "source_corrections"}:
+                owner["truncated"] = True
+                if "static_summary" in result:
+                    result["static_summary"]["details_truncated"] = True
+
+
+def _edit_static_evidence(checks, ld_check):
+    # The separately reported ladder plan counts as one check, regardless of rung count.
+    all_checks = [*checks, ld_check] if ld_check is not None else checks
+    errors = sum(check["error_count"] for check in all_checks)
+    warnings = sum(check.get("warning_count", 0) for check in all_checks)
+    unverified = sum(check.get("unverified_count", 0) for check in all_checks)
+
+    def compact(check):
+        # _part charges one extra byte per item and stops at the first that does not fit.
+        arrays = [(check.get("bit_write_review", {}), "targets"), (check, "source_corrections"), (check, "diagnostics")]
+        _trim_arrays(check, arrays, max_bytes=_EDIT_CHECK_BYTES - 1)
+        return check
+
+    visible = _part(checks, 30, compact, budget=_EDIT_CHECK_BYTES)
+    omitted = len(visible) < len(checks)
+    summary = dict(
+        status="failed" if errors else "unverified" if unverified or not all_checks else "passed",
+        errors=errors, warnings=warnings, unverified=unverified, checked_blocks=len(all_checks),
+        details_truncated=omitted or any(check.get("truncated") or check.get("bit_write_review", {}).get("truncated")
+                                         for check in all_checks))
+    evidence = dict(static_checks=visible, static_check_count=len(checks), static_checks_truncated=omitted,
+                    static_summary=summary)
+    if ld_check is not None:
+        evidence["ladder_static_check"] = ld_check
+    return evidence
 
 
 def _select_edit_source(entry, kind, selector=None):
@@ -527,46 +612,74 @@ class GX3Authoring:
 
         try:
             result = getattr(self, name)(**arguments)
+        except GX3ProtectionError as error:
+            raise ToolPreconditionError(error.code, str(error)) from None
         except GX3FormatError as error:
             raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", _short(str(error), 240)) from error
+        except ToolPreconditionError as error:
+            evidence = error.details
+            if "static_summary" in evidence:
+                # payload() flattens details. Keep the existing fields and expose the summary under error.details too.
+                evidence["details"] = {"static_summary": evidence["static_summary"]}
+                envelope = {"ok": False, "tool": name, "error": error.payload()}
+                max_bytes = 7400 - (_size(envelope) - _size(evidence))
+                self._trim_result(name, evidence, max_bytes=max_bytes)
+                if "ladder_static_check" in evidence and _size(evidence) > max_bytes:
+                    ladder = evidence["ladder_static_check"]
+                    fields = ("plc_model", "status", "write_path", "rung_count", "error_count", "warning_count")
+                    evidence["ladder_static_check"] = {key: ladder[key] for key in fields if key in ladder}
+                    evidence["ladder_static_check"]["truncated"] = True
+                    evidence["static_summary"]["details_truncated"] = True
+            raise
+        return self._trim_result(name, result, max_bytes=7399 if name == "edit_gx3_project" else 7400)
+
+    @staticmethod
+    def _trim_result(name, result, *, max_bytes):
         # Preserve handles, counts and stage outcomes while reducing optional detail.
         detail = (result.get("result") or {}) if name == "get_gx3_compile_status" else result
         if (name in {"compile_gx3_project", "get_gx3_compile_status"} and "compile" in detail
                 and "native_summary" not in detail):
             # Previously recorded requests have the original native counters.
             detail["native_summary"] = _native_summary(detail)
-        reviews = [result, result.get("static_check", {}), detail.get("static_diagnostics", {}),
-                   *reversed(result.get("static_checks", ()))]
+        if _size(result) <= max_bytes:
+            return result
+        ladder = result.get("ladder_static_check", {})
+        checks = result.get("static_checks", ())
+        reviews = [result, result.get("static_check", {}), detail.get("static_diagnostics", {}), *reversed(checks)]
         arrays = [(check["bit_write_review"], "targets") for check in reviews if "bit_write_review" in check]
         arrays.extend((check, "source_corrections") for check in reviews if "source_corrections" in check)
-        arrays.extend([(detail, "next_actions"), (result, "migration_findings"), (result, "diagnostics"),
-                  (result, "rung_summaries"), (result.get("ladder_static_check", {}), "rung_summaries"),
-                  (result.get("ladder_static_check", {}), "diagnostics"),
-                  (result, "changed_members"), (detail.get("static_diagnostics", {}), "diagnostics"),
-                  (result.get("static_check", {}), "diagnostics")])
-        arrays.extend((item, "diagnostics") for item in reversed(result.get("static_checks", ())))
-        for owner, key in arrays:
-            values = owner.get(key)
-            while values and len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 7400:
-                values.pop()
-                if key in {"diagnostics", "rung_summaries", "targets", "source_corrections"}:
-                    owner["truncated"] = True
+        arrays.extend([(result, "rung_summaries"), (ladder, "rung_summaries")])
+        _trim_arrays(result, arrays, max_bytes=max_bytes)
+        diagnostics = [(result, "diagnostics"), (ladder, "diagnostics"),
+                       (detail.get("static_diagnostics", {}), "diagnostics"),
+                       (result.get("static_check", {}), "diagnostics")]
+        diagnostics.extend((item, "diagnostics") for item in reversed(checks))
+        if detail.get("next_actions") and (name in {"edit_gx3_project", "validate_gx3_ladder"}
+                                           or name == "create_gx3_project" and detail.get("language") == "ladder"):
+            _trim_arrays(result, diagnostics, max_bytes=max_bytes, keep_first=True)
+        _trim_arrays(result, [(detail, "next_actions"), (result, "migration_findings"),
+                              (result, "changed_members"), *diagnostics], max_bytes=max_bytes)
         goal = detail.get("engineering_delivery")
         if goal and name != "get_gx3_compile_status":
             # The keyed status reader retains the full failure locations and original observations.
-            def oversized():
-                return len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 7400
-
-            if oversized():
+            if _size(result) > max_bytes:
                 goal["artifact"].pop("program", None)
-            if goal["scenarios"] and oversized():
+            if goal["scenarios"] and _size(result) > max_bytes:
                 goal["scenario_details_truncated"] = True
                 goal["scenarios"] = [{k: row[k] for k in ("scenario_id", "status", "reason") if k in row}
                                      for row in goal["scenarios"]]
+        while result.get("static_checks") and _size(result) > max_bytes:
+            result["static_checks"].pop()
+            result["static_checks_truncated"] = True
+            if "static_summary" in result:
+                result["static_summary"]["details_truncated"] = True
         return result
 
     @staticmethod
     def _readable(entry):
+        from application.gx3_inspection import require_gx3_access
+
+        require_gx3_access(entry)
         if isinstance(entry, dict):
             status = entry["status"]
             raise ToolPreconditionError("GX3_" + status.upper(),
@@ -696,13 +809,25 @@ class GX3Authoring:
         canvas = _fbd_canvas(sheet, canvas_index)
 
         def repair(code, diagnostics):
-            visible = _part(diagnostics, 20, lambda row: row, budget=3900)
+            def project(rows):
+                return _part(rows, 20, lambda row: row, budget=3900)
+
+            visible = project(diagnostics)
+            truncated = len(visible) < len(diagnostics)
+            if truncated and not any(row["severity"] == "error" for row in visible):
+                # Keep lint order unless the visible prefix missed the reason for rejection.
+                error = next(row for row in diagnostics if row["severity"] == "error")
+                # A large list of symbols can appear in both evidence and repair.
+                core = {key: error[key] for key in ("code", "severity", "path", "message", "repair")}
+                visible = project([error, *visible]) or project([core, *visible])
+                if not visible:
+                    visible = [dict(core, message=_short(core["message"], 400), repair=_short(core["repair"], 400))]
             names = list(dict.fromkeys(row["evidence"]["block"] for row in diagnostics
                                        if row["code"] == "FBD_UNKNOWN_PORT"))
             if names:
                 context_args["block_names"] = names
             return dict(reply, status="needs_repair", code=code, diagnostics=visible, diagnostic_count=len(diagnostics),
-                        truncated=len(visible) < len(diagnostics), next_actions=[_action("get_gx3_fbd_context", context_args)])
+                        truncated=truncated, next_actions=[_action("get_gx3_fbd_context", context_args)])
 
         def reject(code, error, path, suggestion):
             return repair(code, [dict(code=code, severity="error", path=path, message=_short(str(error), 400),
@@ -753,6 +878,8 @@ class GX3Authoring:
             raw = self.inspection.project_bytes(entry)
             try:
                 edit_plan = plan(raw, body, sheet, program)
+            except GX3ProtectionError:
+                raise
             except GX3FormatError as error:
                 return reject("GX3_FBD_PLAN_INVALID", error, "candidate", "请校对工作表、所属 Program 和图元修改。")
         with TemporaryDirectory(prefix="gx3-fbd-authoring-") as directory:
@@ -773,6 +900,8 @@ class GX3Authoring:
                     body, _, sheet, _ = _fbd_target(blank, source, worksheet_id, canvas_index)
                     try:
                         edit_plan = plan(raw, body, sheet, "ProgPou")
+                    except GX3ProtectionError:
+                        raise
                     except GX3FormatError as error:
                         return reject("GX3_FBD_PLAN_INVALID", error, "candidate", "请校对声明和图元修改。")
                 result = apply_fbddb_edits(raw, edit_plan, adapter=adapter)
@@ -944,12 +1073,17 @@ class GX3Authoring:
 
         result, _ = plan_ladder_rungs(rungs, plc_model=plc_model)
         cpu = result["plc_model"]
-        action = (_action("validate_gx3_ladder", dict(plc_model=cpu), required=("rungs",))
-                  if result["error_count"] else
-                  _action("create_gx3_project", dict(plc_model=cpu, language="ladder"),
-                          required=("initial_rungs", "output_path")))
-        return dict(result, evidence_boundary=[_MLD_STATIC if result["write_path"] == "bodyMLD" else _LD_STATIC],
-                    next_actions=[action])
+        boundary = [_MLD_STATIC if result["write_path"] == "bodyMLD" else _LD_STATIC]
+        if result["error_count"]:
+            boundary.append(_KEEP_LANGUAGE)
+            actions = [_action("validate_gx3_ladder", dict(plc_model=cpu), required=("rungs",))]
+        elif any("fb_call" in rung for rung in rungs):
+            boundary.append(LD_CREATE_GUIDANCE)
+            actions = _ld_create_actions(cpu, ("ld_rungs",))
+        else:
+            actions = [_action("create_gx3_project", dict(plc_model=cpu, language="ladder"),
+                               required=("initial_rungs", "output_path"))]
+        return dict(result, evidence_boundary=boundary, next_actions=actions)
 
     def create_gx3_project(self, *, plc_model, output_path, language="st", st_text=None, initial_st_text=None, initial_rungs=None,
                            device_comments=None, compile_after_create=False, verify_output=False,
@@ -960,7 +1094,7 @@ class GX3Authoring:
         from gx3.writer import edit_st_source, normalize_comment_changes, seed_empty_st_block, write_ld_rungs
         from plc.target_identity import is_parameter_only
 
-        if st_text is not None:
+        if st_text is not None and language == "st":
             if initial_st_text is not None:
                 raise ToolPreconditionError("INVALID_ARGUMENTS", "st_text 和 initial_st_text 表示同一份正文，请只传一个。")
             initial_st_text = st_text
@@ -975,11 +1109,21 @@ class GX3Authoring:
         if language == "sfc":
             return dict(status="failed", code="unsupported_headless_sfc", cpu=cpu, language=language,
                         output_path=None, gx3_ref=None, compile_state="unavailable", evidence_boundary=[_NATIVE], next_actions=[])
-        if initial_st_text is not None and language != "st":
-            raise ToolPreconditionError("INVALID_ARGUMENTS", "st_text 或 initial_st_text 仅用于 language=st。")
         declarations = _declarations(structs, global_labels, local_labels, new_pous)
+        if language == "ladder" and declarations:
+            raise _ld_create_error(cpu, declarations, has_rungs=initial_rungs is not None)
+        if language != "st" and (st_text is not None or initial_st_text is not None):
+            hint = "梯形图正文请用 initial_rungs。" if language == "ladder" else ""
+            raise ToolPreconditionError(
+                "INVALID_ARGUMENTS", "当前主程序不接受顶层 st_text 或 initial_st_text。" + hint + _KEEP_LANGUAGE,
+                next_actions=[_action("create_gx3_project", dict(plc_model=cpu, language=language),
+                                      required=("output_path",))])
         if declarations and language != "st":
-            raise ToolPreconditionError("INVALID_ARGUMENTS", "新建工程时声明与 new_pous 用于 language=st。")
+            raise ToolPreconditionError("INVALID_ARGUMENTS", f"新建 {language} 工程时不能同时提交声明与 new_pous。" + _KEEP_LANGUAGE)
+        if _has_ld_pou(declarations):
+            raise ToolPreconditionError("INVALID_ARGUMENTS",
+                '请按指定的主程序语言先建工程，再用 edit_gx3_project.new_pous 添加 language="ladder" 的 FB。' + _KEEP_LANGUAGE,
+                next_actions=[_action("edit_gx3_project", required=("gx3_ref", "output_path", "new_pous"))])
         try:
             comments = {device: text for device, text in normalize_comment_changes(cpu, device_comments or {}).items()
                         if text is not None}
@@ -1010,7 +1154,7 @@ class GX3Authoring:
             reply["ladder_static_check"] = check
             if check["error_count"]:
                 return dict(reply, status="failed", code="GX3_STATIC_ERRORS",
-                            evidence_boundary=[_MLD_STATIC if check["write_path"] == "bodyMLD" else _LD_STATIC],
+                            evidence_boundary=[_MLD_STATIC if check["write_path"] == "bodyMLD" else _LD_STATIC, _KEEP_LANGUAGE],
                             next_actions=[_action("validate_gx3_ladder", dict(plc_model=cpu), required=("rungs",))])
         with TemporaryDirectory(prefix="gx3-authoring-") as work:
             stage = Path(work) / "created.gx3"
@@ -1018,16 +1162,19 @@ class GX3Authoring:
                 options = {"device_comments": comments} if comments else {}
                 receipt = adapter.create_gx3_project(cpu, language, stage, **options)
             if receipt.status != "passed":
+                if language == "ladder" and receipt.code == "language_unavailable_for_cpu":
+                    reply["evidence_boundary"] = [f"本机 GX Works3 的 {cpu} 新建菜单未提供 LD。", _KEEP_LANGUAGE]
                 return dict(reply, status="failed", code=receipt.code or "create_failed")
             raw = stage.read_bytes()
             if protected:
                 entry = self.inspection.preview(raw)
-                if isinstance(entry, dict) and entry["status"] == "protected":
+                if isinstance(entry, dict) and entry.get("code") == "GX3_PROTECTED":
                     _publish_artifact(raw, output)
                     return dict(reply, output_path=str(output), rung_comment_count=0, device_comment_count=0,
                                 engineering_delivery=gx3_delivery(cpu, output_id=gx3_file_id(output, raw)),
                                 evidence_boundary=[protected_boundary],
                                 next_actions=[_action("inspect_gx3_project", dict(path=str(output)))])
+                self._readable(entry)
             if language == "st":
                 seeded, block_id = seed_empty_st_block(raw)
                 raw = seeded.raw
@@ -1056,6 +1203,9 @@ class GX3Authoring:
                 if compiled_raw is None:
                     reply["engineering_delivery"] = gx3_delivery(cpu, compilation=compiled)
                     reply["evidence_boundary"] = [_NATIVE, *_check_warning_evidence(compiled)]
+                    if ladder is not None:
+                        reply["evidence_boundary"].append(_KEEP_LANGUAGE)
+                        reply["next_actions"] = [_action("validate_gx3_ladder", dict(plc_model=cpu), required=("rungs",))]
                     return reply
                 raw, state = compiled_raw, "compiled"
                 if ladder is not None:
@@ -1072,6 +1222,8 @@ class GX3Authoring:
                 dict(source=reply["st_member"], block_id=reply["st_block_id"])]), required=("output_path", "st_edits[0].st_text")))
         if state != "compiled" and "compile" not in reply:
             actions.insert(0, _compile_action(entry))
+        if language == "ladder" and initial_rungs is None:
+            actions.insert(0, _action("edit_gx3_project", dict(gx3_ref=entry.ref), required=("output_path",)))
         boundary = [_NATIVE if state == "compiled" else _STALE if state == "stale" else _STATIC]
         if "compile" in reply:
             boundary.extend(_check_warning_evidence(reply["compile"]))
@@ -1094,7 +1246,16 @@ class GX3Authoring:
         cpu = _cpu(entry.project["cpu"])
         pending = _declarations(structs, global_labels, local_labels, new_pous)
         if pending:
-            draft_labels = _draft(cpu, _context(entry), pending)
+            try:
+                draft_labels = _draft(cpu, _context(entry), pending)
+            except ToolPreconditionError as error:
+                if not _has_ld_pou(pending) and ld_rungs is None:
+                    raise
+                required = ["output_path", *pending]
+                if ld_rungs is not None:
+                    required.append("ld_rungs")
+                raise ToolPreconditionError(error.code, f"{error} {_KEEP_LANGUAGE}",
+                    next_actions=[_action("edit_gx3_project", dict(gx3_ref=entry.ref), required=required)]) from error
             for spec in new_pous or ():
                 if spec.get("language") == "ladder":
                     continue
@@ -1138,6 +1299,7 @@ class GX3Authoring:
         ld_check, ladder, pou, target = None, None, None, None
         if ld_rungs is not None:
             ld_source, ld_summary = _select_edit_source(entry, "ld", ld_rungs.get("source"))
+            read_ld = _action("read_gx3_source", dict(gx3_ref=entry.ref, source=ld_summary["source_id"], kind="ld"))
             ld_member = ld_source["member"]
             mode = ld_rungs.get("mode", "replace")
             from gx3.lddb import bind_ladder_target
@@ -1147,7 +1309,12 @@ class GX3Authoring:
                     if set(ld_rungs) != {"source", "contact"}:
                         raise GX3FormatError("Use source and contact together without replacement rungs.")
                     ladder = fb_contact_edit(ld_source, ld_rungs["contact"])
-                    ld_check = dict(status="passed", error_count=0, write_path="bodyMLD")
+                    # The bound edit checks one existing contact. It neither
+                    # synthesizes an output nor resubmits the rest of the rung.
+                    ld_check = dict(plc_model=cpu, status="passed", write_path="bodyMLD",
+                                    error_count=0, warning_count=0, rung_count=1, truncated=False,
+                                    diagnostics=[], rung_summaries=[],
+                                    supported_ops=dict(conditions=["no", "nc"], outputs=[]))
                 else:
                     ld_check, ladder = plan_ladder_rungs(ld_rungs["rungs"], plc_model=cpu,
                                                        device_comments=device_comments,
@@ -1160,7 +1327,8 @@ class GX3Authoring:
                             or ladder is None and not ld_check["error_count"]):
                         raise GX3FormatError("Select one LD FB source explicitly and edit its body separately.")
             except GX3FormatError as error:
-                raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", str(error)) from error
+                raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", f"{error} {_KEEP_LANGUAGE}",
+                                            next_actions=[read_ld]) from error
             ld_check["source_id"] = ld_summary["source_id"]
             if mode == "replace" and any(options["member"] == ld_member for _, _, options in operations):
                 raise ToolPreconditionError("INVALID_ARGUMENTS", "替换整个梯形图时，请把同一来源的操作数或 Inline ST 改动写入下一份工程。")
@@ -1177,30 +1345,37 @@ class GX3Authoring:
                 other_locals.append(label_group)
         declarations = _declarations(structs, global_labels, other_locals, new_pous)
         new_ld_fbs = tuple(spec for spec in new_pous or () if spec.get("language") == "ladder")
-        if new_ld_fbs and ladder is not None:
+        if new_pous and ladder is not None:
             from gx3.ld_mld import LadderFbCall
+            from gx3.st_context import check_draft_in_outs
+
+            calls = [line for line in ladder.instructions if isinstance(line, LadderFbCall)]
+            if calls and pou:
+                try:
+                    check_draft_in_outs(draft_labels, pou, calls, {s["name"].casefold() for s in new_pous})
+                except ValueError as error:
+                    raise ToolPreconditionError("invalid_ladder_import", f"{error} {_KEEP_LANGUAGE}",
+                                                next_actions=[read_ld]) from error
 
             # A definition not yet called can export an empty bodyMLD. Keep that
             # intermediate save private and require both complete final exports.
-            if any(isinstance(line, LadderFbCall) for line in ladder.instructions):
+            if new_ld_fbs and calls:
                 declarations["stage_ladder_calls"] = True
         if ld_rungs is None and not operations and not device_comments and not declarations:
             raise ToolPreconditionError("INVALID_ARGUMENTS", "请至少提供一项编辑。")
+        checks.sort(key=lambda check: (-check["error_count"], -check["warning_count"],
+                                       -check.get("unverified_count", 0)))
         rejected = any(check["error_count"] for check in checks) and not allow_static_errors
-        visible = _part(sorted(checks, key=lambda check: (-check["error_count"], -check["warning_count"])),
-                        30, lambda check: check, budget=4650)
-        evidence = dict(static_checks=visible, static_check_count=len(checks), static_checks_truncated=len(visible) < len(checks))
-        if ld_check is not None:
-            evidence["ladder_static_check"] = ld_check
+        evidence = _edit_static_evidence(checks, ld_check)
         if rejected or ld_check is not None and ld_check["error_count"]:
             action = (_action("validate_gx3_ladder", dict(plc_model=cpu), required=("rungs",))
                       if ld_check is not None and ld_check["error_count"] else
                       _action("validate_gx3_st", dict(plc_model=cpu, gx3_ref=entry.ref,
-                                                    language=visible[0]["language"]), required=("st_text",)))
+                                                    language=checks[0]["language"]), required=("st_text",)))
             return dict(status="failed", code="GX3_STATIC_ERRORS", output_path=None, gx3_ref=None, compile_state=None,
                         applied_edits=0, changed_members=[], **evidence,
-                        evidence_boundary=[(_MLD_STATIC if ld_check["write_path"] == "bodyMLD" else _LD_STATIC)
-                                           if ld_check is not None and ld_check["error_count"] else _STATIC],
+                        evidence_boundary=[_MLD_STATIC if ld_check["write_path"] == "bodyMLD" else _LD_STATIC,
+                                           _KEEP_LANGUAGE] if ld_check is not None and ld_check["error_count"] else [_STATIC],
                         next_actions=[action])
         raw = self.inspection.project_bytes(entry)
         source_id = gx3_file_id(entry.path, raw)
@@ -1249,6 +1424,8 @@ class GX3Authoring:
                 declared_raw = _import_declarations(raw, cpu, declarations, evidence)
                 record_changes(raw, declared_raw)
                 raw = declared_raw
+        except GX3ProtectionError:
+            raise
         except GX3FormatError as error:
             raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", _short(str(error), 240), details=evidence) from error
         state = "stale"
@@ -1258,11 +1435,13 @@ class GX3Authoring:
                 candidates = [s for s in staged.project["sources"] if s["member"] == target.member]
                 if (len(candidates) != 1 or candidates[0]["name"] != target.name
                         or candidates[0].get("kind") != ld_source.get("kind")):
-                    raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", "声明导入后无法确认原梯形图来源。")
+                    raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", "声明导入后无法确认原梯形图来源。" + _KEEP_LANGUAGE,
+                                                next_actions=[read_ld])
                 try:
                     target = bind_ladder_target(staged.project, candidates[0], staged.fingerprint)
                 except GX3FormatError as error:
-                    raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", str(error)) from error
+                    raise ToolPreconditionError("GX3_EDIT_UNSUPPORTED", f"{error} {_KEEP_LANGUAGE}",
+                                                next_actions=[read_ld]) from error
             with TemporaryDirectory(prefix="gx3-ladder-import-") as ld_work:
                 ld_candidate = Path(ld_work) / "source.gx3"
                 ld_saved = Path(ld_work) / "compiled.gx3"
@@ -1282,7 +1461,9 @@ class GX3Authoring:
             if compiled_raw is None:
                 return dict(status="failed", code=compiled["code"], output_path=None, gx3_ref=None, compile_state=None,
                             engineering_delivery=gx3_delivery(cpu, source_id=source_id, compilation=compiled),
-                            applied_edits=0, changed_members=[], **evidence, evidence_boundary=[_NATIVE], next_actions=[])
+                            applied_edits=0, changed_members=[], **evidence,
+                            evidence_boundary=[_NATIVE, _KEEP_LANGUAGE] if ladder is not None else [_NATIVE],
+                            next_actions=[read_ld] if ladder is not None else [])
             record_changes(raw, compiled_raw)
             raw, state = compiled_raw, "compiled"
         published, new_entry = self._publish(raw, output, state, verify_output=verify_output, expected_comments=comments,

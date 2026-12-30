@@ -9,6 +9,8 @@ from uuid import UUID
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("synthetic_gx3_access")
+
 pytest.importorskip("mcp")
 
 import anyio

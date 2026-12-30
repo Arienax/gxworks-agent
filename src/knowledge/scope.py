@@ -57,7 +57,7 @@ def has_fact_question(query):
     metadata = getattr(query, "metadata", {})
     # Explicit fact questions support natural-language evidence needs even when
     # no opcode appears. Family mentions alone do not authorize debug examples.
-    return bool(route.opcodes or route.devices or _FACT_QUESTION.search(str(query))
+    return bool(route.opcodes or route.devices or route.motion.active or _FACT_QUESTION.search(str(query))
                 or (isinstance(metadata, dict) and metadata.get("fact_questions")))
 
 

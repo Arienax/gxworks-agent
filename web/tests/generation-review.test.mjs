@@ -32,6 +32,46 @@ function resultComponent(reactOverrides = {}) {
   return module.exports;
 }
 
+test("Motion diagnostics retain the local verdict, operand path and hardware evidence", () => {
+  const { GenerationResult } = resultComponent();
+  for (const [severity, label] of [["error", "错误"], ["warning", "潜在冲突"], ["unverified", "未验证"]]) {
+    const path = "$.rungs[1].branches[0].outputs[0].operands[3]";
+    const motion = { severity, path, rung_id: 42, opcode: "DRVI", operands: ["K20", "K500", "Y1", "Y1"],
+      message: "Review motion output", conditions: { adapter_state: "unknown" },
+      missing_fields: severity === "unverified" ? ["modules", "output_type"] : [] };
+    const markup = renderToStaticMarkup(createElement(GenerationResult, {
+      result: { id: "job", projectId: "p", versionId: "v1", metadata: {
+        target_mode: "ladder", activation_blocked: severity === "error", validation: { motion_diagnostics: [motion] } } },
+      busy: false, onOpen() {}, onRepair() {}, onSpec() {}, t: key => key,
+    }));
+    for (const value of [label, path, "梯级 42", "DRVI K20 K500 Y1 Y1", "adapter_state", motion.message])
+      assert.ok(markup.includes(value), value);
+    assert.equal(markup.includes("候选已保存，未激活。"), severity === "error");
+    for (const value of ["缺少的硬件资料", "扩展模块", "主机输出类型", "modules", "output_type"])
+      assert.equal(markup.includes(value), severity === "unverified", value);
+    assert.doesNotMatch(markup, /局部修复/);
+  }
+});
+
+test("Missing motion fields have localized labels and keep the original keys", async () => {
+  const { GenerationResult } = resultComponent();
+  await loadJapanese();
+  for (const [locale, heading, label] of [
+    ["zh-CN", "缺少的硬件资料", "高速输出适配器数量"],
+    ["en", "Missing hardware details", "High-speed output adapter count"],
+    ["ja", "不足しているハードウェア情報", "高速出力アダプタの台数"],
+  ]) {
+    const motion = { severity: "unverified", opcode: "DDRVI", missing_fields: ["positioning_module_quantity", "future_field"] };
+    const markup = renderToStaticMarkup(createElement(GenerationResult, {
+      result: { id: "job", projectId: "p", versionId: "v1", metadata: {
+        target_mode: "ladder", validation: { motion_diagnostics: [motion] } } },
+      busy: false, onOpen() {}, onRepair() {}, onSpec() {}, t: key => translate(locale, key),
+    }));
+    for (const value of [heading, label, "positioning_module_quantity", "future_field"])
+      assert.ok(markup.includes(value), value);
+  }
+});
+
 test('ST text fallback exposes both source and global labels while GXW remains primary', () => {
   const { GenerationResult } = resultComponent();
   for (const [format, primary, labels] of [['txt', 'st', true], ['gxw', 'gxw', false]]) {

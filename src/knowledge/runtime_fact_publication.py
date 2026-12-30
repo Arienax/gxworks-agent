@@ -335,6 +335,58 @@ def _write_language_feature(connection, feature, *, rowids=None, update_fts=Fals
             connection.execute('INSERT OR IGNORE INTO facts VALUES (?,?,?,?,?,?)',(fact_id,'language',name,model,identity,'{}'))
 
 
+def _index_instruction_names(connection, identity, entry, values=None):
+    """Index a source-backed ST spelling against the same owner as its formal mnemonic."""
+    import re
+
+    opcode = entry['opcode']
+    spellings, declarations = set(), set()
+    for fact in entry.get('facts', ()):
+        dimension = fact.get('dimension')
+        if dimension not in ('identity.form', 'parameters.st_signature'):
+            continue
+        scope = fact.get('scope', {})
+        if (fact.get('status') != 'source_verified' or fact.get('verification') != 'source_checked'
+                or not (fact.get('sources') or fact.get('source_refs'))
+                or scope.get('models') != [entry['target_model']] or scope.get('forms') != [opcode]):
+            continue
+        value = values[fact['value_ref']] if 'value_ref' in fact else fact.get('value')
+        if not isinstance(value, dict):
+            continue
+        if dimension == 'identity.form':
+            if scope.get('languages') and 'st' not in scope['languages']:
+                continue
+            name = value.get('st_name')
+        elif scope.get('languages') == ['st']:
+            name = value.get('printed_st_name') or value.get('call_form')
+            call = value.get('call_form')
+            if (call and isinstance(name, str) and
+                    (not isinstance(call, str) or call.upper() not in {name.upper(), opcode.upper()})):
+                continue
+        else:
+            continue
+        if isinstance(name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
+            (spellings if dimension == 'identity.form' else declarations).add(name.upper())
+    names = {opcode}
+    if len(spellings) == 1 and spellings == declarations:
+        names.update(spellings - {opcode.upper()})
+    connection.executemany('INSERT INTO entity_index VALUES (?,?)', ((name, identity) for name in sorted(names)))
+
+
+def _check_instruction_aliases(connection):
+    # Check after all replacements so neither insertion order nor stale names
+    # affect the result. The same spelling on a different CPU is independent.
+    duplicate = connection.execute("""
+        SELECT upper(e.entity), upper(f.plc_model)
+        FROM entity_index e JOIN facts f ON f.id=e.chunk_id
+        WHERE f.kind='instruction'
+        GROUP BY upper(e.entity), upper(f.plc_model)
+        HAVING count(DISTINCT upper(f.target)) > 1 LIMIT 1
+    """).fetchone()
+    if duplicate:
+        raise ValueError(f'Ambiguous instruction alias {duplicate[0]} for {duplicate[1]}')
+
+
 def _check_language_reference_owners(connection):
     for (text,) in connection.execute('SELECT payload_json FROM runtime_language_features'):
         feature=json.loads(text)
@@ -453,11 +505,12 @@ def write_runtime_sqlite(payload, path, *, field_pooling=False, search_pooling=F
             insert_chunk(connection,
                 (identity, search, _json(metadata), _json([model]), opcode, 'instruction',
                  'authored_fact', PUBLICATION_STATUS))
-            connection.execute('INSERT INTO entity_index VALUES (?,?)', (opcode, identity))
+            _index_instruction_names(connection, identity, entry, payload.get('value_catalog'))
             connection.execute('INSERT INTO facts VALUES (?,?,?,?,?,?)',
                 (identity, 'instruction', opcode, model, identity, '{}'))
             count += len(entry.get('facts', []))
         _check_language_reference_owners(connection)
+        _check_instruction_aliases(connection)
         connection.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
         connection.commit()
         return {'owners': len(payload['entries']), 'stored_facts': count,
@@ -677,7 +730,7 @@ class OwnerStoreWriter:
         if self._seeded:
             indexed_rowid=self._db.execute('SELECT rowid FROM chunks WHERE id=?',(identity,)).fetchone()[0]
             self._db.execute('INSERT INTO chunks_fts(rowid,text) VALUES (?,?)',(indexed_rowid,text))
-        self._db.execute('INSERT INTO entity_index VALUES (?,?)',(opcode,identity))
+        _index_instruction_names(self._db, identity, entry)
         self._db.execute('INSERT INTO facts VALUES (?,?,?,?,?,?)',(identity,'instruction',opcode,model,identity,'{}'))
         self._owners+=not replaced;self._facts+=len(facts)-old_count
 
@@ -704,6 +757,7 @@ class OwnerStoreWriter:
     def finalize(self, manifest_path):
         if self._closed or self._finalized:raise ValueError('Writer is closed')
         _check_language_reference_owners(self._db)
+        _check_instruction_aliases(self._db)
         if not self._seeded:self._db.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
         self._db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)',('stored_facts',str(self._facts)))
         counts={name:self._db.execute('SELECT count(*) FROM '+table).fetchone()[0] for name,table in [('sources','runtime_sources'),('values','runtime_values'),('exact_field_objects','runtime_fact_fields')]}

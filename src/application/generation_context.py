@@ -167,10 +167,12 @@ def _select_system_prompt(target_mode, is_edit_mode=False, user_requirement="", 
 def generation_lookup_requested(query, plc_model, *, target_mode=None):
     """Decide whether the generation request needs a lookup before selecting its source."""
     from knowledge.analysis_router import has_generation_fact_target
+    from knowledge.fact_queries import motion_requirement
+    from knowledge.motion_intent import motion_intent
     from plc.device_definitions import device_definition_targets
 
     metadata = getattr(query, "metadata", {})
-    return bool(str(query or "").strip()) and (
+    return motion_intent(motion_requirement(query)).active or bool(str(query or "").strip()) and (
         has_generation_fact_target(query, plc_model=plc_model)
         or bool(device_definition_targets(metadata.get("capability_requirement") or query, plc_model))
         or (target_mode or metadata.get("target_mode")) == "st")
@@ -179,7 +181,9 @@ def generation_lookup_requested(query, plc_model, *, target_mode=None):
 def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="generate",
                              confirmed_context=None, evidence=None,
                              include_design=False, design_query=None):
-    from knowledge.evidence import KnowledgeContext, context_manifest, text_sha256
+    from knowledge.evidence import KnowledgeContext, KnowledgeQuery, context_manifest, text_sha256
+    from knowledge.fact_queries import motion_language, motion_requirement, scoped_fact_targets
+    from knowledge.motion_intent import motion_intent, excludes_motion
     from knowledge.mode import is_references_only, manual_fact_gap
     from plc.specification.provenance import retrieval_projection
 
@@ -189,6 +193,10 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
         metadata = {}
     selected_plan_query = metadata.get("selected_plan_query")
     analysis_discovery = normalized_task == "analysis" and "capability_requirement" in metadata
+    process = motion_requirement(primary_query)
+    motion = motion_intent(process)
+    focused = not metadata.get("repair_scope") and (motion.active or excludes_motion(process))
+    target_mode = motion_language(primary_query) if focused else metadata.get("target_mode", "ladder")
 
     def finish(context):
         from shared.model_context import project_knowledge_context
@@ -202,8 +210,10 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
                 requirement = metadata.get("discovery_requirement", requirement)
             if selected_plan_query is not None:
                 requirement = metadata.get("residual_fact_query", "")
+            if focused:
+                requirement = process
             return augment_generation_knowledge(
-                requirement, context, plc_model=plc_model, target_mode=metadata.get("target_mode", "ladder"),
+                requirement, context, plc_model=plc_model, target_mode=target_mode,
                 confirmed_spec=confirmed_context, repair_scope=metadata.get("repair_scope"),
                 catalog=metadata.get("callable_catalog", ()), selected_plan_query=selected_plan_query,
                 for_analysis=analysis_discovery, check_cpu_version=check_cpu_version,
@@ -222,7 +232,17 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
         return absent("excluded", "repair_scope_only")
 
     engineering = retrieval_projection(confirmed_context)
-    if getattr(primary_query, "precompiled", False):
+    if focused:
+        # Preserve clause boundaries and the user's wording. A flattened
+        # generation packet can also contain suggestions or example programs.
+        from knowledge.structured_facts import structured_fact_targets
+        query = KnowledgeQuery(process, precompiled=True, metadata={**metadata, "target_mode": target_mode})
+        targets = metadata.get("structured_fact_targets")
+        if not isinstance(targets, dict):
+            targets = structured_fact_targets(query, confirmed_context, plc_model=plc_model, language=target_mode)
+        query.metadata["structured_fact_targets"] = scoped_fact_targets(
+            query, targets, plc_model=plc_model, language=target_mode, confirmed_spec=confirmed_context)
+    elif getattr(primary_query, "precompiled", False):
         query = primary_query
     else:
         query = (_build_knowledge_query(engineering, primary_query, evidence) if normalized_task == "generate"
@@ -250,9 +270,10 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
 
     if is_references_only() or manual_fact_gap(plc_model):
         from knowledge.manual_locator import manual_reference_context
-        locator_query = _build_knowledge_query(primary_query, metadata.get("capability_requirement"),
-                                               engineering, evidence)
-        context = manual_reference_context(locator_query, plc_model=plc_model, language=metadata.get("target_mode"),
+        locator_query = query if focused else _build_knowledge_query(
+            primary_query, metadata.get("capability_requirement"), engineering, evidence)
+        context = manual_reference_context(locator_query, plc_model=plc_model,
+                                           language=target_mode if focused else metadata.get("target_mode"),
                                            top_k=_KNOWLEDGE_TASK_TOP_K.get(normalized_task, 5))
         context.manifest["stage"] = normalized_task
         audit_section("manual_context", str(context), status=context.manifest["status"], source="manual_locator")
@@ -261,7 +282,7 @@ def _build_knowledge_context(primary_query, *, plc_model="FX3U", task_type="gene
     base_top_k = _KNOWLEDGE_TASK_TOP_K.get(
         normalized_task, _KNOWLEDGE_TASK_TOP_K["generate"]
     )
-    if selected_plan_query is not None:
+    if selected_plan_query is not None and not motion.roles:
         # Exact facts survive top_k=0. Supplement them through the chosen
         # plan's functional lanes instead of replaying generic examples.
         base_top_k = 0
@@ -605,6 +626,7 @@ def build_generation_instructions(user_requirement, *, plc_model, target_mode="l
                           "repair_scope": {k: v for k, v in scope.items() if k != "requirement"},
                           "residual_fact_query": fact_requirement}
         if retrieval_evidence is not None and not scope:
+            scope_meta["motion_requirement"] = fact_requirement
             fact_requirement = _build_knowledge_query(fact_requirement, retrieval_evidence)
         language_query = KnowledgeQuery(fact_requirement, precompiled=True, metadata={
             **model_budget(model_profile), **scope_meta, "target_mode": target_mode,

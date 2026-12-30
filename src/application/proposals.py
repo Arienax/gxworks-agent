@@ -398,6 +398,8 @@ class ProposalService:
                 metadata["normalization"] = copy.deepcopy(payload.get("normalization"))
                 metadata["generation_handoff"] = copy.deepcopy(payload.get("_generation_handoff"))
                 metadata["maintainability_review"] = copy.deepcopy(payload.get("maintainability_review"))
+                if payload.get("diagnostics", {}).get("motion_diagnostics"):
+                    metadata["validation"] = copy.deepcopy(payload["diagnostics"])
                 for source, target in (('_behavior_result', 'behavior_result'), ('_io_example_result', 'io_example_result'),
                                        ('_fragment_review', 'fragment_review')):
                     if source in payload:

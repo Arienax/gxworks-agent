@@ -165,13 +165,22 @@ def append_scalar_label_rows(db, declarations):
                         -1, 0, 0, 0, 0, 0, -1, int(bool(device))))
 
 
+def declaration_type(element, bounds):
+    """Render ordered inclusive array bounds the same way for XML, drafts and LabelData."""
+    shape = ",".join(f"{low}..{high}" for low, high in bounds)
+    return f"ARRAY[{shape}] OF {element}" if shape else element
+
+
+def is_array_type(dtype):
+    return re.match(r"ARRAY\s*\[", dtype.lstrip(), re.I) is not None
+
+
 def label_type(row):
     """Keep storage bounds when comparing LD and ST declaration types."""
     dimensions = row.get("dimensions")
-    if not dimensions or row["type"].upper().startswith("ARRAY"):
+    if not dimensions or is_array_type(row["type"]):
         return row["type"]
-    shape = ",".join(f'{d["start"]}..{d["start"] + d["count"] - 1}' for d in dimensions)
-    return f'ARRAY[{shape}] OF {row["type"]}'
+    return declaration_type(row["type"], ((d["start"], d["start"] + d["count"] - 1) for d in dimensions))
 
 
 def label_group_names(groups):

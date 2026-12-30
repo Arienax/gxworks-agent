@@ -1,6 +1,6 @@
 # 从模板新建 GX3 和 PCW 坐标凸轮
 
-本地 MCP 和 Python 的 `application.bus_motion` 提供两个同名入口。它们共用 `cams`、`axes`、[`motion` 工程配置](motion-project.md)、采样求解和导出策略。CPU 和模块地址继承模板。生成时无需启动原生软件。
+本地 MCP 和 Python 的 `application.bus_motion` 提供两个同名入口。它们共用 `cams`、`axes`、[`motion` 工程配置](motion-project.md)、采样求解和导出策略。CPU 和模块地址继承模板。`.pcw` 生成无需启动原生软件。`.gx3` 模板须先由本机 GX Works3 无头确认块口令状态。
 
 | 目标工程 | 工具 | 凸轮编号 | 每表坐标数 | 模块容量 |
 | --- | --- | --- | --- | --- |

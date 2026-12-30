@@ -3,6 +3,175 @@
   "vendor": "mitsubishi",
   "entries": [
     {
+      "cpu": "FX3UC",
+      "forms": [
+        "PLSY",
+        "DPLSY"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [
+          0
+        ],
+        "pulse_output_operand_index": 2
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_programming_r",
+          "revision": "R",
+          "pdf_page": 377,
+          "target_model": "FX3UC"
+        }
+      ]
+    },
+    {
+      "cpu": "FX3UC",
+      "forms": [
+        "PLSR",
+        "DPLSR"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [
+          0
+        ],
+        "pulse_output_operand_index": 3
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_programming_r",
+          "revision": "R",
+          "pdf_page": 385,
+          "target_model": "FX3UC"
+        }
+      ]
+    },
+    {
+      "cpu": "FX3UC",
+      "forms": [
+        "PLSV",
+        "DPLSV"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [
+          0
+        ],
+        "pulse_output_operand_index": 1,
+        "direction_output_operand_index": 2
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_positioning_k",
+          "revision": "K",
+          "pdf_page": 187,
+          "target_model": "FX3UC"
+        }
+      ]
+    },
+    {
+      "cpu": "FX3UC",
+      "forms": [
+        "DRVI",
+        "DDRVI"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [
+          1
+        ],
+        "pulse_output_operand_index": 2,
+        "direction_output_operand_index": 3
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_positioning_k",
+          "revision": "K",
+          "pdf_page": 166,
+          "target_model": "FX3UC"
+        }
+      ]
+    },
+    {
+      "cpu": "FX3UC",
+      "forms": [
+        "DRVA",
+        "DDRVA"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [
+          1
+        ],
+        "pulse_output_operand_index": 2,
+        "direction_output_operand_index": 3
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_positioning_k",
+          "revision": "K",
+          "pdf_page": 171,
+          "target_model": "FX3UC"
+        }
+      ]
+    },
+    {
+      "cpu": "FX3UC",
+      "forms": [
+        "ZRN"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [
+          0,
+          1
+        ],
+        "pulse_output_operand_index": 3
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_positioning_k",
+          "revision": "K",
+          "pdf_page": 154,
+          "target_model": "FX3UC"
+        }
+      ]
+    },
+    {
+      "cpu": "FX3UC",
+      "forms": [
+        "DSZR"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [],
+        "pulse_output_operand_index": 2,
+        "direction_output_operand_index": 3
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_positioning_k",
+          "revision": "K",
+          "pdf_page": 143,
+          "target_model": "FX3UC"
+        }
+      ]
+    },
+    {
       "cpu": "FX3U",
       "forms": [
         "SFTL",
@@ -82,6 +251,28 @@
     {
       "cpu": "FX3U",
       "forms": [
+        "DPLSV"
+      ],
+      "pulse_output": {
+        "frequency_operand_indexes": [0],
+        "pulse_output_operand_index": 1,
+        "direction_output_operand_index": 2
+      },
+      "verified_fields": [
+        "hardware_applicability"
+      ],
+      "sources": [
+        {
+          "manual_id": "fx3_positioning_k",
+          "revision": "K",
+          "pdf_page": 187,
+          "target_model": "FX3U"
+        }
+      ]
+    },
+    {
+      "cpu": "FX3U",
+      "forms": [
         "PLSV"
       ],
       "completion": {
@@ -92,7 +283,8 @@
         "frequency_operand_indexes": [
           0
         ],
-        "pulse_output_operand_index": 1
+        "pulse_output_operand_index": 1,
+        "direction_output_operand_index": 2
       },
       "verified_fields": [
         "completion_ownership",
@@ -187,7 +379,8 @@
       },
       "pulse_output": {
         "frequency_operand_indexes": [
-          0
+          0,
+          1
         ],
         "pulse_output_operand_index": 3
       },
@@ -196,7 +389,7 @@
           "operand_index": 1,
           "minimum": 10,
           "maximum": 32767,
-          "absolute": true,
+          "absolute": false,
           "unit": "Hz",
           "label": "creep speed"
         }

@@ -13,10 +13,19 @@ from types import SimpleNamespace
 from typing import NamedTuple
 from zlib import error as ZlibError
 
-from knowledge.analysis_router import instruction_reference_tokens, instruction_reference_text, route_analysis_request
+from knowledge.analysis_router import (
+    excluded_instruction_names, instruction_reference_tokens, instruction_reference_text, positive_requirement_text,
+    route_analysis_request,
+)
 from knowledge.fact_corpus import public_source_ref
+from knowledge.fact_queries import motion_requirement, positioning_targets
 from knowledge.manual_instruction_tables import index_tables, page_candidates, take_symbols
 from knowledge.manual_vocabulary import query_vocabulary, words
+from knowledge.motion_evidence import motion_report
+from knowledge.motion_intent import excludes_motion, motion_intent
+from knowledge.motion_manuals import (
+    action_heading, chapter_topic, eligible_heading, language_matches, motion_detail, motion_facets, motion_matches,
+)
 from knowledge.mode import MANUAL_LOCATOR_CORPUS
 from knowledge.query_vocabulary import UP_DOWN_COUNTER
 from knowledge.scope import query_is_out_of_scope, scope_matches
@@ -368,12 +377,6 @@ def _reference(row, manual, kind, target, terms, aspects, legacy):
 
 def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=None, debug=False):
     """Return candidate pages and the lookup scope for the host to verify."""
-    try:
-        catalog_key = _catalog_key()
-        catalog = _read_catalog(*catalog_key)
-    except (OSError, EOFError, ZlibError, ValueError, TypeError, AttributeError):
-        return {"references": [], "guidance": "官方手册目录不可用。", "catalog": catalog_status(),
-                **({"match_trace": {"catalog": "unavailable"}} if debug else {})}
     model = normalize_text(plc_model).upper()
     gx3 = gx3_target_identity(model)
     series, model = gx3 or (None, model)
@@ -393,7 +396,26 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         trace["scope"] = "outside_mitsubishi_catalog"
         return {**result, "coverage": coverage}
 
-    query = normalize_text(query)
+    original = motion_requirement(query)
+    motion = motion_intent(original)
+    goals = positioning_targets(query, plc_model=model, language=language)
+    if not language and motion.roles:
+        language = next((g["language"] for g in goals if "language" in g), "")
+        trace["language"] = language
+    wiring = any(item["target"] == "DIRECTION_OUTPUT_ASSIGNMENT" for item in goals)
+    plan = getattr(query, "metadata", {}).get("structured_fact_targets") or {}
+    query = normalize_text(positive_requirement_text(original))
+    try:
+        catalog_key = _catalog_key()
+        catalog = _read_catalog(*catalog_key)
+    except (OSError, EOFError, ZlibError, ValueError, TypeError, AttributeError):
+        failed = {"references": [], "guidance": "官方手册目录不可用。", "catalog": catalog_status(),
+                  **({"match_trace": {"catalog": "unavailable"}} if debug else {})}
+        if goals:
+            failed["motion_retrieval"] = motion_report(
+                motion, goals, [], facets=motion_facets(motion, wiring=wiring, io=False),
+                available=set(), missing="catalog_unavailable")
+        return failed
     instruction_rows = _instruction_rows(catalog_key)
     books = {key: rows for key, rows in catalog['page_index'].items()
              if scope_matches(catalog['manuals'][key]['plc_models'], model)}
@@ -440,6 +462,15 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             explicit.add(token.upper())
     query_text = route.query_text.casefold()
     opcodes = {opcode: resolve(opcode).base_mnemonic.upper() for opcode in route.opcodes if opcode in explicit}
+    if motion.active and plan:
+        # Preserve confirmed implementation calls alongside the process.
+        # Never fold supplied options into the user's literal wording.
+        from knowledge.query_vocabulary import exact_instruction_targets
+        for item in exact_instruction_targets(plan).get("instructions", ()):
+            name = item["opcode"]
+            if (plan.get("_instruction_origins", {}).get(name) == "selected"
+                    and name not in motion.excluded_literals and (form := resolve(name))):
+                opcodes.setdefault(name, form.base_mnemonic.upper())
     opcodes.update((name, name) for name in fx_comparisons)
     opcodes.update((name, name) for name in process_comparisons if name in instruction_rows)
     opcodes.update(symbolic)
@@ -471,7 +502,9 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     codes = error_terms(query_text, plc_model=model)
     if not codes and not devices and ERROR_CODE_RE.fullmatch(query_text.strip()):
         codes = [canonical_error_code(query_text)]
-    vocabulary, phrases = query_vocabulary(route.query_text)
+    facets = motion_facets(motion, wiring=wiring, io=bool({"X", "Y"}.intersection(devices.values())))
+    excluded = excluded_instruction_names(original) if facets else set()
+    vocabulary, phrases = query_vocabulary(route.query_text, motion=motion)
     topics = list(route.topics)
     fnc_numbers = set(re.findall(r"(?<![a-z0-9])fnc\s*0*(\d+)", query_text, re.I))
     aspect_names = [str(value) for value in ([aspects] if isinstance(aspects, str) else aspects or ())]
@@ -495,6 +528,9 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     coverage["manual_count"] = len(manuals)
     if not manuals:
         coverage["status"] = "model_not_covered"
+        if facets:
+            result["motion_retrieval"] = motion_report(
+                motion, goals, [], facets=facets, available=set(), missing="model_not_covered")
         return {**result, "coverage": coverage, "guidance": f"官方手册目录暂未覆盖 {model}。"}
 
     # FX manuals group D/P variants under the base FNC. Keep the requested
@@ -519,11 +555,16 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             trace["authority_rules"].append({**rule, "matched_opcodes": sorted(applicable)})
 
     candidates = defaultdict(list)
+    structured_books = any(book["manual_type"] == "structured_instruction" for book, _ in manuals.values())
 
     def add(row, kind, target, terms, *, preferred=False, detail=0, relevance=0, legacy=None):
         entry = manuals.get(row["manual_id"])
         if entry is not None and scope_matches(row.get("plc_models"), model):
             manual, language_score = entry
+            if (facets or motion.active) and (not language_matches(
+                    row, manual["manual_type"], language, structured_books=structured_books)
+                    or not eligible_heading(row, motion, excluded)):
+                return
             rank = (preferred, detail, relevance, language_score, manual.get("priority", 0), -row["pdf_pages"][0])
             candidates[kind, target].append((rank, row, terms, legacy))
 
@@ -629,8 +670,13 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
                 if match[1].upper() == family:
                     add(row, "instruction", target, (target, row["section"]))
         for target in devices:
-            if alias_occurs(heading, target.casefold()):
-                add(row, "device", target, (target, devices[target], row["section"]), detail=4)
+            if not alias_occurs(heading, target.casefold()):
+                continue
+            # An example module's local X/Y signal can have the same address
+            # as an axis terminal. Prefer the scoped device definition.
+            if facets and devices[target] in {"X", "Y"} and not motion_detail(row, motion):
+                continue
+            add(row, "device", target, (target, devices[target], row["section"]), detail=4)
         for target, section in output_sections.items():
             if row["section"] == section and any(
                 _GX3_OUTPUT_CHAPTER.fullmatch(part) for part in row["outline_path"]
@@ -638,6 +684,8 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
                 add(row, "instruction", target, (target, opcodes[target], row["section"]))
 
     index = _metadata_index(catalog_key, tuple(manuals), model)
+    for role, row, detail, score in motion_matches(index, manuals, facets, motion, io_families=devices.values()):
+        add(row, "motion", role, (role, row["section"]), detail=detail, relevance=score)
     for target, base in fallback_opcodes.items():
         if ("instruction", target) in candidates:
             continue
@@ -665,6 +713,9 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
     identifier_terms = set(words(" ".join([*opcodes, *devices, *legacy_devices, *codes])))
     if vocabulary.keys() - identifier_terms or phrases:
         matches = []
+        avoid_motion = not motion.active and (
+            excludes_motion(original) or any(set(words(phrase)) <= vocabulary.keys()
+                                             for phrase in ("step sequence", "state machine")))
         wanted_direction = _ANALOG_DIRECTIONS & vocabulary.keys()
         # Explicit feature names prevent a generic synonym from deciding
         # between different interfaces, converter directions, and languages.
@@ -680,6 +731,10 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
         if "interrupt" in vocabulary and "fixedscan" not in vocabulary:
             required_features.add("interrupt")
         for hit in index.rank(vocabulary, phrases):
+            if avoid_motion and action_heading(hit.row):
+                continue
+            if facets and not motion_detail(hit.row, motion) and not required_features:
+                continue
             if hit.kind == "error" and not (codes or "error" in vocabulary):
                 continue
             evidence = hit.local | hit.publication
@@ -740,11 +795,15 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
             if hit.leaf.intersection(weights):
                 add(hit.row, "related", target, (*weights, hit.row["section"]), relevance=hit.score)
 
-    order = {"instruction": 0, "error": 1, "device": 2, "legacy": 3, "search": 4, "related": 5}
-    check_kind = {"legacy": "instruction", "search": "topic", "related": "instruction"}
+    order = {"instruction": 0, "error": 1, "motion": 2, "device": 3, "legacy": 4, "search": 5, "related": 6}
+    if facets:
+        order["legacy"] = 1
+    check_kind = {"legacy": "instruction", "search": "topic", "related": "instruction", "motion": "topic"}
     ranked_groups = sorted(candidates.items(), key=lambda item: order[item[0][0]])
     ranked = [(key, sorted(rows, key=lambda match: match[0], reverse=True)) for key, rows in ranked_groups]
     references = {}
+    chapters = {}
+    topics_seen = set()
     limit = max(0, int(top_k))
     for offset in range(max((len(rows) for _, rows in ranked), default=0)):
         if len(references) >= limit:
@@ -754,17 +813,35 @@ def locate_manuals(query, *, plc_model="FX3U", language=None, top_k=5, aspects=N
                 continue
             _, row, terms, legacy = rows[offset]
             ref = _reference(row, manuals[row["manual_id"]][0], check_kind.get(kind, kind), target, terms, aspect_names, legacy)
+            if kind == "motion":
+                ref["motion_topics"] = [target]
+            chapter = (ref["manual_id"], tuple(ref["outline_path"]))
             previous = references.get(ref["source_ref"])
+            if facets and previous is None:
+                previous = chapters.get(chapter)
+                # Pick one publication for duplicate overview chapters.
+                # Never attribute another book's pages to the chosen source.
+                if previous is None and kind in {"motion", "search", "device"} and chapter_topic(row) in topics_seen:
+                    continue
             if previous is not None:
                 for key in ("matched_targets", "search_terms", "check_items"):
                     previous[key] = list(dict.fromkeys([*previous[key], *ref[key]]))
+                if kind == "motion":
+                    previous["motion_topics"] = list(dict.fromkeys([*previous.get("motion_topics", ()), target]))
                 if legacy:
                     previous["legacy_fallback_from"] = list(dict.fromkeys([*previous.get("legacy_fallback_from", []), legacy]))
                     if previous["matched_targets"] == ref["matched_targets"]:
                         previous["lookup_state"] = ref["lookup_state"]
             elif len(references) < limit:
                 references[ref["source_ref"]] = ref
+                chapters[chapter] = ref
+                if facets:
+                    topics_seen.add(chapter_topic(row))
     result["references"] = list(references.values())
+    if facets:
+        result["motion_retrieval"] = motion_report(
+            motion, goals, result["references"], facets=facets,
+            available={role for kind, role in candidates if kind == "motion"})
     if series == SERIES_IQF:
         from plc.fx5_modules import module_guidance, module_requirements
         for ref in result['references']:
@@ -805,6 +882,7 @@ def manual_read_workflow(references):
         instructions.update(counter_sections)
     pages = {}
     selected = list(instructions.values()) if instructions else references[:1]
+    selected.extend(row for row in references if row.get("motion_topics") and row not in selected)
     control_query = bool({'OUT_T', 'OUT_C', 'OUTH', 'OUTHS'}.intersection(instructions))
     selected.extend(r for r in references if r not in selected and (
         r.get('control_device') == 'INDEXED' or control_query and r.get('control_device') in {'T', 'C'}))
@@ -844,7 +922,11 @@ def manual_reference_context(query, *, plc_model, language=None, top_k=5, aspect
         text += f"\n{plc_model} 没有对应的完整库指令事实。仅提供手册定位，需按原页核对。"
     if references:
         text += "\n" + json.dumps({"manual_references": references}, ensure_ascii=False)
+    motion = located.get("motion_retrieval")
+    if motion and (absent := [item["target"] for item in motion["unresolved"] if item["reason"] == "no_matching_chapter"]):
+        text += "\n当前型号和语言的目录未定位到对应章节 " + ", ".join(absent)
     return KnowledgeContext(text, {"status": "located" if references else "no_locations",
                                    "mode": "references_only", "plc_model": plc_model,
                                    "records": [], "manual_references": references,
+                                   **({"motion_retrieval": motion} if motion else {}),
                                    **({"fact_corpus": gap} if gap else {})})

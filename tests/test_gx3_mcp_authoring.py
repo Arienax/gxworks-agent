@@ -11,16 +11,21 @@ from uuid import UUID
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("synthetic_gx3_access")
+
 pytest.importorskip("mcp")
 import anyio
 from jsonschema import Draft202012Validator
 from mcp import Client
 
+from agent_runtime.gx3_output_schema import gx3_output_schema
 from agent_runtime.messages import ToolCall
 from agent_runtime.plc_tools import DISCOVERY_TOOL_NAMES, READ_ONLY_TOOL_NAMES, SAFE_TOOL_NAMES, build_tool_context
 from agent_runtime.runtime import build_default_tool_runtime
+from agent_runtime.tool_context import ToolContext
 from agent_runtime.tool_policy import GX3_AUTHORING_TOOL_NAMES, GX3_LOCAL_TOOL_NAMES, GX3_SCENARIO_TOOL
 from application.engineering_session import EngineeringSession
+from application.program_inspection import ProgramInspectionService
 from gx3.container import read_container, read_database
 from gx3.ld_builder import build_ld_rungs
 from gx3.models import GX3FormatError
@@ -31,6 +36,7 @@ from gxworks3.adapter import (ColdReopenReceipt, CommentVisibilityReceipt, Compi
                               CompileReceipt, CreateReceipt, GxWorks3Adapter, GxWorks3Error, WorkerReceipt)
 from integrations.mcp.server import create_local_server
 from integrations.mcp.service_client import ServiceMCPToolAdapter
+from integrations.mcp.tool_adapter import to_mcp_result
 from tests.test_gx3_ld_builder import blank_ladder, contact, group, output, rung
 from tests.test_gx3_mcp import _server
 from tests.test_gx3_offline import (COMMENT_MEMBER, COMMENT_SCHEMA, FBD_MEMBER, FBD_SCHEMA, INLINE, LD_MEMBER,
@@ -225,6 +231,64 @@ END_PROGRAM""")
     service = ServiceMCPToolAdapter(fake_service, "test-project")
     assert not {tool.name for tool in service.list_tools()}.intersection(GX3_LOCAL_TOOL_NAMES)
     assert service.call_tool("create_gx3_project", {}, "service").is_error
+
+
+def _fbd_static_repair(tmp_path, monkeypatch, length, reuse):
+    monkeypatch.setattr("gxworks3.finder.find_gxworks3", lambda: SimpleNamespace(executable_version="1.128.0.1"))
+    monkeypatch.setattr("application.gx3_authoring._native_adapter", lambda: pytest.fail("unexpected native call"))
+    output = tmp_path / "failed.gx3"
+    nodes = [dict(key=k, kind="block", type_name="TON", instance_name="Timer" + k) for k in ("a", "b")]
+    wire = dict(source=dict(node="a", port="Q"), target=dict(node="b", port="IN"))
+    candidate = dict(networks=[dict(nodes=nodes, connections=[wire])], reuse_requirements=reuse)
+    context = ToolContext(project={}, inspection=ProgramInspectionService(), allow_gx3_file_output=True)
+    call = ToolCall("fbd", "author_gx3_fbd", dict(plc_model="FX5U", requirement="中" * length,
+                                                  candidate=candidate, output_path=str(output)))
+    reply = to_mcp_result(build_default_tool_runtime().invoke(call, context))
+    text = reply.content[0].text
+    assert len(text.encode("utf-8")) < 8000
+    envelope = json.loads(text)
+    assert envelope == reply.structured_content
+    Draft202012Validator(gx3_output_schema("author_gx3_fbd")).validate(envelope)
+    assert envelope["ok"] and not reply.is_error and not output.exists()
+    data = envelope["data"]
+    assert len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 7400
+    assert data["status"] == "needs_repair" and data["code"] == "GX3_FBD_STATIC_ERRORS"
+    return data
+
+
+@pytest.mark.parametrize("length, warnings, keep_action", [(16, 1, True), (2150, 1, False),
+                                                         (2600, 1, False), (16, 20, True)])
+def test_fbd_static_repair_keeps_the_error_after_warnings(tmp_path, monkeypatch, length, warnings, keep_action):
+    reuse = [dict(type_name="TON", min_instances=2) for _ in range(warnings)]
+    reuse[-1]["output_symbols"] = ["Y0"]
+    data = _fbd_static_repair(tmp_path, monkeypatch, length, reuse)
+    assert data["diagnostic_count"] == warnings + 1
+    errors = [row for row in data["diagnostics"] if row["severity"] == "error"]
+    assert [row["code"] for row in errors] == ["FBD_REUSE_VISIBLE_OUTPUT"]
+    assert errors[0]["path"] == f"reuse_requirements[{warnings - 1}].output_symbols"
+    assert errors[0]["repair"] and errors[0]["evidence"]["missing"] == ["Y0"]
+    if warnings == 1:
+        assert len(data["diagnostics"]) == 2 and not data["truncated"]
+        assert any(row["code"] == "FBD_REUSE_PRIVATE_STATE" for row in data["diagnostics"])
+    else:
+        assert data["truncated"] and len(data["diagnostics"]) < data["diagnostic_count"]
+    if keep_action:
+        assert data["next_actions"][0]["tool"] == "get_gx3_fbd_context"
+    else:
+        assert not data["next_actions"]
+
+
+@pytest.mark.parametrize("count", [3, 10])
+def test_fbd_static_repair_retains_location_when_one_error_exceeds_the_detail_budget(tmp_path, monkeypatch, count):
+    missing = ["未接线" * 100 + str(i) for i in range(count)]
+    data = _fbd_static_repair(tmp_path, monkeypatch, 2600, [dict(output_symbols=missing)])
+    assert data["diagnostic_count"] == 1 and data["truncated"]
+    error, = data["diagnostics"]
+    assert error["severity"] == "error" and error["code"] == "FBD_REUSE_VISIBLE_OUTPUT"
+    assert error["path"] == "reuse_requirements[0].output_symbols" and error["repair"]
+    if count == 3:
+        # The full repair fits once the duplicate evidence is removed.
+        assert all(symbol in error["repair"] for symbol in missing)
 
 
 @pytest.mark.parametrize("version", ["1.128.0.1", "1.130.0.1", "1.135.0.1"])
@@ -655,6 +719,115 @@ Y1 := bActive;"""
     _run(tmp_path, exercise)
 
 
+def _fx5u_edit_envelope(tmp_path, **edits):
+    source = synthetic(tmp_path, unit="FX5U", unit_id=528)
+    output = tmp_path / "edited.gx3"
+    context = ToolContext(project={}, inspection=ProgramInspectionService(), allow_gx3_file_output=True)
+    call = ToolCall("edit", "edit_gx3_project", dict(path=str(source), output_path=str(output), **edits))
+    reply = to_mcp_result(build_default_tool_runtime().invoke(call, context))
+    text = reply.content[0].text
+    size = len(text.encode("utf-8"))
+    assert size < 8000
+    envelope = json.loads(text)
+    assert envelope == reply.structured_content
+    Draft202012Validator(gx3_output_schema("edit_gx3_project")).validate(envelope)
+    assert reply.is_error == (not envelope["ok"])
+    if reply.is_error:
+        assert size <= 7400
+    return envelope, output
+
+
+def _fx5u_edit(tmp_path, **edits):
+    envelope, output = _fx5u_edit_envelope(tmp_path, **edits)
+    assert envelope["ok"], envelope
+    data = envelope["data"]
+    assert len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) < 7400
+    return data, output
+
+
+def _repeated_st(n, errors=20):
+    return "\n".join([f"M{i} := FALSE; M{i} := X0;" for i in range(1, n + 1)] + ["M0 := M8000;"] * errors)
+
+
+@pytest.mark.parametrize("n", [15, 32])
+@pytest.mark.parametrize("allow_static_errors", [False, True])
+def test_edit_retains_oversized_static_errors(tmp_path, n, allow_static_errors):
+    st = _repeated_st(n)
+    data, output = _fx5u_edit(tmp_path, st_edits=[dict(st_text=st)], allow_static_errors=allow_static_errors)
+    if allow_static_errors:
+        assert data["status"] == "passed" and data["code"] is None and output.is_file()
+        saved = next(row for row in read_gx3_project(output)["sources"] if row["language"] == "ST")
+        assert saved["blocks"][0]["source"] == st
+    else:
+        assert data["status"] == "failed" and data["code"] == "GX3_STATIC_ERRORS"
+        assert data["applied_edits"] == 0 and not output.exists()
+        assert data["next_actions"][0]["arguments"]["language"] == "st"
+    assert data["static_summary"] == dict(status="failed", errors=20, warnings=0, unverified=0,
+                                          checked_blocks=1, details_truncated=True)
+    assert not data["static_checks_truncated"]
+    check, = data["static_checks"]
+    assert check["error_count"] == 20 and check["truncated"]
+    assert check["diagnostics"][0]["code"] == "GX3_DEVICE_UNAVAILABLE"
+    review = check["bit_write_review"]
+    assert review["truncated"] and len(review["targets"]) < review["target_count"] == n + 1
+
+
+@pytest.mark.parametrize("visible_count", [1, 0])
+def test_edit_counts_omitted_checks_and_routes_to_the_most_errors(tmp_path, monkeypatch, visible_count):
+    if not visible_count:
+        # Even a check stripped of optional details may not fit.
+        monkeypatch.setattr("application.gx3_authoring._EDIT_CHECK_BYTES", 1)
+    data, output = _fx5u_edit(tmp_path, st_edits=[dict(st_text=_repeated_st(32, 5))],
+                              inline_st_edits=[dict(block_id=INLINE, st_text=_repeated_st(32))])
+    assert data["code"] == "GX3_STATIC_ERRORS" and not output.exists()
+    assert data["static_checks_truncated"] and data["static_check_count"] == 2
+    assert len(data["static_checks"]) == visible_count
+    assert data["next_actions"][0]["arguments"]["language"] == "inline_st"
+    if visible_count:
+        assert data["static_checks"][0]["error_count"] == 20
+    assert data["static_summary"] == dict(status="failed", errors=25, warnings=0, unverified=0,
+                                          checked_blocks=2, details_truncated=True)
+
+
+def _commented_ladder_edit(length):
+    rungs = [dict(rung(contact("X0"), output("OUT", f"M{100 + i}")), comment="中" * length) for i in range(12)]
+    return dict(mode="append", rungs=rungs)
+
+
+def test_edit_marks_static_details_trimmed_by_the_outer_receipt_budget(tmp_path):
+    data, _ = _fx5u_edit(tmp_path, st_edits=[dict(st_text=_repeated_st(30, 1))],
+                         ld_rungs=_commented_ladder_edit(80))
+    check, = data["static_checks"]
+    assert not check["truncated"] and check["bit_write_review"]["truncated"]
+    assert data["static_summary"] == dict(status="failed", errors=1, warnings=0, unverified=0,
+                                          checked_blocks=2, details_truncated=True)
+
+
+def test_edit_preserves_error_and_static_summary_on_oversized_mixed_edit(tmp_path):
+    envelope, output = _fx5u_edit_envelope(
+        tmp_path, st_edits=[dict(st_text=_repeated_st(32, 20))], ld_rungs=_commented_ladder_edit(80),
+        allow_static_errors=True, device_comments={"invalid": "oops"})
+    assert envelope["ok"] is False and not output.exists()
+    error = envelope["error"]
+    assert error["code"] == "GX3_EDIT_UNSUPPORTED"
+    assert error["message"] == "Unsupported comment address 'invalid'"
+    assert error["static_summary"] == error["details"]["static_summary"]
+    assert error["details"]["static_summary"] == dict(status="failed", errors=20, warnings=0, unverified=0,
+                                                      checked_blocks=2, details_truncated=True)
+
+
+def test_edit_static_rejection_keeps_validation_action_before_rung_summaries(tmp_path):
+    st = "\n".join(f"M{i} := M8000;" for i in range(1, 21))
+    data, output = _fx5u_edit(tmp_path, st_edits=[dict(st_text=st)], ld_rungs=_commented_ladder_edit(51),
+                              allow_static_errors=False)
+    assert data["code"] == "GX3_STATIC_ERRORS" and not output.exists()
+    assert data["static_summary"]["errors"] == 20
+    assert data["static_checks"][0]["diagnostics"][0]["code"] == "GX3_DEVICE_UNAVAILABLE"
+    assert any(action["tool"] == "validate_gx3_st" for action in data["next_actions"])
+    ladder = data["ladder_static_check"]
+    assert ladder["truncated"] and len(ladder["rung_summaries"]) < ladder["rung_count"] == 12
+
+
 def test_st_edit_checks_new_label_type_without_mutating_saved_snapshot(tmp_path):
     path, output = tmp_path / "old.gx3", tmp_path / "new.gx3"
     path.write_bytes(_raw(tmp_path))
@@ -675,6 +848,314 @@ def test_st_edit_checks_new_label_type_without_mutating_saved_snapshot(tmp_path)
     _run(tmp_path, exercise)
 
 
+@pytest.mark.parametrize("mode", ["direct", "compact"])
+def test_mcp_ld_create_keeps_language_and_returns_two_steps(tmp_path, mode):
+    from tests.test_gx3_ladder_fb import _spec
+
+    path = tmp_path / "empty.gx3"
+    name = "create_gx3_project"
+    args = dict(plc_model="FX5U", language="ladder", output_path=str(path),
+                structs=[dict(name="ST_Status", fields=[dict(name="bReady", data_type="BOOL")])],
+                local_labels=[dict(pou="ProgPou", declarations=[dict(name="fbRun", data_type="KeepRun")])],
+                new_pous=[_spec()], initial_rungs=[dict(fb_call=dict(instance="fbRun"))])
+
+    async def exercise():
+        with EngineeringSession(tmp_path / "workspace", state_dir=tmp_path / "state") as session:
+            async with Client(create_local_server(session, tool_mode=mode)) as client:
+                assert 'create_gx3_project(language="ladder")' in client.instructions
+                assert "edit_gx3_project" in client.instructions and "sources[].pou" in client.instructions
+                if mode == "compact":
+                    advertised = (await client.call_tool("gxworks_discover", {"name": name})).structured_content["data"]
+                    schema, description = advertised["inputSchema"], advertised["description"]
+                else:
+                    tool = next(t for t in (await client.list_tools()).tools if t.name == name)
+                    schema, description = tool.input_schema, tool.description
+                assert "edit_gx3_project" in description and "ld_rungs" in description
+                Draft202012Validator(schema).validate(args)
+                # Malformed definitions must also get a usable answer from the registry.
+                declarations = {k: v for k, v in args.items() if k not in {"local_labels", "initial_rungs"}}
+                for request in (declarations, args, dict(args, new_pous=[dict(language="ladder", name="KeepRun")])):
+                    reply = (await client.call_tool("gxworks_apply", dict(name=name, arguments=request))
+                             if mode == "compact" else await client.call_tool(name, request))
+                    envelope = json.loads(reply.content[0].text)
+                    assert reply.is_error and envelope == reply.structured_content and not envelope["ok"]
+                    Draft202012Validator(gx3_output_schema(name)).validate(envelope)
+                    error = envelope["error"]
+                    assert error["code"] == "INVALID_ARGUMENTS" and not path.exists()
+                    assert 'language="ladder"' in error["message"] and "ld_rungs.rungs" in error["message"]
+                    assert "language=st" not in error["message"] and "st_text" not in error["message"]
+                    create, edit = error["next_actions"]
+                    assert create == dict(tool=name, arguments=dict(plc_model="FX5U", language="ladder"),
+                                          required_arguments=["output_path"])
+                    assert edit["tool"] == "edit_gx3_project" and edit["arguments"] == {}
+                    expected = {"gx3_ref", "output_path", "structs", "new_pous"}
+                    if "initial_rungs" in request:
+                        expected.update({"local_labels", "ld_rungs"})
+                    assert set(edit["required_arguments"]) == expected
+
+    anyio.run(exercise)
+
+
+def test_mcp_ld_creation_reports_the_actual_language_limit(tmp_path, monkeypatch):
+    def unavailable(self, plc_model, language, destination):
+        assert language == "ladder"
+        return CreateReceipt("unsupported", "language_unavailable_for_cpu", plc_model, language)
+
+    monkeypatch.setattr(GxWorks3Adapter, "create_gx3_project", unavailable)
+
+    async def exercise(client, call, tools):
+        args = dict(plc_model="FX5U", language="ladder", output_path=str(tmp_path / "empty.gx3"))
+        bad = await call("create_gx3_project", **args, st_text="M0 := TRUE;")
+        assert bad["code"] == "INVALID_ARGUMENTS" and "initial_rungs" in bad["message"]
+        assert bad["next_actions"][0]["arguments"]["language"] == "ladder"
+        denied = await call("create_gx3_project", **args)
+        assert denied["status"] == "failed" and denied["code"] == "language_unavailable_for_cpu"
+        message = "".join(denied["evidence_boundary"])
+        assert "FX5U" in message and "未提供 LD" in message and "用户确认" in message
+        assert all(a["arguments"].get("language") != "st" for a in denied["next_actions"])
+        assert not Path(args["output_path"]).exists()
+
+    _run(tmp_path, exercise)
+
+
+def test_mcp_ld_fb_restrictions_stay_in_ladder(tmp_path, monkeypatch):
+    from tests.test_gx3_ladder_fb import _spec
+
+    source, output_path = tmp_path / "source.gx3", tmp_path / "edit.gx3"
+    source.write_bytes(blank_ladder(tmp_path))
+    monkeypatch.setattr("application.gx3_authoring._native_adapter", lambda: pytest.fail("unexpected native write"))
+
+    async def exercise(client, call, tools):
+        ref = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
+        for data_type, category in [("ST_Status", "VAR_INPUT"), ("ST_Missing", "VAR_INPUT"), ("ARRAY[0..3] OF WORD", "VAR"),
+                                    ("ARRAY[0..2] OF ST_RobotIn", "VAR_OUTPUT"), ("WORD", "VAR_INPUT"),
+                                    ("TIME", "VAR"), ("STRING[16]", "VAR_OUTPUT"), ("DWORD", "VAR_IN_OUT"),
+                                    ("ST_RobotIn", "VAR_IN_OUT")]:
+            fb = _spec()
+            fb["local_labels"][0].update({"data_type": data_type, "class": category})
+            args = dict(gx3_ref=ref, output_path=str(output_path), new_pous=[fb])
+            Draft202012Validator(tools["edit_gx3_project"].input_schema).validate(args)
+            error = await call("edit_gx3_project", **args)
+            assert error["code"] == "invalid_declarations" and not output_path.exists()
+            assert "KeepRun.RequestBit" in error["message"] and f"{category} {data_type}" in error["message"]
+            assert "用户确认" in error["message"] and "Structured Text" not in error["message"]
+            retry, = error["next_actions"]
+            assert retry == dict(tool="edit_gx3_project", arguments=dict(gx3_ref=ref),
+                                 required_arguments=["output_path", "new_pous"])
+        wrong = await call("edit_gx3_project", gx3_ref=ref, output_path=str(output_path),
+                           new_pous=[dict(_spec(), pou_type="program")])
+        assert wrong["code"] == "INVALID_ARGUMENTS" and "function_block" in wrong["message"]
+        assert "用户确认" in wrong["message"] and wrong["next_actions"][0]["tool"] == "edit_gx3_project"
+        assert not output_path.exists()
+
+    _run(tmp_path, exercise)
+
+
+def test_mcp_ld_inout_draft_reports_missing_pin_before_native_import(tmp_path, monkeypatch):
+    from tests.test_gx3_ladder_fb import _spec
+
+    monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
+    source, dest = tmp_path / "source.gx3", tmp_path / "result.gx3"
+    source.write_bytes(blank_ladder(tmp_path))
+    monkeypatch.setattr("application.gx3_authoring._native_adapter", lambda: pytest.fail("unexpected native write"))
+
+    async def exercise(client, call, tools):
+        fb = _spec()
+        fb["local_labels"][0]["class"] = "VAR_IN_OUT"
+        ref = (await call("inspect_gx3_project", path=str(source)))["gx3_ref"]
+        args = dict(gx3_ref=ref, output_path=str(dest), new_pous=[fb],
+                    local_labels=[dict(pou="ProgPou", declarations=[dict(name="RunA", data_type="KeepRun")])],
+                    ld_rungs=dict(source="ProgPou", rungs=[dict(fb_call=dict(instance="RunA"))]))
+        validator = Draft202012Validator(tools["edit_gx3_project"].input_schema)
+        for fields in ({}, {"inputs": {"RequestBit": "M10"}}, {"outputs": {"RequestBit": "M10"}}):
+            args["ld_rungs"]["rungs"][0]["fb_call"] = dict(instance="RunA", **fields)
+            validator.validate(args)
+            error = await call("edit_gx3_project", **args)
+            assert error["code"] == "invalid_ladder_import" and not dest.exists()
+            assert all(text in error["message"] for text in ("in_outs", "RequestBit", "用户确认"))
+        node = args["ld_rungs"]["rungs"][0]["fb_call"] = dict(instance="RunA", in_outs={"RequestBit": "M10"})
+        validator.validate(args)
+        node["in_outs"]["RequestBit"] = 1
+        assert not validator.is_valid(args)
+
+    _run(tmp_path, exercise)
+
+
+def _structure_label_db(tmp_path, packet):
+    """Give the mock native save the derived globals and pins emitted by the XML writer."""
+    rows, cells, dimensions = [], [], []
+    fb = packet.find(".//{*}pou[@pouType='functionBlock']")
+    rows.append(("fb", -1, -1))
+    cells.append(("fb", -1, 2, fb.get("name"), 0))
+    for group, parent, category in (("g", packet.find(".//{*}globalVars"), "VAR_GLOBAL"),
+                                    ("fb", fb.find("./{*}interface/{*}inputVars"), "VAR_INPUT"),
+                                    ("fb", fb.find("./{*}interface/{*}outputVars"), "VAR_OUTPUT")):
+        for variable in parent.findall("./{*}variable"):
+            derived = variable.find("./{*}type//{*}derived")
+            if derived is None:
+                continue
+            index = len(rows)
+            rows.append((group, index, index))
+            cells.extend([(group, index, 1, category, 0), (group, index, 2, variable.get("name"), 0),
+                          (group, index, 3, derived.get("name"), 99)])
+            for axis, dim in enumerate(variable.findall("./{*}type/{*}array/{*}dimension"), 1):
+                start = int(dim.get("lower"))
+                dimensions.append((group, index, axis, start, int(dim.get("upper")) - start + 1))
+    return db(tmp_path, "structure-labels", """
+        CREATE TABLE ColumnDefineMst (ColumnID INTEGER);
+        CREATE TABLE ColumnMappingMst (LabelTypeID INTEGER);
+        CREATE TABLE LabelTbl (LabelID TEXT, LabelTypeID INTEGER);
+        CREATE TABLE RowTbl (LabelID TEXT, RowID INTEGER, RowNo INTEGER);
+        CREATE TABLE ColumnDataTbl (LabelID TEXT, RowID INTEGER, ColumnID INTEGER, ColumnStrValue TEXT, ColumnIntValue INTEGER);
+        CREATE TABLE ArrayInfoTbl (LabelID TEXT, RowID INTEGER, ArrayNo INTEGER, StartNo INTEGER, ArrayCount INTEGER);
+        CREATE TABLE RowRelationTbl (LabelID TEXT, RowID INTEGER, RelatedLabelID TEXT);
+        CREATE TABLE DeviceAssignTbl (LabelID TEXT);
+        CREATE TABLE StructureLayerTbl (LabelID TEXT);
+        CREATE TABLE InstanceLayerTbl (LabelID TEXT);
+        INSERT INTO LabelTbl VALUES ('g',5122), ('fb',5126);
+    """, [("INSERT INTO RowTbl VALUES (?,?,?)", rows), ("INSERT INTO ColumnDataTbl VALUES (?,?,?,?,?)", cells),
+          ("INSERT INTO ArrayInfoTbl VALUES (?,?,?,?,?)", dimensions)])
+
+
+@pytest.mark.parametrize("input_type", ["ST_RobotIn", "ST_Status"])
+def test_mcp_ld_struct_fb_one_edit_stages_definition_then_binds_program(tmp_path, monkeypatch, input_type):
+    from xml.etree import ElementTree as ET
+    from gxworks3.project_xml import declaration_import_xml, ladder_mld_import_xml
+    from tests.test_gx3_ladder_fb import _robot_call, _robot_declarations, project
+
+    monkeypatch.setattr("gx3.lddb.pou_names", lambda metadata, guids: ["ProgPou"])
+    _mock_create(monkeypatch, blank_ladder(tmp_path))
+    args = _robot_declarations()
+    if input_type == "ST_Status":
+        args["structs"].append(dict(name="ST_Status", fields=[dict(name="bEnable", data_type="BOOL")]))
+        args["global_labels"][0]["data_type"] = "ARRAY[0..2] OF ST_Status"
+        fb = args["new_pous"][0]
+        fb["local_labels"][0]["data_type"] = "ST_Status"
+        fb["rungs"] = [rung(contact("stIn.bEnable"), output("OUT", "stOut.bReady"))]
+    local = [dict(name="RobotA", data_type="FB_RobotCtrl")]
+    original = project()
+    original.find(".//{*}pou[@name='MainPou']").set("name", "ProgPou")
+    stages = []
+
+    def declare(self, before, saved, *, plc_model, stage_ladder_calls, **declarations):
+        assert stage_ladder_calls and declarations == args
+        packet = ET.fromstring(declaration_import_xml(original, plc_model, **declarations))
+        assert packet.find(".//{*}bodyMLD/{*}instruction").get("content") == "LD stIn.bEnable"
+        original.find(".//{*}dataTypes").extend(packet.findall(".//{*}dataType"))
+        original.find(".//{*}pous").append(packet.find(".//{*}pou"))
+        original.find(".//{*}configuration").append(packet.find(".//{*}globalVars"))
+        saved.write_bytes(archive({**read_container(before).members, "LabelData.db": _structure_label_db(tmp_path, packet)}))
+        stages.append("declarations")
+        return SimpleNamespace(import_version=None)
+
+    def wire(self, before, saved, ladder, *, plc_model, pou_name, local_labels, verify_fbs, **options):
+        assert stages == ["declarations"] and pou_name == "ProgPou" and local_labels == local
+        assert list(verify_fbs) == args["new_pous"] and options["target"].name == pou_name
+        _, _, lines, _ = ladder_mld_import_xml(original, ladder, cpu=plc_model, pou_name=pou_name,
+                                               local_labels=local_labels)
+        assert "MOVE g_stRB_In[1] RobotA.stIn" in lines and "MOVE RobotA.stOut g_stRB_Out[1]" in lines
+        assert f"stIn IN:{input_type}" in lines and "stOut OUT:ST_RobotOut" in lines
+        saved.write_bytes(archive({**read_container(before).members, "wired.txt": b"compiled"}))
+        stages.append("ladder")
+        return CompileAndReopenReceipt("passed", None,
+            CompileReceipt("passed", compiled_after=True, errors=0, warnings=0, check_program=True, check_warnings=0),
+            cold_reopen=ColdReopenReceipt("passed", compiled=True, cpu=plc_model, pous=(pou_name, "FB_RobotCtrl")))
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_project_declarations", declare)
+    monkeypatch.setattr(GxWorks3Adapter, "import_ladder_and_reopen", wire)
+
+    async def exercise(client, call, tools):
+        created = await call("create_gx3_project", plc_model="FX5U", language="ladder",
+                             output_path=str(tmp_path / "empty.gx3"))
+        payload = dict(gx3_ref=created["gx3_ref"], output_path=str(tmp_path / "wired.gx3"), **args,
+                       local_labels=[dict(pou="ProgPou", declarations=local)],
+                       ld_rungs=dict(source="ProgPou", rungs=[_robot_call()]))
+        Draft202012Validator(tools["edit_gx3_project"].input_schema).validate(payload)
+        result = await call("edit_gx3_project", **payload)
+        assert result["status"] == "passed" and result["compile_state"] == "compiled"
+        assert stages == ["declarations", "ladder"]
+        assert result["ladder_fb_readback"] == dict(compile="matched", cold_reopen="matched")
+        offset, rows = 0, []
+        while offset is not None:
+            page = await call("inspect_gx3_project", path=result["output_path"], include_declarations=True,
+                              offset=offset, limit=1)
+            rows.extend(page["declarations"])
+            assert page["next_offset"] in (None, offset + 1)
+            offset = page["next_offset"]
+        assert len(rows) == page["total_declarations"] == 4
+        shape = [dict(index=1, start=0, count=3)]
+        assert {r["name"]: (r["owner"], r["class_name"], r["data_type"], r["dimensions"]) for r in rows} == {
+            "g_stRB_In": (None, "VAR_GLOBAL", input_type, shape),
+            "g_stRB_Out": (None, "VAR_GLOBAL", "ST_RobotOut", shape),
+            "stIn": ("FB_RobotCtrl", "VAR_INPUT", input_type, []),
+            "stOut": ("FB_RobotCtrl", "VAR_OUTPUT", "ST_RobotOut", []),
+        }
+
+    _run(tmp_path, exercise)
+
+
+def test_mcp_ld_program_and_requested_st_fb_read_back_by_pou(tmp_path, monkeypatch):
+    from xml.etree import ElementTree as ET
+    from gxworks3.project_xml import declaration_import_xml
+    from tests.test_gx3_ladder_fb import project as ladder_project
+    from tests.test_gx3_ld_builder import END
+
+    members = dict(read_container(blank_ladder(tmp_path)).members)
+    members["31_StepInfo.db"] = db(tmp_path, "steps",
+        "CREATE TABLE T_Block (Pos REAL, BlockID TEXT, StepSize INTEGER, BodyID INTEGER)",
+        [("INSERT INTO T_Block VALUES (1, ?, 1, 42)", [(END[0],)])])
+    members["ConvertData/3/PouLinkOrder.info"] = "31\n"
+    members["ConvertData/3/Program.qpg"] = b"\x10\0" + "ProgPou\0".encode("utf-16le")
+    _mock_create(monkeypatch, archive(members))
+    fb = dict(name="FB_Monitor", pou_type="function_block", language="st", st_text="M10 := X0;")
+
+    def save_declarations(self, source, saved, *, plc_model, new_pous):
+        assert new_pous == [fb]
+        xml = ET.fromstring(declaration_import_xml(ladder_project(), plc_model, new_pous=new_pous))
+        definition = xml.find(".//{*}pou[@name='FB_Monitor']")
+        assert definition.get("pouType") == "functionBlock"
+        body = definition.find("./{*}body/{*}ST/{*}html").text
+        assert body == fb["st_text"]
+        contents = f"FUNCTION_BLOCK {definition.get('name')}\n{body}\nEND_FUNCTION_BLOCK"
+        stdb = db(tmp_path, "monitor", "CREATE TABLE StBlocks (id TEXT PRIMARY KEY, pos REAL, data TEXT)",
+                  [("INSERT INTO StBlocks VALUES (?, 1, ?)", [(ST, contents)])])
+        saved.write_bytes(archive({**read_container(source).members, ST_MEMBER: stdb}))
+        return SimpleNamespace(import_version=None)
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_project_declarations", save_declarations)
+
+    async def exercise(client, call, tools):
+        created = await call("create_gx3_project", plc_model="FX5U", language="ladder",
+                             output_path=str(tmp_path / "empty.gx3"))
+        edit = created["next_actions"][0]
+        assert edit["tool"] == "edit_gx3_project" and edit["arguments"]["gx3_ref"] == created["gx3_ref"]
+        result = await call(edit["tool"], **edit["arguments"], output_path=str(tmp_path / "mixed.gx3"),
+                            new_pous=[fb], ld_rungs=dict(rungs=[rung(contact("X1"), output("OUT", "Y1"))]))
+        assert result["status"] == "passed" and result["applied_edits"] == 2
+        rows = []
+        offset = 0
+        while offset is not None:
+            page = await call("inspect_gx3_project", path=result["output_path"], limit=1, offset=offset)
+            rows.extend((s["pou"], s["kind"], s["language"]) for s in page["sources"])
+            offset = page["next_offset"]
+        assert sorted(rows) == [("FB_Monitor", "FUNCTION_BLOCK", "ST"), ("ProgPou", "PROGRAM", "LD")]
+
+    _run(tmp_path, exercise)
+
+
+def test_mcp_and_workbench_keep_each_requested_pou_language():
+    from application.dsh_jobs import SYSTEM_PROMPT
+    from application.prompts import ANALYSIS_SYSTEM_PROMPT
+    from integrations.mcp.server import LOCAL_SERVER_INSTRUCTIONS, WORKFLOW_INSTRUCTIONS
+
+    for prompt in (WORKFLOW_INSTRUCTIONS, LOCAL_SERVER_INSTRUCTIONS):
+        assert "per POU (Program/FB/Function)" in prompt and "LD Program + ST FB" in prompt
+        assert "user confirmation before any language change" in prompt and "LD FB to ST FB" in prompt
+    for prompt in (SYSTEM_PROMPT, ANALYSIS_SYSTEM_PROMPT):
+        assert "每个 POU" in prompt and "LD 主程序 + ST FB" in prompt
+        assert "等待用户明确确认" in prompt and "LD FB 改为 ST FB" in prompt
+
+
 def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypatch):
     _mock_create(monkeypatch, blank_ladder(tmp_path))
     _mock_compile(monkeypatch)
@@ -691,6 +1172,12 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
     async def exercise(client, call, tools):
         checked = await call("validate_gx3_ladder", plc_model="FX5U", rungs=[bad])
         assert checked["error_count"] == 1 and checked["diagnostics"][0]["code"] == "GX3_LD_DEVICE_RADIX"
+        assert checked["next_actions"][0]["tool"] == "validate_gx3_ladder"
+        assert "用户确认" in "".join(checked["evidence_boundary"])
+        checked = await call("validate_gx3_ladder", plc_model="FX5U", rungs=[dict(fb_call=dict(instance="fbRun"))])
+        create, edit = checked["next_actions"]
+        assert create["arguments"]["language"] == "ladder" and "initial_rungs" not in create["required_arguments"]
+        assert edit["tool"] == "edit_gx3_project" and "ld_rungs" in edit["required_arguments"]
         created = await call("create_gx3_project", plc_model="FX5U", language="ladder", output_path=str(initial),
                              initial_rungs=[bad])
         assert created["code"] == "GX3_STATIC_ERRORS" and not initial.exists()
@@ -706,6 +1193,7 @@ def test_ladder_authoring_validation_create_edit_and_compile(tmp_path, monkeypat
         denied = await call("edit_gx3_project", gx3_ref=created["gx3_ref"], output_path=str(edited),
                             ld_rungs=dict(rungs=[bad]), allow_static_errors=True)
         assert denied["code"] == "GX3_STATIC_ERRORS" and not edited.exists()
+        assert denied["static_summary"]["errors"] == 1 and denied["static_summary"]["status"] == "failed"
         changed = await call("edit_gx3_project", gx3_ref=created["gx3_ref"], output_path=str(edited),
                              ld_rungs=dict(mode="append", rungs=[extra]), device_comments={"D0": "初始值"})
         assert changed["applied_edits"] == 2 and changed["compile_state"] == "stale"
@@ -819,6 +1307,8 @@ def test_bodymld_native_failure_details_survive_create_and_edit_mcp(tmp_path, mo
         result = await call("create_gx3_project", plc_model="FX5U", language="ladder", output_path=str(created_path),
                             initial_rungs=extended, device_comments={"D28": "设定温度"})
         assert result["code"] == "ladder_import_failed" and not created_path.exists()
+        assert result["next_actions"][0]["tool"] == "validate_gx3_ladder"
+        assert "用户确认" in "".join(result["evidence_boundary"])
         assert result["compile"]["xml_import"] == dict(hresult=1, return_code=6403, errors=136)
         assert result["compile"]["ladder_import_diagnostic"] == details
         edited_path = tmp_path / "edited.gx3"
@@ -826,6 +1316,9 @@ def test_bodymld_native_failure_details_survive_create_and_edit_mcp(tmp_path, mo
                             ld_rungs={"rungs": extended})
         assert result["code"] == "ladder_readback_mismatch" and not edited_path.exists()
         assert result["compile"]["readback_diff"] == diff
+        read, = result["next_actions"]
+        assert read["tool"] == "read_gx3_source" and read["arguments"]["kind"] == "ld"
+        assert "用户确认" in "".join(result["evidence_boundary"])
 
     _run(tmp_path, exercise)
 
@@ -900,6 +1393,7 @@ def test_edit_without_registered_comments_uses_native_import(tmp_path, monkeypat
         assert unavailable["code"] == "GXWORKS3_UNAVAILABLE" and not output.exists()
         edited = await call("edit_gx3_project", **args)
         assert edited["status"] == "passed"
+        assert edited["static_summary"]["checked_blocks"] == 0 and edited["static_summary"]["status"] == "unverified"
         assert edited["comment_registration"] == "native_registered"
         changes = {COMMENT_MEMBER, "_Project.txc"} | ({orphan, extra_native} if with_orphan else set())
         assert set(edited["changed_members"]) == changes
@@ -909,6 +1403,48 @@ def test_edit_without_registered_comments_uses_native_import(tmp_path, monkeypat
         assert all("非原生结构" not in item for item in trace["evidence_boundary"])
         assert calls == [("FX5U", {"X10": "远程启动"})] * 2
         assert source.read_bytes() == original
+
+    _run(tmp_path, exercise)
+
+
+@pytest.mark.parametrize("code,diff", [
+    ("fb_conversion_failed", dict(phase="referenced", reason="Native OUT transfer differs for TempConvert0.refA.")),
+    ("declaration_readback_mismatch", dict(reason="Temporary FB label remains: TempArg0.")),
+])
+def test_bound_ld_fb_contact_preserves_static_and_readback_evidence(tmp_path, monkeypatch, code, diff):
+    from gx3.lddb import LadderTarget
+
+    source = tmp_path / "contact.gx3"
+    source.write_bytes(blank_ladder(tmp_path))
+    destination = tmp_path / "edited.gx3"
+    cell = dict(kind="contact", pos=(0, 0), polarity="normally_open",
+                operands=[dict(label_id="42", symbol="Gate", label_type="BOOL")])
+    fb = dict(member=LD_MEMBER, name="Latch", kind="FUNCTION_BLOCK", label_id="42",
+              blocks=[dict(id="r1", cells=[cell])])
+    monkeypatch.setattr("application.gx3_authoring._select_edit_source",
+                        lambda entry, kind, selector: (fb, dict(source_id=LD_MEMBER)))
+    monkeypatch.setattr("gx3.lddb.bind_ladder_target", lambda project, selected, snapshot:
+                        LadderTarget(LD_MEMBER, "Latch", "functionBlock", "42", (("VAR", "Gate", "BOOL"),), snapshot))
+
+    conversion = dict(caller="ProgPou", final_method="BuildProject", temporary_files=[],
+                      existing_instance=False, temporary_symbol_count=2)
+
+    def fail(self, before, after, ladder, **options):
+        assert ladder.contact == ("LD Gate", "LDI Gate")
+        return CompileAndReopenReceipt("failed", code, readback_diff=diff, fb_conversion=conversion)
+
+    monkeypatch.setattr(GxWorks3Adapter, "import_ladder_and_reopen", fail)
+
+    async def exercise(client, call, tools):
+        reply = await call("edit_gx3_project", path=str(source), output_path=str(destination),
+                           ld_rungs=dict(source=LD_MEMBER, contact=dict(block_id="r1", symbol="Gate", expected="no")))
+        assert reply["code"] == code and not destination.exists()
+        assert reply["compile"]["readback_diff"] == diff and reply["compile"]["fb_conversion"] == conversion
+        check = reply["ladder_static_check"]
+        assert check["status"] == "passed" and check["write_path"] == "bodyMLD"
+        assert check["plc_model"] == "FX5U" and check["source_id"] == LD_MEMBER
+        assert check["rung_count"] == 1 and not check["diagnostics"] and not check["truncated"]
+        assert check["supported_ops"] == dict(conditions=["no", "nc"], outputs=[])
 
     _run(tmp_path, exercise)
 
@@ -1666,7 +2202,8 @@ def test_declaration_xml_preserves_existing_labels_and_body(cpu):
     ({"structs": [{"name": "ST_Bad", "fields": [{"name": "IF", "data_type": "BOOL"}]}]}, "identifier"),
     ({"local_labels": [{"pou": "ProgPou", "declarations":
                        [{"name": "vIn", "class": "VAR_INPUT", "data_type": "INT"}]}]}, "VAR_INPUT"),
-    ({"new_pous": [{"name": "Fault", "pou_type": "program", "language": "ladder", "rungs": []}]}, "Structured Text"),
+    ({"new_pous": [{"name": "Fault", "pou_type": "program", "language": "ladder", "rungs": []}]},
+     "LD new_pous requires function_block.*Confirm any language change"),
 ])
 def test_native_declaration_xml_rejects_unsupported_shapes(arguments, message):
     from gxworks3.project_xml import declaration_import_xml

@@ -149,6 +149,22 @@ class ProjectService:
             raise KeyError("Artifact file not found")
         return path
 
+    def _gxw_snapshot(self, project_id: str, version: dict) -> bytes | None:
+        """Check current protection before using any saved derivative of a GXW."""
+        if "gxw" not in (version.get("artifacts") or {}):
+            return None
+        from gxw.protection import check_project_access
+        return check_project_access(self.artifact(project_id, version["id"], "gxw"))
+
+    def download_artifact(self, project_id: str, version_id: str, artifact_id: str) -> tuple[Path, bytes | None]:
+        path = self.artifact(project_id, version_id, artifact_id)
+        if artifact_id != "gxw":
+            self._gxw_snapshot(project_id, self.raw_version(project_id, version_id))
+        if artifact_id == "gxw" or path.suffix.lower() == ".gxw":
+            from gxw.protection import check_project_access
+            return path, check_project_access(path)
+        return path, None
+
     @staticmethod
     def themed_svg(svg_text: str, theme: str | None = None) -> str:
         """Transform display colors in memory, preserving canonical artifacts."""
@@ -195,6 +211,11 @@ class ProjectService:
             from .sfc import read_snapshot
             return read_snapshot(self.artifact(project_id, version_id, 'gxw').read_bytes(),
                                  version.get('program_name'), native_graph=self.sfc_graph(project_id, version_id))['model']
+        self._gxw_snapshot(project_id, version)
+        return self._saved_program_ir(project_id, version)
+
+    def _saved_program_ir(self, project_id, version):
+        version_id = version["id"]
         for key in ("ir", "json"):
             if (version.get("artifacts") or {}).get(key):
                 self.artifact(project_id, version_id, key)
@@ -250,10 +271,10 @@ class ProjectService:
                 project = {**project, "_spec_document": read_document(self.store, project, None)}
             return build_tool_context(project, version=version, inspection=self.inspection,
                                       read_revision=self.read_revision)
-        program = self.program(project_id, selected) if version and version.get("target_mode") == "ladder" else None
+        native_snapshot = self._gxw_snapshot(project_id, version) if version else None
+        program = self._saved_program_ir(project_id, version) if version and version.get("target_mode") == "ladder" else None
         if version and version.get("target_mode") == "ladder" and program is None:
             raise ProjectError("Selected ladder version has no readable program.")
-        native_snapshot = self.artifact(project_id, selected, 'gxw').read_bytes() if version and 'gxw' in (version.get('artifacts') or {}) else None
         fbd_baseline = native_snapshot if version and version.get('target_mode') == 'fbd' else None
         if version and version.get('target_mode') == 'fbd' and native_snapshot is None and not (version.get('delivery') or {}).get('degraded'):
             raise ProjectError('Selected FBD version has no GXW artifact.')

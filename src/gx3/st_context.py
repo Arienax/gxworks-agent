@@ -8,7 +8,8 @@ from copy import deepcopy
 
 from plc.st_references import STAnalysis
 from plc.target_identity import gx3_target_identity
-from .labels import label_group_names, label_type
+from gxw.declarations import _type_parts
+from .labels import DECLARATION_PRIMITIVES, declaration_type, is_array_type, label_group_names, label_type
 from .stdb import st_interfaces
 
 
@@ -23,6 +24,7 @@ def draft_context(context, *, structs=(), global_labels=(), local_labels=(), new
     for key in ("globals", "structures", "pous"):
         draft[key] = deepcopy(context.get(key, []))
     draft.setdefault("configuration", {"compile_options": {"global_variable_hiding": True}})
+    structures = {s["name"].casefold(): s["name"] for s in (*draft["structures"], *structs)}
 
     def merge(rows, specs, default_class="VAR"):
         by_name = {row["name"].casefold(): row for row in rows}
@@ -39,7 +41,12 @@ def draft_context(context, *, structs=(), global_labels=(), local_labels=(), new
                 rows.append(row)
             elif row["class_name"] != category:
                 raise ValueError(f"Cannot change the declaration class of {spec['name']}.")
-            row["data_type"] = spec["data_type"]
+            dtype = spec["data_type"]
+            if is_array_type(dtype):
+                base, bounds = _type_parts(dtype)
+                if bounds and (base.upper() in DECLARATION_PRIMITIVES or base.casefold() in structures):
+                    dtype = declaration_type(structures.get(base.casefold(), base.upper()), bounds)
+            row["data_type"] = dtype
             if "device" in spec:
                 row["device"] = spec["device"]
             if "initial" in spec:
@@ -78,6 +85,21 @@ def draft_context(context, *, structs=(), global_labels=(), local_labels=(), new
         draft["pous"].append(dict(program=spec["name"], name=spec["name"], language=spec.get("language", "st"),
                                   kind=spec["pou_type"], declarations=rows, return_type=spec.get("return_type")))
     return draft
+
+
+def check_draft_in_outs(context, caller, calls, new_blocks):
+    """Check unambiguous draft instances before saving new definitions on the private copy."""
+    blocks = {p["name"].casefold(): p for p in context["pous"]
+              if p["kind"] == "function_block" and p["name"].casefold() in new_blocks}
+    locals_ = [r for p in context["pous"] if p["name"].casefold() == caller.casefold() for r in p["declarations"]]
+    globals_ = [r for group in context["globals"] for r in group["declarations"]]
+    for call in calls:
+        for scope in (locals_, globals_):
+            matches = [r for r in scope if r["name"].casefold() == call.instance.casefold()]
+            if matches:
+                if len(matches) == 1 and (block := blocks.get(matches[0]["data_type"].casefold())):
+                    call.check_in_outs(r["name"] for r in block["declarations"] if r["class_name"] == "VAR_IN_OUT")
+                break
 
 
 class GX3STContext:

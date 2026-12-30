@@ -34,12 +34,21 @@ def _windows():
 
 class GxWorks3Window:
     def __init__(self, process_id, project_path, program, language):
+        from gx3.container import check_project_access
+        from gx3.models import GX3FormatError, GX3ProtectionError
+
         if type(process_id) is not int or process_id <= 0 or not isinstance(program, str) or not program.strip():
             raise GX3LiveError("GX3_LIVE_TARGET_REQUIRED", "须指定 GX Works3 进程 PID 和活动程序名。")
         path = Path(project_path)
         if not path.is_absolute() or path.suffix.casefold() != ".gx3" or not path.is_file():
             raise GX3LiveError("GX3_LIVE_PATH_REQUIRED", "须指定存在的 .gx3 工程绝对路径。")
         self.path = path.resolve()
+        try:
+            check_project_access(self.path)
+        except GX3ProtectionError as error:
+            raise GX3LiveError(error.code, str(error)) from None
+        except GX3FormatError:
+            raise GX3LiveError("GX3_PROTECTION_UNKNOWN", "无法确认活动工程的块口令状态。") from None
         self.pid, self.program_name, self.language = process_id, program, language
         self.gui, self.process, self.con, self.event, self.pywinauto = _windows()
         self._file_use = None

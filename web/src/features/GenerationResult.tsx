@@ -12,6 +12,12 @@ import { clarificationQuestions } from "./clarificationAnswers";
 
 type Output = Record<string, Json>;
 
+const motionFieldNames: Record<string, string> = {
+  plc_family: "PLC 系列", output_type: "主机输出类型", modules: "扩展模块",
+  positioning_module_model: "定位模块型号", positioning_module_quantity: "高速输出适配器数量",
+  motion_wiring_mapping: "运动接线映射",
+};
+
 // Completion is a persisted job state, not a promise that a proposal exists.
 // Fetch output after polling, reload and SSE completion alike. Do not depend on
 // an SSE replay or the order in which project/proposal polling finishes.
@@ -217,6 +223,7 @@ export function GenerationResult({ result, busy, onOpen, onRetry, onRepair, onSp
   const primary = typeof delivery?.primary_artifact === 'string' ? delivery.primary_artifact : '';
   const validationValue = result.metadata?.validation;
   const validation = validationValue && typeof validationValue === 'object' && !Array.isArray(validationValue) ? validationValue as Output : undefined;
+  const motion = Array.isArray(validation?.motion_diagnostics) ? validation.motion_diagnostics.map(resultObject) : [];
   const freshCsv = result.projectId && result.versionId && (primary === 'program_csv' || !delivery && (!result.metadata?.target_mode || result.metadata?.target_mode === 'ladder')) ? (
     <DownloadButton
       disabled={busy}
@@ -292,6 +299,24 @@ export function GenerationResult({ result, busy, onOpen, onRetry, onRepair, onSp
       </details> : null;
     })}
     {delivery?.degraded === true && <p role="status">{t('已降级交付')}：{String(delivery.reason || '')}</p>}
+    {motion.length > 0 && <section aria-label={t("运动输出检查")}>
+      <h4>{t("运动输出检查")}</h4>
+      <ul>{motion.map((row, index) => <li key={index}>
+        <strong>{t(row.severity === "error" ? "错误" : row.severity === "warning" ? "潜在冲突" : "未验证")}</strong>
+        {" · "}{t("梯级")} {String(row.rung_id)} · <code>{String(row.path)}</code>
+        <p>{String(row.message)}</p>
+        {Array.isArray(row.missing_fields) && row.missing_fields.length > 0 && <div>
+          {t("缺少的硬件资料")}
+          <ul>{row.missing_fields.map(String).map(field => <li key={field}>
+            {Object.hasOwn(motionFieldNames, field) && t(motionFieldNames[field])} <code>{field}</code>
+          </li>)}</ul>
+        </div>}
+        <code>{String(row.opcode)} {Array.isArray(row.operands) && row.operands.join(" ")}</code>
+        <details><summary>{t("判定依据")}</summary>
+          <pre className="accepted-content">{JSON.stringify(row.conditions, null, 2)}</pre>
+        </details>
+      </li>)}</ul>
+    </section>}
     {validation && <NativeCompileReport validation={validation} busy={busy} onRepair={onRepair} t={t} />}
     <LocalProgramChecks metadata={result.metadata} t={t} />
     <STVerification report={result.metadata?.semantic_validation} t={t} />

@@ -8,7 +8,7 @@ import copy
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
-from gxw.protection import GXWProtectionError
+from application.offline_project import PROTECTION_ERRORS
 from application.instruction_research import CANDIDATE_TOOLS, REVIEW_SCHEMA, new_candidate, research_plan
 from application.candidate_edits import CandidateEdits, candidate_arguments
 from agent_runtime.tool_schema import validate_schema
@@ -170,6 +170,7 @@ class ToolRegistry:
                     "next_actions": [],
                 },
             }
+        decoded = {}
         try:
             decoded = self._decode_arguments(arguments)
             if name == 'create_program_candidate':
@@ -186,6 +187,12 @@ class ToolRegistry:
             if definition.name in {'execute_native_engineering', 'create_fbd_candidate', 'create_st_candidate'} | NATIVE_INSPECTION_TOOL_NAMES:
                 _validate_engineering_input(definition.name, definition.parameters, decoded)
         except ValueError as error:
+            if definition.name in {"create_gx3_project", "edit_gx3_project", "validate_gx3_ladder"}:
+                from application.gx3_authoring import ladder_argument_error
+
+                guidance = ladder_argument_error(definition.name, decoded, error)
+                if guidance is not None:
+                    return {"ok": False, "tool": definition.name, "error": guidance.payload()}
             return {
                 "ok": False,
                 "tool": definition.name,
@@ -257,7 +264,7 @@ class ToolRegistry:
                     data.update(valid=False, status="unverified", reason="source_coverage_incomplete")
         except ToolPreconditionError as error:
             return {"ok": False, "tool": definition.name, "error": error.payload()}
-        except GXWProtectionError as error:
+        except PROTECTION_ERRORS as error:
             return {"ok": False, "tool": definition.name, "error": {
                 "code": error.code, "message": str(error), "next_actions": []}}
         except PermissionError as error:
@@ -324,8 +331,10 @@ class ToolRegistry:
                         request = decoded['user_requirement']
                         language = document.get('target_mode')
                         if generation_lookup_requested(request, context.plc_model, target_mode=language):
-                            document['manual_references'] = locate_manuals(
-                                request, plc_model=context.plc_model, language=language)['references']
+                            located = locate_manuals(request, plc_model=context.plc_model, language=language)
+                            document['manual_references'] = located['references']
+                            if 'motion_retrieval' in located:
+                                document['motion_retrieval'] = located['motion_retrieval']
                     refs = (document.get('references') if name == 'search_plc_manual' else
                             document.get('manual_references') or inputs.get('manual_references'))
                     document['manual_workflow'] = manual_read_workflow(refs or [])

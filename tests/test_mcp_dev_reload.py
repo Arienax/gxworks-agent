@@ -192,6 +192,10 @@ def test_compact_reloads_search_and_preserves_pinned_version(dev_server, tmp_pat
     from tests.test_gx3_offline import synthetic
 
     gx3 = synthetic(tmp_path)
+    # The dev server imports its own disposable source tree after every reload.
+    (tmp_path / "src/shared/gx3_access.py").write_text(
+        f"from pathlib import Path\ndef locked_pous(raw):\n    return raw != Path({str(gx3)!r}).read_bytes()\n",
+        encoding="utf-8")
     store = ProjectSession(base_dir=tmp_path / "projects", legacy_dir=tmp_path / "legacy")
     project = store.create_project("ST", target_mode="st", plc_model="FX3U")
     versions = []

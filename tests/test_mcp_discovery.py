@@ -254,7 +254,7 @@ def test_standalone_matches_its_own_visibility_and_filters_next_tools():
     assert gx2["effect"] == "proposal_only"
 
 
-def test_local_gx3_delivery_across_compact_and_direct_sessions(tmp_path, monkeypatch):
+def test_local_gx3_delivery_across_compact_and_direct_sessions(tmp_path, monkeypatch, synthetic_gx3_access):
     from tests.test_gx3_mcp_authoring import _mock_compile, _raw
     monkeypatch.setattr("shared.paths.local_data_dir", lambda: tmp_path / "native-state")
     _mock_compile(monkeypatch)
@@ -395,7 +395,7 @@ def test_cam_benchmark_requires_the_requested_section_and_same_project(catalog, 
                                           "unexpected_arguments": 1}
 
 
-def test_review_export_local_modes_and_version_selection(tmp_path):
+def test_review_export_local_modes_and_version_selection(tmp_path, synthetic_gx3_access):
     from gxw.project_templates import blank_ladder_baseline
     from tests.test_gx3_offline import synthetic
     from application.project_review import review_path

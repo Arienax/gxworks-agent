@@ -173,6 +173,107 @@ def test_input_pulses_and_sequence_steps_are_not_output_motion(text):
     assert "vfd" not in route(text).topics
 
 
+@pytest.mark.parametrize("text, actions", [
+    ("双轴相对定位", {"relative_positioning"}),
+    ("DuAl-AxiS Incremental Positioning X10 Y10 Y14 X11 Y11 Y15", {"relative_positioning"}),
+    ("两轴绝对移动", {"absolute_positioning"}),
+    ("axis A and axis B, absolute positioning", {"absolute_positioning"}),
+    ("两根轴先后运动", {"positioning"}),
+    ("Sequential two-axis move", {"positioning"}),
+    ("两轴回零后再相对移动", {"zero_return", "relative_positioning"}),
+    ("Home both axes, then jog independently", {"zero_return", "jog"}),
+    ("两轴输出脉冲", {"pulse_output"}),
+    ("two-axis variable-speed pulse output", {"variable_speed_pulse_output"}),
+    ("两轴加减速脉冲输出", {"ramped_pulse_output"}),
+    ("两轴中断定位", {"interrupt_positioning"}),
+    ("双轴相对定位，不用中断定位，也不用 DRVI", {"relative_positioning"}),
+    ("不需要相对定位，改为双轴绝对定位", {"absolute_positioning"}),
+])
+def test_motion_request_has_shared_operations_without_implied_opcode(text, actions):
+    from application.generation_context import generation_lookup_requested
+    from knowledge.fact_queries import positioning_targets, query_is_positioning
+    from knowledge.query_vocabulary import process_intents
+    result = route(text)
+    assert result.motion.multiple_axes and not result.motion.literals
+    assert "motion" in result.topics and query_is_positioning(text)
+    assert set(result.motion.actions) == actions
+    assert generation_lookup_requested(text, "FX3U")
+    assert actions <= set(process_intents(text))
+    assert {g["target"] for g in positioning_targets(text)} == {r.upper() for r in result.motion.roles}
+
+
+@pytest.mark.parametrize("text", [
+    "步进顺控", "步进顺序控制（非步进电机）", "Step sequence state machine",
+    "D0 寄存器清零，D10 回零后重新登记", "no servo or positioning", "Two axes, no servo or positioning.",
+    "不需要定位控制", "双轴不需要定位控制", "不使用 DRVI 和 DVIT",
+    "无中断输入，只要两个电机共同启动", "以太网时钟同步", "机械手码垛",
+])
+def test_motion_exclusions_do_not_plan_positioning(text):
+    from knowledge.fact_queries import positioning_targets, query_is_positioning
+    from knowledge.capability_discovery import functional_queries
+    assert "motion" not in route(text).topics
+    assert not query_is_positioning(text) and positioning_targets(text) == []
+    assert not any(q.get("positioning_target") for q in functional_queries(text))
+
+
+@pytest.mark.parametrize("text, modes", [
+    ("双轴独立点位，共同启动，全部到位后推进", {"independent_point_to_point", "simultaneous_start", "wait_all_done"}),
+    ("two axes, independent point-to-point, co-start and wait-all-done",
+     {"independent_point_to_point", "simultaneous_start", "wait_all_done"}),
+    ("两轴各自独立，等全部完成才推进", {"independent_point_to_point", "wait_all_done"}),
+    ("two axes moving independently", {"independent_point_to_point"}),
+    ("双轴同时启动", {"simultaneous_start"}),
+    ("two axes, simultaneous start", {"simultaneous_start"}),
+    ("双轴路径是直线", {"path_interpolation"}),
+    ("Dual-axis circular interpolation", {"path_interpolation"}),
+    ("两轴主从同步", {"master_slave"}),
+    ("synchronous gearing", {"master_slave"}),
+    ("master-slave cam", {"master_slave"}),
+    ("双轴同步", set()),
+])
+def test_motion_coordination_is_composable_and_never_implies_interpolation(text, modes):
+    motion = route(text).motion
+    assert set(motion.coordination) == modes
+    assert motion.ambiguous == (not modes)
+    assert motion.needs_clarification == (not modes)
+    assert not motion.literals
+
+
+def test_motion_sequence_conditions_and_clarification_have_separate_scope():
+    from knowledge.motion_intent import motion_intent
+    text = "A轴先回原点，编码器反馈到位后再启动B轴相对移动，X3中断输入"
+    intent = motion_intent(text)
+    assert intent.axes == ("A轴", "B轴")
+    assert intent.sequential and intent.feedback and intent.completion and intent.interrupt_condition
+    assert "interrupt_positioning" in intent.actions
+    assert motion_intent("sequential two-axis move").sequential
+    assert motion_intent("双轴定位，先A轴后B轴").sequential
+    assert motion_intent("A轴到位后B轴启动").sequential
+    assert not motion_intent("双轴相对定位，无中断输入").interrupt_condition
+    assert motion_intent("双轴同步到位").simultaneous_arrival
+    assert not motion_intent("双轴同步到位").needs_clarification
+    assert motion_intent("同步").ambiguous and not motion_intent("同步").needs_clarification
+    assert motion_intent("机械手双轴相对定位") == motion_intent("码垛双轴相对定位")
+    assert motion_intent("双轴路径是直线").path == "linear"
+    assert motion_intent("circular interpolation").path == "circular"
+    straight, _, _ = build("双轴轨迹为直线")
+    start, _, _ = build("两轴共同启动")
+    vague, _, _ = build("双轴同步")
+    assert "不能证明满足轨迹约束" in straight.system_prompt
+    assert "不能证明满足轨迹约束" not in start.system_prompt
+    assert "同步”的含义影响选型" in vague.system_prompt
+
+
+@pytest.mark.parametrize("text", ["不用 DRVI, DVIT，改用 DRVA", "no DRVI, DVIT. Use DRVA instead"])
+def test_negated_opcode_list_keeps_the_next_choice(text):
+    from knowledge.analysis_router import excluded_instruction_names
+    result = route(text)
+    assert result.opcodes == ("DRVA",)
+    assert result.motion.literals == ("DRVA",)
+    assert set(result.motion.excluded_literals) == {"DRVI", "DVIT"}
+    assert {"DRVI", "DVIT"} <= excluded_instruction_names(text)
+
+
 def test_negated_old_hardware_is_not_reintroduced_from_baseline():
     selected = {"selected_approach": {"name": "变频器多段速控制"}}
     assert "vfd" not in route("不用变频器，改为普通接触器启停", selected).topics

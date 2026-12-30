@@ -313,12 +313,13 @@ def test_live_ladder_refuses_simplified_chinese_read_only_program(monkeypatch, c
     ("profile", "unsupported_window"), ("menu", "unsupported_window"), ("title", "document_not_writable"),
 ])
 def test_alternate_live_ld_requires_bound_layout_profile_menu_and_title(tmp_path, monkeypatch, version, damage, code):
+    from gxw.object_model import default_baseline
     from gxworks2 import live_ladder_ui
     from gxworks2.finder import GXWorks2Finder
     from application import gxw2_ui_profile
 
     path = tmp_path / "MAIN.gxw"
-    path.touch()
+    path.write_bytes(default_baseline())
     session = SimpleNamespace(window_handle=10, process_id=23, software_version=version, executable="GD2.exe",
                               title="MELSOFT Series GX Works2 MAIN.gxw")
     window = LiveLadderWindow(GXWorks2Finder(), program="MAIN")

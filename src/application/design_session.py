@@ -144,6 +144,8 @@ class DesignSession:
             state['defer_read'] = True
         instructions = prompt.system_prompt
         extra = {}
+        if report := prompt.knowledge_context.manifest.get("motion_retrieval"):
+            extra["motion_retrieval"] = report
         if 'manual_references' in prompt.knowledge_context.manifest:
             from knowledge.manual_locator import GUIDANCE
             extra['manual_references'] = prompt.knowledge_context.manual_references

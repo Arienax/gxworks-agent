@@ -10,46 +10,130 @@ import copy
 from collections.abc import Mapping
 
 from knowledge.text_matching import normalize_text, PRODUCT_TERM_RE
+from knowledge.analysis_router import positive_requirement_text
+from knowledge.motion_intent import LITERAL_NAMES, excludes_motion, motion_intent, rejects_motion_control
 
 
-def positioning_targets(query, *, plc_model=None, confirmed_spec=None):
-    """Describe a wiring fact need with its actual CPU and hardware context."""
-    if not query_is_direction_output_assignment(query):
+def motion_requirement(query):
+    """Use the process request before a narrowed fact query or generated suggestions."""
+    metadata = getattr(query, "metadata", {})
+    for key in ("motion_requirement", "discovery_requirement", "capability_requirement"):
+        if metadata.get(key):
+            return metadata[key]
+    return query
+
+
+def motion_language(query, language=None):
+    """Follow the same language choice as a normal instruction read."""
+    from knowledge.instruction_presentation import instruction_delivery_languages
+    mode = language or getattr(query, "metadata", {}).get("target_mode")
+    if mode:
+        return str(mode).casefold()
+    from knowledge.structured_facts import query_languages
+    text = positive_requirement_text(motion_requirement(query))
+    requested = query_languages(text)
+    return next(iter(requested)) if len(requested) == 1 else instruction_delivery_languages(text)[-1]
+
+
+def process_lookup_query(query):
+    """Keep compiled examples out of the user's motion request, including direct Python reads."""
+    from knowledge.evidence import KnowledgeQuery
+    metadata = getattr(query, "metadata", {})
+    if not metadata or metadata.get("repair_scope") or metadata.get("semantic_function"):
+        return query
+    text = motion_requirement(query)
+    if text == query or not (motion_intent(text).active or excludes_motion(text)):
+        return query
+    return KnowledgeQuery(text, precompiled=True, metadata=metadata, truncated=getattr(query, "truncated", False))
+
+
+def scoped_fact_targets(query, targets, *, plc_model, language=None, confirmed_spec=None):
+    """Reconcile an existing fact plan with the active process and its exclusions."""
+    from knowledge.analysis_router import excluded_instruction_names
+    from knowledge.query_vocabulary import exact_instruction_targets
+    targets = exact_instruction_targets(targets)
+    metadata = getattr(query, "metadata", {})
+    if metadata.get("repair_scope") or metadata.get("semantic_function"):
+        return targets
+    requirement = motion_requirement(query)
+    intent = motion_intent(requirement)
+    if not (intent.active or excludes_motion(requirement)):
+        return targets
+    excluded = set(targets.get("_excluded_instructions", ())) | excluded_instruction_names(requirement)
+    origins = targets.get("_instruction_origins") or {}
+    withdrawn = rejects_motion_control(requirement)
+    retained = []
+    for row in targets.get("instructions", ()):
+        name = row["opcode"]
+        if name in LITERAL_NAMES:
+            if withdrawn:
+                excluded.add(name)
+            elif origins.get(name) == "named" and name not in intent.literals:
+                # An earlier query may have been compiled from a suggested
+                # implementation. The current text owns literal names.
+                continue
+        if name not in excluded:
+            if not row.get("base_opcode"):
+                from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+                form = DEFAULT_INSTRUCTION_REGISTRY.resolve_form(name, cpu=plc_model)
+                row = {**row, "base_opcode": getattr(form, "base_mnemonic", name)}
+            retained.append(row)
+    goals = positioning_targets(query, plc_model=plc_model, confirmed_spec=confirmed_spec, language=language)
+    # A legacy plan can be the only carrier of an already bound wiring
+    # question. Preserve that context for the same CPU and products.
+    for goal in goals:
+        if goal["target"] != "DIRECTION_OUTPUT_ASSIGNMENT" or goal.get("hardware_context") is not None:
+            continue
+        previous = next((old for old in targets.get("positioning", ()) if all(
+            old.get(k) == goal[k] for k in ("target", "plc_model", "products"))), None)
+        if previous:
+            goal["hardware_context"] = copy.deepcopy(previous.get("hardware_context"))
+    return {**targets, "instructions": retained, "_excluded_instructions": sorted(excluded),
+            "_instruction_origins": {r["opcode"]: origins[r["opcode"]] for r in retained if r["opcode"] in origins},
+            "positioning": goals}
+
+
+def positioning_targets(query, *, plc_model=None, confirmed_spec=None, language=None):
+    """Plan operation and coordination lookups without selecting instructions."""
+    requirement = motion_requirement(query)
+    intent = motion_intent(requirement)
+    wiring = query_is_direction_output_assignment(requirement)
+    if not (intent.roles or wiring):
         return []
     metadata = getattr(query, "metadata", {})
     spec = confirmed_spec if isinstance(confirmed_spec, Mapping) else {}
     hardware = (metadata.get("hardware_context") if isinstance(metadata, Mapping) else None)
     if hardware is None:
         hardware = spec.get("hardware_context")
-    products = list(dict.fromkeys(match[0].upper() for match in PRODUCT_TERM_RE.finditer(str(query))))
-    return [{"target": "DIRECTION_OUTPUT_ASSIGNMENT", "plc_model": str(plc_model or "").upper(),
-             "hardware_context": copy.deepcopy(hardware), "products": products}]
+    model = str(plc_model or "").upper()
+    products = list(dict.fromkeys(match[0].upper() for match in PRODUCT_TERM_RE.finditer(
+        positive_requirement_text(requirement))))
+    targets = []
+    if wiring:
+        targets.append({"target": "DIRECTION_OUTPUT_ASSIGNMENT", "plc_model": model,
+                        "hardware_context": copy.deepcopy(hardware), "products": products})
+        # "Y0 pulse output: is direction fixed?" asks one wiring question.
+        if intent.wiring_only:
+            return targets
+    qualifiers = {k: v for k, v in intent.as_dict().items() if v and k not in {
+        "actions", "coordination", "literals"}}
+    language = motion_language(query, language)
+    for role in intent.roles:
+        targets.append({"target": role.upper(), "plc_model": model, "language": language,
+                        **({"qualifiers": copy.deepcopy(qualifiers)} if qualifiers else {})})
+    return targets
 
 
 def query_is_positioning(query):
     """Recognize motion queries without confusing a step state machine with a stepper."""
 
-    normalized = normalize_text(query)
-    return bool(
-        re.search(
-            r"(?<![A-Za-z0-9_])(?:DRVI|DRVA|ZRN|DSZR|DVIT|PLSY|DPLSY|PLSV)"
-            r"(?![A-Za-z0-9_])|"
-            r"(?<![A-Za-z0-9_])(?:M8029|M8336|D834[0-9]|D835[0-9])"
-            r"(?![A-Za-z0-9_])|"
-            r"FX\d[A-Z0-9]*(?:-[A-Z0-9]+)+|"
-            r"position(?:ing)?|pulse output|zero return|home return|servo|stepper|"
-            r"\u5b9a\u4f4d|\u8109\u51b2|\u539f\u70b9|\u56de\u96f6|"
-            r"\u4f3a\u670d|\u6b65\u8fdb\u7535\u673a|\u6b65\u8fdb\u9a71\u52a8\u5668",
-            normalized,
-            flags=re.IGNORECASE,
-        )
-    )
+    return motion_intent(query).active
 
 
 def query_is_direction_output_assignment(query):
     """Recognize pulse/direction wiring assignment questions in either language."""
 
-    normalized = normalize_text(query)
+    normalized = normalize_text(positive_requirement_text(query))
     direction = re.search(
         r"方向(?:输出|信号)|direction\s+(?:signal|output)", normalized, re.IGNORECASE,
     )
@@ -57,7 +141,7 @@ def query_is_direction_output_assignment(query):
         r"固定|配对|映射|任意|指定|分配|可以用|assign|arbitrary|fixed|pair|any\s+output|must",
         normalized, re.IGNORECASE,
     )
-    motion = query_is_positioning(normalized) or re.search(
+    motion = query_is_positioning(normalized) or PRODUCT_TERM_RE.search(normalized) or re.search(
         r"(?<![A-Za-z0-9_])Y\d+(?![A-Za-z0-9_])", normalized, re.IGNORECASE,
     )
     return bool(direction and assignment and motion)

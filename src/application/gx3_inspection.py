@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 from collections import Counter, defaultdict
 from functools import cached_property
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
@@ -25,7 +26,6 @@ MAX_BASE64_LENGTH = 4 * ((MAX_FILE_BYTES + 2) // 3)
 # MCP delivers each result as both structured content and JSON text.
 _PAGE_BYTES = 5100
 _OFFLINE = "仅有离线静态证据。原生编译和 PLC 运行均未验证。"
-_PROTECTED = "工程容器受保护。请在 GX Works3 中查看 CPU、程序及编译状态。"
 _FBD = "FBD 连线是局部存储拓扑，执行顺序与变量效果未验证。"
 _TRACE = "只报告已定位的写入和已验证条件。未知图元、未绑定标签或未解析路径可能影响完整逻辑。"
 _WRITES = {"write", "read_write"}
@@ -292,13 +292,21 @@ class _Snapshot:
                     analysis_state=_state(state), evidence_boundary=self.boundary(*extra))
 
 
-def _unavailable(status, archive_format=None, visible_member_count=None):
-    message = _PROTECTED if status == "protected" else "工程容器无法读取或无法识别，程序内容和编译态未验证。"
+def _unavailable(status, archive_format=None, visible_member_count=None, *, denial=None):
+    message = str(denial) if denial is not None else "工程容器无法读取或无法识别，程序内容和编译态未验证。"
     return dict(gx3_ref=None, status=status, archive_format=archive_format, visible_member_count=visible_member_count,
+                **({"code": denial.code} if denial is not None else {}),
                 cpu=None, unit_id=None, target_platform="gx3", compile_state="unavailable", dirty_rung_count=None,
                 languages=[], execution_programs=[], sources=[], total_sources=None, total_execution_programs=None,
                 counts=None, xref_summary_by_language={}, analysis_state=dict(status="unreadable", reasons=[message], total_reasons=1),
                 evidence_boundary=[message], next_actions=[], offset=0, next_offset=None, truncated=False)
+
+
+def require_gx3_access(entry):
+    """Inspection may describe a denial. All downstream tools must stop on it."""
+    if isinstance(entry, dict) and "code" in entry:
+        raise ToolPreconditionError(entry["code"], entry["evidence_boundary"][0])
+    return entry
 
 
 class GX3Inspection:
@@ -325,13 +333,14 @@ class GX3Inspection:
                     if path.suffix.casefold() not in {".gx3", ".gxw"}:
                         raise ValueError("请选择 .gx3 工程文件。")
                     identity = _file_identity(path)
-                    for entry in self.entries.values():
-                        if entry.path == path and entry.identity == identity:
-                            return entry
                     with path.open("rb") as stream:
                         raw = stream.read(MAX_FILE_BYTES + 1)
                     if _file_identity(path) != identity:
                         raise ValueError("工程在读取时发生变化，请重试。")
+                    for entry in self.entries.values():
+                        if (entry.path == path and entry.identity == identity
+                                and sha256(raw).hexdigest() == entry.fingerprint):
+                            return entry
                 else:
                     if len(data_base64) > MAX_BASE64_LENGTH:
                         raise ValueError("工程超过 40 MiB。")
@@ -354,7 +363,7 @@ class GX3Inspection:
         try:
             with entry.path.open("rb") as stream:
                 raw = stream.read(MAX_FILE_BYTES + 1)
-            if _file_identity(entry.path) == entry.identity:
+            if (_file_identity(entry.path) == entry.identity and sha256(raw).hexdigest() == entry.fingerprint):
                 return raw
         except (OSError, ValueError):
             pass
@@ -382,8 +391,8 @@ class GX3Inspection:
             return _unavailable("unrecognized_container")
         try:
             project = read_gx3_project(raw)
-        except GX3ProtectionError:
-            return _unavailable("protected", *_archive_info(raw))
+        except GX3ProtectionError as error:
+            return _unavailable(error.status, *_archive_info(raw), denial=error)
         except GX3FormatError:
             return _unavailable("unreadable", *_archive_info(raw))
         entry = _Snapshot(project, self.clock(), path, identity)
@@ -443,7 +452,7 @@ class GX3Inspection:
         return _page(reply, len(sources) + len(declarations), row, offset=offset, limit=limit)
 
     def read_gx3_source(self, *, source, gx3_ref=None, path=None, kind="auto", offset=0, limit=20, detail_offset=0):
-        entry = self.load(gx3_ref=gx3_ref, path=path)
+        entry = require_gx3_access(self.load(gx3_ref=gx3_ref, path=path))
         if isinstance(entry, dict):
             return entry
         pou, summary = _select_source(entry, source, kind)
@@ -482,7 +491,7 @@ class GX3Inspection:
         from gx3.analysis import trace_gx3_device
         from gx3.devices import canonical_device
 
-        entry = self.load(gx3_ref=gx3_ref, path=path)
+        entry = require_gx3_access(self.load(gx3_ref=gx3_ref, path=path))
         if isinstance(entry, dict):
             return entry
         target = canonical_device(entry.project["cpu"], device)
@@ -510,10 +519,8 @@ class GX3Inspection:
         from application.gx3_authoring import _compile_action, _native_adapter
         from gxworks3.adapter import GxWorks3Error, simulator_device_plan
 
-        entry = self.load(gx3_ref=gx3_ref, path=path)
+        entry = require_gx3_access(self.load(gx3_ref=gx3_ref, path=path))
         if isinstance(entry, dict):
-            if entry["status"] == "protected":
-                raise ToolPreconditionError("GX3_PROTECTED", "工程容器受保护，请在 GX Works3 中查看该工程的 Simulator3 诊断。")
             raise ToolPreconditionError("GX3_UNREADABLE", "请提供可读的 .gx3 工程。")
         compile_action = _compile_action(entry)
         compile_action["mode"] = "local"
@@ -574,7 +581,7 @@ class GX3Inspection:
 
     def lint_gx3_project(self, *, gx3_ref=None, path=None, include_st_validation=True, max_findings=40, offset=0):
         from copy import deepcopy
-        entry = self.load(gx3_ref=gx3_ref, path=path)
+        entry = require_gx3_access(self.load(gx3_ref=gx3_ref, path=path))
         if isinstance(entry, dict):
             return entry
         project = entry.project

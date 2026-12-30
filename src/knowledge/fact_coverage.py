@@ -104,6 +104,8 @@ def _record_descriptor(record, included):
     descriptor["model_text"] = str(record.get("model_text") or technical_knowledge_text(record))
     if isinstance(record.get("fact_group_members"), Mapping):
         descriptor["fact_group_members"] = copy.deepcopy(record["fact_group_members"])
+    if record.get("motion_rules"):
+        descriptor["motion_targets"] = sorted({rule["target"] for rule in record["motion_rules"]})
     instance = record.get("instruction_instance")
     if isinstance(instance, Mapping):
         opcode, operands = _instruction_identity(instance)
@@ -113,6 +115,8 @@ def _record_descriptor(record, included):
 
 
 def _requirement_matches_record(requirement, record):
+    if requirement.get("kind") == "positioning" and requirement.get("target") in record.get("motion_targets", ()):
+        return requirement.get("dimension") == _DEFAULT_DIMENSION
     if requirement.get("kind") != record.get("kind"):
         return False
     if requirement.get("target") not in record.get("target_aliases", (record.get("target"),)):

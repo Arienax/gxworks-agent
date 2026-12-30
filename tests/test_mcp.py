@@ -2063,12 +2063,18 @@ def test_provider_loads_copies_and_follows_active_or_pinned_versions(saved_proje
 
 
 def test_session_context_binds_st_source_and_gxw_to_selected_version(tmp_path):
+    from gxw.project_templates import blank_fbd_baseline
+    from gxw.protection import GXWProtectionError
+    from tests.test_gxw_protection_services import gxw_with_protection
+
     store = SessionStore(base_dir=tmp_path)
     project = store.create_project(name='isolated', plc_model='L02', target_mode='st')
     version_id, _ = store.prepare_version(project['id'])
     folder = store.version_dir(project['id'], version_id)
     (folder / 'program.st').write_text('IF M0 THEN D100 := 5; END_IF;', encoding='utf-8')
-    (folder / 'program.gxw').write_bytes(b'snapshot fixture, not a native acceptance receipt')
+    # The context binds the saved ST and native container independently of compilation.
+    snapshot = blank_fbd_baseline('L02/L02-P')
+    (folder / 'program.gxw').write_bytes(snapshot)
     store.complete_version(project['id'], version_id, {'target_mode':'st','plc_model':'L02',
         'artifacts':{'st':'program.st','gxw':'program.gxw'}})
     provider = SessionToolContextProvider(tmp_path, project['id'], version_id)
@@ -2076,8 +2082,16 @@ def test_session_context_binds_st_source_and_gxw_to_selected_version(tmp_path):
     context = provider.get_context()
     assert context.version_id == version_id and context.plc_model == 'L02'
     assert context.st_text == 'IF M0 THEN D100 := 5; END_IF;'
-    assert context.native_snapshot == b'snapshot fixture, not a native acceptance receipt'
+    assert context.native_snapshot == snapshot
     assert _files(tmp_path) == before
+    for code, raw in [('GXW_PROTECTION_UNKNOWN', b'snapshot fixture, not a native acceptance receipt'),
+                      ('GXW_BLOCK_PASSWORD_PROTECTED', gxw_with_protection('GXW_BLOCK_PASSWORD_PROTECTED'))]:
+        (folder / 'program.gxw').write_bytes(raw)
+        before = _files(tmp_path)
+        with pytest.raises(GXWProtectionError) as denied:
+            provider.get_context()
+        assert denied.value.code == code
+        assert _files(tmp_path) == before
 
 
 def test_legacy_context_and_direct_reads_require_explicit_migration(saved_project):
@@ -2211,6 +2225,48 @@ def test_generation_schema_and_core_reject_output_escape_hatches(invalid):
     assert not Draft202012Validator(ladder_v1_schema()).is_valid(ladder)
     with pytest.raises(ValueError):
         PLCCore().create_program_candidate(ladder, plc_model="FX3U")
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_motion_lookup_survives_mcp_search_design_and_direct_generation(tmp_path, compact):
+    from itertools import count
+    from application.engineering_session import EngineeringSession
+    from integrations.mcp.discovery import DiscoveryAdapter
+    from integrations.mcp.local_adapter import LocalMCPToolAdapter
+    from knowledge.mode import is_references_only
+
+    with EngineeringSession(tmp_path / "workspace", state_dir=tmp_path / "state") as session:
+        adapter = LocalMCPToolAdapter(session)
+        if compact:
+            adapter = DiscoveryAdapter(adapter, mode="local")
+        sequence = count()
+
+        def run(tool, **args):
+            if compact and tool not in {"gxworks_read", "gxworks_apply"}:
+                info = adapter.call_tool("gxworks_discover", {"name": tool}, str(next(sequence)))
+                tool, args = _mcp_body(info)["data"]["via"], {"name": tool, "arguments": args}
+            return adapter.call_tool(tool, args, str(next(sequence)))
+
+        text = "双轴相对定位 X0 Y0 Y4 X1 Y1 Y5，两轴都到位后继续"
+        search = _read_design_workflow(run, "search_plc_manual", query=text, plc_model="FX3U", language="ladder")
+        assert any("relative_positioning" in r.get("motion_topics", ()) for r in search["references"])
+        assert search["manual_workflow"]["page_requests"]
+        assert not run("create_project", name="Motion", plc_model="FX3U", target_mode="ladder").is_error
+        generation = _read_design_workflow(run, "get_generation_context", user_requirement=text,
+                                           workflow="direct_generation")
+        assert not run("create_project", name="Motion design", plc_model="FX3U", target_mode="ladder",
+                       generation_mode="design").is_error
+        design = _read_design_workflow(run, "get_design_context", user_requirement=text)
+        for report in (search["motion_retrieval"], design["motion_retrieval"],
+                       generation["generation_input"]["knowledge_coverage"]["motion_retrieval"]):
+            assert report["targets"] == ["RELATIVE_POSITIONING", "WAIT_ALL_DONE"]
+            assert not report["read_pages"]
+            assert any(r.get("manual_id") and r["pdf_pages"] and "relative_positioning" in r["motion_topics"]
+                       for r in report["manual_locations"])
+            assert any(item["target"] == "WAIT_ALL_DONE" for item in report["unresolved"])
+            assert "DVIT" not in str(report)
+            assert {r["target"] for r in report["verified_rules"]} == (
+                set() if is_references_only() else {"RELATIVE_POSITIONING"})
 
 
 @pytest.mark.parametrize('language', ['ladder', 'st', 'fbd', 'sfc'])

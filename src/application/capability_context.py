@@ -102,12 +102,16 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
                                  selected_plan_query=None, for_analysis=False, check_cpu_version=None):
     """Deliver relevant complete discovery units; legacy token_budget is ignored."""
     from knowledge.mode import is_references_only, manual_fact_gap
+    from knowledge.motion_intent import LITERAL_NAMES, motion_intent, rejects_motion_control
+    motion = motion_intent(requirement)
+    withdrawn = rejects_motion_control(requirement)
     if is_references_only() or manual_fact_gap(plc_model):
         if "manual_references" in getattr(knowledge, "manifest", {}) or repair_scope is not None:
             return knowledge
         from knowledge.manual_locator import manual_reference_context
         from application.generation_support import _build_knowledge_query
-        query = _build_knowledge_query(requirement, selected_plan_query, confirmed_spec)
+        query = requirement if motion.active or withdrawn else _build_knowledge_query(
+            requirement, selected_plan_query, confirmed_spec)
         return manual_reference_context(query, plc_model=plc_model, language=target_mode)
     from knowledge.structured_facts import structured_fact_targets
     from knowledge.instruction_facts import retrieve_instruction_facts
@@ -117,20 +121,25 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         check_cpu_version = cpu_version_requested(requirement, confirmed_spec)
     from knowledge.analysis_router import excluded_instruction_names
     structured = manifest.get("structured_facts") or {}
+    from knowledge.query_vocabulary import exact_instruction_targets
     targets = structured.get("targets") or structured_fact_targets(
-        requirement, confirmed_spec, plc_model=plc_model)
+        requirement, confirmed_spec, plc_model=plc_model, language=target_mode)
+    origins = (structured or targets).get('_instruction_origins', {})
+    targets = exact_instruction_targets({**targets, "_instruction_origins": origins})
     if not repair_scope and target_mode == "ladder":
         from knowledge.query_vocabulary import literal_targets
         targets = literal_targets(targets, requirement)
-    origins = (structured or targets).get('_instruction_origins', {})
     excluded = set((structured or targets).get('_excluded_instructions', ())) | excluded_instruction_names(requirement)
-    explicit = [target for target in targets.get("instructions", ()) if target["opcode"] not in excluded]
+    if withdrawn:
+        excluded.update(LITERAL_NAMES)
+    explicit = [{**target, "_origin": origins.get(target["opcode"], "selected")}
+                for target in targets.get("instructions", ()) if target["opcode"] not in excluded]
     from application.composition_context import composition_experiment
     experiment = composition_experiment()
     selected = None if for_analysis else (confirmed_spec or {}).get("selected_approach")
     selection_scope = ("analysis_options" if for_analysis else "repair_baseline" if repair_scope
                        else "selected_approach" if selected else "task_options")
-    discovery_query = (selected_plan_query or "") if selected else requirement
+    discovery_query = (selected_plan_query or "") if selected and not motion.roles and not withdrawn else requirement
     from knowledge.query_vocabulary import selection_requested
     comparison = not repair_scope and (for_analysis or selection_requested(requirement))
     try:
@@ -162,15 +171,16 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     from application.fbd_context import DISCOVERY_CALLABLE_LIMIT
     relevant = [c for c in candidates if set(c['functions']) - {'project_catalog'}
                 and not (c['kind'] == 'instruction' and c['name'] in excluded)]
-    mandatory = [c for c in relevant if 'explicit' in c['functions']]
+    required = {'explicit', 'selected'}
+    mandatory = [c for c in relevant if required.intersection(c['functions'])]
     named_roles = {function for c in mandatory if c['kind'] == 'instruction'
-                   for function in c['functions']} - {'queue', 'loop', 'explicit'}
+                   for function in c['functions']} - {'queue', 'loop', *required}
     satisfied = set() if comparison else named_roles
     for candidate in relevant:
         candidate['_origin'] = (origins.get(candidate['name'], 'selected')
-                                if 'explicit' in candidate['functions'] else 'candidate')
+                                if required.intersection(candidate['functions']) else 'candidate')
     advisory, advisory_ids = [], set()
-    lanes = [[c for c in relevant if function in c['functions'] and 'explicit' not in c['functions']]
+    lanes = [[c for c in relevant if function in c['functions'] and not required.intersection(c['functions'])]
              for function in discovery['functions'] if function not in satisfied]
     open_ladder = selection_scope == "task_options" and target_mode == "ladder"
     if not repair_scope and (comparison or open_ladder or selected and selected_plan_query is not None):
@@ -261,6 +271,10 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
         for row in rows:
             row = {**row, '_origin': (origins.get(target['opcode'], 'selected')
                                       if target['opcode'] in explicit_names else 'candidate')}
+            if targets.get("positioning"):
+                from knowledge.motion_evidence import instruction_rules
+                if rules := instruction_rules(row, targets["positioning"], plc_model=plc_model, language=target_mode):
+                    row["motion_rules"] = rules
             related_seeds.append(row)
     from knowledge.fact_dependencies import related_device_facts
     functions = set(discovery['functions'])
@@ -385,6 +399,14 @@ def augment_generation_knowledge(requirement, knowledge="", *, plc_model="FX3U",
     text = "\n\n".join(parts)
     manifest["records"] = [r for r in manifest.get("records", [])
                            if str(r.get("id")) not in discovery["replaced_evidence"]]
+    if motion.roles and not repair_scope:
+        from knowledge.motion_evidence import with_delivered_rules
+        report = manifest.get("motion_retrieval")
+        if not report:
+            from knowledge.manual_locator import locate_manuals
+            report = locate_manuals(requirement, plc_model=plc_model, language=target_mode).get("motion_retrieval")
+        if report:
+            manifest["motion_retrieval"] = with_delivered_rules(report, manifest["records"])
     discovery["tokens"] = {"basis": "deterministic_heuristic_estimate",
                           "baseline_evidence": source_tokens, "final_evidence": estimate_tokens(text),
                           "net_delta": estimate_tokens(text) - source_tokens,

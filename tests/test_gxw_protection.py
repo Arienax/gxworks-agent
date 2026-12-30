@@ -5,6 +5,8 @@
 import io
 import json
 import lzma
+import os
+from pathlib import Path
 import struct
 from zipfile import ZipFile
 
@@ -22,6 +24,23 @@ from gxw.project_metadata import project_stream_mapping
 from gxw.project_resolver import GXWProjectResolver
 from gxw.protection import GXWProtectionError, inspect_gxw_protection
 from gxw.template_data import template_bytes
+
+
+def test_native_gxw_block_password_pair():
+    from gxw.protection import open_unprotected_hdb
+
+    directory = os.environ.get("GXWORKS_PROTECTION_SAMPLE_DIR")
+    if not directory:
+        pytest.skip("Set GXWORKS_PROTECTION_SAMPLE_DIR to the local block-password samples")
+    root = Path(directory)
+    open_unprotected_hdb(CompoundFile((root / "control.gxw").read_bytes()))
+    source = root / "program.gxw"
+    raw = source.read_bytes()
+    with pytest.raises(GXWProtectionError) as rejected:
+        read_offline_project(raw)
+    assert rejected.value.code == "GXW_BLOCK_PASSWORD_PROTECTED"
+    assert rejected.value.details["protected_block_count"] == 1
+    assert source.read_bytes() == raw
 
 
 @pytest.fixture(scope='module')

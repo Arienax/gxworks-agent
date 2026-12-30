@@ -9,6 +9,9 @@ from dataclasses import dataclass
 import re
 from collections.abc import Mapping
 from typing import Callable
+from knowledge.motion_intent import (
+    FAMILIES as _FAMILIES, LITERAL_NAMES, MotionIntent, excludes_motion, mask_axis_labels, motion_intent,
+)
 from plc.device_identity import REFERENCE_DEVICE_TOKEN_RE as DEVICE_TOKEN_RE, reference_device_tokens as device_tokens
 from plc.instructions import LITERAL_ARITHMETIC_MNEMONIC_PATTERN
 
@@ -28,6 +31,10 @@ def instruction_reference_tokens(text, *, resolve_opcode):
             listed.update(part.upper() for part in parts)
     for token in _TOKEN.finditer(text):
         raw = token.group()
+        # re.I also treats long s and dotless i as ASCII letters. Reject the
+        # whole matched mnemonic before uppercasing, without splitting its tail.
+        if not raw.isascii():
+            continue
         if raw in {'+', '-', '*', '/'} and raw not in listed:
             before, after = text[:token.start()], text[token.end():]
             quoted = bool(before[-1:] in {'`', '\"', "'"} and after[:1] == before[-1:])
@@ -41,19 +48,51 @@ _DEVICE = DEVICE_TOKEN_RE
 _NEGATED = re.compile(
     r"(?:不要|不用|不能|不得|不添加|不增加|不使用|不采用|不进行|不修改|不改变|不刷新|不读取|不写入|不复位|不清零|"
     r"不做|不执行|不允许|别用|避免使用|排除使用|不自保持|不锁存|不移位|不入队|不出队|没有(?!(?:[^，,。；;\n]{0,24})(?:型号|参数|地址|信息))|"
-    r"无需|不需要|不涉及|不包含|不是|不比较|不讨论|禁止|禁用|without\b|do not\b|don't\b|no\b)"
-    r"(?:(?!改用|改为|改成|而是|但是|\bbut\b|\binstead\b)[^，,。；;\n])*", re.I,
+    r"无需|不需要|不涉及|不包含|不是|不比较|不讨论|禁止|禁用|非(?=步进电机|伺服|运动控制)|"
+    r"无(?=中断|外部中断)|\bwithout\b|\bdo not\b|\bdon't\b|\bno\b|\bnot (?:a )?(?=stepper|servo|positioning))"
+    r"(?:(?!改用|改为|改成|而是|但是|\bbut\b|\binstead\b|\.(?=\s|$))[^，,。；;\n])*", re.I,
 )
+
+
+def _negation_scope(value):
+    """Keep a comma-separated list of forbidden mnemonics in one clause."""
+    text = str(value or "")
+    if not ("," in text or "，" in text) or not _NEGATED.search(text):
+        return text
+    from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+
+    def known(name):
+        return name.upper() in LITERAL_NAMES or DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form(name) is not None
+
+    def join(match):
+        return match[1] + "、" if known(match[1]) and known(match[2].rstrip(".")) else match[0]
+
+    return re.sub(r"([A-Za-z$][A-Za-z0-9_.$]*)[ \t]*[,，][ \t]*(?=([A-Za-z$][A-Za-z0-9_.$]*))", join, text)
 
 
 def positive_requirement_text(value):
     """Text that requests capabilities; prohibitions remain in the full spec."""
-    return _NEGATED.sub("", str(value or ""))
+    return _NEGATED.sub("", _negation_scope(value))
+
+
+def negative_requirement_text(value):
+    """Return the excluded clauses for model-scoped literal spelling lookup."""
+    return "\n".join(match[0] for match in _NEGATED.finditer(_negation_scope(value)))
+
+
+def _active_baseline(user_request, confirmed_context):
+    baseline = positive_requirement_text(_selected_text(confirmed_context))
+    if baseline and excludes_motion(user_request):
+        # The active edit supersedes old motion clauses. Preserve unrelated
+        # project choices without reintroducing an excluded descriptive alias.
+        baseline = "\n".join(part for part in re.split(r"[，,。；;\n]", baseline)
+                             if part.strip() and not motion_intent(part).active)
+    return baseline
 
 
 def discovery_requirement(user_request, confirmed_context):
     """Keep current prohibitions for selection, even when the lookup is narrowed."""
-    baseline = positive_requirement_text(_selected_text(confirmed_context))
+    baseline = _active_baseline(user_request, confirmed_context)
     return "\n".join(part for part in (str(user_request or ""), baseline) if part.strip())
 
 
@@ -65,17 +104,13 @@ def excluded_instruction_names(value):
         return set()
     resolve = DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form
 
-    # Commas between two bare mnemonics can continue one prohibition. A new
-    # clause such as “改用 ...” still terminates it.
-    text = re.sub(r'([A-Za-z$][A-Za-z0-9_.$]*)\s*[,，]\s*(?=([A-Za-z$][A-Za-z0-9_.$]*))',
-                  lambda m: m[1] + '、' if resolve(m[1]) and resolve(m[2]) else m[0], text)
-
     def names(part):
         return {token[0].upper() for token in instruction_reference_tokens(part, resolve_opcode=resolve)
                 if resolve(token[0]) is not None}
 
-    negative = "\n".join(match[0] for match in _NEGATED.finditer(text))
-    return names(negative) - names(positive_requirement_text(text))
+    negative = negative_requirement_text(text)
+    excluded = names(negative) - names(positive_requirement_text(text))
+    return excluded | set(motion_intent(text).excluded_literals)
 
 
 def generation_fact_query(query, specification, plc_model):
@@ -106,7 +141,7 @@ def generation_fact_query(query, specification, plc_model):
         except (DevicePolicyError, ValueError):
             continue
         settled.add(address)
-    if not settled:
+    if not settled or motion_intent(query).active:
         return str(query or "")
     lookup = re.compile(
         r"[?？]|查阅|查询|查证|手册|含义|定义|范围|限制|支持|能否|是否|为什么|如何|怎么|"
@@ -132,7 +167,7 @@ def instruction_reference_text(text):
                  or re.match(r"\s*(?:指令|instruction\b)", after, re.I)
                  or re.search(r"(?:指令|查询|查阅|解释)\s*$", clause)
                  or (before[-1:] in ('`', '"', "'") and after[:1] == before[-1:]))
-        motion = re.search(r"轴|伺服|步进|电机|机械|原点|限位|\b(?:axis|servo|motor|DOG|homing)\b",
+        motion = re.search(r"轴|伺服|步进|电机|原点|限位|\b(?:axis|servo|motor|DOG|homing)\b",
                            clause + tail, re.I)
         data_subject = re.search(r"(?:[DMRTC]\d+|寄存器|计数值|当前值|结果|信号|状态|编码)\s*(?:会|已|需|需要|自动|重新|必须|先)?\s*$",
                                  clause, re.I)
@@ -156,7 +191,34 @@ def instruction_reference_text(text):
         explicit = (text.strip().upper() == match[0].upper() or quoted
                     or re.match(r"\s*(?:指令|instruction\b|\()", after, re.I)
                     or re.search(r"(?:指令|instruction)\s*$", before, re.I))
+        if match[0].casefold() == "move" and not explicit:
+            # Addresses after "axis move" describe the wiring. A separate
+            # MOVE call with operands in the next clause stays discoverable.
+            clause = re.split(r"[，,。；;\n]", before)[-1]
+            explicit = (not motion_intent(clause + match[0]).active and
+                        re.match(r"[ \t]+[KHDXYMTSCRVZ][+-]?\d+\s+[DXYMTSCRVZ]\d+", after, re.I))
         return match[0] if explicit else ' ' * len(match[0])
+    if re.search(r"\b(?:move|and|or|to)\b", text, re.I) and motion_intent(text).active:
+        # An axis move in English is not a request for the MOVE block. Preserve
+        # a named call or an instruction with operands in a mixed request.
+        text = re.sub(r"\bmove\b", mask, text, flags=re.I)
+
+        def connector(match):
+            from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
+            before = re.split(r"[，,。；;：:\n]", text[:match.start()])[-1].rstrip()
+            after = text[match.end():].lstrip(" \t")
+            parts = before.rsplit(maxsplit=2)
+            if not parts or not _DEVICE.match(after):
+                return match[0]
+            if _DEVICE.fullmatch(parts[-1]):
+                if len(parts) >= 2 and DEFAULT_INSTRUCTION_REGISTRY.resolve_form(parts[-2]):
+                    return match[0]  # e.g. LD X0 AND X1
+                return " " * len(match[0])
+            if re.search(r"\b(?:wired|mapped|assigned|fixed|connected)$", before, re.I):
+                return " " * len(match[0])
+            return match[0]
+        text = re.sub(r"\b(?:and|or|to)\b", connector, text, flags=re.I)
+    text = mask_axis_labels(text)
     return re.sub(r"(?<![A-Za-z0-9_])(?:ST|RUN|STOP)(?![A-Za-z0-9_])", mask, text, flags=re.I)
 
 
@@ -174,18 +236,9 @@ def device_reference_text(text):
         explicit_device = bool(re.match(r"\s*(?:接点|触点|继电器|软元件|地址|contact|relay|device|coil)", after, re.I))
         return " " * len(match[0]) if named and not explicit_device else match[0]
     return pattern.sub(mask, text)
-_MOTION = re.compile(
-    r"伺服|步进电机|步进驱动|运动控制|定位轴|高速脉冲输出|回原点|回零|"
-    r"\b(?:servo|stepper|positioning|homing)\b|\bmotion\s+control\b", re.I,
-)
+
+
 _VFD = re.compile(r"变频器|多段速|频率给定|模拟调速|\b(?:vfd|inverter|stf|rh|rm|rl)\b", re.I)
-_FAMILIES = {
-    "pulse": {"PLSY", "DPLSY", "PLSV", "DPLSV"},
-    "position": {"DRVI", "DDRVI", "DRVA", "DDRVA"},
-    "zero_return": {"ZRN"},
-    "dog_search": {"DSZR"},
-    "interrupt_position": {"DVIT"},
-}
 
 
 def _scalars(value):
@@ -223,6 +276,7 @@ class AnalysisRoute:
     opcodes: tuple[str, ...]
     devices: tuple[str, ...]
     query_text: str
+    motion: MotionIntent = MotionIntent()
 
     @property
     def include_design(self):
@@ -234,7 +288,8 @@ def route_analysis_request(user_request, confirmed_context=None, *, analysis_mod
     """Only the supplied mode can enable design; pinned is a Direct substate."""
     current = str(user_request or "")
     positive = positive_requirement_text(current)
-    baseline = positive_requirement_text(_selected_text(confirmed_context))
+    baseline = _active_baseline(current, confirmed_context)
+    motion = motion_intent(current + "\n" + baseline if baseline else current)
     text = "\n".join(part for part in (positive, baseline) if part.strip())
     opcodes, bases = [], set()
     if resolve_opcode is not None:
@@ -273,10 +328,10 @@ def route_analysis_request(user_request, confirmed_context=None, *, analysis_mod
         mode, reason = "direct", "direct_single_implementation"
     families = tuple(name for name, members in _FAMILIES.items() if bases & members)
     topics = []
-    negated = "\n".join(match.group() for match in _NEGATED.finditer(current))
+    negated = negative_requirement_text(current)
     if _VFD.search(positive) or (_VFD.search(baseline) and not _VFD.search(negated)):
         topics.append("vfd")
-    if (families or _MOTION.search(instruction_reference_text(text))) and not (_MOTION.search(negated) and not _MOTION.search(positive)):
+    if motion.active:
         topics.append("motion")
     if re.search(r"模拟量|模拟输入|模拟输出|\banalog\b|4\s*-\s*20\s*mA|0\s*-\s*10\s*V", text, re.I):
         topics.append("analog")
@@ -286,7 +341,7 @@ def route_analysis_request(user_request, confirmed_context=None, *, analysis_mod
         topics.append("pump")
     return AnalysisRoute(
         mode, reason, tuple(topics), families, tuple(opcodes),
-        tuple(dict.fromkeys(device_tokens(device_reference_text(text)))), text,
+        tuple(dict.fromkeys(device_tokens(device_reference_text(text)))), text, motion,
     )
 
 
@@ -310,7 +365,7 @@ def has_generation_fact_target(query, *, plc_model=None):
     from plc.instructions import DEFAULT_INSTRUCTION_REGISTRY
     route = route_analysis_request(query, resolve_opcode=DEFAULT_INSTRUCTION_REGISTRY.resolve_fact_form)
     if (route.opcodes or route.devices or route.topics
-            or _GENERATION_FACT_TOPIC.search(str(query or ""))):
+            or _GENERATION_FACT_TOPIC.search(route.query_text)):
         return True
     from knowledge.query_vocabulary import process_intents
     if process_intents(query):

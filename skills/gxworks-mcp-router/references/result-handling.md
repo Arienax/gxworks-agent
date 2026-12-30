@@ -1,5 +1,11 @@
 # 结果、分页与失败恢复
 
+## 工程保护
+
+先查看工具的 `error.code` 或盘点结果的 `data.code`。`GXW_PROJECT_PROTECTED`、`GX3_PROTECTED`、`GXW_BLOCK_PASSWORD_PROTECTED`、`GX3_BLOCK_PASSWORD_PROTECTED` 都要求停止整份工程的处理。即使部分 POU 没有上锁，也不要切换工具、提取源码或另存副本。请工程所有者通过厂商软件处理授权。
+
+`GXW_PROTECTION_UNKNOWN` 和 `GX3_PROTECTION_UNKNOWN` 表示无法确认保护状态，同样停止。GX3 可核对本机 GX Works3 与协议 2 适配器是否可用。单独的 ST 文本静态检查无需读取工程文件。
+
 ## 文档分页
 
 Codex 的 `functions.exec` 读取资料时，每次只输出一页，设置 `max_output_tokens: 16000`，逐个 `text(block.text)` 输出 MCP 的文本内容，不输出整个 MCP 包装对象。检查实际工具输出是否出现 `truncated`：出现时用更大的输出预算重读同一页；不要直接续到下一页，也不要把服务端 `delivery.complete` 当作宿主已完整显示的证明。单页预算不是项目总资料预算。遇到 READ_BUDGET_TOO_SMALL，按返回的 host_output_tokens 提高宿主输出预算，再使用 next_actions 中原查询和 read_budget_tokens 重试；禁止缩减需求、检索范围或自行截取正文。复杂接口与多轴工程也按实际对象体积协商，不按案例或轴数裁减资料。
@@ -44,6 +50,10 @@ Codex 的 `functions.exec` 读取资料时，每次只输出一页，设置 `max
 用户显式约束必须保留。可选模型推断、行为或形式验证未知时说明范围，不升级为额外生成硬门槛。发现事实缺项先判断是否影响实现；不要无理由反复查询或改变规格。需要外部手册时遵循用户范围，不能把其它型号的规则补成当前型号的已证实事实。
 
 ## 保存、批准与产物
+
+工程和每个 POU（Program / FB / Function）分别保持用户指定语言，包括明确要求的 LD 主程序 + ST FB。梯形图创建遇到声明或 `new_pous` 报错时，先用 `create_gx3_project(language="ladder")` 建空工程，再用 `edit_gx3_project` 提交声明、定义和梯级。若 LD FB 的接口类型或正文受限，报告具体 POU、字段和诊断。未经用户明确确认，不得更换任何语言，也不得把 LD FB 改成 ST FB 继续交付。
+
+对最终保存或编译发布的文件执行 `inspect_gx3_project(path=最终文件)`，以 `next_offset` 续读。按 `sources[].pou` 和 `kind`（`PROGRAM`、`FUNCTION_BLOCK`、`FUNCTION`）逐项核对 `language`（如 `LD`、`ST`）。项目级 `languages` 和编译成功都不能证明每个 POU 的语言正确。名称有歧义时按 `source_id` 调用 `read_gx3_source` 核实。缺项、未知或无法读取时标记未核实，不符时列出要求值和实际值，不能声称交付符合要求。
 
 `confirmation_required` 或 proposal pending 只表示产生待处理动作。MCP 工具调用的宿主批准不自动等于工程提案批准。不得修改工作区记录或绕过操作端接口强行批准。
 

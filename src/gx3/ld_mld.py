@@ -33,7 +33,9 @@ _REAL_LITERAL = re.compile(r"E([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(?:E([+-]?[
 _INTEGER_LITERAL = re.compile(r"(?:K[+-]?[0-9]+|H[0-9A-F]+)", re.ASCII | re.I)
 _SUBSCRIPT = rf"\[(?:{GX3_NAME_PART}|[.#,:+\-*/\\()])+\]"
 _REFERENCE = re.compile(rf"@?{GX3_NAME}(?:[.\\]{GX3_NAME}|{_SUBSCRIPT})*")
+_STRUCT_PART = re.compile(rf"({GX3_NAME})(?:\[(-?[0-9]+(?:,-?[0-9]+){{0,2}})\])?")
 _BIT_REFERENCE = re.compile(_REFERENCE.pattern + r"\.[0-9]+")
+_REFERENCE_ROOT = re.compile(rf"(?:^@?|[\[,(+\-*/])({GX3_NAME})")
 _REAL_ARITHMETIC = {prefix + symbol + suffix for prefix in ("E", "ED")
                     for symbol in "+-*/" for suffix in ("", "P")}
 _REAL_SOURCES = {op + suffix: count for suffix in ("", "P") for op, count in
@@ -50,6 +52,25 @@ class LadderFbCall:
     outputs: tuple[tuple[str, str], ...]
     enable: tuple[str, ...]
     eno: str | None
+    in_outs: tuple[tuple[str, str], ...] = ()
+
+    def check_in_outs(self, names):
+        """Unlike optional inputs and outputs, each bidirectional pin needs one binding."""
+        required = {n.casefold(): n for n in names}
+        for field, bindings in (("inputs", self.inputs), ("outputs", self.outputs)):
+            for name, _ in bindings:
+                if name.casefold() in required:
+                    raise ValueError(f"{self.instance}.{name} is VAR_IN_OUT. Use in_outs instead of {field}.")
+        seen = set()
+        for name, _ in self.in_outs:
+            key = name.casefold()
+            if key in seen or key not in required:
+                issue = "duplicate" if key in seen else "unknown"
+                raise ValueError(f"{self.instance}.in_outs has a {issue} VAR_IN_OUT pin {name}.")
+            seen.add(key)
+        missing = [name for key, name in required.items() if key not in seen]
+        if missing:
+            raise ValueError(f"{self.instance}.in_outs missing VAR_IN_OUT: {', '.join(missing)}.")
 
 
 @dataclass(frozen=True)
@@ -395,6 +416,30 @@ def _call_name(value, path):
     return value
 
 
+def structure_reference(value):
+    """Keep each member's complete constant subscript, including the order of its axes."""
+    if not _REFERENCE.fullmatch(value):
+        return ()
+    parts = []
+    for token in value.split("."):
+        match = _STRUCT_PART.fullmatch(token)
+        if not match:
+            return ()
+        indices = tuple(map(int, match[2].split(","))) if match[2] else ()
+        parts.append((match[1], indices))
+    return tuple(parts)
+
+
+def instruction_roots(line):
+    """Read LD operand roots, including index expressions, without treating members as labels."""
+    tokens = _TOKEN.findall(line)
+    if not tokens or tokens[0].startswith(";") or tokens[0].upper() in {"FBCALL", "FUNCALL"}:
+        return set()
+    return {name.casefold() for token in tokens[1:]
+            if _REFERENCE.fullmatch(token) or _BIT_REFERENCE.fullmatch(token)
+            for name in _REFERENCE_ROOT.findall(token)}
+
+
 def _call_pins(values, cpu, path):
     _require(isinstance(values, dict) and len(values) <= 64, path, "GX3_LD_CALL_PINS",
              "引脚绑定须为对象。", "请提供最多 64 个具名引脚。")
@@ -405,17 +450,28 @@ def _call_pins(values, cpu, path):
 def _fb_call(call, conditions, cpu, path):
     from plc.ir import lower_rung_instructions
 
-    _fields(call, {"instance", "inputs", "outputs", "eno"}, path)
+    _fields(call, {"instance", "inputs", "outputs", "in_outs", "eno"}, path)
     instance = _call_name(call.get("instance"), path + ".instance")
     inputs = _call_pins(call.get("inputs", {}), cpu, path + ".inputs")
     outputs = _call_pins(call.get("outputs", {}), cpu, path + ".outputs")
+    in_outs = _call_pins(call.get("in_outs", {}), cpu, path + ".in_outs")
+    seen = set()
+    for name, value in in_outs:
+        key = name.casefold()
+        field = f"{path}.in_outs.{name}"
+        _require(key not in seen, field, "GX3_LD_CALL_PINS",
+                 f"in_outs 重复绑定了 {name}。", "同名引脚不区分大小写，请只绑定一次。")
+        seen.add(key)
+        _require(structure_reference(value) and not _INTEGER_LITERAL.fullmatch(value)
+                 and not _REAL_LITERAL.fullmatch(value) and value.upper() not in {"TRUE", "FALSE"},
+                 field, "GX3_LD_CALL_PINS", f"in_outs.{name} 需要可写实参。", "请使用可写标签、常量下标成员或匹配的软元件。")
     eno = _operand(call["eno"], cpu, path + ".eno") if "eno" in call else None
     enable = ()
     if conditions != []:
         shared = _conditions(conditions, cpu, path.removesuffix(".fb_call") + ".conditions")
         instructions = lower_rung_instructions(dict(shared_inputs=shared), preserve_operand_case=True)
         enable = tuple(" ".join((row["op"], *row["args"])) for row in instructions)
-    return LadderFbCall(instance, inputs, outputs, enable, eno)
+    return LadderFbCall(instance, inputs, outputs, enable, eno, in_outs)
 
 
 def _fun_call(call, cpu, path):

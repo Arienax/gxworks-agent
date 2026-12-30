@@ -24,7 +24,8 @@ from application.project_commands import SpecConfirmationError
 from application.projects import media_type, public
 from application.workbench import WorkbenchService, sfc_requirement, ChangeScopeError
 from application.fbd import FBDValidationError
-from application.gxw_files import GXWFormatError, GXWProtectionError, GXW_PROTECTION_CODES
+from application.gxw_files import GXWFormatError
+from application.offline_project import PROTECTION_ERRORS, protection_error
 from application.execution import ExecutionUnavailableError
 from application.workspace import ConflictError, default_state_dir
 from shared.paths import local_data_dir
@@ -178,9 +179,11 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
     async def missing(_request, _error):
         return JSONResponse({"error": {"code": "not_found", "message": "工程资源不存在或尚未生成。"}}, status_code=404)
 
-    @app.exception_handler(GXWProtectionError)
-    async def protected_gxw(_request, error):
+    async def protected_project(_request, error):
         return JSONResponse({"error": {"code": error.code, "message": public(str(error))}}, status_code=403)
+
+    for error_type in PROTECTION_ERRORS:
+        app.add_exception_handler(error_type, protected_project)
 
     @app.exception_handler(GXWFormatError)
     async def invalid_gxw(_request, error):
@@ -431,8 +434,12 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
     @app.get("/api/projects/{project_id}/versions/{version_id}/artifacts/{artifact_id}")
     def artifact(project_id: str, version_id: str, artifact_id: str, download: bool = False,
                  theme: Literal["light", "dark"] | None = None):
-        path = service.projects.artifact(project_id, version_id, artifact_id)
+        path, snapshot = service.projects.download_artifact(project_id, version_id, artifact_id)
         headers = {"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'", "X-Content-Type-Options": "nosniff"}
+        if snapshot is not None:
+            if download:
+                headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(path.name)
+            return Response(snapshot, media_type=media_type(path), headers=headers)
         if theme is not None and path.suffix.lower() == ".svg":
             content = service.projects.svg_preview(project_id, version_id, artifact_id, theme=theme)
             if download:
@@ -664,8 +671,9 @@ def create_app(workspace=None, *, state_dir=None, read_only=False, origin="http:
         result = service.agent_call(options, receipt_subject=subject)
         if result.get('is_error'):
             code = result['data'].get('error', {}).get('code')
-            if code in GXW_PROTECTION_CODES:
-                raise GXWProtectionError(code)
+            denial = protection_error(code)
+            if denial is not None:
+                raise denial
         return result
 
     @app.post("/api/agent/read-delivery", include_in_schema=False)
